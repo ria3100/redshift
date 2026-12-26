@@ -1,0 +1,81 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Safe wrappers for Apple APIs that objc2 marks unsafe but whose preconditions always hold
+//! given the argument types and AppKit guarantees.
+
+use std::cell::Cell;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::Sel;
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSMenuItem, NSWindow};
+use objc2_foundation::{NSOperationQueue, NSString, NSTimer};
+
+/// Menu item. Without a target, the action is sent along the responder chain.
+pub(crate) fn menu_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+) -> Retained<NSMenuItem> {
+    // SAFETY: AppKit checks that a responder implements the action before sending it.
+    unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    }
+}
+
+/// Prevents AppKit from releasing the window on close, which would double-free with `Retained`.
+pub(crate) fn keep_when_closed(window: &NSWindow) {
+    // SAFETY: Setting false is always safe; only true risks a double release with `Retained`.
+    unsafe { window.setReleasedWhenClosed(false) };
+}
+
+/// Calls `f` once on the main thread after `seconds`, also while a menu or an alert is open.
+pub(crate) fn after(seconds: f64, f: impl FnOnce() + 'static) {
+    let f = Cell::new(Some(f));
+    let block = RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
+        if let Some(f) = f.take() {
+            f();
+        }
+    });
+    // SAFETY: The block runs once on the main run loop, which retains the non-repeating timer.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(seconds, false, &block);
+        objc2_foundation::NSRunLoop::mainRunLoop()
+            .addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes);
+    }
+}
+
+/// Runs `work` on the main thread, in the order it was sent.
+pub(crate) fn on_main(work: impl FnOnce() + Send + 'static) {
+    let work = Cell::new(Some(work));
+    let block = RcBlock::new(move || {
+        if let Some(work) = work.take() {
+            work();
+        }
+    });
+    // SAFETY: The main queue runs the block once on the main thread; the closure is Send.
+    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+}
+
+/// Asks before something irreversible: Return and Esc cancel, and the button that goes on has no
+/// key. Runs a nested event loop, so hold no borrow.
+pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button: &str) -> bool {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
+    cancel.setKeyEquivalent(&NSString::from_str("\r"));
+    let go_on = alert.addButtonWithTitle(&NSString::from_str(button));
+    go_on.setHasDestructiveAction(true);
+    go_on.setKeyEquivalent(&NSString::from_str(""));
+    alert.runModal() == NSAlertFirstButtonReturn + 1
+}

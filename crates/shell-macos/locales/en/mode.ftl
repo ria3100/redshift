@@ -1,0 +1,13 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+mode-title = Permissions
+mode-ask = Ask for approval
+mode-ask-detail = Asks before commands and edits
+mode-edits = Accept edits
+mode-edits-detail = Edits files, asks before commands
+mode-auto = Auto
+mode-auto-detail = Claude decides what needs asking
+mode-full = Full access
+mode-full-detail = Never asks

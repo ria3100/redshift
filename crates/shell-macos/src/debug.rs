@@ -1,0 +1,33 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! For checking the app without its window in front: with `REDSHIFT_DEBUG_ACTIONS` set, a debug
+//! build stays in the background and runs each line of its standard input as an action of a
+//! screen (the JSON of `Action`).
+
+use std::sync::LazyLock;
+
+use crate::cocoa::on_main;
+use crate::swift_ui::Action;
+
+pub(crate) fn reads_actions() -> bool {
+    static READS: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(debug_assertions) && std::env::var_os("REDSHIFT_DEBUG_ACTIONS").is_some()
+    });
+    *READS
+}
+
+pub(crate) fn start() {
+    if !reads_actions() {
+        return;
+    }
+    std::thread::spawn(|| {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            match serde_json::from_str::<Action>(&line) {
+                Ok(action) => on_main(move || crate::controller::perform(action)),
+                Err(error) => eprintln!("redshift: unreadable action: {error}"),
+            }
+        }
+    });
+}

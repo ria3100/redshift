@@ -1,0 +1,360 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What happened in a conversation, in order, and the rows it is shown as.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolKind {
+    Command,
+    Edit,
+    Read,
+    Search,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolStatus {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tool {
+    pub id: String,
+    pub kind: ToolKind,
+    /// The tool's own name.
+    pub name: String,
+    /// What it acts on: the command, the file, the pattern.
+    pub detail: String,
+    pub status: ToolStatus,
+}
+
+/// Something the app says in the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "notice", rename_all = "camelCase")]
+pub enum Notice {
+    /// The user stopped the turn.
+    Interrupted,
+    /// The turn failed, in the agent's words.
+    Failed { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Item {
+    User { text: String },
+    Assistant { text: String },
+    Tool(Tool),
+    Notice(Notice),
+    TurnEnd { seconds: u64 },
+}
+
+/// A row of the chat. `id` is the position of its first item, which never changes since items are
+/// only appended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row<'a> {
+    User {
+        id: usize,
+        text: &'a str,
+    },
+    Assistant {
+        id: usize,
+        text: &'a str,
+        streaming: bool,
+    },
+    /// Tool calls with nothing said between them.
+    Work {
+        id: usize,
+        tools: Vec<&'a Tool>,
+    },
+    Notice {
+        id: usize,
+        notice: &'a Notice,
+    },
+    TurnEnd {
+        id: usize,
+        seconds: u64,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Timeline {
+    items: Vec<Item>,
+    /// The position of the assistant text that is still arriving. What the user says meanwhile
+    /// comes after it and does not cut it.
+    streaming: Option<usize>,
+}
+
+impl Timeline {
+    /// A saved conversation. Tools that were running when it was saved never finished.
+    pub fn restore(mut items: Vec<Item>) -> Self {
+        for item in &mut items {
+            if let Item::Tool(tool) = item
+                && tool.status == ToolStatus::Running
+            {
+                tool.status = ToolStatus::Failed;
+            }
+        }
+        Self {
+            items,
+            streaming: None,
+        }
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn push(&mut self, item: Item) {
+        if !matches!(item, Item::User { .. }) {
+            self.end_text();
+        }
+        self.items.push(item);
+    }
+
+    /// Adds streamed text to the current message, or starts one.
+    pub fn text(&mut self, delta: &str) {
+        if let Some(index) = self.streaming
+            && let Some(Item::Assistant { text }) = self.items.get_mut(index)
+        {
+            text.push_str(delta);
+            return;
+        }
+        // Models often open a block with line breaks; a message of only those is no message.
+        let delta = delta.trim_start_matches('\n');
+        if delta.is_empty() {
+            return;
+        }
+        self.streaming = Some(self.items.len());
+        self.items.push(Item::Assistant {
+            text: delta.to_owned(),
+        });
+    }
+
+    pub fn end_text(&mut self) {
+        self.streaming = None;
+    }
+
+    pub fn finish_tool(&mut self, id: &str, failed: bool) {
+        let found = self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Tool(tool) if tool.id == id => Some(tool),
+            _ => None,
+        });
+        if let Some(tool) = found {
+            tool.status = if failed {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Done
+            };
+        }
+    }
+
+    /// Ends a turn: nothing in it runs any more.
+    pub fn end_turn(&mut self, seconds: u64, notice: Option<Notice>) {
+        self.end_text();
+        for item in &mut self.items {
+            if let Item::Tool(tool) = item
+                && tool.status == ToolStatus::Running
+            {
+                tool.status = ToolStatus::Failed;
+            }
+        }
+        if let Some(notice) = notice {
+            self.items.push(Item::Notice(notice));
+        }
+        self.items.push(Item::TurnEnd { seconds });
+    }
+
+    pub fn rows(&self) -> Vec<Row<'_>> {
+        let mut rows: Vec<Row<'_>> = Vec::new();
+        for (id, item) in self.items.iter().enumerate() {
+            match item {
+                Item::User { text } => rows.push(Row::User { id, text }),
+                Item::Assistant { text } => rows.push(Row::Assistant {
+                    id,
+                    text,
+                    streaming: self.streaming == Some(id),
+                }),
+                Item::Tool(tool) => {
+                    if let Some(Row::Work { tools, .. }) = rows.last_mut() {
+                        tools.push(tool);
+                    } else {
+                        rows.push(Row::Work {
+                            id,
+                            tools: vec![tool],
+                        });
+                    }
+                }
+                Item::Notice(notice) => rows.push(Row::Notice { id, notice }),
+                Item::TurnEnd { seconds } => rows.push(Row::TurnEnd {
+                    id,
+                    seconds: *seconds,
+                }),
+            }
+        }
+        rows
+    }
+}
+
+/// What a run of tool calls did, for its one-line summary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorkCounts {
+    pub commands: usize,
+    /// Different files, however often each was edited.
+    pub files_changed: usize,
+    pub files_read: usize,
+    pub searches: usize,
+    pub others: usize,
+}
+
+impl WorkCounts {
+    pub fn of(tools: &[&Tool]) -> Self {
+        let files = |kind: ToolKind| {
+            let mut files: Vec<&str> = tools
+                .iter()
+                .filter(|tool| tool.kind == kind)
+                .map(|tool| tool.detail.as_str())
+                .collect();
+            files.sort_unstable();
+            files.dedup();
+            files.len()
+        };
+        let count = |kind: ToolKind| tools.iter().filter(|tool| tool.kind == kind).count();
+        Self {
+            commands: count(ToolKind::Command),
+            files_changed: files(ToolKind::Edit),
+            files_read: files(ToolKind::Read),
+            searches: count(ToolKind::Search),
+            others: count(ToolKind::Other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(id: &str, kind: ToolKind, detail: &str) -> Item {
+        Item::Tool(Tool {
+            id: id.into(),
+            kind,
+            name: "T".into(),
+            detail: detail.into(),
+            status: ToolStatus::Running,
+        })
+    }
+
+    #[test]
+    fn streamed_text_joins_until_it_ends() {
+        let mut timeline = Timeline::default();
+        timeline.text("\n\n");
+        assert!(timeline.is_empty(), "line breaks alone are no message");
+        timeline.text("Hel");
+        timeline.text("lo");
+        assert_eq!(
+            timeline.rows(),
+            [Row::Assistant {
+                id: 0,
+                text: "Hello",
+                streaming: true
+            }]
+        );
+        timeline.end_text();
+        timeline.text("Next");
+        assert_eq!(timeline.items().len(), 2, "a new block is a new message");
+        timeline.push(Item::User {
+            text: "wait".into(),
+        });
+        timeline.text(" one");
+        assert_eq!(
+            timeline.items()[1],
+            Item::Assistant {
+                text: "Next one".into()
+            },
+            "a message from the user does not cut the text that is arriving"
+        );
+    }
+
+    #[test]
+    fn neighbouring_tools_share_a_row() {
+        let mut timeline = Timeline::default();
+        timeline.push(tool("a", ToolKind::Command, "ls"));
+        timeline.push(tool("b", ToolKind::Edit, "x.rs"));
+        timeline.text("Done");
+        timeline.push(tool("c", ToolKind::Edit, "x.rs"));
+        let rows = timeline.rows();
+        assert_eq!(rows.len(), 3, "work, text, work");
+        assert!(
+            matches!(&rows[0], Row::Work { id: 0, tools } if tools.len() == 2),
+            "two tools in the first row"
+        );
+        assert!(matches!(rows[2], Row::Work { id: 3, .. }), "position as ID");
+    }
+
+    #[test]
+    fn a_turn_leaves_nothing_running() {
+        let mut timeline = Timeline::default();
+        timeline.push(tool("a", ToolKind::Command, "ls"));
+        timeline.push(tool("b", ToolKind::Command, "sleep"));
+        timeline.finish_tool("a", false);
+        timeline.end_turn(3, Some(Notice::Interrupted));
+        let statuses: Vec<_> = timeline
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool(tool) => Some(tool.status),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, [ToolStatus::Done, ToolStatus::Failed]);
+        assert_eq!(timeline.items().last(), Some(&Item::TurnEnd { seconds: 3 }));
+    }
+
+    #[test]
+    fn counts_files_once() {
+        let items = [
+            tool("a", ToolKind::Edit, "x"),
+            tool("b", ToolKind::Edit, "x"),
+            tool("c", ToolKind::Command, "ls"),
+            tool("d", ToolKind::Command, "ls"),
+        ];
+        let tools: Vec<&Tool> = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .collect();
+        let counts = WorkCounts::of(&tools);
+        assert_eq!((counts.commands, counts.files_changed), (2, 1));
+    }
+
+    #[test]
+    fn items_survive_saving() {
+        let items = vec![
+            Item::User { text: "hi".into() },
+            tool("a", ToolKind::Command, "ls"),
+            Item::Notice(Notice::Failed { text: "no".into() }),
+            Item::TurnEnd { seconds: 1 },
+        ];
+        let json = serde_json::to_string(&items).unwrap();
+        let read: Vec<Item> = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, items);
+        let restored = Timeline::restore(read);
+        assert!(
+            matches!(&restored.items()[1], Item::Tool(tool) if tool.status == ToolStatus::Failed),
+            "a tool that was running did not finish"
+        );
+    }
+}

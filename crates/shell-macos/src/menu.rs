@@ -1,0 +1,127 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The menu bar, which lists every action. Commands of the app are answered by the app delegate,
+//! at the end of the responder chain.
+
+use objc2::rc::Retained;
+use objc2::runtime::Sel;
+use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::NSString;
+
+use crate::app::APP_NAME;
+use crate::cocoa::menu_item;
+
+const COMMAND_SHIFT: NSEventModifierFlags =
+    NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Shift.0);
+const COMMAND_OPTION: NSEventModifierFlags =
+    NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Option.0);
+const COMMAND_CONTROL: NSEventModifierFlags =
+    NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Control.0);
+
+pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
+    let with = |item: Retained<NSMenuItem>, modifiers: NSEventModifierFlags| {
+        item.setKeyEquivalentModifierMask(modifiers);
+        item
+    };
+    let line = || NSMenuItem::separatorItem(mtm);
+
+    let app = submenu(
+        mtm,
+        APP_NAME,
+        &[
+            item(
+                &tr!("menu-about", app = APP_NAME),
+                sel!(orderFrontStandardAboutPanel:),
+                "",
+            ),
+            line(),
+            item(&tr!("menu-hide", app = APP_NAME), sel!(hide:), "h"),
+            with(
+                item(&tr!("menu-hide-others"), sel!(hideOtherApplications:), "h"),
+                COMMAND_OPTION,
+            ),
+            item(&tr!("menu-show-all"), sel!(unhideAllApplications:), ""),
+            line(),
+            item(&tr!("menu-quit", app = APP_NAME), sel!(terminate:), "q"),
+        ],
+    );
+    let file = submenu(
+        mtm,
+        &tr!("menu-file"),
+        &[
+            item(&tr!("menu-new-task"), sel!(newTask:), "n"),
+            item(&tr!("menu-add-project"), sel!(addProject:), "o"),
+            line(),
+            item(&tr!("menu-close-window"), sel!(performClose:), "w"),
+        ],
+    );
+    let edit = submenu(
+        mtm,
+        &tr!("menu-edit"),
+        &[
+            item(&tr!("menu-undo"), sel!(undo:), "z"),
+            with(item(&tr!("menu-redo"), sel!(redo:), "z"), COMMAND_SHIFT),
+            line(),
+            item(&tr!("menu-cut"), sel!(cut:), "x"),
+            item(&tr!("menu-copy"), sel!(copy:), "c"),
+            item(&tr!("menu-paste"), sel!(pasteAsPlainText:), "v"),
+            item(&tr!("menu-select-all"), sel!(selectAll:), "a"),
+        ],
+    );
+    let task = submenu(
+        mtm,
+        &tr!("menu-task"),
+        &[
+            item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
+            item(&tr!("menu-stop"), sel!(stopTask:), "."),
+            line(),
+            item(&tr!("menu-delete-task"), sel!(deleteTask:), ""),
+        ],
+    );
+    let view = submenu(
+        mtm,
+        &tr!("menu-view"),
+        &[
+            with(
+                item(&tr!("menu-toggle-sidebar"), sel!(toggleTaskSidebar:), "s"),
+                COMMAND_CONTROL,
+            ),
+            with(
+                item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
+                COMMAND_CONTROL,
+            ),
+        ],
+    );
+    let window = submenu(
+        mtm,
+        &tr!("menu-window"),
+        &[
+            item(&tr!("menu-minimize"), sel!(performMiniaturize:), "m"),
+            item(&tr!("menu-zoom"), sel!(performZoom:), ""),
+        ],
+    );
+    let main = NSMenu::new(mtm);
+    for menu in [&app, &file, &edit, &view, &task, &window] {
+        main.addItem(menu);
+    }
+    NSApplication::sharedApplication(mtm).setWindowsMenu(window.submenu().as_deref());
+    main
+}
+
+fn submenu(
+    mtm: MainThreadMarker,
+    title: &str,
+    items: &[Retained<NSMenuItem>],
+) -> Retained<NSMenuItem> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+    for item in items {
+        menu.addItem(item);
+    }
+    let holder = menu_item(mtm, title, None, "");
+    holder.setSubmenu(Some(&menu));
+    holder
+}

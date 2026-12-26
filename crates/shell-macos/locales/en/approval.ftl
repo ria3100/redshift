@@ -1,0 +1,13 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+approval-command = { $agent } wants to run this command
+approval-edit = { $agent } wants to change this file
+approval-read = { $agent } wants to read this
+approval-search = { $agent } wants to search for this
+approval-other = { $agent } wants to use { $tool }
+approval-allow = Allow
+approval-deny = Deny
+approval-more = More choices
+approval-session = Allow for This Session: { $scope }

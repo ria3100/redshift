@@ -1,0 +1,112 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Talking to agents. The app owns the process and its I/O; an adapter only builds outgoing lines
+//! and turns incoming lines into [`Event`]s, so it can be tested without a process.
+
+pub mod claude;
+pub mod tool;
+
+use serde_json::Value;
+
+/// A model to choose; `id` is what the agent is given, `name` a proper name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Model {
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The agent has the conversation; from now on it is resumed.
+    Ready,
+    /// The agent began to work, on a message or on its own (a background command ended).
+    TurnStarted,
+    Text(String),
+    /// The current piece of text is complete.
+    TextEnd,
+    ToolStarted {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolFinished {
+        id: String,
+        failed: bool,
+    },
+    ApprovalRequested(Approval),
+    /// The agent no longer waits for this answer.
+    ApprovalWithdrawn {
+        id: String,
+    },
+    TurnEnded(TurnEnd),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnEnd {
+    Done,
+    Interrupted,
+    Failed(String),
+}
+
+/// The agent asks to use a tool.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Approval {
+    pub id: String,
+    pub tool: String,
+    /// The agent's own words for what the call does.
+    pub reason: Option<String>,
+    pub input: Value,
+    /// What "for this session" would allow; empty when that is not offered.
+    pub session_rules: Vec<Value>,
+}
+
+impl Approval {
+    /// The rules of [`Self::session_rules`] as the agent writes them, to show before allowing.
+    pub fn session_scope(&self) -> Vec<String> {
+        let mut scope = Vec::new();
+        for update in &self.session_rules {
+            match update["type"].as_str() {
+                Some("addRules") => {
+                    for rule in update["rules"].as_array().into_iter().flatten() {
+                        let tool = rule["toolName"].as_str().unwrap_or_default();
+                        scope.push(match rule["ruleContent"].as_str() {
+                            Some(content) => format!("{tool}({content})"),
+                            None => tool.to_owned(),
+                        });
+                    }
+                }
+                Some("addDirectories") => scope.extend(
+                    update["directories"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                ),
+                Some("setMode") => {
+                    scope.extend(update["mode"].as_str().map(str::to_owned));
+                }
+                _ => {}
+            }
+        }
+        scope
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    AllowForSession,
+    /// What to do instead is a message of the user's own ([`Claude::prompt`](claude::Claude::prompt)),
+    /// sent before this: the agent does not follow instructions in a tool's result.
+    Deny,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Output {
+    pub events: Vec<Event>,
+    /// Lines to send back.
+    pub replies: Vec<String>,
+}

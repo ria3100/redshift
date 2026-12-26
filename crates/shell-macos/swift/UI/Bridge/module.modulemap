@@ -1,0 +1,4 @@
+module RedshiftUIBridge {
+    header "redshift_ui.h"
+    export *
+}
