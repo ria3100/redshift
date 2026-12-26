@@ -4,21 +4,22 @@
 
 chat-no-projects-title = No projects yet
 chat-no-projects-message = Add a folder, then give an agent something to do in it.
-chat-no-task-title = No task selected
-chat-no-task-message = Choose a task in the sidebar, or start a new one.
+chat-no-session-title = No session selected
+chat-no-session-message = Choose a session in the sidebar, or start a new one.
 chat-empty-title = What should be done in { $project }?
 chat-empty-bot-title = What should { $bot } do in { $project }?
 chat-placeholder = Ask for anything
-chat-placeholder-working = Add to what the agent is doing
-chat-placeholder-approval = Write to deny and say what to do instead
+chat-placeholder-working = Add to the work (⌘↩: when done)
+chat-placeholder-approval = Deny and say what to do (⌘↩: when done)
+chat-placeholder-question = Answer in your own words (⌘↩: when done)
 chat-send = Send
 chat-stop = Stop
 chat-jump = Scroll to the latest
 chat-next = Next
 chat-next-tooltip =
     { $count ->
-        [one] { $count } other task is waiting for you
-       *[other] { $count } other tasks are waiting for you
+        [one] { $count } other session is waiting for you
+       *[other] { $count } other sessions are waiting for you
     }
 chat-working = Working for { $time }
 chat-worked = Worked for { $time }
@@ -53,3 +54,17 @@ chat-work-others =
 chat-entry-running = Running
 chat-entry-done = Done
 chat-entry-failed = Failed
+chat-result-more =
+    { $count ->
+        [one] Show { $count } more line
+       *[other] Show { $count } more lines
+    }
+chat-result-less = Show less
+chat-result-omitted =
+    { $count ->
+        [one] { $count } line was not kept
+       *[other] { $count } lines were not kept
+    }
+chat-result-read = Lines { $first }–{ $last } of { $total }
+chat-result-empty-file = The file is empty
+chat-preparing = Preparing the worktree, { $time }

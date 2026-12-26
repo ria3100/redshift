@@ -4,6 +4,8 @@
 
 //! What happened in a conversation, in order, and the rows it is shown as.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,14 +48,45 @@ pub enum Notice {
     Failed { text: String },
 }
 
+/// A file that goes with a message of the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub name: String,
+    /// For an image, the copy the app made to send.
+    pub path: PathBuf,
+    pub is_image: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Item {
-    User { text: String },
-    Assistant { text: String },
+    User {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+    },
+    Assistant {
+        text: String,
+    },
     Tool(Tool),
     Notice(Notice),
-    TurnEnd { seconds: u64 },
+    TurnEnd {
+        seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changes: Option<TurnChanges>,
+    },
+}
+
+/// What a turn changed in the session's folder, as the Git trees before and after it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnChanges {
+    pub before: String,
+    pub after: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
 }
 
 /// A row of the chat. `id` is the position of its first item, which never changes since items are
@@ -63,6 +96,7 @@ pub enum Row<'a> {
     User {
         id: usize,
         text: &'a str,
+        attachments: &'a [Attachment],
     },
     Assistant {
         id: usize,
@@ -81,6 +115,7 @@ pub enum Row<'a> {
     TurnEnd {
         id: usize,
         seconds: u64,
+        changes: Option<&'a TurnChanges>,
     },
 }
 
@@ -90,6 +125,16 @@ pub struct Timeline {
     /// The position of the assistant text that is still arriving. What the user says meanwhile
     /// comes after it and does not cut it.
     streaming: Option<usize>,
+}
+
+impl Item {
+    /// Something the user said.
+    pub fn user(text: impl Into<String>) -> Self {
+        Self::User {
+            text: text.into(),
+            attachments: Vec::new(),
+        }
+    }
 }
 
 impl Timeline {
@@ -160,8 +205,8 @@ impl Timeline {
         }
     }
 
-    /// Ends a turn: nothing in it runs any more.
-    pub fn end_turn(&mut self, seconds: u64, notice: Option<Notice>) {
+    /// Ends a turn: nothing in it runs any more. Returns the position of its end.
+    pub fn end_turn(&mut self, seconds: u64, notice: Option<Notice>) -> usize {
         self.end_text();
         for item in &mut self.items {
             if let Item::Tool(tool) = item
@@ -173,14 +218,67 @@ impl Timeline {
         if let Some(notice) = notice {
             self.items.push(Item::Notice(notice));
         }
-        self.items.push(Item::TurnEnd { seconds });
+        self.items.push(Item::TurnEnd {
+            seconds,
+            changes: None,
+        });
+        self.items.len() - 1
+    }
+
+    /// Adds what the turn that ended at `index` changed.
+    pub fn set_changes(&mut self, index: usize, new: TurnChanges) {
+        if let Some(Item::TurnEnd { changes, .. }) = self.items.get_mut(index) {
+            *changes = Some(new);
+        }
+    }
+
+    /// What the turn that ended at `index` changed.
+    pub fn changes(&self, index: usize) -> Option<&TurnChanges> {
+        match self.items.get(index)? {
+            Item::TurnEnd { changes, .. } => changes.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The end of the last turn that changed something.
+    pub fn last_changes(&self) -> Option<usize> {
+        (0..self.items.len())
+            .rev()
+            .find(|index| self.changes(*index).is_some())
+    }
+
+    /// The tool calls of the row `row`.
+    pub fn tools_in(&self, row: usize) -> impl Iterator<Item = &Tool> {
+        self.items.iter().skip(row).map_while(|item| match item {
+            Item::Tool(tool) => Some(tool),
+            _ => None,
+        })
+    }
+
+    /// The row that shows the tool call `id`.
+    pub fn row_of(&self, id: &str) -> Option<usize> {
+        let is_tool = |item: &Item| matches!(item, Item::Tool(_));
+        let index = self
+            .items
+            .iter()
+            .rposition(|item| matches!(item, Item::Tool(tool) if tool.id == id))?;
+        Some(
+            self.items[..index]
+                .iter()
+                .rposition(|item| !is_tool(item))
+                .map_or(0, |before| before + 1),
+        )
     }
 
     pub fn rows(&self) -> Vec<Row<'_>> {
         let mut rows: Vec<Row<'_>> = Vec::new();
         for (id, item) in self.items.iter().enumerate() {
             match item {
-                Item::User { text } => rows.push(Row::User { id, text }),
+                Item::User { text, attachments } => rows.push(Row::User {
+                    id,
+                    text,
+                    attachments,
+                }),
                 Item::Assistant { text } => rows.push(Row::Assistant {
                     id,
                     text,
@@ -197,9 +295,10 @@ impl Timeline {
                     }
                 }
                 Item::Notice(notice) => rows.push(Row::Notice { id, notice }),
-                Item::TurnEnd { seconds } => rows.push(Row::TurnEnd {
+                Item::TurnEnd { seconds, changes } => rows.push(Row::TurnEnd {
                     id,
                     seconds: *seconds,
+                    changes: changes.as_ref(),
                 }),
             }
         }
@@ -273,9 +372,7 @@ mod tests {
         timeline.end_text();
         timeline.text("Next");
         assert_eq!(timeline.items().len(), 2, "a new block is a new message");
-        timeline.push(Item::User {
-            text: "wait".into(),
-        });
+        timeline.push(Item::user("wait"));
         timeline.text(" one");
         assert_eq!(
             timeline.items()[1],
@@ -300,6 +397,9 @@ mod tests {
             "two tools in the first row"
         );
         assert!(matches!(rows[2], Row::Work { id: 3, .. }), "position as ID");
+        assert_eq!(timeline.tools_in(0).count(), 2);
+        let row = |id: &str| timeline.row_of(id);
+        assert_eq!((row("b"), row("c"), row("x")), (Some(0), Some(3), None));
     }
 
     #[test]
@@ -318,7 +418,13 @@ mod tests {
             })
             .collect();
         assert_eq!(statuses, [ToolStatus::Done, ToolStatus::Failed]);
-        assert_eq!(timeline.items().last(), Some(&Item::TurnEnd { seconds: 3 }));
+        assert_eq!(
+            timeline.items().last(),
+            Some(&Item::TurnEnd {
+                seconds: 3,
+                changes: None
+            })
+        );
     }
 
     #[test]
@@ -343,10 +449,13 @@ mod tests {
     #[test]
     fn items_survive_saving() {
         let items = vec![
-            Item::User { text: "hi".into() },
+            Item::user("hi"),
             tool("a", ToolKind::Command, "ls"),
             Item::Notice(Notice::Failed { text: "no".into() }),
-            Item::TurnEnd { seconds: 1 },
+            Item::TurnEnd {
+                seconds: 1,
+                changes: None,
+            },
         ];
         let json = serde_json::to_string(&items).unwrap();
         let read: Vec<Item> = serde_json::from_str(&json).unwrap();

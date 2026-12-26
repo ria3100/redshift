@@ -10,7 +10,7 @@ private let botSymbolSize: CGFloat = 20
 /// Where icons and names start in every row.
 private let rowLeading: CGFloat = 10
 private let headerHeight: CGFloat = 28
-private let newTaskRowHeight: CGFloat = 24
+private let newSessionRowHeight: CGFloat = 24
 private let chevronSize: CGFloat = 9
 private let plusSize: CGFloat = 11
 private let statusSize: CGFloat = 16
@@ -23,10 +23,11 @@ final class SidebarModel {
     var snapshot: SidebarSnapshot
     var search = ""
     var editor: BotDraft?
+    var setup: SetupDraft?
 
     init(_ snapshot: SidebarSnapshot) { self.snapshot = snapshot }
 
-    /// While searching, only projects with matching tasks, all of them open.
+    /// While searching, only projects with matching sessions, all of them open.
     var projects: [ProjectItem] {
         let words = search.trimmingCharacters(in: .whitespaces)
         guard !words.isEmpty else { return snapshot.projects }
@@ -34,9 +35,9 @@ final class SidebarModel {
             var found = project
             found.expanded = true
             if !project.name.localizedStandardContains(words) {
-                found.tasks = project.tasks.filter { $0.title.localizedStandardContains(words) }
+                found.sessions = project.sessions.filter { $0.title.localizedStandardContains(words) }
             }
-            return found.tasks.isEmpty ? nil : found
+            return found.sessions.isEmpty ? nil : found
         }
     }
 }
@@ -65,6 +66,9 @@ struct SidebarScreen: View {
         .sheet(item: $model.editor) { draft in
             BotEditor(draft: draft) { rust.send($0) }
         }
+        .sheet(item: $model.setup) { draft in
+            SetupEditor(draft: draft) { rust.send($0) }
+        }
     }
 
     private var topBar: some View {
@@ -76,8 +80,8 @@ struct SidebarScreen: View {
             IconButton(L10n.sidebarAddProject, symbol: "folder.badge.plus", size: .toolbar, tooltip: L10n.sidebarAddProject + " (⌘O)") {
                 rust.send(.addProject)
             }
-            IconButton(L10n.sidebarNewTask, symbol: "square.and.pencil", size: .toolbar, tooltip: L10n.sidebarNewTask + " (⌘N)") {
-                rust.send(.newTask(project: nil, bot: nil))
+            IconButton(L10n.sidebarNewSession, symbol: "square.and.pencil", size: .toolbar, tooltip: L10n.sidebarNewSession + " (⌘N)") {
+                rust.send(.newSession(project: nil, bot: nil, inFolder: false))
             }
             .disabled(model.snapshot.projects.isEmpty)
         }
@@ -95,7 +99,7 @@ struct SidebarScreen: View {
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: botCellMin), spacing: Spacing.small)], spacing: Spacing.small) {
                 ForEach(model.snapshot.bots, id: \.id) { bot in
-                    BotCell(bot: bot) { rust.send(.newTask(project: nil, bot: bot.id)) }
+                    BotCell(bot: bot) { rust.send(.newSession(project: nil, bot: bot.id, inFolder: false)) }
                         .disabled(model.snapshot.projects.isEmpty)
                         .contextMenu {
                             Button(L10n.botsEdit) { model.editor = BotDraft(bot) }
@@ -115,7 +119,9 @@ struct SidebarScreen: View {
             note(L10n.sidebarNoMatches)
         }
         ForEach(model.projects, id: \.id) { project in
-            ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust)
+            ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust) {
+                model.setup = SetupDraft(project)
+            }
         }
     }
 
@@ -168,26 +174,27 @@ private struct BotCell: View {
     }
 }
 
-/// A project's plain header, its tasks and a quiet row for a new one.
+/// A project's plain header, its sessions and a quiet row for a new one.
 private struct ProjectGroup: View {
     let project: ProjectItem
     let selected: String?
     let rust: RustBridge
+    let editSetup: () -> Void
     @State private var hovered = false
 
     var body: some View {
         VStack(spacing: Spacing.small) {
             header
             if project.expanded {
-                ForEach(project.tasks, id: \.id) { task in
-                    TaskRow(task: task, monogram: project.monogram, isSelected: task.id == selected) {
-                        rust.send(.selectTask(task: task.id))
+                ForEach(project.sessions, id: \.id) { session in
+                    SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
+                        rust.send(.selectSession(session: session.id))
                     }
                     .contextMenu {
-                        Button(L10n.sidebarDeleteTask, role: .destructive) { rust.send(.deleteTask(task: task.id)) }
+                        Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
                     }
                 }
-                NewTaskRow(project: project.name, action: newTask)
+                NewSessionRow(project: project.name, action: newSession)
             }
         }
         .animation(.slide, value: project.expanded)
@@ -207,7 +214,7 @@ private struct ProjectGroup: View {
                     .accessibilityHidden(true)
                 Spacer(minLength: Spacing.standard)
                 if !project.expanded {
-                    Text(project.tasks.count, format: .number)
+                    Text(project.sessions.count, format: .number)
                         .textRole(.caption)
                 }
             }
@@ -221,17 +228,20 @@ private struct ProjectGroup: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(project.path)
-        .accessibilityValue(Text(project.tasks.count, format: .number))
+        .accessibilityValue(Text(project.sessions.count, format: .number))
         .contextMenu {
-            Button(L10n.sidebarNewTask, action: newTask)
+            Button(L10n.sidebarNewSession, action: newSession)
+            Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
+            Divider()
+            Button(L10n.setupEdit, action: editSetup)
             Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
             Divider()
             Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
         }
     }
 
-    private func newTask() {
-        rust.send(.newTask(project: project.id, bot: nil))
+    private func newSession() {
+        rust.send(.newSession(project: project.id, bot: nil, inFolder: false))
     }
 }
 
@@ -244,7 +254,7 @@ private extension View {
     }
 }
 
-private struct NewTaskRow: View {
+private struct NewSessionRow: View {
     let project: String
     let action: () -> Void
     @State private var hovered = false
@@ -255,7 +265,7 @@ private struct NewTaskRow: View {
                 Image(systemName: "plus")
                     .font(.system(size: plusSize))
                     .frame(width: Sizing.icon)
-                Text(L10n.sidebarNewTask)
+                Text(L10n.sidebarNewSession)
                     .textRole(.body)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -263,44 +273,44 @@ private struct NewTaskRow: View {
             .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryText)
             .materialInk()
             .padding(.horizontal, rowLeading)
-            .frame(height: newTaskRowHeight)
+            .frame(height: newSessionRowHeight)
             .rowFill(hovered: hovered)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(L10n.sidebarNewTaskIn(project: project))
-        .accessibilityLabel(L10n.sidebarNewTaskIn(project: project))
+        .help(L10n.sidebarNewSessionIn(project: project))
+        .accessibilityLabel(L10n.sidebarNewSessionIn(project: project))
     }
 }
 
-private struct TaskRow: View {
-    let task: TaskItem
+private struct SessionRow: View {
+    let session: SessionItem
     let monogram: String
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
-        let title = task.title.isEmpty ? L10n.sidebarUntitled : task.title
+        let title = session.title.isEmpty ? L10n.sidebarUntitled : session.title
         Button(action: action) {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.standard) {
                     Monogram(text: monogram)
                     Text(title)
                         .textRole(.listRow, weight: stands ? .semibold : .regular)
-                        .foregroundStyle(task.title.isEmpty ? ColorRole.secondaryText : ColorRole.text)
+                        .foregroundStyle(session.title.isEmpty ? ColorRole.secondaryText : ColorRole.text)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    StatusMark(status: task.status)
+                    StatusMark(status: session.status)
                 }
                 HStack(spacing: Spacing.small) {
                     place
                     TimelineView(.everyMinute) { context in
-                        Text(age(since: task.updatedAt, now: context.date))
+                        Text(age(since: session.updatedAt, now: context.date))
                             .fixedSize()
                     }
                     Spacer(minLength: Spacing.standard)
-                    AgentChip(agent: task.agent, bot: task.bot)
+                    AgentChip(agent: session.agent, bot: session.bot)
                         .fixedSize()
                 }
                 .textRole(.caption)
@@ -317,7 +327,7 @@ private struct TaskRow: View {
 
     /// The user has something to look at here.
     private var stands: Bool {
-        switch task.status {
+        switch session.status {
         case .needsApproval, .failed, .done: true
         case .working, .idle: false
         }
@@ -326,13 +336,18 @@ private struct TaskRow: View {
     /// What the agent asks to do while it waits, else the branch.
     @ViewBuilder
     private var place: some View {
-        if let waiting = task.waitingFor {
+        if let waiting = session.waitingFor {
             Text(waiting)
                 .codeText()
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text(verbatim: "·")
-        } else if let branch = task.branch {
+        } else if let question = session.question {
+            Text(question)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Text(verbatim: "·")
+        } else if let branch = session.branch {
             Image(systemName: "arrow.triangle.branch")
                 .accessibilityHidden(true)
             Text(branch)
@@ -344,7 +359,7 @@ private struct TaskRow: View {
 }
 
 private struct StatusMark: View {
-    let status: TaskStatus
+    let status: SessionStatus
 
     var body: some View {
         Group {

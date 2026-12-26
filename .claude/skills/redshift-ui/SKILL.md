@@ -62,7 +62,7 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 ## UI text
 
 - Every user-visible string is in the Fluent catalogs (`crates/shell-macos/locales/<language>/<area>.ftl`; see "UI strings" in CLAUDE.md): `L10n.<name>` in Swift, `tr!` in Rust. English is the source; edit `en`, then every other language.
-- English: Title Case for menu items, buttons and window titles; sentence case for descriptions, tooltips and messages. Short verb phrases or nouns ("New Task", "Add Project…").
+- English: Title Case for menu items, buttons and window titles; sentence case for descriptions, tooltips and messages. Short verb phrases or nouns ("New Session", "Add Project…").
 - Japanese keeps the established wording: no です・ます form, short verb phrases or nouns (「新しいタスク」「プロジェクトを追加…」).
 - Items that ask for further input or confirmation when clicked end with "…" (a single ellipsis character) in every language.
 - Use Fluent variables for inserted values and selectors for plurals, so translations can reorder and inflect; never join translated fragments in code.

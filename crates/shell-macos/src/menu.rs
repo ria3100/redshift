@@ -53,7 +53,15 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
         mtm,
         &tr!("menu-file"),
         &[
-            item(&tr!("menu-new-task"), sel!(newTask:), "n"),
+            item(&tr!("menu-new-session"), sel!(newSession:), "n"),
+            with(
+                item(
+                    &tr!("menu-new-session-in-folder"),
+                    sel!(newSessionInFolder:),
+                    "n",
+                ),
+                COMMAND_SHIFT,
+            ),
             item(&tr!("menu-add-project"), sel!(addProject:), "o"),
             line(),
             item(&tr!("menu-close-window"), sel!(performClose:), "w"),
@@ -72,24 +80,20 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
             item(&tr!("menu-select-all"), sel!(selectAll:), "a"),
         ],
     );
-    let task = submenu(
-        mtm,
-        &tr!("menu-task"),
-        &[
-            item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
-            item(&tr!("menu-stop"), sel!(stopTask:), "."),
-            line(),
-            item(&tr!("menu-delete-task"), sel!(deleteTask:), ""),
-        ],
-    );
+    let session = session_menu(mtm);
     let view = submenu(
         mtm,
         &tr!("menu-view"),
         &[
             with(
-                item(&tr!("menu-toggle-sidebar"), sel!(toggleTaskSidebar:), "s"),
+                item(
+                    &tr!("menu-toggle-sidebar"),
+                    sel!(toggleSessionSidebar:),
+                    "s",
+                ),
                 COMMAND_CONTROL,
             ),
+            item(&tr!("menu-toggle-changes"), sel!(toggleChanges:), "d"),
             with(
                 item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
                 COMMAND_CONTROL,
@@ -105,11 +109,36 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
         ],
     );
     let main = NSMenu::new(mtm);
-    for menu in [&app, &file, &edit, &view, &task, &window] {
+    for menu in [&app, &file, &edit, &view, &session, &window] {
         main.addItem(menu);
     }
     NSApplication::sharedApplication(mtm).setWindowsMenu(window.submenu().as_deref());
     main
+}
+
+fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
+    let line = || NSMenuItem::separatorItem(mtm);
+    submenu(
+        mtm,
+        &tr!("menu-session"),
+        &[
+            item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
+            item(&tr!("menu-stop"), sel!(stopSession:), "."),
+            item(&tr!("menu-resume-queue"), sel!(resumeQueue:), ""),
+            item(&tr!("attach-choose"), sel!(attachFiles:), ""),
+            line(),
+            // No keys: these make work public.
+            item(&tr!("publish-commit"), sel!(commitChanges:), ""),
+            item(&tr!("publish-push"), sel!(pushBranch:), ""),
+            item(&tr!("publish-create"), sel!(createPullRequest:), ""),
+            item(&tr!("publish-fix"), sel!(fixChecks:), ""),
+            item(&tr!("publish-conflicts"), sel!(resolveConflicts:), ""),
+            item(&tr!("publish-open"), sel!(openPullRequest:), ""),
+            line(),
+            item(&tr!("menu-delete-session"), sel!(deleteSession:), ""),
+        ],
+    )
 }
 
 fn submenu(

@@ -14,6 +14,10 @@ private let windowButtonsCenter: CGFloat = 16
 /// Room for the window's close, minimize and zoom buttons.
 let windowButtonsWidth: CGFloat = 80
 
+private let numberWidth: CGFloat = 34
+private let signWidth: CGFloat = 14
+private let lineFill: Double = 0.14
+
 private let monogramSide: CGFloat = 18
 private let monogramRadius: CGFloat = 4
 
@@ -64,7 +68,7 @@ struct Monogram: View {
     }
 }
 
-/// Who works in a task: its bot, or the agent itself.
+/// Who works in a session: its bot, or the agent itself.
 struct AgentChip: View {
     let agent: String
     let bot: BotItem?
@@ -79,6 +83,75 @@ struct AgentChip: View {
                 .lineLimit(1)
         }
         .textRole(.caption)
+    }
+}
+
+/// "+12 −3" in the colors of added and removed lines.
+struct LineCounts: View {
+    let added: UInt32
+    let removed: UInt32
+    /// On glass the colors are too faint to read.
+    var onGlass = false
+
+    var body: some View {
+        HStack(spacing: Spacing.small) {
+            if added > 0 { Text(verbatim: "+\(added)").foregroundStyle(onGlass ? ColorRole.text : ColorRole.success) }
+            if removed > 0 { Text(verbatim: "−\(removed)").foregroundStyle(onGlass ? ColorRole.text : ColorRole.danger) }
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.changesLines(added: Int(added), removed: Int(removed)))
+    }
+}
+
+/// A line of a change with its numbers, before and after, and its sign.
+struct DiffLine: View {
+    let line: LineItem
+    /// A comment is being written on it.
+    var isCovered = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            number(line.old)
+            number(line.new)
+            Text(verbatim: sign)
+                .foregroundStyle(ColorRole.secondaryText)
+                .frame(width: signWidth)
+            Text(line.text.isEmpty ? " " : line.text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .codeText()
+        .padding(.vertical, 1)
+        .padding(.trailing, Spacing.standard)
+        .background(fill)
+    }
+
+    private func number(_ value: UInt32?) -> some View {
+        Text(verbatim: value.map(String.init) ?? "")
+            .foregroundStyle(ColorRole.tertiaryText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(width: numberWidth, alignment: .trailing)
+            .accessibilityHidden(true)
+    }
+
+    private var sign: String {
+        switch line.kind {
+        case .same: ""
+        case .added: "+"
+        case .removed: "−"
+        }
+    }
+
+    private var fill: Color {
+        if isCovered { return ColorRole.accent.opacity(lineFill) }
+        return switch line.kind {
+        case .same: Color.clear
+        case .added: ColorRole.success.opacity(lineFill)
+        case .removed: ColorRole.danger.opacity(lineFill)
+        }
     }
 }
 

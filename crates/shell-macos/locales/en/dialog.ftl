@@ -9,14 +9,14 @@ dialog-add-project-message = Choose the folder agents will work in.
 dialog-remove-project-title = Remove “{ $name }” from Redshift?
 dialog-remove-project-message =
     { $count ->
-        [one] Its task is deleted from Redshift. The folder itself is not touched.
-       *[other] Its { $count } tasks are deleted from Redshift. The folder itself is not touched.
+        [one] Its session is deleted from Redshift. The folder itself is not touched. Worktrees with changes that are not committed stay.
+       *[other] Its { $count } sessions are deleted from Redshift. The folder itself is not touched. Worktrees with changes that are not committed stay.
     }
 dialog-remove-project-button = Remove
-dialog-delete-task-title = Delete “{ $title }”?
-dialog-delete-task-message = The conversation is deleted from Redshift. Changes the agent made to files stay.
+dialog-delete-session-title = Delete “{ $title }”?
+dialog-delete-session-message = The conversation is deleted from Redshift. Changes the agent made to files stay.
 dialog-delete-bot-title = Delete the bot “{ $name }”?
-dialog-delete-bot-message = Its tasks stay and go on without its instructions.
+dialog-delete-bot-message = Its sessions stay and go on without its instructions.
 dialog-quit-title =
     { $count ->
         [one] An agent is still working. Quit anyway?
@@ -24,3 +24,20 @@ dialog-quit-title =
     }
 dialog-quit-message = Their current work is stopped. The conversations are kept.
 dialog-quit-button = Quit
+dialog-delete-worktree-message = The conversation and the session’s worktree are deleted.
+dialog-delete-worktree-files =
+    { $count ->
+        [one] { $count } file with changes that are not committed is lost.
+       *[other] { $count } files with changes that are not committed are lost.
+    }
+dialog-delete-worktree-commits = Commits stay on the branch “{ $branch }”.
+dialog-delete-worktree-loose =
+    { $count ->
+        [one] { $count } commit that is on no branch is lost.
+       *[other] { $count } commits that are on no branch are lost.
+    }
+dialog-worktree-kept-title = The worktree was not deleted
+dialog-worktree-kept-message =
+    { $folder }
+
+    { $reason }

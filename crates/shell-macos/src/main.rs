@@ -2,20 +2,24 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Redshift: coding agents by project and task. The macOS app (AppKit windows, SwiftUI screens).
+//! Redshift: coding agents by project and session. The macOS app (AppKit windows, SwiftUI screens).
 
 #[macro_use]
 mod i18n;
 
 mod app;
+mod attach;
+mod changes;
 mod cocoa;
 mod controller;
 mod debug;
 mod menu;
 mod process;
 mod profile;
+mod publish;
 mod snapshot;
 mod swift_ui;
+mod work;
 
 use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;

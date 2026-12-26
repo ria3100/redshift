@@ -8,21 +8,42 @@ import SwiftUI
 
 private let maxLines: CGFloat = 10
 
+/// A key that acts on the list of completions while it is open.
+enum CompletionKey { case up, down, accept, submit, close }
+
 /// The chat's input: Return sends, Shift-Return or Option-Return starts a line. It grows with its
-/// text and then scrolls. Keys never act on text an input method is still composing.
+/// text and then scrolls. Keys never act on text an input method is still composing, and nothing
+/// is offered for it.
 struct MessageInput: NSViewRepresentable {
     @Binding var text: String
     let label: String
     /// A change gives it the focus.
     let focus: String
+    var editor: MessageEditor?
     let onSubmit: () -> Void
+    /// ⌘Return.
+    var onSubmitLater: (() -> Void)?
+    /// Gets what is being typed at the insertion point, if it can be completed.
+    var onTyping: (Completing?) -> Void = { _ in }
+    /// Returns whether it handled the key.
+    var onKey: (CompletionKey) -> Bool = { _ in false }
+    /// Without it, files are text like any other.
+    var onFiles: (([String]) -> Void)?
+    /// Gets a pasted image in any format.
+    var onImage: ((Data) -> Void)?
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = MessageTextView.scrollableTextView()
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
-        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        guard let view = scroll.documentView as? MessageTextView else { return scroll }
+        editor?.view = view
+        if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
+        if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
+        if onSubmitLater != nil { view.onSubmitLater = { context.coordinator.parent.onSubmitLater?() } }
+        view.updateDragTypeRegistration()
+        context.coordinator.followUndo(of: view)
         view.delegate = context.coordinator
         view.drawsBackground = false
         view.isRichText = false
@@ -73,22 +94,155 @@ struct MessageInput: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MessageInput
         var focused: String?
+        private weak var view: NSTextView?
 
         init(parent: MessageInput) { self.parent = parent }
+
+        /// AppKit does not say that undoing changed the text.
+        func followUndo(of view: NSTextView) {
+            self.view = view
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(undone), name: name, object: nil)
+            }
+        }
+
+        @objc private func undone(_ notification: Notification) {
+            guard let view, notification.object as? UndoManager === view.undoManager else { return }
+            parent.text = view.string
+            report(view)
+        }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
             parent.text = view.string
+            report(view)
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            // It also changes while SwiftUI updates the view.
+            DispatchQueue.main.async { self.report(view) }
+        }
+
+        func textDidEndEditing(_: Notification) { parent.onTyping(nil) }
+
+        private func report(_ view: NSTextView) {
+            parent.onTyping(view.window?.firstResponder === view ? view.typed?.what : nil)
         }
 
         func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
+            if let key = Self.keys[selector], !view.hasMarkedText(), !hasShift, parent.onKey(key) { return true }
             guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-            if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+            if hasShift {
                 view.insertNewlineIgnoringFieldEditor(nil)
             } else {
                 parent.onSubmit()
             }
             return true
         }
+
+        private var hasShift: Bool { NSApp.currentEvent?.modifierFlags.contains(.shift) == true }
+
+        private static let keys: [Selector: CompletionKey] = [
+            #selector(NSResponder.moveUp(_:)): .up,
+            #selector(NSResponder.moveDown(_:)): .down,
+            #selector(NSResponder.insertTab(_:)): .accept,
+            #selector(NSResponder.insertNewline(_:)): .submit,
+            #selector(NSResponder.cancelOperation(_:)): .close,
+            #selector(NSStandardKeyBindingResponding.complete(_:)): .close,
+        ]
+    }
+}
+
+/// Reaches the text view of a `MessageInput` to change its text as if typed, so it can be undone.
+final class MessageEditor {
+    fileprivate(set) weak var view: NSTextView?
+
+    /// Puts `text` in the place of what is typed.
+    func complete(with text: String) {
+        guard let view, !view.hasMarkedText(), let typed = view.typed else { return }
+        let before = (view.string as NSString).substring(to: typed.range.location)
+        // The agent sees a mention only after a space.
+        let needsSpace = before.last.map { !$0.isWhitespace } ?? false
+        view.insertText((needsSpace ? " " : "") + text, replacementRange: typed.range)
+        view.window?.makeFirstResponder(view)
+    }
+
+    /// What is typed, as it stands in the text.
+    var typedText: String? {
+        view.flatMap { view in view.typed.map { (view.string as NSString).substring(with: $0.range) } }
+    }
+}
+
+extension NSTextView {
+    /// What is typed at the insertion point: `@` and a part of a file's name, or `/` and a part of
+    /// a command at the start of the text.
+    fileprivate var typed: (what: Completing, range: NSRange)? {
+        let caret = selectedRange()
+        guard caret.length == 0, !hasMarkedText() else { return nil }
+        let before = (string as NSString).substring(to: caret.location)
+        let word = before.suffix(while: { !$0.isWhitespace })
+        if word.count == before.count, word.first == "/" {
+            return (.command(text: String(word.dropFirst())), NSRange(location: 0, length: caret.location))
+        }
+        guard let at = word.lastIndex(of: "@") else { return nil }
+        // Not in an address; Japanese has no space before it.
+        if at > word.startIndex, word[word.index(before: at)].isASCII { return nil }
+        let mention = word[at...]
+        let length = mention.utf16.count
+        return (.file(text: String(mention.dropFirst())), NSRange(location: caret.location - length, length: length))
+    }
+}
+
+extension String {
+    fileprivate func suffix(while belongs: (Character) -> Bool) -> Substring {
+        self[(lastIndex { !belongs($0) }.map { index(after: $0) } ?? startIndex)...]
+    }
+}
+
+/// Takes files and images from the pasteboard and from drags, besides text.
+final class MessageTextView: NSTextView {
+    var onFiles: (([String]) -> Void)?
+    var onImage: ((Data) -> Void)?
+    var onSubmitLater: (() -> Void)?
+
+    private static let returns: Set<String> = ["\r", "\u{3}"]
+    private static let images: [NSPasteboard.PasteboardType] = [.png, .tiff]
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard let onSubmitLater, modifiers == .command, Self.returns.contains(event.charactersIgnoringModifiers ?? ""),
+              window?.firstResponder === self, !hasMarkedText()
+        else { return super.performKeyEquivalent(with: event) }
+        onSubmitLater()
+        return true
+    }
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        ours(super.readablePasteboardTypes)
+    }
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        ours(super.acceptableDragTypes)
+    }
+
+    private func ours(_ types: [NSPasteboard.PasteboardType]) -> [NSPasteboard.PasteboardType] {
+        (onFiles == nil ? [] : [.fileURL]) + types + (onImage == nil ? [] : Self.images)
+    }
+
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        if let onFiles,
+           let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            onFiles(urls.map { $0.path(percentEncoded: false) })
+            return true
+        }
+        // An app that offers text with its picture means the text.
+        if let onImage, pasteboard.string(forType: .string) == nil,
+           let image = Self.images.lazy.compactMap({ pasteboard.data(forType: $0) }).first {
+            onImage(image)
+            return true
+        }
+        return super.readSelection(from: pasteboard, type: type)
     }
 }

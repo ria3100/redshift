@@ -1,0 +1,131 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Messages that wait until the agent is done with what it does.
+
+use serde::{Deserialize, Serialize};
+
+use crate::timeline::Attachment;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A saved queue is on hold when it is read: nothing is sent unasked after a restart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<Queued>", into = "Vec<Queued>")]
+pub struct Queue {
+    items: Vec<Queued>,
+    /// The user has to say when to go on. Never so while the queue is empty.
+    on_hold: bool,
+}
+
+impl From<Vec<Queued>> for Queue {
+    fn from(items: Vec<Queued>) -> Self {
+        Self {
+            on_hold: !items.is_empty(),
+            items,
+        }
+    }
+}
+
+impl From<Queue> for Vec<Queued> {
+    fn from(queue: Queue) -> Self {
+        queue.items
+    }
+}
+
+impl Queue {
+    pub fn items(&self) -> &[Queued] {
+        &self.items
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn is_on_hold(&self) -> bool {
+        self.on_hold
+    }
+
+    pub fn push(&mut self, message: Queued) {
+        self.items.push(message);
+    }
+
+    /// Takes a message out, to send, change or drop it.
+    pub fn take(&mut self, id: &str) -> Option<Queued> {
+        let index = self.items.iter().position(|item| item.id == id)?;
+        let message = self.items.remove(index);
+        self.on_hold &= !self.items.is_empty();
+        Some(message)
+    }
+
+    /// The message to send now that the agent is done, unless the queue is on hold.
+    pub fn take_next(&mut self) -> Option<Queued> {
+        (!self.on_hold && !self.items.is_empty()).then(|| self.items.remove(0))
+    }
+
+    /// After a turn that was stopped or failed.
+    pub fn hold(&mut self) {
+        self.on_hold = !self.items.is_empty();
+    }
+
+    pub fn resume(&mut self) {
+        self.on_hold = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(ids: &[&str]) -> Queue {
+        let mut queue = Queue::default();
+        for id in ids {
+            queue.push(Queued {
+                id: (*id).into(),
+                text: format!("do {id}"),
+                attachments: Vec::new(),
+            });
+        }
+        queue
+    }
+
+    #[test]
+    fn one_message_goes_at_a_time_in_order() {
+        let mut queue = queue(&["a", "b", "c"]);
+        assert_eq!(queue.take_next().unwrap().id, "a");
+        assert_eq!(queue.take("c").unwrap().id, "c");
+        assert_eq!(queue.take("c"), None);
+        assert_eq!(queue.take_next().unwrap().id, "b");
+        assert_eq!(queue.take_next(), None);
+    }
+
+    #[test]
+    fn a_held_queue_waits_for_the_user() {
+        let mut queue = queue(&["a", "b"]);
+        queue.hold();
+        assert_eq!(queue.take_next(), None);
+        assert!(queue.take("a").is_some(), "the user can still take one");
+        assert!(queue.is_on_hold());
+        queue.resume();
+        assert_eq!(queue.take_next().unwrap().id, "b");
+        queue.hold();
+        assert!(!queue.is_on_hold(), "nothing to hold");
+    }
+
+    #[test]
+    fn a_saved_queue_is_read_on_hold() {
+        let json = serde_json::to_string(&queue(&["a"])).unwrap();
+        let read: Queue = serde_json::from_str(&json).unwrap();
+        assert!(read.is_on_hold());
+        assert_eq!(read.items().len(), 1);
+        let empty: Queue = serde_json::from_str("[]").unwrap();
+        assert!(!empty.is_on_hold());
+    }
+}

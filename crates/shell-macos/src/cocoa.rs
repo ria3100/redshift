@@ -66,6 +66,14 @@ pub(crate) fn on_main(work: impl FnOnce() + Send + 'static) {
     unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
 }
 
+/// Says something the user has to know. Runs a nested event loop, so hold no borrow.
+pub(crate) fn tell(mtm: MainThreadMarker, title: &str, message: &str) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.runModal();
+}
+
 /// Asks before something irreversible: Return and Esc cancel, and the button that goes on has no
 /// key. Runs a nested event loop, so hold no borrow.
 pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button: &str) -> bool {

@@ -7,7 +7,7 @@
 use std::cell::OnceCell;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
@@ -21,6 +21,7 @@ use objc2_foundation::{
 
 use crate::cocoa::{confirm, keep_when_closed};
 use crate::controller;
+use crate::publish::Step;
 use crate::swift_ui::Action;
 
 /// The app name as shown to the user (menus, window titles).
@@ -31,11 +32,13 @@ const WINDOW_MIN_SIZE: NSSize = NSSize::new(760.0, 480.0);
 const SIDEBAR_WIDTH: f64 = 280.0;
 const SIDEBAR_MIN_WIDTH: f64 = 240.0;
 const SIDEBAR_MAX_WIDTH: f64 = 420.0;
-const CHAT_MIN_WIDTH: f64 = 440.0;
+const CHAT_MIN_WIDTH: f64 = 400.0;
+const CHANGES_WIDTH: f64 = 480.0;
+const CHANGES_MIN_WIDTH: f64 = 320.0;
 
 /// Under these names macOS remembers the window's frame and the sidebar's width.
 const WINDOW_AUTOSAVE: &str = "main";
-const SPLIT_AUTOSAVE: &str = "main-split";
+const SPLIT_AUTOSAVE: &str = "main-columns";
 
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
@@ -43,7 +46,10 @@ thread_local! {
 
 struct MainWindow {
     window: Retained<NSWindow>,
+    split: Retained<NSSplitViewController>,
     sidebar: Retained<NSSplitViewItem>,
+    changes: Retained<NSSplitViewItem>,
+    changes_view: Retained<NSView>,
 }
 
 define_class!(
@@ -97,10 +103,16 @@ define_class!(
     }
 
     impl AppDelegate {
-        #[unsafe(method(newTask:))]
-        fn new_task(&self, _sender: Option<&AnyObject>) {
+        #[unsafe(method(newSession:))]
+        fn new_session(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::NewTask { project: None, bot: None });
+            controller::perform(Action::NewSession { project: None, bot: None, in_folder: false });
+        }
+
+        #[unsafe(method(newSessionInFolder:))]
+        fn new_session_in_folder(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            controller::perform(Action::NewSession { project: None, bot: None, in_folder: true });
         }
 
         #[unsafe(method(addProject:))]
@@ -115,43 +127,114 @@ define_class!(
             controller::perform(Action::NextWaiting);
         }
 
-        #[unsafe(method(stopTask:))]
-        fn stop_task(&self, _sender: Option<&AnyObject>) {
-            if let Some(task) = controller::selected_task() {
-                controller::perform(Action::Stop { task });
+        #[unsafe(method(stopSession:))]
+        fn stop_session(&self, _sender: Option<&AnyObject>) {
+            if let Some(session) = controller::selected_session() {
+                controller::perform(Action::Stop { session });
             }
         }
 
-        #[unsafe(method(deleteTask:))]
-        fn delete_task(&self, _sender: Option<&AnyObject>) {
-            if let Some(task) = controller::selected_task() {
-                controller::perform(Action::DeleteTask { task });
+        #[unsafe(method(resumeQueue:))]
+        fn resume_queue(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::ResumeQueue { session });
+        }
+
+        #[unsafe(method(attachFiles:))]
+        fn attach_files(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            on_selected(|session| Action::ChooseFiles { session });
+        }
+
+        #[unsafe(method(commitChanges:))]
+        fn commit_changes(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::Commit { session });
+        }
+
+        #[unsafe(method(pushBranch:))]
+        fn push_branch(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::Push { session });
+        }
+
+        #[unsafe(method(createPullRequest:))]
+        fn create_pull_request(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::CreatePull { session });
+        }
+
+        #[unsafe(method(fixChecks:))]
+        fn fix_checks(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::FixChecks { session });
+        }
+
+        #[unsafe(method(resolveConflicts:))]
+        fn resolve_conflicts(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::ResolveConflicts { session });
+        }
+
+        #[unsafe(method(openPullRequest:))]
+        fn open_pull_request(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::OpenPull { session });
+        }
+
+        #[unsafe(method(deleteSession:))]
+        fn delete_session(&self, _sender: Option<&AnyObject>) {
+            if let Some(session) = controller::selected_session() {
+                controller::perform(Action::DeleteSession { session });
             }
         }
 
-        #[unsafe(method(toggleTaskSidebar:))]
-        fn toggle_task_sidebar(&self, _sender: Option<&AnyObject>) {
+        #[unsafe(method(toggleSessionSidebar:))]
+        fn toggle_session_sidebar(&self, _sender: Option<&AnyObject>) {
             toggle_sidebar();
+        }
+
+        #[unsafe(method(toggleChanges:))]
+        fn toggle_changes(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            toggle_changes();
         }
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             let action = item.action();
-            let selected = controller::selected_task();
-            if action == Some(sel!(newTask:)) {
+            let selected = controller::selected_session();
+            if action == Some(sel!(newSession:)) || action == Some(sel!(newSessionInFolder:)) {
                 controller::has_projects()
             } else if action == Some(sel!(nextWaiting:)) {
                 controller::others_wait()
-            } else if action == Some(sel!(stopTask:)) {
-                selected.is_some_and(|task| controller::is_working(&task))
-            } else if action == Some(sel!(deleteTask:)) {
+            } else if action == Some(sel!(stopSession:)) {
+                selected.is_some_and(|session| controller::is_working(&session))
+            } else if action == Some(sel!(resumeQueue:)) {
+                selected.is_some_and(|session| controller::has_queue_on_hold(&session))
+            } else if action == Some(sel!(deleteSession:)) || action == Some(sel!(attachFiles:)) {
                 selected.is_some()
+            } else if let Some(step) = action.and_then(step_of) {
+                selected.is_some_and(|session| controller::can_take(&session, step))
             } else {
                 true
             }
         }
     }
 );
+
+/// What a menu item does about the branch.
+fn step_of(action: Sel) -> Option<Step> {
+    [
+        (sel!(commitChanges:), Step::Commit),
+        (sel!(pushBranch:), Step::Push),
+        (sel!(createPullRequest:), Step::CreatePull),
+        (sel!(fixChecks:), Step::FixChecks),
+        (sel!(resolveConflicts:), Step::ResolveConflicts),
+        (sel!(openPullRequest:), Step::OpenPull),
+    ]
+    .into_iter()
+    .find_map(|(selector, step)| (selector == action).then_some(step))
+}
+
+fn on_selected(action: impl FnOnce(String) -> Action) {
+    if let Some(session) = controller::selected_session() {
+        controller::perform(action(session));
+    }
+}
 
 define_class!(
     /// The sidebar and the chat are set apart by the glass alone: no line between them.
@@ -177,7 +260,7 @@ impl AppDelegate {
 }
 
 fn open_window(mtm: MainThreadMarker) {
-    let Some((sidebar, chat)) = controller::make_screens() else {
+    let Some(columns) = controller::make_screens() else {
         eprintln!("redshift: the window's screens could not be made");
         return;
     };
@@ -210,14 +293,19 @@ fn open_window(mtm: MainThreadMarker) {
     let split_view: Retained<SplitView> = unsafe { msg_send![SplitView::alloc(mtm), init] };
     split_view.setVertical(true);
     split.setSplitView(&split_view);
-    let sidebar = split_item(&sidebar, SIDEBAR_MIN_WIDTH, mtm);
+    let sidebar = split_item(&columns.sidebar, SIDEBAR_MIN_WIDTH, mtm);
     sidebar.setMaximumThickness(SIDEBAR_MAX_WIDTH);
     sidebar.setCanCollapse(true);
-    let chat = split_item(&chat, CHAT_MIN_WIDTH, mtm);
+    let chat = split_item(&columns.chat, CHAT_MIN_WIDTH, mtm);
     // The chat takes up the change when the window is resized.
     chat.setHoldingPriority(sidebar.holdingPriority() - 1.0);
     split.addSplitViewItem(&sidebar);
     split.addSplitViewItem(&chat);
+    let changes = split_item(&columns.changes, CHANGES_MIN_WIDTH, mtm);
+    changes.setCanCollapse(true);
+    changes.setHoldingPriority(sidebar.holdingPriority() - 0.5);
+    split.addSplitViewItem(&changes);
+    changes.setCollapsed(true);
     split
         .splitView()
         .setDividerStyle(objc2_app_kit::NSSplitViewDividerStyle::Thin);
@@ -239,13 +327,21 @@ fn open_window(mtm: MainThreadMarker) {
         .splitView()
         .setAutosaveName(Some(&NSString::from_str(SPLIT_AUTOSAVE)));
     window.setFrameAutosaveName(&NSString::from_str(WINDOW_AUTOSAVE));
+    // Opens closed: reading changes at every launch is for nothing if they are not looked at.
+    changes.setCollapsed(true);
     let collapsed = sidebar.isCollapsed();
     MAIN_WINDOW.with(|main| {
-        let _ = main.set(MainWindow { window, sidebar });
+        let _ = main.set(MainWindow {
+            window,
+            split,
+            sidebar,
+            changes,
+            changes_view: columns.changes,
+        });
     });
     controller::set_sidebar_shown(!collapsed);
     show_window();
-    if controller::selected_task().is_none() {
+    if controller::selected_session().is_none() {
         // Otherwise the search field takes the focus.
         MAIN_WINDOW.with(|main| {
             if let Some(main) = main.get() {
@@ -294,4 +390,35 @@ pub(crate) fn toggle_sidebar() {
     if let Some(shown) = shown {
         controller::set_sidebar_shown(shown);
     }
+}
+
+pub(crate) fn toggle_changes() {
+    let shown = MAIN_WINDOW.with(|main| Some(!main.get()?.changes.isCollapsed()));
+    if shown == Some(true) {
+        set_changes_shown(false);
+    } else {
+        show_changes();
+    }
+}
+
+/// Opens the changes panel, or reads its changes again when it is open.
+pub(crate) fn show_changes() {
+    set_changes_shown(true);
+}
+
+fn set_changes_shown(shown: bool) {
+    MAIN_WINDOW.with(|main| {
+        let Some(main) = main.get() else {
+            return;
+        };
+        if main.changes.isCollapsed() == shown {
+            main.changes.setCollapsed(!shown);
+            let split = main.split.splitView();
+            let width = main.changes_view.frame().size.width;
+            if shown && width <= CHANGES_MIN_WIDTH {
+                split.setPosition_ofDividerAtIndex(split.frame().size.width - CHANGES_WIDTH, 1);
+            }
+        }
+    });
+    controller::set_changes_shown(shown);
 }

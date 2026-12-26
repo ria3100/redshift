@@ -4,3 +4,8 @@
 
 agent-not-found = 「{ $program }」が見つかりません。Claude Code をインストールしてから、もう一度送信してください。
 agent-no-folder = プロジェクトのフォルダがありません: { $folder }
+agent-no-worktree = worktree を作成できませんでした。{ $reason }
+agent-setup-failed =
+    プロジェクトの準備コマンドが失敗しました。もう一度送信すると、このまま続けます。
+
+    { $reason }

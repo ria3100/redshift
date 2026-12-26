@@ -26,10 +26,10 @@ The parts, the values and the rules for glass are in
 | Color | Use |
 |---|---|
 | Green, orange, yellow, blue, purple | a bot's symbol |
-| Accent | besides switches and focus: the dot of a task that waits for approval |
-| Yellow | the dot of a task that works |
+| Accent | besides switches and focus: the dot of a session that waits for the user, the mark of a question and of a choice taken |
+| Yellow | the dot of a session that works |
 | Warning | the shield of an approval card |
-| Danger, success | a task that failed, a task that is done |
+| Danger, success | a session that failed, a session that is done |
 
 ## 5. SF Symbols
 

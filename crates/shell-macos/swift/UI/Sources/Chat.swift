@@ -15,16 +15,18 @@ private let endSlack: CGFloat = 24
 /// answer it.
 private let approvalDelay: Duration = .milliseconds(600)
 private let sendSide: CGFloat = 28
+/// Puts what came of a call under its name.
+private let resultInset: CGFloat = Spacing.small + (Sizing.icon + Spacing.standard) * 2
 
 @Observable
 final class ChatModel {
     private(set) var snapshot: ChatSnapshot
     /// All rows; the snapshot has only those that changed.
     private(set) var rows: [ChatRow]
-    /// Unsent text by task.
+    /// Unsent text by session.
     private var drafts: [String: String] = [:]
-    /// Opened work rows, as task and row.
-    var opened: Set<String> = []
+    /// Answers not yet given, by session and inquiry.
+    fileprivate var answers: [String: [AnswerDraft]] = [:]
 
     init(_ snapshot: ChatSnapshot) {
         self.snapshot = snapshot
@@ -37,16 +39,24 @@ final class ChatModel {
     }
 
     var draft: String {
-        get { snapshot.task.flatMap { drafts[$0.id] } ?? "" }
-        set { if let task = snapshot.task { drafts[task.id] = newValue } }
+        get { snapshot.session.flatMap { drafts[$0.id] } ?? "" }
+        set { if let session = snapshot.session { drafts[session.id] = newValue } }
+    }
+}
+
+extension ChatModel {
+    func answers(to inquiry: InquiryItem, in session: String) -> Binding<[AnswerDraft]> {
+        let key = "\(session)/\(inquiry.id)"
+        let none = Array(repeating: AnswerDraft(), count: inquiry.questions.count)
+        return Binding(get: { self.answers[key] ?? none }, set: { self.answers[key] = $0 })
     }
 }
 
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _), let .assistant(id, _, _), let .work(id, _, _), let .interrupted(id),
-             let .failed(id, _), let .turnEnd(id, _): id
+        case let .user(id, _, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+             let .failed(id, _), let .turnEnd(id, _, _): id
         }
     }
 }
@@ -54,15 +64,30 @@ extension ChatRow {
 struct ChatScreen: View {
     @Bindable var model: ChatModel
     let rust: RustBridge
+    /// Files are held over it.
+    @State private var isTarget = false
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
             VStack(spacing: 0) {
-                if let task = model.snapshot.task {
-                    Conversation(model: model, task: task, rust: rust)
-                        .id(task.id)
-                    Composer(model: model, task: task, rust: rust)
+                if let session = model.snapshot.session {
+                    VStack(spacing: 0) {
+                        Conversation(model: model, session: session, rust: rust)
+                            .id(session.id)
+                        Composer(model: model, session: session, rust: rust)
+                    }
+                    .dropDestination(for: URL.self) { urls, _ in
+                        let paths = urls.filter(\.isFileURL).map { $0.path(percentEncoded: false) }
+                        if !paths.isEmpty { rust.send(.attach(session: session.id, paths: paths)) }
+                        return !paths.isEmpty
+                    } isTargeted: { isTarget = $0 }
+                    .overlay {
+                        if isTarget {
+                            RoundedRectangle.rounded(Radius.panel).strokeBorder(ColorRole.accent, lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 } else {
                     empty
                 }
@@ -70,7 +95,7 @@ struct ChatScreen: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ColorRole.page)
             .clipShape(RoundedRectangle.rounded(Radius.panel))
-            .padding(.leading, model.snapshot.sidebarShown ? 0 : Spacing.standard)
+            .padding(.leading, model.snapshot.panels.sidebar ? 0 : Spacing.standard)
             .padding([.trailing, .bottom], Spacing.standard)
         }
         .ignoresSafeArea()
@@ -78,26 +103,34 @@ struct ChatScreen: View {
 
     private var topBar: some View {
         HStack(spacing: Spacing.standard) {
-            if !model.snapshot.sidebarShown {
+            if !model.snapshot.panels.sidebar {
                 IconButton(L10n.sidebarToggle, symbol: "sidebar.left", size: .toolbar, tooltip: L10n.sidebarToggle + " (⌃⌘S)") {
                     rust.send(.toggleSidebar)
                 }
             }
-            if let task = model.snapshot.task {
-                Monogram(text: task.monogram)
-                Text(task.title.isEmpty ? L10n.sidebarUntitled : task.title)
+            if let session = model.snapshot.session {
+                Monogram(text: session.monogram)
+                Text(session.title.isEmpty ? L10n.sidebarUntitled : session.title)
                     .textRole(.body, weight: .semibold)
                     .lineLimit(1)
-                    .help(task.title)
-                Text(task.path)
+                    .help(session.title)
+                Text(session.path)
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 0)
+            if let session = model.snapshot.session {
+                if let publish = session.publish {
+                    PublishControls(publish: publish, session: session.id, works: model.snapshot.workingSince != nil) { rust.send($0) }
+                }
+                IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
+                    rust.send(.toggleChanges)
+                }
+            }
         }
-        .padding(.leading, model.snapshot.sidebarShown ? Spacing.standard : windowButtonsWidth)
+        .padding(.leading, model.snapshot.panels.sidebar ? Spacing.standard : windowButtonsWidth)
         .padding(.trailing, Spacing.large)
         .topBar()
     }
@@ -105,8 +138,8 @@ struct ChatScreen: View {
     private var empty: some View {
         Group {
             if model.snapshot.hasProjects {
-                EmptyState(L10n.chatNoTaskTitle, symbol: "bubble.left.and.text.bubble.right", message: L10n.chatNoTaskMessage) {
-                    Button(L10n.menuNewTask) { rust.send(.newTask(project: nil, bot: nil)) }.buttonStyle(.primary)
+                EmptyState(L10n.chatNoSessionTitle, symbol: "bubble.left.and.text.bubble.right", message: L10n.chatNoSessionMessage) {
+                    Button(L10n.menuNewSession) { rust.send(.newSession(project: nil, bot: nil, inFolder: false)) }.buttonStyle(.primary)
                 }
             } else {
                 EmptyState(L10n.chatNoProjectsTitle, symbol: "folder", message: L10n.chatNoProjectsMessage) {
@@ -121,7 +154,7 @@ struct ChatScreen: View {
 /// The rows, kept at the end while they grow until the user scrolls away from it.
 private struct Conversation: View {
     let model: ChatModel
-    let task: TaskHeader
+    let session: SessionHeader
     let rust: RustBridge
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var follows = true
@@ -131,23 +164,28 @@ private struct Conversation: View {
         let snapshot = model.snapshot
         if model.rows.isEmpty, snapshot.workingSince == nil {
             EmptyState(
-                task.bot.map { L10n.chatEmptyBotTitle(bot: $0.name, project: task.project) } ?? L10n.chatEmptyTitle(project: task.project),
-                symbol: task.bot?.symbol ?? "sparkle"
+                session.bot.map { L10n.chatEmptyBotTitle(bot: $0.name, project: session.project) } ?? L10n.chatEmptyTitle(project: session.project),
+                symbol: session.bot?.symbol ?? "sparkle"
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     ForEach(model.rows, id: \.id) { row in
-                        RowView(row: row, model: model, task: task)
+                        RowView(row: row, session: session, rust: rust) { follows = false }
                     }
                     ForEach(snapshot.approvals, id: \.id) { approval in
-                        ApprovalCard(approval: approval, agent: task.bot?.name ?? task.agent) {
-                            rust.send(.decide(task: task.id, approval: approval.id, decision: $0))
+                        ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent) {
+                            rust.send(.decide(session: session.id, approval: approval.id, decision: $0))
                         }
                     }
-                    if let since = snapshot.workingSince, snapshot.approvals.isEmpty {
-                        WorkingRow(since: since)
+                    ForEach(snapshot.inquiries, id: \.id) { inquiry in
+                        QuestionCard(inquiry: inquiry, agent: session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
+                            rust.send(.answerQuestions(session: session.id, inquiry: inquiry.id, answers: $0))
+                        }
+                    }
+                    if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
+                        WorkingRow(since: since, prepares: snapshot.progress == .preparing)
                     }
                 }
                 .padding(.horizontal, Spacing.section)
@@ -190,17 +228,24 @@ private struct Conversation: View {
 
 private struct RowView: View {
     let row: ChatRow
-    let model: ChatModel
-    let task: TaskHeader
+    let session: SessionHeader
+    let rust: RustBridge
+    /// What the user opens or closes stays in place, also at the end of the conversation.
+    let stay: () -> Void
 
     var body: some View {
         switch row {
-        case let .user(_, text):
-            Text(text)
-                .textRole(.listRow)
-                .lineSpacing(Spacing.small)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+        case let .user(_, text, files):
+            VStack(alignment: .leading, spacing: Spacing.standard) {
+                if !files.isEmpty { AttachmentList(files: files) }
+                if !text.isEmpty {
+                    Text(text)
+                        .textRole(.listRow)
+                        .lineSpacing(Spacing.small)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
                 .padding(.horizontal, Spacing.medium)
                 .padding(.vertical, Spacing.standard)
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
@@ -208,8 +253,14 @@ private struct RowView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
         case let .assistant(_, text, _):
             Markdown(source: text).equatable()
-        case let .work(id, summary, entries):
-            WorkRow(summary: summary, entries: entries, isOpen: isOpen(id))
+        case let .work(id, summary, isOpen, entries):
+            WorkRow(summary: summary, entries: entries, isOpen: isOpen) {
+                stay()
+                rust.send(.openWork(session: session.id, row: id, on: !isOpen))
+            } show: { entry, full in
+                stay()
+                rust.send(.showResult(session: session.id, tool: entry, full: full))
+            }
         case .interrupted:
             note(L10n.chatInterrupted, symbol: "stop.circle")
         case let .failed(_, text):
@@ -227,8 +278,20 @@ private struct RowView: View {
             .padding(Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)
             .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
-        case let .turnEnd(_, seconds):
-            note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
+        case let .turnEnd(id, seconds, changes):
+            HStack(spacing: Spacing.medium) {
+                note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
+                if let changes {
+                    Button { rust.send(.showChanges(scope: .turn(id: id))) } label: {
+                        HStack(spacing: Spacing.standard) {
+                            Text(L10n.changesFiles(count: Int(changes.files)))
+                            LineCounts(added: changes.added, removed: changes.removed)
+                        }
+                    }
+                    .buttonStyle(.normal)
+                    .help(L10n.changesOfTurn)
+                }
+            }
         }
     }
 
@@ -237,25 +300,20 @@ private struct RowView: View {
             .textRole(.caption)
             .foregroundStyle(ColorRole.secondaryText)
     }
-
-    private func isOpen(_ id: UInt32) -> Binding<Bool> {
-        let key = "\(task.id)/\(id)"
-        return Binding(
-            get: { model.opened.contains(key) },
-            set: { if $0 { model.opened.insert(key) } else { model.opened.remove(key) } }
-        )
-    }
 }
 
 /// Tool calls in a row: a summary that opens to the calls. The one that runs shows either way.
 private struct WorkRow: View {
     let summary: String
     let entries: [WorkEntry]
-    @Binding var isOpen: Bool
+    let isOpen: Bool
+    let toggle: () -> Void
+    /// Shows all or less of what came of a call.
+    let show: (String, Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
-            Button { isOpen.toggle() } label: {
+            Button(action: toggle) {
                 HStack(spacing: Spacing.standard) {
                     Image(systemName: "checklist")
                         .accessibilityHidden(true)
@@ -271,7 +329,13 @@ private struct WorkRow: View {
             }
             .buttonStyle(.plain)
             ForEach(entries.filter { isOpen || $0.status == .running }, id: \.id) { entry in
-                WorkEntryRow(entry: entry, isFull: isOpen)
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    WorkEntryRow(entry: entry, isFull: isOpen)
+                    if let result = entry.result {
+                        WorkResultView(result: result, isFull: entry.full) { show(entry.id, $0) }
+                            .padding(.leading, resultInset)
+                    }
+                }
             }
         }
         .animation(.fade, value: isOpen)
@@ -317,6 +381,80 @@ private struct WorkEntryRow: View {
     }
 }
 
+/// What came of a call: both ends of an output, or the change to a file.
+private struct WorkResultView: View {
+    let result: WorkResult
+    let isFull: Bool
+    let show: (Bool) -> Void
+
+    var body: some View {
+        switch result {
+        case let .text(start, hidden, omitted, end):
+            framed {
+                text(start)
+                rest(hidden: hidden, omitted: omitted)
+                text(end)
+            }
+        case let .patch(hunks, hidden, omitted):
+            framed {
+                ForEach(hunks.indices, id: \.self) { index in
+                    if index > 0 { note("⋯") }
+                    ForEach(hunks[index].lines.indices, id: \.self) { DiffLine(line: hunks[index].lines[$0]) }
+                }
+                rest(hidden: hidden, omitted: omitted)
+            }
+        case let .read(first, last, total):
+            Text(total == 0 ? L10n.chatResultEmptyFile : L10n.chatResultRead(first: Int(first), last: Int(last), total: Int(total)))
+                .textRole(.caption)
+                .foregroundStyle(ColorRole.secondaryText)
+        }
+    }
+
+    private func framed(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+            if isFull { button(L10n.chatResultLess) { show(false) } }
+        }
+        .padding(.vertical, Spacing.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay { RoundedRectangle.rounded(Radius.row).stroke(Fill.border, lineWidth: 1) }
+        .clipShape(RoundedRectangle.rounded(Radius.row))
+    }
+
+    @ViewBuilder
+    private func text(_ text: String) -> some View {
+        if !text.isEmpty {
+            Text(text)
+                .codeText()
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Spacing.standard)
+        }
+    }
+
+    @ViewBuilder
+    private func rest(hidden: UInt32, omitted: UInt32) -> some View {
+        if hidden > 0 {
+            button(L10n.chatResultMore(count: Int(hidden))) { show(true) }
+        } else if omitted > 0 {
+            note(L10n.chatResultOmitted(count: Int(omitted)))
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .textRole(.caption)
+            .foregroundStyle(ColorRole.secondaryText)
+            .padding(.horizontal, Spacing.standard)
+            .padding(.vertical, Spacing.small)
+    }
+
+    private func button(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { note(title).frame(maxWidth: .infinity, alignment: .leading).background(Fill.hover).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+    }
+}
+
 extension WorkKind {
     var symbol: String {
         switch self {
@@ -331,12 +469,15 @@ extension WorkKind {
 
 private struct WorkingRow: View {
     let since: Double
+    /// Its worktree is being made; the agent has not begun.
+    let prepares: Bool
 
     var body: some View {
         TimelineView(.periodic(from: Date(timeIntervalSince1970: since), by: 1)) { context in
             HStack(spacing: Spacing.standard) {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
-                Text(L10n.chatWorking(time: spokenDuration(max(Int(context.date.timeIntervalSince1970 - since), 0))))
+                let time = spokenDuration(max(Int(context.date.timeIntervalSince1970 - since), 0))
+                Text(prepares ? L10n.chatPreparing(time: time) : L10n.chatWorking(time: time))
                     .textRole(.caption)
                     .monospacedDigit()
                     .foregroundStyle(ColorRole.secondaryText)
@@ -402,7 +543,7 @@ private struct ApprovalCard: View {
         .surface(.card, in: RoundedRectangle.rounded(Radius.floating))
         .accessibilityElement(children: .contain)
         .task {
-            try? await _Concurrency.Task.sleep(for: approvalDelay)
+            try? await Task.sleep(for: approvalDelay)
             ready = true
         }
     }
@@ -420,8 +561,13 @@ private struct ApprovalCard: View {
 
 private struct Composer: View {
     @Bindable var model: ChatModel
-    let task: TaskHeader
+    let session: SessionHeader
     let rust: RustBridge
+    @State private var editor = MessageEditor()
+    @State private var typed: Completing?
+    /// What the user closed the list for.
+    @State private var closed: Completing?
+    @State private var highlighted = 0
 
     var body: some View {
         let snapshot = model.snapshot
@@ -437,23 +583,52 @@ private struct Composer: View {
                 .buttonStyle(.normal)
                 .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
             }
-            VStack(spacing: Spacing.medium) {
+            VStack(alignment: .leading, spacing: Spacing.medium) {
+                if !snapshot.queue.isEmpty { queue }
+                if snapshot.comments > 0 { comments }
+                if !snapshot.attachments.isEmpty {
+                    AttachmentList(files: snapshot.attachments) {
+                        rust.send(.removeAttachment(session: session.id, path: $0.path))
+                    }
+                }
                 HStack(alignment: .bottom, spacing: Spacing.standard) {
                     input
+                    if snapshot.workingSince != nil, !isBlank { sendMenu }
                     sendButton
                 }
                 bar
             }
             .padding(Spacing.medium)
             .surface(.field, in: RoundedRectangle.rounded(Radius.floating))
+            .overlay(alignment: .topLeading) {
+                if !completions.isEmpty {
+                    // Above the field: no height of its own, so it grows upward.
+                    completionList.frame(height: 0, alignment: .bottom).offset(y: -Spacing.standard)
+                }
+            }
         }
+        .onChange(of: typed) {
+            highlighted = 0
+            if typed != closed { closed = nil }
+            rust.send(.complete(session: session.id, of: typed))
+        }
+        .onChange(of: session.id) { typed = nil }
         .padding(.horizontal, Spacing.section)
         .padding(.bottom, Spacing.large)
         .frame(maxWidth: columnWidth)
     }
 
     private var input: some View {
-        MessageInput(text: $model.draft, label: placeholder, focus: task.id, onSubmit: send)
+        MessageInput(text: $model.draft, label: placeholder, focus: session.id, editor: editor, onSubmit: send, onSubmitLater: sendLater) {
+            typed = $0
+        } onKey: {
+            press($0)
+        } onFiles: {
+            rust.send(.attach(session: session.id, paths: $0))
+        } onImage: {
+            rust.send(.attachImage(session: session.id, data: $0.base64EncodedString()))
+        }
+
             .overlay(alignment: .topLeading) {
                 if model.draft.isEmpty {
                     Text(placeholder)
@@ -467,13 +642,109 @@ private struct Composer: View {
             .padding(.vertical, Spacing.small)
     }
 
+    /// What fits what is typed. It may lag behind by a letter; what is shown is what a key takes.
+    private var completions: [CompletionItem] {
+        guard let typed, typed != closed, let list = model.snapshot.completion else { return [] }
+        switch (typed, list.of) {
+        case (.file, .file), (.command, .command): return list.items
+        default: return []
+        }
+    }
+
+    private var completionList: some View {
+        let items = completions.map(Completion.init)
+        return FloatingList(items, highlighted: highlighted) { completion, isHighlighted in
+            let item = completion.item
+            ListRow(
+                item.title, symbol: completion.symbol, detail: item.detail,
+                label: item.detail.isEmpty ? item.title : item.title + ", " + item.detail,
+                isSelected: isHighlighted, tooltip: item.detail.isEmpty ? item.title : item.detail
+            ) { editor.complete(with: item.insert) }
+        }
+    }
+
+    private func press(_ key: CompletionKey) -> Bool {
+        let items = completions
+        guard !items.isEmpty else { return false }
+        let current = min(highlighted, items.count - 1)
+        switch key {
+        case .up: highlight((current + items.count - 1) % items.count, of: items)
+        case .down: highlight((current + 1) % items.count, of: items)
+        case .close: closed = typed
+        case .accept: editor.complete(with: items[current].insert)
+        case .submit:
+            // It is written out already.
+            if editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
+            editor.complete(with: items[current].insert)
+        }
+        return true
+    }
+
+    private func highlight(_ index: Int, of items: [CompletionItem]) {
+        highlighted = index
+        AccessibilityNotification.Announcement(items[index].title).post()
+    }
+
     private var placeholder: String {
         if !model.snapshot.approvals.isEmpty { return L10n.chatPlaceholderApproval }
+        if !model.snapshot.inquiries.isEmpty { return L10n.chatPlaceholderQuestion }
         return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking
     }
 
+    /// There is nothing to send.
     private var isBlank: Bool {
-        model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.snapshot.comments == 0 && model.snapshot.attachments.isEmpty && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The comments on the changes that go with the message.
+    private var comments: some View {
+        HStack(spacing: Spacing.small) {
+            Button { if !model.snapshot.panels.changes { rust.send(.toggleChanges) } } label: {
+                Label(L10n.changesComments(count: Int(model.snapshot.comments)), systemImage: "text.bubble")
+            }
+            .buttonStyle(.plain)
+            IconButton(L10n.changesCommentsRemove, symbol: "xmark") { rust.send(.deleteComments(session: session.id)) }
+        }
+        .textRole(.caption)
+        .padding(.leading, Spacing.standard)
+        .background(Fill.hover, in: RoundedRectangle.rounded(Radius.row))
+    }
+
+    private var queue: some View {
+        QueueList(items: model.snapshot.queue, isOnHold: model.snapshot.queueOnHold) {
+            rust.send(.sendQueued(session: session.id, id: $0.id))
+        } edit: {
+            model.draft = [model.draft, $0.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            rust.send(.editQueued(session: session.id, id: $0.id))
+        } remove: {
+            rust.send(.removeQueued(session: session.id, id: $0.id))
+        } resume: {
+            rust.send(.resumeQueue(session: session.id))
+        }
+    }
+
+    private var sendMenu: some View {
+        Menu {
+            Button(action: send) {
+                Text(L10n.queueSendNow)
+                Text(verbatim: "↩")
+            }
+            Button(action: sendLater) {
+                Text(L10n.queueSendLater)
+                Text(verbatim: "⌘↩")
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .foregroundStyle(ColorRole.secondaryText)
+                .frame(width: Sizing.iconButton, height: sendSide)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(L10n.queueOptions)
+        .accessibilityLabel(L10n.queueOptions)
     }
 
     /// Stops a working agent, unless there is text to send it.
@@ -481,7 +752,7 @@ private struct Composer: View {
         let stops = model.snapshot.workingSince != nil && isBlank
         let label = stops ? L10n.chatStop : L10n.chatSend
         return Button {
-            if stops { rust.send(.stop(task: task.id)) } else { send() }
+            if stops { rust.send(.stop(session: session.id)) } else { send() }
         } label: {
             Image(systemName: stops ? "stop.fill" : "arrow.up")
                 .font(TextRole.body.font(.semibold))
@@ -498,7 +769,10 @@ private struct Composer: View {
 
     private var bar: some View {
         HStack(spacing: Spacing.large) {
-            if let branch = task.branch {
+            IconButton(L10n.attachChoose, symbol: "paperclip") { rust.send(.chooseFiles(session: session.id)) }
+            if session.canChoosePlace {
+                placeMenu
+            } else if let branch = session.branch {
                 Label(branch, systemImage: "arrow.triangle.branch")
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -506,24 +780,46 @@ private struct Composer: View {
             }
             modeMenu
             Spacer(minLength: 0)
-            AgentChip(agent: task.agent, bot: task.bot)
+            AgentChip(agent: session.agent, bot: session.bot)
             modelMenu
         }
         .textRole(.caption)
         .foregroundStyle(ColorRole.secondaryText)
     }
 
+    /// Where the session will work; it is settled when the session begins.
+    private var placeMenu: some View {
+        let inFolder = session.place == .folder
+        return Menu {
+            Toggle(isOn: Binding(get: { !inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: false)) })) {
+                Text(L10n.placeWorktree)
+                Text(L10n.placeWorktreeDetail(branch: session.branch ?? ""))
+            }
+            Toggle(isOn: Binding(get: { inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: true)) })) {
+                Text(L10n.placeFolder)
+                Text(L10n.placeFolderDetail)
+            }
+        } label: {
+            Label(inFolder ? L10n.placeFolder : L10n.placeWorktree, systemImage: inFolder ? "folder" : "arrow.triangle.branch")
+                .foregroundStyle(ColorRole.secondaryText)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L10n.placeTitle)
+    }
+
     private var modeMenu: some View {
         Menu {
             ForEach([AgentMode.ask, .acceptEdits, .auto, .full], id: \.self) { mode in
-                Toggle(isOn: Binding(get: { task.mode == mode }, set: { _ in rust.send(.setMode(task: task.id, mode: mode)) })) {
+                Toggle(isOn: Binding(get: { session.mode == mode }, set: { _ in rust.send(.setMode(session: session.id, mode: mode)) })) {
                     Text(mode.title)
                     Text(mode.detail)
                 }
             }
         } label: {
-            Label(task.mode.title, systemImage: task.mode == .full ? "exclamationmark.shield" : "checkmark.shield")
-                .foregroundStyle(task.mode == .full ? ColorRole.warning : ColorRole.secondaryText)
+            Label(session.mode.title, systemImage: session.mode == .full ? "exclamationmark.shield" : "checkmark.shield")
+                .foregroundStyle(session.mode == .full ? ColorRole.warning : ColorRole.secondaryText)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -533,13 +829,13 @@ private struct Composer: View {
 
     private var modelMenu: some View {
         Menu {
-            Picker(L10n.modelTitle, selection: Binding(get: { task.model }, set: { rust.send(.setModel(task: task.id, model: $0)) })) {
+            Picker(L10n.modelTitle, selection: Binding(get: { session.model }, set: { rust.send(.setModel(session: session.id, model: $0)) })) {
                 Text(L10n.modelDefault).tag(String?.none)
-                ForEach(task.models, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+                ForEach(session.models, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
             }
             .pickerStyle(.inline)
         } label: {
-            Text(task.models.first { $0.id == task.model }?.name ?? L10n.modelDefault)
+            Text(session.models.first { $0.id == session.model }?.name ?? L10n.modelDefault)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -547,10 +843,27 @@ private struct Composer: View {
         .help(L10n.modelTitle)
     }
 
+    private func sendLater() {
+        guard !isBlank else { return }
+        rust.send(.queue(session: session.id, text: model.draft))
+        model.draft = ""
+    }
+
     private func send() {
         guard !isBlank else { return }
-        rust.send(.send(task: task.id, text: model.draft))
+        rust.send(.send(session: session.id, text: model.draft))
         model.draft = ""
+    }
+}
+
+private struct Completion: Identifiable {
+    let item: CompletionItem
+
+    var id: String { item.insert }
+
+    var symbol: String {
+        if item.insert.hasPrefix("/") { return "command" }
+        return item.isFolder ? "folder" : "doc"
     }
 }
 

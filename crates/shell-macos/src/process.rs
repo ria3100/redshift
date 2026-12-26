@@ -8,13 +8,14 @@
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use redshift_agent::claude;
 
 use crate::cocoa::on_main;
 
-/// Bytes at the end of the error output shown when a process fails.
+/// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;
 
 /// What a process reports, on the main thread.
@@ -39,7 +40,8 @@ struct Shared {
 
 /// A process, from before it starts. Dropping it stops the process.
 pub(crate) struct Process {
-    stdin: Option<ChildStdin>,
+    /// To the thread that writes: a large line would keep the caller waiting.
+    lines: Option<Sender<String>>,
     /// Lines written before it started.
     waiting: Vec<String>,
     shared: Arc<Mutex<Shared>>,
@@ -60,26 +62,41 @@ impl Process {
                 on_main(move || report(Report::Exited(reason)));
             })?;
         Ok(Self {
-            stdin: None,
+            lines: None,
             waiting: Vec::new(),
             shared,
         })
     }
 
-    pub(crate) fn started(&mut self, stdin: ChildStdin) {
-        self.stdin = Some(stdin);
+    pub(crate) fn started(&mut self, mut stdin: ChildStdin) {
+        let (lines, received) = channel::<String>();
+        let writer = std::thread::Builder::new()
+            .name("agent-input".into())
+            .spawn(move || {
+                for line in received {
+                    // A failure means the process is gone, which is reported on its own.
+                    if writeln!(stdin, "{line}")
+                        .and_then(|()| stdin.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        if let Err(error) = writer {
+            eprintln!("redshift: could not start a thread: {error}");
+        }
+        self.lines = Some(lines);
         let waiting = std::mem::take(&mut self.waiting);
         self.write(waiting);
     }
 
     pub(crate) fn write(&mut self, lines: impl IntoIterator<Item = String>) {
-        match &mut self.stdin {
-            Some(stdin) => {
+        match &self.lines {
+            Some(sender) => {
                 for line in lines {
-                    // A failure means the process is gone, which is reported on its own.
-                    let _ = writeln!(stdin, "{line}");
+                    let _ = sender.send(line);
                 }
-                let _ = stdin.flush();
             }
             None => self.waiting.extend(lines),
         }
@@ -168,14 +185,18 @@ fn run(
     }
 }
 
-fn error_tail(log: &Path) -> String {
-    let bytes = std::fs::read(log).unwrap_or_default();
+pub(crate) fn error_tail(log: &Path) -> String {
+    tail_of(&std::fs::read(log).unwrap_or_default())
+}
+
+/// The part of an error output that is shown.
+pub(crate) fn tail_of(bytes: &[u8]) -> String {
     let tail = &bytes[bytes.len().saturating_sub(ERROR_TAIL)..];
     String::from_utf8_lossy(tail).trim().to_owned()
 }
 
 /// The login shell's PATH: an app opened from the Finder gets only the system's.
-fn login_path() -> Option<String> {
+pub(crate) fn login_path() -> Option<String> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
     PATH.get_or_init(|| {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
@@ -192,7 +213,7 @@ fn login_path() -> Option<String> {
 }
 
 /// Searches the login shell's PATH and common install locations.
-fn find_program(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     let home = crate::profile::home();
     let path = login_path()
         .or_else(|| std::env::var("PATH").ok())

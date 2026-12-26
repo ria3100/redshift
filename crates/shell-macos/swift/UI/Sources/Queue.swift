@@ -1,0 +1,69 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import DesignSystem
+import SwiftUI
+
+/// Rows shown before the list scrolls.
+private let maxRows = 4
+
+/// The messages that wait until the agent is done, in the order they will be sent.
+struct QueueList: View {
+    let items: [QueuedItem]
+    let isOnHold: Bool
+    let sendNow: (QueuedItem) -> Void
+    let edit: (QueuedItem) -> Void
+    let remove: (QueuedItem) -> Void
+    let resume: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.standard) {
+                Image(systemName: isOnHold ? "pause.circle" : "clock")
+                    .frame(width: Sizing.icon)
+                    .accessibilityHidden(true)
+                Text(isOnHold ? L10n.queueOnHold : L10n.queueWaiting)
+                Spacer(minLength: 0)
+                if isOnHold {
+                    Button(L10n.queueResume, action: resume).buttonStyle(.normal)
+                }
+            }
+            .textRole(.caption)
+            .foregroundStyle(ColorRole.secondaryText)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(items, id: \.id) { row($0) }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: CGFloat(min(items.count, maxRows)) * Sizing.row)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func row(_ item: QueuedItem) -> some View {
+        HStack(spacing: Spacing.small) {
+            Text(title(item))
+                .textRole(.body)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(([item.text] + item.files).filter { !$0.isEmpty }.joined(separator: "\n"))
+            if !item.files.isEmpty {
+                Image(systemName: "paperclip")
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .accessibilityLabel(item.files.joined(separator: ", "))
+            }
+            Spacer(minLength: Spacing.standard)
+            IconButton(L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) }
+            IconButton(L10n.queueEdit, symbol: "pencil") { edit(item) }
+            IconButton(L10n.queueRemove, symbol: "xmark") { remove(item) }
+        }
+        .frame(height: Sizing.row)
+    }
+
+    private func title(_ item: QueuedItem) -> String {
+        let line = item.text.split(whereSeparator: \.isNewline).first.map(String.init)
+        return line ?? item.files.joined(separator: ", ")
+    }
+}

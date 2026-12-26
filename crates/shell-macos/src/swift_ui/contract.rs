@@ -231,13 +231,15 @@ contract! {
         tint: BotTint,
     }
 
-    struct TaskItem {
+    struct SessionItem {
         id: String,
         /// Empty until the first message.
         title: String,
-        status: TaskStatus,
+        status: SessionStatus,
         /// What the agent asks to do, while it waits.
         waiting_for: Option<String>,
+        /// What the agent asks the user, while it waits.
+        question: Option<String>,
         branch: Option<String>,
         /// Seconds since 1970.
         updated_at: f64,
@@ -252,7 +254,9 @@ contract! {
         /// Abbreviated with a tilde.
         path: String,
         expanded: bool,
-        tasks: Vec<TaskItem>,
+        /// The command that prepares a new worktree.
+        setup: String,
+        sessions: Vec<SessionItem>,
     }
 
     struct SidebarSnapshot {
@@ -266,19 +270,42 @@ contract! {
         name: String,
     }
 
-    struct TaskHeader {
+    /// How far the session's work has come on its way to GitHub.
+    struct PublishItem {
+        uncommitted: u32,
+        unpushed: u32,
+        can_push: bool,
+        can_create_pull: bool,
+        pushing: bool,
+        pull: Option<PullItem>,
+    }
+
+    struct PullItem {
+        number: u32,
+        title: String,
+        state: PullState,
+        checks: ChecksState,
+        conflicts: bool,
+    }
+
+    struct SessionHeader {
         id: String,
         title: String,
         project: String,
         monogram: String,
         path: String,
         branch: Option<String>,
+        place: SessionPlace,
+        /// The session has not begun, so the user can still choose the place.
+        can_choose_place: bool,
         agent: String,
         bot: Option<BotItem>,
         mode: AgentMode,
         /// `None` is the agent's default.
         model: Option<String>,
         models: Vec<ModelItem>,
+        /// `None` when there is nothing to publish from.
+        publish: Option<PublishItem>,
     }
 
     struct WorkEntry {
@@ -287,6 +314,10 @@ contract! {
         name: String,
         detail: String,
         status: WorkStatus,
+        /// Only in an open row, and only if something was kept.
+        result: Option<WorkResult>,
+        /// All of `result` is shown because the user asked for it.
+        full: bool,
     }
 
     struct ApprovalItem {
@@ -300,25 +331,150 @@ contract! {
         session_scope: Vec<String>,
     }
 
-    /// The chat of the selected task. The first `keep` rows are those the screen already has for
-    /// this task; `rows` follow them.
+    struct InquiryItem {
+        id: String,
+        questions: Vec<QuestionItem>,
+    }
+
+    struct QuestionItem {
+        text: String,
+        header: String,
+        choices: Vec<ChoiceItem>,
+        /// Several choices can be taken.
+        multiple: bool,
+    }
+
+    struct ChoiceItem {
+        label: String,
+        detail: String,
+    }
+
+    /// A message that waits until the agent is done.
+    struct QueuedItem {
+        id: String,
+        text: String,
+        /// Names of its attachments.
+        files: Vec<String>,
+    }
+
+    struct AttachmentItem {
+        name: String,
+        path: String,
+        is_image: bool,
+    }
+
+    /// What the user may mean by what is typed.
+    struct CompletionList {
+        of: Completing,
+        items: Vec<CompletionItem>,
+    }
+
+    struct CompletionItem {
+        /// What takes the place of what is typed.
+        insert: String,
+        title: String,
+        detail: String,
+        is_folder: bool,
+    }
+
+    struct QuestionAnswer {
+        /// Indices of the choices taken.
+        choices: Vec<u32>,
+        /// The user's own words; empty if there are none.
+        own: String,
+    }
+
+    /// The chat of the selected session. The first `keep` rows are those the screen already has for
+    /// this session; `rows` follow them.
     struct ChatSnapshot {
         has_projects: bool,
-        task: Option<TaskHeader>,
+        session: Option<SessionHeader>,
         keep: u32,
         rows: Vec<ChatRow>,
         approvals: Vec<ApprovalItem>,
+        inquiries: Vec<InquiryItem>,
         /// Seconds since 1970, while the agent works.
         working_since: Option<f64>,
-        /// Other tasks that need the user.
+        /// Other sessions that need the user.
         others_waiting: u32,
-        sidebar_shown: bool,
+        /// Comments on the changes that go with the next message.
+        comments: u32,
+        /// Files that go with the next message.
+        attachments: Vec<AttachmentItem>,
+        completion: Option<CompletionList>,
+        queue: Vec<QueuedItem>,
+        /// The queue goes on only when the user says so.
+        queue_on_hold: bool,
+        progress: SessionProgress,
+        panels: Panels,
+    }
+
+    /// The parts of the window beside the chat that are open.
+    struct Panels {
+        sidebar: bool,
+        changes: bool,
+    }
+
+    struct ChangeCounts {
+        files: u32,
+        added: u32,
+        removed: u32,
+    }
+
+    struct LineItem {
+        kind: LineChange,
+        old: Option<u32>,
+        new: Option<u32>,
+        text: String,
+    }
+
+    struct HunkItem {
+        context: String,
+        lines: Vec<LineItem>,
+    }
+
+    struct FileItem {
+        path: String,
+        old_path: Option<String>,
+        change: FileChange,
+        added: u32,
+        removed: u32,
+        binary: bool,
+        /// Not all lines are in `hunks`.
+        cut: bool,
+        hunks: Vec<HunkItem>,
+    }
+
+    struct CommentItem {
+        id: String,
+        path: String,
+        side: LineSide,
+        first: u32,
+        last: u32,
+        text: String,
+    }
+
+    /// What changed where the selected session works.
+    struct ChangesSnapshot {
+        session: Option<String>,
+        scope: ChangesScope,
+        /// The branch that `ChangesScope::Branch` compares with, if known.
+        base: Option<String>,
+        /// The last turn that changed something.
+        last_turn: Option<u32>,
+        state: ChangesState,
+        files: Vec<FileItem>,
+        comments: Vec<CommentItem>,
     }
     }
     enums {
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum TaskStatus { NeedsApproval, Working, Failed, Done, Idle }
+    enum SessionStatus { NeedsApproval, Working, Failed, Done, Idle }
+
+    enum PullState { Draft, Open, Merged, Closed }
+
+    enum ChecksState { None, Pending, Passed, Failed }
 
     enum AgentMode { Ask, AcceptEdits, Auto, Full }
 
@@ -327,13 +483,45 @@ contract! {
     enum WorkStatus { Running, Done, Failed }
 
     enum ChatRow {
-        User { id: u32, text: String },
+        User { id: u32, text: String, attachments: Vec<AttachmentItem> },
         Assistant { id: u32, text: String, streaming: bool },
-        Work { id: u32, summary: String, entries: Vec<WorkEntry> },
+        Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
         Failed { id: u32, text: String },
-        TurnEnd { id: u32, seconds: u32 },
+        TurnEnd { id: u32, seconds: u32, changes: Option<ChangeCounts> },
     }
+
+    /// `hidden` lines are shown on request; `omitted` ones were not kept.
+    enum WorkResult {
+        Text { start: String, hidden: u32, omitted: u32, end: String },
+        Patch { hunks: Vec<HunkItem>, hidden: u32, omitted: u32 },
+        Read { first: u32, last: u32, total: u32 },
+    }
+
+    /// What is being typed: a file after `@`, or a command after `/`.
+    enum Completing { File { text: String }, Command { text: String } }
+
+    enum SessionPlace { Folder, NewWorktree, Worktree }
+
+    /// What a session that works is at.
+    enum SessionProgress { Agent, Preparing }
+
+    enum FileChange { Added, Modified, Deleted, Renamed }
+
+    enum LineChange { Same, Added, Removed }
+
+    enum LineSide { Old, New }
+
+    enum ChangesScope {
+        /// Since the last commit.
+        Uncommitted,
+        /// Since the branch left its base, committed or not.
+        Branch,
+        /// In the turn that ended at row `id`.
+        Turn { id: u32 },
+    }
+
+    enum ChangesState { NoSession, Loading, Ready, NoRepository, NoBase, Failed { text: String } }
 
     enum Decision { Allow, AllowForSession, Deny }
 
@@ -343,19 +531,58 @@ contract! {
         RemoveProject { project: String },
         RevealProject { project: String },
         SetExpanded { project: String, on: bool },
-        SelectTask { task: String },
+        SelectSession { session: String },
         /// In the current project without `project`.
-        NewTask { project: Option<String>, bot: Option<String> },
-        DeleteTask { task: String },
+        NewSession { project: Option<String>, bot: Option<String>, in_folder: bool },
+        DeleteSession { session: String },
         /// A new bot without `id`.
         SaveBot { id: Option<String>, name: String, instructions: String, symbol: String, tint: BotTint },
         DeleteBot { bot: String },
-        /// While an approval waits, denies it with the text.
-        Send { task: String, text: String },
-        Stop { task: String },
-        Decide { task: String, approval: String, decision: Decision },
-        SetModel { task: String, model: Option<String> },
-        SetMode { task: String, mode: AgentMode },
+        /// While an approval or questions wait, the text is said instead of answering them.
+        Send { session: String, text: String },
+        /// Sends the text when the agent is done with what it does and what was queued before.
+        Queue { session: String, text: String },
+        /// Sends a queued message now.
+        SendQueued { session: String, id: String },
+        /// Takes a queued message back; the screen has its text.
+        EditQueued { session: String, id: String },
+        RemoveQueued { session: String, id: String },
+        ResumeQueue { session: String },
+        Stop { session: String },
+        /// Shows or hides the tool calls of a row.
+        OpenWork { session: String, row: u32, on: bool },
+        /// Shows all or only the ends of what came of a tool call.
+        ShowResult { session: String, tool: String, full: bool },
+        Decide { session: String, approval: String, decision: Decision },
+        /// Asks for `completion`; without `of`, ends it.
+        Complete { session: String, of: Option<Completing> },
+        /// Lets the user choose files.
+        ChooseFiles { session: String },
+        Attach { session: String, paths: Vec<String> },
+        /// An image from the pasteboard, in Base64.
+        AttachImage { session: String, data: String },
+        RemoveAttachment { session: String, path: String },
+        /// Without `answers`, closes the questions.
+        AnswerQuestions { session: String, inquiry: String, answers: Option<Vec<QuestionAnswer>> },
+        SetModel { session: String, model: Option<String> },
+        SetMode { session: String, mode: AgentMode },
+        /// Before the session begins.
+        SetPlace { session: String, in_folder: bool },
+        SetSetup { project: String, command: String },
+        /// Asks the agent to commit, and so on.
+        Commit { session: String },
+        CreatePull { session: String },
+        FixChecks { session: String },
+        ResolveConflicts { session: String },
+        Push { session: String },
+        /// In the browser.
+        OpenPull { session: String },
+        ToggleChanges,
+        ShowChanges { scope: ChangesScope },
+        /// A new comment without `id`.
+        SaveComment { session: String, id: Option<String>, path: String, side: LineSide, first: u32, last: u32, text: String },
+        DeleteComment { session: String, id: String },
+        DeleteComments { session: String },
         NextWaiting,
         ToggleSidebar,
     }
@@ -375,13 +602,18 @@ mod tests {
 
     #[test]
     fn actions_are_tagged_like_the_swift_coder() {
-        let action = Action::NewTask {
+        let action = Action::NewSession {
             project: None,
             bot: Some("b".into()),
+            in_folder: false,
         };
         let json = serde_json::to_string(&action).unwrap();
-        assert_eq!(json, r#"{"type":"newTask","project":null,"bot":"b"}"#);
-        let parsed: Action = serde_json::from_str(r#"{"type":"newTask","bot":"b"}"#).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"newSession","project":null,"bot":"b","inFolder":false}"#
+        );
+        let parsed: Action =
+            serde_json::from_str(r#"{"type":"newSession","bot":"b","inFolder":false}"#).unwrap();
         assert_eq!(parsed, action, "Swift leaves out what is nil");
     }
 

@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Git through its command line: a worktree for each session, and what changed between two states
+//! of a folder. Every call blocks, so run them off the main thread.
+
+mod diff;
+mod name;
+mod repository;
+
+pub use diff::{Change, DiffLine, FileDiff, Hunk, LineKind};
+pub use name::{branch_name, chance_name, folder_name};
+pub use repository::{
+    Destination, Known, Left, Made, NewWorktree, Publication, PullBranch, Repository, Start, Stats,
+};

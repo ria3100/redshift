@@ -1,0 +1,494 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Git work of the sessions, each on a thread of its own: getting a session's folder ready before a
+//! turn, recording what a turn changed, and removing worktrees.
+
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::io::{Read as _, Write as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use redshift_agent::Event;
+use redshift_agent::claude::{self, Claude};
+use redshift_core::completion::with_folders;
+use redshift_core::text::visible;
+use redshift_core::timeline::TurnChanges;
+use redshift_core::workspace::{Place, Worktree, title_of};
+use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name};
+
+use crate::cocoa::on_main;
+use crate::process::{error_tail, find_program, login_path};
+
+/// A branch is named by the first message after this long without an answer.
+const NAMING_LIMIT: Duration = Duration::from_secs(15);
+const LISTING_LIMIT: Duration = Duration::from_secs(15);
+/// Files that can be named in a message.
+const MAX_FILES: usize = 50_000;
+/// Files and folders looked at in a folder that is no repository.
+const MAX_WALKED: usize = 10_000;
+const POLL: Duration = Duration::from_millis(50);
+/// Bytes of the first message that a branch is named by.
+const NAMING_INPUT: usize = 4000;
+
+/// Git for `folder`, if Git is installed. Asks the login shell for its PATH the first time.
+pub(crate) fn repository(folder: &Path) -> Option<Repository> {
+    Some(Repository::new(
+        find_program("git")?,
+        login_path(),
+        folder.to_path_buf(),
+    ))
+}
+
+fn spawn(work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = std::thread::Builder::new()
+        .name("session-work".into())
+        .spawn(work)
+    {
+        eprintln!("redshift: could not start a thread: {error}");
+    }
+}
+
+/// What a session needs before its agent hears the first message of a turn.
+pub(crate) struct Preparation {
+    pub(crate) project: PathBuf,
+    pub(crate) project_name: String,
+    /// Where the session works now.
+    pub(crate) folder: PathBuf,
+    /// Make a worktree for a session that begins with this message.
+    pub(crate) worktree_for: Option<String>,
+    pub(crate) setup: String,
+    pub(crate) log: PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct Prepared {
+    /// Where the session works from now on, if that changed.
+    pub(crate) place: Option<Place>,
+    /// The tree of the folder before the turn.
+    pub(crate) before: Option<String>,
+    /// What to call the session.
+    pub(crate) title: Option<String>,
+    /// Why the turn cannot begin.
+    pub(crate) problem: Option<String>,
+}
+
+#[derive(Default)]
+struct Running {
+    /// Leads a process group of its own.
+    child: Option<Child>,
+    stopped: bool,
+}
+
+/// A preparation under way. Dropping it stops what it runs.
+pub(crate) struct Preparing {
+    pub(crate) serial: u64,
+    running: Arc<Mutex<Running>>,
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        let mut running = lock(&self.running);
+        running.stopped = true;
+        if let Some(child) = &running.child {
+            terminate_group(child);
+        }
+    }
+}
+
+fn lock(running: &Mutex<Running>) -> std::sync::MutexGuard<'_, Running> {
+    running.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn terminate_group(child: &Child) {
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: A plain system call. The child leads its group and was not waited for, so the
+        // ID is still its own.
+        unsafe { libc::killpg(group, libc::SIGTERM) };
+    }
+}
+
+/// `report` runs on the main thread, also after the preparation was dropped.
+pub(crate) fn prepare(
+    serial: u64,
+    preparation: Preparation,
+    report: impl FnOnce(Prepared) + Send + 'static,
+) -> Preparing {
+    let running = Arc::new(Mutex::new(Running::default()));
+    let theirs = running.clone();
+    spawn(move || {
+        let prepared = run(&preparation, &theirs);
+        on_main(move || report(prepared));
+    });
+    Preparing { serial, running }
+}
+
+fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
+    let Some(repository) = repository(&preparation.folder) else {
+        // Without Git there is nothing to prepare.
+        return Prepared {
+            place: preparation.worktree_for.is_some().then_some(Place::Folder),
+            ..Prepared::default()
+        };
+    };
+    let Some(message) = &preparation.worktree_for else {
+        return Prepared {
+            before: before(&repository),
+            ..Prepared::default()
+        };
+    };
+    if !repository.has_commit() {
+        return Prepared {
+            place: Some(Place::Folder),
+            before: before(&repository),
+            ..Prepared::default()
+        };
+    }
+    let (name, title) = names_for(message, running);
+    let parent = crate::profile::worktrees().join(folder_name(&preparation.project_name));
+    let made = match repository.add_worktree(&parent, &name) {
+        Ok(made) => made,
+        Err(error) => {
+            return Prepared {
+                title,
+                problem: Some(tr!("agent-no-worktree", reason = error.to_string())),
+                ..Prepared::default()
+            };
+        }
+    };
+    let problem = set_up(preparation, &made.folder, running).err();
+    Prepared {
+        before: before(&repository.at(&made.folder)),
+        place: Some(Place::Worktree(Worktree {
+            root: made.root,
+            folder: made.folder,
+            branch: made.branch,
+            base: made.base,
+            base_branch: made.base_branch,
+        })),
+        title,
+        problem,
+    }
+}
+
+fn before(repository: &Repository) -> Option<String> {
+    repository
+        .is_repository()
+        .then(|| repository.snapshot().ok())
+        .flatten()
+}
+
+/// Runs the project's setup command in the user's login shell.
+fn set_up(
+    preparation: &Preparation,
+    folder: &Path,
+    running: &Mutex<Running>,
+) -> Result<(), String> {
+    if preparation.setup.is_empty() {
+        return Ok(());
+    }
+    let failed = |reason: String| tr!("agent-setup-failed", reason = reason);
+    let log = std::fs::File::create(&preparation.log).map_err(|error| failed(error.to_string()))?;
+    let output = log.try_clone().map_err(|error| failed(error.to_string()))?;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let mut command = Command::new(shell);
+    command
+        .args(["-l", "-c", &preparation.setup])
+        .current_dir(folder)
+        .env("REDSHIFT_PROJECT", &preparation.project)
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(log);
+    match wait(&mut command, running, None, |_| {}) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(failed(error_tail(&preparation.log))),
+        Err(error) => Err(failed(error.to_string())),
+    }
+}
+
+/// Runs `command` in a process group of its own, so that all it starts can be stopped. Returns
+/// whether it succeeded.
+fn wait(
+    command: &mut Command,
+    running: &Mutex<Running>,
+    limit: Option<Duration>,
+    started: impl FnOnce(&mut Child),
+) -> std::io::Result<bool> {
+    let began = Instant::now();
+    {
+        let mut running = lock(running);
+        if running.stopped {
+            return Ok(false);
+        }
+        let mut child = command.process_group(0).spawn()?;
+        started(&mut child);
+        running.child = Some(child);
+    }
+    loop {
+        {
+            let mut running = lock(running);
+            let Some(child) = &mut running.child else {
+                return Ok(false);
+            };
+            if let Some(status) = child.try_wait()? {
+                running.child = None;
+                return Ok(status.success());
+            }
+            if limit.is_some_and(|limit| began.elapsed() > limit) {
+                terminate_group(child);
+            }
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// A branch name for the work that `message` asks for, and a title if the agent gave one.
+fn names_for(message: &str, running: &Mutex<Running>) -> (String, Option<String>) {
+    let answer = ask_for_names(message, running).unwrap_or_default();
+    let (branch, title) = names_in(&answer);
+    let branch = branch
+        .or_else(|| branch_name(message.lines().next().unwrap_or_default()))
+        .unwrap_or_else(chance_name);
+    (branch, title)
+}
+
+/// The branch name and the title in the agent's answer: a line each.
+fn names_in(answer: &str) -> (Option<String>, Option<String>) {
+    let mut lines = answer
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    // A sentence is no name, and what follows one is no title.
+    let Some(branch) = lines
+        .next()
+        .filter(|line| !line.contains(char::is_whitespace))
+        .and_then(branch_name)
+    else {
+        return (None, None);
+    };
+    let title = lines.next().map(|line| title_of(&visible(line)));
+    (Some(branch), title)
+}
+
+fn ask_for_names(message: &str, running: &Mutex<Running>) -> Option<String> {
+    let input = message[..message.floor_char_boundary(NAMING_INPUT)].to_owned();
+    if input.trim().is_empty() {
+        return None;
+    }
+    let mut command = agent_command(&std::env::temp_dir())?;
+    command.args(claude::naming_arguments());
+    let mut output = None;
+    let done = wait(&mut command, running, Some(NAMING_LIMIT), |child| {
+        // Both fit in a pipe's buffer.
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        output = child.stdout.take();
+    });
+    if !done.is_ok_and(|success| success) {
+        return None;
+    }
+    let mut answer = String::new();
+    output?.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+/// The files in `folder` that a message can name, with their folders; `report` runs on the main
+/// thread.
+pub(crate) fn list_files(folder: PathBuf, report: impl FnOnce(Vec<String>) + Send + 'static) {
+    spawn(move || {
+        let mut files = repository(&folder)
+            .and_then(|repository| repository.files().ok())
+            .unwrap_or_else(|| walk(&folder));
+        // Shown as it is or not at all.
+        files.retain(|file| matches!(visible(file), Cow::Borrowed(_)) && !file.contains('\n'));
+        files.truncate(MAX_FILES);
+        let files = with_folders(files);
+        on_main(move || report(files));
+    });
+}
+
+/// The files in a folder that is no repository, without hidden ones.
+fn walk(folder: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = VecDeque::from([folder.to_path_buf()]);
+    while let Some(next) = folders.pop_front() {
+        for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Some(name) = path.strip_prefix(folder).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push_back(path),
+                Ok(kind) if kind.is_file() => files.push(name.to_owned()),
+                _ => {}
+            }
+            if files.len() + folders.len() >= MAX_WALKED {
+                return files;
+            }
+        }
+    }
+    files
+}
+
+/// Asks the agent for its commands in `folder`; `report` runs on the main thread.
+pub(crate) fn list_commands(
+    folder: PathBuf,
+    report: impl FnOnce(Vec<redshift_agent::Command>) + Send + 'static,
+) {
+    spawn(move || {
+        let commands = ask_for_commands(&folder).unwrap_or_default();
+        on_main(move || report(commands));
+    });
+}
+
+fn ask_for_commands(folder: &Path) -> Option<Vec<redshift_agent::Command>> {
+    let mut command = agent_command(folder)?;
+    command.args(claude::listing_arguments());
+    let mut claude = Claude::new();
+    let start = claude.start();
+    let (send, answer) = channel();
+    wait(
+        &mut command,
+        &Mutex::default(),
+        Some(LISTING_LIMIT),
+        |child| {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = writeln!(stdin, "{start}");
+            }
+            // Read while it runs: the answer does not fit in a pipe's buffer.
+            if let Some(mut stdout) = child.stdout.take() {
+                spawn(move || {
+                    let mut text = String::new();
+                    let _ = stdout.read_to_string(&mut text);
+                    let _ = send.send(text);
+                });
+            }
+        },
+    )
+    .ok()?;
+    let text = answer.recv_timeout(LISTING_LIMIT).ok()?;
+    text.lines()
+        .flat_map(|line| claude.handle(line).events)
+        .find_map(|event| match event {
+            Event::Commands(commands) => Some(commands),
+            _ => None,
+        })
+}
+
+/// The agent's program in `folder`, for a short question.
+fn agent_command(folder: &Path) -> Option<Command> {
+    let mut command = Command::new(find_program(claude::PROGRAM)?);
+    command
+        .current_dir(folder)
+        .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_ENTRYPOINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(path) = login_path() {
+        command.env("PATH", path);
+    }
+    Some(command)
+}
+
+/// Records what changed in `folder` since `before`, if something did; `report` runs on the main
+/// thread.
+pub(crate) fn capture(
+    folder: PathBuf,
+    before: String,
+    report: impl FnOnce(Option<TurnChanges>) + Send + 'static,
+) {
+    spawn(move || {
+        let changes = repository(&folder).and_then(|repository| {
+            let after = repository.snapshot().ok()?;
+            if after == before {
+                return None;
+            }
+            let stats = repository.stats(&before, &after).ok()?;
+            Some(TurnChanges {
+                before,
+                after,
+                files: stats.files,
+                added: stats.added,
+                removed: stats.removed,
+            })
+        });
+        on_main(move || report(changes));
+    });
+}
+
+/// The branch that was made with `worktree`.
+pub(crate) fn made(worktree: Worktree) -> Made {
+    Made {
+        branch: worktree.branch,
+        base: worktree.base,
+        base_branch: worktree.base_branch,
+    }
+}
+
+/// Asks what only `worktree` has; `None` if that cannot be told, as when it is gone.
+pub(crate) fn inspect(worktree: Worktree, report: impl FnOnce(Option<Left>) + Send + 'static) {
+    spawn(move || {
+        let left = repository(&worktree.folder)
+            .and_then(|repository| repository.left(&made(worktree)).ok());
+        on_main(move || report(left));
+    });
+}
+
+/// Removes a worktree of the repository `project` is in. Unless `discard`, one with changes that
+/// are not committed stays, and `kept` hears why on the main thread.
+pub(crate) fn remove(
+    project: PathBuf,
+    worktree: Worktree,
+    discard: bool,
+    kept: impl FnOnce(PathBuf, String) + Send + 'static,
+) {
+    spawn(move || {
+        let Some(repository) = repository(&project) else {
+            return;
+        };
+        let removed =
+            repository.remove_worktree(&worktree.root, &worktree.branch, &worktree.base, discard);
+        match removed {
+            // Nothing else of the project's worktrees is left in it.
+            Ok(()) => {
+                if let Some(parent) = worktree.root.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+            Err(error) => on_main(move || kept(worktree.root, error.to_string())),
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_has_a_branch_and_a_title() {
+        let names = |answer| {
+            let (branch, title) = names_in(answer);
+            (branch.unwrap_or_default(), title.unwrap_or_default())
+        };
+        let both = |branch: &str, title: &str| (branch.to_owned(), title.to_owned());
+        assert_eq!(
+            names("add-zip-shipping\n\n 郵便番号で送料を計算 \n"),
+            both("add-zip-shipping", "郵便番号で送料を計算")
+        );
+        assert_eq!(names("add-zip"), both("add-zip", ""));
+        assert_eq!(names("I cannot do that.\nSorry"), both("", ""));
+        assert_eq!(names(""), both("", ""));
+        assert_eq!(names("fix\na\u{202E}b"), both("fix", "a⟨U+202E⟩b"));
+    }
+}

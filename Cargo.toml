@@ -14,6 +14,8 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
 objc2-core-foundation = "0.3"
+objc2-image-io = "0.3"
+base64 = "0.22"
 block2 = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -22,6 +24,7 @@ fluent-syntax = "0.12"
 
 redshift-core = { path = "crates/core" }
 redshift-agent = { path = "crates/agent" }
+redshift-git = { path = "crates/git" }
 
 # Clippy settings. Suppress lints with `#[expect(clippy::name, reason = "…")]` on the smallest scope.
 [workspace.lints.rust]

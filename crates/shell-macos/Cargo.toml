@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 redshift-core.workspace = true
 redshift-agent.workspace = true
+redshift-git.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 fluent-bundle.workspace = true
@@ -20,7 +21,9 @@ libc = "0.2"
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
-objc2-core-foundation = { workspace = true, default-features = false, features = ["std", "block2", "CFCGTypes", "CFRunLoop", "CFString"] }
+objc2-core-foundation = { workspace = true, default-features = false, features = ["std", "block2", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
+objc2-image-io.workspace = true
+base64.workspace = true
 block2.workspace = true
 
 [dev-dependencies]

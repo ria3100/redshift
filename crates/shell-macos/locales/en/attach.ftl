@@ -1,0 +1,11 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+attach-choose = Attach Files…
+attach-choose-button = Attach
+attach-pasted = Pasted image
+attach-remove = Remove { $name }
+attach-failed-title = These could not be attached
+attach-many-title = Too many files
+attach-many-message = A message can have { $count } attachments. The rest were left out.

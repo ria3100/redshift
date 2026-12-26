@@ -1,0 +1,9 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+question-title = { $agent } has a question for you
+question-several = Choose any that apply
+question-own = Another answer
+question-skip = Skip
+question-answer = Answer

@@ -5,42 +5,67 @@
 //! Builds what the screens show from the app's state.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use redshift_agent::{Approval, claude, tool};
-use redshift_core::timeline::{Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
-use redshift_core::workspace::{Bot, Mode, Status, Task, Tint, Workspace, monogram};
-
-use crate::controller::Live;
-use crate::swift_ui::contract::{
-    AgentMode, ApprovalItem, BotItem, BotTint, ChatRow, ChatSnapshot, ModelItem, ProjectItem,
-    SidebarSnapshot, TaskHeader, TaskItem, TaskStatus, WorkEntry, WorkKind, WorkStatus,
+use redshift_agent::{Approval, Command, Inquiry, claude, tool};
+use redshift_core::completion::rank;
+use redshift_core::detail::{Detail, PatchHunk};
+use redshift_core::queue::Queued;
+use redshift_core::text::visible;
+use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
+use redshift_core::workspace::{
+    Bot, Comment, Mode, Place, Session, Side, Status, Tint, Workspace, monogram,
 };
+use redshift_git::{Change, FileDiff, LineKind};
+
+use crate::changes::Changes;
+use crate::controller::{Live, Opened};
+use crate::publish::{self, Publish};
+use crate::swift_ui::contract::{
+    AgentMode, ApprovalItem, AttachmentItem, BotItem, BotTint, ChangeCounts, ChangesSnapshot,
+    ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem,
+    CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide,
+    ModelItem, Panels, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem,
+    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SidebarSnapshot,
+    WorkEntry, WorkKind, WorkResult, WorkStatus,
+};
+
+/// Lines shown of the start and the end of a long output, and of a long change. A few more are
+/// shown rather than hidden.
+const PREVIEW_START: usize = 4;
+const PREVIEW_END: usize = 6;
+const PREVIEW_PATCH: usize = 14;
+const SLACK: usize = 2;
+/// Files or commands offered at once.
+const MAX_COMPLETIONS: usize = 30;
 
 /// A proper name.
 const AGENT_NAME: &str = "Claude Code";
 
-/// The branch of each project that has one, by project ID.
-pub(crate) type Branches = HashMap<String, String>;
+/// The branch of each folder that sessions work in, if it has one.
+pub(crate) type Branches = HashMap<PathBuf, String>;
 
 pub(crate) fn sidebar(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     branches: &Branches,
 ) -> SidebarSnapshot {
-    let task_item = |task: &Task| {
-        let live = lives.get(&task.id);
-        TaskItem {
-            id: task.id.clone(),
-            title: task.title.clone(),
-            status: status(task.status(live.map_or_default(Live::activity))),
+    let session_item = |session: &Session| {
+        let live = lives.get(&session.id);
+        SessionItem {
+            id: session.id.clone(),
+            title: session.title.clone(),
+            status: status(session.status(live.map_or_default(Live::activity))),
             waiting_for: live
                 .and_then(|live| live.approvals.first())
-                .map(|approval| headline(approval, folder_of(workspace, task))),
-            branch: branches.get(&task.project).cloned(),
-            updated_at: seconds(task.updated_at),
+                .map(|approval| headline(approval, workspace.folder_of(session))),
+            question: live
+                .and_then(|live| live.inquiries.first()?.questions.first())
+                .map(|question| visible(first_line(&question.text)).into_owned()),
+            branch: branch_of(workspace, session, branches),
+            updated_at: seconds(session.updated_at),
             agent: AGENT_NAME.to_owned(),
-            bot: bot_of(workspace, task),
+            bot: bot_of(workspace, session),
         }
     };
     SidebarSnapshot {
@@ -54,7 +79,11 @@ pub(crate) fn sidebar(
                 monogram: monogram(&project.name),
                 path: with_tilde(&project.path),
                 expanded: project.expanded,
-                tasks: workspace.tasks_of(&project.id).map(task_item).collect(),
+                setup: project.setup.clone(),
+                sessions: workspace
+                    .sessions_of(&project.id)
+                    .map(session_item)
+                    .collect(),
             })
             .collect(),
         selected: workspace.selected.clone(),
@@ -66,62 +95,173 @@ pub(crate) fn chat(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     branches: &Branches,
-    sidebar_shown: bool,
+    panels: Panels,
 ) -> ChatSnapshot {
-    let task = workspace
+    let session = workspace
         .selected
         .as_deref()
-        .and_then(|id| workspace.task(id));
-    let live = task.and_then(|task| lives.get(&task.id));
+        .and_then(|id| workspace.session(id));
+    let live = session.and_then(|session| lives.get(&session.id));
     let others_waiting = workspace
-        .tasks
+        .sessions
         .iter()
-        .filter(|other| task.is_none_or(|task| task.id != other.id))
-        .filter(|other| {
-            lives
-                .get(&other.id)
-                .is_some_and(|live| !live.approvals.is_empty())
-        })
+        .filter(|other| session.is_none_or(|session| session.id != other.id))
+        .filter(|other| lives.get(&other.id).is_some_and(Live::needs_user))
         .count();
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
-        task: task.and_then(|task| header(workspace, task, branches)),
+        session: session.and_then(|session| header(workspace, session, branches, live)),
         keep: 0,
         rows: live.map_or_else(Vec::new, |live| {
-            let folder = task.and_then(|task| folder_of(workspace, task));
+            let folder = session.and_then(|session| workspace.folder_of(session));
             live.timeline
                 .rows()
                 .iter()
-                .map(|item| row(item, folder))
+                .map(|item| row(item, folder, &live.opened))
                 .collect()
         }),
         approvals: live.map_or_else(Vec::new, |live| {
             live.approvals.iter().map(approval_item).collect()
         }),
+        inquiries: live.map_or_else(Vec::new, |live| {
+            live.inquiries.iter().map(inquiry_item).collect()
+        }),
         working_since: live.and_then(|live| live.working_since).map(seconds),
         others_waiting: count(others_waiting),
-        sidebar_shown,
+        comments: session.map_or(0, |session| count(session.comments.len())),
+        attachments: live.map_or_else(Vec::new, |live| {
+            live.attachments.iter().map(attachment).collect()
+        }),
+        completion: live.and_then(|live| live.completion.clone()),
+        queue: session.map_or_else(Vec::new, |session| {
+            session.queue.items().iter().map(queued).collect()
+        }),
+        queue_on_hold: session.is_some_and(|session| session.queue.is_on_hold()),
+        progress: if session.is_some_and(|session| session.place == Place::NewWorktree)
+            && live.is_some_and(Live::prepares)
+        {
+            SessionProgress::Preparing
+        } else {
+            SessionProgress::Agent
+        },
+        panels,
     }
 }
 
-fn header(workspace: &Workspace, task: &Task, branches: &Branches) -> Option<TaskHeader> {
-    let project = workspace.project(&task.project)?;
-    Some(TaskHeader {
-        id: task.id.clone(),
-        title: task.title.clone(),
+fn branch_of(workspace: &Workspace, session: &Session, branches: &Branches) -> Option<String> {
+    branches.get(workspace.folder_of(session)?).cloned()
+}
+
+pub(crate) fn changes(
+    workspace: &Workspace,
+    lives: &HashMap<String, Live>,
+    changes: &Changes,
+) -> ChangesSnapshot {
+    let session = changes.session.as_deref();
+    let loaded = &changes.loaded;
+    ChangesSnapshot {
+        session: changes.session.clone(),
+        scope: changes.scope.clone(),
+        base: loaded.base.clone(),
+        last_turn: session
+            .and_then(|session| lives.get(session))
+            .and_then(|live| live.timeline.last_changes())
+            .map(count),
+        state: loaded.state.clone(),
+        files: loaded.files.iter().map(file_item).collect(),
+        comments: session
+            .and_then(|session| workspace.session(session))
+            .map_or_else(Vec::new, |session| {
+                session.comments.iter().map(comment_item).collect()
+            }),
+    }
+}
+
+fn file_item(file: &FileDiff) -> FileItem {
+    FileItem {
+        path: file.path.clone(),
+        old_path: file.old_path.clone(),
+        change: match file.change {
+            Change::Added => FileChange::Added,
+            Change::Modified => FileChange::Modified,
+            Change::Deleted => FileChange::Deleted,
+            Change::Renamed => FileChange::Renamed,
+        },
+        added: count(file.added),
+        removed: count(file.removed),
+        binary: file.binary,
+        cut: file.cut,
+        hunks: file
+            .hunks
+            .iter()
+            .map(|hunk| HunkItem {
+                context: hunk.context.clone(),
+                lines: hunk
+                    .lines
+                    .iter()
+                    .map(|line| LineItem {
+                        kind: match line.kind {
+                            LineKind::Same => LineChange::Same,
+                            LineKind::Added => LineChange::Added,
+                            LineKind::Removed => LineChange::Removed,
+                        },
+                        old: line.old,
+                        new: line.new,
+                        text: visible(&line.text).into_owned(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn comment_item(comment: &Comment) -> CommentItem {
+    CommentItem {
+        id: comment.id.clone(),
+        path: comment.path.clone(),
+        side: match comment.side {
+            Side::Old => LineSide::Old,
+            Side::New => LineSide::New,
+        },
+        first: comment.first,
+        last: comment.last,
+        text: comment.text.clone(),
+    }
+}
+
+fn header(
+    workspace: &Workspace,
+    session: &Session,
+    branches: &Branches,
+    live: Option<&Live>,
+) -> Option<SessionHeader> {
+    let works = live.is_some_and(|live| live.working_since.is_some());
+    let project = workspace.project(&session.project)?;
+    Some(SessionHeader {
+        id: session.id.clone(),
+        title: session.title.clone(),
         project: project.name.clone(),
         monogram: monogram(&project.name),
-        path: with_tilde(&project.path),
-        branch: branches.get(&project.id).cloned(),
+        path: with_tilde(workspace.folder_of(session)?),
+        branch: branch_of(workspace, session, branches),
+        place: match session.place {
+            Place::Folder => SessionPlace::Folder,
+            Place::NewWorktree => SessionPlace::NewWorktree,
+            Place::Worktree(_) => SessionPlace::Worktree,
+        },
+        can_choose_place: !session.started
+            && !works
+            && !matches!(session.place, Place::Worktree(_))
+            && branches.contains_key(&project.path),
         agent: AGENT_NAME.to_owned(),
-        bot: bot_of(workspace, task),
-        mode: match task.mode {
+        bot: bot_of(workspace, session),
+        mode: match session.mode {
             Mode::Ask => AgentMode::Ask,
             Mode::AcceptEdits => AgentMode::AcceptEdits,
             Mode::Auto => AgentMode::Auto,
             Mode::Full => AgentMode::Full,
         },
-        model: task.model.clone(),
+        model: session.model.clone(),
         models: claude::MODELS
             .iter()
             .map(|model| ModelItem {
@@ -129,14 +269,50 @@ fn header(workspace: &Workspace, task: &Task, branches: &Branches) -> Option<Tas
                 name: model.name.to_owned(),
             })
             .collect(),
+        publish: live
+            .filter(|_| session.place != Place::NewWorktree)
+            .and_then(|live| publish_item(&live.publish)),
     })
 }
 
-fn row(row: &Row<'_>, folder: Option<&Path>) -> ChatRow {
+fn publish_item(publish: &Publish) -> Option<PublishItem> {
+    let local = publish.local.as_ref()?;
+    Some(PublishItem {
+        uncommitted: count(local.uncommitted),
+        unpushed: count(local.unpushed),
+        can_push: publish.can_push(),
+        can_create_pull: publish.can_create_pull(),
+        pushing: publish.pushing,
+        pull: publish.pull.as_ref().map(|pull| PullItem {
+            number: pull.number,
+            title: pull.title.clone(),
+            state: match pull.state {
+                publish::PullState::Draft => PullState::Draft,
+                publish::PullState::Open => PullState::Open,
+                publish::PullState::Merged => PullState::Merged,
+                publish::PullState::Closed => PullState::Closed,
+            },
+            checks: match pull.checks {
+                None => ChecksState::None,
+                Some(publish::Outcome::Pending) => ChecksState::Pending,
+                Some(publish::Outcome::Passed) => ChecksState::Passed,
+                Some(publish::Outcome::Failed) => ChecksState::Failed,
+            },
+            conflicts: pull.conflicts,
+        }),
+    })
+}
+
+fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
     match row {
-        Row::User { id, text } => ChatRow::User {
+        Row::User {
+            id,
+            text,
+            attachments,
+        } => ChatRow::User {
             id: count(*id),
             text: (*text).to_owned(),
+            attachments: attachments.iter().map(attachment).collect(),
         },
         Row::Assistant {
             id,
@@ -150,7 +326,11 @@ fn row(row: &Row<'_>, folder: Option<&Path>) -> ChatRow {
         Row::Work { id, tools } => ChatRow::Work {
             id: count(*id),
             summary: summary(tools),
-            entries: tools.iter().map(|tool| entry(tool, folder)).collect(),
+            is_open: opened.rows.contains(id),
+            entries: tools
+                .iter()
+                .map(|tool| entry(tool, folder, opened))
+                .collect(),
         },
         Row::Notice { id, notice } => match notice {
             Notice::Interrupted => ChatRow::Interrupted { id: count(*id) },
@@ -159,9 +339,18 @@ fn row(row: &Row<'_>, folder: Option<&Path>) -> ChatRow {
                 text: text.clone(),
             },
         },
-        Row::TurnEnd { id, seconds } => ChatRow::TurnEnd {
+        Row::TurnEnd {
+            id,
+            seconds,
+            changes,
+        } => ChatRow::TurnEnd {
             id: count(*id),
             seconds: u32::try_from(*seconds).unwrap_or(u32::MAX),
+            changes: changes.map(|changes| ChangeCounts {
+                files: count(changes.files),
+                added: count(changes.added),
+                removed: count(changes.removed),
+            }),
         },
     }
 }
@@ -188,12 +377,18 @@ fn summary(tools: &[&Tool]) -> String {
     parts.join(" · ")
 }
 
-fn entry(tool: &Tool, folder: Option<&Path>) -> WorkEntry {
+fn entry(tool: &Tool, folder: Option<&Path>, opened: &Opened) -> WorkEntry {
+    let full = opened.full.contains(&tool.id);
     WorkEntry {
         id: tool.id.clone(),
         kind: work_kind(tool.kind),
-        name: tool.name.clone(),
-        detail: within(&tool.detail, folder).to_owned(),
+        name: visible(&tool.name).into_owned(),
+        detail: visible(within(&tool.detail, folder)).into_owned(),
+        result: opened
+            .details
+            .get(&tool.id)
+            .map(|detail| result(detail, full)),
+        full,
         status: match tool.status {
             ToolStatus::Running => WorkStatus::Running,
             ToolStatus::Done => WorkStatus::Done,
@@ -202,20 +397,212 @@ fn entry(tool: &Tool, folder: Option<&Path>) -> WorkEntry {
     }
 }
 
-fn approval_item(approval: &Approval) -> ApprovalItem {
-    ApprovalItem {
-        id: approval.id.clone(),
-        tool: approval.tool.clone(),
-        kind: work_kind(tool::describe(&approval.tool, &approval.input).0),
-        reason: approval.reason.clone(),
-        text: tool::full_text(&approval.tool, &approval.input),
-        session_scope: approval.session_scope(),
+/// What an entry shows of `detail`: both ends of a long text, and the start of a long change,
+/// unless `full`.
+fn result(detail: &Detail, full: bool) -> WorkResult {
+    let shown = |lines: &[String]| visible(&lines.join("\n")).into_owned();
+    match detail {
+        Detail::Text(text) => {
+            let kept = text.start.len() + text.end.len();
+            let (start, hidden, end) = if full || kept <= PREVIEW_START + PREVIEW_END + SLACK {
+                (shown(&text.start), 0, shown(&text.end))
+            } else {
+                let last: Vec<String> = text
+                    .start
+                    .iter()
+                    .chain(&text.end)
+                    .skip(kept - PREVIEW_END)
+                    .cloned()
+                    .collect();
+                (
+                    shown(&text.start[..PREVIEW_START.min(text.start.len())]),
+                    kept - PREVIEW_START.min(text.start.len()) - PREVIEW_END,
+                    shown(&last),
+                )
+            };
+            WorkResult::Text {
+                start,
+                hidden: count(hidden),
+                omitted: count(text.omitted),
+                end,
+            }
+        }
+        Detail::Patch(patch) => {
+            let kept: usize = patch.hunks.iter().map(|hunk| hunk.lines.len()).sum();
+            let limit = if full || kept <= PREVIEW_PATCH + SLACK {
+                kept
+            } else {
+                PREVIEW_PATCH
+            };
+            let mut left = limit;
+            let hunks = patch
+                .hunks
+                .iter()
+                .map_while(|hunk| {
+                    let taken = hunk.lines.len().min(left);
+                    left -= taken;
+                    (taken > 0).then(|| hunk_item(hunk, taken))
+                })
+                .collect();
+            WorkResult::Patch {
+                hunks,
+                hidden: count(kept - limit),
+                omitted: count(patch.omitted),
+            }
+        }
+        Detail::Read {
+            first,
+            count: lines,
+            total,
+        } => WorkResult::Read {
+            first: count(*first),
+            last: count((first + lines).saturating_sub(1)),
+            total: count(*total),
+        },
     }
 }
 
-/// What a waiting task's row shows of the approval.
-fn folder_of<'a>(workspace: &'a Workspace, task: &Task) -> Option<&'a Path> {
-    Some(&workspace.project(&task.project)?.path)
+/// The first `taken` lines of `hunk`, with their numbers.
+fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
+    let (mut old, mut new) = (hunk.old, hunk.new);
+    let next = |number: &mut u32| {
+        let this = *number;
+        *number = number.saturating_add(1);
+        Some(this)
+    };
+    let lines = hunk.lines[..taken].iter().map(|line| {
+        let (kind, text) = if let Some(text) = line.strip_prefix('+') {
+            (LineChange::Added, text)
+        } else if let Some(text) = line.strip_prefix('-') {
+            (LineChange::Removed, text)
+        } else {
+            (LineChange::Same, line.strip_prefix(' ').unwrap_or(line))
+        };
+        LineItem {
+            old: (kind != LineChange::Added)
+                .then(|| next(&mut old))
+                .flatten(),
+            new: (kind != LineChange::Removed)
+                .then(|| next(&mut new))
+                .flatten(),
+            kind,
+            text: visible(text).into_owned(),
+        }
+    });
+    HunkItem {
+        context: String::new(),
+        lines: lines.collect(),
+    }
+}
+
+fn approval_item(approval: &Approval) -> ApprovalItem {
+    ApprovalItem {
+        id: approval.id.clone(),
+        tool: visible(&approval.tool).into_owned(),
+        kind: work_kind(tool::describe(&approval.tool, &approval.input).0),
+        reason: approval
+            .reason
+            .as_deref()
+            .map(|reason| visible(reason).into_owned()),
+        text: visible(&tool::full_text(&approval.tool, &approval.input)).into_owned(),
+        session_scope: approval
+            .session_scope()
+            .iter()
+            .map(|rule| visible(rule).into_owned())
+            .collect(),
+    }
+}
+
+fn queued(message: &Queued) -> QueuedItem {
+    QueuedItem {
+        id: message.id.clone(),
+        text: message.text.clone(),
+        files: message
+            .attachments
+            .iter()
+            .map(|file| visible(&file.name).into_owned())
+            .collect(),
+    }
+}
+
+fn attachment(file: &Attachment) -> AttachmentItem {
+    AttachmentItem {
+        name: visible(&file.name).into_owned(),
+        path: file.path.to_string_lossy().into_owned(),
+        is_image: file.is_image,
+    }
+}
+
+/// The files or commands that fit what is typed.
+pub(crate) fn completion(
+    of: Completing,
+    files: &[String],
+    commands: &[Command],
+) -> Option<CompletionList> {
+    let items: Vec<CompletionItem> = match &of {
+        Completing::File { text } => rank(text, files.iter().map(String::as_str), MAX_COMPLETIONS)
+            .into_iter()
+            .map(|file| {
+                let is_folder = file.ends_with('/');
+                let path = file.trim_end_matches('/');
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                CompletionItem {
+                    // After a folder, the user goes on to what is in it.
+                    insert: format!(
+                        "{}{}",
+                        claude::mention(file),
+                        if is_folder { "" } else { " " }
+                    ),
+                    title: name.to_owned(),
+                    detail: parent.to_owned(),
+                    is_folder,
+                }
+            })
+            .collect(),
+        Completing::Command { text } => rank(
+            text,
+            commands.iter().map(|command| command.name.as_str()),
+            MAX_COMPLETIONS,
+        )
+        .into_iter()
+        .filter_map(|name| commands.iter().find(|command| command.name == name))
+        .map(|command| CompletionItem {
+            insert: format!("/{} ", command.name),
+            title: format!("/{}", visible(&command.name)),
+            detail: visible(first_line(&command.description)).into_owned(),
+            is_folder: false,
+        })
+        .collect(),
+    };
+    (!items.is_empty()).then_some(CompletionList { of, items })
+}
+
+fn inquiry_item(inquiry: &Inquiry) -> InquiryItem {
+    let shown = |text: &str| visible(text).into_owned();
+    InquiryItem {
+        id: inquiry.id.clone(),
+        questions: inquiry
+            .questions
+            .iter()
+            .map(|question| QuestionItem {
+                text: shown(&question.text),
+                header: shown(&question.header),
+                choices: question
+                    .choices
+                    .iter()
+                    .map(|choice| ChoiceItem {
+                        label: shown(&choice.label),
+                        detail: shown(&choice.detail),
+                    })
+                    .collect(),
+                multiple: question.multiple,
+            })
+            .collect(),
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
 }
 
 /// `detail` from the project's folder on, if it is a path in it.
@@ -226,14 +613,16 @@ fn within<'a>(detail: &'a str, folder: Option<&Path>) -> &'a str {
         .unwrap_or(detail)
 }
 
+/// What a waiting session's row shows of the approval.
 fn headline(approval: &Approval, folder: Option<&Path>) -> String {
     let (_, detail) = tool::describe(&approval.tool, &approval.input);
-    let line = detail.lines().next().unwrap_or_default();
-    if line.is_empty() {
-        approval.tool.clone()
+    let line = first_line(&detail);
+    let line = if line.is_empty() {
+        &approval.tool
     } else {
-        within(line, folder).to_owned()
-    }
+        within(line, folder)
+    };
+    visible(line).into_owned()
 }
 
 fn work_kind(kind: ToolKind) -> WorkKind {
@@ -246,18 +635,19 @@ fn work_kind(kind: ToolKind) -> WorkKind {
     }
 }
 
-fn status(status: Status) -> TaskStatus {
+fn status(status: Status) -> SessionStatus {
     match status {
-        Status::NeedsApproval => TaskStatus::NeedsApproval,
-        Status::Working => TaskStatus::Working,
-        Status::Failed => TaskStatus::Failed,
-        Status::Done => TaskStatus::Done,
-        Status::Idle => TaskStatus::Idle,
+        Status::NeedsApproval => SessionStatus::NeedsApproval,
+        Status::Working => SessionStatus::Working,
+        Status::Failed => SessionStatus::Failed,
+        Status::Done => SessionStatus::Done,
+        Status::Idle => SessionStatus::Idle,
     }
 }
 
-fn bot_of(workspace: &Workspace, task: &Task) -> Option<BotItem> {
-    task.bot
+fn bot_of(workspace: &Workspace, session: &Session) -> Option<BotItem> {
+    session
+        .bot
         .as_deref()
         .and_then(|id| workspace.bot(id))
         .map(bot)
@@ -297,4 +687,62 @@ fn count(n: usize) -> u32 {
 )]
 fn seconds(time: i64) -> f64 {
     time as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use redshift_core::detail::{Excerpt, Patch};
+
+    #[test]
+    fn a_long_output_shows_its_ends_until_asked() {
+        let text: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
+        let detail = Detail::Text(Excerpt::of(&text.join("\n")));
+        assert_eq!(
+            result(&detail, false),
+            WorkResult::Text {
+                start: "1\n2\n3\n4".into(),
+                hidden: 20,
+                omitted: 0,
+                end: "25\n26\n27\n28\n29\n30".into(),
+            }
+        );
+        let WorkResult::Text { start, hidden, .. } = result(&detail, true) else {
+            panic!("a text");
+        };
+        assert_eq!((start.lines().count(), hidden), (30, 0));
+        let one_line = Detail::Text(Excerpt::of("x"));
+        assert!(matches!(
+            result(&one_line, false),
+            WorkResult::Text { hidden: 0, .. }
+        ));
+    }
+
+    #[test]
+    fn lines_of_a_change_are_numbered() {
+        let lines = [" a", "-b", "+B\u{202E}", " c"].map(str::to_owned);
+        let patch = Patch::of([PatchHunk {
+            old: 7,
+            new: 9,
+            lines: lines.to_vec(),
+        }]);
+        let WorkResult::Patch { hunks, .. } = result(&Detail::Patch(patch), false) else {
+            panic!("a change");
+        };
+        let numbers: Vec<_> = hunks[0]
+            .lines
+            .iter()
+            .map(|line| (line.old, line.new))
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                (Some(7), Some(9)),
+                (Some(8), None),
+                (None, Some(10)),
+                (Some(9), Some(11))
+            ]
+        );
+        assert_eq!(hunks[0].lines[2].text, "B⟨U+202E⟩");
+    }
 }

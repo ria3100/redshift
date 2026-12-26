@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use redshift_core::detail::{Detail, Excerpt, Patch, PatchHunk};
+use redshift_core::text::plain_output;
 use redshift_core::timeline::ToolKind;
 use serde_json::Value;
 
@@ -20,6 +22,12 @@ pub fn describe(name: &str, input: &Value) -> (ToolKind, String) {
         "Grep" | "Glob" => (ToolKind::Search, field("pattern")),
         "WebSearch" => (ToolKind::Search, field("query")),
         "WebFetch" => (ToolKind::Other, field("url")),
+        "AskUserQuestion" => (
+            ToolKind::Other,
+            input["questions"][0]["question"]
+                .as_str()
+                .map(str::to_owned),
+        ),
         _ => (ToolKind::Other, field("description")),
     };
     (kind, detail.unwrap_or_default())
@@ -74,6 +82,78 @@ pub fn full_text(name: &str, input: &Value) -> String {
     out.trim_end().to_owned()
 }
 
+/// What came of a call: `content` is what the agent was told, `result` what the CLI knows besides.
+/// The latter is not documented, so any shape of it may be missing.
+pub fn outcome(content: &Value, result: &Value) -> Option<Detail> {
+    if let Some(patch) = patch(result) {
+        return Some(Detail::Patch(patch));
+    }
+    if let Some(read) = lines_read(&result["file"]) {
+        return Some(read);
+    }
+    let text = match content {
+        Value::String(text) => text.clone(),
+        blocks => {
+            let texts = blocks.as_array().into_iter().flatten();
+            let texts: Vec<&str> = texts.filter_map(|block| block["text"].as_str()).collect();
+            texts.join("\n")
+        }
+    };
+    let text = text
+        .strip_prefix("<tool_use_error>")
+        .and_then(|text| text.strip_suffix("</tool_use_error>"))
+        .unwrap_or(&text);
+    let excerpt = Excerpt::of(&plain_output(text));
+    (!excerpt.is_empty()).then_some(Detail::Text(excerpt))
+}
+
+fn patch(result: &Value) -> Option<Patch> {
+    let number = |value: &Value| u32::try_from(value.as_u64()?).ok();
+    let hunks = result["structuredPatch"].as_array()?;
+    if hunks.is_empty() {
+        let content = result["content"]
+            .as_str()
+            .filter(|_| result["type"] == "create")?;
+        return Some(Patch::of([PatchHunk {
+            old: 0,
+            new: 1,
+            lines: content.lines().map(|line| format!("+{line}")).collect(),
+        }]));
+    }
+    Some(Patch::of(hunks.iter().filter_map(|hunk| {
+        Some(PatchHunk {
+            old: number(&hunk["oldStart"])?,
+            new: number(&hunk["newStart"])?,
+            lines: hunk["lines"]
+                .as_array()?
+                .iter()
+                .filter_map(|line| line.as_str().map(str::to_owned))
+                .collect(),
+        })
+    })))
+}
+
+fn lines_read(file: &Value) -> Option<Detail> {
+    let number = |key: &str| usize::try_from(file[key].as_u64()?).ok();
+    let (first, count, total) = (
+        number("startLine")?,
+        number("numLines")?,
+        number("totalLines")?,
+    );
+    // The CLI counts an empty line after the last line break.
+    let extra = usize::from(
+        first + count == total + 1
+            && file["content"]
+                .as_str()
+                .is_some_and(|text| text.ends_with('\n')),
+    );
+    Some(Detail::Read {
+        first,
+        count: count.saturating_sub(extra),
+        total: total.saturating_sub(extra),
+    })
+}
+
 fn push_lines(out: &mut String, prefix: &str, text: &str) {
     for line in text.lines() {
         let _ = writeln!(out, "{prefix}{line}");
@@ -102,6 +182,49 @@ mod tests {
         assert_eq!(
             describe("mcp__x__y", &json!({})),
             (ToolKind::Other, String::new())
+        );
+    }
+
+    #[test]
+    fn outcomes_follow_what_the_cli_sends() {
+        let text = |text: &str| Some(Detail::Text(Excerpt::of(text)));
+        assert_eq!(
+            outcome(
+                &json!("Exit code 3\n\u{1b}[31merr\u{1b}[0m"),
+                &json!("Error: Exit code 3\nerr")
+            ),
+            text("Exit code 3\nerr")
+        );
+        assert_eq!(
+            outcome(
+                &json!([{ "type": "text", "text": "<tool_use_error>No</tool_use_error>" }, { "type": "image" }]),
+                &Value::Null
+            ),
+            text("No")
+        );
+        assert_eq!(outcome(&json!(""), &json!({ "stdout": "" })), None);
+        let edited = json!({ "structuredPatch": [{ "oldStart": 4, "oldLines": 1, "newStart": 5, "newLines": 1, "lines": ["-b", "+B"] }] });
+        assert_eq!(
+            outcome(&json!("updated"), &edited),
+            Some(Detail::Patch(Patch::of([PatchHunk {
+                old: 4,
+                new: 5,
+                lines: vec!["-b".into(), "+B".into()],
+            }])))
+        );
+        let made = json!({ "type": "create", "content": "x\ny\n", "structuredPatch": [] });
+        let Some(Detail::Patch(patch)) = outcome(&json!("created"), &made) else {
+            panic!("a new file is all added");
+        };
+        assert_eq!(patch.hunks[0].lines, ["+x", "+y"]);
+        let read = json!({ "type": "text", "file": { "content": "a\nb\n", "startLine": 1, "numLines": 3, "totalLines": 3 } });
+        assert_eq!(
+            outcome(&json!("1\ta\n2\tb\n3\t"), &read),
+            Some(Detail::Read {
+                first: 1,
+                count: 2,
+                total: 2
+            })
         );
     }
 

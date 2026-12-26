@@ -2,15 +2,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Projects, their tasks, and the bots. A task is one conversation with an agent.
+//! Projects, their sessions, and the bots. A session is one conversation with an agent.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::id::new_id;
+use crate::queue::Queue;
 
-/// Characters of the first message used as a task's title.
+/// Characters of the first message used as a session's title.
 const TITLE_LENGTH: usize = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +21,33 @@ pub struct Project {
     pub name: String,
     pub path: PathBuf,
     pub expanded: bool,
+    /// A shell command that prepares a new worktree; empty for none.
+    #[serde(default)]
+    pub setup: String,
+}
+
+/// Where a session works.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Place {
+    /// The project's folder, shared with other sessions.
+    #[default]
+    Folder,
+    /// A worktree of its own, made at the first message if the project is in a repository.
+    NewWorktree,
+    Worktree(Worktree),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Worktree {
+    pub root: PathBuf,
+    /// The folder in it that corresponds to the project's.
+    pub folder: PathBuf,
+    pub branch: String,
+    /// The commit it started from.
+    pub base: String,
+    pub base_branch: Option<String>,
 }
 
 /// What an agent may do without asking.
@@ -26,11 +55,11 @@ pub struct Project {
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     /// Asks before commands and edits.
-    #[default]
     Ask,
     /// Edits files; asks before commands.
     AcceptEdits,
     /// The agent's own reviewer decides what needs asking.
+    #[default]
     Auto,
     /// Never asks.
     Full,
@@ -58,7 +87,7 @@ pub struct Bot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Task {
+pub struct Session {
     pub id: String,
     pub project: String,
     /// Empty until the first message.
@@ -67,6 +96,8 @@ pub struct Task {
     /// `None` is the agent's default.
     pub model: Option<String>,
     pub mode: Mode,
+    #[serde(default)]
+    pub place: Place,
     /// The agent's ID of the conversation, chosen here.
     pub conversation: String,
     /// The agent has saved the conversation, so it is resumed rather than started.
@@ -75,6 +106,59 @@ pub struct Task {
     pub updated_at: i64,
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
+    /// Written on the changes and not sent yet.
+    #[serde(default)]
+    pub comments: Vec<Comment>,
+    /// Sent one by one, each when the turn before it is done.
+    #[serde(default, skip_serializing_if = "Queue::is_empty")]
+    pub queue: Queue,
+}
+
+/// Which version of a file a line number is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    Old,
+    New,
+}
+
+/// What the user says about lines of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: String,
+    pub path: String,
+    pub side: Side,
+    pub first: u32,
+    pub last: u32,
+    /// The lines when it was written.
+    pub excerpt: String,
+    pub text: String,
+}
+
+/// A message to the agent with the comments after it. It has no words of its own, so it reads the
+/// same in every language.
+pub fn message_with(text: &str, comments: &[Comment]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !text.is_empty() {
+        parts.push(text.to_owned());
+    }
+    for comment in comments {
+        let mut part = format!("{}:{}", comment.path, comment.first);
+        if comment.last > comment.first {
+            let _ = write!(part, "-{}", comment.last);
+        }
+        if comment.side == Side::Old {
+            part.push_str(" (before the change)");
+        }
+        for line in comment.excerpt.lines() {
+            part.push_str("\n> ");
+            part.push_str(line);
+        }
+        part.push_str("\n\n");
+        part.push_str(&comment.text);
+        parts.push(part);
+    }
+    parts.join("\n\n")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,7 +168,7 @@ pub enum Outcome {
     Failed,
 }
 
-/// What a task's agent is doing now.
+/// What a session's agent is doing now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Activity {
     #[default]
@@ -93,7 +177,7 @@ pub enum Activity {
     NeedsApproval,
 }
 
-/// The one thing a task's row says, most urgent first.
+/// The one thing a session's row says, most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     NeedsApproval,
@@ -103,7 +187,7 @@ pub enum Status {
     Idle,
 }
 
-impl Task {
+impl Session {
     pub fn status(&self, activity: Activity) -> Status {
         match (activity, self.unseen) {
             (Activity::NeedsApproval, _) => Status::NeedsApproval,
@@ -119,7 +203,9 @@ impl Task {
 pub struct Workspace {
     pub projects: Vec<Project>,
     /// Newest first.
-    pub tasks: Vec<Task>,
+    // Data saved by earlier versions has the other name.
+    #[serde(alias = "tasks")]
+    pub sessions: Vec<Session>,
     pub bots: Vec<Bot>,
     pub selected: Option<String>,
 }
@@ -133,22 +219,30 @@ impl Workspace {
         self.projects.iter_mut().find(|project| project.id == id)
     }
 
-    pub fn task(&self, id: &str) -> Option<&Task> {
-        self.tasks.iter().find(|task| task.id == id)
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.id == id)
     }
 
-    pub fn task_mut(&mut self, id: &str) -> Option<&mut Task> {
-        self.tasks.iter_mut().find(|task| task.id == id)
+    pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    /// The folder a session works in.
+    pub fn folder_of<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
+        match &session.place {
+            Place::Worktree(worktree) => Some(&worktree.folder),
+            Place::Folder | Place::NewWorktree => Some(&self.project(&session.project)?.path),
+        }
     }
 
     pub fn bot(&self, id: &str) -> Option<&Bot> {
         self.bots.iter().find(|bot| bot.id == id)
     }
 
-    pub fn tasks_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a Task> {
-        self.tasks
+    pub fn sessions_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a Session> {
+        self.sessions
             .iter()
-            .filter(move |task| task.project == project)
+            .filter(move |session| session.project == project)
     }
 
     /// Adds the folder, or finds the project that already is that folder. Returns its ID.
@@ -166,85 +260,99 @@ impl Workspace {
             name,
             path: path.to_path_buf(),
             expanded: true,
+            setup: String::new(),
         });
         id
     }
 
-    /// Removes a project from the list with its tasks. Returns the tasks' IDs.
+    /// Removes a project from the list with its sessions. Returns the sessions' IDs.
     pub fn remove_project(&mut self, id: &str) -> Vec<String> {
-        let tasks: Vec<String> = self.tasks_of(id).map(|task| task.id.clone()).collect();
-        for task in &tasks {
-            self.remove_task(task);
+        let sessions: Vec<String> = self
+            .sessions_of(id)
+            .map(|session| session.id.clone())
+            .collect();
+        for session in &sessions {
+            self.remove_session(session);
         }
         self.projects.retain(|project| project.id != id);
-        tasks
+        sessions
     }
 
-    /// The project new tasks go to when none is named: the selected task's, else the first.
+    /// The project new sessions go to when none is named: the selected session's, else the first.
     pub fn current_project(&self) -> Option<&Project> {
         self.selected
             .as_deref()
-            .and_then(|id| self.task(id))
-            .and_then(|task| self.project(&task.project))
+            .and_then(|id| self.session(id))
+            .and_then(|session| self.project(&session.project))
             .or_else(|| self.projects.first())
     }
 
-    /// Selects a new task in `project`, or one there that nothing was said in yet, with the model
-    /// and mode of the project's latest task. Returns its ID.
-    pub fn new_task(&mut self, project: &str, bot: Option<&str>, now: i64) -> Option<String> {
+    /// Selects a new session in `project`, or one there that nothing was said in yet, with the model
+    /// and mode of the project's latest session. Returns its ID.
+    pub fn new_session(
+        &mut self,
+        project: &str,
+        bot: Option<&str>,
+        place: Place,
+        now: i64,
+    ) -> Option<String> {
         self.project_mut(project)?.expanded = true;
         let bot = bot.filter(|id| self.bot(id).is_some()).map(str::to_owned);
         let blank = self
-            .tasks
+            .sessions
             .iter_mut()
-            .find(|task| task.project == project && task.title.is_empty());
-        let id = if let Some(task) = blank {
-            task.bot = bot;
-            task.id.clone()
+            .find(|session| session.project == project && session.title.is_empty());
+        let id = if let Some(session) = blank {
+            session.bot = bot;
+            session.place = place;
+            session.id.clone()
         } else {
-            let latest = self.tasks_of(project).next();
-            let task = Task {
+            let latest = self.sessions_of(project).next();
+            let session = Session {
                 id: new_id(),
                 project: project.to_owned(),
                 title: String::new(),
                 bot,
-                model: latest.and_then(|task| task.model.clone()),
-                mode: latest.map_or_default(|task| task.mode),
+                model: latest.and_then(|session| session.model.clone()),
+                mode: latest.map_or_default(|session| session.mode),
+                place,
                 conversation: new_id(),
                 started: false,
                 updated_at: now,
                 unseen: None,
+                comments: Vec::new(),
+                queue: Queue::default(),
             };
-            let id = task.id.clone();
-            self.tasks.insert(0, task);
+            let id = session.id.clone();
+            self.sessions.insert(0, session);
             id
         };
         self.selected = Some(id.clone());
         Some(id)
     }
 
-    /// Selects a task; seeing it settles how its last turn ended.
+    /// Selects a session; seeing it settles how its last turn ended.
     pub fn select(&mut self, id: &str) {
-        if let Some(task) = self.task_mut(id) {
-            task.unseen = None;
+        if let Some(session) = self.session_mut(id) {
+            session.unseen = None;
             self.selected = Some(id.to_owned());
         }
     }
 
-    /// Removes a task; its neighbour in the project is selected if it was.
-    pub fn remove_task(&mut self, id: &str) {
-        let Some(index) = self.tasks.iter().position(|task| task.id == id) else {
+    /// Removes a session; its neighbour in the project is selected if it was.
+    pub fn remove_session(&mut self, id: &str) {
+        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
             return;
         };
-        let removed = self.tasks.remove(index);
+        let removed = self.sessions.remove(index);
         if self.selected.as_deref() == Some(id) {
-            let (newer, older) = self.tasks.split_at(index);
-            let same = |task: &&Task| task.project == removed.project;
+            let (newer, older) = self.sessions.split_at(index);
+            let same = |session: &&Session| session.project == removed.project;
             let next = older
                 .iter()
                 .find(same)
                 .or_else(|| newer.iter().rev().find(same))
-                .map(|task| task.id.clone());
+                .map(|session| session.id.clone());
             self.selected = None;
             if let Some(next) = next {
                 self.select(&next);
@@ -262,15 +370,15 @@ impl Workspace {
 
     pub fn remove_bot(&mut self, id: &str) {
         self.bots.retain(|bot| bot.id != id);
-        for task in &mut self.tasks {
-            if task.bot.as_deref() == Some(id) {
-                task.bot = None;
+        for session in &mut self.sessions {
+            if session.bot.as_deref() == Some(id) {
+                session.bot = None;
             }
         }
     }
 }
 
-/// A task's title: the first line with text of its first message.
+/// A session's title: the first line with text of its first message.
 pub fn title_of(message: &str) -> String {
     let line = message
         .lines()
@@ -313,10 +421,12 @@ mod tests {
         (workspace, project)
     }
 
-    /// A task that something was said in.
-    fn used_task(workspace: &mut Workspace, project: &str, title: &str) -> String {
-        let id = workspace.new_task(project, None, 0).unwrap();
-        workspace.task_mut(&id).unwrap().title = title.into();
+    /// A session that something was said in.
+    fn used_session(workspace: &mut Workspace, project: &str, title: &str) -> String {
+        let id = workspace
+            .new_session(project, None, Place::Folder, 0)
+            .unwrap();
+        workspace.session_mut(&id).unwrap().title = title.into();
         id
     }
 
@@ -329,58 +439,72 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_task_is_used_again() {
+    fn a_blank_session_is_used_again() {
         let (mut workspace, project) = workspace();
-        let first = workspace.new_task(&project, None, 0).unwrap();
-        assert_eq!(workspace.new_task(&project, None, 1), Some(first.clone()));
-        workspace.task_mut(&first).unwrap().title = "x".into();
-        workspace.task_mut(&first).unwrap().mode = Mode::AcceptEdits;
-        let second = workspace.new_task(&project, None, 2).unwrap();
+        let first = workspace
+            .new_session(&project, None, Place::Folder, 0)
+            .unwrap();
+        assert_eq!(
+            workspace.new_session(&project, None, Place::Folder, 1),
+            Some(first.clone())
+        );
+        workspace.session_mut(&first).unwrap().title = "x".into();
+        workspace.session_mut(&first).unwrap().mode = Mode::AcceptEdits;
+        let second = workspace
+            .new_session(&project, None, Place::Folder, 2)
+            .unwrap();
         assert_ne!(first, second);
-        assert_eq!(workspace.tasks[0].id, second, "newest first");
-        assert_eq!(workspace.tasks[0].mode, Mode::AcceptEdits, "keeps the mode");
-        assert_eq!(workspace.new_task("gone", None, 3), None);
+        assert_eq!(workspace.sessions[0].id, second, "newest first");
+        assert_eq!(
+            workspace.sessions[0].mode,
+            Mode::AcceptEdits,
+            "keeps the mode"
+        );
+        assert_eq!(workspace.new_session("gone", None, Place::Folder, 3), None);
     }
 
     #[test]
-    fn removing_the_selected_task_selects_its_neighbour() {
+    fn removing_the_selected_session_selects_its_neighbour() {
         let (mut workspace, project) = workspace();
-        let old = used_task(&mut workspace, &project, "old");
-        let middle = used_task(&mut workspace, &project, "middle");
-        let new = used_task(&mut workspace, &project, "new");
+        let old = used_session(&mut workspace, &project, "old");
+        let middle = used_session(&mut workspace, &project, "middle");
+        let new = used_session(&mut workspace, &project, "new");
         workspace.select(&middle);
-        workspace.remove_task(&middle);
+        workspace.remove_session(&middle);
         assert_eq!(workspace.selected.as_deref(), Some(old.as_str()));
-        workspace.remove_task(&old);
+        workspace.remove_session(&old);
         assert_eq!(workspace.selected.as_deref(), Some(new.as_str()));
-        workspace.remove_task(&new);
+        workspace.remove_session(&new);
         assert_eq!(workspace.selected, None);
     }
 
     #[test]
-    fn removing_a_project_takes_only_its_tasks() {
+    fn removing_a_project_takes_only_its_sessions() {
         let (mut workspace, shop) = workspace();
         let api = workspace.add_project(Path::new("/tmp/api"));
-        let kept = used_task(&mut workspace, &api, "kept");
-        let gone = used_task(&mut workspace, &shop, "gone");
+        let kept = used_session(&mut workspace, &api, "kept");
+        let gone = used_session(&mut workspace, &shop, "gone");
         assert_eq!(workspace.remove_project(&shop), [gone]);
-        assert_eq!(workspace.tasks.len(), 1);
-        assert_eq!(workspace.tasks[0].id, kept);
+        assert_eq!(workspace.sessions.len(), 1);
+        assert_eq!(workspace.sessions[0].id, kept);
         assert_eq!(workspace.selected, None, "nothing left to select there");
     }
 
     #[test]
     fn approval_is_the_most_urgent_status() {
         let (mut workspace, project) = workspace();
-        let id = used_task(&mut workspace, &project, "x");
-        let task = workspace.task_mut(&id).unwrap();
-        task.unseen = Some(Outcome::Done);
-        assert_eq!(task.status(Activity::NeedsApproval), Status::NeedsApproval);
-        assert_eq!(task.status(Activity::Working), Status::Working);
-        assert_eq!(task.status(Activity::Idle), Status::Done);
+        let id = used_session(&mut workspace, &project, "x");
+        let session = workspace.session_mut(&id).unwrap();
+        session.unseen = Some(Outcome::Done);
+        assert_eq!(
+            session.status(Activity::NeedsApproval),
+            Status::NeedsApproval
+        );
+        assert_eq!(session.status(Activity::Working), Status::Working);
+        assert_eq!(session.status(Activity::Idle), Status::Done);
         workspace.select(&id);
         assert_eq!(
-            workspace.task(&id).unwrap().status(Activity::Idle),
+            workspace.session(&id).unwrap().status(Activity::Idle),
             Status::Idle
         );
     }
@@ -404,5 +528,61 @@ mod tests {
         ] {
             assert_eq!(monogram(name), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn comments_follow_the_message() {
+        let comment = Comment {
+            id: "c".into(),
+            path: "src/a.rs".into(),
+            side: Side::New,
+            first: 3,
+            last: 4,
+            excerpt: "a\nb".into(),
+            text: "Why?".into(),
+        };
+        let old = Comment {
+            side: Side::Old,
+            last: 3,
+            excerpt: "x".into(),
+            ..comment.clone()
+        };
+        assert_eq!(
+            message_with("Fix", &[comment, old.clone()]),
+            "Fix\n\nsrc/a.rs:3-4\n> a\n> b\n\nWhy?\n\nsrc/a.rs:3 (before the change)\n> x\n\nWhy?"
+        );
+        assert!(
+            message_with("", &[old]).starts_with("src/a.rs"),
+            "comments alone"
+        );
+    }
+
+    #[test]
+    fn a_session_works_where_it_is_placed() {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/tmp/shop"));
+        let id = workspace
+            .new_session(&project, None, Place::NewWorktree, 1)
+            .unwrap();
+        let folder = |workspace: &Workspace| {
+            let session = workspace.session(&id).unwrap();
+            workspace.folder_of(session).unwrap().to_path_buf()
+        };
+        assert_eq!(folder(&workspace), Path::new("/tmp/shop"), "none made yet");
+        workspace.session_mut(&id).unwrap().place = Place::Worktree(Worktree {
+            root: "/w/zip".into(),
+            folder: "/w/zip/sub".into(),
+            branch: "zip".into(),
+            base: "abc".into(),
+            base_branch: None,
+        });
+        assert_eq!(folder(&workspace), Path::new("/w/zip/sub"));
+    }
+
+    #[test]
+    fn sessions_saved_without_a_place_stay_in_the_folder() {
+        let json = r#"{"id":"a","project":"p","title":"T","bot":null,"model":null,"mode":"ask","conversation":"c","started":true,"updated_at":1,"unseen":null}"#;
+        let session: Session = serde_json::from_str(json).unwrap();
+        assert_eq!(session.place, Place::Folder);
     }
 }

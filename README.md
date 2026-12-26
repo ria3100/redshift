@@ -1,8 +1,8 @@
 # Redshift
 
-An Agentic Development Environment for macOS. Projects hold tasks, and each task is a chat with Claude Code working in the project's folder. Bots are agents with instructions of their own.
+An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code working in a Git worktree or in the project's folder. Bots are agents with instructions of their own.
 
-Requires macOS 26 on Apple Silicon, Xcode, Nix, and the [Claude Code](https://claude.com/claude-code) CLI, signed in.
+Requires macOS 26 on Apple Silicon, Xcode, Nix, and the [Claude Code](https://claude.com/claude-code) CLI, signed in. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
 ```sh
 scripts/check.sh                   # checks, then builds the .app
@@ -11,22 +11,28 @@ open target/debug/Redshift.app
 
 ## What works
 
-- Bots at the top of the sidebar, then projects and their tasks with branch, state and age
-- Several tasks working at once; a task that waits for approval is marked, and ⌘J goes to the next one
-- Streaming answers in Markdown, and what the agent ran and changed
+- Bots at the top of the sidebar, then projects and their sessions with branch, state and age
+- Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one
+- Files (`@`) and commands (`/`) completed while typing; images and files attached by paste, drop or choice
+- Messages that wait until the agent is done, sent one by one
+- Streaming answers in Markdown, and what the agent ran and changed, with outputs and differences
 - Approving, approving for the session, or denying; writing a message denies and says what to do instead
-- Approval mode and model per task, stopping, and going on with a conversation after a restart
+- Approval mode and model per session, stopping, and going on with a conversation after a restart
+- A worktree and branch for each session, prepared by a command of the project, or work directly in the project's folder (⇧⌘N) for small things
+- The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message
+- The way to GitHub from the chat's top bar: commit, push, create a pull request, see its checks and conflicts, and have the agent fix them. To go on with an existing pull request, ask the agent to `gh pr checkout` it
 
-A task works directly in the project's folder, so tasks of one project see each other's changes.
+Sessions that work in the project's folder see each other's changes.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `crates/core` | Projects, tasks, bots, the timeline of a chat, and saving them |
+| `crates/core` | Projects, sessions, bots, the timeline of a chat, and saving them |
 | `crates/agent` | The protocol of the `claude` CLI |
+| `crates/git` | Worktrees, differences and pushing, with the `git` command |
 | `crates/shell-macos` | The app: windows, processes, and the SwiftUI screens in `swift/` |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`, worktrees are in `~/.redshift/worktrees`.
 
 MPL-2.0. The chat was designed with [T3 Code](https://github.com/pingdotgg/t3code) as a reference.

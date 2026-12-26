@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Redshift is an Agentic Development Environment for macOS: projects, their tasks, and a chat with a coding agent in each (Rust + objc2, screens in SwiftUI). See README.md for the overview and docs/ARCHITECTURE.md for the layout and the rules. Its design system and way of building come from Noctis (`../noctis`).
+Redshift is an Agentic Development Environment for macOS: projects, their sessions, and a chat with a coding agent in each (Rust + objc2, screens in SwiftUI). See README.md for the overview and docs/ARCHITECTURE.md for the layout and the rules. Its design system and way of building come from Noctis (`../noctis`).
 
 ## Build and verify
 
@@ -14,7 +14,7 @@ scripts/bundle.sh --test      # a test build
 - Keep clippy warnings at zero (pedantic is enabled; configuration is in `[workspace.lints]` in Cargo.toml and in clippy.toml).
 - A test build has the bundle ID `<ID>.test` and always runs with a temporary profile, so its data stays apart from the installed app's. `REDSHIFT_TEMPORARY_PROFILE=1` does the same for any build, and `REDSHIFT_DATA=<folder>` uses and keeps that folder.
 - After changing the UI, launch the `.app` and check it on screen. Close only what you launched, then check that no `claude` process of it is left.
-- With `REDSHIFT_DEBUG_ACTIONS=1` a debug build stays in the background and runs each line of its standard input as an action (`{"type":"selectTask","task":"…"}`), so a flow can be checked without taking the user's screen (`src/debug.rs`).
+- With `REDSHIFT_DEBUG_ACTIONS=1` a debug build stays in the background and runs each line of its standard input as an action (`{"type":"selectSession","session":"…"}`), so a flow can be checked without taking the user's screen (`src/debug.rs`).
 - Changes to `crates/agent` are checked against the real `claude` CLI too: its stream-json protocol is not a documented API.
 
 ## Assumptions

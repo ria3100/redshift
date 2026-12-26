@@ -8,6 +8,7 @@
 pub mod claude;
 pub mod tool;
 
+use redshift_core::detail::Detail;
 use serde_json::Value;
 
 /// A model to choose; `id` is what the agent is given, `name` a proper name.
@@ -21,6 +22,8 @@ pub struct Model {
 pub enum Event {
     /// The agent has the conversation; from now on it is resumed.
     Ready,
+    /// What can be written as `/name`.
+    Commands(Vec<Command>),
     /// The agent began to work, on a message or on its own (a background command ended).
     TurnStarted,
     Text(String),
@@ -34,13 +37,31 @@ pub enum Event {
     ToolFinished {
         id: String,
         failed: bool,
+        /// What came of it, if there is something to show.
+        detail: Option<Detail>,
     },
     ApprovalRequested(Approval),
-    /// The agent no longer waits for this answer.
-    ApprovalWithdrawn {
+    Asked(Inquiry),
+    /// The agent no longer waits for this approval or these answers.
+    Withdrawn {
         id: String,
     },
     TurnEnded(TurnEnd),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    pub description: String,
+}
+
+/// An image to send with a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// A MIME type.
+    pub kind: &'static str,
+    /// In Base64.
+    pub data: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +123,53 @@ pub enum Answer {
     /// What to do instead is a message of the user's own ([`Claude::prompt`](claude::Claude::prompt)),
     /// sent before this: the agent does not follow instructions in a tool's result.
     Deny,
+}
+
+/// The agent asks the user to decide something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inquiry {
+    pub id: String,
+    /// At least one.
+    pub questions: Vec<Question>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub text: String,
+    /// A word or two on what it is about.
+    pub header: String,
+    pub choices: Vec<Choice>,
+    /// Several choices can be taken.
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub label: String,
+    pub detail: String,
+}
+
+impl Question {
+    /// The answer as the agent reads it: the labels of the choices taken, by index, and the user's
+    /// own words. `None` if that does not answer the question.
+    pub fn answer(&self, taken: &[usize], own: &str) -> Option<String> {
+        let mut parts = Vec::new();
+        for (index, choice) in self.choices.iter().enumerate() {
+            if taken.contains(&index) {
+                parts.push(choice.label.as_str());
+            }
+        }
+        let own = own.trim();
+        if !own.is_empty() {
+            parts.push(own);
+        }
+        let fits = if self.multiple {
+            !parts.is_empty()
+        } else {
+            parts.len() == 1
+        };
+        fits.then(|| parts.join(", "))
+    }
 }
 
 #[derive(Debug, Default, PartialEq)]

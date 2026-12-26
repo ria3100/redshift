@@ -2,15 +2,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Saving: the workspace in one file, and each task's conversation in its own.
+//! Saving: the workspace in one file, and each session's conversation in its own.
 
-use std::io::{self, Write as _};
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
+use crate::detail::Detail;
 use crate::id::is_valid_id;
 use crate::timeline::Item;
 use crate::workspace::Workspace;
@@ -19,7 +21,19 @@ use crate::workspace::Workspace;
 const VERSION: u32 = 1;
 
 const WORKSPACE_FILE: &str = "workspace.json";
-const TASKS_DIR: &str = "tasks";
+const SESSIONS_DIR: &str = "sessions";
+/// What earlier versions called [`SESSIONS_DIR`].
+const OLD_SESSIONS_DIR: &str = "tasks";
+
+/// Bytes of a session's tool results after which no more are kept.
+const MAX_DETAILS: u64 = 64_000_000;
+
+/// A line of the file with a session's tool results.
+#[derive(Serialize, Deserialize)]
+struct DetailLine<T> {
+    id: String,
+    detail: T,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Versioned<T> {
@@ -40,6 +54,15 @@ impl Store {
     /// `None` when nothing was saved. A file that cannot be read is renamed, so that saving does
     /// not overwrite it.
     pub fn load_workspace(&self) -> io::Result<Option<Workspace>> {
+        let (old, new) = (
+            self.root.join(OLD_SESSIONS_DIR),
+            self.root.join(SESSIONS_DIR),
+        );
+        if old.is_dir() && !new.exists() {
+            // The list of sessions is still good without their conversations, and an error here
+            // would have the caller start with an empty one.
+            let _ = std::fs::rename(old, new);
+        }
         read(&self.root.join(WORKSPACE_FILE))
     }
 
@@ -47,39 +70,114 @@ impl Store {
         write(&self.root.join(WORKSPACE_FILE), workspace)
     }
 
-    pub fn load_items(&self, task: &str) -> io::Result<Option<Vec<Item>>> {
-        read(&self.task_file(task, "json")?)
+    pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {
+        read(&self.session_file(session, "json")?)
     }
 
-    pub fn save_items(&self, task: &str, items: &[Item]) -> io::Result<()> {
-        write(&self.task_file(task, "json")?, &items)
+    pub fn save_items(&self, session: &str, items: &[Item]) -> io::Result<()> {
+        write(&self.session_file(session, "json")?, &items)
+    }
+
+    /// Keeps what came of the tool call `id`.
+    pub fn add_detail(&self, session: &str, id: &str, detail: &Detail) -> io::Result<()> {
+        let path = self.session_file(session, "details")?;
+        create_private_dir(&self.root.join(SESSIONS_DIR))?;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)?;
+        if file.metadata()?.len() > MAX_DETAILS {
+            return Ok(());
+        }
+        let mut line = serde_json::to_vec(&DetailLine {
+            id: id.to_owned(),
+            detail,
+        })?;
+        line.push(b'\n');
+        file.write_all(&line)
+    }
+
+    /// What came of the tool calls `ids`, as far as it was kept.
+    pub fn load_details(
+        &self,
+        session: &str,
+        ids: &HashSet<String>,
+    ) -> io::Result<HashMap<String, Detail>> {
+        let file = match std::fs::File::open(self.session_file(session, "details")?) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(error) => return Err(error),
+        };
+        let mut found = HashMap::new();
+        for line in io::BufReader::new(file).split(b'\n') {
+            // A line that was cut off by a crash is passed over.
+            let line = line?;
+            if let Ok(DetailLine { id, .. }) =
+                serde_json::from_slice::<DetailLine<IgnoredAny>>(&line)
+                && ids.contains(&id)
+                && let Ok(DetailLine { detail, .. }) = serde_json::from_slice(&line)
+            {
+                found.insert(id, detail);
+            }
+        }
+        Ok(found)
     }
 
     /// Where the agent's error output goes; its folder exists afterwards.
-    pub fn log_file(&self, task: &str) -> io::Result<PathBuf> {
-        let path = self.task_file(task, "log")?;
-        create_private_dir(&self.root.join(TASKS_DIR))?;
+    pub fn log_file(&self, session: &str) -> io::Result<PathBuf> {
+        let path = self.session_file(session, "log")?;
+        create_private_dir(&self.root.join(SESSIONS_DIR))?;
         Ok(path)
     }
 
-    pub fn remove_task(&self, task: &str) -> io::Result<()> {
-        for extension in ["json", "log"] {
-            match std::fs::remove_file(self.task_file(task, extension)?) {
+    pub fn remove_session(&self, session: &str) -> io::Result<()> {
+        for extension in ["json", "log", "details"] {
+            match std::fs::remove_file(self.session_file(session, extension)?) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
+            }
+        }
+        match std::fs::remove_dir_all(self.session_file(session, "files")?) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// The folder for the images of a session's messages; it exists afterwards.
+    pub fn files_folder(&self, session: &str) -> io::Result<PathBuf> {
+        let folder = self.session_file(session, "files")?;
+        create_private_dir(&self.root.join(SESSIONS_DIR))?;
+        create_private_dir(&folder)?;
+        Ok(folder)
+    }
+
+    /// Removes the images of messages that were never sent.
+    pub fn keep_files(&self, session: &str, used: &HashSet<PathBuf>) -> io::Result<()> {
+        let entries = match std::fs::read_dir(self.session_file(session, "files")?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if !used.contains(&path) {
+                std::fs::remove_file(path)?;
             }
         }
         Ok(())
     }
 
-    fn task_file(&self, task: &str, extension: &str) -> io::Result<PathBuf> {
-        if !is_valid_id(task) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a task ID"));
+    fn session_file(&self, session: &str, extension: &str) -> io::Result<PathBuf> {
+        if !is_valid_id(session) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a session ID",
+            ));
         }
         Ok(self
             .root
-            .join(TASKS_DIR)
-            .join(format!("{task}.{extension}")))
+            .join(SESSIONS_DIR)
+            .join(format!("{session}.{extension}")))
     }
 }
 
@@ -140,6 +238,7 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detail::Excerpt;
     use crate::id::new_id;
 
     fn store() -> Store {
@@ -155,11 +254,11 @@ mod tests {
         store.save_workspace(&workspace).unwrap();
         assert_eq!(store.load_workspace().unwrap(), Some(workspace));
 
-        let items = [Item::User { text: "hi".into() }];
+        let items = [Item::user("hi")];
         store.save_items("a", &items).unwrap();
         assert_eq!(store.load_items("a").unwrap().as_deref(), Some(&items[..]));
-        store.remove_task("a").unwrap();
-        store.remove_task("a").unwrap();
+        store.remove_session("a").unwrap();
+        store.remove_session("a").unwrap();
         assert_eq!(store.load_items("a").unwrap(), None);
         std::fs::remove_dir_all(&store.root).unwrap();
     }
@@ -180,7 +279,54 @@ mod tests {
     }
 
     #[test]
-    fn task_ids_cannot_leave_the_folder() {
+    fn data_with_the_old_name_is_read() {
+        let store = store();
+        let mut workspace = Workspace::default();
+        workspace.add_project(Path::new("/tmp/shop"));
+        let project = workspace.projects[0].id.clone();
+        let id = workspace
+            .new_session(&project, None, crate::workspace::Place::Folder, 1)
+            .unwrap();
+        store.save_workspace(&workspace).unwrap();
+        let items = [Item::user("hi")];
+        store.save_items(&id, &items).unwrap();
+        let file = store.root.join(WORKSPACE_FILE);
+        let json = std::fs::read_to_string(&file).unwrap();
+        assert!(json.contains("\"sessions\""), "the name to replace");
+        std::fs::write(&file, json.replace("\"sessions\"", "\"tasks\"")).unwrap();
+        std::fs::rename(
+            store.root.join(SESSIONS_DIR),
+            store.root.join(OLD_SESSIONS_DIR),
+        )
+        .unwrap();
+
+        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+        assert_eq!(store.load_items(&id).unwrap().as_deref(), Some(&items[..]));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn details_are_read_by_call() {
+        let store = store();
+        let detail = |text: &str| Detail::Text(Excerpt::of(text));
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        assert!(store.load_details("s", &ids(&["a"])).unwrap().is_empty());
+        store.add_detail("s", "a", &detail("one")).unwrap();
+        store.add_detail("s", "b", &detail("two")).unwrap();
+        let path = store.session_file("s", "details").unwrap();
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("{\"id\":\"c\",\"det\n");
+        std::fs::write(&path, text).unwrap();
+        store.add_detail("s", "d", &detail("three")).unwrap();
+        let found = store.load_details("s", &ids(&["b", "c", "d"])).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found["b"], detail("two"));
+        store.remove_session("s").unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn session_ids_cannot_leave_the_folder() {
         assert!(store().save_items("../x", &[]).is_err(), "not an ID");
     }
 }

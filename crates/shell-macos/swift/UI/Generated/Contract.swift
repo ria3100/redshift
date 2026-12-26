@@ -22,21 +22,23 @@ nonisolated public struct BotItem: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated public struct TaskItem: Codable, Hashable, Sendable {
+nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
-    public var status: TaskStatus
+    public var status: SessionStatus
     public var waitingFor: String?
+    public var question: String?
     public var branch: String?
     public var updatedAt: Double
     public var agent: String
     public var bot: BotItem?
 
-    public init(id: String, title: String, status: TaskStatus, waitingFor: String?, branch: String?, updatedAt: Double, agent: String, bot: BotItem?) {
+    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, agent: String, bot: BotItem?) {
         self.id = id
         self.title = title
         self.status = status
         self.waitingFor = waitingFor
+        self.question = question
         self.branch = branch
         self.updatedAt = updatedAt
         self.agent = agent
@@ -50,15 +52,17 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var monogram: String
     public var path: String
     public var expanded: Bool
-    public var tasks: [TaskItem]
+    public var setup: String
+    public var sessions: [SessionItem]
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, tasks: [TaskItem]) {
+    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, setup: String, sessions: [SessionItem]) {
         self.id = id
         self.name = name
         self.monogram = monogram
         self.path = path
         self.expanded = expanded
-        self.tasks = tasks
+        self.setup = setup
+        self.sessions = sessions
     }
 }
 
@@ -84,31 +88,71 @@ nonisolated public struct ModelItem: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated public struct TaskHeader: Codable, Hashable, Sendable {
+nonisolated public struct PublishItem: Codable, Hashable, Sendable {
+    public var uncommitted: UInt32
+    public var unpushed: UInt32
+    public var canPush: Bool
+    public var canCreatePull: Bool
+    public var pushing: Bool
+    public var pull: PullItem?
+
+    public init(uncommitted: UInt32, unpushed: UInt32, canPush: Bool, canCreatePull: Bool, pushing: Bool, pull: PullItem?) {
+        self.uncommitted = uncommitted
+        self.unpushed = unpushed
+        self.canPush = canPush
+        self.canCreatePull = canCreatePull
+        self.pushing = pushing
+        self.pull = pull
+    }
+}
+
+nonisolated public struct PullItem: Codable, Hashable, Sendable {
+    public var number: UInt32
+    public var title: String
+    public var state: PullState
+    public var checks: ChecksState
+    public var conflicts: Bool
+
+    public init(number: UInt32, title: String, state: PullState, checks: ChecksState, conflicts: Bool) {
+        self.number = number
+        self.title = title
+        self.state = state
+        self.checks = checks
+        self.conflicts = conflicts
+    }
+}
+
+nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var project: String
     public var monogram: String
     public var path: String
     public var branch: String?
+    public var place: SessionPlace
+    public var canChoosePlace: Bool
     public var agent: String
     public var bot: BotItem?
     public var mode: AgentMode
     public var model: String?
     public var models: [ModelItem]
+    public var publish: PublishItem?
 
-    public init(id: String, title: String, project: String, monogram: String, path: String, branch: String?, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem]) {
+    public init(id: String, title: String, project: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem], publish: PublishItem?) {
         self.id = id
         self.title = title
         self.project = project
         self.monogram = monogram
         self.path = path
         self.branch = branch
+        self.place = place
+        self.canChoosePlace = canChoosePlace
         self.agent = agent
         self.bot = bot
         self.mode = mode
         self.model = model
         self.models = models
+        self.publish = publish
     }
 }
 
@@ -118,13 +162,17 @@ nonisolated public struct WorkEntry: Codable, Hashable, Sendable {
     public var name: String
     public var detail: String
     public var status: WorkStatus
+    public var result: WorkResult?
+    public var full: Bool
 
-    public init(id: String, kind: WorkKind, name: String, detail: String, status: WorkStatus) {
+    public init(id: String, kind: WorkKind, name: String, detail: String, status: WorkStatus, result: WorkResult?, full: Bool) {
         self.id = id
         self.kind = kind
         self.name = name
         self.detail = detail
         self.status = status
+        self.result = result
+        self.full = full
     }
 }
 
@@ -146,25 +194,237 @@ nonisolated public struct ApprovalItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct InquiryItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var questions: [QuestionItem]
+
+    public init(id: String, questions: [QuestionItem]) {
+        self.id = id
+        self.questions = questions
+    }
+}
+
+nonisolated public struct QuestionItem: Codable, Hashable, Sendable {
+    public var text: String
+    public var header: String
+    public var choices: [ChoiceItem]
+    public var multiple: Bool
+
+    public init(text: String, header: String, choices: [ChoiceItem], multiple: Bool) {
+        self.text = text
+        self.header = header
+        self.choices = choices
+        self.multiple = multiple
+    }
+}
+
+nonisolated public struct ChoiceItem: Codable, Hashable, Sendable {
+    public var label: String
+    public var detail: String
+
+    public init(label: String, detail: String) {
+        self.label = label
+        self.detail = detail
+    }
+}
+
+nonisolated public struct QueuedItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var text: String
+    public var files: [String]
+
+    public init(id: String, text: String, files: [String]) {
+        self.id = id
+        self.text = text
+        self.files = files
+    }
+}
+
+nonisolated public struct AttachmentItem: Codable, Hashable, Sendable {
+    public var name: String
+    public var path: String
+    public var isImage: Bool
+
+    public init(name: String, path: String, isImage: Bool) {
+        self.name = name
+        self.path = path
+        self.isImage = isImage
+    }
+}
+
+nonisolated public struct CompletionList: Codable, Hashable, Sendable {
+    public var of: Completing
+    public var items: [CompletionItem]
+
+    public init(of: Completing, items: [CompletionItem]) {
+        self.of = of
+        self.items = items
+    }
+}
+
+nonisolated public struct CompletionItem: Codable, Hashable, Sendable {
+    public var insert: String
+    public var title: String
+    public var detail: String
+    public var isFolder: Bool
+
+    public init(insert: String, title: String, detail: String, isFolder: Bool) {
+        self.insert = insert
+        self.title = title
+        self.detail = detail
+        self.isFolder = isFolder
+    }
+}
+
+nonisolated public struct QuestionAnswer: Codable, Hashable, Sendable {
+    public var choices: [UInt32]
+    public var own: String
+
+    public init(choices: [UInt32], own: String) {
+        self.choices = choices
+        self.own = own
+    }
+}
+
 nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var hasProjects: Bool
-    public var task: TaskHeader?
+    public var session: SessionHeader?
     public var keep: UInt32
     public var rows: [ChatRow]
     public var approvals: [ApprovalItem]
+    public var inquiries: [InquiryItem]
     public var workingSince: Double?
     public var othersWaiting: UInt32
-    public var sidebarShown: Bool
+    public var comments: UInt32
+    public var attachments: [AttachmentItem]
+    public var completion: CompletionList?
+    public var queue: [QueuedItem]
+    public var queueOnHold: Bool
+    public var progress: SessionProgress
+    public var panels: Panels
 
-    public init(hasProjects: Bool, task: TaskHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], workingSince: Double?, othersWaiting: UInt32, sidebarShown: Bool) {
+    public init(hasProjects: Bool, session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels) {
         self.hasProjects = hasProjects
-        self.task = task
+        self.session = session
         self.keep = keep
         self.rows = rows
         self.approvals = approvals
+        self.inquiries = inquiries
         self.workingSince = workingSince
         self.othersWaiting = othersWaiting
-        self.sidebarShown = sidebarShown
+        self.comments = comments
+        self.attachments = attachments
+        self.completion = completion
+        self.queue = queue
+        self.queueOnHold = queueOnHold
+        self.progress = progress
+        self.panels = panels
+    }
+}
+
+nonisolated public struct Panels: Codable, Hashable, Sendable {
+    public var sidebar: Bool
+    public var changes: Bool
+
+    public init(sidebar: Bool, changes: Bool) {
+        self.sidebar = sidebar
+        self.changes = changes
+    }
+}
+
+nonisolated public struct ChangeCounts: Codable, Hashable, Sendable {
+    public var files: UInt32
+    public var added: UInt32
+    public var removed: UInt32
+
+    public init(files: UInt32, added: UInt32, removed: UInt32) {
+        self.files = files
+        self.added = added
+        self.removed = removed
+    }
+}
+
+nonisolated public struct LineItem: Codable, Hashable, Sendable {
+    public var kind: LineChange
+    public var old: UInt32?
+    public var new: UInt32?
+    public var text: String
+
+    public init(kind: LineChange, old: UInt32?, new: UInt32?, text: String) {
+        self.kind = kind
+        self.old = old
+        self.new = new
+        self.text = text
+    }
+}
+
+nonisolated public struct HunkItem: Codable, Hashable, Sendable {
+    public var context: String
+    public var lines: [LineItem]
+
+    public init(context: String, lines: [LineItem]) {
+        self.context = context
+        self.lines = lines
+    }
+}
+
+nonisolated public struct FileItem: Codable, Hashable, Sendable {
+    public var path: String
+    public var oldPath: String?
+    public var change: FileChange
+    public var added: UInt32
+    public var removed: UInt32
+    public var binary: Bool
+    public var cut: Bool
+    public var hunks: [HunkItem]
+
+    public init(path: String, oldPath: String?, change: FileChange, added: UInt32, removed: UInt32, binary: Bool, cut: Bool, hunks: [HunkItem]) {
+        self.path = path
+        self.oldPath = oldPath
+        self.change = change
+        self.added = added
+        self.removed = removed
+        self.binary = binary
+        self.cut = cut
+        self.hunks = hunks
+    }
+}
+
+nonisolated public struct CommentItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var path: String
+    public var side: LineSide
+    public var first: UInt32
+    public var last: UInt32
+    public var text: String
+
+    public init(id: String, path: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
+        self.id = id
+        self.path = path
+        self.side = side
+        self.first = first
+        self.last = last
+        self.text = text
+    }
+}
+
+nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
+    public var session: String?
+    public var scope: ChangesScope
+    public var base: String?
+    public var lastTurn: UInt32?
+    public var state: ChangesState
+    public var files: [FileItem]
+    public var comments: [CommentItem]
+
+    public init(session: String?, scope: ChangesScope, base: String?, lastTurn: UInt32?, state: ChangesState, files: [FileItem], comments: [CommentItem]) {
+        self.session = session
+        self.scope = scope
+        self.base = base
+        self.lastTurn = lastTurn
+        self.state = state
+        self.files = files
+        self.comments = comments
     }
 }
 
@@ -214,7 +474,7 @@ nonisolated public enum BotTint: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated public enum TaskStatus: Codable, Hashable, Sendable {
+nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case needsApproval
     case working
     case failed
@@ -256,6 +516,88 @@ nonisolated public enum TaskStatus: Codable, Hashable, Sendable {
             try container.encode("done", forKey: .type)
         case .idle:
             try container.encode("idle", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum PullState: Codable, Hashable, Sendable {
+    case draft
+    case open
+    case merged
+    case closed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "draft":
+            self = .draft
+        case "open":
+            self = .open
+        case "merged":
+            self = .merged
+        case "closed":
+            self = .closed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .draft:
+            try container.encode("draft", forKey: .type)
+        case .open:
+            try container.encode("open", forKey: .type)
+        case .merged:
+            try container.encode("merged", forKey: .type)
+        case .closed:
+            try container.encode("closed", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum ChecksState: Codable, Hashable, Sendable {
+    case none
+    case pending
+    case passed
+    case failed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "none":
+            self = .none
+        case "pending":
+            self = .pending
+        case "passed":
+            self = .passed
+        case "failed":
+            self = .failed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .none:
+            try container.encode("none", forKey: .type)
+        case .pending:
+            try container.encode("pending", forKey: .type)
+        case .passed:
+            try container.encode("passed", forKey: .type)
+        case .failed:
+            try container.encode("failed", forKey: .type)
         }
     }
 }
@@ -384,32 +726,32 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 }
 
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
-    case user(id: UInt32, text: String)
+    case user(id: UInt32, text: String, attachments: [AttachmentItem])
     case assistant(id: UInt32, text: String, streaming: Bool)
-    case work(id: UInt32, summary: String, entries: [WorkEntry])
+    case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
     case interrupted(id: UInt32)
     case failed(id: UInt32, text: String)
-    case turnEnd(id: UInt32, seconds: UInt32)
+    case turnEnd(id: UInt32, seconds: UInt32, changes: ChangeCounts?)
 
     private enum CodingKeys: String, CodingKey {
-        case type, entries, id, seconds, streaming, summary, text
+        case type, attachments, changes, entries, id, isOpen, seconds, streaming, summary, text
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(String.self, forKey: .type) {
         case "user":
-            self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
+            self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), attachments: try container.decode([AttachmentItem].self, forKey: .attachments))
         case "assistant":
             self = .assistant(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), streaming: try container.decode(Bool.self, forKey: .streaming))
         case "work":
-            self = .work(id: try container.decode(UInt32.self, forKey: .id), summary: try container.decode(String.self, forKey: .summary), entries: try container.decode([WorkEntry].self, forKey: .entries))
+            self = .work(id: try container.decode(UInt32.self, forKey: .id), summary: try container.decode(String.self, forKey: .summary), isOpen: try container.decode(Bool.self, forKey: .isOpen), entries: try container.decode([WorkEntry].self, forKey: .entries))
         case "interrupted":
             self = .interrupted(id: try container.decode(UInt32.self, forKey: .id))
         case "failed":
             self = .failed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "turnEnd":
-            self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds))
+            self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -418,19 +760,21 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .user(id, text):
+        case let .user(id, text, attachments):
             try container.encode("user", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
+            try container.encode(attachments, forKey: .attachments)
         case let .assistant(id, text, streaming):
             try container.encode("assistant", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encode(streaming, forKey: .streaming)
-        case let .work(id, summary, entries):
+        case let .work(id, summary, isOpen, entries):
             try container.encode("work", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(summary, forKey: .summary)
+            try container.encode(isOpen, forKey: .isOpen)
             try container.encode(entries, forKey: .entries)
         case let .interrupted(id):
             try container.encode("interrupted", forKey: .type)
@@ -439,10 +783,354 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode("failed", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
-        case let .turnEnd(id, seconds):
+        case let .turnEnd(id, seconds, changes):
             try container.encode("turnEnd", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(seconds, forKey: .seconds)
+            try container.encodeIfPresent(changes, forKey: .changes)
+        }
+    }
+}
+
+nonisolated public enum WorkResult: Codable, Hashable, Sendable {
+    case text(start: String, hidden: UInt32, omitted: UInt32, end: String)
+    case patch(hunks: [HunkItem], hidden: UInt32, omitted: UInt32)
+    case read(first: UInt32, last: UInt32, total: UInt32)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, end, first, hidden, hunks, last, omitted, start, total
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "text":
+            self = .text(start: try container.decode(String.self, forKey: .start), hidden: try container.decode(UInt32.self, forKey: .hidden), omitted: try container.decode(UInt32.self, forKey: .omitted), end: try container.decode(String.self, forKey: .end))
+        case "patch":
+            self = .patch(hunks: try container.decode([HunkItem].self, forKey: .hunks), hidden: try container.decode(UInt32.self, forKey: .hidden), omitted: try container.decode(UInt32.self, forKey: .omitted))
+        case "read":
+            self = .read(first: try container.decode(UInt32.self, forKey: .first), last: try container.decode(UInt32.self, forKey: .last), total: try container.decode(UInt32.self, forKey: .total))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .text(start, hidden, omitted, end):
+            try container.encode("text", forKey: .type)
+            try container.encode(start, forKey: .start)
+            try container.encode(hidden, forKey: .hidden)
+            try container.encode(omitted, forKey: .omitted)
+            try container.encode(end, forKey: .end)
+        case let .patch(hunks, hidden, omitted):
+            try container.encode("patch", forKey: .type)
+            try container.encode(hunks, forKey: .hunks)
+            try container.encode(hidden, forKey: .hidden)
+            try container.encode(omitted, forKey: .omitted)
+        case let .read(first, last, total):
+            try container.encode("read", forKey: .type)
+            try container.encode(first, forKey: .first)
+            try container.encode(last, forKey: .last)
+            try container.encode(total, forKey: .total)
+        }
+    }
+}
+
+nonisolated public enum Completing: Codable, Hashable, Sendable {
+    case file(text: String)
+    case command(text: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, text
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "file":
+            self = .file(text: try container.decode(String.self, forKey: .text))
+        case "command":
+            self = .command(text: try container.decode(String.self, forKey: .text))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .file(text):
+            try container.encode("file", forKey: .type)
+            try container.encode(text, forKey: .text)
+        case let .command(text):
+            try container.encode("command", forKey: .type)
+            try container.encode(text, forKey: .text)
+        }
+    }
+}
+
+nonisolated public enum SessionPlace: Codable, Hashable, Sendable {
+    case folder
+    case newWorktree
+    case worktree
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "folder":
+            self = .folder
+        case "newWorktree":
+            self = .newWorktree
+        case "worktree":
+            self = .worktree
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .folder:
+            try container.encode("folder", forKey: .type)
+        case .newWorktree:
+            try container.encode("newWorktree", forKey: .type)
+        case .worktree:
+            try container.encode("worktree", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
+    case agent
+    case preparing
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "agent":
+            self = .agent
+        case "preparing":
+            self = .preparing
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .agent:
+            try container.encode("agent", forKey: .type)
+        case .preparing:
+            try container.encode("preparing", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum FileChange: Codable, Hashable, Sendable {
+    case added
+    case modified
+    case deleted
+    case renamed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "added":
+            self = .added
+        case "modified":
+            self = .modified
+        case "deleted":
+            self = .deleted
+        case "renamed":
+            self = .renamed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .added:
+            try container.encode("added", forKey: .type)
+        case .modified:
+            try container.encode("modified", forKey: .type)
+        case .deleted:
+            try container.encode("deleted", forKey: .type)
+        case .renamed:
+            try container.encode("renamed", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum LineChange: Codable, Hashable, Sendable {
+    case same
+    case added
+    case removed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "same":
+            self = .same
+        case "added":
+            self = .added
+        case "removed":
+            self = .removed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .same:
+            try container.encode("same", forKey: .type)
+        case .added:
+            try container.encode("added", forKey: .type)
+        case .removed:
+            try container.encode("removed", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum LineSide: Codable, Hashable, Sendable {
+    case old
+    case new
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "old":
+            self = .old
+        case "new":
+            self = .new
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .old:
+            try container.encode("old", forKey: .type)
+        case .new:
+            try container.encode("new", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum ChangesScope: Codable, Hashable, Sendable {
+    case uncommitted
+    case branch
+    case turn(id: UInt32)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, id
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "uncommitted":
+            self = .uncommitted
+        case "branch":
+            self = .branch
+        case "turn":
+            self = .turn(id: try container.decode(UInt32.self, forKey: .id))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .uncommitted:
+            try container.encode("uncommitted", forKey: .type)
+        case .branch:
+            try container.encode("branch", forKey: .type)
+        case let .turn(id):
+            try container.encode("turn", forKey: .type)
+            try container.encode(id, forKey: .id)
+        }
+    }
+}
+
+nonisolated public enum ChangesState: Codable, Hashable, Sendable {
+    case noSession
+    case loading
+    case ready
+    case noRepository
+    case noBase
+    case failed(text: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, text
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "noSession":
+            self = .noSession
+        case "loading":
+            self = .loading
+        case "ready":
+            self = .ready
+        case "noRepository":
+            self = .noRepository
+        case "noBase":
+            self = .noBase
+        case "failed":
+            self = .failed(text: try container.decode(String.self, forKey: .text))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .noSession:
+            try container.encode("noSession", forKey: .type)
+        case .loading:
+            try container.encode("loading", forKey: .type)
+        case .ready:
+            try container.encode("ready", forKey: .type)
+        case .noRepository:
+            try container.encode("noRepository", forKey: .type)
+        case .noBase:
+            try container.encode("noBase", forKey: .type)
+        case let .failed(text):
+            try container.encode("failed", forKey: .type)
+            try container.encode(text, forKey: .text)
         }
     }
 }
@@ -488,21 +1176,47 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case removeProject(project: String)
     case revealProject(project: String)
     case setExpanded(project: String, on: Bool)
-    case selectTask(task: String)
-    case newTask(project: String?, bot: String?)
-    case deleteTask(task: String)
+    case selectSession(session: String)
+    case newSession(project: String?, bot: String?, inFolder: Bool)
+    case deleteSession(session: String)
     case saveBot(id: String?, name: String, instructions: String, symbol: String, tint: BotTint)
     case deleteBot(bot: String)
-    case send(task: String, text: String)
-    case stop(task: String)
-    case decide(task: String, approval: String, decision: Decision)
-    case setModel(task: String, model: String?)
-    case setMode(task: String, mode: AgentMode)
+    case send(session: String, text: String)
+    case queue(session: String, text: String)
+    case sendQueued(session: String, id: String)
+    case editQueued(session: String, id: String)
+    case removeQueued(session: String, id: String)
+    case resumeQueue(session: String)
+    case stop(session: String)
+    case openWork(session: String, row: UInt32, on: Bool)
+    case showResult(session: String, tool: String, full: Bool)
+    case decide(session: String, approval: String, decision: Decision)
+    case complete(session: String, of: Completing?)
+    case chooseFiles(session: String)
+    case attach(session: String, paths: [String])
+    case attachImage(session: String, data: String)
+    case removeAttachment(session: String, path: String)
+    case answerQuestions(session: String, inquiry: String, answers: [QuestionAnswer]?)
+    case setModel(session: String, model: String?)
+    case setMode(session: String, mode: AgentMode)
+    case setPlace(session: String, inFolder: Bool)
+    case setSetup(project: String, command: String)
+    case commit(session: String)
+    case createPull(session: String)
+    case fixChecks(session: String)
+    case resolveConflicts(session: String)
+    case push(session: String)
+    case openPull(session: String)
+    case toggleChanges
+    case showChanges(scope: ChangesScope)
+    case saveComment(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String)
+    case deleteComment(session: String, id: String)
+    case deleteComments(session: String)
     case nextWaiting
     case toggleSidebar
 
     private enum CodingKeys: String, CodingKey {
-        case type, approval, bot, decision, id, instructions, mode, model, name, on, project, symbol, task, text, tint
+        case type, answers, approval, bot, command, data, decision, first, full, id, inFolder, inquiry, instructions, last, mode, model, name, of, on, path, paths, project, row, scope, session, side, symbol, text, tint, tool
     }
 
     public init(from decoder: any Decoder) throws {
@@ -516,26 +1230,78 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .revealProject(project: try container.decode(String.self, forKey: .project))
         case "setExpanded":
             self = .setExpanded(project: try container.decode(String.self, forKey: .project), on: try container.decode(Bool.self, forKey: .on))
-        case "selectTask":
-            self = .selectTask(task: try container.decode(String.self, forKey: .task))
-        case "newTask":
-            self = .newTask(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot))
-        case "deleteTask":
-            self = .deleteTask(task: try container.decode(String.self, forKey: .task))
+        case "selectSession":
+            self = .selectSession(session: try container.decode(String.self, forKey: .session))
+        case "newSession":
+            self = .newSession(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), inFolder: try container.decode(Bool.self, forKey: .inFolder))
+        case "deleteSession":
+            self = .deleteSession(session: try container.decode(String.self, forKey: .session))
         case "saveBot":
             self = .saveBot(id: try container.decodeIfPresent(String.self, forKey: .id), name: try container.decode(String.self, forKey: .name), instructions: try container.decode(String.self, forKey: .instructions), symbol: try container.decode(String.self, forKey: .symbol), tint: try container.decode(BotTint.self, forKey: .tint))
         case "deleteBot":
             self = .deleteBot(bot: try container.decode(String.self, forKey: .bot))
         case "send":
-            self = .send(task: try container.decode(String.self, forKey: .task), text: try container.decode(String.self, forKey: .text))
+            self = .send(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text))
+        case "queue":
+            self = .queue(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text))
+        case "sendQueued":
+            self = .sendQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+        case "editQueued":
+            self = .editQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+        case "removeQueued":
+            self = .removeQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+        case "resumeQueue":
+            self = .resumeQueue(session: try container.decode(String.self, forKey: .session))
         case "stop":
-            self = .stop(task: try container.decode(String.self, forKey: .task))
+            self = .stop(session: try container.decode(String.self, forKey: .session))
+        case "openWork":
+            self = .openWork(session: try container.decode(String.self, forKey: .session), row: try container.decode(UInt32.self, forKey: .row), on: try container.decode(Bool.self, forKey: .on))
+        case "showResult":
+            self = .showResult(session: try container.decode(String.self, forKey: .session), tool: try container.decode(String.self, forKey: .tool), full: try container.decode(Bool.self, forKey: .full))
         case "decide":
-            self = .decide(task: try container.decode(String.self, forKey: .task), approval: try container.decode(String.self, forKey: .approval), decision: try container.decode(Decision.self, forKey: .decision))
+            self = .decide(session: try container.decode(String.self, forKey: .session), approval: try container.decode(String.self, forKey: .approval), decision: try container.decode(Decision.self, forKey: .decision))
+        case "complete":
+            self = .complete(session: try container.decode(String.self, forKey: .session), of: try container.decodeIfPresent(Completing.self, forKey: .of))
+        case "chooseFiles":
+            self = .chooseFiles(session: try container.decode(String.self, forKey: .session))
+        case "attach":
+            self = .attach(session: try container.decode(String.self, forKey: .session), paths: try container.decode([String].self, forKey: .paths))
+        case "attachImage":
+            self = .attachImage(session: try container.decode(String.self, forKey: .session), data: try container.decode(String.self, forKey: .data))
+        case "removeAttachment":
+            self = .removeAttachment(session: try container.decode(String.self, forKey: .session), path: try container.decode(String.self, forKey: .path))
+        case "answerQuestions":
+            self = .answerQuestions(session: try container.decode(String.self, forKey: .session), inquiry: try container.decode(String.self, forKey: .inquiry), answers: try container.decodeIfPresent([QuestionAnswer].self, forKey: .answers))
         case "setModel":
-            self = .setModel(task: try container.decode(String.self, forKey: .task), model: try container.decodeIfPresent(String.self, forKey: .model))
+            self = .setModel(session: try container.decode(String.self, forKey: .session), model: try container.decodeIfPresent(String.self, forKey: .model))
         case "setMode":
-            self = .setMode(task: try container.decode(String.self, forKey: .task), mode: try container.decode(AgentMode.self, forKey: .mode))
+            self = .setMode(session: try container.decode(String.self, forKey: .session), mode: try container.decode(AgentMode.self, forKey: .mode))
+        case "setPlace":
+            self = .setPlace(session: try container.decode(String.self, forKey: .session), inFolder: try container.decode(Bool.self, forKey: .inFolder))
+        case "setSetup":
+            self = .setSetup(project: try container.decode(String.self, forKey: .project), command: try container.decode(String.self, forKey: .command))
+        case "commit":
+            self = .commit(session: try container.decode(String.self, forKey: .session))
+        case "createPull":
+            self = .createPull(session: try container.decode(String.self, forKey: .session))
+        case "fixChecks":
+            self = .fixChecks(session: try container.decode(String.self, forKey: .session))
+        case "resolveConflicts":
+            self = .resolveConflicts(session: try container.decode(String.self, forKey: .session))
+        case "push":
+            self = .push(session: try container.decode(String.self, forKey: .session))
+        case "openPull":
+            self = .openPull(session: try container.decode(String.self, forKey: .session))
+        case "toggleChanges":
+            self = .toggleChanges
+        case "showChanges":
+            self = .showChanges(scope: try container.decode(ChangesScope.self, forKey: .scope))
+        case "saveComment":
+            self = .saveComment(session: try container.decode(String.self, forKey: .session), id: try container.decodeIfPresent(String.self, forKey: .id), path: try container.decode(String.self, forKey: .path), side: try container.decode(LineSide.self, forKey: .side), first: try container.decode(UInt32.self, forKey: .first), last: try container.decode(UInt32.self, forKey: .last), text: try container.decode(String.self, forKey: .text))
+        case "deleteComment":
+            self = .deleteComment(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+        case "deleteComments":
+            self = .deleteComments(session: try container.decode(String.self, forKey: .session))
         case "nextWaiting":
             self = .nextWaiting
         case "toggleSidebar":
@@ -560,16 +1326,17 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("setExpanded", forKey: .type)
             try container.encode(project, forKey: .project)
             try container.encode(on, forKey: .on)
-        case let .selectTask(task):
-            try container.encode("selectTask", forKey: .type)
-            try container.encode(task, forKey: .task)
-        case let .newTask(project, bot):
-            try container.encode("newTask", forKey: .type)
+        case let .selectSession(session):
+            try container.encode("selectSession", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .newSession(project, bot, inFolder):
+            try container.encode("newSession", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)
             try container.encodeIfPresent(bot, forKey: .bot)
-        case let .deleteTask(task):
-            try container.encode("deleteTask", forKey: .type)
-            try container.encode(task, forKey: .task)
+            try container.encode(inFolder, forKey: .inFolder)
+        case let .deleteSession(session):
+            try container.encode("deleteSession", forKey: .type)
+            try container.encode(session, forKey: .session)
         case let .saveBot(id, name, instructions, symbol, tint):
             try container.encode("saveBot", forKey: .type)
             try container.encodeIfPresent(id, forKey: .id)
@@ -580,26 +1347,126 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .deleteBot(bot):
             try container.encode("deleteBot", forKey: .type)
             try container.encode(bot, forKey: .bot)
-        case let .send(task, text):
+        case let .send(session, text):
             try container.encode("send", forKey: .type)
-            try container.encode(task, forKey: .task)
+            try container.encode(session, forKey: .session)
             try container.encode(text, forKey: .text)
-        case let .stop(task):
+        case let .queue(session, text):
+            try container.encode("queue", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(text, forKey: .text)
+        case let .sendQueued(session, id):
+            try container.encode("sendQueued", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(id, forKey: .id)
+        case let .editQueued(session, id):
+            try container.encode("editQueued", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(id, forKey: .id)
+        case let .removeQueued(session, id):
+            try container.encode("removeQueued", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(id, forKey: .id)
+        case let .resumeQueue(session):
+            try container.encode("resumeQueue", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .stop(session):
             try container.encode("stop", forKey: .type)
-            try container.encode(task, forKey: .task)
-        case let .decide(task, approval, decision):
+            try container.encode(session, forKey: .session)
+        case let .openWork(session, row, on):
+            try container.encode("openWork", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(row, forKey: .row)
+            try container.encode(on, forKey: .on)
+        case let .showResult(session, tool, full):
+            try container.encode("showResult", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(tool, forKey: .tool)
+            try container.encode(full, forKey: .full)
+        case let .decide(session, approval, decision):
             try container.encode("decide", forKey: .type)
-            try container.encode(task, forKey: .task)
+            try container.encode(session, forKey: .session)
             try container.encode(approval, forKey: .approval)
             try container.encode(decision, forKey: .decision)
-        case let .setModel(task, model):
+        case let .complete(session, of):
+            try container.encode("complete", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(of, forKey: .of)
+        case let .chooseFiles(session):
+            try container.encode("chooseFiles", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .attach(session, paths):
+            try container.encode("attach", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(paths, forKey: .paths)
+        case let .attachImage(session, data):
+            try container.encode("attachImage", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(data, forKey: .data)
+        case let .removeAttachment(session, path):
+            try container.encode("removeAttachment", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(path, forKey: .path)
+        case let .answerQuestions(session, inquiry, answers):
+            try container.encode("answerQuestions", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(inquiry, forKey: .inquiry)
+            try container.encodeIfPresent(answers, forKey: .answers)
+        case let .setModel(session, model):
             try container.encode("setModel", forKey: .type)
-            try container.encode(task, forKey: .task)
+            try container.encode(session, forKey: .session)
             try container.encodeIfPresent(model, forKey: .model)
-        case let .setMode(task, mode):
+        case let .setMode(session, mode):
             try container.encode("setMode", forKey: .type)
-            try container.encode(task, forKey: .task)
+            try container.encode(session, forKey: .session)
             try container.encode(mode, forKey: .mode)
+        case let .setPlace(session, inFolder):
+            try container.encode("setPlace", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(inFolder, forKey: .inFolder)
+        case let .setSetup(project, command):
+            try container.encode("setSetup", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(command, forKey: .command)
+        case let .commit(session):
+            try container.encode("commit", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .createPull(session):
+            try container.encode("createPull", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .fixChecks(session):
+            try container.encode("fixChecks", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .resolveConflicts(session):
+            try container.encode("resolveConflicts", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .push(session):
+            try container.encode("push", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .openPull(session):
+            try container.encode("openPull", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case .toggleChanges:
+            try container.encode("toggleChanges", forKey: .type)
+        case let .showChanges(scope):
+            try container.encode("showChanges", forKey: .type)
+            try container.encode(scope, forKey: .scope)
+        case let .saveComment(session, id, path, side, first, last, text):
+            try container.encode("saveComment", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(id, forKey: .id)
+            try container.encode(path, forKey: .path)
+            try container.encode(side, forKey: .side)
+            try container.encode(first, forKey: .first)
+            try container.encode(last, forKey: .last)
+            try container.encode(text, forKey: .text)
+        case let .deleteComment(session, id):
+            try container.encode("deleteComment", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(id, forKey: .id)
+        case let .deleteComments(session):
+            try container.encode("deleteComments", forKey: .type)
+            try container.encode(session, forKey: .session)
         case .nextWaiting:
             try container.encode("nextWaiting", forKey: .type)
         case .toggleSidebar:

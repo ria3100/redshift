@@ -16,6 +16,9 @@ use redshift_core::store::Store;
 /// Under the home folder.
 const DATA_ROOT: &str = "Library/Application Support/redshift";
 
+/// Under the home folder; a path without spaces, since the user and agents type it.
+const WORKTREES_ROOT: &str = ".redshift/worktrees";
+
 /// Ends the bundle ID of a test build.
 const TEST_BUNDLE_SUFFIX: &str = ".test";
 
@@ -30,12 +33,22 @@ static TEMPORARY: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     })
 });
 
+/// The folder used in place of the user's own, if any.
+fn other_folder() -> Option<PathBuf> {
+    std::env::var_os(FOLDER_VARIABLE)
+        .map(PathBuf::from)
+        .or_else(|| TEMPORARY.clone())
+}
+
 pub(crate) fn store() -> Store {
-    let chosen = std::env::var_os(FOLDER_VARIABLE).map(PathBuf::from);
-    Store::new(
-        chosen
-            .or_else(|| TEMPORARY.clone())
-            .unwrap_or_else(|| home().join(DATA_ROOT)),
+    Store::new(other_folder().unwrap_or_else(|| home().join(DATA_ROOT)))
+}
+
+/// Holds the sessions' worktrees, in a folder for each project.
+pub(crate) fn worktrees() -> PathBuf {
+    other_folder().map_or_else(
+        || home().join(WORKTREES_ROOT),
+        |folder| folder.join("worktrees"),
     )
 }
 

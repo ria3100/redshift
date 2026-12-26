@@ -1,4 +1,4 @@
-# Window, sidebar and chat
+# Window, sidebar, chat and changes
 
 ## 1. The window
 
@@ -9,6 +9,8 @@
   divider is clear and only drags.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
 - Sidebar 240–420pt wide (280 by default). ⌃⌘S and the button beside the window's buttons hide it.
+- The third column is the changes panel, closed at every launch, at least 320pt wide and 480 when it first opens. ⌘D and the button at
+  the right end of the chat's top bar open and close it.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
 
 ## 2. Sidebar (`Sidebar.swift`)
@@ -16,26 +18,66 @@
 It follows the sidebar of Noctis: plain headers, rows set apart by spacing only, no lines, one quiet row to add.
 
 - From the top: search, Bots, then the projects, 24pt apart. The search field stays while the rest scrolls.
-- **Bots** are cards with symbol and name. A click starts a task with that bot in the current project; editing and
+- **Bots** are cards with symbol and name. A click starts a session with that bot in the current project; editing and
   deleting are in the context menu. A bot's color is one of five, the only free color in the app.
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
-  number of tasks shows only while collapsed. Full path as the tooltip.
-- **Task rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
-  age and who works in it. While an approval waits, what it asks for replaces the branch. The title is semibold while there is something to look at.
-- State marks: accent dot (waits for approval), yellow blinking dot (works; still with Reduce Motion), red exclamation
+  number of sessions shows only while collapsed. Full path as the tooltip.
+- **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
+  age and who works in it. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.
+  It is the start of the first message until the agent that names the branch gives a better one; a session without a
+  worktree of its own keeps it.
+- State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
   mark (failed), green check mark (done and not seen yet). Each has a label.
-- Each project ends with a quiet New Task row (24pt).
+- Each project ends with a quiet New Session row (24pt).
 - Text on the glass in the secondary color uses `.materialInk()`.
 
 ## 3. Chat (`Chat.swift`)
 
 - One column of at most 760pt, centered. User messages are bubbles on the right; the agent's text has none.
-- What the agent did between two texts is one row ("Ran 2 commands · Changed 2 files") that opens to the calls. While it
+- What the agent did between two texts is one row ("Ran 2 commands · Changed 2 files") that opens to the calls. Under each
+  call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
+  a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
 - The view follows new text until the user scrolls away; a round button goes back to the end.
+- **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
+  a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
+  stays while the user looks at other sessions. The composer's placeholder says that a message answers too.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which shows what it covers. No key equivalents; no input for its first 0.6 s.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, who
-  works, model.
-- "Next → ⌘J" over the composer appears while other tasks wait for approval.
+  works, model. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder.
+- Comments on changes show in the composer as one chip with their number, which opens the panel; they can be sent
+  without text.
+- The end of a turn has a button with what it changed ("2 files changed +5 −1"), which shows it in the panel.
+- "Preparing the worktree" stands where "Working" does until the agent begins.
+- **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
+  path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
+  triangle (conflicts), red cross (checks failed), clock (running), green check mark (passed), merged, closed. Its title
+  and state are the tooltip. Then one button for the next step, and a menu when there are more: Commit, Push, Resolve
+  Conflicts, Fix Checks, Create Pull Request. The number of commits stands in the Push button, that
+  of files in the tooltip. All steps are in the Session menu too, without keys, since they make work public.
+- Steps the agent does are off while it works; what they ask appears as the user's message. A push that fails shows an
+  alert with the end of Git's own words.
+- **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
+  move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
+  No key acts and nothing is offered while an input method is composing.
+- **Attachments**: the paperclip, "Attach Files…" in the Session menu, paste, or a drop anywhere on the chat, which gets
+  an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.
+- **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
+  is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
+  scrolls after four. On hold, it says so and has a Resume button, also in the Session menu.
+- "Next → ⌘J" over the composer appears while other sessions wait for the user.
+
+## 4. Changes (`Changes.swift`)
+
+- A panel on the glass like the chat's. Its top bar has the scope as a menu (uncommitted, since the base branch, last
+  turn), the lines added and removed, and a close button.
+- Files one under another in one list. A header stays at the top while its file scrolls; a click folds it. Only this
+  header has a line under it, to set it apart from the code that scrolls below.
+- Lines wrap; old and new numbers, a sign, and a fill of the success or danger color at 14%. The sign tells them apart
+  without color.
+- **Comments**: a plus appears on the line under the pointer; ⇧-click on another line makes it a range. The field and
+  the finished comment stand under the last line. Return saves. One whose lines are not shown stands at the top of its
+  file.
+- Every state without files says why: no changes, no repository, no base branch, or the error.

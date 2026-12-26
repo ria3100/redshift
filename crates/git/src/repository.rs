@@ -1,0 +1,1111 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::diff::{FileDiff, parse};
+use crate::folder_name;
+
+/// How many names are tried when the wanted one is taken.
+const MAX_ATTEMPTS: usize = 100;
+
+/// A folder in a repository, and the Git to run there.
+#[derive(Debug, Clone)]
+pub struct Repository {
+    git: PathBuf,
+    /// The `PATH` for Git and the hooks it runs.
+    path: Option<String>,
+    folder: PathBuf,
+}
+
+/// A worktree made for a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorktree {
+    pub root: PathBuf,
+    /// The folder in it that corresponds to the project's.
+    pub folder: PathBuf,
+    pub branch: String,
+    /// The commit it started from.
+    pub base: String,
+    /// The branch that commit was the end of.
+    pub base_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// How far the work on the current branch has come on its way to others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Publication {
+    pub branch: String,
+    /// Files with changes that are not committed.
+    pub uncommitted: usize,
+    /// Commits since the branch began.
+    pub ahead: usize,
+    /// Commits that are not known to be where a push goes.
+    pub unpushed: usize,
+    pub destination: Destination,
+    /// Work usually starts from this branch.
+    pub is_main: bool,
+}
+
+/// Where a push of the current branch goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Destination {
+    /// There is no remote.
+    #[default]
+    Nowhere,
+    To {
+        /// A name, or an address: `gh pr checkout` sets one for a branch of a fork.
+        remote: String,
+        branch: String,
+    },
+    /// The branch follows `upstream` of `remote`, which has another name or is no branch, so a
+    /// push under either name could go to the wrong one.
+    Unclear { remote: String, upstream: String },
+}
+
+/// The branch that was made with a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub branch: String,
+    /// The commit it started from.
+    pub base: String,
+    /// The branch that commit was the end of.
+    pub base_branch: Option<String>,
+}
+
+/// What GitHub says about the pull request of a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullBranch {
+    /// Its name here.
+    pub branch: String,
+    /// The name of the branch it is to be merged into.
+    pub base: String,
+    /// The last commit GitHub has.
+    pub head: String,
+    /// The owner and name of the repository it is in, as in `owner/name`.
+    pub repository: String,
+}
+
+/// What is known about where branches began. Each part counts only for its own branch: an agent
+/// may have switched to another one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Known {
+    pub made: Option<Made>,
+    pub pull: Option<PullBranch>,
+}
+
+/// Where the current branch began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Start {
+    /// The branch it began from.
+    pub name: Option<String>,
+    /// Commits that are not its own, and neither is what came before them. Never empty.
+    commits: Vec<String>,
+}
+
+/// What a worktree has that only it has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Left {
+    /// Files with changes that are not committed.
+    pub files: usize,
+    /// The current branch, if it stays without the worktree.
+    pub branch: Option<String>,
+    /// Commits that are on no branch.
+    pub loose: usize,
+}
+
+impl Repository {
+    pub fn new(git: PathBuf, path: Option<String>, folder: PathBuf) -> Self {
+        Self { git, path, folder }
+    }
+
+    #[must_use]
+    pub fn at(&self, folder: &Path) -> Self {
+        Self {
+            folder: folder.to_path_buf(),
+            ..self.clone()
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.git);
+        command
+            .current_dir(&self.folder)
+            .stdin(Stdio::null())
+            // A status in the background must not make the user's own commands wait.
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C");
+        for variable in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
+            command.env_remove(variable);
+        }
+        if let Some(path) = &self.path {
+            command.env("PATH", path);
+        }
+        command
+    }
+
+    fn bytes(&self, args: &[&str], index: Option<&Path>) -> io::Result<Vec<u8>> {
+        let mut command = self.command();
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        let output = command.args(args).output()?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            Err(io::Error::other(if error.is_empty() {
+                output.status.to_string()
+            } else {
+                error
+            }))
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> io::Result<String> {
+        let bytes = self.bytes(args, None)?;
+        Ok(String::from_utf8_lossy(&bytes)
+            .trim_end_matches('\n')
+            .to_owned())
+    }
+
+    /// The files in the folder that are not ignored, from the folder on.
+    pub fn files(&self) -> io::Result<Vec<String>> {
+        let list = |args: &[&str]| {
+            let bytes = self.bytes(args, None)?;
+            let names = bytes
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty());
+            // A name that is no text cannot be written in a message.
+            io::Result::Ok(
+                names
+                    .filter_map(|name| String::from_utf8(name.to_vec()).ok())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let deleted: HashSet<String> = list(&["ls-files", "-z", "--deleted"])?
+            .into_iter()
+            .collect();
+        let mut files = list(&[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--deduplicate",
+        ])?;
+        files.retain(|file| !deleted.contains(file));
+        Ok(files)
+    }
+
+    /// Whether the folder is in a repository with a commit, which a worktree needs.
+    pub fn has_commit(&self) -> bool {
+        self.commit("HEAD").is_ok()
+    }
+
+    pub fn is_repository(&self) -> bool {
+        self.run(&["rev-parse", "--is-inside-work-tree"])
+            .is_ok_and(|answer| answer == "true")
+    }
+
+    fn commit(&self, name: &str) -> io::Result<String> {
+        let commit = format!("{name}^{{commit}}");
+        self.run(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit,
+        ])
+    }
+
+    fn branch(&self) -> Option<String> {
+        self.run(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .ok()
+    }
+
+    /// Makes a worktree in `parent` with a new branch from the current commit. Folder and branch
+    /// are called `name`, or `name-2` and so on when that is taken.
+    pub fn add_worktree(&self, parent: &Path, name: &str) -> io::Result<NewWorktree> {
+        let base = self.commit("HEAD")?;
+        let base_branch = self.branch();
+        let prefix = self.run(&["rev-parse", "--show-prefix"])?;
+        std::fs::create_dir_all(parent)?;
+        for attempt in 1..=MAX_ATTEMPTS {
+            let branch = match attempt {
+                1 => name.to_owned(),
+                n => format!("{name}-{n}"),
+            };
+            let root = parent.join(folder_name(&branch));
+            let reference = format!("refs/heads/{branch}");
+            let taken = root.symlink_metadata().is_ok()
+                || self
+                    .run(&["show-ref", "--verify", "--quiet", &reference])
+                    .is_ok();
+            if taken {
+                continue;
+            }
+            let path = root
+                .to_str()
+                .ok_or_else(|| io::Error::from(ErrorKind::InvalidFilename))?;
+            // The new branch must not follow the base's remote one: a push would go there.
+            self.run(&[
+                "worktree",
+                "add",
+                "--quiet",
+                "--no-track",
+                "-b",
+                &branch,
+                "--",
+                path,
+                &base,
+            ])?;
+            let folder = match prefix.trim_end_matches('/') {
+                "" => root.clone(),
+                prefix => root.join(prefix),
+            };
+            return Ok(NewWorktree {
+                root,
+                folder,
+                branch,
+                base,
+                base_branch,
+            });
+        }
+        Err(io::Error::from(ErrorKind::AlreadyExists))
+    }
+
+    /// What would be lost or left behind without the worktree this is in.
+    pub fn left(&self, made: &Made) -> io::Result<Left> {
+        let branch = self.branch();
+        let loose = match branch {
+            Some(_) => 0,
+            None => self.count(&["HEAD", "--not", "--branches", "--remotes", "--tags"])?,
+        };
+        // Only the branch made with the worktree goes with it, and only while it is unused.
+        let goes = branch.as_ref() == Some(&made.branch) && self.commit("HEAD")? == made.base;
+        Ok(Left {
+            files: self.uncommitted()?,
+            branch: branch.filter(|_| !goes),
+            loose,
+        })
+    }
+
+    fn uncommitted(&self) -> io::Result<usize> {
+        let status = self.bytes(&["status", "--porcelain", "-z", "--no-renames"], None)?;
+        Ok(status
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .count())
+    }
+
+    /// Fails when no branch is checked out.
+    pub fn publication(&self, known: &Known) -> io::Result<Publication> {
+        let branch = self.current_branch()?;
+        let ahead = match self.start(known) {
+            Some(start) => self.count_beyond(&start.commits)?,
+            None => 0,
+        };
+        let destination = self.destination(&branch);
+        let unpushed = match &destination {
+            Destination::Nowhere => 0,
+            Destination::To { .. } | Destination::Unclear { .. } => {
+                self.count_beyond(&self.pushed(&branch, &destination, known))?
+            }
+        };
+        Ok(Publication {
+            uncommitted: self.uncommitted()?,
+            ahead,
+            unpushed,
+            destination,
+            is_main: self.main_name().as_ref() == Some(&branch),
+            branch,
+        })
+    }
+
+    /// What is known to be where a push goes.
+    fn pushed(&self, branch: &str, destination: &Destination, known: &Known) -> Vec<String> {
+        let tracked = match destination {
+            Destination::To { remote, branch } => Some(format!("refs/remotes/{remote}/{branch}")),
+            Destination::Nowhere | Destination::Unclear { .. } => None,
+        };
+        // An address has no branches here; only GitHub tells what is there.
+        let head = known
+            .pull
+            .as_ref()
+            .filter(|pull| pull.branch == branch)
+            .map(|pull| pull.head.clone());
+        let mut pushed: Vec<String> = tracked
+            .into_iter()
+            .chain(head)
+            .filter(|commit| self.commit(commit).is_ok())
+            .collect();
+        if pushed.is_empty() {
+            pushed.push(match destination {
+                Destination::To { remote, .. } if self.is_remote(remote) => {
+                    format!("--remotes={remote}")
+                }
+                _ => "--remotes".to_owned(),
+            });
+        }
+        pushed
+    }
+
+    /// Pushes `branch` to `name` at `remote`. Never forces.
+    pub fn push(&self, branch: &str, remote: &str, name: &str) -> io::Result<()> {
+        let mut args = vec!["push", "--quiet"];
+        if self.config(&format!("branch.{branch}.merge")).is_none() {
+            args.push("--set-upstream");
+        }
+        let target = format!("refs/heads/{branch}:refs/heads/{name}");
+        args.extend(["--", remote, &target]);
+        self.run(&args).map(drop)
+    }
+
+    fn current_branch(&self) -> io::Result<String> {
+        self.branch()
+            .ok_or_else(|| io::Error::other("no branch is checked out"))
+    }
+
+    fn count(&self, commits: &[&str]) -> io::Result<usize> {
+        let args = [&["rev-list", "--count"], commits].concat();
+        self.run(&args)?.parse().map_err(io::Error::other)
+    }
+
+    /// The commits of the current branch without those that `others` have.
+    fn count_beyond(&self, others: &[String]) -> io::Result<usize> {
+        let others = others.iter().map(String::as_str);
+        let commits: Vec<&str> = ["HEAD", "--not"].into_iter().chain(others).collect();
+        self.count(&commits)
+    }
+
+    fn config(&self, key: &str) -> Option<String> {
+        self.run(&["config", "--get", key])
+            .ok()
+            .filter(|value| !value.is_empty())
+    }
+
+    fn is_remote(&self, name: &str) -> bool {
+        self.run(&["remote"])
+            .is_ok_and(|remotes| remotes.lines().any(|remote| remote == name))
+    }
+
+    /// Where a push of `branch` belongs: under its own name, unless it is set to follow another.
+    fn destination(&self, branch: &str) -> Destination {
+        let setting = |name: &str| self.config(&format!("branch.{branch}.{name}"));
+        // "." is this repository: the branch follows another one in it.
+        let followed = setting("remote").filter(|remote| remote != ".");
+        let Some(remote) = setting("pushRemote")
+            .or_else(|| self.config("remote.pushDefault"))
+            .or_else(|| followed.clone())
+            .or_else(|| self.usual_remote())
+        else {
+            return Destination::Nowhere;
+        };
+        let to = |name: &str| Destination::To {
+            remote: remote.clone(),
+            branch: name.to_owned(),
+        };
+        // What it follows elsewhere says nothing about where it is pushed to.
+        let Some(upstream) = setting("merge").filter(|_| followed.as_ref() == Some(&remote)) else {
+            return to(branch);
+        };
+        match upstream.strip_prefix("refs/heads/") {
+            Some(name) if name == branch => to(branch),
+            // An address is only set for the one branch, as `gh pr checkout` does.
+            Some(name) if !self.is_remote(&remote) => to(name),
+            // Begun from the main branch, and not one of that name from someone else.
+            Some(name)
+                if self.main_name().as_deref() == Some(name)
+                    && !branch.ends_with(&format!("/{name}")) =>
+            {
+                to(branch)
+            }
+            name => Destination::Unclear {
+                upstream: name.unwrap_or(&upstream).to_owned(),
+                remote,
+            },
+        }
+    }
+
+    /// `origin`, or else the only one.
+    fn usual_remote(&self) -> Option<String> {
+        let remotes = self.run(&["remote"]).ok()?;
+        let remotes: Vec<&str> = remotes.lines().collect();
+        match remotes[..] {
+            [only] => Some(only.to_owned()),
+            _ => remotes.contains(&"origin").then(|| "origin".to_owned()),
+        }
+    }
+
+    /// The remote whose address is that of `repository` (`owner/name`).
+    fn remote_of(&self, repository: &str) -> Option<String> {
+        let wanted = repository.to_lowercase();
+        self.run(&["config", "--get-regexp", r"^remote\..*\.url$"])
+            .ok()?
+            .lines()
+            .find_map(|line| {
+                let (key, address) = line.split_once(' ')?;
+                let address = address.trim_end_matches('/').to_lowercase();
+                let before = address
+                    .strip_suffix(".git")
+                    .unwrap_or(&address)
+                    .strip_suffix(&wanted)?;
+                let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+                before.ends_with(['/', ':']).then(|| name.to_owned())
+            })
+    }
+
+    /// Where the current branch began; `None` for the main branch and when nothing tells.
+    pub fn start(&self, known: &Known) -> Option<Start> {
+        let current = self.branch();
+        let existing = |names: Vec<String>| -> Vec<String> {
+            names
+                .into_iter()
+                .filter(|name| self.commit(name).is_ok())
+                .collect()
+        };
+        if let Some(pull) = &known.pull
+            && current.as_ref() == Some(&pull.branch)
+        {
+            let remote = self
+                .remote_of(&pull.repository)
+                .or_else(|| self.usual_remote())
+                .unwrap_or_default();
+            let commits = existing(vec![
+                format!("refs/remotes/{remote}/{}", pull.base),
+                format!("refs/heads/{}", pull.base),
+            ]);
+            if !commits.is_empty() {
+                return Some(Start {
+                    name: Some(pull.base.clone()),
+                    commits,
+                });
+            }
+        }
+        if let Some(made) = &known.made {
+            let is_made = current.as_ref() == Some(&made.branch)
+                // It was renamed.
+                || self.commit(&format!("refs/heads/{}", made.branch)).is_err();
+            if is_made {
+                let mut commits = vec![made.base.clone()];
+                commits.extend(existing(
+                    made.base_branch
+                        .iter()
+                        .map(|branch| format!("refs/heads/{branch}"))
+                        .collect(),
+                ));
+                return Some(Start {
+                    name: made.base_branch.clone(),
+                    commits,
+                });
+            }
+        }
+        let main = self
+            .main_name()
+            .filter(|main| Some(main) != current.as_ref())?;
+        Some(Start {
+            commits: existing(vec![
+                format!("refs/heads/{main}"),
+                format!("refs/remotes/origin/{main}"),
+            ]),
+            name: Some(main),
+        })
+    }
+
+    /// Removes the worktree at `root`, and its branch if nothing was committed to it. Without
+    /// `discard`, fails when there are changes that are not committed.
+    pub fn remove_worktree(
+        &self,
+        root: &Path,
+        branch: &str,
+        base: &str,
+        discard: bool,
+    ) -> io::Result<()> {
+        let path = root
+            .to_str()
+            .ok_or_else(|| io::Error::from(ErrorKind::InvalidFilename))?;
+        if root.exists() {
+            let mut args = vec!["worktree", "remove"];
+            if discard {
+                args.push("--force");
+            }
+            args.extend(["--", path]);
+            self.run(&args)?;
+        } else {
+            self.run(&["worktree", "prune"])?;
+        }
+        let reference = format!("refs/heads/{branch}");
+        if self.commit(&reference).is_ok_and(|commit| commit == base) {
+            // Only if it is still at that commit.
+            self.run(&["update-ref", "-d", &reference, base])?;
+        }
+        Ok(())
+    }
+
+    /// Records the files as they are, including new ones that are not ignored, and returns the
+    /// tree's ID. The user's index is not touched.
+    pub fn snapshot(&self) -> io::Result<String> {
+        let root = self.at(Path::new(&self.run(&["rev-parse", "--show-toplevel"])?));
+        let index = PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"])?).join("index");
+        let scratch = Scratch::new()?;
+        let copy = scratch.0.join("index");
+        // From a copy, Git reads only the files that changed since.
+        match std::fs::copy(&index, &copy) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        root.bytes(&["add", "--all", "--ignore-errors", "--", "."], Some(&copy))?;
+        let tree = root.bytes(&["write-tree"], Some(&copy))?;
+        Ok(String::from_utf8_lossy(&tree).trim().to_owned())
+    }
+
+    /// The tree of the last commit; the empty one before the first.
+    pub fn head_tree(&self) -> io::Result<String> {
+        match self.commit("HEAD") {
+            Ok(commit) => self.tree(&commit),
+            Err(_) => self.run(&["hash-object", "-t", "tree", "--stdin"]),
+        }
+    }
+
+    /// The tree of the commit where the current branch left what it began from.
+    pub fn fork_tree(&self, start: &Start) -> io::Result<String> {
+        let commits = start.commits.iter().map(String::as_str);
+        let args: Vec<&str> = ["merge-base", "HEAD"].into_iter().chain(commits).collect();
+        match self.run(&args) {
+            Ok(fork) => self.tree(&fork),
+            // They have nothing in common.
+            Err(_) => self.tree(&start.commits[0]),
+        }
+    }
+
+    fn main_name(&self) -> Option<String> {
+        let remote = self
+            .run(&[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ])
+            .ok()
+            .and_then(|name| name.strip_prefix("origin/").map(str::to_owned));
+        remote
+            .into_iter()
+            .chain(["main".to_owned(), "master".to_owned()])
+            .find(|name| self.commit(&format!("refs/heads/{name}")).is_ok())
+    }
+
+    fn tree(&self, commit: &str) -> io::Result<String> {
+        self.run(&[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}^{{tree}}"),
+        ])
+    }
+
+    pub fn diff(&self, from: &str, to: &str) -> io::Result<Vec<FileDiff>> {
+        // Without the user's own diff programs and filters, whose output is not a patch.
+        let patch = self.bytes(
+            &[
+                "diff-tree",
+                "-r",
+                "-p",
+                "-M",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--unified=3",
+                from,
+                to,
+            ],
+            None,
+        )?;
+        Ok(parse(&String::from_utf8_lossy(&patch)))
+    }
+
+    pub fn stats(&self, from: &str, to: &str) -> io::Result<Stats> {
+        let lines = self.run(&["diff-tree", "-r", "-M", "--numstat", from, to])?;
+        let mut stats = Stats::default();
+        for line in lines.lines() {
+            // "-" for a binary file.
+            let mut counts = line.split('\t').map(|n| n.parse::<usize>().unwrap_or(0));
+            stats.files += 1;
+            stats.added += counts.next().unwrap_or(0);
+            stats.removed += counts.next().unwrap_or(0);
+        }
+        Ok(stats)
+    }
+}
+
+/// A folder of its own that is removed again.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = format!(
+            "redshift-index-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(OsStr::new(&name));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Change;
+
+    struct Fixture {
+        _folder: Scratch,
+        parent: PathBuf,
+        repository: Repository,
+    }
+
+    /// A repository on `main` with `a.txt` in `sub`, opened at `sub`.
+    fn fixture() -> Fixture {
+        let folder = Scratch::new().unwrap();
+        let root = folder.0.canonicalize().unwrap();
+        let sub = root.join("shop/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(root.join("shop/.gitignore"), "ignored\n").unwrap();
+        let repository = Repository::new("git".into(), None, sub);
+        for args in [
+            &["init", "-q", "-b", "main", ".."][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.com"],
+            &["config", "commit.gpgsign", "false"],
+            &["add", "--all", ".."],
+            &["commit", "-q", "-m", "first"],
+        ] {
+            repository.run(args).unwrap();
+        }
+        Fixture {
+            parent: root.join("worktrees"),
+            _folder: folder,
+            repository,
+        }
+    }
+
+    #[test]
+    fn files_are_those_git_does_not_ignore() {
+        let Fixture { repository, .. } = &fixture();
+        let write = |name: &str| std::fs::write(repository.folder.join(name), "x").unwrap();
+        std::fs::create_dir(repository.folder.join("メモ")).unwrap();
+        for name in ["ignored", "gone.txt", "メモ/plan one.md"] {
+            write(name);
+        }
+        repository.run(&["add", "gone.txt"]).unwrap();
+        std::fs::remove_file(repository.folder.join("gone.txt")).unwrap();
+        let mut files = repository.files().unwrap();
+        files.sort();
+        assert_eq!(files, ["a.txt", "メモ/plan one.md"]);
+    }
+
+    #[test]
+    fn a_worktree_has_a_branch_of_its_own() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "add-zip").unwrap();
+        assert_eq!(made.branch, "add-zip");
+        assert_eq!(made.folder, parent.join("add-zip/sub"), "same subfolder");
+        assert!(made.folder.join("a.txt").is_file(), "checked out");
+        assert_eq!(made.base_branch.as_deref(), Some("main"));
+        let second = repository.add_worktree(parent, "add-zip").unwrap();
+        assert_eq!(second.branch, "add-zip-2");
+        assert_eq!(repository.branch().as_deref(), Some("main"));
+    }
+
+    fn made(worktree: &NewWorktree) -> Made {
+        Made {
+            branch: worktree.branch.clone(),
+            base: worktree.base.clone(),
+            base_branch: worktree.base_branch.clone(),
+        }
+    }
+
+    fn only_made(worktree: &NewWorktree) -> Known {
+        Known {
+            made: Some(made(worktree)),
+            pull: None,
+        }
+    }
+
+    fn to(remote: &str, branch: &str) -> Destination {
+        Destination::To {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+        }
+    }
+
+    impl Repository {
+        fn runs(&self, commands: &[&[&str]]) {
+            for args in commands {
+                self.run(args).unwrap();
+            }
+        }
+
+        /// Pushes to where the current branch belongs.
+        fn publish(&self) -> io::Result<()> {
+            let branch = self.current_branch()?;
+            match self.destination(&branch) {
+                Destination::To {
+                    remote,
+                    branch: name,
+                } => self.push(&branch, &remote, &name),
+                other => Err(io::Error::other(format!("{other:?}"))),
+            }
+        }
+    }
+
+    impl Fixture {
+        /// A bare repository beside this one.
+        fn bare(&self, name: &str) -> String {
+            let path = self.parent.with_file_name(name);
+            let path = path.to_str().unwrap().to_owned();
+            self.repository
+                .run(&["init", "-q", "--bare", &path])
+                .unwrap();
+            path
+        }
+
+        fn with_origin() -> (Self, String) {
+            let fixture = fixture();
+            let origin = fixture.bare("o/shop.git");
+            fixture
+                .repository
+                .run(&["remote", "add", "origin", &origin])
+                .unwrap();
+            fixture.repository.publish().unwrap();
+            (fixture, origin)
+        }
+    }
+
+    #[test]
+    fn a_branch_is_pushed_under_its_own_name() {
+        let none = fixture().repository.publication(&Known::default()).unwrap();
+        assert!(none.is_main && none.destination == Destination::Nowhere);
+
+        let (fixture, _) = Fixture::with_origin();
+        let made = fixture
+            .repository
+            .add_worktree(&fixture.parent, "work")
+            .unwrap();
+        let there = fixture.repository.at(&made.folder);
+        std::fs::write(made.folder.join("new.txt"), "x").unwrap();
+        let state = || there.publication(&only_made(&made)).unwrap();
+        assert_eq!((state().uncommitted, state().unpushed), (1, 0));
+        there.runs(&[&["add", "."], &["commit", "-q", "-m", "second"]]);
+        assert_eq!((state().uncommitted, state().unpushed), (0, 1));
+        there.publish().unwrap();
+        assert_eq!((state().ahead, state().unpushed), (1, 0));
+        assert!(!state().is_main);
+        let pushed = there.run(&["rev-parse", "origin/work", "HEAD"]).unwrap();
+        let (remote, local) = pushed.split_once('\n').unwrap();
+        assert_eq!(remote, local);
+
+        there
+            .run(&["switch", "-q", "-c", "next", "origin/main"])
+            .unwrap();
+        assert_eq!(there.destination("next"), to("origin", "next"), "not main");
+        there.run(&["switch", "-q", "--detach"]).unwrap();
+        assert!(there.publication(&only_made(&made)).is_err(), "no branch");
+    }
+
+    /// The settings are those that `gh pr checkout` leaves for a branch of a fork.
+    #[test]
+    fn a_pull_request_of_a_fork_is_pushed_to_the_fork() {
+        let (fixture, origin) = Fixture::with_origin();
+        let fork = fixture.bare("alice/shop.git");
+        let made = fixture
+            .repository
+            .add_worktree(&fixture.parent, "work")
+            .unwrap();
+        let there = fixture.repository.at(&made.folder);
+        there.runs(&[
+            &["switch", "-q", "-c", "alice/main"],
+            &["commit", "-q", "--allow-empty", "-m", "theirs"],
+            &["push", "-q", &fork, "HEAD:refs/heads/main"],
+            &["config", "branch.alice/main.remote", &fork],
+            &["config", "branch.alice/main.pushRemote", &fork],
+            &["config", "branch.alice/main.merge", "refs/heads/main"],
+        ]);
+        let head = there.commit("HEAD").unwrap();
+        there
+            .run(&["commit", "-q", "--allow-empty", "-m", "mine"])
+            .unwrap();
+        let known = Known {
+            pull: Some(PullBranch {
+                branch: "alice/main".into(),
+                base: "main".into(),
+                head,
+                repository: "O/shop".into(),
+            }),
+            ..only_made(&made)
+        };
+        let state = there.publication(&known).unwrap();
+        assert_eq!(state.destination, to(&fork, "main"));
+        assert_eq!((state.ahead, state.unpushed), (2, 1));
+        assert!(!state.is_main);
+        there.publish().unwrap();
+        let heads = |remote: &str| there.run(&["ls-remote", "--heads", remote]).unwrap();
+        assert!(
+            heads(&fork).starts_with(&there.commit("HEAD").unwrap()),
+            "the fork has it"
+        );
+        assert!(!heads(&origin).contains("alice"), "and only the fork");
+
+        // Without the right to push, it follows the pull request itself.
+        there.runs(&[
+            &["config", "branch.alice/main.remote", "origin"],
+            &["config", "branch.alice/main.pushRemote", "origin"],
+            &["config", "branch.alice/main.merge", "refs/pull/7/head"],
+        ]);
+        assert!(there.publish().is_err(), "nowhere to push to");
+        assert!(!heads(&origin).contains("alice"));
+    }
+
+    #[test]
+    fn a_branch_that_follows_another_one_is_not_pushed() {
+        let (fixture, origin) = Fixture::with_origin();
+        let repository = &fixture.repository;
+        repository.runs(&[
+            &["push", "-q", "origin", "main:fix", "main:alice"],
+            &["remote", "add", "alice", &origin],
+            &["fetch", "-q", "alice"],
+            &["switch", "-q", "-c", "mine", "origin/fix"],
+        ]);
+        let unclear = |remote: &str, upstream: &str| Destination::Unclear {
+            remote: remote.to_owned(),
+            upstream: upstream.to_owned(),
+        };
+        assert_eq!(repository.destination("mine"), unclear("origin", "fix"));
+        repository
+            .run(&["switch", "-q", "-c", "alice/main", "alice/main"])
+            .unwrap();
+        assert_eq!(
+            repository.destination("alice/main"),
+            unclear("alice", "main")
+        );
+        repository
+            .run(&["config", "branch.mine.pushRemote", "alice"])
+            .unwrap();
+        assert_eq!(
+            repository.destination("mine"),
+            to("alice", "mine"),
+            "it only gets changes from the other one"
+        );
+    }
+
+    #[test]
+    fn a_branch_switched_to_is_judged_by_itself() {
+        let (fixture, _) = Fixture::with_origin();
+        let repository = &fixture.repository;
+        // A pull request to `next`, which is ahead of `main`.
+        repository.run(&["switch", "-q", "-c", "next"]).unwrap();
+        std::fs::write(repository.folder.join("next.txt"), "n\n").unwrap();
+        repository.runs(&[
+            &["add", "."],
+            &["commit", "-q", "-m", "next"],
+            &["push", "-q", "origin", "next"],
+            &["switch", "-q", "-c", "fix"],
+        ]);
+        std::fs::write(repository.folder.join("fix.txt"), "f\n").unwrap();
+        repository.runs(&[
+            &["add", "."],
+            &["commit", "-q", "-m", "fix"],
+            &["push", "-q", "-u", "origin", "fix"],
+            &["switch", "-q", "main"],
+            &["branch", "-q", "-D", "fix", "next"],
+        ]);
+
+        let worktree = repository.add_worktree(&fixture.parent, "work").unwrap();
+        let there = repository.at(&worktree.folder);
+        there
+            .run(&["switch", "-q", "-c", "fix", "--track", "origin/fix"])
+            .unwrap();
+        let mut known = only_made(&worktree);
+        let paths = |known: &Known| -> Vec<String> {
+            let from = there.fork_tree(&there.start(known).unwrap()).unwrap();
+            let files = there.diff(&from, &there.snapshot().unwrap()).unwrap();
+            files.into_iter().map(|file| file.path).collect()
+        };
+        assert_eq!(paths(&known), ["sub/fix.txt", "sub/next.txt"], "since main");
+        known.pull = Some(PullBranch {
+            branch: "fix".into(),
+            base: "next".into(),
+            head: there.commit("HEAD").unwrap(),
+            repository: "o/shop".into(),
+        });
+        assert_eq!(paths(&known), ["sub/fix.txt"], "only the pull request");
+        let state = there.publication(&known).unwrap();
+        assert_eq!((state.ahead, state.unpushed), (1, 0));
+
+        let left = there.left(&made(&worktree)).unwrap();
+        assert_eq!(left.branch.as_deref(), Some("fix"));
+        repository
+            .remove_worktree(&worktree.root, "work", &worktree.base, false)
+            .unwrap();
+        assert!(repository.commit("refs/heads/fix").is_ok(), "it stays");
+        assert!(repository.commit("refs/heads/work").is_err(), "unused");
+    }
+
+    #[test]
+    fn commits_on_no_branch_are_told() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let worktree = repository.add_worktree(parent, "work").unwrap();
+        let there = repository.at(&worktree.folder);
+        there.runs(&[
+            &["switch", "-q", "--detach"],
+            &["commit", "-q", "--allow-empty", "-m", "loose"],
+        ]);
+        let left = there.left(&made(&worktree)).unwrap();
+        assert_eq!((left.branch, left.loose), (None, 1));
+    }
+
+    #[test]
+    fn uncommitted_changes_are_kept_unless_discarded() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work").unwrap();
+        let there = repository.at(&made.folder);
+        let left = || there.left(&self::made(&made)).unwrap();
+        assert_eq!(left(), Left::default());
+        std::fs::write(made.folder.join("new.txt"), "x").unwrap();
+        assert_eq!(left().files, 1);
+        let remove =
+            |discard| repository.remove_worktree(&made.root, &made.branch, &made.base, discard);
+        assert!(remove(false).is_err(), "would lose new.txt");
+        assert!(made.folder.join("new.txt").is_file(), "still there");
+        remove(true).unwrap();
+        assert!(!made.root.exists(), "gone");
+        assert!(
+            repository.commit("refs/heads/work").is_err(),
+            "an unused branch goes too"
+        );
+    }
+
+    #[test]
+    fn a_branch_with_commits_stays() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work").unwrap();
+        let there = repository.at(&made.folder);
+        std::fs::write(made.folder.join("a.txt"), "changed").unwrap();
+        there.run(&["commit", "-q", "-a", "-m", "second"]).unwrap();
+        let left = there.left(&self::made(&made)).unwrap();
+        assert_eq!(left.branch.as_deref(), Some("work"), "one commit");
+        repository
+            .remove_worktree(&made.root, &made.branch, &made.base, false)
+            .unwrap();
+        assert!(repository.commit("refs/heads/work").is_ok(), "kept");
+    }
+
+    #[test]
+    fn snapshots_see_new_files_and_leave_the_index_alone() {
+        let Fixture { repository, .. } = &fixture();
+        let before = repository.snapshot().unwrap();
+        assert_eq!(before, repository.head_tree().unwrap());
+        std::fs::write(repository.folder.join("a.txt"), "one\n2\n").unwrap();
+        std::fs::write(repository.folder.join("b.txt"), "new\n").unwrap();
+        std::fs::write(repository.folder.join("ignored"), "secret\n").unwrap();
+        let after = repository.snapshot().unwrap();
+        let files = repository.diff(&before, &after).unwrap();
+        let seen: Vec<_> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.change, file.added, file.removed))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("sub/a.txt", Change::Modified, 1, 1),
+                ("sub/b.txt", Change::Added, 1, 0)
+            ]
+        );
+        assert_eq!(
+            repository.stats(&before, &after).unwrap(),
+            Stats {
+                files: 2,
+                added: 2,
+                removed: 1
+            }
+        );
+        assert_eq!(
+            repository
+                .run(&["diff", "--cached", "--name-only"])
+                .unwrap(),
+            "",
+            "nothing staged"
+        );
+    }
+
+    #[test]
+    fn a_branch_is_compared_with_where_it_left() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work").unwrap();
+        let there = repository.at(&made.folder);
+        std::fs::write(repository.folder.join("main.txt"), "m").unwrap();
+        repository.run(&["add", "--all"]).unwrap();
+        repository.run(&["commit", "-q", "-m", "on main"]).unwrap();
+        there.run(&["merge", "-q", "--ff-only", "main"]).unwrap();
+        std::fs::write(made.folder.join("mine.txt"), "x").unwrap();
+        let start = there.start(&only_made(&made)).unwrap();
+        assert_eq!(start.name.as_deref(), Some("main"));
+        let from = there.fork_tree(&start).unwrap();
+        let files = there.diff(&from, &there.snapshot().unwrap()).unwrap();
+        let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["sub/mine.txt"], "not what came from main");
+        assert_eq!(repository.start(&Known::default()), None, "is it itself");
+    }
+
+    #[test]
+    fn a_folder_without_commits_still_has_changes() {
+        let folder = Scratch::new().unwrap();
+        let repository = Repository::new("git".into(), None, folder.0.clone());
+        assert!(!repository.is_repository(), "only a folder");
+        repository.run(&["init", "-q"]).unwrap();
+        assert!(
+            repository.is_repository() && !repository.has_commit(),
+            "no commit"
+        );
+        std::fs::write(folder.0.join("a"), "x\n").unwrap();
+        let from = repository.head_tree().unwrap();
+        let files = repository.diff(&from, &repository.snapshot().unwrap());
+        assert_eq!(files.unwrap().len(), 1);
+    }
+}
