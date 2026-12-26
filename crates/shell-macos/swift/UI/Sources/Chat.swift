@@ -55,7 +55,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+        case let .user(id, _, _), let .watch(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
              let .failed(id, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
@@ -135,6 +135,7 @@ struct ChatScreen: View {
                 if let publish = session.publish {
                     PublishControls(publish: publish, session: session.id, works: model.snapshot.workingSince != nil) { rust.send($0) }
                 }
+                WatchControls(session: session) { rust.send($0) }.id(session.id)
                 IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
                     rust.send(.toggleChanges)
                 }
@@ -261,6 +262,8 @@ private struct RowView: View {
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
                 .padding(.leading, userInset)
                 .frame(maxWidth: .infinity, alignment: .trailing)
+        case let .watch(_, text):
+            WatchRow(text: text, stay: stay)
         case let .assistant(_, text, _):
             Markdown(source: text).equatable()
         case let .work(id, summary, isOpen, entries):
@@ -596,7 +599,7 @@ private struct ApprovalCard: View {
     }
 }
 
-/// Says that the session is archived or snoozed, or that it could be archived.
+/// Says that the session is archived or snoozed, or that it could be archived or watched.
 private struct PutAwayNote: View {
     let session: SessionHeader
     let send: (Action) -> Void
@@ -615,6 +618,11 @@ private struct PutAwayNote: View {
                 Button(L10n.attentionMergedArchive) { send(.setArchived(session: session.id, on: true)) }
                 IconButton(L10n.attentionMergedKeep, symbol: "xmark") { send(.keepSession(session: session.id, pull: pull)) }
             }
+        } else if session.offersWatch, let pull = session.canWatch {
+            note("eye", L10n.watchOffer(number: String(pull))) {
+                Button(L10n.watchOfferYes) { send(.setWatch(session: session.id, on: true)) }
+                IconButton(L10n.watchOfferNo, symbol: "xmark") { send(.declineWatch(session: session.id)) }
+            }
         }
     }
 
@@ -629,6 +637,11 @@ private struct PutAwayNote: View {
         .foregroundStyle(ColorRole.secondaryText)
         .padding(.horizontal, Spacing.medium)
     }
+}
+
+private struct Drafting: Equatable {
+    let session: String
+    let on: Bool
 }
 
 private struct Composer: View {
@@ -686,6 +699,9 @@ private struct Composer: View {
             rust.send(.complete(session: session.id, of: typed))
         }
         .onChange(of: session.id) { typed = nil }
+        .onChange(of: isDrafting, initial: true) {
+            rust.send(.setDrafting(session: isDrafting.session, on: isDrafting.on))
+        }
         .padding(.horizontal, Spacing.section)
         .padding(.bottom, Spacing.large)
         .frame(maxWidth: columnWidth)
@@ -763,6 +779,9 @@ private struct Composer: View {
         if !model.snapshot.inquiries.isEmpty { return L10n.chatPlaceholderQuestion }
         return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking
     }
+
+    /// Of which session it is, so that going to another one tells that too.
+    private var isDrafting: Drafting { Drafting(session: session.id, on: !model.draft.isEmpty) }
 
     /// There is nothing to send.
     private var isBlank: Bool {

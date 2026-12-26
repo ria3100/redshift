@@ -374,6 +374,36 @@ impl Repository {
         self.run(&args).map(drop)
     }
 
+    /// The commit that is checked out.
+    pub fn head(&self) -> io::Result<String> {
+        self.commit("HEAD")
+    }
+
+    /// The commit that the branch `name` has at `remote` now.
+    pub fn remote_head(&self, remote: &str, name: &str) -> io::Result<String> {
+        let reference = format!("refs/heads/{name}");
+        self.run(&["ls-remote", "--", remote, &reference])?
+            .lines()
+            .find_map(|line| {
+                let (commit, found) = line.split_once('\t')?;
+                (found == reference).then(|| commit.to_owned())
+            })
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    /// Whether `later` has `commit` in its past. Not so for a commit that is not here.
+    pub fn is_after(&self, later: &str, commit: &str) -> bool {
+        self.run(&["merge-base", "--is-ancestor", commit, later])
+            .is_ok()
+    }
+
+    /// Pushes only `commit` and what is before it to `name` at `remote`. Never forces.
+    pub fn push_commit(&self, commit: &str, remote: &str, name: &str) -> io::Result<()> {
+        let target = format!("{commit}:refs/heads/{name}");
+        self.run(&["push", "--quiet", "--", remote, &target])
+            .map(drop)
+    }
+
     fn current_branch(&self) -> io::Result<String> {
         self.branch()
             .ok_or_else(|| io::Error::other("no branch is checked out"))
@@ -842,6 +872,26 @@ mod tests {
     }
 
     /// The settings are those that `gh pr checkout` leaves for a branch of a fork.
+    #[test]
+    fn a_commit_is_pushed_without_what_came_after_it() {
+        let (fixture, origin) = Fixture::with_origin();
+        let repository = &fixture.repository;
+        let begun = repository.head().unwrap();
+        assert_eq!(repository.remote_head("origin", "main").unwrap(), begun);
+        assert!(repository.remote_head("origin", "mai").is_err());
+        let commit = |message: &str| {
+            repository.runs(&[&["commit", "-q", "--allow-empty", "-m", message]]);
+            repository.head().unwrap()
+        };
+        let (fix, later) = (commit("fix"), commit("later"));
+        assert!(repository.is_after(&fix, &begun) && !repository.is_after(&fix, &later));
+        assert!(!repository.is_after(&fix, &"0".repeat(40)), "not here");
+        repository.push_commit(&fix, "origin", "main").unwrap();
+        assert_eq!(repository.remote_head(&origin, "main").unwrap(), fix);
+        assert!(repository.push_commit(&begun, "origin", "main").is_err());
+        assert_eq!(repository.remote_head(&origin, "main").unwrap(), fix);
+    }
+
     #[test]
     fn a_pull_request_of_a_fork_is_pushed_to_the_fork() {
         let (fixture, origin) = Fixture::with_origin();

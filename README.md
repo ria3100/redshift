@@ -13,6 +13,7 @@ open target/debug/Redshift.app
 
 - Bots at the top of the sidebar, your own and those in the project's `.agents/bots`: a folder each, with a `SOUL.md`, skills, and what the bot remembers on this Mac
 - Below them, projects and their sessions with branch, state and age
+- Watching a pull request: the agent fixes failed checks, conflicts and what reviewers ask, and you push the fixes, or let Redshift push them
 - What needs you across all projects in one list, with macOS notifications; sessions can be snoozed or archived
 - Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one
 - Files (`@`) and commands (`/`) completed while typing; images and files attached by paste, drop or choice

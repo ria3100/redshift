@@ -72,6 +72,10 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
     },
+    /// What the app asked of the agent because of the pull request it watches.
+    Watch {
+        text: String,
+    },
     Assistant {
         text: String,
     },
@@ -103,6 +107,10 @@ pub enum Row<'a> {
         id: usize,
         text: &'a str,
         attachments: &'a [Attachment],
+    },
+    Watch {
+        id: usize,
+        text: &'a str,
     },
     Assistant {
         id: usize,
@@ -285,6 +293,7 @@ impl Timeline {
                     text,
                     attachments,
                 }),
+                Item::Watch { text } => rows.push(Row::Watch { id, text }),
                 Item::Assistant { text } => rows.push(Row::Assistant {
                     id,
                     text,

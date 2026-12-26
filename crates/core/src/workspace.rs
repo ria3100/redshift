@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::bot::Skill;
 use crate::id::new_id;
 use crate::queue::Queue;
+use crate::watch::{News, Watch};
 
 /// Characters of the first message used as a session's title.
 const TITLE_LENGTH: usize = 60;
@@ -189,6 +190,9 @@ pub struct Session {
     /// Sent one by one, each when the turn before it is done.
     #[serde(default, skip_serializing_if = "Queue::is_empty")]
     pub queue: Queue,
+    /// Stays after its pull request is merged or closed, until the user begins another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
 }
 
 /// Which version of a file a line number is of.
@@ -260,22 +264,35 @@ pub enum Status {
     NeedsApproval,
     Working,
     Failed,
+    /// What the watch found is still there after all tries.
+    Stuck,
+    /// The user has to push what was done for the watch.
+    AwaitsPush,
     Done,
     /// Its snooze is over.
     Returned,
+    /// The watched pull request was merged or closed.
+    PullEnded,
     Snoozed,
     Idle,
 }
 
 impl Session {
     pub fn status(&self, activity: Activity) -> Status {
+        let watch = self.watch.as_ref().filter(|_| !self.archived);
+        let news = watch.and_then(|watch| watch.news);
         match (activity, self.unseen) {
             (Activity::NeedsApproval, _) => Status::NeedsApproval,
             (Activity::Working, _) => Status::Working,
             (Activity::Idle, _) if self.snoozed_until.is_some() => Status::Snoozed,
             (Activity::Idle, Some(Outcome::Failed)) => Status::Failed,
+            (Activity::Idle, _) if news == Some(News::Stuck) => Status::Stuck,
+            (Activity::Idle, _) if watch.is_some_and(|watch| watch.awaits_push) => {
+                Status::AwaitsPush
+            }
             (Activity::Idle, Some(Outcome::Done)) => Status::Done,
             (Activity::Idle, None) if self.returned => Status::Returned,
+            (Activity::Idle, None) if news == Some(News::Ended) => Status::PullEnded,
             (Activity::Idle, None) => Status::Idle,
         }
     }
@@ -416,6 +433,7 @@ impl Workspace {
                 kept_after: None,
                 comments: Vec::new(),
                 queue: Queue::default(),
+                watch: None,
             };
             let id = session.id.clone();
             self.sessions.insert(0, session);

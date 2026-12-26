@@ -22,6 +22,7 @@ mod profile;
 mod publish;
 mod snapshot;
 mod swift_ui;
+mod watch;
 mod work;
 
 use objc2::MainThreadMarker;

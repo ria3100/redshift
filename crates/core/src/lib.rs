@@ -16,4 +16,5 @@ pub mod queue;
 pub mod store;
 pub mod text;
 pub mod timeline;
+pub mod watch;
 pub mod workspace;

@@ -212,6 +212,46 @@ nonisolated public struct PullItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct WatchItem: Codable, Hashable, Sendable {
+    public var pull: UInt32
+    public var on: Bool
+    public var autoPush: Bool
+    public var mark: WatchMark
+    public var state: String
+    public var checkedAt: Double?
+    public var failed: Bool
+    public var givenUp: [String]
+    public var others: [RemarkItem]
+    public var cut: Bool
+
+    public init(pull: UInt32, on: Bool, autoPush: Bool, mark: WatchMark, state: String, checkedAt: Double?, failed: Bool, givenUp: [String], others: [RemarkItem], cut: Bool) {
+        self.pull = pull
+        self.on = on
+        self.autoPush = autoPush
+        self.mark = mark
+        self.state = state
+        self.checkedAt = checkedAt
+        self.failed = failed
+        self.givenUp = givenUp
+        self.others = others
+        self.cut = cut
+    }
+}
+
+nonisolated public struct RemarkItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var author: String
+    public var place: String?
+    public var text: String
+
+    public init(id: String, author: String, place: String?, text: String) {
+        self.id = id
+        self.author = author
+        self.place = place
+        self.text = text
+    }
+}
+
 nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
@@ -227,11 +267,14 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var model: String?
     public var models: [ModelItem]
     public var publish: PublishItem?
+    public var watch: WatchItem?
+    public var canWatch: UInt32?
+    public var offersWatch: Bool
     public var archived: Bool
     public var snoozedUntil: Double?
     public var merged: UInt32?
 
-    public init(id: String, title: String, project: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem], publish: PublishItem?, archived: Bool, snoozedUntil: Double?, merged: UInt32?) {
+    public init(id: String, title: String, project: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?) {
         self.id = id
         self.title = title
         self.project = project
@@ -246,6 +289,9 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.model = model
         self.models = models
         self.publish = publish
+        self.watch = watch
+        self.canWatch = canWatch
+        self.offersWatch = offersWatch
         self.archived = archived
         self.snoozedUntil = snoozedUntil
         self.merged = merged
@@ -612,8 +658,11 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case needsApproval
     case working
     case failed
+    case stuck
+    case awaitsPush
     case done
     case returned
+    case pullEnded
     case snoozed
     case idle
 
@@ -630,10 +679,16 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             self = .working
         case "failed":
             self = .failed
+        case "stuck":
+            self = .stuck
+        case "awaitsPush":
+            self = .awaitsPush
         case "done":
             self = .done
         case "returned":
             self = .returned
+        case "pullEnded":
+            self = .pullEnded
         case "snoozed":
             self = .snoozed
         case "idle":
@@ -652,14 +707,71 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("working", forKey: .type)
         case .failed:
             try container.encode("failed", forKey: .type)
+        case .stuck:
+            try container.encode("stuck", forKey: .type)
+        case .awaitsPush:
+            try container.encode("awaitsPush", forKey: .type)
         case .done:
             try container.encode("done", forKey: .type)
         case .returned:
             try container.encode("returned", forKey: .type)
+        case .pullEnded:
+            try container.encode("pullEnded", forKey: .type)
         case .snoozed:
             try container.encode("snoozed", forKey: .type)
         case .idle:
             try container.encode("idle", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum WatchMark: Codable, Hashable, Sendable {
+    case quiet
+    case working
+    case awaitsPush
+    case paused
+    case stuck
+    case ended
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "quiet":
+            self = .quiet
+        case "working":
+            self = .working
+        case "awaitsPush":
+            self = .awaitsPush
+        case "paused":
+            self = .paused
+        case "stuck":
+            self = .stuck
+        case "ended":
+            self = .ended
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .quiet:
+            try container.encode("quiet", forKey: .type)
+        case .working:
+            try container.encode("working", forKey: .type)
+        case .awaitsPush:
+            try container.encode("awaitsPush", forKey: .type)
+        case .paused:
+            try container.encode("paused", forKey: .type)
+        case .stuck:
+            try container.encode("stuck", forKey: .type)
+        case .ended:
+            try container.encode("ended", forKey: .type)
         }
     }
 }
@@ -917,6 +1029,7 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case user(id: UInt32, text: String, attachments: [AttachmentItem])
+    case watch(id: UInt32, text: String)
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
     case interrupted(id: UInt32)
@@ -934,6 +1047,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         switch try container.decode(String.self, forKey: .type) {
         case "user":
             self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), attachments: try container.decode([AttachmentItem].self, forKey: .attachments))
+        case "watch":
+            self = .watch(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "assistant":
             self = .assistant(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), streaming: try container.decode(Bool.self, forKey: .streaming))
         case "work":
@@ -961,6 +1076,10 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encode(attachments, forKey: .attachments)
+        case let .watch(id, text):
+            try container.encode("watch", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(text, forKey: .text)
         case let .assistant(id, text, streaming):
             try container.encode("assistant", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -1428,6 +1547,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case resolveConflicts(session: String)
     case push(session: String)
     case openPull(session: String)
+    case setWatch(session: String, on: Bool)
+    case resumeWatch(session: String)
+    case setAutoPush(session: String, on: Bool)
+    case declineWatch(session: String)
+    case openRemark(session: String, remark: String)
+    case setDrafting(session: String, on: Bool)
     case toggleChanges
     case showChanges(scope: ChangesScope)
     case saveComment(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String)
@@ -1437,7 +1562,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case toggleSidebar
 
     private enum CodingKeys: String, CodingKey {
-        case type, answers, approval, body, bot, command, data, decision, draft, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, pages, path, paths, project, pull, row, scope, session, sheet, side, symbol, text, tint, tool, until
+        case type, answers, approval, body, bot, command, data, decision, draft, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, pages, path, paths, project, pull, remark, row, scope, session, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1543,6 +1668,18 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .push(session: try container.decode(String.self, forKey: .session))
         case "openPull":
             self = .openPull(session: try container.decode(String.self, forKey: .session))
+        case "setWatch":
+            self = .setWatch(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
+        case "resumeWatch":
+            self = .resumeWatch(session: try container.decode(String.self, forKey: .session))
+        case "setAutoPush":
+            self = .setAutoPush(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
+        case "declineWatch":
+            self = .declineWatch(session: try container.decode(String.self, forKey: .session))
+        case "openRemark":
+            self = .openRemark(session: try container.decode(String.self, forKey: .session), remark: try container.decode(String.self, forKey: .remark))
+        case "setDrafting":
+            self = .setDrafting(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
         case "toggleChanges":
             self = .toggleChanges
         case "showChanges":
@@ -1756,6 +1893,28 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .openPull(session):
             try container.encode("openPull", forKey: .type)
             try container.encode(session, forKey: .session)
+        case let .setWatch(session, on):
+            try container.encode("setWatch", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(on, forKey: .on)
+        case let .resumeWatch(session):
+            try container.encode("resumeWatch", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .setAutoPush(session, on):
+            try container.encode("setAutoPush", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(on, forKey: .on)
+        case let .declineWatch(session):
+            try container.encode("declineWatch", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .openRemark(session, remark):
+            try container.encode("openRemark", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(remark, forKey: .remark)
+        case let .setDrafting(session, on):
+            try container.encode("setDrafting", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(on, forKey: .on)
         case .toggleChanges:
             try container.encode("toggleChanges", forKey: .type)
         case let .showChanges(scope):

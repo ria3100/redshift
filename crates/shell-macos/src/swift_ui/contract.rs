@@ -350,6 +350,34 @@ contract! {
         conflicts: bool,
     }
 
+    /// How the watch over the session's pull request goes.
+    struct WatchItem {
+        pull: u32,
+        on: bool,
+        auto_push: bool,
+        mark: WatchMark,
+        /// What it does or waits for.
+        state: String,
+        /// Seconds since 1970.
+        checked_at: Option<f64>,
+        /// The last look had no answer.
+        failed: bool,
+        /// What the agent could not solve.
+        given_up: Vec<String>,
+        /// Comments that the agent does not work on, because their authors cannot write to the
+        /// repository.
+        others: Vec<RemarkItem>,
+        /// GitHub has more than was read.
+        cut: bool,
+    }
+
+    struct RemarkItem {
+        id: String,
+        author: String,
+        place: Option<String>,
+        text: String,
+    }
+
     struct SessionHeader {
         id: String,
         title: String,
@@ -368,6 +396,11 @@ contract! {
         models: Vec<ModelItem>,
         /// `None` when there is nothing to publish from.
         publish: Option<PublishItem>,
+        watch: Option<WatchItem>,
+        /// The open pull request that can be watched.
+        can_watch: Option<u32>,
+        /// It was just created.
+        offers_watch: bool,
         archived: bool,
         /// Seconds since 1970.
         snoozed_until: Option<f64>,
@@ -546,7 +579,9 @@ contract! {
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum SessionStatus { NeedsApproval, Working, Failed, Done, Returned, Snoozed, Idle }
+    enum SessionStatus { NeedsApproval, Working, Failed, Stuck, AwaitsPush, Done, Returned, PullEnded, Snoozed, Idle }
+
+    enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 
     enum SnoozeUntil { Hour, Tomorrow, NextWeek, Choose }
 
@@ -562,6 +597,8 @@ contract! {
 
     enum ChatRow {
         User { id: u32, text: String, attachments: Vec<AttachmentItem> },
+        /// What the app asked of the agent for the watch.
+        Watch { id: u32, text: String },
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
@@ -681,6 +718,16 @@ contract! {
         Push { session: String },
         /// In the browser.
         OpenPull { session: String },
+        /// Begins or ends watching the session's pull request.
+        SetWatch { session: String, on: bool },
+        ResumeWatch { session: String },
+        SetAutoPush { session: String, on: bool },
+        /// Does not watch the pull request that was just created.
+        DeclineWatch { session: String },
+        /// In the browser.
+        OpenRemark { session: String, remark: String },
+        /// The user has begun a message or has none any more.
+        SetDrafting { session: String, on: bool },
         ToggleChanges,
         ShowChanges { scope: ChangesScope },
         /// A new comment without `id`.

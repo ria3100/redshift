@@ -21,6 +21,10 @@ pub enum Alert {
     Question,
     Done,
     Failed,
+    /// What was done for the watch waits for the user to push it.
+    Push,
+    /// The watch could not solve a problem.
+    Stuck,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +83,9 @@ impl Session {
     pub fn settle(&mut self) {
         self.unseen = None;
         self.returned = false;
+        if let Some(watch) = &mut self.watch {
+            watch.news = None;
+        }
     }
 
     /// Records how a turn ended; `None` if the user stopped it. Returns what to notify the user of.
@@ -106,8 +113,11 @@ impl Workspace {
                 let rank = match session.status(activity(&session.id)) {
                     Status::NeedsApproval => 0,
                     Status::Failed => 1,
-                    Status::Done => 2,
-                    Status::Returned => 3,
+                    Status::Stuck => 2,
+                    Status::AwaitsPush => 3,
+                    Status::Done => 4,
+                    Status::Returned => 5,
+                    Status::PullEnded => 6,
                     Status::Working | Status::Snoozed | Status::Idle => return None,
                 };
                 Some((rank, session))

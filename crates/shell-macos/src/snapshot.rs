@@ -14,6 +14,7 @@ use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::queue::Queued;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
+use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
     Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
 };
@@ -22,6 +23,7 @@ use redshift_git::{Change, FileDiff, LineKind};
 use crate::bots::Found;
 use crate::changes::Changes;
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
+use crate::controller::watch::{View, Watching};
 use crate::controller::{Live, Opened};
 use crate::publish::{self, Publish};
 use crate::swift_ui::contract::{
@@ -29,8 +31,9 @@ use crate::swift_ui::contract::{
     ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing,
     CompletionItem, CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange,
     LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem, PullItem, PullState,
-    QuestionItem, QueuedItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
-    SessionStatus, SidebarSnapshot, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    QuestionItem, QueuedItem, RemarkItem, SessionHeader, SessionItem, SessionPlace,
+    SessionProgress, SessionStatus, SidebarSnapshot, WatchItem, WatchMark, WorkEntry, WorkKind,
+    WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -41,6 +44,8 @@ const PREVIEW_PATCH: usize = 14;
 const SLACK: usize = 2;
 /// Files or commands offered at once.
 const MAX_COMPLETIONS: usize = 30;
+/// Characters shown of a comment on GitHub.
+const REMARK_LENGTH: usize = 200;
 
 /// A proper name.
 const AGENT_NAME: &str = "Claude Code";
@@ -148,6 +153,7 @@ pub(crate) fn chat(
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
+    watching: &Watching,
     panels: Panels,
 ) -> ChatSnapshot {
     let session = workspace
@@ -162,7 +168,11 @@ pub(crate) fn chat(
         .count();
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
-        session: session.and_then(|session| header(workspace, session, branches, bots, live)),
+        session: session.and_then(|session| {
+            let mut header = header(workspace, session, branches, bots, live)?;
+            header.watch = watch_item(session, live, watching.views.get(&session.id));
+            Some(header)
+        }),
         keep: 0,
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.folder_of(session));
@@ -326,15 +336,101 @@ fn header(
         publish: live
             .filter(|_| session.place != Place::NewWorktree)
             .and_then(|live| publish_item(&live.publish)),
+        watch: None,
+        can_watch: live
+            .and_then(|live| live.publish.watch())
+            .map(|watch| watch.pull),
+        offers_watch: live.is_some_and(|live| live.offers_watch.is_some())
+            && !session.watch.as_ref().is_some_and(Watch::is_on),
         archived: session.archived,
         snoozed_until: session.snoozed_until.map(seconds),
         merged: live
             .filter(|live| session.can_be_archived(live.activity()))
-            .and_then(|live| live.publish.pull.as_ref())
-            .filter(|pull| pull.state == publish::PullState::Merged)
-            .map(|pull| pull.number)
-            .filter(|number| session.kept_after != Some(*number)),
+            .and_then(|live| {
+                let pull = live.publish.pull.as_ref();
+                let merged = pull.filter(|pull| pull.state == publish::PullState::Merged);
+                session.merged(merged.map(|pull| pull.number))
+            }),
     })
+}
+
+fn watch_item(session: &Session, live: Option<&Live>, view: Option<&View>) -> Option<WatchItem> {
+    let watch = session.watch.as_ref()?;
+    let given_up: Vec<String> = watch
+        .given_up()
+        .map(|subject| match subject {
+            Subject::Check(name) => name.clone(),
+            Subject::Conflict => tr!("publish-has-conflicts"),
+            Subject::Comment(_) => tr!("watch-comment"),
+        })
+        .collect();
+    let (mark, state) = watch_state(watch, live, view, !given_up.is_empty());
+    Some(WatchItem {
+        pull: watch.pull,
+        on: watch.is_on(),
+        auto_push: watch.auto_push,
+        mark,
+        state,
+        checked_at: watch.checked_at.map(seconds),
+        failed: view.is_some_and(|view| view.failed),
+        given_up,
+        others: view.map_or_else(Vec::new, |view| {
+            view.others.iter().map(remark_item).collect()
+        }),
+        cut: view.is_some_and(|view| view.cut),
+    })
+}
+
+fn remark_item(remark: &Remark) -> RemarkItem {
+    let line = visible(first_line(&remark.text));
+    RemarkItem {
+        id: remark.id.clone(),
+        author: remark.author.clone(),
+        place: remark.place.clone(),
+        text: line.chars().take(REMARK_LENGTH).collect(),
+    }
+}
+
+/// The most important thing about the watch.
+fn watch_state(
+    watch: &Watch,
+    live: Option<&Live>,
+    view: Option<&View>,
+    is_stuck: bool,
+) -> (WatchMark, String) {
+    match watch.ended {
+        Some(Ended::Merged) => return (WatchMark::Ended, tr!("watch-state-merged")),
+        Some(Ended::Closed) => return (WatchMark::Ended, tr!("watch-state-closed")),
+        None => {}
+    }
+    if live.is_some_and(Live::works_for_watch) {
+        return (WatchMark::Working, tr!("watch-state-working"));
+    }
+    if watch.paused {
+        return (WatchMark::Paused, tr!("watch-state-paused"));
+    }
+    if watch.awaits_push {
+        return (WatchMark::AwaitsPush, tr!("watch-state-push"));
+    }
+    let wait = view.and_then(|view| view.wait);
+    let state = match wait {
+        Some(Wait::Archived) => tr!("watch-wait-archived"),
+        Some(Wait::Snoozed) => tr!("watch-wait-snoozed"),
+        Some(Wait::Busy) => tr!("watch-wait-busy"),
+        Some(Wait::Queue) => tr!("watch-wait-queue"),
+        Some(Wait::Draft) => tr!("watch-wait-draft"),
+        Some(Wait::OtherBranch) => tr!("watch-wait-branch", branch = watch.branch.clone()),
+        Some(Wait::Unpushed) => tr!("watch-wait-unpushed"),
+        Some(Wait::Checks) => tr!("publish-checks-pending"),
+        None | Some(Wait::Paused) if is_stuck => tr!("watch-state-stuck"),
+        None | Some(Wait::Paused) => tr!("watch-state-quiet"),
+    };
+    let mark = if is_stuck {
+        WatchMark::Stuck
+    } else {
+        WatchMark::Quiet
+    };
+    (mark, state)
 }
 
 fn publish_item(publish: &Publish) -> Option<PublishItem> {
@@ -375,6 +471,10 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
             id: count(*id),
             text: (*text).to_owned(),
             attachments: attachments.iter().map(attachment).collect(),
+        },
+        Row::Watch { id, text } => ChatRow::Watch {
+            id: count(*id),
+            text: (*text).to_owned(),
         },
         Row::Assistant {
             id,
@@ -713,7 +813,10 @@ fn status(status: Status) -> SessionStatus {
         Status::NeedsApproval => SessionStatus::NeedsApproval,
         Status::Working => SessionStatus::Working,
         Status::Failed => SessionStatus::Failed,
+        Status::Stuck => SessionStatus::Stuck,
+        Status::AwaitsPush => SessionStatus::AwaitsPush,
         Status::Done => SessionStatus::Done,
+        Status::PullEnded => SessionStatus::PullEnded,
         Status::Returned => SessionStatus::Returned,
         Status::Snoozed => SessionStatus::Snoozed,
         Status::Idle => SessionStatus::Idle,

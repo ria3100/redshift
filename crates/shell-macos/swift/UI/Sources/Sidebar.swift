@@ -507,7 +507,7 @@ private struct SessionRow: View {
     /// The user has something to look at here.
     private var stands: Bool {
         switch session.status {
-        case .needsApproval, .failed, .done, .returned: true
+        case .needsApproval, .failed, .stuck, .awaitsPush, .done, .returned, .pullEnded: true
         case .working, .snoozed, .idle: false
         }
     }
@@ -560,6 +560,12 @@ private struct StatusMark: View {
                 symbol("exclamationmark.circle.fill", ColorRole.danger, L10n.sidebarStatusFailed)
             case .done:
                 symbol("checkmark.circle.fill", ColorRole.success, L10n.sidebarStatusDone)
+            case .stuck:
+                symbol("eye.trianglebadge.exclamationmark", ColorRole.danger, L10n.watchStatusStuck)
+            case .awaitsPush:
+                symbol("arrow.up.circle.fill", ColorRole.accent, L10n.watchStatusPush)
+            case .pullEnded:
+                symbol("arrow.triangle.merge", ColorRole.secondaryText, L10n.watchStatusEnded)
             case .returned:
                 symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
             case .snoozed, .idle:

@@ -215,6 +215,8 @@ impl State {
             Alert::Question => tr!("attention-notify-question"),
             Alert::Done => tr!("attention-notify-done"),
             Alert::Failed => tr!("attention-notify-failed"),
+            Alert::Push => tr!("watch-notify-push"),
+            Alert::Stuck => tr!("watch-notify-stuck"),
         };
         self.notified.insert(session.to_owned());
         crate::notify::post(session.to_owned(), title, project, text);

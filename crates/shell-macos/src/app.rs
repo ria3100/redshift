@@ -12,15 +12,16 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
     NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor,
-    NSGlassEffectView, NSMenuItem, NSSplitView, NSSplitViewController, NSSplitViewItem, NSView,
-    NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSControlStateValue, NSControlStateValueOff, NSControlStateValueOn, NSGlassEffectView,
+    NSMenuItem, NSSplitView, NSSplitViewController, NSSplitViewItem, NSView, NSViewController,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
 use crate::cocoa::{confirm, keep_when_closed};
-use crate::controller::{self, attention};
+use crate::controller::{self, attention, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::SnoozeUntil;
@@ -184,6 +185,22 @@ define_class!(
             on_selected(|session| Action::OpenPull { session });
         }
 
+        #[unsafe(method(watchPullRequest:))]
+        fn watch_pull_request(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| {
+                let on = !watch::is_watched(&session);
+                Action::SetWatch { session, on }
+            });
+        }
+
+        #[unsafe(method(pushAutomatically:))]
+        fn push_automatically(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| {
+                let on = !watch::pushes_itself(&session);
+                Action::SetAutoPush { session, on }
+            });
+        }
+
         #[unsafe(method(deleteSession:))]
         fn delete_session(&self, _sender: Option<&AnyObject>) {
             if let Some(session) = controller::selected_session() {
@@ -255,6 +272,14 @@ define_class!(
                     tr!("attention-archive")
                 }));
                 archived || selected.as_deref().is_some_and(attention::can_archive)
+            } else if action == Some(sel!(watchPullRequest:)) {
+                let watched = selected.as_deref().is_some_and(watch::is_watched);
+                item.setState(state_of(watched));
+                watched || selected.as_deref().is_some_and(watch::can_watch)
+            } else if action == Some(sel!(pushAutomatically:)) {
+                let pushes = selected.as_deref().is_some_and(watch::pushes_itself);
+                item.setState(state_of(pushes));
+                selected.as_deref().is_some_and(watch::is_watched)
             } else if snoozes(action) {
                 selected.as_deref().is_some_and(attention::can_snooze)
             } else if action == Some(sel!(endSnooze:)) {
@@ -269,6 +294,14 @@ define_class!(
         }
     }
 );
+
+fn state_of(on: bool) -> NSControlStateValue {
+    if on {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    }
+}
 
 fn snoozes(action: Option<Sel>) -> bool {
     [

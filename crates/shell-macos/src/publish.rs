@@ -6,11 +6,12 @@
 //! Git and the `gh` command are asked on a thread.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use redshift_core::watch::Watch;
 use redshift_git::{Destination, Known, Publication, PullBranch};
 use serde_json::Value;
 
@@ -18,6 +19,8 @@ use crate::cocoa::on_main;
 use crate::process::{find_program, login_path};
 
 const GH_LIMIT: Duration = Duration::from_secs(20);
+/// Bytes of what `gh` says about an error that are kept.
+const MOST_ERROR: u64 = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
 const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,\
     statusCheckRollup";
@@ -188,6 +191,32 @@ impl Publish {
         pull_branch(&local.branch, pull)
     }
 
+    /// A watch over the pull request, if it is open.
+    pub(crate) fn watch(&self) -> Option<Watch> {
+        let local = self.local.as_ref()?;
+        let pull = self.pull.as_ref().filter(|pull| pull.is_open())?;
+        let host = pull.url.strip_prefix("https://")?.split('/').next()?;
+        Some(Watch {
+            pull: pull.number,
+            host: host.to_owned(),
+            repository: self.pull_branch()?.repository,
+            branch: local.branch.clone(),
+            remote_branch: pull.head.clone(),
+            auto_push: false,
+            records: Vec::new(),
+            awaits_push: false,
+            paused: false,
+            ended: None,
+            news: None,
+            checked_at: None,
+        })
+    }
+
+    /// GitHub has said that there is no pull request.
+    pub(crate) fn has_no_pull(&self) -> bool {
+        self.on_github && self.pull.is_none()
+    }
+
     pub(crate) fn can_create_pull(&self) -> bool {
         let Some(local) = &self.local else {
             return false;
@@ -276,10 +305,32 @@ pub(crate) fn push(
 
 /// The pull request of the current branch.
 fn pull(folder: &Path) -> io::Result<Option<Pull>> {
+    let output = gh(folder, &["pr", "view", "--json", PULL_FIELDS], u64::MAX)?;
+    if output.succeeded {
+        let value: Value = serde_json::from_slice(&output.stdout)?;
+        return parse(&value)
+            .map(Some)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData));
+    }
+    if output.stderr.contains("no pull requests found") {
+        Ok(None)
+    } else {
+        Err(io::Error::other(output.stderr.trim().to_owned()))
+    }
+}
+
+pub(crate) struct Output {
+    pub(crate) succeeded: bool,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+/// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.
+pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> io::Result<Output> {
     let gh = find_program("gh").ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     let mut command = Command::new(gh);
     command
-        .args(["pr", "view", "--json", PULL_FIELDS])
+        .args(args)
         .current_dir(folder)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -291,8 +342,9 @@ fn pull(folder: &Path) -> io::Result<Option<Pull>> {
         command.env("PATH", path);
     }
     let mut child = command.spawn()?;
-    let output = reader(child.stdout.take());
-    let error = reader(child.stderr.take());
+    // One byte more tells that there is more.
+    let output = reader(child.stdout.take(), most.saturating_add(1));
+    let error = reader(child.stderr.take(), MOST_ERROR);
     let began = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -305,31 +357,27 @@ fn pull(folder: &Path) -> io::Result<Option<Pull>> {
         }
         std::thread::sleep(POLL);
     };
-    let (output, error) = (
-        output.join().unwrap_or_default(),
-        error.join().unwrap_or_default(),
-    );
-    if status.success() {
-        let value: Value = serde_json::from_slice(&output)?;
-        return parse(&value)
-            .map(Some)
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData));
+    let stdout = output.join().unwrap_or_default();
+    if stdout.len() as u64 > most {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
     }
-    let error = String::from_utf8_lossy(&error);
-    if error.contains("no pull requests found") {
-        Ok(None)
-    } else {
-        Err(io::Error::other(error.trim().to_owned()))
-    }
+    Ok(Output {
+        succeeded: status.success(),
+        stdout,
+        stderr: String::from_utf8_lossy(&error.join().unwrap_or_default()).into_owned(),
+    })
 }
 
 /// Reads on a thread, so that neither pipe fills up while the other is read.
-fn reader(pipe: Option<impl io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+fn reader(
+    pipe: Option<impl io::Read + Send + 'static>,
+    most: u64,
+) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
+        if let Some(pipe) = pipe {
             // What was read before an error is still of use.
-            let _ = pipe.read_to_end(&mut bytes);
+            let _ = pipe.take(most).read_to_end(&mut bytes);
         }
         bytes
     })
@@ -343,22 +391,12 @@ fn parse(value: &Value) -> Option<Pull> {
         _ if value["isDraft"] == true => PullState::Draft,
         _ => PullState::Open,
     };
-    // A check that ran again is listed with each of its runs.
-    let mut latest: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
-    for check in value["statusCheckRollup"].as_array().into_iter().flatten() {
-        let key = (
-            check["workflowName"].as_str().unwrap_or_default(),
-            name_of(check),
-        );
-        let is_later = latest
-            .get(&key)
-            .is_none_or(|other| check["startedAt"].as_str() >= other["startedAt"].as_str());
-        if is_later {
-            latest.insert(key, check);
-        }
-    }
+    let checks = value["statusCheckRollup"].as_array().into_iter().flatten();
+    let latest = latest_checks(checks, |check| {
+        check["workflowName"].as_str().unwrap_or_default()
+    });
     let failed = latest
-        .values()
+        .iter()
         .filter(|check| outcome(check) == Outcome::Failed)
         .map(|check| Check {
             name: one_line(name_of(check)),
@@ -379,26 +417,48 @@ fn parse(value: &Value) -> Option<Pull> {
         head: text("headRefName")?,
         commit: text("headRefOid")?,
         conflicts: value["mergeable"] == "CONFLICTING",
-        checks: latest.values().map(|check| outcome(check)).max(),
+        checks: latest.iter().map(|check| outcome(check)).max(),
         failed,
     })
 }
 
+/// A check that ran again is listed with each of its runs; only the last one counts.
+pub(crate) fn latest_checks<'a>(
+    checks: impl Iterator<Item = &'a Value>,
+    workflow: impl Fn(&'a Value) -> &'a str,
+) -> Vec<&'a Value> {
+    let mut latest: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
+    for check in checks {
+        let key = (workflow(check), name_of(check));
+        let is_later = latest
+            .get(&key)
+            .is_none_or(|other| check["startedAt"].as_str() >= other["startedAt"].as_str());
+        if is_later {
+            latest.insert(key, check);
+        }
+    }
+    latest.into_values().collect()
+}
+
 /// GitHub lists runs of Actions and results that other services report, in two shapes.
-fn name_of(check: &Value) -> &str {
+pub(crate) fn name_of(check: &Value) -> &str {
     check["name"]
         .as_str()
         .or_else(|| check["context"].as_str())
         .unwrap_or_default()
 }
 
-fn outcome(check: &Value) -> Outcome {
-    let result = check["state"].as_str().or_else(|| {
+/// `None` while a run has none.
+pub(crate) fn result_of(check: &Value) -> Option<&str> {
+    check["state"].as_str().or_else(|| {
         (check["status"] == "COMPLETED")
             .then(|| check["conclusion"].as_str())
             .flatten()
-    });
-    match result {
+    })
+}
+
+fn outcome(check: &Value) -> Outcome {
+    match result_of(check) {
         Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => Outcome::Passed,
         None | Some("PENDING" | "EXPECTED") => Outcome::Pending,
         Some(_) => Outcome::Failed,
@@ -406,7 +466,7 @@ fn outcome(check: &Value) -> Outcome {
 }
 
 /// Others choose these texts, and they end up in a message to the agent.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(MAX_CHECK_TEXT)

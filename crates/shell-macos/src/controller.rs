@@ -10,6 +10,7 @@
 
 pub(crate) mod attention;
 pub(crate) mod bots;
+pub(crate) mod watch;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -34,6 +35,7 @@ use redshift_core::queue::Queued;
 use redshift_core::store::Store;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice, Timeline, Tool, ToolStatus};
+use redshift_core::watch::Turn;
 use redshift_core::workspace::{
     Activity, Bot, Comment, Mode, Outcome, Place, Side, Tint, UnmovedBot, Worker, Workspace,
     Worktree, message_with, title_of,
@@ -41,6 +43,7 @@ use redshift_core::workspace::{
 use redshift_git::{Destination, Known, Left};
 
 use self::bots::Bots;
+use self::watch::Watching;
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
@@ -92,6 +95,16 @@ pub(crate) struct Live {
     /// The tree of the session's folder before the turn.
     before: Option<String>,
     pub(crate) publish: Publish,
+    /// The turn that runs was begun by the watch.
+    watch_turn: Option<Turn>,
+    /// What such a turn left is being looked at.
+    judges: bool,
+    /// Counts what changes the session, to tell whether something read is still so.
+    stirs: u64,
+    /// The user has begun a message.
+    drafting: bool,
+    /// A pull request was created that could be watched.
+    pub(crate) offers_watch: Option<u32>,
     pub(crate) opened: Opened,
 }
 
@@ -173,6 +186,11 @@ impl Live {
         !self.approvals.is_empty() || !self.inquiries.is_empty()
     }
 
+    /// The turn that runs was begun by the watch.
+    pub(crate) fn works_for_watch(&self) -> bool {
+        self.watch_turn.is_some()
+    }
+
     pub(crate) fn activity(&self) -> Activity {
         if self.needs_user() {
             Activity::NeedsApproval
@@ -204,6 +222,7 @@ struct State {
     notified: HashSet<String>,
     /// The end of the next snooze is being waited for.
     awaits_snooze: bool,
+    watching: Watching,
     screens: Option<Screens>,
 }
 
@@ -256,6 +275,11 @@ pub(crate) fn load() {
     if let Err(problem) = bots::move_bots(&store, &mut workspace, &home) {
         tell_later(tr!("bots-move-failed-title"), problem.text());
     }
+    for session in &mut workspace.sessions {
+        if let Some(watch) = &mut session.watch {
+            watch.restore();
+        }
+    }
     let mut state = State {
         store,
         workspace,
@@ -270,6 +294,7 @@ pub(crate) fn load() {
         publish_of: None,
         notified: HashSet::new(),
         awaits_snooze: false,
+        watching: Watching::default(),
         screens: None,
     };
     state.end_snoozes();
@@ -280,6 +305,7 @@ pub(crate) fn load() {
     state.read_bots();
     STATE.set(Some(state));
     watch_pull();
+    watch::start();
 }
 
 /// Keeps looking at the selected session's pull request while it is open and the app is in front.
@@ -430,6 +456,10 @@ pub(crate) fn shut_down() {
     with(|state| {
         let ids: Vec<String> = state.lives.keys().cloned().collect();
         for id in ids {
+            // Not stopped by the user: the watch goes on at the next start.
+            if let Some(live) = state.lives.get_mut(&id) {
+                live.watch_turn = None;
+            }
             state.end_turn(&id, Some(Notice::Interrupted), None);
             if let Some(live) = state.lives.get_mut(&id) {
                 live.agent = None;
@@ -533,6 +563,7 @@ pub(crate) fn perform(action: Action) {
                 NSWorkspace::sharedWorkspace().openURL(&url);
             }
         }
+        Action::OpenRemark { session, remark } => watch::open_remark(&session, &remark),
         Action::ToggleSidebar => crate::app::toggle_sidebar(),
         Action::ToggleChanges => crate::app::toggle_changes(),
         Action::ShowChanges { scope } => {
@@ -831,6 +862,11 @@ impl State {
                     self.select(&next);
                 }
             }
+            action @ (Action::SetWatch { .. }
+            | Action::ResumeWatch { .. }
+            | Action::SetAutoPush { .. }
+            | Action::DeclineWatch { .. }
+            | Action::SetDrafting { .. }) => self.perform_watch(action),
             other => self.edit(other),
         }
     }
@@ -1130,6 +1166,7 @@ impl State {
                 if let Some(live) = state.lives.get_mut(&owner) {
                     live.publish.pushing = false;
                 }
+                state.stir(&owner);
                 state.read_publish(&owner);
                 state.refresh();
             });
@@ -1178,7 +1215,11 @@ impl State {
             return;
         };
         let before = live.publish.pull_branch();
+        let had_none = live.publish.has_no_pull();
         let again = live.publish.heard(folder, reading);
+        if had_none && let Some(watch) = live.publish.watch() {
+            live.offers_watch = Some(watch.pull);
+        }
         // The pull request says what the branch is compared with.
         if live.publish.pull_branch() != before
             && self.changes.scope == ChangesScope::Branch
@@ -1449,6 +1490,7 @@ impl State {
     /// questions are closed.
     fn say_as_user(&mut self, session: &str, text: String, attachments: Vec<Attachment>) {
         self.open(session);
+        self.mix(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -1882,10 +1924,11 @@ impl State {
                 refresh_soon();
             });
         }
+        let is_told = self.end_watch_turn(session, outcome);
         let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();
-            if let Some(alert) = entry.end_turn(outcome, seen) {
+            if !is_told && let Some(alert) = entry.end_turn(outcome, seen) {
                 self.notify(session, alert);
             }
         }
@@ -2040,6 +2083,7 @@ impl State {
             &self.lives,
             &self.branches,
             &self.bots,
+            &self.watching,
             Panels {
                 sidebar: self.sidebar_shown,
                 changes: self.changes.shown,

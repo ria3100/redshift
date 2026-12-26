@@ -58,6 +58,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
+- **What the watch asked** (`WatchRow`) is a gray row with an eye, "Asked for the watch", that opens to the whole message.
+  It is the app's and not the user's, so it is no bubble.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
 - The view follows new text until the user scrolls away; a round button goes back to the end.
@@ -81,6 +83,12 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   of files in the tooltip. All steps are in the Session menu too, without keys, since they make work public.
 - Steps the agent does are off while it works; what they ask appears as the user's message. A push that fails shows an
   alert with the end of Git's own words.
+- **Watch** (`Watch.swift`): an eye after those steps while there is a pull request to watch; filled while it is watched,
+  with a warning triangle when something could not be solved, and what goes on in its tooltip. It opens a popover with the
+  switch, what the watch does or waits for and when it last looked, the switch for pushing automatically, what was not
+  solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches are in the
+  Session menu too. In the sidebar, a blue arrow means that fixes wait to be pushed, a red eye that something was not
+  solved, a gray merge mark that the pull request is merged or closed.
 - **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
   No key acts and nothing is offered while an input method is composing.
@@ -91,7 +99,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   scrolls after four. On hold, it says so and has a Resume button, also in the Session menu.
 - "Next → ⌘J" over the composer appears while other sessions need attention.
 - One line over the composer says that the session is archived or snoozed, with a button that ends it, or that its pull
-  request is merged, with Archive and a cross that keeps it in the list for good.
+  request is merged, with Archive and a cross that keeps it in the list for good, or that one was just created,
+  with Watch and a cross that declines.
 
 ## 4. Changes (`Changes.swift`)
 
