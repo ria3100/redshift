@@ -27,6 +27,7 @@ pub(crate) enum Report {
 }
 
 pub(crate) struct Spawn {
+    pub(crate) session: String,
     pub(crate) args: Vec<String>,
     pub(crate) folder: PathBuf,
     pub(crate) log: PathBuf,
@@ -131,6 +132,7 @@ fn run(
     shared: &Mutex<Shared>,
     report: &(impl Fn(Report) + Clone + Send + 'static),
 ) -> String {
+    crate::leftovers::wait();
     if !spawn.folder.is_dir() {
         return tr!(
             "agent-no-folder",
@@ -158,6 +160,7 @@ fn run(
         Ok(child) => child,
         Err(error) => return error.to_string(),
     };
+    let kept = crate::leftovers::keep(&spawn.session, child.id());
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     {
         let mut shared = lock(shared);
@@ -169,14 +172,18 @@ fn run(
     if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
         let send = report.clone();
         on_main(move || send(Report::Started(stdin)));
-        for line in BufReader::new(stdout).lines() {
+        for (index, line) in BufReader::new(stdout).lines().enumerate() {
             let Ok(line) = line else { break };
+            if let Some(kept) = kept.as_ref().filter(|_| index == 0) {
+                kept.update();
+            }
             let send = report.clone();
             on_main(move || send(Report::Line(line)));
         }
     }
     let child = lock(shared).child.take();
     let status = child.and_then(|mut child| child.wait().ok());
+    drop(kept);
     let errors = error_tail(&spawn.log);
     if errors.is_empty() {
         status.map_or_else(String::new, |status| status.to_string())

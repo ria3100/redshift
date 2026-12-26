@@ -871,7 +871,6 @@ mod tests {
         assert!(there.publication(&only_made(&made)).is_err(), "no branch");
     }
 
-    /// The settings are those that `gh pr checkout` leaves for a branch of a fork.
     #[test]
     fn a_commit_is_pushed_without_what_came_after_it() {
         let (fixture, origin) = Fixture::with_origin();
@@ -892,6 +891,7 @@ mod tests {
         assert_eq!(repository.remote_head(&origin, "main").unwrap(), fix);
     }
 
+    /// The settings are those that `gh pr checkout` leaves for a branch of a fork.
     #[test]
     fn a_pull_request_of_a_fork_is_pushed_to_the_fork() {
         let (fixture, origin) = Fixture::with_origin();

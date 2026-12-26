@@ -11,6 +11,7 @@ pub mod completion;
 pub mod detail;
 pub mod git;
 pub mod id;
+pub mod launched;
 pub mod memory;
 pub mod queue;
 pub mod store;

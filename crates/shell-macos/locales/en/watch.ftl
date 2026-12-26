@@ -23,6 +23,7 @@ watch-state-stuck = Not solved. Turn the watch off and on to try again.
 watch-state-merged = Merged. The watch is over.
 watch-state-closed = Closed. The watch is over.
 watch-wait-archived = Begins nothing while the session is archived
+watch-wait-leftover = Begins nothing, since an agent of the last launch may still run
 watch-wait-snoozed = Begins nothing while the session is snoozed
 watch-wait-busy = Waits until the agents here are done
 watch-wait-queue = Your messages come first

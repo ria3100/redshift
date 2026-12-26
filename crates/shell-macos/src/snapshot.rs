@@ -415,6 +415,7 @@ fn watch_state(
     let wait = view.and_then(|view| view.wait);
     let state = match wait {
         Some(Wait::Archived) => tr!("watch-wait-archived"),
+        Some(Wait::Leftover) => tr!("watch-wait-leftover"),
         Some(Wait::Snoozed) => tr!("watch-wait-snoozed"),
         Some(Wait::Busy) => tr!("watch-wait-busy"),
         Some(Wait::Queue) => tr!("watch-wait-queue"),

@@ -18,6 +18,7 @@ use objc2_foundation::{NSString, NSURL};
 
 use super::{Message, State, now, refresh_soon, with};
 use crate::cocoa::{after, on_main};
+use crate::leftovers;
 use crate::snapshot::activity_of;
 use crate::swift_ui::Action;
 use crate::watch::{self, Left, Look, Looked, Permissions};
@@ -207,6 +208,7 @@ impl State {
         let permissions = std::mem::take(&mut self.watching.permissions);
         self.watching.looks = true;
         crate::work::spawn(move || {
+            leftovers::wait();
             let looked = watch::look(&folder, &watch, known, permissions);
             on_main(move || {
                 with(|state| state.looked(&session, watch.pull, stirs, looked));
@@ -307,15 +309,21 @@ impl State {
         let others_work = self
             .sharing(session)
             .any(|other| activity_of(&self.lives, &other.id) != Activity::Idle);
+        let leftover = leftovers::may_remain(session)
+            || self
+                .sharing(session)
+                .any(|other| leftovers::may_remain(&other.id));
         let live = self.lives.get(session);
         let input = live.map_or_default(|live| Input {
             busy: live.judges || live.publish.pushing,
             unsent: !live.unheard.is_empty() || live.attaching > 0 || !live.held.is_empty(),
             // A text that was left behind does not hold up the watch.
             drafting: live.drafting && is_seen,
+            ..Input::default()
         });
         let input = Input {
             busy: input.busy || others_work,
+            leftover,
             ..input
         };
         let activity = activity_of(&self.lives, session);

@@ -181,6 +181,8 @@ pub enum Wait {
     Paused,
     Archived,
     Snoozed,
+    /// An agent of an earlier launch may still work here.
+    Leftover,
     /// The agent works on something else or waits for the user.
     Busy,
     /// The user has messages that come first.
@@ -206,10 +208,16 @@ pub struct Local {
 }
 
 /// What else decides whether the agent may begin.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a condition of its own"
+)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Input {
     /// The session's agent, or another one in the same folder, works or waits.
     pub busy: bool,
+    /// An agent of an earlier launch may still work in the folder.
+    pub leftover: bool,
     pub unsent: bool,
     pub drafting: bool,
 }
@@ -462,6 +470,8 @@ impl Session {
             Some(Wait::Archived)
         } else if self.snoozed_until.is_some() {
             Some(Wait::Snoozed)
+        } else if input.leftover {
+            Some(Wait::Leftover)
         } else if activity != Activity::Idle || input.busy {
             Some(Wait::Busy)
         } else if !self.queue.is_empty() || input.unsent {
@@ -900,6 +910,11 @@ mod tests {
                 Some(Wait::Busy)
             );
         }
+        let leftover = Input {
+            leftover: true,
+            ..idle
+        };
+        assert_eq!(wait(session, leftover, &here, None), Some(Wait::Leftover));
         let busy = Input { busy: true, ..idle };
         assert_eq!(wait(session, busy, &here, None), Some(Wait::Busy));
         let unsent = Input {

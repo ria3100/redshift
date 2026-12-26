@@ -48,6 +48,7 @@ use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
 use crate::cocoa::{after, confirm, on_main, tell};
+use crate::leftovers;
 use crate::process::{Process, Report, Spawn, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
@@ -261,6 +262,7 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
 /// Loads what was saved.
 pub(crate) fn load() {
     let store = crate::profile::store();
+    leftovers::begin(store.clone());
     let home = Home::Own(crate::profile::bots());
     let mut workspace = report_error("read the workspace", store.load_workspace())
         .flatten()
@@ -453,6 +455,7 @@ pub(crate) fn working_count() -> usize {
 
 /// Ends the agents and saves everything.
 pub(crate) fn shut_down() {
+    leftovers::close();
     with(|state| {
         let ids: Vec<String> = state.lives.keys().cloned().collect();
         for id in ids {
@@ -1686,6 +1689,7 @@ impl State {
             let owner = session.to_owned();
             let mut process = Process::spawn(
                 Spawn {
+                    session: session.to_owned(),
                     args: launch.arguments(),
                     folder,
                     log: self.store.log_file(session)?,

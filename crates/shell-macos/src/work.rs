@@ -130,6 +130,7 @@ pub(crate) fn prepare(
 }
 
 fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
+    crate::leftovers::wait();
     let Some(repository) = repository(&preparation.folder) else {
         // Without Git there is nothing to prepare.
         return Prepared {
