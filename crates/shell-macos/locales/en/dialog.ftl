@@ -15,11 +15,9 @@ dialog-remove-project-message =
 dialog-remove-project-button = Remove
 dialog-delete-session-title = Delete “{ $title }”?
 dialog-delete-session-message = The conversation is deleted from Redshift. Changes the agent made to files stay.
-dialog-delete-bot-title = Delete the bot “{ $name }”?
-dialog-delete-bot-message = Its sessions stay and go on without its instructions.
-dialog-delete-project-bot-title = Move “{ $file }” to the Trash?
-dialog-delete-project-bot-message = The bot’s sessions keep its instructions. Nothing is committed.
-dialog-delete-project-bot-button = Move to Trash
+dialog-delete-bot-title = Move the bot’s folder “{ $folder }” to the Trash?
+dialog-delete-bot-message = What the bot remembers goes with it. Its sessions stay and go on without its instructions.
+dialog-delete-project-bot-message = The bot’s sessions keep its instructions and skills. Nothing is committed.
 dialog-quit-title =
     { $count ->
         [one] An agent is still working. Quit anyway?
@@ -44,3 +42,5 @@ dialog-worktree-kept-message =
     { $folder }
 
     { $reason }
+dialog-delete-bot-button = Move to Trash
+dialog-delete-project-bot-memory = The bot’s sessions keep its instructions and skills. Nothing is committed. What it remembers stays in { $folder }, and a bot with the same folder name has it again.

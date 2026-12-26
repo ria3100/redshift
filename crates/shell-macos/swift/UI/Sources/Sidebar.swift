@@ -135,33 +135,30 @@ struct SidebarScreen: View {
                 IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: botCellMin), spacing: Spacing.small)], spacing: Spacing.small) {
-                ForEach(model.snapshot.projectBots, id: \.file) { projectCell($0) }
-                ForEach(model.snapshot.bots, id: \.id) { bot in
-                    BotCell(bot: bot) { rust.send(.newSession(project: nil, bot: bot.id, inFolder: false)) }
-                        .disabled(model.snapshot.projects.isEmpty)
-                        .contextMenu {
-                            Button(L10n.botsEdit) { model.editor = BotDraft(bot) }
-                            Divider()
-                            Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteBot(bot: bot.id)) }
-                        }
-                }
+                ForEach(model.snapshot.bots, id: \.id) { cell($0) }
             }
         }
     }
 
-    private func projectCell(_ item: ProjectBotItem) -> some View {
-        let project = model.snapshot.project ?? ""
-        return BotCell(bot: item.bot, origin: item) {
-            rust.send(.useProjectBot(project: project, file: item.file))
-        }
-        .contextMenu {
-            if item.problem == nil {
-                Button(L10n.botsEdit) { rust.send(.editProjectBot(project: project, file: item.file)) }
+    private func cell(_ entry: BotEntry) -> some View {
+        let (project, bot) = (entry.project, entry.bot.id)
+        return BotCell(entry: entry) {
+            if let project {
+                rust.send(.useProjectBot(project: project, bot: bot))
+            } else {
+                rust.send(.newSession(project: nil, bot: bot, inFolder: false))
             }
-            Button(L10n.botsReveal) { rust.send(.revealProjectBot(project: project, file: item.file)) }
-            if item.problem == nil {
+        }
+        .disabled(model.snapshot.projects.isEmpty)
+        .contextMenu {
+            if entry.problem == nil {
+                Button(L10n.botsEdit) { rust.send(.editBot(project: project, bot: bot)) }
+                Button(L10n.botsMemory) { rust.send(.showMemory(project: project, bot: bot)) }
+            }
+            Button(L10n.botsReveal) { rust.send(.revealBot(project: project, bot: bot)) }
+            if entry.problem == nil {
                 Divider()
-                Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteProjectBot(project: project, file: item.file)) }
+                Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteBot(project: project, bot: bot)) }
             }
         }
     }
@@ -214,15 +211,14 @@ struct SidebarScreen: View {
 }
 
 private struct BotCell: View {
-    let bot: BotItem
-    /// Where a bot of the project comes from.
-    var origin: ProjectBotItem?
+    let entry: BotEntry
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         let shape = RoundedRectangle.rounded(Radius.panel)
-        let isUsable = origin?.problem == nil
+        let bot = entry.bot
+        let isUsable = entry.problem == nil
         Button(action: action) {
             VStack(spacing: Spacing.small) {
                 Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
@@ -239,7 +235,7 @@ private struct BotCell: View {
             .frame(maxWidth: .infinity)
             .background(hovered && isUsable ? Fill.selected : Fill.hover, in: shape)
             .overlay(alignment: .topTrailing) {
-                if origin != nil {
+                if entry.project != nil {
                     Image(systemName: "folder")
                         .font(.system(size: originSize))
                         .foregroundStyle(ColorRole.secondaryText)
@@ -257,14 +253,18 @@ private struct BotCell: View {
     }
 
     private var label: String {
-        guard let origin else { return L10n.botsStart(name: bot.name) }
-        return origin.problem.map { L10n.botsUnusable(file: bot.name, reason: $0) } ?? L10n.botsStartProject(name: bot.name)
+        let name = entry.bot.name
+        if let problem = entry.problem { return L10n.botsUnusable(name: name, reason: problem) }
+        return entry.project == nil ? L10n.botsStart(name: name) : L10n.botsStartProject(name: name)
     }
 
     private var tooltip: String {
-        guard let origin, origin.problem == nil, !origin.description.isEmpty else { return label }
-        return label + "\n" + origin.description
+        entry.description.isEmpty ? label : label + "\n" + entry.description
     }
+}
+
+extension BotEntry: Identifiable {
+    public var id: String { (project ?? "") + "/" + bot.id }
 }
 
 /// A project's plain header, its sessions and a quiet row for a new one.

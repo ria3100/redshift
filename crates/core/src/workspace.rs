@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bot::Skill;
 use crate::id::new_id;
 use crate::queue::Queue;
 
@@ -25,7 +26,7 @@ pub struct Project {
     /// A shell command that prepares a new worktree; empty for none.
     #[serde(default)]
     pub setup: String,
-    /// Kept here because the project's bots are files that anyone can write, by file name.
+    /// Kept here because the project's bots are files that anyone can write, by folder name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub bots: HashMap<String, KnownBot>,
     /// The list of its archived sessions is open.
@@ -36,7 +37,7 @@ pub struct Project {
 /// What the user decided about a project's bot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownBot {
-    /// The mark of the file's content that the user agreed to.
+    /// The mark of the content that the user agreed to.
     pub agreed: Option<String>,
     pub look: Option<Look>,
 }
@@ -106,21 +107,42 @@ pub enum Tint {
     Purple,
 }
 
+/// A bot of the user's own, which every project has. The rest of it is in its folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnBot {
+    pub folder: String,
+    pub look: Look,
+}
+
+/// A bot that an earlier version kept in the workspace and that has no folder yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnmovedBot {
+    #[serde(flatten)]
+    pub bot: Bot,
+    /// The folder it is going to have, saved before that is made: if there is one with this name
+    /// afterwards, it is the bot's.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
 /// An agent with standing instructions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bot {
+    /// The name of its folder.
     pub id: String,
     pub name: String,
     pub instructions: String,
     /// An SF Symbol.
     pub symbol: String,
     pub tint: Tint,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<Skill>,
 }
 
 /// The bot a new session begins with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Worker {
-    /// A bot of the app, by its ID.
+    /// One of the user's own, by its folder.
     Bot(String),
     /// A copy of a bot of the project.
     ProjectBot(Bot),
@@ -132,7 +154,7 @@ pub struct Session {
     pub project: String,
     /// Empty until the first message.
     pub title: String,
-    /// A bot of the app, by its ID.
+    /// One of the user's own bots, by its folder.
     pub bot: Option<String>,
     /// A bot of the project as it was when the session began; its file may change or go.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -266,7 +288,11 @@ pub struct Workspace {
     // Data saved by earlier versions has the other name.
     #[serde(alias = "tasks")]
     pub sessions: Vec<Session>,
-    pub bots: Vec<Bot>,
+    #[serde(default, rename = "bots", skip_serializing_if = "Vec::is_empty")]
+    pub unmoved_bots: Vec<UnmovedBot>,
+    /// In the order they are shown. A folder that is not here is shown after them.
+    #[serde(default)]
+    pub own_bots: Vec<OwnBot>,
     pub selected: Option<String>,
 }
 
@@ -293,15 +319,6 @@ impl Workspace {
             Place::Worktree(worktree) => Some(&worktree.folder),
             Place::Folder | Place::NewWorktree => Some(&self.project(&session.project)?.path),
         }
-    }
-
-    pub fn bot(&self, id: &str) -> Option<&Bot> {
-        self.bots.iter().find(|bot| bot.id == id)
-    }
-
-    pub fn bot_of<'a>(&'a self, session: &'a Session) -> Option<&'a Bot> {
-        let own = session.project_bot.as_ref();
-        own.or_else(|| self.bot(session.bot.as_deref()?))
     }
 
     pub fn sessions_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a Session> {
@@ -365,7 +382,7 @@ impl Workspace {
     ) -> Option<String> {
         self.project_mut(project)?.expanded = true;
         let (bot, project_bot) = match worker {
-            Some(Worker::Bot(id)) => (self.bot(&id).is_some().then_some(id), None),
+            Some(Worker::Bot(folder)) => (Some(folder), None),
             Some(Worker::ProjectBot(bot)) => (None, Some(bot)),
             None => (None, None),
         };
@@ -437,21 +454,41 @@ impl Workspace {
         }
     }
 
-    /// Adds a bot, or replaces the one with its ID.
-    pub fn save_bot(&mut self, bot: Bot) {
-        match self.bots.iter_mut().find(|other| other.id == bot.id) {
-            Some(other) => *other = bot,
-            None => self.bots.push(bot),
+    /// Adds one of the user's own bots, or changes how it looks.
+    pub fn keep_bot(&mut self, folder: &str, look: Look) {
+        match self.own_bots.iter_mut().find(|bot| bot.folder == folder) {
+            Some(bot) => bot.look = look,
+            None => self.own_bots.push(OwnBot {
+                folder: folder.to_owned(),
+                look,
+            }),
         }
     }
 
-    pub fn remove_bot(&mut self, id: &str) {
-        self.bots.retain(|bot| bot.id != id);
+    /// The sessions of the bot go on without it.
+    pub fn remove_bot(&mut self, folder: &str) {
+        self.own_bots.retain(|bot| bot.folder != folder);
         for session in &mut self.sessions {
-            if session.bot.as_deref() == Some(id) {
+            if session.bot.as_deref() == Some(folder) {
                 session.bot = None;
             }
         }
+    }
+
+    /// The bot at `index` of the unmoved ones is in its folder now.
+    pub fn bot_moved(&mut self, index: usize) {
+        let UnmovedBot { bot, folder } = self.unmoved_bots.remove(index);
+        let folder = folder.expect("a folder is chosen before a bot is moved to it");
+        for session in &mut self.sessions {
+            if session.bot.as_deref() == Some(&bot.id) {
+                session.bot = Some(folder.clone());
+            }
+        }
+        let look = Look {
+            symbol: bot.symbol,
+            tint: bot.tint,
+        };
+        self.keep_bot(&folder, look);
     }
 }
 
@@ -672,34 +709,61 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_of_the_project_stays_as_it_was() {
+    fn a_blank_session_takes_another_bot() {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/shop"));
-        let bot = |id: &str, instructions: &str| Bot {
+        let mut begin = |worker| {
+            let id = workspace
+                .new_session(&project, Some(worker), Place::Folder, 0)
+                .unwrap();
+            let session = workspace.session(&id).unwrap().clone();
+            (id, session.bot, session.project_bot)
+        };
+        let copy = bot("review", "Own");
+        let (id, own, project_bot) = begin(Worker::ProjectBot(copy.clone()));
+        assert_eq!((own, project_bot), (None, Some(copy)));
+        assert_eq!(begin(Worker::Bot("x".into())), (id, Some("x".into()), None));
+    }
+
+    fn bot(id: &str, instructions: &str) -> Bot {
+        Bot {
             id: id.into(),
             name: "Reviewer".into(),
             instructions: instructions.into(),
-            symbol: "sparkles".into(),
-            tint: Tint::Blue,
+            symbol: "hammer".into(),
+            tint: Tint::Purple,
+            skills: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_moved_bot_keeps_its_sessions_and_its_look() {
+        let mut old = serde_json::to_value(Workspace::default()).unwrap();
+        old["bots"] = serde_json::json!([
+            {"id":"a","name":"A","instructions":"Do","symbol":"hammer","tint":"purple"},
+        ]);
+        old.as_object_mut().unwrap().remove("own_bots");
+        let mut workspace: Workspace = serde_json::from_value(old).unwrap();
+        let project = workspace.add_project(Path::new("/shop"));
+        let id = workspace
+            .new_session(&project, Some(Worker::Bot("a".into())), Place::Folder, 0)
+            .unwrap();
+        workspace.unmoved_bots[0].folder = Some("A-2".into());
+        workspace.bot_moved(0);
+        assert_eq!(workspace.session(&id).unwrap().bot.as_deref(), Some("A-2"));
+        let look = Look {
+            symbol: "hammer".into(),
+            tint: Tint::Purple,
         };
-        workspace.save_bot(bot("shared", "Shared"));
-        let begin = |workspace: &mut Workspace, worker| {
-            workspace
-                .new_session(&project, Some(worker), Place::Folder, 0)
-                .unwrap()
-        };
-        let id = begin(&mut workspace, Worker::ProjectBot(bot("review.md", "Own")));
-        let instructions = |workspace: &Workspace| {
-            let session = workspace.session(&id).unwrap();
-            workspace
-                .bot_of(session)
-                .map(|bot| bot.instructions.clone())
-        };
-        assert_eq!(instructions(&workspace).as_deref(), Some("Own"));
-        // The session is still blank, so it is the same one.
-        assert_eq!(begin(&mut workspace, Worker::Bot("shared".into())), id);
-        assert_eq!(instructions(&workspace).as_deref(), Some("Shared"));
-        assert_eq!(begin(&mut workspace, Worker::Bot("gone".into())), id);
-        assert_eq!(instructions(&workspace), None);
+        assert_eq!(
+            workspace.own_bots,
+            [OwnBot {
+                folder: "A-2".into(),
+                look
+            }]
+        );
+        assert!(serde_json::to_value(&workspace).unwrap()["bots"].is_null());
+        workspace.remove_bot("A-2");
+        assert_eq!(workspace.session(&id).unwrap().bot, None);
     }
 }

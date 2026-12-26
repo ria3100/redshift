@@ -18,16 +18,21 @@
 It follows the sidebar of Noctis: plain headers, rows set apart by spacing only, no lines, one quiet row to add.
 
 - From the top: search, Bots, Needs Attention, then the projects, 24pt apart. The search field stays while the rest scrolls.
-- **Bots** are cards with symbol and name. A click starts a session with that bot in the current project; editing and
-  deleting are in the context menu. A bot's color is one of five, the only free color in the app.
-- **Bots of the project** come first, with a small folder in the corner; they hide a bot of the app with the same name.
-  One whose file cannot be used is gray with a warning triangle, and its tooltip says why. Their description is in the
-  tooltip. The context menu also shows the file in the Finder.
-- **Agreement** (`BotAgreement`): before a project's bot is used for the first time, and when its file has changed, a
-  sheet shows its path and all its instructions as plain text, with hidden characters as codes. The button that agrees
-  has no key; Esc cancels.
-- The bot editor asks where a new bot is available: in all projects, or in this one, which makes a file. It stays open
-  with the reason when the file cannot be written.
+- **Bots** are cards with symbol and name, the description in the tooltip. A click starts a session with that bot in the
+  current project; editing, its memory, showing it in the Finder and deleting are in the context menu. A bot's color is
+  one of five, the only free color in the app.
+- **Bots of the project** come first, with a small folder in the corner; they hide one of the user's own with the same
+  name. A bot whose folder cannot be used is gray with a warning triangle, and its tooltip says why.
+- **Agreement** (`BotAgreement`): before a project's bot is used for the first time, and when one of its files has
+  changed, a sheet lists `SOUL.md` and every file of its skills and shows the chosen one as plain text, with hidden
+  characters as codes. The text keeps its height so that the list does not move. The button that agrees has no key; Esc
+  cancels.
+- The bot editor asks where a new bot is available: in all projects, or in this one, which makes a folder. The first
+  paragraph of the instructions is the description, so it has no field. The editor stays open with the reason when the
+  file cannot be written.
+- **Memory** (`MemoryEditor`, on the chat, which is always there): the notes as text, a line each, and a menu for the
+  topics when there are any. A topic is deleted when the sheet is saved, and until then that can be undone. What a
+  session remembers meanwhile is kept.
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
   that ask something, then failed, done and not seen, and back from a snooze. Without any, there is no header; it is
   hidden while searching. ⌘J goes through it in its order.
@@ -53,6 +58,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
+- What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
+  if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
 - The view follows new text until the user scrolls away; a round button goes back to the end.
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in

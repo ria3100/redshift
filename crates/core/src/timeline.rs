@@ -15,6 +15,8 @@ pub enum ToolKind {
     Edit,
     Read,
     Search,
+    /// The bot remembers something.
+    Memory,
     Other,
 }
 
@@ -46,6 +48,10 @@ pub enum Notice {
     Interrupted,
     /// The turn failed, in the agent's words.
     Failed { text: String },
+    /// The bot will know this in later sessions.
+    Remembered { note: String, file: Option<String> },
+    /// It wanted to, but this is why it does not.
+    NotRemembered { note: String, reason: String },
 }
 
 /// A file that goes with a message of the user.

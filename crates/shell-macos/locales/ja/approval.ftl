@@ -11,3 +11,4 @@ approval-allow = 許可
 approval-deny = 拒否
 approval-more = ほかの選択肢
 approval-session = このセッションで許可: { $scope }
+approval-memory = { $agent } がこれを今後のセッションのために覚えようとしています

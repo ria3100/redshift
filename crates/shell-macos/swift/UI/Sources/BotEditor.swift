@@ -7,6 +7,7 @@ import SwiftUI
 
 private let editorWidth: CGFloat = 420
 private let agreeTextHeight: CGFloat = 260
+private let fileListHeight: CGFloat = 112
 private let projectFolder = ".agents/bots"
 private let symbols = [
     "sparkles", "eyeglasses", "light.beacon.max", "hammer", "ladybug", "checklist",
@@ -15,39 +16,28 @@ private let symbols = [
 
 extension BotSheet: Identifiable {}
 
-/// A bot being made or changed; `bot` or `file` is the one it replaces.
+/// A bot being made or changed.
 struct BotDraft: Identifiable {
     let id = UUID()
-    var bot: String?
-    /// Of a bot of the project, with the mark of its content.
-    var file: (name: String, mark: String)?
-    /// Whose bot it is; `nil` for a bot of every project.
+    /// The one that is changed, with the mark of its content.
+    var bot: (folder: String, mark: String)?
+    /// Whose bot it is; `nil` for one that every project has.
     var project: String?
     var name = ""
-    var description = ""
     var instructions = ""
     var symbol = symbols[0]
     var tint = BotTint.blue
 
     init() {}
 
-    init(_ item: BotItem) {
-        bot = item.id
-        name = item.name
-        instructions = item.instructions
-        symbol = item.symbol
-        tint = item.tint
-    }
-
     init(_ sheet: BotSheet) {
-        self.init(sheet.bot)
-        bot = nil
-        file = (sheet.file, sheet.mark)
+        bot = (sheet.bot.id, sheet.mark)
         project = sheet.project
-        description = sheet.description
+        name = sheet.bot.name
+        instructions = sheet.body
+        symbol = sheet.bot.symbol
+        tint = sheet.bot.tint
     }
-
-    var isNew: Bool { bot == nil && file == nil }
 }
 
 struct BotEditor: View {
@@ -60,17 +50,12 @@ struct BotEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
-            Text(draft.isNew ? L10n.botsEditorNew : L10n.botsEditorEdit)
+            Text(draft.bot == nil ? L10n.botsEditorNew : L10n.botsEditorEdit)
                 .textRole(.heading, weight: .semibold)
             part(L10n.botsEditorName) {
                 InputField(L10n.botsEditorName, text: $draft.name)
             }
-            if draft.isNew, let project = model.project { scope(project) }
-            if draft.project != nil {
-                part(L10n.botsDescription) {
-                    InputField(L10n.botsDescription, text: $draft.description)
-                }
-            }
+            if draft.bot == nil, let project = model.project { scope(project) }
             part(L10n.botsEditorInstructions) {
                 TextArea(L10n.botsEditorInstructions, text: $draft.instructions, placeholder: L10n.botsEditorInstructionsPlaceholder)
             }
@@ -139,29 +124,24 @@ struct BotEditor: View {
         }
     }
 
-    /// The editor of a project's bot stays until the file is written.
+    /// The editor stays until the file is written.
     private func save() {
-        if let project = draft.project {
-            isSaving = true
-            problem = nil
-            send(.saveProjectBot(
-                draft: draft.id.uuidString, project: project, file: draft.file?.name, mark: draft.file?.mark,
-                name: draft.name, description: draft.description, instructions: draft.instructions,
-                symbol: draft.symbol, tint: draft.tint
-            ))
-            return
-        }
-        send(.saveBot(id: draft.bot, name: draft.name, instructions: draft.instructions, symbol: draft.symbol, tint: draft.tint))
-        dismiss()
+        isSaving = true
+        problem = nil
+        send(.saveBot(
+            draft: draft.id.uuidString, project: draft.project, bot: draft.bot?.folder, mark: draft.bot?.mark,
+            name: draft.name, body: draft.instructions, symbol: draft.symbol, tint: draft.tint
+        ))
     }
 }
 
-/// Shows all that a bot of the project tells the agent, before it does so for the first time.
+/// Shows all files that a bot of the project gives the agent, before it does so for the first time.
 struct BotAgreement: View {
     let sheet: BotSheet
     let project: String
     let send: (Action) -> Void
     @State private var textHeight: CGFloat = 0
+    @State private var listHeight: CGFloat = 0
 
     var body: some View {
         let isAgain = sheet.purpose == .agreeAgain
@@ -184,7 +164,8 @@ struct BotAgreement: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(sheet.path)
-                instructions
+                if sheet.files.count > 1 { files }
+                content
             }
             HStack(spacing: Spacing.standard) {
                 Spacer()
@@ -201,10 +182,25 @@ struct BotAgreement: View {
         .frame(width: editorWidth)
     }
 
-    private var instructions: some View {
-        let isEmpty = sheet.bot.instructions.isEmpty
+    private var files: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(sheet.files.enumerated()), id: \.offset) { index, path in
+                    FileRow(path: path, isShown: index == Int(sheet.shown)) {
+                        send(.showBotFile(sheet: sheet.id, file: UInt32(index)))
+                    }
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+        }
+        .frame(height: min(listHeight, fileListHeight))
+        .accessibilityLabel(L10n.botsAgreeFiles)
+    }
+
+    private var content: some View {
+        let isEmpty = sheet.text.isEmpty
         return ScrollView {
-            Text(verbatim: isEmpty ? L10n.botsAgreeEmpty : sheet.bot.instructions)
+            Text(verbatim: isEmpty ? L10n.botsAgreeEmpty : sheet.text)
                 .textRole(.body)
                 .foregroundStyle(isEmpty ? ColorRole.secondaryText : ColorRole.text)
                 .textSelection(.enabled)
@@ -212,7 +208,31 @@ struct BotAgreement: View {
                 .padding(Spacing.medium)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
         }
-        .frame(height: min(textHeight, agreeTextHeight))
+        .id(sheet.shown)
+        // The list of files stays in place while they are looked through.
+        .frame(height: sheet.files.count > 1 ? agreeTextHeight : min(textHeight, agreeTextHeight))
         .overlay { RoundedRectangle.rounded(Radius.row).strokeBorder(Fill.border) }
+    }
+}
+
+private struct FileRow: View {
+    let path: String
+    let isShown: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(verbatim: path)
+                .codeText()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, Spacing.standard)
+                .frame(maxWidth: .infinity, minHeight: Sizing.control, alignment: .leading)
+                .background { if isShown { RoundedRectangle.rounded(Radius.row).fill(Fill.selected) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(path)
+        .accessibilityAddTraits(isShown ? .isSelected : [])
     }
 }

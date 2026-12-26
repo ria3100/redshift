@@ -18,6 +18,7 @@ const DATA_ROOT: &str = "Library/Application Support/redshift";
 
 /// Under the home folder; a path without spaces, since the user and agents type it.
 const WORKTREES_ROOT: &str = ".redshift/worktrees";
+const BOTS_ROOT: &str = ".redshift/bots";
 
 /// Ends the bundle ID of a test build.
 const TEST_BUNDLE_SUFFIX: &str = ".test";
@@ -50,6 +51,11 @@ pub(crate) fn worktrees() -> PathBuf {
         || home().join(WORKTREES_ROOT),
         |folder| folder.join("worktrees"),
     )
+}
+
+/// Holds the user's own bots and what all bots remember.
+pub(crate) fn bots() -> PathBuf {
+    other_folder().map_or_else(|| home().join(BOTS_ROOT), |folder| folder.join("bots"))
 }
 
 pub(crate) fn discard_temporary() {

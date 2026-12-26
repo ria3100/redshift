@@ -2,28 +2,42 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The bots of the selected project. A session gets a copy of the instructions that the user agreed
-//! to, so what happens to the file afterwards changes nothing in it.
+//! The user's own bots, those of the selected project, and what they remember. A session gets a
+//! copy of the project's bot that the user agreed to, so what happens to its files afterwards
+//! changes nothing in it.
 
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::io;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
+use redshift_agent::Memo;
+use redshift_agent::claude::BotLaunch;
+use redshift_core::bot::{SKILLS, Soul, with_skills};
 use redshift_core::id::new_id;
+use redshift_core::memory::{Note, brief};
+use redshift_core::store::Store;
 use redshift_core::text::visible;
-use redshift_core::workspace::{Bot, Look, Place, Project, Tint, Worker};
+use redshift_core::timeline::{Item, Notice};
+use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
 
 use super::{State, refresh_soon, tell_later, with};
-use crate::bots::{self, Draft, FOLDER, Found, Problem, Read};
+use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
 use crate::cocoa::{confirm, on_main};
+use crate::memory::{Edit, Memory, Page};
+use crate::profile;
 use crate::snapshot;
 use crate::swift_ui::Action;
-use crate::swift_ui::contract::{BotSaved, BotSheet, BotSheetPurpose, BotTint};
+use crate::swift_ui::contract::{
+    BotItem, BotSaved, BotSheet, BotSheetPurpose, BotTint, MemoryPage, MemorySheet,
+};
 use crate::work::spawn;
 
 #[derive(Default)]
-pub(crate) struct ProjectBots {
+pub(crate) struct Bots {
+    /// The user's own.
+    pub(crate) own: Vec<Found>,
     /// The project that `found` is of.
     project: Option<String>,
     found: Vec<Found>,
@@ -31,9 +45,17 @@ pub(crate) struct ProjectBots {
     serial: u64,
     pub(crate) sheet: Option<Sheet>,
     pub(crate) saved: Option<BotSaved>,
+    pub(crate) memory: Option<Remembered>,
 }
 
-impl ProjectBots {
+impl Bots {
+    pub(super) fn new(own: Vec<Found>) -> Self {
+        Self {
+            own,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn of(&self, project: Option<&Project>) -> &[Found] {
         if self.project.as_ref() == project.map(|project| &project.id) {
             &self.found
@@ -41,53 +63,101 @@ impl ProjectBots {
             &[]
         }
     }
+
+    pub(crate) fn own(&self, folder: &str) -> Option<&Found> {
+        self.own.iter().find(|bot| bot.folder == folder)
+    }
 }
 
-/// A bot that is shown to the user. What it holds is used, not what the file says by then.
+/// A bot that is shown to the user. What it holds is used, not what the files say by then.
 pub(crate) struct Sheet {
     id: String,
     purpose: BotSheetPurpose,
-    project: String,
-    file: String,
+    project: Option<String>,
+    folder: String,
     look: Look,
     read: Read,
+    /// The file that is shown.
+    shown: usize,
 }
 
 impl Sheet {
     pub(crate) fn item(&self) -> BotSheet {
-        let mut bot = snapshot::bot(&self.bot());
-        if self.purpose != BotSheetPurpose::Edit {
-            bot.instructions = visible(&bot.instructions).into_owned();
-        }
+        let (_, text) = &self.read.files[self.shown];
+        let path = match self.project {
+            Some(_) => format!("{FOLDER}/{}", self.folder),
+            None => self.folder.clone(),
+        };
         BotSheet {
             id: self.id.clone(),
             purpose: self.purpose.clone(),
             project: self.project.clone(),
-            file: self.file.clone(),
-            path: visible(&format!("{FOLDER}/{}", self.file)).into_owned(),
             mark: self.read.mark.clone(),
-            bot,
-            description: self.read.description.clone(),
+            bot: snapshot::bot(&self.folder, &self.read.name, &self.look),
+            body: self.read.soul.body.clone(),
+            path: visible(&path).into_owned(),
+            files: self
+                .read
+                .files
+                .iter()
+                .map(|(path, _)| visible(path).into_owned())
+                .collect(),
+            shown: u32::try_from(self.shown).unwrap_or_default(),
+            text: visible(text).into_owned(),
         }
     }
 
-    fn bot(&self) -> Bot {
+    fn copy(&self) -> Bot {
         Bot {
-            id: self.file.clone(),
+            id: self.folder.clone(),
             name: self.read.name.clone(),
-            instructions: self.read.instructions.clone(),
+            instructions: self.read.text().to_owned(),
             symbol: self.look.symbol.clone(),
             tint: self.look.tint,
+            skills: self.read.skills.clone(),
         }
     }
 }
 
-pub(crate) fn look_of(project: &Project, file: &str) -> Look {
-    let known = project.bots.get(file);
+/// What a bot remembers as it was read for the user.
+pub(crate) struct Remembered {
+    id: String,
+    bot: BotItem,
+    memory: Memory,
+    pages: Vec<Page>,
+    problem: Option<String>,
+}
+
+impl Remembered {
+    pub(crate) fn item(&self) -> MemorySheet {
+        MemorySheet {
+            id: self.id.clone(),
+            bot: self.bot.clone(),
+            path: snapshot::with_tilde(&self.memory.folder()),
+            pages: self
+                .pages
+                .iter()
+                .map(|page| MemoryPage {
+                    file: page.file.clone(),
+                    text: page.text.clone(),
+                })
+                .collect(),
+            problem: self.problem.clone(),
+        }
+    }
+}
+
+pub(crate) fn look_of(project: &Project, folder: &str) -> Look {
+    let known = project.bots.get(folder);
     known.and_then(|bot| bot.look.clone()).unwrap_or_default()
 }
 
-pub(super) fn tint_of(tint: &BotTint) -> Tint {
+pub(crate) fn own_look(workspace: &Workspace, folder: &str) -> Look {
+    let known = workspace.own_bots.iter().find(|bot| bot.folder == folder);
+    known.map_or_default(|bot| bot.look.clone())
+}
+
+fn tint_of(tint: &BotTint) -> Tint {
     match tint {
         BotTint::Green => Tint::Green,
         BotTint::Orange => Tint::Orange,
@@ -97,40 +167,103 @@ pub(super) fn tint_of(tint: &BotTint) -> Tint {
     }
 }
 
-fn folder_of(project: &str) -> Option<PathBuf> {
-    with(|state| Some(state.workspace.project(project)?.path.clone())).flatten()
+/// Gives the bots of an earlier version, and the first ones, a folder each. A folder's name is
+/// saved before it is made, and a bot leaves the workspace only after its folder is written, so
+/// this can end anywhere and goes on the next time.
+pub(super) fn move_bots(
+    store: &Store,
+    workspace: &mut Workspace,
+    home: &Home,
+) -> Result<(), Problem> {
+    if workspace.unmoved_bots.is_empty() {
+        return Ok(());
+    }
+    let known = workspace.own_bots.iter().map(|bot| bot.folder.clone());
+    let chosen = workspace
+        .unmoved_bots
+        .iter()
+        .filter_map(|b| b.folder.clone());
+    let mut taken: Vec<String> = known.chain(chosen).collect();
+    for unmoved in &mut workspace.unmoved_bots {
+        if unmoved.folder.is_none() {
+            let folder = bots::free_folder(home, &unmoved.bot.name, &taken)?;
+            taken.push(folder.clone());
+            unmoved.folder = Some(folder);
+        }
+    }
+    store.save_workspace(workspace)?;
+    let mut failed = None;
+    let mut index = 0;
+    while let Some(unmoved) = workspace.unmoved_bots.get(index) {
+        let name = unmoved.bot.name.split_whitespace().collect::<Vec<_>>();
+        let soul = Soul {
+            name: Some(name.join(" ")),
+            body: unmoved.bot.instructions.clone(),
+        };
+        let folder = unmoved.folder.as_deref().unwrap_or_default();
+        match bots::make(home, folder, &soul.write()) {
+            Ok(()) => workspace.bot_moved(index),
+            Err(problem) => {
+                failed = Some(problem);
+                index += 1;
+            }
+        }
+    }
+    store.save_workspace(workspace)?;
+    failed.map_or(Ok(()), Err)
 }
 
-pub(super) fn reveal(project: &str, file: &str) {
-    if let Some(path) = folder_of(project).and_then(|folder| bots::place(&folder, file)) {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+fn home_of(project: Option<&str>) -> Option<Home> {
+    with(|state| state.home(project)).flatten()
+}
+
+fn url_of(path: &std::path::Path) -> objc2::rc::Retained<NSURL> {
+    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+}
+
+pub(super) fn reveal(project: Option<&str>, bot: &str) {
+    if let Some(path) = home_of(project).and_then(|home| bots::place(&home, bot)) {
         NSWorkspace::sharedWorkspace()
-            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url_of(&path)]));
     }
 }
 
-/// Moves the file to the Trash if the user is sure.
-pub(super) fn delete(project: &str, file: &str) {
-    let (Some(folder), Some(mtm)) = (folder_of(project), MainThreadMarker::new()) else {
+/// Moves the bot's folder to the Trash if the user is sure.
+pub(super) fn delete(project: Option<&str>, bot: &str) {
+    let (Some(home), Some(mtm)) = (home_of(project), MainThreadMarker::new()) else {
         return;
+    };
+    let message = match project {
+        Some(id) => {
+            let memory = with(|state| {
+                let path = &state.workspace.project(id)?.path;
+                Memory::of_project(&profile::bots(), path, bot)
+            });
+            let folder = memory.flatten().map(|memory| memory.folder());
+            match folder.filter(|folder| folder.exists()) {
+                Some(folder) => tr!(
+                    "dialog-delete-project-bot-memory",
+                    folder = snapshot::with_tilde(&folder)
+                ),
+                None => tr!("dialog-delete-project-bot-message"),
+            }
+        }
+        None => tr!("dialog-delete-bot-message"),
     };
     let sure = confirm(
         mtm,
-        &tr!("dialog-delete-project-bot-title", file = visible(file)),
-        &tr!("dialog-delete-project-bot-message"),
-        &tr!("dialog-delete-project-bot-button"),
+        &tr!("dialog-delete-bot-title", folder = visible(bot)),
+        &message,
+        &tr!("dialog-delete-bot-button"),
     );
     if !sure {
         return;
     }
-    let trashed = bots::regular(&folder, file).and_then(|path| {
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let trashed = bots::regular(&home, bot).and_then(|path| {
         NSFileManager::defaultManager()
-            .trashItemAtURL_resultingItemURL_error(&url, None)
+            .trashItemAtURL_resultingItemURL_error(&url_of(&path), None)
             .map_err(|error| {
-                Problem::Other(std::io::Error::other(
-                    error.localizedDescription().to_string(),
-                ))
+                Problem::Other(io::Error::other(error.localizedDescription().to_string()))
             })
     });
     if let Err(problem) = trashed {
@@ -138,17 +271,22 @@ pub(super) fn delete(project: &str, file: &str) {
         return;
     }
     with(|state| {
-        if let Some(project) = state.workspace.project_mut(project) {
-            project.bots.remove(file);
+        match project {
+            Some(project) => {
+                if let Some(project) = state.workspace.project_mut(project) {
+                    project.bots.remove(bot);
+                }
+            }
+            None => state.workspace.remove_bot(bot),
         }
         state.read_bots();
     });
 }
 
-/// Reads a file, then shows or uses it.
-fn read(folder: PathBuf, file: String, then: impl FnOnce(&mut State, Read) + Send + 'static) {
+/// Reads a bot, then shows or uses it.
+fn read(home: Home, bot: String, then: impl FnOnce(&mut State, Read) + Send + 'static) {
     spawn(move || {
-        let read = bots::read(&folder, &file);
+        let read = bots::read(&home, &bot);
         on_main(move || {
             match read {
                 Ok(read) => {
@@ -165,34 +303,39 @@ fn read(folder: PathBuf, file: String, then: impl FnOnce(&mut State, Read) + Sen
 }
 
 impl State {
+    fn home(&self, project: Option<&str>) -> Option<Home> {
+        Some(match project {
+            Some(project) => Home::Project(self.workspace.project(project)?.path.clone()),
+            None => Home::Own(profile::bots()),
+        })
+    }
+
     /// Reads the bots when another project is selected.
     pub(super) fn follow_project(&mut self) {
         let project = self.workspace.current_project().map(|project| &project.id);
-        if self.project_bots.project.as_ref() != project {
+        if self.bots.project.as_ref() != project {
             self.read_bots();
         }
     }
 
     pub(super) fn read_bots(&mut self) {
-        let bots = &mut self.project_bots;
+        let bots = &mut self.bots;
         bots.serial += 1;
         let serial = bots.serial;
-        let Some(project) = self.workspace.current_project() else {
-            bots.project = None;
-            bots.found = Vec::new();
-            return;
-        };
-        if bots.project.as_ref() != Some(&project.id) {
-            bots.project = Some(project.id.clone());
+        let project = self.workspace.current_project();
+        if bots.project.as_ref() != project.map(|project| &project.id) {
+            bots.project = project.map(|project| project.id.clone());
             bots.found = Vec::new();
         }
-        let folder = project.path.clone();
+        let folder = project.map(|project| project.path.clone());
         spawn(move || {
-            let found = bots::read_all(&folder);
+            let own = bots::read_all(&Home::Own(profile::bots()));
+            let found = folder.map_or_else(Vec::new, |path| bots::read_all(&Home::Project(path)));
             on_main(move || {
                 with(|state| {
-                    if state.project_bots.serial == serial {
-                        state.project_bots.found = found;
+                    if state.bots.serial == serial {
+                        state.bots.own = own;
+                        state.bots.found = found;
                     }
                 });
                 refresh_soon();
@@ -200,110 +343,154 @@ impl State {
         });
     }
 
-    pub(super) fn project_bot(&mut self, action: Action) {
+    pub(super) fn perform_bot(&mut self, action: Action) {
         match action {
-            Action::UseProjectBot { project, file } => {
-                if let Some(folder) = self.workspace.project(&project).map(|p| p.path.clone()) {
-                    read(folder, file.clone(), move |state, read| {
-                        state.use_bot(project, file, read);
+            Action::UseProjectBot { project, bot } => {
+                if let Some(home) = self.home(Some(&project)) {
+                    read(home, bot.clone(), move |state, read| {
+                        state.use_bot(project, bot, read);
                     });
                 }
             }
-            Action::EditProjectBot { project, file } => {
-                if let Some(folder) = self.workspace.project(&project).map(|p| p.path.clone()) {
-                    read(folder, file.clone(), move |state, read| {
-                        state.show_bot(BotSheetPurpose::Edit, project, file, read);
+            Action::EditBot { project, bot } => {
+                if let Some(home) = self.home(project.as_deref()) {
+                    read(home, bot.clone(), move |state, read| {
+                        state.show_bot(BotSheetPurpose::Edit, project, bot, read);
                     });
+                }
+            }
+            Action::ShowBotFile { sheet, file } => {
+                let file = usize::try_from(file).unwrap_or_default();
+                if let Some(shown) = &mut self.bots.sheet
+                    && shown.id == sheet
+                    && file < shown.read.files.len()
+                {
+                    shown.shown = file;
                 }
             }
             Action::AgreeToBot { sheet } => {
                 let shown = self
-                    .project_bots
+                    .bots
                     .sheet
                     .take_if(|shown| shown.id == sheet && shown.purpose != BotSheetPurpose::Edit);
-                if let Some(shown) = shown {
-                    self.agree(&shown.project, &shown.file, &shown.read);
-                    self.begin_with(&shown);
+                if let Some(shown) = shown
+                    && let Some(project) = shown.project.clone()
+                {
+                    self.agree(&project, &shown.folder, &shown.read);
+                    self.begin_with(&project, &shown);
                 }
             }
             Action::CloseBotSheet { sheet } => {
-                self.project_bots.sheet.take_if(|shown| shown.id == sheet);
+                self.bots.sheet.take_if(|shown| shown.id == sheet);
             }
-            Action::SaveProjectBot {
+            Action::SaveBot {
                 draft,
                 project,
-                file,
+                bot,
                 mark,
                 name,
-                description,
-                instructions,
+                body,
                 symbol,
                 tint: color,
             } => {
-                let content = Draft {
-                    name,
-                    description,
-                    instructions,
-                };
                 let look = Look {
                     symbol,
                     tint: tint_of(&color),
                 };
-                self.save_bot(draft, project, file.zip(mark), content, look);
+                self.save_bot(draft, project, bot.zip(mark), Draft { name, body }, look);
+            }
+            Action::ShowMemory { project, bot } => self.show_memory(project.as_deref(), &bot),
+            Action::ShowSessionMemory { session } => {
+                if let Some(entry) = self.workspace.session(&session)
+                    && let Some(memory) = self.memory_of(entry)
+                    && let Some(bot) = snapshot::bot_of(&self.workspace, &self.bots, entry)
+                {
+                    show(memory, bot);
+                }
+            }
+            Action::SaveMemory { sheet, pages } => self.save_memory(sheet, pages),
+            Action::CloseMemory { sheet } => {
+                self.bots.memory.take_if(|shown| shown.id == sheet);
             }
             _ => {}
         }
     }
 
-    fn use_bot(&mut self, project: String, file: String, read: Read) {
+    fn use_bot(&mut self, project: String, folder: String, read: Read) {
         let Some(entry) = self.workspace.project(&project) else {
             return;
         };
-        let agreed = entry.bots.get(&file).and_then(|bot| bot.agreed.as_ref());
+        let agreed = entry.bots.get(&folder).and_then(|bot| bot.agreed.as_ref());
         let purpose = match agreed {
             Some(mark) if *mark == read.mark => {
-                let look = look_of(entry, &file);
-                self.begin_with(&Sheet {
+                let sheet = Sheet {
                     id: String::new(),
                     purpose: BotSheetPurpose::Agree,
-                    project,
-                    file,
-                    look,
+                    look: look_of(entry, &folder),
+                    project: None,
+                    folder,
                     read,
-                });
+                    shown: 0,
+                };
+                self.begin_with(&project, &sheet);
                 return;
             }
             Some(_) => BotSheetPurpose::AgreeAgain,
             None => BotSheetPurpose::Agree,
         };
-        self.show_bot(purpose, project, file, read);
+        self.show_bot(purpose, Some(project), folder, read);
     }
 
-    fn show_bot(&mut self, purpose: BotSheetPurpose, project: String, file: String, read: Read) {
-        if let Some(entry) = self.workspace.project(&project) {
-            self.project_bots.sheet = Some(Sheet {
-                id: new_id(),
-                purpose,
-                look: look_of(entry, &file),
-                project,
-                file,
-                read,
-            });
-        }
+    fn show_bot(
+        &mut self,
+        purpose: BotSheetPurpose,
+        project: Option<String>,
+        folder: String,
+        read: Read,
+    ) {
+        let look = match &project {
+            Some(project) => match self.workspace.project(project) {
+                Some(project) => look_of(project, &folder),
+                None => return,
+            },
+            None => own_look(&self.workspace, &folder),
+        };
+        self.bots.sheet = Some(Sheet {
+            id: new_id(),
+            purpose,
+            look,
+            project,
+            folder,
+            read,
+            shown: 0,
+        });
     }
 
-    fn agree(&mut self, project: &str, file: &str, read: &Read) {
+    fn agree(&mut self, project: &str, folder: &str, read: &Read) {
         if let Some(project) = self.workspace.project_mut(project) {
-            project.bots.entry(file.to_owned()).or_default().agreed = Some(read.mark.clone());
+            project.bots.entry(folder.to_owned()).or_default().agreed = Some(read.mark.clone());
         }
     }
 
-    fn begin_with(&mut self, sheet: &Sheet) {
+    fn begin_with(&mut self, project: &str, sheet: &Sheet) {
         self.new_session(
-            Some(&sheet.project),
-            Some(Worker::ProjectBot(sheet.bot())),
+            Some(project),
+            Some(Worker::ProjectBot(sheet.copy())),
             Place::NewWorktree,
         );
+        if let Some(id) = self.workspace.selected.clone() {
+            let copied = self.store.save_bot_files(&id, sheet.read.skill_files());
+            if let Err(error) = copied {
+                if let Some(bot) = self
+                    .workspace
+                    .session_mut(&id)
+                    .and_then(|session| session.project_bot.as_mut())
+                {
+                    bot.skills.clear();
+                }
+                tell_later(tr!("bots-skills-failed-title"), error.to_string());
+            }
+        }
         self.save_workspace();
         self.follow_selection();
     }
@@ -311,45 +498,438 @@ impl State {
     fn save_bot(
         &mut self,
         draft: String,
-        project: String,
-        file: Option<(String, String)>,
+        project: Option<String>,
+        of: Option<(String, String)>,
         content: Draft,
         look: Look,
     ) {
-        self.project_bots.saved = None;
-        let Some(folder) = self.workspace.project(&project).map(|p| p.path.clone()) else {
+        self.bots.saved = None;
+        let Some(home) = self.home(project.as_deref()) else {
             return;
         };
         spawn(move || {
-            let of = file.as_ref().map(|(file, mark)| (&**file, &**mark));
-            let saved = bots::save(&folder, of, &content);
+            let known = of.as_ref().map(|(bot, mark)| (&**bot, &**mark));
+            let saved = bots::save(&home, known, &content);
             on_main(move || {
                 with(|state| {
                     let problem = match saved {
-                        Ok((name, read)) => {
-                            // What the user wrote needs no question, but the editor does not
-                            // show every character that came with the file.
-                            let is_new = file.is_none_or(|(_, mark)| mark != read.mark);
-                            let is_shown = matches!(
-                                visible(&read.instructions),
-                                std::borrow::Cow::Borrowed(_)
-                            );
-                            if is_new && is_shown {
-                                state.agree(&project, &name, &read);
-                            }
-                            if let Some(project) = state.workspace.project_mut(&project) {
-                                project.bots.entry(name).or_default().look = Some(look);
+                        Ok(saved) => {
+                            match project {
+                                Some(project) => {
+                                    let mark = of.map(|(_, mark)| mark);
+                                    state.saved_project_bot(&project, mark.as_ref(), &saved, look);
+                                }
+                                None => state.workspace.keep_bot(&saved.folder, look),
                             }
                             state.save_workspace();
                             None
                         }
                         Err(problem) => Some(problem.text()),
                     };
-                    state.project_bots.saved = Some(BotSaved { draft, problem });
+                    state.bots.saved = Some(BotSaved {
+                        id: new_id(),
+                        draft,
+                        problem,
+                    });
                     state.read_bots();
                 });
                 refresh_soon();
             });
+        });
+    }
+
+    /// What the user wrote needs no question. But the editor does not show every character that
+    /// came with the file, nor the skills.
+    fn saved_project_bot(
+        &mut self,
+        project: &str,
+        old: Option<&String>,
+        saved: &Saved,
+        look: Look,
+    ) {
+        let Some(entry) = self.workspace.project_mut(project) else {
+            return;
+        };
+        let known = entry.bots.entry(saved.folder.clone()).or_default();
+        known.look = Some(look);
+        let is_new = old != Some(&saved.read.mark);
+        let is_shown = matches!(visible(saved.read.text()), Cow::Borrowed(_));
+        let knows_skills = saved.read.skill_files().is_empty()
+            || (saved.same_skills && old.is_some() && known.agreed.as_ref() == old);
+        if is_new && is_shown && knows_skills {
+            self.agree(project, &saved.folder, &saved.read);
+        }
+    }
+
+    /// What the session's agent gets to work as its bot.
+    pub(super) fn bot_launch(&self, session: &Session) -> io::Result<Option<BotLaunch>> {
+        let root = profile::bots();
+        let root = root.canonicalize().unwrap_or(root);
+        let mut launch = BotLaunch {
+            instructions: String::new(),
+            memory: String::new(),
+            reads: Vec::new(),
+            locked: vec![root.clone()],
+        };
+        if let Some(bot) = &session.project_bot {
+            let copy = self.store.bot_folder(&session.id)?;
+            launch.instructions = with_skills(&bot.instructions, &bot.skills, &copy.join(SKILLS));
+            if !bot.skills.is_empty() {
+                launch.reads.push(copy.clone());
+                launch.locked.push(copy);
+            }
+        } else if let Some(folder) = &session.bot {
+            let unmoved = self.workspace.unmoved_bots.iter();
+            if let Some(unmoved) = unmoved.map(|b| &b.bot).find(|bot| bot.id == *folder) {
+                launch.instructions.clone_from(&unmoved.instructions);
+                return Ok(Some(launch));
+            }
+            let bot = match bots::read(&Home::Own(root.clone()), folder) {
+                // The user removed it.
+                Err(problem) if problem.is_missing() => return Ok(None),
+                read => read.map_err(|problem| io::Error::other(problem.text()))?,
+            };
+            let skills = root.join(folder).join(SKILLS);
+            launch.instructions = with_skills(bot.text(), &bot.skills, &skills);
+            if !bot.skills.is_empty() {
+                launch.reads.push(skills);
+            }
+        } else {
+            return Ok(None);
+        }
+        if let Some(memory) = self.memory_of(session) {
+            let folder = root.join(memory.path());
+            launch.memory = match memory.index() {
+                Ok(index) => brief(&index, &folder),
+                Err(problem) => format!("Your memory cannot be read: {}", problem.text()),
+            };
+            launch.reads.push(folder);
+        }
+        Ok(Some(launch))
+    }
+
+    fn memory_of(&self, session: &Session) -> Option<Memory> {
+        let root = profile::bots();
+        if let Some(bot) = &session.project_bot {
+            let project = self.workspace.project(&session.project)?;
+            return Memory::of_project(&root, &project.path, &bot.id);
+        }
+        let folder = session.bot.as_deref()?;
+        let mut unmoved = self.workspace.unmoved_bots.iter();
+        if unmoved.any(|unmoved| unmoved.bot.id == folder) {
+            return None;
+        }
+        Memory::of_own(&root, folder)
+    }
+
+    /// Adds what the session's bot wants to remember to its memory, and to no other.
+    pub(super) fn remember(&mut self, session: &str, memo: Memo) {
+        let agent = self.lives.get(session).and_then(|live| live.agent.as_ref());
+        let Some(serial) = agent.map(|agent| agent.serial) else {
+            return;
+        };
+        let memory = self
+            .workspace
+            .session(session)
+            .and_then(|entry| self.memory_of(entry))
+            .ok_or_else(|| "This session has no memory.".to_owned());
+        let note = Note::new(&memo.note, memo.topic.as_deref(), memo.details.as_deref());
+        let (memory, note) = match memory.and_then(|memory| Ok((memory, note?))) {
+            Ok(both) => both,
+            Err(reason) => {
+                self.answer_memo(session, serial, &memo.id, Err(&reason));
+                return;
+            }
+        };
+        let session = session.to_owned();
+        spawn(move || {
+            let added = memory.add(&note);
+            on_main(move || {
+                with(|state| state.remembered(&session, serial, &memo.id, note, added));
+                refresh_soon();
+            });
+        });
+    }
+
+    fn remembered(
+        &mut self,
+        session: &str,
+        serial: u64,
+        memo: &str,
+        note: Note,
+        added: Result<bool, Problem>,
+    ) {
+        let notice = match added {
+            Ok(true) => {
+                self.answer_memo(session, serial, memo, Ok("Remembered."));
+                Notice::Remembered {
+                    note: note.text,
+                    file: note.topic.map(|topic| topic.file),
+                }
+            }
+            Ok(false) => {
+                let text = "That is in your memory already.";
+                self.answer_memo(session, serial, memo, Ok(text));
+                return;
+            }
+            Err(problem) => {
+                let reason = problem.text();
+                self.answer_memo(session, serial, memo, Err(&reason));
+                Notice::NotRemembered {
+                    note: note.text,
+                    reason,
+                }
+            }
+        };
+        if let Some(live) = self.lives.get_mut(session) {
+            live.timeline.push(Item::Notice(notice));
+            self.save_items(session);
+        }
+    }
+
+    fn answer_memo(&mut self, session: &str, serial: u64, memo: &str, done: Result<&str, &str>) {
+        let live = self.lives.get_mut(session);
+        if let Some(agent) = live.and_then(|live| live.agent.as_mut())
+            && agent.serial == serial
+            && let Some(line) = agent.claude.remembered(memo, done)
+        {
+            agent.process.write([line]);
+        }
+    }
+
+    fn show_memory(&self, project: Option<&str>, folder: &str) {
+        let root = profile::bots();
+        let (found, memory, look) = match project {
+            Some(id) => {
+                let Some(project) = self.workspace.project(id) else {
+                    return;
+                };
+                (
+                    self.bots.of(Some(project)).iter(),
+                    Memory::of_project(&root, &project.path, folder),
+                    look_of(project, folder),
+                )
+            }
+            None => (
+                self.bots.own.iter(),
+                Memory::of_own(&root, folder),
+                own_look(&self.workspace, folder),
+            ),
+        };
+        let mut found = found.filter(|found| found.folder == folder);
+        let name = found
+            .find_map(|found| Some(found.bot.as_ref().ok()?.name.as_str()))
+            .unwrap_or(folder);
+        if let Some(memory) = memory {
+            show(memory, snapshot::bot(folder, name, &look));
+        }
+    }
+
+    fn save_memory(&mut self, sheet: String, pages: Vec<MemoryPage>) {
+        let Some(shown) = self.bots.memory.as_mut().filter(|shown| shown.id == sheet) else {
+            return;
+        };
+        shown.problem = None;
+        let memory = shown.memory.clone();
+        let edits: Vec<Edit> = pages
+            .into_iter()
+            .filter_map(|page| {
+                let base = &shown.pages.iter().find(|p| p.file == page.file)?.text;
+                (page.text != *base).then(|| Edit {
+                    file: page.file,
+                    base: base.clone(),
+                    text: page.text,
+                })
+            })
+            .collect();
+        if edits.is_empty() {
+            self.bots.memory = None;
+            return;
+        }
+        spawn(move || {
+            let saved = memory.save(&edits);
+            on_main(move || {
+                with(|state| {
+                    let shown = &mut state.bots.memory;
+                    match saved {
+                        Ok(()) => {
+                            shown.take_if(|shown| shown.id == sheet);
+                        }
+                        Err(problem) => {
+                            if let Some(shown) = shown.as_mut().filter(|shown| shown.id == sheet) {
+                                shown.problem = Some(problem.text());
+                            }
+                        }
+                    }
+                });
+                refresh_soon();
+            });
+        });
+    }
+}
+
+/// Reads the memory and shows it.
+fn show(memory: Memory, bot: BotItem) {
+    spawn(move || {
+        let pages = memory.pages();
+        on_main(move || {
+            match pages {
+                Ok(pages) => {
+                    with(|state| {
+                        state.bots.memory = Some(Remembered {
+                            id: new_id(),
+                            bot,
+                            memory,
+                            pages,
+                            problem: None,
+                        });
+                    });
+                }
+                Err(problem) => tell_later(tr!("memory-read-failed-title"), problem.text()),
+            }
+            refresh_soon();
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use redshift_core::workspace::UnmovedBot;
+
+    use super::*;
+
+    struct Data(PathBuf);
+
+    impl Data {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("redshift-move-{}", new_id())))
+        }
+
+        fn store(&self) -> Store {
+            Store::new(&self.0)
+        }
+
+        fn bots(&self) -> PathBuf {
+            self.0.join("bots")
+        }
+
+        fn home(&self) -> Home {
+            Home::Own(self.bots())
+        }
+
+        fn soul(&self, folder: &str) -> String {
+            fs::read_to_string(self.bots().join(folder).join("SOUL.md")).unwrap()
+        }
+
+        fn folders(&self) -> Vec<String> {
+            let found = bots::read_all(&self.home());
+            found.into_iter().map(|bot| bot.folder).collect()
+        }
+    }
+
+    impl Drop for Data {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Two bots with the same name, each with a session.
+    fn old() -> Workspace {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/shop"));
+        for (id, instructions) in [("1", "One"), ("2", "Two")] {
+            workspace.unmoved_bots.push(UnmovedBot {
+                bot: Bot {
+                    id: id.into(),
+                    name: "Code review".into(),
+                    instructions: instructions.into(),
+                    symbol: "hammer".into(),
+                    tint: Tint::Purple,
+                    skills: Vec::new(),
+                },
+                folder: None,
+            });
+            let session = workspace
+                .new_session(&project, Some(Worker::Bot(id.into())), Place::Folder, 0)
+                .unwrap();
+            workspace.session_mut(&session).unwrap().title = id.into();
+        }
+        workspace
+    }
+
+    /// The instructions that each session's bot has now, by title.
+    fn check(data: &Data, workspace: &Workspace) {
+        assert_eq!(data.folders(), ["Code-review", "Code-review-2"]);
+        assert_eq!(workspace.unmoved_bots, []);
+        assert_eq!(workspace.own_bots.len(), 2);
+        assert!(
+            workspace
+                .own_bots
+                .iter()
+                .all(|bot| bot.look.symbol == "hammer")
+        );
+        for (title, soul) in [
+            ("1", "# Code review\n\nOne\n"),
+            ("2", "# Code review\n\nTwo\n"),
+        ] {
+            let mut sessions = workspace.sessions.iter();
+            let session = sessions.find(|session| session.title == title).unwrap();
+            assert_eq!(data.soul(session.bot.as_deref().unwrap()), soul);
+        }
+    }
+
+    #[test]
+    fn bots_move_to_folders_once() {
+        let data = Data::new();
+        let mut workspace = old();
+        move_bots(&data.store(), &mut workspace, &data.home()).unwrap();
+        check(&data, &workspace);
+        let mut saved = data.store().load_workspace().unwrap().unwrap();
+        assert_eq!(saved, workspace);
+        move_bots(&data.store(), &mut saved, &data.home()).unwrap();
+        check(&data, &saved);
+    }
+
+    #[test]
+    fn a_move_that_was_cut_off_goes_on() {
+        let data = Data::new();
+        let mut workspace = old();
+        fs::create_dir_all(data.bots()).unwrap();
+        // The names were saved, one folder is there, and the next has no file yet.
+        for (unmoved, folder) in workspace
+            .unmoved_bots
+            .iter_mut()
+            .zip(["Code-review", "Code-review-2"])
+        {
+            unmoved.folder = Some(folder.into());
+        }
+        bots::make(&data.home(), "Code-review", "# Code review\n\nOne\n").unwrap();
+        fs::create_dir(data.bots().join("Code-review-2")).unwrap();
+        move_bots(&data.store(), &mut workspace, &data.home()).unwrap();
+        check(&data, &workspace);
+    }
+
+    #[test]
+    fn a_bot_that_cannot_be_written_stays() {
+        let data = Data::new();
+        let mut workspace = old();
+        fs::create_dir_all(data.bots()).unwrap();
+        workspace.unmoved_bots[0].folder = Some("Code-review".into());
+        // Something else took its place.
+        fs::write(data.bots().join("Code-review"), "").unwrap();
+        assert!(move_bots(&data.store(), &mut workspace, &data.home()).is_err());
+        let saved = data.store().load_workspace().unwrap().unwrap();
+        assert_eq!(saved.unmoved_bots.len(), 1);
+        assert_eq!(saved.unmoved_bots[0].bot.instructions, "One");
+        fs::remove_file(data.bots().join("Code-review")).unwrap();
+        move_bots(&data.store(), &mut workspace, &data.home()).unwrap();
+        check(&data, &{
+            let mut sorted = workspace;
+            sorted.own_bots.sort_by(|a, b| a.folder.cmp(&b.folder));
+            sorted
         });
     }
 }

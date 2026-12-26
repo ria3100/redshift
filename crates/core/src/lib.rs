@@ -6,11 +6,12 @@
 //! a conversation, and how they are saved.
 
 pub mod attention;
-pub mod bot_file;
+pub mod bot;
 pub mod completion;
 pub mod detail;
 pub mod git;
 pub mod id;
+pub mod memory;
 pub mod queue;
 pub mod store;
 pub mod text;

@@ -14,6 +14,7 @@ mod changes;
 mod cocoa;
 mod controller;
 mod debug;
+mod memory;
 mod menu;
 mod notify;
 mod process;

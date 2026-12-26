@@ -138,10 +138,34 @@ impl Store {
                 _ => {}
             }
         }
-        match std::fs::remove_dir_all(self.session_file(session, "files")?) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        for extension in ["files", "bot"] {
+            remove_dir(&self.session_file(session, extension)?)?;
         }
+        Ok(())
+    }
+
+    /// Where a session has its copy of a project's bot. It may not exist.
+    pub fn bot_folder(&self, session: &str) -> io::Result<PathBuf> {
+        self.session_file(session, "bot")
+    }
+
+    /// Replaces that copy; the paths are relative to it. The files cannot be written afterwards.
+    pub fn save_bot_files(&self, session: &str, files: &[(String, String)]) -> io::Result<()> {
+        let folder = self.bot_folder(session)?;
+        remove_dir(&folder)?;
+        for (path, text) in files {
+            let path = folder.join(path);
+            if let Some(parent) = path.parent() {
+                create_private_dir(parent)?;
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o400)
+                .open(path)?
+                .write_all(text.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// The folder for the images of a session's messages; it exists afterwards.
@@ -178,6 +202,13 @@ impl Store {
             .root
             .join(SESSIONS_DIR)
             .join(format!("{session}.{extension}")))
+    }
+}
+
+fn remove_dir(path: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -323,6 +354,23 @@ mod tests {
         assert_eq!(found["b"], detail("two"));
         store.remove_session("s").unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_session_has_its_own_copy_of_a_bot() {
+        let store = store();
+        let file = |path: &str| (path.to_owned(), "x".to_owned());
+        let copy = |path: &str| store.bot_folder("s").unwrap().join(path);
+        store
+            .save_bot_files("s", &[file("SOUL.md"), file("skills/a/SKILL.md")])
+            .unwrap();
+        assert!(copy("skills/a/SKILL.md").exists());
+        assert!(std::fs::write(copy("SOUL.md"), "y").is_err());
+        store.save_bot_files("s", &[file("SOUL.md")]).unwrap();
+        assert!(copy("SOUL.md").exists() && !copy("skills").exists());
+        store.remove_session("s").unwrap();
+        assert!(!copy("").exists());
+        std::fs::remove_dir_all(&store.root).unwrap();
     }
 
     #[test]

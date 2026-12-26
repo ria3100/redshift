@@ -23,7 +23,9 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use redshift_agent::claude::{self, Claude, Launch};
-use redshift_agent::{Answer, Approval, Command, Event, Image, Inquiry, Question, TurnEnd, tool};
+use redshift_agent::{
+    Answer, Approval, Command, Event, Image, Inquiry, Question, REMEMBER_TOOL, TurnEnd, tool,
+};
 use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::git;
@@ -33,13 +35,14 @@ use redshift_core::store::Store;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice, Timeline, Tool, ToolStatus};
 use redshift_core::workspace::{
-    Activity, Bot, Comment, Mode, Outcome, Place, Side, Tint, Worker, Workspace, Worktree,
-    message_with, title_of,
+    Activity, Bot, Comment, Mode, Outcome, Place, Side, Tint, UnmovedBot, Worker, Workspace,
+    Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known, Left};
 
-use self::bots::ProjectBots;
+use self::bots::Bots;
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
+use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
 use crate::cocoa::{after, confirm, on_main, tell};
 use crate::process::{Process, Report, Spawn, tail_of};
@@ -191,7 +194,7 @@ struct State {
     commands: HashMap<PathBuf, Vec<Command>>,
     next_serial: u64,
     sidebar_shown: bool,
-    project_bots: ProjectBots,
+    bots: Bots,
     changes: Changes,
     /// The changes panel does not show what there is.
     changes_differ: bool,
@@ -239,12 +242,20 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
 /// Loads what was saved.
 pub(crate) fn load() {
     let store = crate::profile::store();
-    let workspace = report_error("read the workspace", store.load_workspace())
+    let home = Home::Own(crate::profile::bots());
+    let mut workspace = report_error("read the workspace", store.load_workspace())
         .flatten()
         .unwrap_or_else(|| Workspace {
-            bots: first_bots(),
+            unmoved_bots: if read_all(&home).is_empty() {
+                first_bots()
+            } else {
+                Vec::new()
+            },
             ..Workspace::default()
         });
+    if let Err(problem) = bots::move_bots(&store, &mut workspace, &home) {
+        tell_later(tr!("bots-move-failed-title"), problem.text());
+    }
     let mut state = State {
         store,
         workspace,
@@ -253,7 +264,7 @@ pub(crate) fn load() {
         commands: HashMap::new(),
         next_serial: 0,
         sidebar_shown: true,
-        project_bots: ProjectBots::default(),
+        bots: Bots::new(read_all(&home)),
         changes: Changes::default(),
         changes_differ: false,
         publish_of: None,
@@ -292,13 +303,17 @@ fn watch_pull() {
 }
 
 /// The bots of a new installation.
-fn first_bots() -> Vec<Bot> {
-    let bot = |name: String, symbol: &str, tint: Tint, instructions: &str| Bot {
-        id: new_id(),
-        name,
-        instructions: instructions.to_owned(),
-        symbol: symbol.to_owned(),
-        tint,
+fn first_bots() -> Vec<UnmovedBot> {
+    let bot = |name: String, symbol: &str, tint: Tint, instructions: &str| UnmovedBot {
+        bot: Bot {
+            id: new_id(),
+            name,
+            instructions: instructions.to_owned(),
+            symbol: symbol.to_owned(),
+            tint,
+            skills: Vec::new(),
+        },
+        folder: None,
     };
     vec![
         bot(
@@ -496,9 +511,8 @@ pub(crate) fn perform(action: Action) {
             session,
             until: SnoozeUntil::Choose,
         } => attention::snooze_until_chosen(&session),
-        Action::DeleteBot { bot } => delete_bot(&bot),
-        Action::DeleteProjectBot { project, file } => bots::delete(&project, &file),
-        Action::RevealProjectBot { project, file } => bots::reveal(&project, &file),
+        Action::DeleteBot { project, bot } => bots::delete(project.as_deref(), &bot),
+        Action::RevealBot { project, bot } => bots::reveal(project.as_deref(), &bot),
         Action::RevealProject { project } => {
             let path = with(|state| Some(state.workspace.project(&project)?.path.clone()));
             if let Some(path) = path.flatten() {
@@ -716,23 +730,6 @@ fn delete_after_asking(session: &str, worktree: Option<(Worktree, Option<Left>)>
     });
 }
 
-fn delete_bot(bot: &str) {
-    let Some(Some(name)) = with(|state| Some(state.workspace.bot(bot)?.name.clone())) else {
-        return;
-    };
-    let sure = MainThreadMarker::new().is_some_and(|mtm| {
-        confirm(
-            mtm,
-            &tr!("dialog-delete-bot-title", name = name),
-            &tr!("dialog-delete-bot-message"),
-            &tr!("dialog-delete-button"),
-        )
-    });
-    if sure {
-        with(|state| state.workspace.remove_bot(bot));
-    }
-}
-
 /// A report from process `serial` of `session`.
 fn reported(session: &str, serial: u64, report: Report) {
     with(|state| state.reported(session, serial, report));
@@ -761,30 +758,20 @@ impl State {
                 project,
                 bot,
                 in_folder,
-            } => self.new_session(project.as_deref(), bot.map(Worker::Bot), place(in_folder)),
-            Action::SaveBot {
-                id,
-                name,
-                instructions,
-                symbol,
-                tint,
             } => {
-                let name = name.trim();
-                if !name.is_empty() {
-                    self.workspace.save_bot(Bot {
-                        id: id.unwrap_or_else(new_id),
-                        name: name.to_owned(),
-                        instructions: instructions.trim().to_owned(),
-                        symbol,
-                        tint: bots::tint_of(&tint),
-                    });
-                }
+                let bot = bot.filter(|bot| self.bots.own(bot).is_some());
+                self.new_session(project.as_deref(), bot.map(Worker::Bot), place(in_folder));
             }
             action @ (Action::UseProjectBot { .. }
+            | Action::ShowBotFile { .. }
             | Action::AgreeToBot { .. }
             | Action::CloseBotSheet { .. }
-            | Action::EditProjectBot { .. }
-            | Action::SaveProjectBot { .. }) => self.project_bot(action),
+            | Action::EditBot { .. }
+            | Action::SaveBot { .. }
+            | Action::ShowMemory { .. }
+            | Action::ShowSessionMemory { .. }
+            | Action::SaveMemory { .. }
+            | Action::CloseMemory { .. }) => self.perform_bot(action),
             Action::Stop { session } => self.stop(&session),
             Action::OpenWork { session, row, on } => {
                 self.open_work(&session, usize::try_from(row).unwrap_or_default(), on);
@@ -1637,24 +1624,18 @@ impl State {
             .folder_of(entry)
             .ok_or_else(gone)?
             .to_path_buf();
-        let bot = self.workspace.bot_of(entry);
         let launch = Launch {
             conversation: entry.conversation.clone(),
             resume: entry.started,
             mode: entry.mode,
             model: entry.model.clone(),
-            instructions: bot
-                .map(|bot| bot.instructions.clone())
-                .filter(|text| !text.is_empty()),
+            bot: self.bot_launch(entry)?,
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
-        let keep = live.agent.as_ref().is_some_and(|agent| {
-            works
-                || Launch {
-                    resume: launch.resume,
-                    ..agent.launch.clone()
-                } == launch
-        });
+        let keep = live
+            .agent
+            .as_ref()
+            .is_some_and(|agent| works || launch.is_served_by(&agent.launch));
         if !keep {
             // The old process ends before the new one resumes the conversation.
             live.agent = None;
@@ -1669,7 +1650,7 @@ impl State {
                 },
                 move |report| reported(&owner, serial, report),
             )?;
-            let mut claude = Claude::new();
+            let mut claude = Claude::launched(&launch);
             process.write([claude.start()]);
             live.agent = Some(Agent {
                 serial,
@@ -1806,6 +1787,9 @@ impl State {
             }
             Event::Text(text) => live.timeline.text(&text),
             Event::TextEnd => live.timeline.end_text(),
+            // What comes of it is a row of its own.
+            Event::ToolStarted { name, .. } if name == REMEMBER_TOOL => {}
+            Event::Remember(memo) => self.remember(session, memo),
             Event::ToolStarted { id, name, input } => {
                 let (kind, detail) = tool::describe(&name, &input);
                 live.timeline.push(Item::Tool(Tool {
@@ -1818,11 +1802,12 @@ impl State {
             }
             Event::ToolFinished { id, failed, detail } => {
                 live.timeline.finish_tool(&id, failed);
-                if let Some(detail) = detail {
+                if let Some(detail) = detail
+                    && let Some(row) = live.timeline.row_of(&id)
+                {
                     let kept = self.store.add_detail(session, &id, &detail);
                     report_error("keep what a tool did", kept);
-                    let row = live.timeline.row_of(&id);
-                    if row.is_some_and(|row| live.opened.rows.contains(&row)) {
+                    if live.opened.rows.contains(&row) {
                         live.opened.details.insert(id, detail);
                     }
                 }
@@ -2046,12 +2031,7 @@ impl State {
     }
 
     fn sidebar(&self) -> SidebarSnapshot {
-        snapshot::sidebar(
-            &self.workspace,
-            &self.lives,
-            &self.branches,
-            &self.project_bots,
-        )
+        snapshot::sidebar(&self.workspace, &self.lives, &self.branches, &self.bots)
     }
 
     fn chat(&self) -> ChatSnapshot {
@@ -2059,6 +2039,7 @@ impl State {
             &self.workspace,
             &self.lives,
             &self.branches,
+            &self.bots,
             Panels {
                 sidebar: self.sidebar_shown,
                 changes: self.changes.shown,
@@ -2113,6 +2094,7 @@ fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
         completion: new.completion.clone(),
         progress: new.progress.clone(),
         panels: new.panels.clone(),
+        memory: new.memory.clone(),
         ..*new
     }
 }
@@ -2194,6 +2176,7 @@ mod tests {
                 sidebar: true,
                 changes: false,
             },
+            memory: None,
         }
     }
 

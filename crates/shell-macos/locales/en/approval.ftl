@@ -11,3 +11,4 @@ approval-allow = Allow
 approval-deny = Deny
 approval-more = More choices
 approval-session = Allow for This Session: { $scope }
+approval-memory = { $agent } wants to remember this in later sessions

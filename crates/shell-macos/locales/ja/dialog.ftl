@@ -11,11 +11,9 @@ dialog-remove-project-message = { $count } 件のセッションが Redshift か
 dialog-remove-project-button = 取り除く
 dialog-delete-session-title = 「{ $title }」を削除しますか？
 dialog-delete-session-message = 会話が Redshift から削除されます。エージェントがファイルに加えた変更は残ります。
-dialog-delete-bot-title = Bot「{ $name }」を削除しますか？
-dialog-delete-bot-message = この Bot のセッションは残り、以後は指示なしで続きます。
-dialog-delete-project-bot-title = 「{ $file }」をゴミ箱に入れますか？
-dialog-delete-project-bot-message = この Bot のセッションは指示を保ったまま続きます。コミットはしません。
-dialog-delete-project-bot-button = ゴミ箱に入れる
+dialog-delete-bot-title = Bot のフォルダ「{ $folder }」をゴミ箱に入れますか？
+dialog-delete-bot-message = Bot の記憶も一緒にゴミ箱に入ります。この Bot のセッションは残り、以後は指示なしで続きます。
+dialog-delete-project-bot-message = この Bot のセッションは指示とスキルを保ったまま続きます。コミットはしません。
 dialog-quit-title = { $count } 件のエージェントが作業中です。終了しますか？
 dialog-quit-message = 作業は中断されます。会話は残ります。
 dialog-quit-button = 終了
@@ -28,3 +26,5 @@ dialog-worktree-kept-message =
     { $folder }
 
     { $reason }
+dialog-delete-bot-button = ゴミ箱に入れる
+dialog-delete-project-bot-memory = この Bot のセッションは指示とスキルを保ったまま続きます。コミットはしません。Bot の記憶は { $folder } に残り、同じ名前のフォルダの Bot を作るとまた使われます。

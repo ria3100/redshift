@@ -68,3 +68,6 @@ chat-result-omitted =
 chat-result-read = Lines { $first }–{ $last } of { $total }
 chat-result-empty-file = The file is empty
 chat-preparing = Preparing the worktree, { $time }
+chat-remembered = Remembered
+chat-not-remembered = Could not be remembered
+chat-memory = Show Memory

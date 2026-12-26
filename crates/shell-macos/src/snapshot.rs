@@ -8,29 +8,29 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use redshift_agent::{Approval, Command, Inquiry, claude, tool};
-use redshift_core::bot_file::same_name;
+use redshift_core::bot::same_name;
 use redshift_core::completion::rank;
 use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::queue::Queued;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
 use redshift_core::workspace::{
-    Activity, Bot, Comment, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
+    Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
 
 use crate::bots::Found;
 use crate::changes::Changes;
-use crate::controller::bots::{ProjectBots, Sheet, look_of};
+use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::{Live, Opened};
 use crate::publish::{self, Publish};
 use crate::swift_ui::contract::{
-    AgentMode, ApprovalItem, AttachmentItem, BotItem, BotTint, ChangeCounts, ChangesSnapshot,
-    ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem,
-    CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide,
-    ModelItem, Panels, ProjectBotItem, ProjectItem, PublishItem, PullItem, PullState, QuestionItem,
-    QueuedItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
-    SidebarSnapshot, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    AgentMode, ApprovalItem, AttachmentItem, BotEntry, BotItem, BotTint, ChangeCounts,
+    ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing,
+    CompletionItem, CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange,
+    LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem, PullItem, PullState,
+    QuestionItem, QueuedItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
+    SessionStatus, SidebarSnapshot, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -52,16 +52,37 @@ pub(crate) fn sidebar(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     branches: &Branches,
-    project_bots: &ProjectBots,
+    bots: &Bots,
 ) -> SidebarSnapshot {
     let project = workspace.current_project();
-    let found = project_bots.of(project);
-    let is_hidden = |bot: &Bot| {
-        found
-            .iter()
-            .filter_map(|other| other.bot.as_ref().ok())
-            .any(|other| same_name(&other.name, &bot.name))
+    let found = bots.of(project);
+    // The project's bot takes the place of the user's own with the same name.
+    let is_hidden = |own: &Found| {
+        let name = own.bot.as_ref().map(|bot| &bot.name);
+        name.is_ok_and(|name| {
+            found
+                .iter()
+                .filter_map(|other| other.bot.as_ref().ok())
+                .any(|other| same_name(&other.name, name))
+        })
     };
+    let place = |bot: &Found| {
+        let mut known = workspace.own_bots.iter();
+        known
+            .position(|known| known.folder == bot.folder)
+            .unwrap_or(usize::MAX)
+    };
+    let mut own: Vec<&Found> = bots.own.iter().filter(|bot| !is_hidden(bot)).collect();
+    own.sort_by_key(|bot| place(bot));
+    let own = own
+        .into_iter()
+        .map(|bot| bot_entry(None, &own_look(workspace, &bot.folder), bot));
+    let of_project = project.into_iter().flat_map(|project| {
+        found.iter().map(|bot| {
+            let look = look_of(project, &bot.folder);
+            bot_entry(Some(project.id.clone()), &look, bot)
+        })
+    });
     let session_item = |session: &Session| {
         let live = lives.get(&session.id);
         SessionItem {
@@ -78,7 +99,7 @@ pub(crate) fn sidebar(
             updated_at: seconds(session.updated_at),
             snoozed_until: session.snoozed_until.map(seconds),
             agent: AGENT_NAME.to_owned(),
-            bot: bot_of(workspace, session),
+            bot: bot_of(workspace, bots, session),
         }
     };
     let sessions = |project: &Project, archived: bool| -> Vec<SessionItem> {
@@ -89,18 +110,10 @@ pub(crate) fn sidebar(
             .collect()
     };
     SidebarSnapshot {
-        bots: workspace
-            .bots
-            .iter()
-            .filter(|bot| !is_hidden(bot))
-            .map(bot)
-            .collect(),
+        bots: of_project.chain(own).collect(),
         project: project.map(|project| project.id.clone()),
-        project_bots: project.map_or_else(Vec::new, |project| {
-            found.iter().map(|bot| project_bot(project, bot)).collect()
-        }),
-        bot_sheet: project_bots.sheet.as_ref().map(Sheet::item),
-        bot_saved: project_bots.saved.clone(),
+        bot_sheet: bots.sheet.as_ref().map(Sheet::item),
+        bot_saved: bots.saved.clone(),
         projects: workspace
             .projects
             .iter()
@@ -134,6 +147,7 @@ pub(crate) fn chat(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     branches: &Branches,
+    bots: &Bots,
     panels: Panels,
 ) -> ChatSnapshot {
     let session = workspace
@@ -148,7 +162,7 @@ pub(crate) fn chat(
         .count();
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
-        session: session.and_then(|session| header(workspace, session, branches, live)),
+        session: session.and_then(|session| header(workspace, session, branches, bots, live)),
         keep: 0,
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.folder_of(session));
@@ -183,6 +197,7 @@ pub(crate) fn chat(
             SessionProgress::Agent
         },
         panels,
+        memory: bots.memory.as_ref().map(Remembered::item),
     }
 }
 
@@ -271,6 +286,7 @@ fn header(
     workspace: &Workspace,
     session: &Session,
     branches: &Branches,
+    bots: &Bots,
     live: Option<&Live>,
 ) -> Option<SessionHeader> {
     let works = live.is_some_and(|live| live.working_since.is_some());
@@ -292,7 +308,7 @@ fn header(
             && !matches!(session.place, Place::Worktree(_))
             && branches.contains_key(&project.path),
         agent: AGENT_NAME.to_owned(),
-        bot: bot_of(workspace, session),
+        bot: bot_of(workspace, bots, session),
         mode: match session.mode {
             Mode::Ask => AgentMode::Ask,
             Mode::AcceptEdits => AgentMode::AcceptEdits,
@@ -383,6 +399,16 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
             Notice::Failed { text } => ChatRow::Failed {
                 id: count(*id),
                 text: text.clone(),
+            },
+            Notice::Remembered { note, file } => ChatRow::Remembered {
+                id: count(*id),
+                note: note.clone(),
+                file: file.clone(),
+            },
+            Notice::NotRemembered { note, reason } => ChatRow::NotRemembered {
+                id: count(*id),
+                note: note.clone(),
+                reason: reason.clone(),
             },
         },
         Row::TurnEnd {
@@ -677,6 +703,7 @@ fn work_kind(kind: ToolKind) -> WorkKind {
         ToolKind::Edit => WorkKind::Edit,
         ToolKind::Read => WorkKind::Read,
         ToolKind::Search => WorkKind::Search,
+        ToolKind::Memory => WorkKind::Memory,
         ToolKind::Other => WorkKind::Other,
     }
 }
@@ -693,45 +720,42 @@ fn status(status: Status) -> SessionStatus {
     }
 }
 
-fn bot_of(workspace: &Workspace, session: &Session) -> Option<BotItem> {
-    // The screens need no instructions of it.
-    workspace.bot_of(session).map(|found| BotItem {
-        instructions: String::new(),
-        ..bot(found)
-    })
+pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> Option<BotItem> {
+    if let Some(own) = &session.project_bot {
+        let look = Look {
+            symbol: own.symbol.clone(),
+            tint: own.tint,
+        };
+        return Some(bot(&own.id, &own.name, &look));
+    }
+    let folder = session.bot.as_deref()?;
+    let name = &bots.own(folder)?.bot.as_ref().ok()?.name;
+    Some(bot(folder, name, &own_look(workspace, folder)))
 }
 
-fn project_bot(project: &Project, found: &Found) -> ProjectBotItem {
+fn bot_entry(project: Option<String>, look: &Look, found: &Found) -> BotEntry {
     let (name, description, problem) = match &found.bot {
         Ok(bot) => (bot.name.clone(), bot.description.clone(), None),
         Err(problem) => (
-            visible(&found.file).into_owned(),
+            visible(&found.folder).into_owned(),
             String::new(),
             Some(problem.text()),
         ),
     };
-    let look = look_of(project, &found.file);
-    ProjectBotItem {
-        file: found.file.clone(),
-        bot: bot(&Bot {
-            id: found.file.clone(),
-            name,
-            instructions: String::new(),
-            symbol: look.symbol,
-            tint: look.tint,
-        }),
+    BotEntry {
+        project,
+        bot: bot(&found.folder, &name, look),
         description,
         problem,
     }
 }
 
-pub(crate) fn bot(bot: &Bot) -> BotItem {
+pub(crate) fn bot(folder: &str, name: &str, look: &Look) -> BotItem {
     BotItem {
-        id: bot.id.clone(),
-        name: bot.name.clone(),
-        instructions: bot.instructions.clone(),
-        symbol: bot.symbol.clone(),
-        tint: match bot.tint {
+        id: folder.to_owned(),
+        name: name.to_owned(),
+        symbol: look.symbol.clone(),
+        tint: match look.tint {
             Tint::Green => BotTint::Green,
             Tint::Orange => BotTint::Orange,
             Tint::Yellow => BotTint::Yellow,
@@ -741,7 +765,7 @@ pub(crate) fn bot(bot: &Bot) -> BotItem {
     }
 }
 
-fn with_tilde(path: &Path) -> String {
+pub(crate) fn with_tilde(path: &Path) -> String {
     match path.strip_prefix(crate::profile::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.display()),

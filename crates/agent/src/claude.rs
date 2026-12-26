@@ -10,15 +10,19 @@
 //!   apply as in the terminal.
 //! - Permission prompts arrive as `can_use_tool` control requests and wait for an answer. So do the
 //!   agent's questions, in every mode; the answers go back in the tool's input.
+//! - A bot's `remember` tool is an MCP server in this app ([`crate::mcp`]), whose messages arrive as
+//!   control requests too. The call asks for permission like any other.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
+use redshift_core::bot::is_plain;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::{
     Answer, Approval, Choice, Command, Event, Image, Inquiry, Model, Output, Question, TurnEnd,
-    tool,
+    mcp, tool,
 };
 
 pub const PROGRAM: &str = "claude";
@@ -64,11 +68,35 @@ pub struct Launch {
     pub resume: bool,
     pub mode: Mode,
     pub model: Option<String>,
-    /// A bot's standing instructions.
-    pub instructions: Option<String>,
+    pub bot: Option<BotLaunch>,
+}
+
+/// What an agent gets to work as a bot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotLaunch {
+    pub instructions: String,
+    /// What it remembers when it starts, as [`redshift_core::memory::brief`] has it.
+    pub memory: String,
+    /// Folders with files of the bot, which it reads without asking.
+    pub reads: Vec<PathBuf>,
+    /// Folders whose files it cannot edit, in any mode.
+    pub locked: Vec<PathBuf>,
 }
 
 impl Launch {
+    /// Whether a process started with `other` serves for this too. What a bot remembered since is
+    /// no reason for a new one: it is in the conversation.
+    pub fn is_served_by(&self, other: &Self) -> bool {
+        let mut other = Self {
+            resume: self.resume,
+            ..other.clone()
+        };
+        if let (Some(own), Some(bot)) = (&self.bot, &mut other.bot) {
+            bot.memory.clone_from(&own.memory);
+        }
+        *self == other
+    }
+
     pub fn arguments(&self) -> Vec<String> {
         let mut args: Vec<String> = [
             "-p",
@@ -88,8 +116,26 @@ impl Launch {
         if self.mode == Mode::Full {
             args.push("--allow-dangerously-skip-permissions".to_owned());
         }
-        if let Some(instructions) = &self.instructions {
-            args.extend(["--append-system-prompt".to_owned(), instructions.clone()]);
+        if let Some(bot) = &self.bot {
+            let prompt = [&*bot.instructions, &*bot.memory].join("\n\n");
+            args.extend(["--append-system-prompt".to_owned(), prompt]);
+            let servers = json!({
+                "mcpServers": { mcp::SERVER: { "type": "sdk", "name": mcp::SERVER } },
+            });
+            args.extend(["--mcp-config".to_owned(), servers.to_string()]);
+            for (flag, tool, folders) in [
+                ("--allowedTools", "Read", &bot.reads),
+                ("--disallowedTools", "Edit", &bot.locked),
+            ] {
+                let rules: Vec<String> = folders
+                    .iter()
+                    .filter_map(|folder| rule(tool, folder))
+                    .collect();
+                if !rules.is_empty() {
+                    args.push(flag.to_owned());
+                    args.extend(rules);
+                }
+            }
         }
         if let Some(model) = &self.model {
             args.extend(["--model".to_owned(), model.clone()]);
@@ -105,6 +151,15 @@ impl Launch {
         args.push(self.conversation.clone());
         args
     }
+}
+
+/// A permission rule for all files in `folder`. `None` if its path has characters that mean
+/// something in a rule; the agent then asks as for any other file.
+fn rule(tool: &str, folder: &Path) -> Option<String> {
+    let path = folder.to_str()?;
+    let is_plain = path.split('/').all(is_plain);
+    // Two slashes begin an absolute path.
+    is_plain.then(|| format!("{tool}(/{path}/**)"))
 }
 
 /// Arguments of a process that reads what a session is about from its input and answers with a name
@@ -173,6 +228,10 @@ pub struct Claude {
     approvals: HashMap<String, Approval>,
     /// Questions that wait, with the input they came in.
     inquiries: HashMap<String, (Inquiry, Value)>,
+    /// The agent is a bot and can remember.
+    remembers: bool,
+    /// Calls of `remember` that wait to be answered, with their ID in the MCP server's protocol.
+    memos: HashMap<String, Value>,
 }
 
 impl Claude {
@@ -180,9 +239,21 @@ impl Claude {
         Self::default()
     }
 
+    /// For a process with these arguments.
+    pub fn launched(launch: &Launch) -> Self {
+        Self {
+            remembers: launch.bot.is_some(),
+            ..Self::default()
+        }
+    }
+
     /// The line a process gets first.
     pub fn start(&mut self) -> String {
-        self.request(&json!({ "subtype": "initialize" }))
+        let mut request = json!({ "subtype": "initialize" });
+        if self.remembers {
+            request["sdkMcpServers"] = json!([mcp::SERVER]);
+        }
+        self.request(&request)
     }
 
     /// Line that sends a user message.
@@ -265,6 +336,14 @@ impl Claude {
             None => json!({ "behavior": "deny", "message": UNANSWERED }),
         };
         Some(respond(id, &response))
+    }
+
+    /// Line that tells the agent what came of a [`Event::Remember`], in words for it. `None` when it
+    /// was answered before.
+    pub fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Option<String> {
+        let call = self.memos.remove(id)?;
+        let message = mcp::called(&call, done);
+        Some(respond(id, &json!({ "mcp_response": message })))
     }
 
     fn request(&mut self, request: &Value) -> String {
@@ -387,6 +466,21 @@ impl Claude {
             return;
         };
         let request = &message["request"];
+        let is_own = self.remembers && request["server_name"] == mcp::SERVER;
+        if is_own && request["subtype"] == "mcp_message" {
+            match mcp::serve(id, &request["message"]) {
+                mcp::Served::Reply(message) => {
+                    let reply = respond(id, &json!({ "mcp_response": message }));
+                    output.replies.push(reply);
+                }
+                mcp::Served::Remember(memo) => {
+                    let call = request["message"]["id"].clone();
+                    self.memos.insert(id.to_owned(), call);
+                    output.events.push(Event::Remember(memo));
+                }
+            }
+            return;
+        }
         if request["subtype"] != "can_use_tool" {
             output.replies.push(
                 json!({
@@ -521,7 +615,7 @@ mod tests {
             resume: false,
             mode: Mode::Ask,
             model: None,
-            instructions: None,
+            bot: None,
         }
     }
 
@@ -567,14 +661,100 @@ mod tests {
             resume: true,
             mode: Mode::Full,
             model: Some("haiku".into()),
-            instructions: Some("Review".into()),
+            bot: Some(bot("Review", "Notes")),
             ..launch()
         }
         .arguments();
         assert_eq!(after(&args, "--resume"), Some("abc"));
         assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
         assert_eq!(after(&args, "--model"), Some("haiku"));
-        assert_eq!(after(&args, "--append-system-prompt"), Some("Review"));
+        assert_eq!(
+            after(&args, "--append-system-prompt"),
+            Some("Review\n\nNotes")
+        );
+        assert_eq!(after(&args, "--allowedTools"), Some("Read(//own dir/**)"));
+        assert_eq!(
+            after(&args, "--disallowedTools"),
+            Some("Edit(//own dir/**)")
+        );
+        assert!(!args.iter().any(|arg| arg.contains("Bash")), "{args:?}");
+    }
+
+    fn bot(instructions: &str, memory: &str) -> BotLaunch {
+        BotLaunch {
+            instructions: instructions.into(),
+            memory: memory.into(),
+            reads: vec!["/own dir".into(), "/a),Bash,Read(b".into()],
+            locked: vec!["/own dir".into()],
+        }
+    }
+
+    #[test]
+    fn a_new_memory_takes_no_new_process() {
+        let with = |bot| Launch {
+            bot: Some(bot),
+            ..launch()
+        };
+        let old = with(bot("Review", ""));
+        let resumed = Launch {
+            resume: true,
+            ..with(bot("Review", "- a"))
+        };
+        assert!(resumed.is_served_by(&old));
+        assert!(!with(bot("Other", "")).is_served_by(&old));
+        assert!(!launch().is_served_by(&old));
+    }
+
+    #[test]
+    fn a_bot_remembers_through_the_app() {
+        let request = |id: u32, method: &str, params: &Value| {
+            json!({
+                "type": "control_request",
+                "request_id": format!("r{id}"),
+                "request": {
+                    "subtype": "mcp_message",
+                    "server_name": "redshift",
+                    "message": { "jsonrpc": "2.0", "id": id, "method": method, "params": params },
+                },
+            })
+            .to_string()
+        };
+        let launch = Launch {
+            bot: Some(bot("", "")),
+            ..launch()
+        };
+        let mut claude = Claude::launched(&launch);
+        assert!(claude.start().contains(r#""sdkMcpServers":["redshift"]"#));
+        let list = claude.handle(&request(1, "tools/list", &json!({})));
+        let tools = &reply(&list.replies[0])["mcp_response"]["result"]["tools"];
+        assert_eq!(tools[0]["name"], "remember");
+        let odd = claude.handle(&request(2, "tools/call", &json!({ "name": "other" })));
+        assert!(reply(&odd.replies[0])["mcp_response"]["error"].is_object());
+        let call = json!({ "name": "remember", "arguments": { "note": "a" } });
+        let call = request(3, "tools/call", &call);
+        let memo = mcp::Memo {
+            id: "r3".into(),
+            note: "a".into(),
+            topic: None,
+            details: None,
+        };
+        let output = claude.handle(&call);
+        assert_eq!(output.events, [Event::Remember(memo)]);
+        assert_eq!(
+            output.replies,
+            Vec::<String>::new(),
+            "not before it is done"
+        );
+        let line = claude.remembered("r3", Err("full")).unwrap();
+        let message = &reply(&line)["mcp_response"];
+        assert_eq!(
+            (&message["id"], &message["result"]["isError"]),
+            (&json!(3), &json!(true))
+        );
+        assert_eq!(claude.remembered("r3", Ok("again")), None);
+        let mut other = Claude::new();
+        assert!(!other.start().contains("sdkMcpServers"));
+        assert_eq!(other.handle(&call).events, [], "only a bot can");
     }
 
     #[test]

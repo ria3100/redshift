@@ -36,3 +36,6 @@ chat-result-omitted = { $count } 行は保存されていません
 chat-result-read = { $total } 行中 { $first }–{ $last } 行目
 chat-result-empty-file = ファイルは空です
 chat-preparing = worktree を準備中 { $time }
+chat-remembered = 覚えました
+chat-not-remembered = 覚えられませんでした
+chat-memory = 記憶を表示

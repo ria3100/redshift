@@ -56,7 +56,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
-             let .failed(id, _), let .turnEnd(id, _, _): id
+             let .failed(id, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
 }
@@ -99,6 +99,16 @@ struct ChatScreen: View {
             .padding([.trailing, .bottom], Spacing.standard)
         }
         .ignoresSafeArea()
+        .sheet(item: memory) { sheet in
+            MemoryEditor(sheet: sheet) { rust.send($0) }
+        }
+    }
+
+    private var memory: Binding<MemorySheet?> {
+        let sheet = model.snapshot.memory
+        return Binding { sheet } set: { new in
+            if new == nil, let sheet { rust.send(.closeMemory(sheet: sheet.id)) }
+        }
     }
 
     private var topBar: some View {
@@ -278,6 +288,14 @@ private struct RowView: View {
             .padding(Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)
             .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
+        case let .remembered(_, text, file):
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
+                memory(L10n.chatRemembered, text: text, detail: file)
+                Button(L10n.chatMemory) { rust.send(.showSessionMemory(session: session.id)) }
+                    .buttonStyle(.normal)
+            }
+        case let .notRemembered(_, text, reason):
+            memory(L10n.chatNotRemembered, text: text, detail: reason)
         case let .turnEnd(id, seconds, changes):
             HStack(spacing: Spacing.medium) {
                 note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
@@ -293,6 +311,23 @@ private struct RowView: View {
                 }
             }
         }
+    }
+
+    private func memory(_ title: String, text: String, detail: String?) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            note(title, symbol: WorkKind.memory.symbol)
+            Text(verbatim: text)
+                .textRole(.body)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(verbatim: detail)
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func note(_ text: String, symbol: String) -> some View {
@@ -462,6 +497,7 @@ extension WorkKind {
         case .edit: "pencil"
         case .read: "doc.text"
         case .search: "magnifyingglass"
+        case .memory: "brain"
         case .other: "wrench.and.screwdriver"
         }
     }
@@ -554,6 +590,7 @@ private struct ApprovalCard: View {
         case .edit: L10n.approvalEdit(agent: agent)
         case .read: L10n.approvalRead(agent: agent)
         case .search: L10n.approvalSearch(agent: agent)
+        case .memory: L10n.approvalMemory(agent: agent)
         case .other: L10n.approvalOther(agent: agent, tool: approval.tool)
         }
     }

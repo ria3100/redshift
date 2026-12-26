@@ -6,8 +6,10 @@
 //! and turns incoming lines into [`Event`]s, so it can be tested without a process.
 
 pub mod claude;
+mod mcp;
 pub mod tool;
 
+pub use mcp::{Memo, REMEMBER_TOOL};
 use redshift_core::detail::Detail;
 use serde_json::Value;
 
@@ -46,6 +48,9 @@ pub enum Event {
     Withdrawn {
         id: String,
     },
+    /// The bot wants to remember something; [`Claude::remembered`](claude::Claude::remembered) tells
+    /// it what came of that.
+    Remember(Memo),
     TurnEnded(TurnEnd),
 }
 

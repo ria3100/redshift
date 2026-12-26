@@ -222,41 +222,63 @@ macro_rules! contract {
 
 contract! {
     structs {
-    /// `symbol` is an SF Symbol.
+    /// `id` is the name of its folder, `symbol` an SF Symbol.
     struct BotItem {
         id: String,
         name: String,
-        instructions: String,
         symbol: String,
         tint: BotTint,
     }
 
-    /// A bot in a file of the selected project.
-    struct ProjectBotItem {
-        file: String,
-        /// Without its instructions, which can be long.
+    /// A bot to begin a session with.
+    struct BotEntry {
+        /// The project whose folder it is in; `None` for one of the user's own.
+        project: Option<String>,
         bot: BotItem,
         description: String,
         /// Why it cannot be used.
         problem: Option<String>,
     }
 
-    /// A bot of a project that the user looks at.
+    /// A bot that the user looks at.
     struct BotSheet {
         id: String,
         purpose: BotSheetPurpose,
-        project: String,
-        file: String,
-        /// From the project's folder on.
-        path: String,
-        /// Tells the content of the file from any other.
+        project: Option<String>,
+        /// Tells what it says from any other content.
         mark: String,
         bot: BotItem,
-        description: String,
+        /// What its `SOUL.md` says after the name.
+        body: String,
+        /// Its folder, from the project's on.
+        path: String,
+        /// The files the user agrees to, by path in the folder, and which of them `text` is.
+        files: Vec<String>,
+        shown: u32,
+        text: String,
+    }
+
+    /// What a bot remembers, for the user to edit.
+    struct MemorySheet {
+        id: String,
+        bot: BotItem,
+        /// Where it is, abbreviated with a tilde.
+        path: String,
+        /// The first has a line for each thing, the others what takes more.
+        pages: Vec<MemoryPage>,
+        /// Why it was not saved.
+        problem: Option<String>,
+    }
+
+    struct MemoryPage {
+        file: String,
+        text: String,
     }
 
     /// What came of saving the bot in the editor `draft`.
     struct BotSaved {
+        /// Tells it from an earlier one that came to the same.
+        id: String,
         draft: String,
         problem: Option<String>,
     }
@@ -294,10 +316,9 @@ contract! {
     }
 
     struct SidebarSnapshot {
-        bots: Vec<BotItem>,
+        bots: Vec<BotEntry>,
         /// The project new sessions go to.
         project: Option<String>,
-        project_bots: Vec<ProjectBotItem>,
         bot_sheet: Option<BotSheet>,
         bot_saved: Option<BotSaved>,
         projects: Vec<ProjectItem>,
@@ -453,6 +474,7 @@ contract! {
         queue_on_hold: bool,
         progress: SessionProgress,
         panels: Panels,
+        memory: Option<MemorySheet>,
     }
 
     /// The parts of the window beside the chat that are open.
@@ -515,9 +537,9 @@ contract! {
     }
     enums {
     enum BotSheetPurpose {
-        /// The user has to agree to the instructions before they are used.
+        /// The user has to agree to the files before they are used.
         Agree,
-        /// As before, because the file has changed since the user agreed.
+        /// As before, because they have changed since the user agreed.
         AgreeAgain,
         Edit,
     }
@@ -534,7 +556,7 @@ contract! {
 
     enum AgentMode { Ask, AcceptEdits, Auto, Full }
 
-    enum WorkKind { Command, Edit, Read, Search, Other }
+    enum WorkKind { Command, Edit, Read, Search, Memory, Other }
 
     enum WorkStatus { Running, Done, Failed }
 
@@ -544,6 +566,9 @@ contract! {
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
         Failed { id: u32, text: String },
+        /// `file` is the page of the bot's memory that has more, if there is more.
+        Remembered { id: u32, note: String, file: Option<String> },
+        NotRemembered { id: u32, note: String, reason: String },
         TurnEnd { id: u32, seconds: u32, changes: Option<ChangeCounts> },
     }
 
@@ -597,19 +622,26 @@ contract! {
         KeepSession { session: String, pull: u32 },
         Snooze { session: String, until: SnoozeUntil },
         EndSnooze { session: String },
-        /// A new bot without `id`.
-        SaveBot { id: Option<String>, name: String, instructions: String, symbol: String, tint: BotTint },
-        DeleteBot { bot: String },
-        /// Starts a session with the bot, or shows it first if the user has not agreed to it.
-        UseProjectBot { project: String, file: String },
-        /// Agrees to what the sheet shows and starts a session with that.
+        /// Starts a session with the project's bot, or shows it first if the user has not agreed
+        /// to it.
+        UseProjectBot { project: String, bot: String },
+        /// Shows another file of the bot.
+        ShowBotFile { sheet: String, file: u32 },
+        /// Agrees to what the sheet has and starts a session with that.
         AgreeToBot { sheet: String },
         CloseBotSheet { sheet: String },
-        EditProjectBot { project: String, file: String },
-        /// Makes a file without `file`. With it, `mark` is that of the content that was changed.
-        SaveProjectBot { draft: String, project: String, file: Option<String>, mark: Option<String>, name: String, description: String, instructions: String, symbol: String, tint: BotTint },
-        DeleteProjectBot { project: String, file: String },
-        RevealProjectBot { project: String, file: String },
+        /// A bot is one of the user's own without `project`.
+        EditBot { project: Option<String>, bot: String },
+        /// Makes a bot without `bot`. With it, `mark` is that of the content that was changed.
+        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: String, tint: BotTint },
+        DeleteBot { project: Option<String>, bot: String },
+        RevealBot { project: Option<String>, bot: String },
+        ShowMemory { project: Option<String>, bot: String },
+        /// Of the session's bot.
+        ShowSessionMemory { session: String },
+        /// A page without text is removed.
+        SaveMemory { sheet: String, pages: Vec<MemoryPage> },
+        CloseMemory { sheet: String },
         /// While an approval or questions wait, the text is said instead of answering them.
         Send { session: String, text: String },
         /// Sends the text when the agent is done with what it does and what was queued before.

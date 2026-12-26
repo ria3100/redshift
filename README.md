@@ -1,6 +1,6 @@
 # Redshift
 
-An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code working in a Git worktree or in the project's folder. Bots are agents with instructions of their own.
+An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code working in a Git worktree or in the project's folder. Bots are agents with instructions, skills and a memory of their own.
 
 Requires macOS 26 on Apple Silicon, Xcode, Nix, and the [Claude Code](https://claude.com/claude-code) CLI, signed in. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
@@ -11,7 +11,8 @@ open target/debug/Redshift.app
 
 ## What works
 
-- Bots at the top of the sidebar, your own and those in the project's `.agents/bots`, then projects and their sessions with branch, state and age
+- Bots at the top of the sidebar, your own and those in the project's `.agents/bots`: a folder each, with a `SOUL.md`, skills, and what the bot remembers on this Mac
+- Below them, projects and their sessions with branch, state and age
 - What needs you across all projects in one list, with macOS notifications; sessions can be snoozed or archived
 - Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one
 - Files (`@`) and commands (`/`) completed while typing; images and files attached by paste, drop or choice
@@ -34,6 +35,6 @@ Sessions that work in the project's folder see each other's changes.
 | `crates/git` | Worktrees, differences and pushing, with the `git` command |
 | `crates/shell-macos` | The app: windows, processes, and the SwiftUI screens in `swift/` |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`, worktrees are in `~/.redshift/worktrees`.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`, worktrees are in `~/.redshift/worktrees`, your own bots and the memory of all bots in `~/.redshift/bots`.
 
 MPL-2.0. The chat was designed with [T3 Code](https://github.com/pingdotgg/t3code) as a reference.
