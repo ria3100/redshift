@@ -18,8 +18,8 @@ chat-jump = Scroll to the latest
 chat-next = Next
 chat-next-tooltip =
     { $count ->
-        [one] { $count } other session is waiting for you
-       *[other] { $count } other sessions are waiting for you
+        [one] { $count } other session needs your attention
+       *[other] { $count } other sessions need your attention
     }
 chat-working = Working for { $time }
 chat-worked = Worked for { $time }

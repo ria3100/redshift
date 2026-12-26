@@ -15,6 +15,7 @@ mod cocoa;
 mod controller;
 mod debug;
 mod menu;
+mod notify;
 mod process;
 mod profile;
 mod publish;

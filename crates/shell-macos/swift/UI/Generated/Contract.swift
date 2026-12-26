@@ -76,10 +76,11 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var question: String?
     public var branch: String?
     public var updatedAt: Double
+    public var snoozedUntil: Double?
     public var agent: String
     public var bot: BotItem?
 
-    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, agent: String, bot: BotItem?) {
+    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String, bot: BotItem?) {
         self.id = id
         self.title = title
         self.status = status
@@ -87,6 +88,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.question = question
         self.branch = branch
         self.updatedAt = updatedAt
+        self.snoozedUntil = snoozedUntil
         self.agent = agent
         self.bot = bot
     }
@@ -100,8 +102,10 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var expanded: Bool
     public var setup: String
     public var sessions: [SessionItem]
+    public var archived: [SessionItem]
+    public var archiveExpanded: Bool
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, setup: String, sessions: [SessionItem]) {
+    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, setup: String, sessions: [SessionItem], archived: [SessionItem], archiveExpanded: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
@@ -109,6 +113,8 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
         self.expanded = expanded
         self.setup = setup
         self.sessions = sessions
+        self.archived = archived
+        self.archiveExpanded = archiveExpanded
     }
 }
 
@@ -119,15 +125,17 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var botSheet: BotSheet?
     public var botSaved: BotSaved?
     public var projects: [ProjectItem]
+    public var attention: [String]
     public var selected: String?
 
-    public init(bots: [BotItem], project: String?, projectBots: [ProjectBotItem], botSheet: BotSheet?, botSaved: BotSaved?, projects: [ProjectItem], selected: String?) {
+    public init(bots: [BotItem], project: String?, projectBots: [ProjectBotItem], botSheet: BotSheet?, botSaved: BotSaved?, projects: [ProjectItem], attention: [String], selected: String?) {
         self.bots = bots
         self.project = project
         self.projectBots = projectBots
         self.botSheet = botSheet
         self.botSaved = botSaved
         self.projects = projects
+        self.attention = attention
         self.selected = selected
     }
 }
@@ -191,8 +199,11 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var model: String?
     public var models: [ModelItem]
     public var publish: PublishItem?
+    public var archived: Bool
+    public var snoozedUntil: Double?
+    public var merged: UInt32?
 
-    public init(id: String, title: String, project: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem], publish: PublishItem?) {
+    public init(id: String, title: String, project: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem], publish: PublishItem?, archived: Bool, snoozedUntil: Double?, merged: UInt32?) {
         self.id = id
         self.title = title
         self.project = project
@@ -207,6 +218,9 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.model = model
         self.models = models
         self.publish = publish
+        self.archived = archived
+        self.snoozedUntil = snoozedUntil
+        self.merged = merged
     }
 }
 
@@ -569,6 +583,8 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case working
     case failed
     case done
+    case returned
+    case snoozed
     case idle
 
     private enum CodingKeys: String, CodingKey {
@@ -586,6 +602,10 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             self = .failed
         case "done":
             self = .done
+        case "returned":
+            self = .returned
+        case "snoozed":
+            self = .snoozed
         case "idle":
             self = .idle
         case let other:
@@ -604,8 +624,53 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("failed", forKey: .type)
         case .done:
             try container.encode("done", forKey: .type)
+        case .returned:
+            try container.encode("returned", forKey: .type)
+        case .snoozed:
+            try container.encode("snoozed", forKey: .type)
         case .idle:
             try container.encode("idle", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SnoozeUntil: Codable, Hashable, Sendable {
+    case hour
+    case tomorrow
+    case nextWeek
+    case choose
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "hour":
+            self = .hour
+        case "tomorrow":
+            self = .tomorrow
+        case "nextWeek":
+            self = .nextWeek
+        case "choose":
+            self = .choose
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .hour:
+            try container.encode("hour", forKey: .type)
+        case .tomorrow:
+            try container.encode("tomorrow", forKey: .type)
+        case .nextWeek:
+            try container.encode("nextWeek", forKey: .type)
+        case .choose:
+            try container.encode("choose", forKey: .type)
         }
     }
 }
@@ -1269,6 +1334,11 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case selectSession(session: String)
     case newSession(project: String?, bot: String?, inFolder: Bool)
     case deleteSession(session: String)
+    case setArchived(session: String, on: Bool)
+    case setArchiveExpanded(project: String, on: Bool)
+    case keepSession(session: String, pull: UInt32)
+    case snooze(session: String, until: SnoozeUntil)
+    case endSnooze(session: String)
     case saveBot(id: String?, name: String, instructions: String, symbol: String, tint: BotTint)
     case deleteBot(bot: String)
     case useProjectBot(project: String, file: String)
@@ -1313,7 +1383,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case toggleSidebar
 
     private enum CodingKeys: String, CodingKey {
-        case type, answers, approval, bot, command, data, decision, description, draft, file, first, full, id, inFolder, inquiry, instructions, last, mark, mode, model, name, of, on, path, paths, project, row, scope, session, sheet, side, symbol, text, tint, tool
+        case type, answers, approval, bot, command, data, decision, description, draft, file, first, full, id, inFolder, inquiry, instructions, last, mark, mode, model, name, of, on, path, paths, project, pull, row, scope, session, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1333,6 +1403,16 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .newSession(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), inFolder: try container.decode(Bool.self, forKey: .inFolder))
         case "deleteSession":
             self = .deleteSession(session: try container.decode(String.self, forKey: .session))
+        case "setArchived":
+            self = .setArchived(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
+        case "setArchiveExpanded":
+            self = .setArchiveExpanded(project: try container.decode(String.self, forKey: .project), on: try container.decode(Bool.self, forKey: .on))
+        case "keepSession":
+            self = .keepSession(session: try container.decode(String.self, forKey: .session), pull: try container.decode(UInt32.self, forKey: .pull))
+        case "snooze":
+            self = .snooze(session: try container.decode(String.self, forKey: .session), until: try container.decode(SnoozeUntil.self, forKey: .until))
+        case "endSnooze":
+            self = .endSnooze(session: try container.decode(String.self, forKey: .session))
         case "saveBot":
             self = .saveBot(id: try container.decodeIfPresent(String.self, forKey: .id), name: try container.decode(String.self, forKey: .name), instructions: try container.decode(String.self, forKey: .instructions), symbol: try container.decode(String.self, forKey: .symbol), tint: try container.decode(BotTint.self, forKey: .tint))
         case "deleteBot":
@@ -1447,6 +1527,25 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(inFolder, forKey: .inFolder)
         case let .deleteSession(session):
             try container.encode("deleteSession", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .setArchived(session, on):
+            try container.encode("setArchived", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(on, forKey: .on)
+        case let .setArchiveExpanded(project, on):
+            try container.encode("setArchiveExpanded", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(on, forKey: .on)
+        case let .keepSession(session, pull):
+            try container.encode("keepSession", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(pull, forKey: .pull)
+        case let .snooze(session, until):
+            try container.encode("snooze", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(until, forKey: .until)
+        case let .endSnooze(session):
+            try container.encode("endSnooze", forKey: .type)
             try container.encode(session, forKey: .session)
         case let .saveBot(id, name, instructions, symbol, tint):
             try container.encode("saveBot", forKey: .type)

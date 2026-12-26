@@ -136,6 +136,32 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             item(&tr!("publish-conflicts"), sel!(resolveConflicts:), ""),
             item(&tr!("publish-open"), sel!(openPullRequest:), ""),
             line(),
+            item(&tr!("attention-archive"), sel!(archiveSession:), ""),
+            submenu(
+                mtm,
+                &tr!("attention-snooze"),
+                &[
+                    item(&tr!("attention-snooze-hour"), sel!(snoozeForHour:), ""),
+                    item(
+                        &tr!("attention-snooze-tomorrow"),
+                        sel!(snoozeUntilTomorrow:),
+                        "",
+                    ),
+                    item(
+                        &tr!("attention-snooze-week"),
+                        sel!(snoozeUntilNextWeek:),
+                        "",
+                    ),
+                    item(
+                        &tr!("attention-snooze-choose"),
+                        sel!(snoozeUntilChosen:),
+                        "",
+                    ),
+                    line(),
+                    item(&tr!("attention-snooze-end"), sel!(endSnooze:), ""),
+                ],
+            ),
+            line(),
             item(&tr!("menu-delete-session"), sel!(deleteSession:), ""),
         ],
     )

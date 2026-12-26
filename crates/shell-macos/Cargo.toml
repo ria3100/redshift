@@ -23,6 +23,7 @@ objc2-foundation.workspace = true
 objc2-app-kit.workspace = true
 objc2-core-foundation = { workspace = true, default-features = false, features = ["std", "block2", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
 objc2-image-io.workspace = true
+objc2-user-notifications = { workspace = true, default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 base64.workspace = true
 block2.workspace = true
 

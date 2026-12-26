@@ -43,8 +43,22 @@ final class SidebarModel {
             found.expanded = true
             if !project.name.localizedStandardContains(words) {
                 found.sessions = project.sessions.filter { $0.title.localizedStandardContains(words) }
+                found.archived = project.archived.filter { $0.title.localizedStandardContains(words) }
+                found.archiveExpanded = true
             }
-            return found.sessions.isEmpty ? nil : found
+            return found.sessions.isEmpty && found.archived.isEmpty ? nil : found
+        }
+    }
+
+    /// Sessions of all projects with their project's monogram. None while searching, which finds
+    /// them in their projects.
+    var attention: [(session: SessionItem, monogram: String)] {
+        guard search.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
+        return snapshot.attention.compactMap { id in
+            for project in snapshot.projects {
+                if let session = project.sessions.first(where: { $0.id == id }) { return (session, project.monogram) }
+            }
+            return nil
         }
     }
 }
@@ -62,6 +76,7 @@ struct SidebarScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.section) {
                     bots
+                    attention
                     projects
                 }
                 .padding(.horizontal, Spacing.standard)
@@ -147,6 +162,22 @@ struct SidebarScreen: View {
             if item.problem == nil {
                 Divider()
                 Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteProjectBot(project: project, file: item.file)) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var attention: some View {
+        let found = model.attention
+        if !found.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                heading(L10n.attentionTitle)
+                ForEach(found, id: \.session.id) { item in
+                    SessionRow(session: item.session, monogram: item.monogram, isSelected: item.session.id == model.snapshot.selected) {
+                        rust.send(.selectSession(session: item.session.id))
+                    }
+                    .contextMenu { SessionMenu(session: item.session, rust: rust) }
+                }
             }
         }
     }
@@ -252,14 +283,29 @@ private struct ProjectGroup: View {
                     SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
                         rust.send(.selectSession(session: session.id))
                     }
-                    .contextMenu {
-                        Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
-                    }
+                    .contextMenu { SessionMenu(session: session, rust: rust) }
                 }
                 NewSessionRow(project: project.name, action: newSession)
+                if !project.archived.isEmpty { archive }
             }
         }
         .animation(.slide, value: project.expanded)
+        .animation(.slide, value: project.archiveExpanded)
+    }
+
+    @ViewBuilder
+    private var archive: some View {
+        ArchiveHeader(count: project.archived.count, isOpen: project.archiveExpanded) {
+            rust.send(.setArchiveExpanded(project: project.id, on: !project.archiveExpanded))
+        }
+        if project.archiveExpanded {
+            ForEach(project.archived, id: \.id) { session in
+                SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
+                    rust.send(.selectSession(session: session.id))
+                }
+                .contextMenu { SessionMenu(session: session, isArchived: true, rust: rust) }
+            }
+        }
     }
 
     private var header: some View {
@@ -346,6 +392,74 @@ private struct NewSessionRow: View {
     }
 }
 
+/// Opens the archived sessions of a project.
+private struct ArchiveHeader: View {
+    let count: Int
+    let isOpen: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.standard) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: chevronSize, weight: .semibold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .frame(width: Sizing.icon)
+                    .accessibilityHidden(true)
+                Text(L10n.attentionArchived)
+                    .textRole(.body)
+                    .lineLimit(1)
+                Spacer(minLength: Spacing.standard)
+                Text(count, format: .number)
+                    .textRole(.caption)
+            }
+            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryText)
+            .materialInk()
+            .padding(.horizontal, rowLeading)
+            .frame(height: newSessionRowHeight)
+            .rowFill(hovered: hovered)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityValue(Text(count, format: .number))
+    }
+}
+
+/// What can be done about a session; all of it is in the Session menu too.
+private struct SessionMenu: View {
+    let session: SessionItem
+    var isArchived = false
+    let rust: RustBridge
+
+    var body: some View {
+        let isBlank = session.title.isEmpty
+        if isArchived {
+            Button(L10n.attentionUnarchive) { rust.send(.setArchived(session: session.id, on: false)) }
+        } else {
+            Button(L10n.attentionArchive) { rust.send(.setArchived(session: session.id, on: true)) }
+                .disabled(isBlank || session.status == .working || session.status == .needsApproval)
+            Menu(L10n.attentionSnooze) {
+                snooze(L10n.attentionSnoozeHour, .hour)
+                snooze(L10n.attentionSnoozeTomorrow, .tomorrow)
+                snooze(L10n.attentionSnoozeWeek, .nextWeek)
+                snooze(L10n.attentionSnoozeChoose, .choose)
+            }
+            .disabled(isBlank || session.status == .needsApproval)
+            if session.snoozedUntil != nil {
+                Button(L10n.attentionSnoozeEnd) { rust.send(.endSnooze(session: session.id)) }
+            }
+        }
+        Divider()
+        Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
+    }
+
+    private func snooze(_ title: String, _ until: SnoozeUntil) -> some View {
+        Button(title) { rust.send(.snooze(session: session.id, until: until)) }
+    }
+}
+
 private struct SessionRow: View {
     let session: SessionItem
     let monogram: String
@@ -368,8 +482,11 @@ private struct SessionRow: View {
                 HStack(spacing: Spacing.small) {
                     place
                     TimelineView(.everyMinute) { context in
-                        Text(age(since: session.updatedAt, now: context.date))
-                            .fixedSize()
+                        if let until = session.snoozedUntil {
+                            Text(shortTime(until)).lineLimit(1)
+                        } else {
+                            Text(age(since: session.updatedAt, now: context.date)).fixedSize()
+                        }
                     }
                     Spacer(minLength: Spacing.standard)
                     AgentChip(agent: session.agent, bot: session.bot)
@@ -390,8 +507,8 @@ private struct SessionRow: View {
     /// The user has something to look at here.
     private var stands: Bool {
         switch session.status {
-        case .needsApproval, .failed, .done: true
-        case .working, .idle: false
+        case .needsApproval, .failed, .done, .returned: true
+        case .working, .snoozed, .idle: false
         }
     }
 
@@ -409,6 +526,9 @@ private struct SessionRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text(verbatim: "·")
+        } else if session.snoozedUntil != nil {
+            Image(systemName: "moon.zzz")
+                .accessibilityLabel(L10n.attentionSnooze)
         } else if let branch = session.branch {
             Image(systemName: "arrow.triangle.branch")
                 .accessibilityHidden(true)
@@ -440,11 +560,13 @@ private struct StatusMark: View {
                 symbol("exclamationmark.circle.fill", ColorRole.danger, L10n.sidebarStatusFailed)
             case .done:
                 symbol("checkmark.circle.fill", ColorRole.success, L10n.sidebarStatusDone)
-            case .idle:
+            case .returned:
+                symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
+            case .snoozed, .idle:
                 EmptyView()
             }
         }
-        .frame(width: status == .idle ? 0 : statusSize, height: statusSize)
+        .frame(width: status == .idle || status == .snoozed ? 0 : statusSize, height: statusSize)
     }
 
     private func symbol(_ name: String, _ color: Color, _ label: String) -> some View {

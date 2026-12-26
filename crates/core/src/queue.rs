@@ -53,6 +53,11 @@ impl Queue {
         self.on_hold
     }
 
+    /// The next message is sent without being asked for.
+    pub fn goes_on(&self) -> bool {
+        !self.on_hold && !self.items.is_empty()
+    }
+
     pub fn push(&mut self, message: Queued) {
         self.items.push(message);
     }
@@ -67,7 +72,7 @@ impl Queue {
 
     /// The message to send now that the agent is done, unless the queue is on hold.
     pub fn take_next(&mut self) -> Option<Queued> {
-        (!self.on_hold && !self.items.is_empty()).then(|| self.items.remove(0))
+        self.goes_on().then(|| self.items.remove(0))
     }
 
     /// After a turn that was stopped or failed.

@@ -1,0 +1,26 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+attention-title = Needs Attention
+attention-archive = Archive Session
+attention-unarchive = Unarchive Session
+attention-archived = Archived
+attention-archived-note = Archived. A message brings it back.
+attention-merged = #{ $number } is merged.
+attention-merged-archive = Archive
+attention-merged-keep = Keep in the list
+attention-snooze = Snooze
+attention-snooze-hour = For 1 Hour
+attention-snooze-tomorrow = Until Tomorrow at 9:00
+attention-snooze-week = Until Monday at 9:00
+attention-snooze-choose = Choose Date and Time…
+attention-snooze-end = End Snooze
+attention-snoozed-until = Snoozed until { $time }
+attention-returned = The snooze is over
+attention-choose-title = Snooze until when?
+attention-choose-button = Snooze
+attention-notify-approval = Waiting for your approval
+attention-notify-question = Has a question for you
+attention-notify-done = Done
+attention-notify-failed = Failed

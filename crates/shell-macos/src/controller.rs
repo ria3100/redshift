@@ -8,6 +8,7 @@
 //! State is borrowed only inside [`with`]; nothing in there opens a nested event loop or calls
 //! into Swift (snapshots are queued).
 
+pub(crate) mod attention;
 pub(crate) mod bots;
 
 use std::cell::{Cell, RefCell};
@@ -23,6 +24,7 @@ use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWor
 use objc2_foundation::{NSArray, NSString, NSURL};
 use redshift_agent::claude::{self, Claude, Launch};
 use redshift_agent::{Answer, Approval, Command, Event, Image, Inquiry, Question, TurnEnd, tool};
+use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::git;
 use redshift_core::id::new_id;
@@ -45,7 +47,7 @@ use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     AgentMode, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SidebarSnapshot,
+    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SidebarSnapshot, SnoozeUntil,
 };
 use crate::swift_ui::{Action, SwiftView, make_changes_view, make_chat_view, make_sidebar_view};
 use crate::work::{self, Preparation, Prepared, Preparing};
@@ -195,6 +197,10 @@ struct State {
     changes_differ: bool,
     /// The session that was selected when the way to GitHub was last looked at.
     publish_of: Option<String>,
+    /// Sessions with a notification that macOS may still show.
+    notified: HashSet<String>,
+    /// The end of the next snooze is being waited for.
+    awaits_snooze: bool,
     screens: Option<Screens>,
 }
 
@@ -251,8 +257,11 @@ pub(crate) fn load() {
         changes: Changes::default(),
         changes_differ: false,
         publish_of: None,
+        notified: HashSet::new(),
+        awaits_snooze: false,
         screens: None,
     };
+    state.end_snoozes();
     if let Some(selected) = state.workspace.selected.clone() {
         state.open(&selected);
     }
@@ -349,12 +358,20 @@ pub(crate) fn make_screens() -> Option<Columns> {
     .flatten()
 }
 
+/// The window can be seen again, or an alert over it closed.
+pub(crate) fn window_came_forward() {
+    // Not within what brought it forward, which may hold the state.
+    after(0.0, || {
+        with(State::settle_selected);
+        refresh_soon();
+    });
+}
+
 /// The user came back to the app.
 pub(crate) fn activated() {
     with(|state| {
-        if let Some(selected) = state.workspace.selected.clone() {
-            state.workspace.select(&selected);
-        }
+        state.end_snoozes();
+        state.settle_selected();
         state.read_branches();
         state.read_changes();
         state.read_bots();
@@ -404,6 +421,7 @@ pub(crate) fn shut_down() {
                 live.preparing = None;
             }
         }
+        state.withdraw_notifications();
         state.save();
     });
     crate::profile::discard_temporary();
@@ -474,6 +492,10 @@ pub(crate) fn perform(action: Action) {
         }
         Action::RemoveProject { project } => remove_project(&project),
         Action::DeleteSession { session } => delete_session(&session),
+        Action::Snooze {
+            session,
+            until: SnoozeUntil::Choose,
+        } => attention::snooze_until_chosen(&session),
         Action::DeleteBot { bot } => delete_bot(&bot),
         Action::DeleteProjectBot { project, file } => bots::delete(&project, &file),
         Action::RevealProjectBot { project, file } => bots::reveal(&project, &file),
@@ -842,6 +864,11 @@ impl State {
                     self.ask(&session, &text);
                 }
             }
+            action @ (Action::SetArchived { .. }
+            | Action::SetArchiveExpanded { .. }
+            | Action::KeepSession { .. }
+            | Action::Snooze { .. }
+            | Action::EndSnooze { .. }) => self.put_away(action),
             Action::Push { session } => self.push(&session),
             Action::SetPlace { session, in_folder } => {
                 if let Some(session) = self.workspace.session_mut(&session)
@@ -991,28 +1018,6 @@ impl State {
             self.workspace.new_session(&project, worker, place, now());
             self.open_selected();
         }
-    }
-
-    /// The next session after the selected one that waits for an answer.
-    fn next_waiting(&self) -> Option<String> {
-        let ids: Vec<&str> = self
-            .workspace
-            .projects
-            .iter()
-            .flat_map(|project| self.workspace.sessions_of(&project.id))
-            .map(|session| session.id.as_str())
-            .collect();
-        let selected = self.workspace.selected.as_deref();
-        let start = ids
-            .iter()
-            .position(|id| Some(*id) == selected)
-            .map_or(0, |index| index + 1);
-        ids.iter()
-            .cycle()
-            .skip(start)
-            .take(ids.len())
-            .find(|id| Some(**id) != selected && self.lives.get(**id).is_some_and(Live::needs_user))
-            .map(|id| (*id).to_owned())
     }
 
     /// Reads a session's conversation, unless it is there.
@@ -1239,6 +1244,7 @@ impl State {
         match when {
             When::Now => self.say_as_user(session, text, attachments),
             When::Done => {
+                entry.bring_back();
                 entry.queue.push(Queued {
                     id: new_id(),
                     text,
@@ -1469,7 +1475,8 @@ impl State {
             });
         }
         entry.updated_at = now();
-        entry.unseen = None;
+        entry.settle();
+        entry.bring_back();
         let message = Message::new(&text, &attachments);
         live.timeline.push(Item::User { text, attachments });
         let denied: Vec<String> = live
@@ -1793,6 +1800,9 @@ impl State {
             }
             Event::TurnStarted => {
                 live.working_since.get_or_insert_with(now);
+                if let Some(entry) = self.workspace.session_mut(session) {
+                    entry.archived = false;
+                }
             }
             Event::Text(text) => live.timeline.text(&text),
             Event::TextEnd => live.timeline.end_text(),
@@ -1822,12 +1832,14 @@ impl State {
                 }
             }
             Event::ApprovalRequested(approval) => {
+                let waits = live.needs_user();
                 live.approvals.push(approval);
-                self.call_user(session);
+                self.call_user(session, (!waits).then_some(Alert::Approval));
             }
             Event::Asked(inquiry) => {
+                let waits = live.needs_user();
                 live.inquiries.push(inquiry);
-                self.call_user(session);
+                self.call_user(session, (!waits).then_some(Alert::Question));
             }
             Event::Withdrawn { id } => {
                 live.approvals.retain(|other| other.id != id);
@@ -1841,13 +1853,6 @@ impl State {
                 };
                 self.end_turn(session, notice, outcome);
             }
-        }
-    }
-
-    /// Asks for attention, unless the user sees the session.
-    fn call_user(&self, session: &str) {
-        if self.workspace.selected.as_deref() != Some(session) || !app_is_active() {
-            ask_for_attention();
         }
     }
 
@@ -1892,12 +1897,11 @@ impl State {
                 refresh_soon();
             });
         }
-        let seen = self.workspace.selected.as_deref() == Some(session) && app_is_active();
+        let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();
-            entry.unseen = outcome.filter(|_| !seen);
-            if outcome != Some(Outcome::Done) {
-                entry.queue.hold();
+            if let Some(alert) = entry.end_turn(outcome, seen) {
+                self.notify(session, alert);
             }
         }
         self.read_branches();
@@ -2068,6 +2072,7 @@ impl State {
 
     /// Sends the screens what changed.
     fn refresh(&mut self) {
+        self.withdraw_notifications();
         let (sidebar, chat) = (self.sidebar(), self.chat());
         // Compared by a mark, not by value: they can be large.
         let changes = std::mem::take(&mut self.changes_differ).then(|| self.changes());
@@ -2155,14 +2160,6 @@ fn discard(file: Attachment) {
 
 fn app_is_active() -> bool {
     MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
-}
-
-/// Bounces the Dock icon once, if another app is in front.
-fn ask_for_attention() {
-    if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm)
-            .requestUserAttention(objc2_app_kit::NSRequestUserAttentionType::InformationalRequest);
-    }
 }
 
 #[cfg(test)]

@@ -559,6 +559,41 @@ private struct ApprovalCard: View {
     }
 }
 
+/// Says that the session is archived or snoozed, or that it could be archived.
+private struct PutAwayNote: View {
+    let session: SessionHeader
+    let send: (Action) -> Void
+
+    var body: some View {
+        if session.archived {
+            note("archivebox", L10n.attentionArchivedNote) {
+                Button(L10n.attentionUnarchive) { send(.setArchived(session: session.id, on: false)) }
+            }
+        } else if let until = session.snoozedUntil {
+            note("moon.zzz", L10n.attentionSnoozedUntil(time: shortTime(until, in: .middleOfSentence))) {
+                Button(L10n.attentionSnoozeEnd) { send(.endSnooze(session: session.id)) }
+            }
+        } else if let pull = session.merged {
+            note("arrow.triangle.merge", L10n.attentionMerged(number: String(pull))) {
+                Button(L10n.attentionMergedArchive) { send(.setArchived(session: session.id, on: true)) }
+                IconButton(L10n.attentionMergedKeep, symbol: "xmark") { send(.keepSession(session: session.id, pull: pull)) }
+            }
+        }
+    }
+
+    private func note(_ symbol: String, _ text: String, @ViewBuilder actions: () -> some View) -> some View {
+        HStack(spacing: Spacing.standard) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(text).lineLimit(1)
+            Spacer(minLength: Spacing.standard)
+            actions().buttonStyle(.normal).fixedSize()
+        }
+        .textRole(.body)
+        .foregroundStyle(ColorRole.secondaryText)
+        .padding(.horizontal, Spacing.medium)
+    }
+}
+
 private struct Composer: View {
     @Bindable var model: ChatModel
     let session: SessionHeader
@@ -583,6 +618,7 @@ private struct Composer: View {
                 .buttonStyle(.normal)
                 .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
             }
+            PutAwayNote(session: session) { rust.send($0) }
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if !snapshot.queue.isEmpty { queue }
                 if snapshot.comments > 0 { comments }

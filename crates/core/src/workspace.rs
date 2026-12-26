@@ -28,6 +28,9 @@ pub struct Project {
     /// Kept here because the project's bots are files that anyone can write, by file name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub bots: HashMap<String, KnownBot>,
+    /// The list of its archived sessions is open.
+    #[serde(default)]
+    pub archive_expanded: bool,
 }
 
 /// What the user decided about a project's bot.
@@ -147,6 +150,17 @@ pub struct Session {
     pub updated_at: i64,
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
+    #[serde(default)]
+    pub archived: bool,
+    /// Seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<i64>,
+    /// A snooze is over and the user has not looked since.
+    #[serde(default)]
+    pub returned: bool,
+    /// The merged pull request after which the user chose to keep the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_after: Option<u32>,
     /// Written on the changes and not sent yet.
     #[serde(default)]
     pub comments: Vec<Comment>,
@@ -225,6 +239,9 @@ pub enum Status {
     Working,
     Failed,
     Done,
+    /// Its snooze is over.
+    Returned,
+    Snoozed,
     Idle,
 }
 
@@ -233,8 +250,10 @@ impl Session {
         match (activity, self.unseen) {
             (Activity::NeedsApproval, _) => Status::NeedsApproval,
             (Activity::Working, _) => Status::Working,
+            (Activity::Idle, _) if self.snoozed_until.is_some() => Status::Snoozed,
             (Activity::Idle, Some(Outcome::Failed)) => Status::Failed,
             (Activity::Idle, Some(Outcome::Done)) => Status::Done,
+            (Activity::Idle, None) if self.returned => Status::Returned,
             (Activity::Idle, None) => Status::Idle,
         }
     }
@@ -308,6 +327,7 @@ impl Workspace {
             expanded: true,
             setup: String::new(),
             bots: HashMap::new(),
+            archive_expanded: false,
         });
         id
     }
@@ -373,6 +393,10 @@ impl Workspace {
                 started: false,
                 updated_at: now,
                 unseen: None,
+                archived: false,
+                snoozed_until: None,
+                returned: false,
+                kept_after: None,
                 comments: Vec::new(),
                 queue: Queue::default(),
             };
@@ -387,12 +411,12 @@ impl Workspace {
     /// Selects a session; seeing it settles how its last turn ended.
     pub fn select(&mut self, id: &str) {
         if let Some(session) = self.session_mut(id) {
-            session.unseen = None;
+            session.settle();
             self.selected = Some(id.to_owned());
         }
     }
 
-    /// Removes a session; its neighbour in the project is selected if it was.
+    /// Removes a session; its neighbour in the project's list is selected if it was.
     pub fn remove_session(&mut self, id: &str) {
         let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
             return;
@@ -400,7 +424,7 @@ impl Workspace {
         let removed = self.sessions.remove(index);
         if self.selected.as_deref() == Some(id) {
             let (newer, older) = self.sessions.split_at(index);
-            let same = |session: &&Session| session.project == removed.project;
+            let same = |session: &&Session| session.project == removed.project && !session.archived;
             let next = older
                 .iter()
                 .find(same)
@@ -523,6 +547,12 @@ mod tests {
         let middle = used_session(&mut workspace, &project, "middle");
         let new = used_session(&mut workspace, &project, "new");
         workspace.select(&middle);
+        workspace.session_mut(&old).unwrap().archived = true;
+        workspace.remove_session(&middle);
+        assert_eq!(workspace.selected.as_deref(), Some(new.as_str()));
+        workspace.session_mut(&old).unwrap().archived = false;
+        let middle = used_session(&mut workspace, &project, "middle");
+        workspace.sessions.swap(0, 1);
         workspace.remove_session(&middle);
         assert_eq!(workspace.selected.as_deref(), Some(old.as_str()));
         workspace.remove_session(&old);
@@ -637,6 +667,8 @@ mod tests {
         let json = r#"{"id":"a","project":"p","title":"T","bot":null,"model":null,"mode":"ask","conversation":"c","started":true,"updated_at":1,"unseen":null}"#;
         let session: Session = serde_json::from_str(json).unwrap();
         assert_eq!(session.place, Place::Folder);
+        assert!(!session.archived && !session.returned);
+        assert_eq!(session.snoozed_until, None);
     }
 
     #[test]

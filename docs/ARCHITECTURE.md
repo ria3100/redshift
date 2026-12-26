@@ -37,6 +37,14 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - The worktree is made at the first message, on a thread: names, `git worktree add`, then the project's setup command in the login shell with `REDSHIFT_PROJECT` set. Messages wait meanwhile. If it fails or is stopped, they go to the agent with the next message. One call to a small model names the branch and titles the session, in the language of the message; the title replaces only the one taken from that message. A session in the project's folder makes no such call.
 - A session that is deleted takes its worktree along. The question says how many files with changes that are not committed would be lost; changes made after it keep the worktree. A branch with commits always stays, and so does one the agent switched to. Commits on no branch are counted in the question.
 
+## Attention
+
+- `core/attention.rs` decides which sessions the user has something to do about, when a snooze ends and what is worth a notification. An approval or a question counts until it is answered; a turn that ended or a snooze that is over, until the user sees the session. The sidebar's list, ⌘J and the notifications all go by it.
+- An archived session keeps its conversation and worktree. A message to it, or its agent starting to work, takes it out. A session is not archived while its agent works or waits, or between two turns of its queue; a merged pull request is only a reason to suggest it.
+- A snoozed session is quiet: its turns end without a notification. An approval or a question ends the snooze. Times are kept as seconds since 1970; the clock is looked at every minute while a session is snoozed, at launch and when the app comes to the front, so a time that passed meanwhile is noticed.
+- A turn that ends is not told if the user stopped it, sees the session (it is selected, the app is in front and its window is open), or if the queue goes on.
+- `notify.rs` posts to macOS, one notification per session, and asks for permission at the first. It says the session's title, the project and what kind it is, never a command or the conversation. It is taken back when the session wants no attention any more. A build run by actions writes notifications to standard error instead.
+
 ## Changes
 
 - Every state is a Git tree: the files as they are, including new ones, are written to a tree through a temporary index, so the user's own index is not touched. A difference is always one between two trees.

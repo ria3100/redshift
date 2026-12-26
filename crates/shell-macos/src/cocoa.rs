@@ -13,8 +13,14 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSMenuItem, NSWindow};
-use objc2_foundation::{NSOperationQueue, NSString, NSTimer};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle,
+    NSMenuItem, NSWindow,
+};
+use objc2_foundation::{NSDate, NSOperationQueue, NSString, NSTimeZone, NSTimer};
+
+/// Width a time field gets beyond that of its first value, which may have fewer digits.
+const TIME_ROOM: f64 = 24.0;
 
 /// Menu item. Without a target, the action is sent along the responder chain.
 pub(crate) fn menu_item(
@@ -89,6 +95,55 @@ pub(crate) fn tell(mtm: MainThreadMarker, title: &str, message: &str) {
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(message));
     alert.runModal();
+}
+
+/// Asks for a time after `first`; times are seconds since 1970. Runs a nested event loop, so hold
+/// no borrow.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a date in seconds fits, and the rest of a second is dropped"
+)]
+pub(crate) fn ask_time(
+    mtm: MainThreadMarker,
+    title: &str,
+    button: &str,
+    first: i64,
+    suggested: i64,
+) -> Option<i64> {
+    let picker = NSDatePicker::new(mtm);
+    picker.setDatePickerStyle(NSDatePickerStyle::TextFieldAndStepper);
+    picker.setDatePickerElements(
+        NSDatePickerElementFlags::YearMonthDay | NSDatePickerElementFlags::HourMinute,
+    );
+    picker.setMinDate(Some(&date(first)));
+    picker.setDateValue(&date(suggested));
+    picker.sizeToFit();
+    let mut size = picker.frame().size;
+    size.width += TIME_ROOM;
+    picker.setFrameSize(size);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setAccessoryView(Some(&picker));
+    alert.addButtonWithTitle(&NSString::from_str(button));
+    let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
+    cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    alert.window().setInitialFirstResponder(Some(&picker));
+    (alert.runModal() == NSAlertFirstButtonReturn)
+        .then(|| picker.dateValue().timeIntervalSince1970() as i64)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "seconds since 1970 are far below 2^52"
+)]
+fn date(seconds: i64) -> Retained<NSDate> {
+    NSDate::dateWithTimeIntervalSince1970(seconds as f64)
+}
+
+/// Seconds that local time is ahead of UTC at a time.
+pub(crate) fn time_offset(at: i64) -> i64 {
+    let offset = NSTimeZone::localTimeZone().secondsFromGMTForDate(&date(at));
+    i64::try_from(offset).unwrap_or_default()
 }
 
 /// Asks before something irreversible: Return and Esc cancel, and the button that goes on has no

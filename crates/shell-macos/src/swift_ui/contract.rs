@@ -273,6 +273,8 @@ contract! {
         branch: Option<String>,
         /// Seconds since 1970.
         updated_at: f64,
+        /// Seconds since 1970.
+        snoozed_until: Option<f64>,
         agent: String,
         bot: Option<BotItem>,
     }
@@ -287,6 +289,8 @@ contract! {
         /// The command that prepares a new worktree.
         setup: String,
         sessions: Vec<SessionItem>,
+        archived: Vec<SessionItem>,
+        archive_expanded: bool,
     }
 
     struct SidebarSnapshot {
@@ -297,6 +301,8 @@ contract! {
         bot_sheet: Option<BotSheet>,
         bot_saved: Option<BotSaved>,
         projects: Vec<ProjectItem>,
+        /// The sessions the user has something to do about, by ID; they are in `projects` too.
+        attention: Vec<String>,
         selected: Option<String>,
     }
 
@@ -341,6 +347,11 @@ contract! {
         models: Vec<ModelItem>,
         /// `None` when there is nothing to publish from.
         publish: Option<PublishItem>,
+        archived: bool,
+        /// Seconds since 1970.
+        snoozed_until: Option<f64>,
+        /// The merged pull request that is a reason to archive the session.
+        merged: Option<u32>,
     }
 
     struct WorkEntry {
@@ -513,7 +524,9 @@ contract! {
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum SessionStatus { NeedsApproval, Working, Failed, Done, Idle }
+    enum SessionStatus { NeedsApproval, Working, Failed, Done, Returned, Snoozed, Idle }
+
+    enum SnoozeUntil { Hour, Tomorrow, NextWeek, Choose }
 
     enum PullState { Draft, Open, Merged, Closed }
 
@@ -578,6 +591,12 @@ contract! {
         /// In the current project without `project`.
         NewSession { project: Option<String>, bot: Option<String>, in_folder: bool },
         DeleteSession { session: String },
+        SetArchived { session: String, on: bool },
+        SetArchiveExpanded { project: String, on: bool },
+        /// Keeps the session in the list although its pull request is merged.
+        KeepSession { session: String, pull: u32 },
+        Snooze { session: String, until: SnoozeUntil },
+        EndSnooze { session: String },
         /// A new bot without `id`.
         SaveBot { id: Option<String>, name: String, instructions: String, symbol: String, tint: BotTint },
         DeleteBot { bot: String },

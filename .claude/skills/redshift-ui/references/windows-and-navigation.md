@@ -17,7 +17,7 @@
 
 It follows the sidebar of Noctis: plain headers, rows set apart by spacing only, no lines, one quiet row to add.
 
-- From the top: search, Bots, then the projects, 24pt apart. The search field stays while the rest scrolls.
+- From the top: search, Bots, Needs Attention, then the projects, 24pt apart. The search field stays while the rest scrolls.
 - **Bots** are cards with symbol and name. A click starts a session with that bot in the current project; editing and
   deleting are in the context menu. A bot's color is one of five, the only free color in the app.
 - **Bots of the project** come first, with a small folder in the corner; they hide a bot of the app with the same name.
@@ -28,6 +28,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   has no key; Esc cancels.
 - The bot editor asks where a new bot is available: in all projects, or in this one, which makes a file. It stays open
   with the reason when the file cannot be written.
+- **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
+  that ask something, then failed, done and not seen, and back from a snooze. Without any, there is no header; it is
+  hidden while searching. ⌘J goes through it in its order.
+- **Archived** is a folded list at the end of a project, there only if it has sessions. A search looks into it too.
+- **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen
+  in an alert with a date field.
+- Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply.
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
   number of sessions shows only while collapsed. Full path as the tooltip.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
@@ -35,7 +42,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   It is the start of the first message until the agent that names the branch gives a better one; a session without a
   worktree of its own keeps it.
 - State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
-  mark (failed), green check mark (done and not seen yet). Each has a label.
+  mark (failed), green check mark (done and not seen yet), accent clock (the snooze is over). Each has a label.
 - Each project ends with a quiet New Session row (24pt).
 - Text on the glass in the secondary color uses `.materialInk()`.
 
@@ -75,7 +82,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
   is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
   scrolls after four. On hold, it says so and has a Resume button, also in the Session menu.
-- "Next → ⌘J" over the composer appears while other sessions wait for the user.
+- "Next → ⌘J" over the composer appears while other sessions need attention.
+- One line over the composer says that the session is archived or snoozed, with a button that ends it, or that its pull
+  request is merged, with Archive and a cross that keeps it in the list for good.
 
 ## 4. Changes (`Changes.swift`)
 

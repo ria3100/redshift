@@ -1,0 +1,26 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+attention-title = 対応待ち
+attention-archive = セッションを片付ける
+attention-unarchive = 片付け済みから戻す
+attention-archived = 片付け済み
+attention-archived-note = 片付け済み。メッセージを送ると元に戻る
+attention-merged = #{ $number } はマージ済み
+attention-merged-archive = 片付ける
+attention-merged-keep = 一覧に残す
+attention-snooze = スヌーズ
+attention-snooze-hour = 1時間後まで
+attention-snooze-tomorrow = 明日の 9:00 まで
+attention-snooze-week = 次の月曜の 9:00 まで
+attention-snooze-choose = 日時を指定…
+attention-snooze-end = スヌーズを解除
+attention-snoozed-until = { $time } までスヌーズ
+attention-returned = スヌーズ終了
+attention-choose-title = いつまでスヌーズする？
+attention-choose-button = スヌーズ
+attention-notify-approval = 許可待ち
+attention-notify-question = 質問あり
+attention-notify-done = 完了
+attention-notify-failed = 失敗

@@ -172,3 +172,13 @@ func age(since then: Double, now: Date) -> String {
     default: return L10n.timeDays(count: minutes / 1440)
     }
 }
+
+/// A time with its day: "Tomorrow at 9:00", or with the date when it is further away.
+func shortTime(_ seconds: Double, in context: Formatter.Context = .standalone) -> String {
+    let formatter = DateFormatter()
+    formatter.formattingContext = context
+    formatter.dateStyle = .short
+    formatter.timeStyle = .short
+    formatter.doesRelativeDateFormatting = true
+    return formatter.string(from: Date(timeIntervalSince1970: seconds))
+}

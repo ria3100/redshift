@@ -7,22 +7,23 @@
 use std::cell::OnceCell;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
     NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor,
     NSGlassEffectView, NSMenuItem, NSSplitView, NSSplitViewController, NSSplitViewItem, NSView,
-    NSViewController, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
 use crate::cocoa::{confirm, keep_when_closed};
-use crate::controller;
+use crate::controller::{self, attention};
 use crate::publish::Step;
 use crate::swift_ui::Action;
+use crate::swift_ui::contract::SnoozeUntil;
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -64,7 +65,8 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             controller::load();
-            open_window(self.mtm());
+            crate::notify::start();
+            open_window(self);
             if !crate::debug::reads_actions() {
                 NSApplication::sharedApplication(self.mtm()).activate();
             }
@@ -99,6 +101,13 @@ define_class!(
             }
             controller::shut_down();
             NSApplicationTerminateReply::TerminateNow
+        }
+    }
+
+    unsafe impl NSWindowDelegate for AppDelegate {
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _notification: &NSNotification) {
+            controller::window_came_forward();
         }
     }
 
@@ -182,6 +191,39 @@ define_class!(
             }
         }
 
+        #[unsafe(method(archiveSession:))]
+        fn archive_session(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| {
+                let on = !attention::is_archived(&session);
+                Action::SetArchived { session, on }
+            });
+        }
+
+        #[unsafe(method(snoozeForHour:))]
+        fn snooze_for_hour(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::Hour });
+        }
+
+        #[unsafe(method(snoozeUntilTomorrow:))]
+        fn snooze_until_tomorrow(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::Tomorrow });
+        }
+
+        #[unsafe(method(snoozeUntilNextWeek:))]
+        fn snooze_until_next_week(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::NextWeek });
+        }
+
+        #[unsafe(method(snoozeUntilChosen:))]
+        fn snooze_until_chosen(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::Choose });
+        }
+
+        #[unsafe(method(endSnooze:))]
+        fn end_snooze(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::EndSnooze { session });
+        }
+
         #[unsafe(method(toggleSessionSidebar:))]
         fn toggle_session_sidebar(&self, _sender: Option<&AnyObject>) {
             toggle_sidebar();
@@ -205,6 +247,18 @@ define_class!(
                 selected.is_some_and(|session| controller::is_working(&session))
             } else if action == Some(sel!(resumeQueue:)) {
                 selected.is_some_and(|session| controller::has_queue_on_hold(&session))
+            } else if action == Some(sel!(archiveSession:)) {
+                let archived = selected.as_deref().is_some_and(attention::is_archived);
+                item.setTitle(&NSString::from_str(&if archived {
+                    tr!("attention-unarchive")
+                } else {
+                    tr!("attention-archive")
+                }));
+                archived || selected.as_deref().is_some_and(attention::can_archive)
+            } else if snoozes(action) {
+                selected.as_deref().is_some_and(attention::can_snooze)
+            } else if action == Some(sel!(endSnooze:)) {
+                selected.as_deref().is_some_and(attention::is_snoozed)
             } else if action == Some(sel!(deleteSession:)) || action == Some(sel!(attachFiles:)) {
                 selected.is_some()
             } else if let Some(step) = action.and_then(step_of) {
@@ -215,6 +269,17 @@ define_class!(
         }
     }
 );
+
+fn snoozes(action: Option<Sel>) -> bool {
+    [
+        sel!(snoozeForHour:),
+        sel!(snoozeUntilTomorrow:),
+        sel!(snoozeUntilNextWeek:),
+        sel!(snoozeUntilChosen:),
+    ]
+    .into_iter()
+    .any(|selector| action == Some(selector))
+}
 
 /// What a menu item does about the branch.
 fn step_of(action: Sel) -> Option<Step> {
@@ -259,7 +324,8 @@ impl AppDelegate {
     }
 }
 
-fn open_window(mtm: MainThreadMarker) {
+fn open_window(delegate: &AppDelegate) {
+    let mtm = delegate.mtm();
     let Some(columns) = controller::make_screens() else {
         eprintln!("redshift: the window's screens could not be made");
         return;
@@ -280,6 +346,7 @@ fn open_window(mtm: MainThreadMarker) {
         )
     };
     keep_when_closed(&window);
+    window.setDelegate(Some(ProtocolObject::from_ref(delegate)));
     window.setTitle(&NSString::from_str(APP_NAME));
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setTitlebarAppearsTransparent(true);
@@ -378,6 +445,27 @@ fn show_window() {
             }
         }
     });
+}
+
+/// The user can see the window.
+pub(crate) fn is_in_view() -> bool {
+    MAIN_WINDOW.with(|main| {
+        main.get().is_some_and(|main| {
+            let window = &main.window;
+            NSApplication::sharedApplication(window.mtm()).isActive()
+                && window.isVisible()
+                && !window.isMiniaturized()
+        })
+    })
+}
+
+/// Shows a session because its notification was clicked.
+pub(crate) fn open_session(session: String) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).activate();
+    }
+    show_window();
+    controller::perform(Action::SelectSession { session });
 }
 
 pub(crate) fn toggle_sidebar() {

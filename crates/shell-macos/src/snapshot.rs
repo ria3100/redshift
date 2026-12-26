@@ -15,7 +15,7 @@ use redshift_core::queue::Queued;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
 use redshift_core::workspace::{
-    Bot, Comment, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
+    Activity, Bot, Comment, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
 
@@ -76,9 +76,17 @@ pub(crate) fn sidebar(
                 .map(|question| visible(first_line(&question.text)).into_owned()),
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
+            snoozed_until: session.snoozed_until.map(seconds),
             agent: AGENT_NAME.to_owned(),
             bot: bot_of(workspace, session),
         }
+    };
+    let sessions = |project: &Project, archived: bool| -> Vec<SessionItem> {
+        workspace
+            .sessions_of(&project.id)
+            .filter(|session| session.archived == archived)
+            .map(session_item)
+            .collect()
     };
     SidebarSnapshot {
         bots: workspace
@@ -103,14 +111,22 @@ pub(crate) fn sidebar(
                 path: with_tilde(&project.path),
                 expanded: project.expanded,
                 setup: project.setup.clone(),
-                sessions: workspace
-                    .sessions_of(&project.id)
-                    .map(session_item)
-                    .collect(),
+                sessions: sessions(project, false),
+                archived: sessions(project, true),
+                archive_expanded: project.archive_expanded,
             })
+            .collect(),
+        attention: workspace
+            .attention(|id| activity_of(lives, id))
+            .iter()
+            .map(|session| session.id.clone())
             .collect(),
         selected: workspace.selected.clone(),
     }
+}
+
+pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activity {
+    lives.get(session).map_or_default(Live::activity)
 }
 
 /// The chat with all of its rows (`keep` is 0).
@@ -126,10 +142,9 @@ pub(crate) fn chat(
         .and_then(|id| workspace.session(id));
     let live = session.and_then(|session| lives.get(&session.id));
     let others_waiting = workspace
-        .sessions
+        .attention(|id| activity_of(lives, id))
         .iter()
         .filter(|other| session.is_none_or(|session| session.id != other.id))
-        .filter(|other| lives.get(&other.id).is_some_and(Live::needs_user))
         .count();
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
@@ -295,6 +310,14 @@ fn header(
         publish: live
             .filter(|_| session.place != Place::NewWorktree)
             .and_then(|live| publish_item(&live.publish)),
+        archived: session.archived,
+        snoozed_until: session.snoozed_until.map(seconds),
+        merged: live
+            .filter(|live| session.can_be_archived(live.activity()))
+            .and_then(|live| live.publish.pull.as_ref())
+            .filter(|pull| pull.state == publish::PullState::Merged)
+            .map(|pull| pull.number)
+            .filter(|number| session.kept_after != Some(*number)),
     })
 }
 
@@ -664,6 +687,8 @@ fn status(status: Status) -> SessionStatus {
         Status::Working => SessionStatus::Working,
         Status::Failed => SessionStatus::Failed,
         Status::Done => SessionStatus::Done,
+        Status::Returned => SessionStatus::Returned,
+        Status::Snoozed => SessionStatus::Snoozed,
         Status::Idle => SessionStatus::Idle,
     }
 }
