@@ -8,6 +8,8 @@
 //! State is borrowed only inside [`with`]; nothing in there opens a nested event loop or calls
 //! into Swift (snapshots are queued).
 
+pub(crate) mod bots;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -29,11 +31,12 @@ use redshift_core::store::Store;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice, Timeline, Tool, ToolStatus};
 use redshift_core::workspace::{
-    Activity, Bot, Comment, Mode, Outcome, Place, Side, Tint, Workspace, Worktree, message_with,
-    title_of,
+    Activity, Bot, Comment, Mode, Outcome, Place, Side, Tint, Worker, Workspace, Worktree,
+    message_with, title_of,
 };
 use redshift_git::{Destination, Known, Left};
 
+use self::bots::ProjectBots;
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::changes::{Changes, Compare, Loaded};
 use crate::cocoa::{after, confirm, on_main, tell};
@@ -41,8 +44,8 @@ use crate::process::{Process, Report, Spawn, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
-    AgentMode, BotTint, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot,
-    Completing, CompletionList, Decision, LineSide, Panels, QuestionAnswer, SidebarSnapshot,
+    AgentMode, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
+    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SidebarSnapshot,
 };
 use crate::swift_ui::{Action, SwiftView, make_changes_view, make_chat_view, make_sidebar_view};
 use crate::work::{self, Preparation, Prepared, Preparing};
@@ -186,6 +189,7 @@ struct State {
     commands: HashMap<PathBuf, Vec<Command>>,
     next_serial: u64,
     sidebar_shown: bool,
+    project_bots: ProjectBots,
     changes: Changes,
     /// The changes panel does not show what there is.
     changes_differ: bool,
@@ -243,6 +247,7 @@ pub(crate) fn load() {
         commands: HashMap::new(),
         next_serial: 0,
         sidebar_shown: true,
+        project_bots: ProjectBots::default(),
         changes: Changes::default(),
         changes_differ: false,
         publish_of: None,
@@ -252,6 +257,7 @@ pub(crate) fn load() {
         state.open(&selected);
     }
     state.read_branches();
+    state.read_bots();
     STATE.set(Some(state));
     watch_pull();
 }
@@ -351,6 +357,7 @@ pub(crate) fn activated() {
         }
         state.read_branches();
         state.read_changes();
+        state.read_bots();
         if let Some(selected) = state.workspace.selected.clone() {
             state.publish_of = Some(selected.clone());
             state.read_publish(&selected);
@@ -468,6 +475,8 @@ pub(crate) fn perform(action: Action) {
         Action::RemoveProject { project } => remove_project(&project),
         Action::DeleteSession { session } => delete_session(&session),
         Action::DeleteBot { bot } => delete_bot(&bot),
+        Action::DeleteProjectBot { project, file } => bots::delete(&project, &file),
+        Action::RevealProjectBot { project, file } => bots::reveal(&project, &file),
         Action::RevealProject { project } => {
             let path = with(|state| Some(state.workspace.project(&project)?.path.clone()));
             if let Some(path) = path.flatten() {
@@ -730,7 +739,7 @@ impl State {
                 project,
                 bot,
                 in_folder,
-            } => self.new_session(project.as_deref(), bot.as_deref(), place(in_folder)),
+            } => self.new_session(project.as_deref(), bot.map(Worker::Bot), place(in_folder)),
             Action::SaveBot {
                 id,
                 name,
@@ -745,16 +754,15 @@ impl State {
                         name: name.to_owned(),
                         instructions: instructions.trim().to_owned(),
                         symbol,
-                        tint: match tint {
-                            BotTint::Green => Tint::Green,
-                            BotTint::Orange => Tint::Orange,
-                            BotTint::Yellow => Tint::Yellow,
-                            BotTint::Blue => Tint::Blue,
-                            BotTint::Purple => Tint::Purple,
-                        },
+                        tint: bots::tint_of(&tint),
                     });
                 }
             }
+            action @ (Action::UseProjectBot { .. }
+            | Action::AgreeToBot { .. }
+            | Action::CloseBotSheet { .. }
+            | Action::EditProjectBot { .. }
+            | Action::SaveProjectBot { .. }) => self.project_bot(action),
             Action::Stop { session } => self.stop(&session),
             Action::OpenWork { session, row, on } => {
                 self.open_work(&session, usize::try_from(row).unwrap_or_default(), on);
@@ -975,12 +983,12 @@ impl State {
         }
     }
 
-    fn new_session(&mut self, project: Option<&str>, bot: Option<&str>, place: Place) {
+    fn new_session(&mut self, project: Option<&str>, worker: Option<Worker>, place: Place) {
         let project = project
             .map(str::to_owned)
             .or_else(|| self.workspace.current_project().map(|p| p.id.clone()));
         if let Some(project) = project {
-            self.workspace.new_session(&project, bot, place, now());
+            self.workspace.new_session(&project, worker, place, now());
             self.open_selected();
         }
     }
@@ -1622,7 +1630,7 @@ impl State {
             .folder_of(entry)
             .ok_or_else(gone)?
             .to_path_buf();
-        let bot = entry.bot.as_deref().and_then(|id| self.workspace.bot(id));
+        let bot = self.workspace.bot_of(entry);
         let launch = Launch {
             conversation: entry.conversation.clone(),
             resume: entry.started,
@@ -1896,6 +1904,7 @@ impl State {
         if self.workspace.selected.as_deref() == Some(session) {
             self.read_changes();
         }
+        self.read_bots();
         self.read_publish(session);
         self.save_items(session);
         self.save_workspace();
@@ -1917,6 +1926,7 @@ impl State {
 
     /// Shows the changes of the session that is selected now, and how far they have come.
     fn follow_selection(&mut self) {
+        self.follow_project();
         if self.publish_of != self.workspace.selected {
             self.publish_of.clone_from(&self.workspace.selected);
             if let Some(selected) = self.workspace.selected.clone() {
@@ -2032,7 +2042,12 @@ impl State {
     }
 
     fn sidebar(&self) -> SidebarSnapshot {
-        snapshot::sidebar(&self.workspace, &self.lives, &self.branches)
+        snapshot::sidebar(
+            &self.workspace,
+            &self.lives,
+            &self.branches,
+            &self.project_bots,
+        )
     }
 
     fn chat(&self) -> ChatSnapshot {

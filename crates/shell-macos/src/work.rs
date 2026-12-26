@@ -46,7 +46,7 @@ pub(crate) fn repository(folder: &Path) -> Option<Repository> {
     ))
 }
 
-fn spawn(work: impl FnOnce() + Send + 'static) {
+pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) {
     if let Err(error) = std::thread::Builder::new()
         .name("session-work".into())
         .spawn(work)

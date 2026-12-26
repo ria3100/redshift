@@ -8,26 +8,29 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use redshift_agent::{Approval, Command, Inquiry, claude, tool};
+use redshift_core::bot_file::same_name;
 use redshift_core::completion::rank;
 use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::queue::Queued;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
 use redshift_core::workspace::{
-    Bot, Comment, Mode, Place, Session, Side, Status, Tint, Workspace, monogram,
+    Bot, Comment, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
 
+use crate::bots::Found;
 use crate::changes::Changes;
+use crate::controller::bots::{ProjectBots, Sheet, look_of};
 use crate::controller::{Live, Opened};
 use crate::publish::{self, Publish};
 use crate::swift_ui::contract::{
     AgentMode, ApprovalItem, AttachmentItem, BotItem, BotTint, ChangeCounts, ChangesSnapshot,
     ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem,
     CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide,
-    ModelItem, Panels, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem,
-    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SidebarSnapshot,
-    WorkEntry, WorkKind, WorkResult, WorkStatus,
+    ModelItem, Panels, ProjectBotItem, ProjectItem, PublishItem, PullItem, PullState, QuestionItem,
+    QueuedItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
+    SidebarSnapshot, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -49,7 +52,16 @@ pub(crate) fn sidebar(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     branches: &Branches,
+    project_bots: &ProjectBots,
 ) -> SidebarSnapshot {
+    let project = workspace.current_project();
+    let found = project_bots.of(project);
+    let is_hidden = |bot: &Bot| {
+        found
+            .iter()
+            .filter_map(|other| other.bot.as_ref().ok())
+            .any(|other| same_name(&other.name, &bot.name))
+    };
     let session_item = |session: &Session| {
         let live = lives.get(&session.id);
         SessionItem {
@@ -69,7 +81,18 @@ pub(crate) fn sidebar(
         }
     };
     SidebarSnapshot {
-        bots: workspace.bots.iter().map(bot).collect(),
+        bots: workspace
+            .bots
+            .iter()
+            .filter(|bot| !is_hidden(bot))
+            .map(bot)
+            .collect(),
+        project: project.map(|project| project.id.clone()),
+        project_bots: project.map_or_else(Vec::new, |project| {
+            found.iter().map(|bot| project_bot(project, bot)).collect()
+        }),
+        bot_sheet: project_bots.sheet.as_ref().map(Sheet::item),
+        bot_saved: project_bots.saved.clone(),
         projects: workspace
             .projects
             .iter()
@@ -646,14 +669,38 @@ fn status(status: Status) -> SessionStatus {
 }
 
 fn bot_of(workspace: &Workspace, session: &Session) -> Option<BotItem> {
-    session
-        .bot
-        .as_deref()
-        .and_then(|id| workspace.bot(id))
-        .map(bot)
+    // The screens need no instructions of it.
+    workspace.bot_of(session).map(|found| BotItem {
+        instructions: String::new(),
+        ..bot(found)
+    })
 }
 
-fn bot(bot: &Bot) -> BotItem {
+fn project_bot(project: &Project, found: &Found) -> ProjectBotItem {
+    let (name, description, problem) = match &found.bot {
+        Ok(bot) => (bot.name.clone(), bot.description.clone(), None),
+        Err(problem) => (
+            visible(&found.file).into_owned(),
+            String::new(),
+            Some(problem.text()),
+        ),
+    };
+    let look = look_of(project, &found.file);
+    ProjectBotItem {
+        file: found.file.clone(),
+        bot: bot(&Bot {
+            id: found.file.clone(),
+            name,
+            instructions: String::new(),
+            symbol: look.symbol,
+            tint: look.tint,
+        }),
+        description,
+        problem,
+    }
+}
+
+pub(crate) fn bot(bot: &Bot) -> BotItem {
     BotItem {
         id: bot.id.clone(),
         name: bot.name.clone(),

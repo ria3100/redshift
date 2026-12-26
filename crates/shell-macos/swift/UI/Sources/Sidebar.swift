@@ -7,6 +7,7 @@ import SwiftUI
 
 private let botCellMin: CGFloat = 68
 private let botSymbolSize: CGFloat = 20
+private let originSize: CGFloat = 9
 /// Where icons and names start in every row.
 private let rowLeading: CGFloat = 10
 private let headerHeight: CGFloat = 28
@@ -26,6 +27,12 @@ final class SidebarModel {
     var setup: SetupDraft?
 
     init(_ snapshot: SidebarSnapshot) { self.snapshot = snapshot }
+
+    /// The project new sessions go to.
+    var project: ProjectItem? { snapshot.projects.first { $0.id == snapshot.project } }
+
+    /// The bot that waits for the user to agree.
+    var agreement: BotSheet? { snapshot.botSheet.flatMap { $0.purpose == .edit ? nil : $0 } }
 
     /// While searching, only projects with matching sessions, all of them open.
     var projects: [ProjectItem] {
@@ -64,10 +71,25 @@ struct SidebarScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
         .sheet(item: $model.editor) { draft in
-            BotEditor(draft: draft) { rust.send($0) }
+            BotEditor(draft: draft, model: model) { rust.send($0) }
+        }
+        .sheet(item: agreement) { sheet in
+            BotAgreement(sheet: sheet, project: model.project?.name ?? "") { rust.send($0) }
+        }
+        .onChange(of: model.snapshot.botSheet?.id) {
+            guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }
+            model.editor = BotDraft(sheet)
+            rust.send(.closeBotSheet(sheet: sheet.id))
         }
         .sheet(item: $model.setup) { draft in
             SetupEditor(draft: draft) { rust.send($0) }
+        }
+    }
+
+    private var agreement: Binding<BotSheet?> {
+        let sheet = model.agreement
+        return Binding { sheet } set: { new in
+            if new == nil, let sheet { rust.send(.closeBotSheet(sheet: sheet.id)) }
         }
     }
 
@@ -98,6 +120,7 @@ struct SidebarScreen: View {
                 IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: botCellMin), spacing: Spacing.small)], spacing: Spacing.small) {
+                ForEach(model.snapshot.projectBots, id: \.file) { projectCell($0) }
                 ForEach(model.snapshot.bots, id: \.id) { bot in
                     BotCell(bot: bot) { rust.send(.newSession(project: nil, bot: bot.id, inFolder: false)) }
                         .disabled(model.snapshot.projects.isEmpty)
@@ -107,6 +130,23 @@ struct SidebarScreen: View {
                             Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteBot(bot: bot.id)) }
                         }
                 }
+            }
+        }
+    }
+
+    private func projectCell(_ item: ProjectBotItem) -> some View {
+        let project = model.snapshot.project ?? ""
+        return BotCell(bot: item.bot, origin: item) {
+            rust.send(.useProjectBot(project: project, file: item.file))
+        }
+        .contextMenu {
+            if item.problem == nil {
+                Button(L10n.botsEdit) { rust.send(.editProjectBot(project: project, file: item.file)) }
+            }
+            Button(L10n.botsReveal) { rust.send(.revealProjectBot(project: project, file: item.file)) }
+            if item.problem == nil {
+                Divider()
+                Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteProjectBot(project: project, file: item.file)) }
             }
         }
     }
@@ -144,16 +184,19 @@ struct SidebarScreen: View {
 
 private struct BotCell: View {
     let bot: BotItem
+    /// Where a bot of the project comes from.
+    var origin: ProjectBotItem?
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         let shape = RoundedRectangle.rounded(Radius.panel)
+        let isUsable = origin?.problem == nil
         Button(action: action) {
             VStack(spacing: Spacing.small) {
-                Image(systemName: bot.symbol)
+                Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
                     .font(.system(size: botSymbolSize, weight: .medium))
-                    .foregroundStyle(bot.tint.color)
+                    .foregroundStyle(isUsable ? bot.tint.color : ColorRole.secondaryText)
                     .frame(height: Sizing.control)
                 Text(bot.name)
                     .textRole(.caption)
@@ -163,14 +206,33 @@ private struct BotCell: View {
             .padding(.horizontal, Spacing.small)
             .padding(.vertical, Spacing.standard)
             .frame(maxWidth: .infinity)
-            .background(hovered ? Fill.selected : Fill.hover, in: shape)
+            .background(hovered && isUsable ? Fill.selected : Fill.hover, in: shape)
+            .overlay(alignment: .topTrailing) {
+                if origin != nil {
+                    Image(systemName: "folder")
+                        .font(.system(size: originSize))
+                        .foregroundStyle(ColorRole.secondaryText)
+                        .padding(Spacing.small)
+                }
+            }
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .disabled(!isUsable)
         .onHover { hovered = $0 }
         .animation(.hover, value: hovered)
-        .help(L10n.botsStart(name: bot.name))
-        .accessibilityLabel(L10n.botsStart(name: bot.name))
+        .help(tooltip)
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        guard let origin else { return L10n.botsStart(name: bot.name) }
+        return origin.problem.map { L10n.botsUnusable(file: bot.name, reason: $0) } ?? L10n.botsStartProject(name: bot.name)
+    }
+
+    private var tooltip: String {
+        guard let origin, origin.problem == nil, !origin.description.isEmpty else { return label }
+        return label + "\n" + origin.description
     }
 }
 

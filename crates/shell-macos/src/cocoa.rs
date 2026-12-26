@@ -6,6 +6,8 @@
 //! given the argument types and AppKit guarantees.
 
 use std::cell::Cell;
+use std::ffi::c_void;
+use std::fmt::Write as _;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -64,6 +66,21 @@ pub(crate) fn on_main(work: impl FnOnce() + Send + 'static) {
     });
     // SAFETY: The main queue runs the block once on the main thread; the closure is Send.
     unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
+}
+
+/// The SHA-256 of `bytes` in hexadecimal.
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    unsafe extern "C" {
+        fn CC_SHA256(data: *const c_void, length: u32, digest: *mut u8) -> *mut u8;
+    }
+    let mut digest = [0; 32];
+    let length = u32::try_from(bytes.len()).expect("less than 4 GB is hashed");
+    // SAFETY: It reads `length` bytes of `bytes` and writes the 32 bytes of a digest.
+    unsafe { CC_SHA256(bytes.as_ptr().cast(), length, digest.as_mut_ptr()) };
+    digest.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// Says something the user has to know. Runs a nested event loop, so hold no borrow.

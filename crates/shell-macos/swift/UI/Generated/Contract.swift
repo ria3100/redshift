@@ -22,6 +22,52 @@ nonisolated public struct BotItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct ProjectBotItem: Codable, Hashable, Sendable {
+    public var file: String
+    public var bot: BotItem
+    public var description: String
+    public var problem: String?
+
+    public init(file: String, bot: BotItem, description: String, problem: String?) {
+        self.file = file
+        self.bot = bot
+        self.description = description
+        self.problem = problem
+    }
+}
+
+nonisolated public struct BotSheet: Codable, Hashable, Sendable {
+    public var id: String
+    public var purpose: BotSheetPurpose
+    public var project: String
+    public var file: String
+    public var path: String
+    public var mark: String
+    public var bot: BotItem
+    public var description: String
+
+    public init(id: String, purpose: BotSheetPurpose, project: String, file: String, path: String, mark: String, bot: BotItem, description: String) {
+        self.id = id
+        self.purpose = purpose
+        self.project = project
+        self.file = file
+        self.path = path
+        self.mark = mark
+        self.bot = bot
+        self.description = description
+    }
+}
+
+nonisolated public struct BotSaved: Codable, Hashable, Sendable {
+    public var draft: String
+    public var problem: String?
+
+    public init(draft: String, problem: String?) {
+        self.draft = draft
+        self.problem = problem
+    }
+}
+
 nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
@@ -68,11 +114,19 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
 
 nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var bots: [BotItem]
+    public var project: String?
+    public var projectBots: [ProjectBotItem]
+    public var botSheet: BotSheet?
+    public var botSaved: BotSaved?
     public var projects: [ProjectItem]
     public var selected: String?
 
-    public init(bots: [BotItem], projects: [ProjectItem], selected: String?) {
+    public init(bots: [BotItem], project: String?, projectBots: [ProjectBotItem], botSheet: BotSheet?, botSaved: BotSaved?, projects: [ProjectItem], selected: String?) {
         self.bots = bots
+        self.project = project
+        self.projectBots = projectBots
+        self.botSheet = botSheet
+        self.botSaved = botSaved
         self.projects = projects
         self.selected = selected
     }
@@ -425,6 +479,42 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
         self.state = state
         self.files = files
         self.comments = comments
+    }
+}
+
+nonisolated public enum BotSheetPurpose: Codable, Hashable, Sendable {
+    case agree
+    case agreeAgain
+    case edit
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "agree":
+            self = .agree
+        case "agreeAgain":
+            self = .agreeAgain
+        case "edit":
+            self = .edit
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .agree:
+            try container.encode("agree", forKey: .type)
+        case .agreeAgain:
+            try container.encode("agreeAgain", forKey: .type)
+        case .edit:
+            try container.encode("edit", forKey: .type)
+        }
     }
 }
 
@@ -1181,6 +1271,13 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case deleteSession(session: String)
     case saveBot(id: String?, name: String, instructions: String, symbol: String, tint: BotTint)
     case deleteBot(bot: String)
+    case useProjectBot(project: String, file: String)
+    case agreeToBot(sheet: String)
+    case closeBotSheet(sheet: String)
+    case editProjectBot(project: String, file: String)
+    case saveProjectBot(draft: String, project: String, file: String?, mark: String?, name: String, description: String, instructions: String, symbol: String, tint: BotTint)
+    case deleteProjectBot(project: String, file: String)
+    case revealProjectBot(project: String, file: String)
     case send(session: String, text: String)
     case queue(session: String, text: String)
     case sendQueued(session: String, id: String)
@@ -1216,7 +1313,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case toggleSidebar
 
     private enum CodingKeys: String, CodingKey {
-        case type, answers, approval, bot, command, data, decision, first, full, id, inFolder, inquiry, instructions, last, mode, model, name, of, on, path, paths, project, row, scope, session, side, symbol, text, tint, tool
+        case type, answers, approval, bot, command, data, decision, description, draft, file, first, full, id, inFolder, inquiry, instructions, last, mark, mode, model, name, of, on, path, paths, project, row, scope, session, sheet, side, symbol, text, tint, tool
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1240,6 +1337,20 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .saveBot(id: try container.decodeIfPresent(String.self, forKey: .id), name: try container.decode(String.self, forKey: .name), instructions: try container.decode(String.self, forKey: .instructions), symbol: try container.decode(String.self, forKey: .symbol), tint: try container.decode(BotTint.self, forKey: .tint))
         case "deleteBot":
             self = .deleteBot(bot: try container.decode(String.self, forKey: .bot))
+        case "useProjectBot":
+            self = .useProjectBot(project: try container.decode(String.self, forKey: .project), file: try container.decode(String.self, forKey: .file))
+        case "agreeToBot":
+            self = .agreeToBot(sheet: try container.decode(String.self, forKey: .sheet))
+        case "closeBotSheet":
+            self = .closeBotSheet(sheet: try container.decode(String.self, forKey: .sheet))
+        case "editProjectBot":
+            self = .editProjectBot(project: try container.decode(String.self, forKey: .project), file: try container.decode(String.self, forKey: .file))
+        case "saveProjectBot":
+            self = .saveProjectBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decode(String.self, forKey: .project), file: try container.decodeIfPresent(String.self, forKey: .file), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), description: try container.decode(String.self, forKey: .description), instructions: try container.decode(String.self, forKey: .instructions), symbol: try container.decode(String.self, forKey: .symbol), tint: try container.decode(BotTint.self, forKey: .tint))
+        case "deleteProjectBot":
+            self = .deleteProjectBot(project: try container.decode(String.self, forKey: .project), file: try container.decode(String.self, forKey: .file))
+        case "revealProjectBot":
+            self = .revealProjectBot(project: try container.decode(String.self, forKey: .project), file: try container.decode(String.self, forKey: .file))
         case "send":
             self = .send(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text))
         case "queue":
@@ -1347,6 +1458,39 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .deleteBot(bot):
             try container.encode("deleteBot", forKey: .type)
             try container.encode(bot, forKey: .bot)
+        case let .useProjectBot(project, file):
+            try container.encode("useProjectBot", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(file, forKey: .file)
+        case let .agreeToBot(sheet):
+            try container.encode("agreeToBot", forKey: .type)
+            try container.encode(sheet, forKey: .sheet)
+        case let .closeBotSheet(sheet):
+            try container.encode("closeBotSheet", forKey: .type)
+            try container.encode(sheet, forKey: .sheet)
+        case let .editProjectBot(project, file):
+            try container.encode("editProjectBot", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(file, forKey: .file)
+        case let .saveProjectBot(draft, project, file, mark, name, description, instructions, symbol, tint):
+            try container.encode("saveProjectBot", forKey: .type)
+            try container.encode(draft, forKey: .draft)
+            try container.encode(project, forKey: .project)
+            try container.encodeIfPresent(file, forKey: .file)
+            try container.encodeIfPresent(mark, forKey: .mark)
+            try container.encode(name, forKey: .name)
+            try container.encode(description, forKey: .description)
+            try container.encode(instructions, forKey: .instructions)
+            try container.encode(symbol, forKey: .symbol)
+            try container.encode(tint, forKey: .tint)
+        case let .deleteProjectBot(project, file):
+            try container.encode("deleteProjectBot", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(file, forKey: .file)
+        case let .revealProjectBot(project, file):
+            try container.encode("revealProjectBot", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(file, forKey: .file)
         case let .send(session, text):
             try container.encode("send", forKey: .type)
             try container.encode(session, forKey: .session)

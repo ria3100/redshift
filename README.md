@@ -11,7 +11,7 @@ open target/debug/Redshift.app
 
 ## What works
 
-- Bots at the top of the sidebar, then projects and their sessions with branch, state and age
+- Bots at the top of the sidebar, your own and those in the project's `.agents/bots`, then projects and their sessions with branch, state and age
 - Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one
 - Files (`@`) and commands (`/`) completed while typing; images and files attached by paste, drop or choice
 - Messages that wait until the agent is done, sent one by one

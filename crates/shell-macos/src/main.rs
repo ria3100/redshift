@@ -9,6 +9,7 @@ mod i18n;
 
 mod app;
 mod attach;
+mod bots;
 mod changes;
 mod cocoa;
 mod controller;

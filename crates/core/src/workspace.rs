@@ -4,6 +4,7 @@
 
 //! Projects, their sessions, and the bots. A session is one conversation with an agent.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,33 @@ pub struct Project {
     /// A shell command that prepares a new worktree; empty for none.
     #[serde(default)]
     pub setup: String,
+    /// Kept here because the project's bots are files that anyone can write, by file name.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub bots: HashMap<String, KnownBot>,
+}
+
+/// What the user decided about a project's bot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownBot {
+    /// The mark of the file's content that the user agreed to.
+    pub agreed: Option<String>,
+    pub look: Option<Look>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Look {
+    /// An SF Symbol.
+    pub symbol: String,
+    pub tint: Tint,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            symbol: "sparkles".to_owned(),
+            tint: Tint::Blue,
+        }
+    }
 }
 
 /// Where a session works.
@@ -86,13 +114,26 @@ pub struct Bot {
     pub tint: Tint,
 }
 
+/// The bot a new session begins with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Worker {
+    /// A bot of the app, by its ID.
+    Bot(String),
+    /// A copy of a bot of the project.
+    ProjectBot(Bot),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub project: String,
     /// Empty until the first message.
     pub title: String,
+    /// A bot of the app, by its ID.
     pub bot: Option<String>,
+    /// A bot of the project as it was when the session began; its file may change or go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_bot: Option<Bot>,
     /// `None` is the agent's default.
     pub model: Option<String>,
     pub mode: Mode,
@@ -239,6 +280,11 @@ impl Workspace {
         self.bots.iter().find(|bot| bot.id == id)
     }
 
+    pub fn bot_of<'a>(&'a self, session: &'a Session) -> Option<&'a Bot> {
+        let own = session.project_bot.as_ref();
+        own.or_else(|| self.bot(session.bot.as_deref()?))
+    }
+
     pub fn sessions_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a Session> {
         self.sessions
             .iter()
@@ -261,6 +307,7 @@ impl Workspace {
             path: path.to_path_buf(),
             expanded: true,
             setup: String::new(),
+            bots: HashMap::new(),
         });
         id
     }
@@ -292,18 +339,23 @@ impl Workspace {
     pub fn new_session(
         &mut self,
         project: &str,
-        bot: Option<&str>,
+        worker: Option<Worker>,
         place: Place,
         now: i64,
     ) -> Option<String> {
         self.project_mut(project)?.expanded = true;
-        let bot = bot.filter(|id| self.bot(id).is_some()).map(str::to_owned);
+        let (bot, project_bot) = match worker {
+            Some(Worker::Bot(id)) => (self.bot(&id).is_some().then_some(id), None),
+            Some(Worker::ProjectBot(bot)) => (None, Some(bot)),
+            None => (None, None),
+        };
         let blank = self
             .sessions
             .iter_mut()
             .find(|session| session.project == project && session.title.is_empty());
         let id = if let Some(session) = blank {
             session.bot = bot;
+            session.project_bot = project_bot;
             session.place = place;
             session.id.clone()
         } else {
@@ -313,6 +365,7 @@ impl Workspace {
                 project: project.to_owned(),
                 title: String::new(),
                 bot,
+                project_bot,
                 model: latest.and_then(|session| session.model.clone()),
                 mode: latest.map_or_default(|session| session.mode),
                 place,
@@ -584,5 +637,37 @@ mod tests {
         let json = r#"{"id":"a","project":"p","title":"T","bot":null,"model":null,"mode":"ask","conversation":"c","started":true,"updated_at":1,"unseen":null}"#;
         let session: Session = serde_json::from_str(json).unwrap();
         assert_eq!(session.place, Place::Folder);
+    }
+
+    #[test]
+    fn a_bot_of_the_project_stays_as_it_was() {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/shop"));
+        let bot = |id: &str, instructions: &str| Bot {
+            id: id.into(),
+            name: "Reviewer".into(),
+            instructions: instructions.into(),
+            symbol: "sparkles".into(),
+            tint: Tint::Blue,
+        };
+        workspace.save_bot(bot("shared", "Shared"));
+        let begin = |workspace: &mut Workspace, worker| {
+            workspace
+                .new_session(&project, Some(worker), Place::Folder, 0)
+                .unwrap()
+        };
+        let id = begin(&mut workspace, Worker::ProjectBot(bot("review.md", "Own")));
+        let instructions = |workspace: &Workspace| {
+            let session = workspace.session(&id).unwrap();
+            workspace
+                .bot_of(session)
+                .map(|bot| bot.instructions.clone())
+        };
+        assert_eq!(instructions(&workspace).as_deref(), Some("Own"));
+        // The session is still blank, so it is the same one.
+        assert_eq!(begin(&mut workspace, Worker::Bot("shared".into())), id);
+        assert_eq!(instructions(&workspace).as_deref(), Some("Shared"));
+        assert_eq!(begin(&mut workspace, Worker::Bot("gone".into())), id);
+        assert_eq!(instructions(&workspace), None);
     }
 }

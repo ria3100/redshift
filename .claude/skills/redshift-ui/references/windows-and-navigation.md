@@ -20,6 +20,14 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - From the top: search, Bots, then the projects, 24pt apart. The search field stays while the rest scrolls.
 - **Bots** are cards with symbol and name. A click starts a session with that bot in the current project; editing and
   deleting are in the context menu. A bot's color is one of five, the only free color in the app.
+- **Bots of the project** come first, with a small folder in the corner; they hide a bot of the app with the same name.
+  One whose file cannot be used is gray with a warning triangle, and its tooltip says why. Their description is in the
+  tooltip. The context menu also shows the file in the Finder.
+- **Agreement** (`BotAgreement`): before a project's bot is used for the first time, and when its file has changed, a
+  sheet shows its path and all its instructions as plain text, with hidden characters as codes. The button that agrees
+  has no key; Esc cancels.
+- The bot editor asks where a new bot is available: in all projects, or in this one, which makes a file. It stays open
+  with the reason when the file cannot be written.
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
   number of sessions shows only while collapsed. Full path as the tooltip.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the

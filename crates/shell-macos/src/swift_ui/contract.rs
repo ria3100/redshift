@@ -231,6 +231,36 @@ contract! {
         tint: BotTint,
     }
 
+    /// A bot in a file of the selected project.
+    struct ProjectBotItem {
+        file: String,
+        /// Without its instructions, which can be long.
+        bot: BotItem,
+        description: String,
+        /// Why it cannot be used.
+        problem: Option<String>,
+    }
+
+    /// A bot of a project that the user looks at.
+    struct BotSheet {
+        id: String,
+        purpose: BotSheetPurpose,
+        project: String,
+        file: String,
+        /// From the project's folder on.
+        path: String,
+        /// Tells the content of the file from any other.
+        mark: String,
+        bot: BotItem,
+        description: String,
+    }
+
+    /// What came of saving the bot in the editor `draft`.
+    struct BotSaved {
+        draft: String,
+        problem: Option<String>,
+    }
+
     struct SessionItem {
         id: String,
         /// Empty until the first message.
@@ -261,6 +291,11 @@ contract! {
 
     struct SidebarSnapshot {
         bots: Vec<BotItem>,
+        /// The project new sessions go to.
+        project: Option<String>,
+        project_bots: Vec<ProjectBotItem>,
+        bot_sheet: Option<BotSheet>,
+        bot_saved: Option<BotSaved>,
         projects: Vec<ProjectItem>,
         selected: Option<String>,
     }
@@ -468,6 +503,14 @@ contract! {
     }
     }
     enums {
+    enum BotSheetPurpose {
+        /// The user has to agree to the instructions before they are used.
+        Agree,
+        /// As before, because the file has changed since the user agreed.
+        AgreeAgain,
+        Edit,
+    }
+
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
     enum SessionStatus { NeedsApproval, Working, Failed, Done, Idle }
@@ -538,6 +581,16 @@ contract! {
         /// A new bot without `id`.
         SaveBot { id: Option<String>, name: String, instructions: String, symbol: String, tint: BotTint },
         DeleteBot { bot: String },
+        /// Starts a session with the bot, or shows it first if the user has not agreed to it.
+        UseProjectBot { project: String, file: String },
+        /// Agrees to what the sheet shows and starts a session with that.
+        AgreeToBot { sheet: String },
+        CloseBotSheet { sheet: String },
+        EditProjectBot { project: String, file: String },
+        /// Makes a file without `file`. With it, `mark` is that of the content that was changed.
+        SaveProjectBot { draft: String, project: String, file: Option<String>, mark: Option<String>, name: String, description: String, instructions: String, symbol: String, tint: BotTint },
+        DeleteProjectBot { project: String, file: String },
+        RevealProjectBot { project: String, file: String },
         /// While an approval or questions wait, the text is said instead of answering them.
         Send { session: String, text: String },
         /// Sends the text when the agent is done with what it does and what was queued before.
