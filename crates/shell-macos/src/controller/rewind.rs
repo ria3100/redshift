@@ -301,6 +301,7 @@ impl State {
         redo.runs = true;
         redo.problem = None;
         let takes_files = redo.files;
+        self.drop_limit(session);
         let agent = self.halt(session);
         let operations = if takes_files {
             self.stop_around(session)

@@ -26,6 +26,7 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - Starting over from a message you sent: the conversation goes back, in a worktree the files and commits that were not pushed too, and it can be undone once
 - Agent, approval mode and model per session; which agents can be used, and the defaults, in the settings (⌘,)
 - Stopping, and going on with a conversation after a restart
+- How much of the agent's allowance is used, and for Claude Code going on after a usage limit is reset, when you ask for it or always
 - Commands of a project, such as a server or its tests, run in each session's folder with one press (⌘R), with their output beside the chat (⇧⌘D) and a port of its own for every session
 - A worktree and branch for each session, prepared by a command of the project and cleaned up by another before it is deleted, or work directly in the project's folder (⇧⌘N) for small things
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message

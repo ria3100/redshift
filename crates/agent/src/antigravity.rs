@@ -13,11 +13,13 @@
 //! - A conversation that is resumed has its instructions, but not its model, effort and mode.
 
 use redshift_core::rewind::Cut;
+use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::acp::{Acp, Call, Dialect};
 use crate::health::{listed, numbers, version};
+use crate::quota;
 use crate::{
     Abilities, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers, Program,
     Standing, Start, Trouble,
@@ -97,6 +99,15 @@ impl Agent for Antigravity {
     fn offers(&self, ask: &mut Ask<'_>) -> Option<Offers> {
         let answered = ask(&["models"]).filter(|answered| answered.success)?;
         listed(&answered.said)
+    }
+
+    fn usage(&self, ask: &mut Ask<'_>) -> Option<Usage> {
+        let answered = ask(&["usage", "--json"]).filter(|answered| answered.success)?;
+        quota::antigravity(&answered.said)
+    }
+
+    fn tells_usage(&self) -> bool {
+        true
     }
 
     fn guide(&self) -> Guide {

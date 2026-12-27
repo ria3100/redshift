@@ -16,7 +16,8 @@ use redshift_git::{Destination, Known, Publication, PullBranch};
 use serde_json::Value;
 
 use crate::cocoa::on_main;
-use crate::process::{find_program, login_path};
+use crate::login_path::login_path;
+use crate::process::find_program;
 
 const GH_LIMIT: Duration = Duration::from_secs(20);
 /// Bytes of what `gh` says about an error that are kept.
@@ -339,9 +340,7 @@ pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> io::Result<Output> 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(path) = login_path() {
-        command.env("PATH", path);
-    }
+    command.env("PATH", login_path());
     let mut child = command.spawn()?;
     // One byte more tells that there is more.
     let output = reader(child.stdout.take(), most.saturating_add(1));

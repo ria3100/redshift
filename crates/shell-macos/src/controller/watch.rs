@@ -329,6 +329,7 @@ impl State {
                 || self.is_removing(session),
             leftover,
             halfway: self.workspace.is_halfway_at(session),
+            limited: self.is_limited(session),
             ..input
         };
         let activity = activity_of(&self.lives, session);
@@ -368,9 +369,13 @@ impl State {
         live.stirs += 1;
         live.working_since = Some(now());
         live.waiting = vec![Message::new(agent, &text, &[])];
-        live.timeline.push(Item::Watch { text });
+        live.timeline.push(Item::Watch {
+            text,
+            resumes: false,
+        });
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();
+            entry.limit = None;
         }
         self.prepare(session);
         self.save_items(session);
@@ -431,7 +436,9 @@ impl State {
         if is_done {
             return true;
         }
+        let entry = self.workspace.session(session);
         let result = match outcome {
+            _ if entry.is_some_and(|entry| entry.limit.is_some()) => TurnResult::Limited,
             Some(_) => TurnResult::Failed,
             None => TurnResult::Stopped,
         };

@@ -82,8 +82,8 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
-             let .failed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
+        case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+             let .failed(id, _, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
 }
@@ -387,8 +387,8 @@ private struct RowView: View {
                     Button(L10n.rewindUndoBegin) { rust.send(.beginUndo(session: session.id)) }.buttonStyle(.normal)
                 }
             }
-        case let .watch(_, text):
-            WatchRow(text: text, stay: stay)
+        case let .watch(_, text, resumes):
+            WatchRow(text: text, resumes: resumes, stay: stay)
         case let .assistant(_, text, _):
             Markdown(source: text).equatable()
         case let .work(id, summary, isOpen, entries):
@@ -401,11 +401,11 @@ private struct RowView: View {
             }
         case .interrupted:
             note(L10n.chatInterrupted, symbol: "stop.circle")
-        case let .failed(_, text, agent):
+        case let .failed(_, text, agent, atLimit):
             VStack(alignment: .leading, spacing: Spacing.standard) {
-                Label(L10n.chatFailed, systemImage: "exclamationmark.triangle.fill")
+                Label(atLimit ? L10n.limitRow : L10n.chatFailed, systemImage: atLimit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
                     .textRole(.body, weight: .semibold)
-                    .foregroundStyle(ColorRole.danger)
+                    .foregroundStyle(atLimit ? ColorRole.text : ColorRole.danger)
                 if !text.isEmpty {
                     Text(text)
                         .codeText()
@@ -765,11 +765,22 @@ private struct PutAwayNote: View {
     }
 
     private func note(_ symbol: String, _ text: String, @ViewBuilder actions: () -> some View) -> some View {
+        NoteLine(symbol: symbol, text: text, actions: actions)
+    }
+}
+
+/// A line over the message field: what is particular about the session, and what to do about it.
+struct NoteLine<Actions: View>: View {
+    let symbol: String
+    let text: String
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
         HStack(spacing: Spacing.standard) {
             Image(systemName: symbol).accessibilityHidden(true)
-            Text(text).lineLimit(1)
+            Text(text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Spacing.standard)
-            actions().buttonStyle(.normal).fixedSize()
+            actions.buttonStyle(.normal).fixedSize()
         }
         .textRole(.body)
         .foregroundStyle(ColorRole.secondaryText)
@@ -807,6 +818,7 @@ private struct Composer: View {
                 .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
             }
             PutAwayNote(session: session) { rust.send($0) }
+            if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }
             if let unfinished = snapshot.unfinished, snapshot.redo == nil {
                 UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
             }
@@ -1066,6 +1078,7 @@ private struct Composer: View {
             modelMenu
             if !session.efforts.isEmpty { effortMenu }
         }
+        if let usage = session.usage { UsageButton(usage: usage, agent: session.agent) { rust.send(.readUsage) } }
     }
 
     /// Where the session will work; it is settled when the session begins.

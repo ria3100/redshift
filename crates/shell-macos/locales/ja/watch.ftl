@@ -28,6 +28,7 @@ watch-wait-leftover = 前回のエージェントかコマンドの終了を確�
 watch-wait-halfway = このフォルダでやり直しが途中のため、対応を始めない
 watch-wait-snoozed = スヌーズ中は対応を始めない
 watch-wait-busy = ここで作業中のエージェントが終わるまで待機
+watch-wait-limit = 利用上限のリセットまで待機
 watch-wait-queue = 送信待ちのメッセージを優先
 watch-wait-draft = 入力中のため待機
 watch-wait-branch = 「{ $branch }」がチェックアウトされるまで待機

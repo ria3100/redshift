@@ -49,7 +49,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   It is the start of the first message until the agent that names the branch gives a better one; a session without a
   worktree of its own keeps it.
 - State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
-  mark (failed), green check mark (done and not seen yet), accent clock (the snooze is over). Each has a label.
+  mark (failed), green check mark (done and not seen yet), accent clock (the snooze is over),
+  gray clock with an arrow (resumes after a usage limit), accent question mark (asks whether to resume). Each has a label.
 - **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
   never takes the place of the agent's mark.
 - Each project ends with a quiet New Session row (24pt).
@@ -63,6 +64,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
 - **What the watch asked** (`WatchRow`) is a gray row with an eye, "Asked for the watch", that opens to the whole message.
+  The message to go on after a usage limit is the same row with a play symbol, "Resumed after the usage limit".
   It is the app's and not the user's, so it is no bubble.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
@@ -80,6 +82,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   If the chosen agent needs setup, its name has the orange warning triangle. A model the agent no longer lists shows its ID.
 - When the row below does not fit, the names of the place and the approval mode go (VoiceOver still reads them) and a branch is cut in
   its middle; if that is not enough, agent, model and thinking get a line of their own.
+- **Usage** (`UsageButton` in `Usage.swift`) is a small ring and the highest percentage, last in the row; orange from 90%. Its
+  tooltip and VoiceOver name every window. Pressing it opens a popover with each window's percentage, bar and reset, the
+  models it is for if not all, and when the values are from. Without a value it is not there. The button takes only the
+  values and an action, so it can be put anywhere.
+- **A usage limit** (`LimitNote` in `Limit.swift`) has a line over the composer with the reset and "Resume After Reset", then with
+  the time it resumes and "Don't Resume". After a restart it asks, with both. The turn's card is titled "Usage limit
+  reached" with a gauge, not in red. The Session menu has the same action.
 - A turn that failed because its agent is missing, too old or signed out has a button that opens the settings with the
   commands for that agent showing.
 - **No projects yet**: the page has the button that adds one, and under it the agents as in the settings. The commands show at once
@@ -162,8 +171,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 
-- A window of its own (⌘,), 560pt wide and high at first, with one page of three `FormSection`s: the agents, the agent of
-  new projects, and whether new watches push by themselves. Every change applies at once.
+- A window of its own (⌘,), 560pt wide and high at first, with one page of four `FormSection`s: the agents, the agent of
+  new projects, whether sessions resume after a usage limit, and whether new watches push by themselves. Every change applies at once.
 - **An agent** (`AgentRow`) has a symbol and a word for its state (never the color alone), its version, and a button that checks
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.

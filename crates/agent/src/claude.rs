@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::health::version;
 use crate::mcp::{self, REMEMBER_TOOL};
+use crate::quota;
 use crate::{
     Abilities, Agent, Answer, Approval, Ask, Choice, Command, Connection, Denial, Event, Guide,
     Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply, Scope, Standing,
@@ -321,6 +322,10 @@ struct Claude {
     streamed: HashSet<String>,
     /// The last message of the turn, as Claude Code names it.
     last: Option<String>,
+    /// What it said in the turn when a limit refused a request.
+    refusal: Option<Value>,
+    /// When the limit that refuses requests now is over. Told only when it changes.
+    resets_at: Option<i64>,
     /// What waits for an answer: the input of the call and the rules for the session.
     approvals: HashMap<String, (Value, Vec<Value>)>,
     /// Questions that wait, with the input they came in.
@@ -609,8 +614,11 @@ impl Connection for Claude {
             }
             "stream_event" if !inside => self.stream(&message["event"], &mut output),
             "assistant" if !inside => {
-                // It names a command of its own, which there is not here.
-                if message["api_error"] != "no_credential" {
+                if message["error"] == "rate_limit" {
+                    // Whether it is the user's limit is certain at the end of the turn.
+                    self.refusal = Some(message["message"].clone());
+                } else if message["api_error"] != "no_credential" {
+                    // That one names a command of its own, which there is not here.
                     self.assistant(&message["message"], &mut output);
                 }
                 if message["error"] == "authentication_failed" {
@@ -638,17 +646,37 @@ impl Connection for Claude {
                     output.events.push(Event::Withdrawn { id: id.to_owned() });
                 }
             }
+            "rate_limit_event" => {
+                let info = &message["rate_limit_info"];
+                self.resets_at = quota::claude_reset(info);
+                output.events.extend(quota::claude(info).map(Event::Usage));
+            }
             "result" => {
+                let refusal = self.refusal.take();
                 let interrupted = std::mem::take(&mut self.interrupting);
                 self.streamed.clear();
                 let failed = message["is_error"] == true || message["subtype"] != "success";
                 let how = if interrupted {
                     TurnEnd::Interrupted
+                } else if failed
+                    && refusal.is_some()
+                    && let Some(resets_at) = self.resets_at
+                {
+                    TurnEnd::Limited {
+                        resets_at,
+                        text: failure(&message),
+                    }
                 } else if failed {
                     TurnEnd::Failed(failure(&message))
                 } else {
                     TurnEnd::Done
                 };
+                // The end of a turn at the limit says the same.
+                if !matches!(how, TurnEnd::Limited { .. })
+                    && let Some(refusal) = refusal
+                {
+                    self.assistant(&refusal, &mut output);
+                }
                 let last = self.last.take();
                 output.events.push(Event::TurnEnded { how, last });
             }
@@ -854,6 +882,65 @@ mod tests {
             Some("Edit(//own dir/**)")
         );
         assert!(!args.iter().any(|arg| arg.contains("Bash")), "{args:?}");
+    }
+
+    fn limit_lines(info: &Value, error: &str) -> [String; 3] {
+        let refused = "You've hit your session limit";
+        [
+            json!({ "type": "rate_limit_event", "rate_limit_info": info }).to_string(),
+            json!({ "type": "assistant", "error": error, "uuid": "u",
+                "message": { "id": "m", "content": [{ "type": "text", "text": refused }] } })
+            .to_string(),
+            json!({ "type": "result", "subtype": "success", "is_error": true, "result": refused })
+                .to_string(),
+        ]
+    }
+
+    #[test]
+    fn a_turn_at_the_limit_tells_when_it_is_over() {
+        let hear = |claude: &mut Claude, lines: &[String]| -> Vec<Event> {
+            lines
+                .iter()
+                .flat_map(|line| claude.handle(line).events)
+                .collect()
+        };
+        let text = "You've hit your session limit".to_owned();
+        let rejected =
+            json!({ "status": "rejected", "resetsAt": 100, "rateLimitType": "five_hour" });
+        let mut claude = Claude::default();
+        let limited = Event::TurnEnded {
+            how: TurnEnd::Limited {
+                resets_at: 100,
+                text: text.clone(),
+            },
+            last: Some("u".into()),
+        };
+        let lines = limit_lines(&rejected, "rate_limit");
+        assert_eq!(hear(&mut claude, &lines), std::slice::from_ref(&limited));
+        assert_eq!(
+            hear(&mut claude, &lines[1..]),
+            [limited],
+            "it is told only once when the limit is over"
+        );
+        let failed = [
+            Event::Text(text.clone()),
+            Event::TextEnd,
+            Event::TurnEnded {
+                how: TurnEnd::Failed(text),
+                last: Some("u".into()),
+            },
+        ];
+        for (info, error) in [
+            (
+                json!({ "status": "allowed", "resetsAt": 100 }),
+                "rate_limit",
+            ),
+            (json!({ "status": "rejected" }), "rate_limit"),
+            (rejected, "billing_error"),
+        ] {
+            let lines = limit_lines(&info, error);
+            assert_eq!(hear(&mut Claude::default(), &lines), failed, "{lines:?}");
+        }
     }
 
     #[test]

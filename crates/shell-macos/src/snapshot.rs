@@ -153,6 +153,7 @@ pub(crate) fn settings(agents: &Agents) -> SettingsSnapshot {
         agents: agent_items(agents),
         default_agent: agents.first().into(),
         auto_push: agents.settings.auto_push,
+        auto_resume: agents.settings.auto_resume,
         guides: agents.guides.clone().map(String::from),
     }
 }
@@ -564,6 +565,8 @@ fn header(
         operations: Vec::new(),
         cannot_run: None,
         stops: Vec::new(),
+        usage: None,
+        limit: None,
     })
 }
 
@@ -634,6 +637,7 @@ fn watch_state(
         Some(Wait::Leftover) => tr!("watch-wait-leftover"),
         Some(Wait::Halfway) => tr!("watch-wait-halfway"),
         Some(Wait::Snoozed) => tr!("watch-wait-snoozed"),
+        Some(Wait::Limit) => tr!("watch-wait-limit"),
         Some(Wait::Busy) => tr!("watch-wait-busy"),
         Some(Wait::Queue) => tr!("watch-wait-queue"),
         Some(Wait::Draft) => tr!("watch-wait-draft"),
@@ -692,9 +696,10 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             attachments: attachments.iter().map(attachment).collect(),
             can_redo: *has_point,
         },
-        Row::Watch { id, text } => ChatRow::Watch {
+        Row::Watch { id, text, resumes } => ChatRow::Watch {
             id: count(*id),
             text: (*text).to_owned(),
+            resumes: *resumes,
         },
         Row::Assistant {
             id,
@@ -716,8 +721,13 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
         },
         Row::Notice { id, notice } => match notice {
             Notice::Interrupted => ChatRow::Interrupted { id: count(*id) },
-            Notice::Failed { text, needs_setup } => ChatRow::Failed {
+            Notice::Failed {
+                text,
+                needs_setup,
+                at_limit,
+            } => ChatRow::Failed {
                 id: count(*id),
+                at_limit: *at_limit,
                 text: text.clone(),
                 agent: agent.filter(|_| *needs_setup).cloned().map(String::from),
             },
@@ -1050,6 +1060,8 @@ fn status(status: Status) -> SessionStatus {
         Status::PullEnded => SessionStatus::PullEnded,
         Status::Returned => SessionStatus::Returned,
         Status::Snoozed => SessionStatus::Snoozed,
+        Status::Booked => SessionStatus::Booked,
+        Status::AsksToResume => SessionStatus::AsksToResume,
         Status::Idle => SessionStatus::Idle,
     }
 }

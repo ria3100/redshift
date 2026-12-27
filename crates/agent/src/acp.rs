@@ -389,6 +389,10 @@ impl Acp {
                     _ => {}
                 }
             }
+            let is_new = before.is_none_or(|before| before.current != setting.current);
+            if key == MODEL && is_new && !setting.current.is_empty() {
+                output.events.push(Event::Using(setting.current.clone()));
+            }
             self.settings.insert(key, setting);
         }
     }

@@ -17,6 +17,7 @@ mod cocoa;
 mod controller;
 mod debug;
 mod leftovers;
+mod login_path;
 mod memory;
 mod menu;
 mod notify;

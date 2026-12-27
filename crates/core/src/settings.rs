@@ -17,6 +17,8 @@ pub struct Settings {
     pub agent: Option<AgentId>,
     /// Watches that begin push what the agent committed for them.
     pub auto_push: bool,
+    /// Sessions go on by themselves after a usage limit was reset.
+    pub auto_resume: bool,
 }
 
 impl Settings {

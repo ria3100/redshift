@@ -233,8 +233,9 @@ fn a_conversation_is_opened_and_set_before_anything_is_said() {
         name: id.to_uppercase(),
     };
     assert_eq!(events[1], Event::Models(vec![model("big"), model("small")]));
-    assert!(matches!(&events[2], Event::Efforts(efforts) if efforts.len() == 2));
-    assert_eq!(events.len(), 3, "told once: {events:?}");
+    assert_eq!(events[2], Event::Using("big".into()), "its default");
+    assert!(matches!(&events[3], Event::Efforts(efforts) if efforts.len() == 2));
+    assert_eq!(events[4..], [Event::Using("small".into())], "told once");
 }
 
 #[test]

@@ -12,6 +12,7 @@ mod antigravity;
 mod claude;
 mod health;
 mod mcp;
+mod quota;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,6 +23,7 @@ pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
 use redshift_core::timeline::ToolKind;
+use redshift_core::usage::Usage;
 use redshift_core::workspace::{Activity, Mode};
 
 /// `None` for one that this version does not know.
@@ -52,6 +54,17 @@ pub trait Agent: Sync {
     /// that is not known already.
     fn offers(&self, _ask: &mut Ask<'_>) -> Option<Offers> {
         None
+    }
+
+    /// How much of its allowance is used, asked in the same way. `None` if it did not say, or tells it
+    /// only in conversations ([`Event::Usage`]).
+    fn usage(&self, _ask: &mut Ask<'_>) -> Option<Usage> {
+        None
+    }
+
+    /// Whether [`Self::usage`] can have an answer.
+    fn tells_usage(&self) -> bool {
+        false
     }
 
     fn guide(&self) -> Guide;
@@ -278,6 +291,10 @@ pub enum Event {
     Models(Vec<Model>),
     /// How much it can think, with the model it has.
     Efforts(Vec<Effort>),
+    /// The model it works with, which is its default if none was chosen.
+    Using(String),
+    /// How much of its allowance is used.
+    Usage(Usage),
     /// The agent's name for the conversation.
     Titled(String),
     /// The connection is of no use any more, and the turn is over.
@@ -338,6 +355,13 @@ pub enum TurnEnd {
     Done,
     Interrupted,
     Failed(String),
+    /// The user's allowance is used up until a time that the agent told.
+    Limited {
+        /// Seconds since 1970.
+        resets_at: i64,
+        /// In the agent's words.
+        text: String,
+    },
 }
 
 /// The agent asks to use a tool.

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentId;
 use crate::bot::Skill;
 use crate::id::new_id;
+use crate::limit::{Limit, Stage};
 use crate::operation::Operation;
 use crate::queue::Queue;
 use crate::rewind::{Cut, Halfway};
@@ -223,6 +224,9 @@ pub struct Session {
     /// Stays after its pull request is merged or closed, until the user begins another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// The agent reached its usage limit, and nothing was said since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<Limit>,
     /// Found out at each launch by what is kept to undo that the session started over.
     #[serde(skip)]
     pub halfway: Option<Halfway>,
@@ -317,6 +321,10 @@ pub enum Status {
     /// The watched pull request was merged or closed.
     PullEnded,
     Snoozed,
+    /// It goes on by itself when its usage limit is reset.
+    Booked,
+    /// As that before the app quit, and the user has to say whether it still does.
+    AsksToResume,
     Idle,
 }
 
@@ -338,7 +346,11 @@ impl Session {
             (Activity::Idle, Some(Outcome::Done)) => Status::Done,
             (Activity::Idle, None) if self.returned => Status::Returned,
             (Activity::Idle, None) if news == Some(News::Ended) => Status::PullEnded,
-            (Activity::Idle, None) => Status::Idle,
+            (Activity::Idle, None) => match self.limit.map(|limit| limit.stage) {
+                Some(Stage::Booked { .. }) => Status::Booked,
+                Some(Stage::Asks) => Status::AsksToResume,
+                _ => Status::Idle,
+            },
         }
     }
 }
@@ -488,6 +500,7 @@ impl Workspace {
                 comments: Vec::new(),
                 queue: Queue::default(),
                 watch: None,
+                limit: None,
                 halfway: None,
                 port: None,
                 operation_failed: false,

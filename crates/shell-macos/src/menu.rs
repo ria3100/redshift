@@ -161,6 +161,7 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
             item(&tr!("menu-stop"), sel!(stopSession:), "."),
             item(&tr!("menu-resume-queue"), sel!(resumeQueue:), ""),
+            item(&tr!("limit-menu"), sel!(resumeAfterLimit:), ""),
             item(&tr!("attach-choose"), sel!(attachFiles:), ""),
             item(&tr!("rewind-undo-menu"), sel!(undoStartingOver:), ""),
             line(),

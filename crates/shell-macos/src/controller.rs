@@ -11,9 +11,11 @@
 pub(crate) mod agents;
 pub(crate) mod attention;
 pub(crate) mod bots;
+pub(crate) mod limit;
 pub(crate) mod operation;
 mod removal;
 pub(crate) mod rewind;
+mod usage;
 pub(crate) mod watch;
 
 use std::cell::{Cell, RefCell};
@@ -36,6 +38,7 @@ use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::git;
 use redshift_core::id::new_id;
+use redshift_core::limit::Limit;
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Halfway, Origin, Rewind};
 use redshift_core::store::Store;
@@ -53,6 +56,7 @@ use self::bots::Bots;
 use self::operation::Operations;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
+use self::usage::Allowances;
 use self::watch::Watching;
 use crate::agent::{Heard, Prompt, Running, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
@@ -131,6 +135,8 @@ pub(crate) struct Live {
     /// A pull request was created that could be watched.
     pub(crate) offers_watch: Option<u32>,
     pub(crate) opened: Opened,
+    /// The model that the agent says it works with.
+    using: Option<String>,
 }
 
 /// When the agent hears a message.
@@ -246,6 +252,9 @@ struct State {
     /// The end of the next snooze is being waited for.
     awaits_snooze: bool,
     watching: Watching,
+    allowances: Allowances,
+    /// Counts the waits for a limit or an allowance; the last one counts.
+    clock: u64,
     operations: Operations,
     removals: Vec<Removal>,
     screens: Option<Screens>,
@@ -324,6 +333,7 @@ pub(crate) fn load() {
         if let Some(watch) = &mut session.watch {
             watch.restore();
         }
+        session.limit = session.limit.and_then(Limit::restored);
     }
     let agents = Agents::load(&store);
     let mut state = State {
@@ -342,6 +352,8 @@ pub(crate) fn load() {
         notified: HashSet::new(),
         awaits_snooze: false,
         watching: Watching::default(),
+        allowances: Allowances::default(),
+        clock: 0,
         operations: Operations::default(),
         removals: Vec::new(),
         screens: None,
@@ -354,6 +366,7 @@ pub(crate) fn load() {
     state.read_branches();
     state.read_bots();
     state.check_agents();
+    state.await_times();
     STATE.set(Some(state));
     watch_pull();
     watch::start();
@@ -485,6 +498,7 @@ pub(crate) fn activated() {
         state.read_changes();
         state.read_bots();
         state.check_agents_to_set_up();
+        state.look_at_usage(usage::STALE);
         if let Some(selected) = state.workspace.selected.clone() {
             state.publish_of = Some(selected.clone());
             state.read_publish(&selected);
@@ -684,6 +698,7 @@ pub(crate) fn perform(action: Action) {
         state.read_branches();
         state.save_workspace();
         state.follow_selection();
+        state.look_at_usage(usage::STALE);
         state.refresh();
     });
 }
@@ -757,6 +772,9 @@ impl State {
     fn set_up(&mut self, action: Action) {
         match action {
             Action::SetModel { session, model } => {
+                if let Some(live) = self.lives.get_mut(&session) {
+                    live.using = None;
+                }
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.model = model;
                 }
@@ -852,6 +870,10 @@ impl State {
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),
+            action @ (Action::ResumeAfterLimit { .. }
+            | Action::CancelResume { .. }
+            | Action::SetAutoResume { .. }
+            | Action::ReadUsage) => self.perform_limit(action),
             Action::NextWaiting => {
                 if let Some(next) = self.next_waiting() {
                     self.select(&next);
@@ -1549,6 +1571,7 @@ impl State {
     fn say_as_user(&mut self, session: &str, text: String, attachments: Vec<Attachment>) {
         self.open(session);
         self.mix(session);
+        self.drop_limit(session);
         let origin = self.origin(session);
         let Some(agent) = self.agent_of(session) else {
             return;
@@ -1878,6 +1901,7 @@ impl State {
                 trouble,
                 Trouble::Missing | Trouble::TooOld { .. } | Trouble::SignedOut
             ),
+            at_limit: false,
         };
         if let Notice::Failed {
             needs_setup: true, ..
@@ -1945,6 +1969,8 @@ impl State {
                     });
                 }
             }
+            Event::Using(model) => live.using = Some(model),
+            Event::Usage(usage) => self.learn_usage(session, usage),
             Event::Titled(title) => self.titled(session, &title),
             Event::Broken(trouble) => self.broke(session, &trouble),
             Event::TurnStarted => {
@@ -2005,14 +2031,21 @@ impl State {
                 if let Some(entry) = self.workspace.session_mut(session) {
                     entry.last = last;
                 }
-                let (notice, outcome) = match how {
-                    TurnEnd::Done => (None, Some(Outcome::Done)),
-                    TurnEnd::Interrupted => (Some(Notice::Interrupted), None),
-                    TurnEnd::Failed(text) => (Some(Notice::failed(text)), Some(Outcome::Failed)),
-                };
-                self.end_turn(session, notice, outcome);
+                self.turn_ended(session, how);
             }
         }
+    }
+
+    fn turn_ended(&mut self, session: &str, how: TurnEnd) {
+        let (notice, outcome) = match how {
+            TurnEnd::Done => (None, Some(Outcome::Done)),
+            TurnEnd::Interrupted => (Some(Notice::Interrupted), None),
+            TurnEnd::Failed(text) => (Some(Notice::failed(text)), Some(Outcome::Failed)),
+            TurnEnd::Limited { resets_at, text } => {
+                return self.reached_limit(session, resets_at, text);
+            }
+        };
+        self.end_turn(session, notice, outcome);
     }
 
     /// Where the conversation is cut is not certain until the turn ends, also after a crash.
@@ -2072,6 +2105,7 @@ impl State {
                 refresh_soon();
             });
         }
+        self.settle_limit(session, outcome);
         let is_told = self.end_watch_turn(session, outcome);
         let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session) {
@@ -2087,6 +2121,7 @@ impl State {
         self.read_bots();
         self.read_publish(session);
         self.look_back(session);
+        self.look_at_usage(usage::RECENT);
         self.save_items(session);
         self.save_workspace();
     }
@@ -2249,6 +2284,8 @@ impl State {
         if let Some(session) = &mut chat.session {
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
             session.stops = self.stops(&session.id);
+            session.usage = self.usage_item(&session.id);
+            session.limit = self.limit_item(&session.id);
             if let Some(since) = self.removing_since(&session.id) {
                 chat.progress = SessionProgress::Removing;
                 chat.working_since = Some(snapshot::seconds(since));

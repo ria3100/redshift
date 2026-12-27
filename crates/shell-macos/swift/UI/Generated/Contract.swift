@@ -214,12 +214,14 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var agents: [AgentItem]
     public var defaultAgent: String
     public var autoPush: Bool
+    public var autoResume: Bool
     public var guides: String?
 
-    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, guides: String?) {
+    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, guides: String?) {
         self.agents = agents
         self.defaultAgent = defaultAgent
         self.autoPush = autoPush
+        self.autoResume = autoResume
         self.guides = guides
     }
 }
@@ -350,8 +352,10 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var operations: [OperationItem]
     public var cannotRun: String?
     public var stops: [String]
+    public var usage: UsageItem?
+    public var limit: LimitItem?
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String]) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?) {
         self.id = id
         self.title = title
         self.project = project
@@ -383,6 +387,50 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.operations = operations
         self.cannotRun = cannotRun
         self.stops = stops
+        self.usage = usage
+        self.limit = limit
+    }
+}
+
+nonisolated public struct UsageItem: Codable, Hashable, Sendable {
+    public var used: Double
+    public var windows: [UsageWindow]
+    public var models: String?
+    public var at: Double
+
+    public init(used: Double, windows: [UsageWindow], models: String?, at: Double) {
+        self.used = used
+        self.windows = windows
+        self.models = models
+        self.at = at
+    }
+}
+
+nonisolated public struct UsageWindow: Codable, Hashable, Sendable {
+    public var span: UsageSpan
+    public var used: Double?
+    public var resetsAt: Double?
+
+    public init(span: UsageSpan, used: Double?, resetsAt: Double?) {
+        self.span = span
+        self.used = used
+        self.resetsAt = resetsAt
+    }
+}
+
+nonisolated public struct LimitItem: Codable, Hashable, Sendable {
+    public var state: LimitState
+    public var at: Double
+    public var isOver: Bool
+    public var refused: UInt32
+    public var forWatch: Bool
+
+    public init(state: LimitState, at: Double, isOver: Bool, refused: UInt32, forWatch: Bool) {
+        self.state = state
+        self.at = at
+        self.isOver = isOver
+        self.refused = refused
+        self.forWatch = forWatch
     }
 }
 
@@ -922,6 +970,8 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case returned
     case pullEnded
     case snoozed
+    case booked
+    case asksToResume
     case idle
 
     private enum CodingKeys: String, CodingKey {
@@ -953,6 +1003,10 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             self = .pullEnded
         case "snoozed":
             self = .snoozed
+        case "booked":
+            self = .booked
+        case "asksToResume":
+            self = .asksToResume
         case "idle":
             self = .idle
         case let other:
@@ -985,6 +1039,10 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("pullEnded", forKey: .type)
         case .snoozed:
             try container.encode("snoozed", forKey: .type)
+        case .booked:
+            try container.encode("booked", forKey: .type)
+        case .asksToResume:
+            try container.encode("asksToResume", forKey: .type)
         case .idle:
             try container.encode("idle", forKey: .type)
         }
@@ -1110,6 +1168,78 @@ nonisolated public enum RunState: Codable, Hashable, Sendable {
             try container.encode("failed", forKey: .type)
         case .stopped:
             try container.encode("stopped", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum UsageSpan: Codable, Hashable, Sendable {
+    case fiveHours
+    case week
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "fiveHours":
+            self = .fiveHours
+        case "week":
+            self = .week
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .fiveHours:
+            try container.encode("fiveHours", forKey: .type)
+        case .week:
+            try container.encode("week", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum LimitState: Codable, Hashable, Sendable {
+    case reached
+    case booked
+    case asks
+    case gaveUp
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "reached":
+            self = .reached
+        case "booked":
+            self = .booked
+        case "asks":
+            self = .asks
+        case "gaveUp":
+            self = .gaveUp
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .reached:
+            try container.encode("reached", forKey: .type)
+        case .booked:
+            try container.encode("booked", forKey: .type)
+        case .asks:
+            try container.encode("asks", forKey: .type)
+        case .gaveUp:
+            try container.encode("gaveUp", forKey: .type)
         }
     }
 }
@@ -1506,17 +1636,17 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case user(id: UInt32, text: String, attachments: [AttachmentItem], canRedo: Bool)
     case redone(id: UInt32, canUndo: Bool)
-    case watch(id: UInt32, text: String)
+    case watch(id: UInt32, text: String, resumes: Bool)
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
     case interrupted(id: UInt32)
-    case failed(id: UInt32, text: String, agent: String?)
+    case failed(id: UInt32, text: String, agent: String?, atLimit: Bool)
     case remembered(id: UInt32, note: String, file: String?)
     case notRemembered(id: UInt32, note: String, reason: String)
     case turnEnd(id: UInt32, seconds: UInt32, changes: ChangeCounts?)
 
     private enum CodingKeys: String, CodingKey {
-        case type, agent, attachments, canRedo, canUndo, changes, entries, file, id, isOpen, note, reason, seconds, streaming, summary, text
+        case type, agent, atLimit, attachments, canRedo, canUndo, changes, entries, file, id, isOpen, note, reason, resumes, seconds, streaming, summary, text
     }
 
     public init(from decoder: any Decoder) throws {
@@ -1527,7 +1657,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case "redone":
             self = .redone(id: try container.decode(UInt32.self, forKey: .id), canUndo: try container.decode(Bool.self, forKey: .canUndo))
         case "watch":
-            self = .watch(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
+            self = .watch(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), resumes: try container.decode(Bool.self, forKey: .resumes))
         case "assistant":
             self = .assistant(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), streaming: try container.decode(Bool.self, forKey: .streaming))
         case "work":
@@ -1535,7 +1665,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case "interrupted":
             self = .interrupted(id: try container.decode(UInt32.self, forKey: .id))
         case "failed":
-            self = .failed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), agent: try container.decodeIfPresent(String.self, forKey: .agent))
+            self = .failed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), agent: try container.decodeIfPresent(String.self, forKey: .agent), atLimit: try container.decode(Bool.self, forKey: .atLimit))
         case "remembered":
             self = .remembered(id: try container.decode(UInt32.self, forKey: .id), note: try container.decode(String.self, forKey: .note), file: try container.decodeIfPresent(String.self, forKey: .file))
         case "notRemembered":
@@ -1560,10 +1690,11 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode("redone", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(canUndo, forKey: .canUndo)
-        case let .watch(id, text):
+        case let .watch(id, text, resumes):
             try container.encode("watch", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
+            try container.encode(resumes, forKey: .resumes)
         case let .assistant(id, text, streaming):
             try container.encode("assistant", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -1578,11 +1709,12 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case let .interrupted(id):
             try container.encode("interrupted", forKey: .type)
             try container.encode(id, forKey: .id)
-        case let .failed(id, text, agent):
+        case let .failed(id, text, agent, atLimit):
             try container.encode("failed", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encodeIfPresent(agent, forKey: .agent)
+            try container.encode(atLimit, forKey: .atLimit)
         case let .remembered(id, note, file):
             try container.encode("remembered", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -2123,6 +2255,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case checkAgent(agent: String)
     case setDefaultAgent(agent: String)
     case setAutoPushByDefault(on: Bool)
+    case setAutoResume(on: Bool)
+    case resumeAfterLimit(session: String)
+    case cancelResume(session: String)
+    case readUsage
 
     private enum CodingKeys: String, CodingKey {
         case type, address, agent, answers, approval, body, bot, cleanup, data, decision, draft, effort, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, project, pull, remark, row, run, scope, session, setup, sheet, side, symbol, text, tint, tool, until
@@ -2301,6 +2437,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setDefaultAgent(agent: try container.decode(String.self, forKey: .agent))
         case "setAutoPushByDefault":
             self = .setAutoPushByDefault(on: try container.decode(Bool.self, forKey: .on))
+        case "setAutoResume":
+            self = .setAutoResume(on: try container.decode(Bool.self, forKey: .on))
+        case "resumeAfterLimit":
+            self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
+        case "cancelResume":
+            self = .cancelResume(session: try container.decode(String.self, forKey: .session))
+        case "readUsage":
+            self = .readUsage
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2626,6 +2770,17 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setAutoPushByDefault(on):
             try container.encode("setAutoPushByDefault", forKey: .type)
             try container.encode(on, forKey: .on)
+        case let .setAutoResume(on):
+            try container.encode("setAutoResume", forKey: .type)
+            try container.encode(on, forKey: .on)
+        case let .resumeAfterLimit(session):
+            try container.encode("resumeAfterLimit", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .cancelResume(session):
+            try container.encode("cancelResume", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case .readUsage:
+            try container.encode("readUsage", forKey: .type)
         }
     }
 }

@@ -220,6 +220,7 @@ impl State {
             Alert::Question => tr!("attention-notify-question"),
             Alert::Done => tr!("attention-notify-done"),
             Alert::Failed => tr!("attention-notify-failed"),
+            Alert::Limit => tr!("limit-notify"),
             Alert::Push => tr!("watch-notify-push"),
             Alert::Stuck => tr!("watch-notify-stuck"),
             Alert::Operation => tr!("operation-notify-failed"),

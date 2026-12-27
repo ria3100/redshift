@@ -10,3 +10,6 @@ settings-default-agent-detail = Begins in a project without sessions. Later sess
 settings-watch = Pull Requests
 settings-auto-push = Push fixes automatically
 settings-auto-push-detail = For watches you begin from now on: what the agent commits goes to GitHub without asking you. Each watch can be changed on its own.
+settings-limit = Usage Limits
+settings-auto-resume = Resume automatically after a usage limit
+settings-auto-resume-detail = Sessions that reach the limit from now on continue once it is reset. The Mac has to be awake and Redshift open.

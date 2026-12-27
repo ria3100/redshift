@@ -22,7 +22,7 @@ use objc2_foundation::{
 };
 
 use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
-use crate::controller::{self, attention, operation, rewind, watch};
+use crate::controller::{self, attention, limit, operation, rewind, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::SnoozeUntil;
@@ -201,6 +201,17 @@ define_class!(
             on_selected(|session| Action::ResumeQueue { session });
         }
 
+        #[unsafe(method(resumeAfterLimit:))]
+        fn resume_after_limit(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| {
+                if limit::is_booked(&session) == Some(true) {
+                    Action::CancelResume { session }
+                } else {
+                    Action::ResumeAfterLimit { session }
+                }
+            });
+        }
+
         #[unsafe(method(undoStartingOver:))]
         fn undo_starting_over(&self, _sender: Option<&AnyObject>) {
             show_window();
@@ -372,6 +383,14 @@ define_class!(
                 selected.is_some_and(|session| controller::is_working(&session))
             } else if action == Some(sel!(resumeQueue:)) {
                 selected.is_some_and(|session| controller::has_queue_on_hold(&session))
+            } else if action == Some(sel!(resumeAfterLimit:)) {
+                let booked = selected.as_deref().and_then(limit::is_booked);
+                item.setTitle(&NSString::from_str(&if booked == Some(true) {
+                    tr!("limit-menu-cancel")
+                } else {
+                    tr!("limit-menu")
+                }));
+                booked.is_some()
             } else if action == Some(sel!(undoStartingOver:)) {
                 selected.as_deref().is_some_and(rewind::can_undo)
             } else if action == Some(sel!(runFirstOperation:)) {

@@ -358,6 +358,8 @@ contract! {
         default_agent: String,
         /// New watches push by themselves.
         auto_push: bool,
+        /// Sessions go on by themselves after a usage limit.
+        auto_resume: bool,
         /// The agent whose steps are shown at once.
         guides: Option<String>,
     }
@@ -466,6 +468,41 @@ contract! {
         cannot_run: Option<String>,
         /// Names of the operations that are stopped before its files are taken back.
         stops: Vec<String>,
+        /// `None` if that is not known.
+        usage: Option<UsageItem>,
+        limit: Option<LimitItem>,
+    }
+
+    /// How much of the agent's allowance is used.
+    struct UsageItem {
+        /// The highest of those in `windows`; 1 is all of it.
+        used: f64,
+        windows: Vec<UsageWindow>,
+        /// The names of the models that share it, if not all do.
+        models: Option<String>,
+        /// When the agent said so, in seconds since 1970.
+        at: f64,
+    }
+
+    struct UsageWindow {
+        span: UsageSpan,
+        /// `None` if it was reset since.
+        used: Option<f64>,
+        /// Seconds since 1970.
+        resets_at: Option<f64>,
+    }
+
+    /// The agent reached its usage limit.
+    struct LimitItem {
+        state: LimitState,
+        /// When it goes on by itself, else when the limit is reset; in seconds since 1970.
+        at: f64,
+        /// It was reset.
+        is_over: bool,
+        /// How often it was told to go on and could not.
+        refused: u32,
+        /// The watch goes on by itself.
+        for_watch: bool,
     }
 
     struct OperationItem {
@@ -750,7 +787,7 @@ contract! {
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum SessionStatus { NeedsApproval, Working, Halfway, Failed, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Idle }
+    enum SessionStatus { NeedsApproval, Working, Halfway, Failed, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
 
     enum OperationMarkState { Runs, Failed, Removing }
 
@@ -766,6 +803,16 @@ contract! {
         Done,
         Failed,
         Stopped,
+    }
+
+    enum UsageSpan { FiveHours, Week }
+
+    enum LimitState {
+        Reached,
+        Booked,
+        /// It was booked when the app quit.
+        Asks,
+        GaveUp,
     }
 
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
@@ -791,13 +838,13 @@ contract! {
         User { id: u32, text: String, attachments: Vec<AttachmentItem>, can_redo: bool },
         /// The user started over here.
         Redone { id: u32, can_undo: bool },
-        /// What the app asked of the agent for the watch.
-        Watch { id: u32, text: String },
+        /// What the app asked of the agent for the watch, or to go on after a usage limit.
+        Watch { id: u32, text: String, resumes: bool },
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
         /// `agent` is the one to set up before it can go on.
-        Failed { id: u32, text: String, agent: Option<String> },
+        Failed { id: u32, text: String, agent: Option<String>, at_limit: bool },
         /// `file` is the page of the bot's memory that has more, if there is more.
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
@@ -975,6 +1022,12 @@ contract! {
         CheckAgent { agent: String },
         SetDefaultAgent { agent: String },
         SetAutoPushByDefault { on: bool },
+        SetAutoResume { on: bool },
+        /// Lets the session go on once its usage limit is reset, or now if it was.
+        ResumeAfterLimit { session: String },
+        CancelResume { session: String },
+        /// The user looks at how much is used.
+        ReadUsage,
     }
     }
 }

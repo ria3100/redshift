@@ -485,8 +485,8 @@ private struct SessionRow: View {
     private var stands: Bool {
         if session.operation?.state == .failed { return true }
         return switch session.status {
-        case .needsApproval, .halfway, .failed, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded: true
-        case .working, .snoozed, .idle: false
+        case .needsApproval, .halfway, .failed, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded, .asksToResume: true
+        case .working, .snoozed, .booked, .idle: false
         }
     }
 
@@ -581,6 +581,10 @@ private struct StatusMark: View {
                 symbol("arrow.triangle.merge", ColorRole.secondaryTextOnGlass, L10n.watchStatusEnded).windowGlassInk()
             case .returned:
                 symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
+            case .booked:
+                symbol("clock.arrow.circlepath", ColorRole.secondaryTextOnGlass, L10n.limitStatusBooked).windowGlassInk()
+            case .asksToResume:
+                symbol("questionmark.circle.fill", ColorRole.accent, L10n.limitStatusAsks)
             case .snoozed, .idle:
                 EmptyView()
             }

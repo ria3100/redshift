@@ -3,16 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Asks the agents' programs about themselves, each on a thread of its own. What is asked and what
-//! the answers mean is the agent's to know ([`Agent::health`]).
+//! the answers mean is the agent's to know ([`Agent::health`]). Other programs that may not answer
+//! are asked with [`answer`].
 
 use std::io::Read;
 use std::os::unix::process::CommandExt as _;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use redshift_agent::{Agent, Answered, Health, Offers};
+use redshift_core::usage::Usage;
 
 use crate::cocoa::on_main;
 use crate::process::{command_of, find_program};
@@ -24,7 +26,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(30);
 /// Bytes of an answer that are read.
-const MAX_ANSWER: u64 = 256_000;
+const MAX_ANSWER: usize = 256_000;
 
 /// The groups of the programs that run now, to end them when the app quits. A group is taken out
 /// before its ID can go to another.
@@ -54,6 +56,17 @@ pub(crate) fn offers(
     });
 }
 
+/// `report` runs on the main thread, with `None` if the agent did not say.
+pub(crate) fn usage(
+    agent: &'static dyn Agent,
+    report: impl FnOnce(Option<Usage>) + Send + 'static,
+) {
+    spawn(move || {
+        let usage = agent.usage(&mut |arguments| ask(agent, arguments));
+        on_main(move || report(usage));
+    });
+}
+
 /// Ends the programs that still run.
 pub(crate) fn end_all() {
     for group in running().drain(..) {
@@ -63,8 +76,13 @@ pub(crate) fn end_all() {
 
 fn ask(agent: &dyn Agent, arguments: &[&str]) -> Option<Answered> {
     let mut command = command_of(&agent.program())?;
+    command.args(arguments);
+    answer(command, LIMIT)
+}
+
+/// Runs a program to its end. `None` if it did not end by itself in time.
+pub(crate) fn answer(mut command: Command, limit: Duration) -> Option<Answered> {
     command
-        .args(arguments)
         // Not in a project: some programs read settings from the folder they are in.
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::null())
@@ -80,9 +98,14 @@ fn ask(agent: &dyn Agent, arguments: &[&str]) -> Option<Answered> {
     };
     let said = child.stdout.take().map(read);
     let complained = child.stderr.take().map(read);
-    let success = wait(&mut child, group)?;
-    // A process it left behind may hold the pipe.
-    let text = |heard: Option<Receiver<String>>| heard?.recv_timeout(GRACE).ok();
+    let success = wait(&mut child, group, limit)?;
+    // A process it left behind may hold the pipe. What the program itself said is there by then.
+    let text = |heard: Option<Heard>| {
+        let heard = heard?;
+        let _ = heard.ended.recv_timeout(GRACE);
+        let bytes = heard.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
     Some(Answered {
         success,
         said: text(said)?,
@@ -91,7 +114,7 @@ fn ask(agent: &dyn Agent, arguments: &[&str]) -> Option<Answered> {
 }
 
 /// Whether it succeeded; `None` if it did not end by itself.
-fn wait(child: &mut Child, group: libc::pid_t) -> Option<bool> {
+fn wait(child: &mut Child, group: libc::pid_t, limit: Duration) -> Option<bool> {
     let began = Instant::now();
     let mut asked_to_end = false;
     loop {
@@ -107,9 +130,9 @@ fn wait(child: &mut Child, group: libc::pid_t) -> Option<bool> {
                     .map(|end| end.success());
             }
             if running.contains(&group) {
-                if began.elapsed() > LIMIT + GRACE {
+                if began.elapsed() > limit + GRACE {
                     signal(group, libc::SIGKILL);
-                } else if began.elapsed() > LIMIT && !asked_to_end {
+                } else if began.elapsed() > limit && !asked_to_end {
                     asked_to_end = true;
                     signal(group, libc::SIGTERM);
                 }
@@ -119,17 +142,27 @@ fn wait(child: &mut Child, group: libc::pid_t) -> Option<bool> {
     }
 }
 
-fn read(pipe: impl Read + Send + 'static) -> Receiver<String> {
-    let (send, heard) = channel();
+/// What came through a pipe so far.
+struct Heard {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    ended: Receiver<()>,
+}
+
+fn read(mut pipe: impl Read + Send + 'static) -> Heard {
+    let (send, ended) = channel();
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let kept = bytes.clone();
     spawn(move || {
-        let mut pipe = pipe;
-        let mut bytes = Vec::new();
-        let _ = pipe.by_ref().take(MAX_ANSWER).read_to_end(&mut bytes);
-        let _ = send.send(String::from_utf8_lossy(&bytes).into_owned());
+        let mut chunk = [0; 8192];
         // Read to its end, so that writing more does not stop the program.
-        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        while let Ok(count @ 1..) = pipe.read(&mut chunk) {
+            let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+            let room = MAX_ANSWER.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..count.min(room)]);
+        }
+        let _ = send.send(());
     });
-    heard
+    Heard { bytes, ended }
 }
 
 fn running() -> std::sync::MutexGuard<'static, Vec<libc::pid_t>> {

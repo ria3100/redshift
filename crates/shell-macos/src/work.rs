@@ -25,8 +25,9 @@ use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name
 
 use crate::agent::{explain, host};
 use crate::cocoa::on_main;
+use crate::login_path::login_path;
 use crate::operation::shell;
-use crate::process::{command_of, error_tail, find_program, login_path};
+use crate::process::{command_of, error_tail, find_program};
 use crate::rewind::from_git;
 
 /// A branch is named by the first message after this long without an answer.
@@ -44,7 +45,7 @@ const NAMING_INPUT: usize = 4000;
 pub(crate) fn repository(folder: &Path) -> Option<Repository> {
     Some(Repository::new(
         find_program("git", &[])?,
-        login_path(),
+        Some(login_path()),
         folder.to_path_buf(),
     ))
 }

@@ -34,6 +34,11 @@ struct SettingsScreen: View {
                         .fixedSize()
                     }
                 }
+                FormSection(L10n.settingsLimit) {
+                    SettingsRow(L10n.settingsAutoResume, description: L10n.settingsAutoResumeDetail) {
+                        Toggle(L10n.settingsAutoResume, isOn: autoResume).formSwitch()
+                    }
+                }
                 FormSection(L10n.settingsWatch) {
                     SettingsRow(L10n.settingsAutoPush, description: L10n.settingsAutoPushDetail) {
                         Toggle(L10n.settingsAutoPush, isOn: autoPush).formSwitch()
@@ -49,6 +54,10 @@ struct SettingsScreen: View {
 
     private var defaultAgent: Binding<String> {
         Binding { model.snapshot.defaultAgent } set: { rust.send(.setDefaultAgent(agent: $0)) }
+    }
+
+    private var autoResume: Binding<Bool> {
+        Binding { model.snapshot.autoResume } set: { rust.send(.setAutoResume(on: $0)) }
     }
 
     private var autoPush: Binding<Bool> {

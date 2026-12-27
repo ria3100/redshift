@@ -28,6 +28,7 @@ watch-wait-leftover = Begins nothing, since an agent or a command of the last la
 watch-wait-halfway = Begins nothing, since starting over was not finished in this folder
 watch-wait-snoozed = Begins nothing while the session is snoozed
 watch-wait-busy = Waits until the agents here are done
+watch-wait-limit = Waits until the usage limit is reset
 watch-wait-queue = Your messages come first
 watch-wait-draft = Waits while you write
 watch-wait-branch = Waits until “{ $branch }” is checked out

@@ -180,6 +180,8 @@ pub enum TurnResult {
     Failed,
     /// By the user.
     Stopped,
+    /// The agent reached its usage limit, which says nothing of the problem.
+    Limited,
 }
 
 /// Why the agent does not begin although there may be something to do.
@@ -194,6 +196,8 @@ pub enum Wait {
     Halfway,
     /// The agent works on something else or waits for the user.
     Busy,
+    /// The agent reached its usage limit.
+    Limit,
     /// The user has messages that come first.
     Queue,
     /// The user is writing.
@@ -229,6 +233,8 @@ pub struct Input {
     pub leftover: bool,
     /// Starting over was not finished in the folder.
     pub halfway: bool,
+    /// The session's agent reached its usage limit.
+    pub limited: bool,
     pub unsent: bool,
     pub drafting: bool,
 }
@@ -431,7 +437,7 @@ impl Watch {
                 // The same question about the same commit has the same answer.
                 TurnResult::NoCommit => Progress::GivenUp,
                 TurnResult::Failed => after_failure(record.tries),
-                TurnResult::Stopped => {
+                TurnResult::Stopped | TurnResult::Limited => {
                     record.tries = record.tries.saturating_sub(1);
                     Progress::Failed
                 }
@@ -517,6 +523,8 @@ impl Session {
             Some(Wait::Halfway)
         } else if activity != Activity::Idle || input.busy {
             Some(Wait::Busy)
+        } else if input.limited {
+            Some(Wait::Limit)
         } else if !self.queue.is_empty() || input.unsent {
             Some(Wait::Queue)
         } else if input.drafting {

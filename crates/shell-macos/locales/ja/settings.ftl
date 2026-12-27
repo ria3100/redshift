@@ -10,3 +10,6 @@ settings-default-agent-detail = セッションがまだないプロジェクト
 settings-watch = プルリクエスト
 settings-auto-push = 修正を自動でプッシュ
 settings-auto-push-detail = これから始める見守りで、エージェントがコミットした修正を確認なしで GitHub に送ります。見守りごとに変更できます。
+settings-limit = 利用上限
+settings-auto-resume = 上限のリセット後に自動で再開する
+settings-auto-resume-detail = これから上限に達したセッションの続きを、リセット後に始めます。Mac がスリープしておらず、Redshift が開いている必要があります。

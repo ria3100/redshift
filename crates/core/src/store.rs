@@ -497,6 +497,7 @@ mod tests {
         let settings = Settings {
             agent: Some(AgentId::Antigravity),
             auto_push: true,
+            auto_resume: true,
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.load_settings().unwrap(), Some(settings));

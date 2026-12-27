@@ -125,7 +125,7 @@ impl State {
         }
     }
 
-    fn save_settings(&self) {
+    pub(super) fn save_settings(&self) {
         let saved = self.store.save_settings(&self.agents.settings);
         report_error("save the settings", saved);
     }
@@ -214,7 +214,11 @@ impl State {
         let found = health.map_or(Found::Missing, Found::There);
         let is_usable = found.standing() == Some(Standing::Usable);
         known.found = Some(found);
-        if is_usable && !std::mem::replace(&mut known.lists, true) {
+        let lists = is_usable && !std::mem::replace(&mut known.lists, true);
+        if is_usable {
+            self.look_at_usage(super::usage::STALE);
+        }
+        if lists {
             let owner = id.clone();
             check::offers(agent, move |offers| {
                 with(|state| {

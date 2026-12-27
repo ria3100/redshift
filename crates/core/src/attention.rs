@@ -26,6 +26,8 @@ pub enum Alert {
     /// The watch could not solve a problem.
     Stuck,
     Operation,
+    /// The agent reached its usage limit.
+    Limit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +76,7 @@ impl Session {
 
     pub fn archive(&mut self) {
         self.archived = true;
+        self.limit = None;
         self.snoozed_until = None;
         self.settle();
     }
@@ -102,6 +105,7 @@ impl Session {
         self.unseen = outcome.filter(|_| !seen && !self.queue.goes_on());
         let alert = match self.unseen? {
             Outcome::Done => Alert::Done,
+            Outcome::Failed if self.limit.is_some() => Alert::Limit,
             Outcome::Failed => Alert::Failed,
         };
         self.snoozed_until.is_none().then_some(alert)
@@ -129,17 +133,19 @@ impl Workspace {
                     // Nothing goes on there before it is decided.
                     Status::Halfway => 1,
                     Status::Failed => 2,
-                    Status::Stuck => 3,
+                    Status::Stuck | Status::AsksToResume => 3,
                     Status::AwaitsPush | Status::Rewound => 4,
                     Status::Done => 5,
                     Status::Returned => 6,
                     Status::PullEnded => 7,
-                    Status::Working | Status::Idle
+                    Status::Working | Status::Booked | Status::Idle
                         if session.operation_failed && !session.archived =>
                     {
                         5
                     }
-                    Status::Working | Status::Snoozed | Status::Idle => return None,
+                    Status::Working | Status::Snoozed | Status::Booked | Status::Idle => {
+                        return None;
+                    }
                 };
                 Some((rank, session))
             })
@@ -173,6 +179,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use crate::limit::{Limit, Stage};
     use std::path::Path;
 
     use super::*;
@@ -330,6 +337,30 @@ mod tests {
         assert_eq!(workspace.attention(|_| Activity::Idle).len(), 1);
         workspace.select("a");
         assert!(workspace.attention(|_| Activity::Idle).is_empty(), "seen");
+    }
+
+    #[test]
+    fn a_session_that_asks_to_resume_wants_attention_until_that_is_decided() {
+        let mut workspace = workspace(&["a"]);
+        let limit = |stage| Limit {
+            resets_at: 10,
+            stage,
+            refused: 0,
+            for_watch: false,
+            frees_queue: false,
+        };
+        let session = workspace.session_mut("a").unwrap();
+        session.limit = Some(limit(Stage::Booked { at: 20 }));
+        assert_eq!(session.status(Activity::Idle), Status::Booked);
+        assert_eq!(workspace.attention(|_| Activity::Idle).len(), 0);
+        workspace.session_mut("a").unwrap().limit = Some(limit(Stage::Asks));
+        workspace.select("a");
+        assert_eq!(workspace.attention(|_| Activity::Idle).len(), 1);
+        let session = workspace.session_mut("a").unwrap();
+        let failed = session.end_turn(Some(Outcome::Failed), false);
+        assert_eq!(failed, Some(Alert::Limit));
+        session.archive();
+        assert_eq!(session.limit, None, "nothing goes on in there");
     }
 
     #[test]

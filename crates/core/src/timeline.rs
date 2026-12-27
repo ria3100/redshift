@@ -54,6 +54,9 @@ pub enum Notice {
         /// The agent has to be installed, updated or signed in to first.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         needs_setup: bool,
+        /// The agent reached its usage limit.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        at_limit: bool,
     },
     /// The bot will know this in later sessions.
     Remembered { note: String, file: Option<String> },
@@ -68,6 +71,7 @@ impl Notice {
         Self::Failed {
             text,
             needs_setup: false,
+            at_limit: false,
         }
     }
 }
@@ -94,9 +98,13 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         point: Option<Box<Point>>,
     },
-    /// What the app asked of the agent because of the pull request it watches.
+    /// What the app asked of the agent because of the pull request it watches, or to go on.
+    // Earlier versions read no other kind of item, so both are this one.
     Watch {
         text: String,
+        /// A usage limit was reset, and the agent goes on with what it did.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resumes: bool,
     },
     Assistant {
         text: String,
@@ -135,6 +143,7 @@ pub enum Row<'a> {
     Watch {
         id: usize,
         text: &'a str,
+        resumes: bool,
     },
     Assistant {
         id: usize,
@@ -363,7 +372,11 @@ impl Timeline {
                     attachments,
                     has_point: point.is_some(),
                 }),
-                Item::Watch { text } => rows.push(Row::Watch { id, text }),
+                Item::Watch { text, resumes } => rows.push(Row::Watch {
+                    id,
+                    text,
+                    resumes: *resumes,
+                }),
                 Item::Assistant { text } => rows.push(Row::Assistant {
                     id,
                     text,

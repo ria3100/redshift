@@ -9,12 +9,13 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use redshift_agent::Program;
 
 use crate::cocoa::on_main;
+use crate::login_path::login_path;
 
 /// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;
@@ -208,42 +209,20 @@ pub(crate) fn tail_of(bytes: &[u8]) -> String {
     String::from_utf8_lossy(tail).trim().to_owned()
 }
 
-/// The login shell's PATH: an app opened from the Finder gets only the system's.
-pub(crate) fn login_path() -> Option<String> {
-    static PATH: OnceLock<Option<String>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let output = Command::new(shell)
-            .args(["-l", "-c", "printf %s \"$PATH\""])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let path = String::from_utf8(output.stdout).ok()?;
-        (!path.trim().is_empty()).then(|| path.trim().to_owned())
-    })
-    .clone()
-}
-
 /// An agent's program with the environment it gets. `None` if it is not installed.
 pub(crate) fn command_of(program: &Program) -> Option<Command> {
     let mut command = Command::new(find_program(program.name, program.folders)?);
     for name in program.unset {
         command.env_remove(name);
     }
-    if let Some(path) = login_path() {
-        command.env("PATH", path);
-    }
+    command.env("PATH", login_path());
     Some(command)
 }
 
 /// Searches the login shell's PATH and common install locations, and `folders` in the user's.
 pub(crate) fn find_program(name: &str, folders: &[&str]) -> Option<PathBuf> {
     let home = crate::profile::home();
-    let path = login_path()
-        .or_else(|| std::env::var("PATH").ok())
-        .unwrap_or_default();
-    std::env::split_paths(&path)
+    std::env::split_paths(&login_path())
         .filter(|dir| dir.is_absolute())
         .chain([home.join(".local/bin")])
         .chain(folders.iter().map(|folder| home.join(folder)))
