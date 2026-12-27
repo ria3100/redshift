@@ -11,6 +11,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use redshift_agent::Agent;
 use redshift_core::rewind::{Commits, Cut, Facts, Moment, Moved, Obstacle, Rewind, Stage, judge};
 use redshift_core::store::Store;
 use redshift_core::text::visible;
@@ -72,6 +73,8 @@ pub(crate) struct Job {
     pub(crate) session: String,
     pub(crate) folder: PathBuf,
     pub(crate) store: Store,
+    /// Whose conversation it is.
+    pub(crate) talks_to: &'static dyn Agent,
     /// The thread of the agent that was told to end.
     pub(crate) agent: Option<JoinHandle<()>>,
     /// Those that were told to stop because they may change the files.
@@ -198,7 +201,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         return Err(refused(tr!("rewind-operation-not-stopped")));
     }
     if let Some(cut) = &job.trial {
-        work::can_cut(&folder, cut)
+        work::can_cut(job.talks_to, &folder, cut)
             .map_err(|reason| refused(tr!("rewind-no-cut", reason = reason)))?;
     }
     let ready = match &job.files {

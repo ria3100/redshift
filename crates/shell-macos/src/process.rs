@@ -12,7 +12,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
-use redshift_agent::claude;
+use redshift_agent::Program;
 
 use crate::cocoa::on_main;
 
@@ -29,7 +29,10 @@ pub(crate) enum Report {
 
 pub(crate) struct Spawn {
     pub(crate) session: String,
-    pub(crate) args: Vec<String>,
+    /// The name of the agent.
+    pub(crate) agent: &'static str,
+    pub(crate) program: Program,
+    pub(crate) arguments: Vec<String>,
     pub(crate) folder: PathBuf,
     pub(crate) log: PathBuf,
 }
@@ -147,23 +150,20 @@ fn run(
             folder = spawn.folder.display().to_string()
         );
     }
-    let Some(program) = find_program(claude::PROGRAM) else {
-        return tr!("agent-not-found", program = claude::PROGRAM);
+    let Some(mut command) = command_of(&spawn.program) else {
+        return tr!(
+            "agent-not-found",
+            program = spawn.program.name,
+            agent = spawn.agent
+        );
     };
     let stderr = std::fs::File::create(&spawn.log).map_or_else(|_| Stdio::null(), Stdio::from);
-    let mut command = Command::new(program);
     command
-        .args(&spawn.args)
+        .args(&spawn.arguments)
         .current_dir(&spawn.folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(stderr)
-        // Not the ones of a Claude Code this app was started from.
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_ENTRYPOINT");
-    if let Some(path) = login_path() {
-        command.env("PATH", path);
-    }
+        .stderr(stderr);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return error.to_string(),
@@ -227,20 +227,29 @@ pub(crate) fn login_path() -> Option<String> {
     .clone()
 }
 
-/// Searches the login shell's PATH and common install locations.
-pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
+/// An agent's program with the environment it gets. `None` if it is not installed.
+pub(crate) fn command_of(program: &Program) -> Option<Command> {
+    let mut command = Command::new(find_program(program.name, program.folders)?);
+    for name in program.unset {
+        command.env_remove(name);
+    }
+    if let Some(path) = login_path() {
+        command.env("PATH", path);
+    }
+    Some(command)
+}
+
+/// Searches the login shell's PATH and common install locations, and `folders` in the user's.
+pub(crate) fn find_program(name: &str, folders: &[&str]) -> Option<PathBuf> {
     let home = crate::profile::home();
     let path = login_path()
         .or_else(|| std::env::var("PATH").ok())
         .unwrap_or_default();
     std::env::split_paths(&path)
         .filter(|dir| dir.is_absolute())
-        .chain([
-            home.join(".local/bin"),
-            home.join(".claude/local"),
-            "/opt/homebrew/bin".into(),
-            "/usr/local/bin".into(),
-        ])
+        .chain([home.join(".local/bin")])
+        .chain(folders.iter().map(|folder| home.join(folder)))
+        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()])
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
 }

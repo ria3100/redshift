@@ -767,6 +767,9 @@ private struct Composer: View {
             if let unfinished = snapshot.unfinished, snapshot.redo == nil {
                 UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
             }
+            if let reason = session.cannotGoOn {
+                Caution(text: reason).frame(maxWidth: .infinity, alignment: .leading)
+            }
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if let redo = snapshot.redo {
                     RedoPanel(redo: redo, session: session.id, stops: session.stops) { rust.send($0) }
@@ -944,7 +947,7 @@ private struct Composer: View {
     }
 
     private var canSend: Bool {
-        !isBlank && model.snapshot.unfinished == nil && model.snapshot.redo?.isReady != false
+        !isBlank && session.cannotGoOn == nil && model.snapshot.unfinished == nil && model.snapshot.redo?.isReady != false
     }
 
     /// Stops a working agent, unless there is text to send it.
@@ -979,10 +982,10 @@ private struct Composer: View {
                     .truncationMode(.middle)
                     .help(branch)
             }
-            modeMenu
+            if !session.modes.isEmpty { modeMenu }
             Spacer(minLength: 0)
             AgentChip(agent: session.agent, bot: session.bot)
-            modelMenu
+            if session.cannotGoOn == nil { modelMenu }
         }
         .textRole(.caption)
         .foregroundStyle(ColorRole.secondaryText)
@@ -1012,7 +1015,7 @@ private struct Composer: View {
 
     private var modeMenu: some View {
         Menu {
-            ForEach([AgentMode.ask, .acceptEdits, .auto, .full], id: \.self) { mode in
+            ForEach(session.modes, id: \.self) { mode in
                 Toggle(isOn: Binding(get: { session.mode == mode }, set: { _ in rust.send(.setMode(session: session.id, mode: mode)) })) {
                     Text(mode.title)
                     Text(mode.detail)

@@ -15,8 +15,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use redshift_agent::claude::{self, Claude};
-use redshift_agent::{Event, TurnEnd};
+use redshift_agent::{Agent, Event, Start};
 use redshift_core::completion::with_folders;
 use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
@@ -26,7 +25,7 @@ use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name
 
 use crate::cocoa::on_main;
 use crate::operation::shell;
-use crate::process::{error_tail, find_program, login_path};
+use crate::process::{command_of, error_tail, find_program, login_path};
 use crate::rewind::from_git;
 
 /// A branch is named by the first message after this long without an answer.
@@ -43,7 +42,7 @@ const NAMING_INPUT: usize = 4000;
 /// Git for `folder`, if Git is installed. Asks the login shell for its PATH the first time.
 pub(crate) fn repository(folder: &Path) -> Option<Repository> {
     Some(Repository::new(
-        find_program("git")?,
+        find_program("git", &[])?,
         login_path(),
         folder.to_path_buf(),
     ))
@@ -60,6 +59,7 @@ pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) {
 
 /// What a session needs before its agent hears the first message of a turn.
 pub(crate) struct Preparation {
+    pub(crate) agent: &'static dyn Agent,
     pub(crate) session: String,
     pub(crate) project: PathBuf,
     pub(crate) project_name: String,
@@ -166,7 +166,7 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             ..Prepared::default()
         };
     }
-    let (name, title) = names_for(message, running);
+    let (name, title) = names_for(preparation.agent, message, running);
     let parent = crate::profile::worktrees().join(folder_name(&preparation.project_name));
     let made = match repository.add_worktree(&parent, &name) {
         Ok(made) => made,
@@ -278,8 +278,12 @@ fn wait(
 }
 
 /// A branch name for the work that `message` asks for, and a title if the agent gave one.
-fn names_for(message: &str, running: &Mutex<Running>) -> (String, Option<String>) {
-    let answer = ask_for_names(message, running).unwrap_or_default();
+fn names_for(
+    agent: &dyn Agent,
+    message: &str,
+    running: &Mutex<Running>,
+) -> (String, Option<String>) {
+    let answer = ask_for_names(agent, message, running).unwrap_or_default();
     let (branch, title) = names_in(&answer);
     let branch = branch
         .or_else(|| branch_name(message.lines().next().unwrap_or_default()))
@@ -305,13 +309,14 @@ fn names_in(answer: &str) -> (Option<String>, Option<String>) {
     (Some(branch), title)
 }
 
-fn ask_for_names(message: &str, running: &Mutex<Running>) -> Option<String> {
+fn ask_for_names(agent: &dyn Agent, message: &str, running: &Mutex<Running>) -> Option<String> {
     let input = message[..message.floor_char_boundary(NAMING_INPUT)].to_owned();
     if input.trim().is_empty() {
         return None;
     }
-    let mut command = agent_command(&std::env::temp_dir())?;
-    command.args(claude::naming_arguments());
+    let arguments = agent.naming()?;
+    let mut command = agent_command(agent, &std::env::temp_dir())?;
+    command.args(arguments);
     let mut output = None;
     let done = wait(&mut command, running, Some(NAMING_LIMIT), |child| {
         // Both fit in a pipe's buffer.
@@ -371,44 +376,38 @@ fn walk(folder: &Path) -> Vec<String> {
 
 /// Asks the agent for its commands in `folder`; `report` runs on the main thread.
 pub(crate) fn list_commands(
+    agent: &'static dyn Agent,
     folder: PathBuf,
     report: impl FnOnce(Vec<redshift_agent::Command>) + Send + 'static,
 ) {
     spawn(move || {
-        let commands = ask_for_commands(&folder).unwrap_or_default();
+        let commands = ask_for_commands(agent, &folder).unwrap_or_default();
         on_main(move || report(commands));
     });
 }
 
-fn ask_for_commands(folder: &Path) -> Option<Vec<redshift_agent::Command>> {
-    let events = hear_out(folder, claude::listing_arguments())?;
+fn ask_for_commands(agent: &dyn Agent, folder: &Path) -> Option<Vec<redshift_agent::Command>> {
+    let events = hear_out(agent, folder, agent.listing()?)?;
     events.into_iter().find_map(|event| match event {
         Event::Commands(commands) => Some(commands),
         _ => None,
     })
 }
 
-/// Whether the agent can cut the conversation there; if not, why.
-pub(crate) fn can_cut(folder: &Path, cut: &Cut) -> Result<(), String> {
-    let events = hear_out(folder, claude::trial_arguments(cut)).unwrap_or_default();
-    let mut reason = String::new();
-    for event in events {
-        match event {
-            // It answers only when it has the conversation.
-            Event::Commands(_) => return Ok(()),
-            Event::TurnEnded(TurnEnd::Failed(text)) => reason = text,
-            _ => {}
-        }
-    }
-    Err(reason)
+/// Whether the agent can cut the conversation there, as far as that can be tried; if not, why.
+pub(crate) fn can_cut(agent: &dyn Agent, folder: &Path, cut: &Cut) -> Result<(), String> {
+    let Some(trial) = agent.trial(cut) else {
+        return Ok(());
+    };
+    agent.can_cut(&hear_out(agent, folder, trial).unwrap_or_default())
 }
 
-/// All that a process says to [`Claude::start`].
-fn hear_out(folder: &Path, args: Vec<String>) -> Option<Vec<Event>> {
-    let mut command = agent_command(folder)?;
-    command.args(args);
-    let mut claude = Claude::new();
-    let start = claude.start();
+/// All that a process says when it is started and told nothing more.
+fn hear_out(agent: &dyn Agent, folder: &Path, start: Start) -> Option<Vec<Event>> {
+    let mut command = agent_command(agent, folder)?;
+    command.args(start.arguments);
+    let mut connection = start.connection;
+    let first = connection.start();
     let (send, answer) = channel();
     wait(
         &mut command,
@@ -416,7 +415,9 @@ fn hear_out(folder: &Path, args: Vec<String>) -> Option<Vec<Event>> {
         Some(LISTING_LIMIT),
         |child| {
             if let Some(mut stdin) = child.stdin.take() {
-                let _ = writeln!(stdin, "{start}");
+                for message in &first.send {
+                    let _ = writeln!(stdin, "{message}");
+                }
             }
             // Read while it runs: the answer does not fit in a pipe's buffer.
             if let Some(mut stdout) = child.stdout.take() {
@@ -432,24 +433,19 @@ fn hear_out(folder: &Path, args: Vec<String>) -> Option<Vec<Event>> {
     let text = answer.recv_timeout(LISTING_LIMIT).ok()?;
     Some(
         text.lines()
-            .flat_map(|line| claude.handle(line).events)
+            .flat_map(|line| connection.handle(line).events)
             .collect(),
     )
 }
 
 /// The agent's program in `folder`, for a short question.
-fn agent_command(folder: &Path) -> Option<Command> {
-    let mut command = Command::new(find_program(claude::PROGRAM)?);
+fn agent_command(agent: &dyn Agent, folder: &Path) -> Option<Command> {
+    let mut command = command_of(&agent.program())?;
     command
         .current_dir(folder)
-        .env_remove("CLAUDECODE")
-        .env_remove("CLAUDE_CODE_ENTRYPOINT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if let Some(path) = login_path() {
-        command.env("PATH", path);
-    }
     Some(command)
 }
 

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::mcp::REMEMBER_TOOL;
 
 /// What kind of tool `name` is, and what this call acts on.
-pub fn describe(name: &str, input: &Value) -> (ToolKind, String) {
+pub(super) fn describe(name: &str, input: &Value) -> (ToolKind, String) {
     let field = |key: &str| input[key].as_str().map(str::to_owned);
     let (kind, detail) = match name {
         "Bash" | "Monitor" => (ToolKind::Command, field("command")),
@@ -38,7 +38,7 @@ pub fn describe(name: &str, input: &Value) -> (ToolKind, String) {
 
 /// All of what a call would do, as text to approve. Nothing is left out: the user allows exactly
 /// this.
-pub fn full_text(name: &str, input: &Value) -> String {
+pub(super) fn full_text(name: &str, input: &Value) -> String {
     let known: &[&str] = match name {
         "Bash" => &["command", "description"],
         "Write" => &["file_path", "content"],
@@ -93,7 +93,7 @@ pub fn full_text(name: &str, input: &Value) -> String {
 
 /// What came of a call: `content` is what the agent was told, `result` what the CLI knows besides.
 /// The latter is not documented, so any shape of it may be missing.
-pub fn outcome(content: &Value, result: &Value) -> Option<Detail> {
+pub(super) fn outcome(content: &Value, result: &Value) -> Option<Detail> {
     if let Some(patch) = patch(result) {
         return Some(Detail::Patch(patch));
     }

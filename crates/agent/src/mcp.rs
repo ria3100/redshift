@@ -14,7 +14,7 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 
 /// How the agent calls the tool.
-pub const REMEMBER_TOOL: &str = "mcp__redshift__remember";
+pub(crate) const REMEMBER_TOOL: &str = "mcp__redshift__remember";
 
 /// What the agent wants its bot to remember, unchecked.
 #[derive(Debug, Clone, PartialEq, Eq)]

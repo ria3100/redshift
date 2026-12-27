@@ -120,6 +120,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - If starting over was not finished, a card over the composer says so, and the sidebar has an orange warning
   triangle, also at the top under what needs the user. The card has "Put Back…" and "Leave as It Is"; nothing can
   be sent until then.
+- A session of an agent that this version does not know has a line with an orange warning triangle over the composer.
+  It shows the name it was saved with, has no menus for the approval mode and the model, and cannot send.
 - "Next → ⌘J" over the composer appears while other sessions need attention.
 - One line over the composer says that the session is archived or snoozed, with a button that ends it, or that its pull
   request is merged, with Archive and a cross that keeps it in the list for good, or that one was just created,

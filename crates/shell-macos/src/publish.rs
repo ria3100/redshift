@@ -328,7 +328,7 @@ pub(crate) struct Output {
 
 /// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.
 pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> io::Result<Output> {
-    let gh = find_program("gh").ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let gh = find_program("gh", &[]).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     let mut command = Command::new(gh);
     command
         .args(args)

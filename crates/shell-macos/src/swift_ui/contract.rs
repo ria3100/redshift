@@ -396,8 +396,12 @@ contract! {
         /// The session has not begun, so the user can still choose the place.
         can_choose_place: bool,
         agent: String,
+        /// Why nothing can be said to the agent; `None` if it can.
+        cannot_go_on: Option<String>,
         bot: Option<BotItem>,
         mode: AgentMode,
+        /// Those to choose from.
+        modes: Vec<AgentMode>,
         /// `None` is the agent's default.
         model: Option<String>,
         models: Vec<ModelItem>,

@@ -62,6 +62,11 @@ impl Queue {
         self.items.push(message);
     }
 
+    /// Puts a message before all others.
+    pub fn push_first(&mut self, message: Queued) {
+        self.items.insert(0, message);
+    }
+
     /// Takes a message out, to send, change or drop it.
     pub fn take(&mut self, id: &str) -> Option<Queued> {
         let index = self.items.iter().position(|item| item.id == id)?;
@@ -109,6 +114,18 @@ mod tests {
         assert_eq!(queue.take("c"), None);
         assert_eq!(queue.take_next().unwrap().id, "b");
         assert_eq!(queue.take_next(), None);
+    }
+
+    #[test]
+    fn what_the_agent_could_not_hear_goes_before_the_rest() {
+        let mut queue = queue(&["a"]);
+        queue.push_first(Queued {
+            id: "now".into(),
+            text: "do it".into(),
+            attachments: Vec::new(),
+        });
+        assert_eq!(queue.take_next().unwrap().id, "now");
+        assert_eq!(queue.take_next().unwrap().id, "a");
     }
 
     #[test]

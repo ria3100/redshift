@@ -337,6 +337,9 @@ impl State {
         let Some(watch) = entry.watch.as_ref().filter(|watch| watch.is_on()) else {
             return;
         };
+        let Some(agent) = redshift_agent::agent(&entry.agent) else {
+            return;
+        };
         let view = self.watching.views.entry(session.to_owned()).or_default();
         let checks_run_for = view.checks_run.as_ref().map(|(_, since)| now() - since);
         view.wait = entry.watch_waits(activity, input, local, checks_run_for);
@@ -363,7 +366,7 @@ impl State {
         });
         live.stirs += 1;
         live.working_since = Some(now());
-        live.waiting = vec![Message::new(&text, &[])];
+        live.waiting = vec![Message::new(agent, &text, &[])];
         live.timeline.push(Item::Watch { text });
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();

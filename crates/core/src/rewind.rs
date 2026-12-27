@@ -9,7 +9,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::new_id;
 use crate::timeline::Item;
 use crate::workspace::{Place, Session, Workspace};
 
@@ -56,7 +55,8 @@ pub struct Point {
 /// Which conversation of the agent's a session has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Talk {
-    pub conversation: String,
+    #[serde(default)]
+    pub conversation: Option<String>,
     pub started: bool,
     #[serde(default)]
     pub cut: Option<Cut>,
@@ -71,7 +71,7 @@ impl Session {
         if self.started {
             let at = self.last.clone()?;
             Some(Origin::After(Cut {
-                conversation: self.conversation.clone(),
+                conversation: self.conversation.clone()?,
                 at,
             }))
         } else {
@@ -95,10 +95,22 @@ impl Session {
         self.last = talk.last;
     }
 
+    /// The agent has the conversation from now on. `chosen` is its ID if the agent chose it. Without
+    /// any ID it cannot be resumed, so the next process begins again.
+    pub fn talk_began(&mut self, chosen: Option<String>) {
+        if chosen.is_some() {
+            self.conversation = chosen;
+        }
+        self.started = self.conversation.is_some();
+        if self.started {
+            self.cut = None;
+        }
+    }
+
     /// Goes on in a new conversation that has only what came before `origin`.
     pub fn talk_from(&mut self, origin: Origin) {
         self.set_talk(Talk {
-            conversation: new_id(),
+            conversation: self.agent.new_conversation(),
             started: false,
             cut: match origin {
                 Origin::Start => None,
@@ -301,6 +313,7 @@ pub struct Rewind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentId;
     use crate::queue::Queued;
     use crate::workspace::{Activity, Status, Worktree};
 
@@ -388,7 +401,7 @@ mod tests {
         let origin = session.origin().unwrap();
         let old = session.talk();
         let cut = Cut {
-            conversation: old.conversation.clone(),
+            conversation: old.conversation.clone().unwrap(),
             at: "m1".into(),
         };
         assert_eq!(origin, Origin::After(cut));
@@ -401,6 +414,33 @@ mod tests {
         assert_eq!(session.talk(), old);
         session.talk_from(Origin::Start);
         assert_eq!(session.origin(), Some(Origin::Start));
+    }
+
+    #[test]
+    fn an_agent_can_choose_the_id_of_a_conversation() {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/tmp/shop"));
+        let id = workspace.new_session(&project, None, Place::Folder, 1);
+        let session = workspace.session_mut(&id.unwrap()).unwrap();
+        let own = session.conversation.clone();
+        assert!(own.is_some(), "Claude Code gets it from here");
+        session.talk_began(None);
+        assert_eq!((&session.conversation, session.started), (&own, true));
+
+        let cut = Cut {
+            conversation: "old".into(),
+            at: "m1".into(),
+        };
+        session.agent = AgentId::Unknown("other".into());
+        session.talk_from(Origin::After(cut.clone()));
+        assert_eq!(session.conversation, None);
+        session.talk_began(None);
+        assert!(!session.started, "it ended before it told the ID");
+        assert_eq!(session.origin(), Some(Origin::After(cut)));
+        session.talk_began(Some("new".into()));
+        assert_eq!(session.conversation.as_deref(), Some("new"));
+        assert!(session.started && session.cut.is_none());
+        assert_eq!(session.origin(), None, "until a turn ends");
     }
 
     #[test]

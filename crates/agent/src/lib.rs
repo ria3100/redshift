@@ -2,28 +2,220 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Talking to agents. The app owns the process and its I/O; an adapter only builds outgoing lines
-//! and turns incoming lines into [`Event`]s, so it can be tested without a process.
+//! Talking to agents. Every agent is an [`Agent`], which says what it is and can do and how it is
+//! started, and has a [`Connection`] for each conversation, which speaks its protocol. Neither does
+//! any I/O: a connection only makes the messages to send and turns those that arrive into
+//! [`Event`]s, so it can be tested without a process.
 
-pub mod claude;
+mod claude;
 mod mcp;
-pub mod tool;
 
-pub use mcp::{Memo, REMEMBER_TOOL};
+use std::path::PathBuf;
+
+pub use mcp::Memo;
+use redshift_core::agent::AgentId;
 use redshift_core::detail::Detail;
-use serde_json::Value;
+use redshift_core::rewind::Cut;
+use redshift_core::timeline::ToolKind;
+use redshift_core::workspace::{Activity, Mode};
+
+/// `None` for one that this version does not know.
+pub fn agent(id: &AgentId) -> Option<&'static dyn Agent> {
+    match id {
+        AgentId::ClaudeCode => Some(&claude::ClaudeCode),
+        AgentId::Unknown(_) => None,
+    }
+}
+
+pub trait Agent: Sync {
+    /// A proper name.
+    fn name(&self) -> &'static str;
+
+    fn program(&self) -> Program;
+
+    fn abilities(&self) -> Abilities;
+
+    /// The models to choose from. `None` if the agent tells them ([`Event::Models`]).
+    fn models(&self) -> Option<Vec<Model>>;
+
+    /// How a message names a file, so that the agent reads it.
+    fn mention(&self, path: &str) -> String;
+
+    fn launch(&self, launch: &Launch) -> Start;
+
+    /// Arguments of a process that reads what a session is about from its input and answers with a
+    /// name for its branch and a title, a line each. It can do nothing else. `None` if there is no
+    /// such process.
+    fn naming(&self) -> Option<Vec<String>>;
+
+    /// A process that only tells the commands ([`Event::Commands`]), without asking a model. `None` if
+    /// they are not known before a conversation.
+    fn listing(&self) -> Option<Start>;
+
+    /// A process that changes nothing and tells whether a conversation can be cut there. `None` if
+    /// that shows only when it is done.
+    fn trial(&self, cut: &Cut) -> Option<Start>;
+
+    /// What such a process said: whether the conversation can be cut, or why not.
+    fn can_cut(&self, heard: &[Event]) -> Result<(), String>;
+}
+
+/// What is run, and with what around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Program {
+    pub name: &'static str,
+    /// Where it may be besides the usual places, from the user's folder on.
+    pub folders: &'static [&'static str],
+    /// Variables that it must not get from this app.
+    pub unset: &'static [&'static str],
+}
+
+/// A process to start, and the connection that talks to it.
+pub struct Start {
+    pub arguments: Vec<String>,
+    pub connection: Box<dyn Connection>,
+}
+
+/// What decides how the app works with an agent. What an agent may offer with a single request is
+/// not here but in the request: a scope for the session in [`Approval`], questions as
+/// [`Event::Asked`].
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an ability of its own"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Abilities {
+    /// A conversation can go on from an earlier message.
+    pub starts_over: bool,
+    /// It hears a message while it works.
+    pub steering: bool,
+    pub denial: Denial,
+    /// It sees images. Without that they are named like other files.
+    pub images: bool,
+    /// The modes it can work in.
+    pub modes: &'static [Mode],
+    /// It takes the instructions of a bot.
+    pub instructions: bool,
+    /// It can add to a bot's memory ([`Event::Remember`]).
+    pub memory: bool,
+}
+
+/// What follows when the user denies a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Denial {
+    /// The turn goes on, and a message sent before says what to do instead.
+    GoesOn,
+    /// The turn ends; what to do instead is the next message.
+    EndsTurn,
+}
+
+impl Abilities {
+    /// Whether a message reaches the agent now. It waits for the end of the turn otherwise.
+    pub fn hears(&self, activity: Activity) -> bool {
+        match activity {
+            Activity::Idle => true,
+            Activity::Working => self.steering,
+            // The message takes the place of an answer.
+            Activity::NeedsApproval => self.steering && self.denial == Denial::GoesOn,
+        }
+    }
+}
+
+/// How a conversation goes on. A change that [`Connection::set_mode`] cannot make takes a new process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// `None` if the agent chooses the ID and has not told it yet.
+    pub conversation: Option<String>,
+    /// Continue the conversation instead of starting it.
+    pub resume: bool,
+    /// Start it as a copy of another one up to here.
+    pub cut: Option<Cut>,
+    pub mode: Mode,
+    pub model: Option<String>,
+    pub bot: Option<BotLaunch>,
+}
+
+/// What an agent gets to work as a bot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotLaunch {
+    pub instructions: String,
+    /// What it remembers when it starts, as [`redshift_core::memory::brief`] has it.
+    pub memory: String,
+    /// Folders with files of the bot, which it reads without asking.
+    pub reads: Vec<PathBuf>,
+    /// Folders whose files it cannot edit, in any mode.
+    pub locked: Vec<PathBuf>,
+}
+
+impl Launch {
+    /// Whether a process started with `other` serves for this too. What a bot remembered since is
+    /// no reason for a new one: it is in the conversation.
+    pub fn is_served_by(&self, other: &Self) -> bool {
+        let mut other = Self {
+            resume: self.resume,
+            cut: self.cut.clone(),
+            ..other.clone()
+        };
+        if let (Some(own), Some(bot)) = (&self.bot, &mut other.bot) {
+            bot.memory.clone_from(&own.memory);
+        }
+        *self == other
+    }
+}
+
+/// One conversation with a running agent. What it is told and hears are whole messages; how they
+/// are carried is not its concern.
+pub trait Connection {
+    /// Comes before anything else.
+    fn start(&mut self) -> Output;
+
+    /// A message of the agent has arrived.
+    fn handle(&mut self, message: &str) -> Output;
+
+    /// Says something as the user.
+    fn prompt(&mut self, text: &str, images: &[Image]) -> Output;
+
+    /// Changes the mode of the running agent. `None` if it has to be started with it.
+    fn set_mode(&mut self, mode: Mode) -> Option<Output>;
+
+    /// Stops the turn. What waits for an answer is denied.
+    fn interrupt(&mut self) -> Output;
+
+    /// Answers an approval, unless it was answered or withdrawn before.
+    fn answer(&mut self, id: &str, answer: &Answer) -> Output;
+
+    /// Answers questions, each in their order; without `answers` they stay open. Does nothing when
+    /// they were answered or withdrawn before.
+    fn answer_questions(&mut self, id: &str, answers: Option<&[String]>) -> Output;
+
+    /// Tells the agent what came of an [`Event::Remember`], in words for it.
+    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Output;
+}
+
+/// What came of something said or heard.
+#[derive(Debug, Default, PartialEq)]
+pub struct Output {
+    pub events: Vec<Event>,
+    /// Messages for the agent, in their order.
+    pub send: Vec<String>,
+}
 
 /// A model to choose; `id` is what the agent is given, `name` a proper name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The agent has the conversation; from now on it is resumed.
-    Ready,
+    Ready {
+        /// Its ID, if the agent chose it.
+        conversation: Option<String>,
+    },
+    /// The models to choose from, of an agent that has no fixed ones.
+    Models(Vec<Model>),
     /// What can be written as `/name`.
     Commands(Vec<Command>),
     /// The agent began to work, on a message or on its own (a background command ended).
@@ -33,8 +225,11 @@ pub enum Event {
     TextEnd,
     ToolStarted {
         id: String,
+        /// The agent's own name for the tool.
         name: String,
-        input: Value,
+        kind: ToolKind,
+        /// What the call acts on.
+        detail: String,
     },
     ToolFinished {
         id: String,
@@ -48,10 +243,13 @@ pub enum Event {
     Withdrawn {
         id: String,
     },
-    /// The bot wants to remember something; [`Claude::remembered`](claude::Claude::remembered) tells
-    /// it what came of that.
+    /// The bot wants to remember something; [`Connection::remembered`] tells it what came of that.
     Remember(Memo),
-    TurnEnded(TurnEnd),
+    TurnEnded {
+        how: TurnEnd,
+        /// The agent's ID of the last message of the turn, to cut the conversation there.
+        last: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,52 +279,22 @@ pub enum TurnEnd {
 pub struct Approval {
     pub id: String,
     pub tool: String,
+    pub kind: ToolKind,
+    /// What the call acts on.
+    pub detail: String,
+    /// All of what it would do.
+    pub text: String,
     /// The agent's own words for what the call does.
     pub reason: Option<String>,
-    pub input: Value,
-    /// What "for this session" would allow; empty when that is not offered.
-    pub session_rules: Vec<Value>,
-}
-
-impl Approval {
-    /// The rules of [`Self::session_rules`] as the agent writes them, to show before allowing.
-    pub fn session_scope(&self) -> Vec<String> {
-        let mut scope = Vec::new();
-        for update in &self.session_rules {
-            match update["type"].as_str() {
-                Some("addRules") => {
-                    for rule in update["rules"].as_array().into_iter().flatten() {
-                        let tool = rule["toolName"].as_str().unwrap_or_default();
-                        scope.push(match rule["ruleContent"].as_str() {
-                            Some(content) => format!("{tool}({content})"),
-                            None => tool.to_owned(),
-                        });
-                    }
-                }
-                Some("addDirectories") => scope.extend(
-                    update["directories"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned),
-                ),
-                Some("setMode") => {
-                    scope.extend(update["mode"].as_str().map(str::to_owned));
-                }
-                _ => {}
-            }
-        }
-        scope
-    }
+    /// What [`Answer::AllowForSession`] would allow; empty when that is not offered.
+    pub session_scope: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
     Allow,
     AllowForSession,
-    /// What to do instead is a message of the user's own ([`Claude::prompt`](claude::Claude::prompt)),
-    /// sent before this: the agent does not follow instructions in a tool's result.
+    /// What to do instead is a message of the user's own; [`Denial`] says when it is sent.
     Deny,
 }
 
@@ -177,9 +345,64 @@ impl Question {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub struct Output {
-    pub events: Vec<Event>,
-    /// Lines to send back.
-    pub replies: Vec<String>,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_waits_for_an_agent_that_would_not_hear_it() {
+        let claude = claude::ClaudeCode.abilities();
+        let hears = |abilities: Abilities| {
+            [Activity::Idle, Activity::Working, Activity::NeedsApproval]
+                .map(|activity| abilities.hears(activity))
+        };
+        assert_eq!(hears(claude), [true; 3]);
+        let ends = Abilities {
+            denial: Denial::EndsTurn,
+            ..claude
+        };
+        assert_eq!(hears(ends), [true, true, false], "the denial ends the turn");
+        let deaf = Abilities {
+            steering: false,
+            ..claude
+        };
+        assert_eq!(hears(deaf), [true, false, false]);
+    }
+
+    #[test]
+    fn only_known_agents_can_be_talked_to() {
+        assert!(agent(&AgentId::ClaudeCode).is_some());
+        assert!(agent(&AgentId::Unknown("Later One".into())).is_none());
+    }
+
+    #[test]
+    fn a_process_serves_until_what_it_was_started_with_changes() {
+        let bot = |instructions: &str, memory: &str| BotLaunch {
+            instructions: instructions.into(),
+            memory: memory.into(),
+            reads: Vec::new(),
+            locked: Vec::new(),
+        };
+        let launch = |bot| Launch {
+            conversation: Some("abc".into()),
+            resume: false,
+            cut: None,
+            mode: Mode::Ask,
+            model: None,
+            bot,
+        };
+        let old = launch(Some(bot("Review", "")));
+        let resumed = Launch {
+            resume: true,
+            ..launch(Some(bot("Review", "- a")))
+        };
+        assert!(resumed.is_served_by(&old), "a new memory changes nothing");
+        assert!(!launch(Some(bot("Other", ""))).is_served_by(&old));
+        assert!(!launch(None).is_served_by(&old));
+        let other = Launch {
+            conversation: Some("other".into()),
+            ..old.clone()
+        };
+        assert!(!other.is_served_by(&old));
+    }
 }

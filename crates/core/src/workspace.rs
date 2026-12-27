@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::AgentId;
 use crate::bot::Skill;
 use crate::id::new_id;
 use crate::operation::Operation;
@@ -167,6 +168,8 @@ pub struct Session {
     pub project: String,
     /// Empty until the first message.
     pub title: String,
+    #[serde(default)]
+    pub agent: AgentId,
     /// One of the user's own bots, by its folder.
     pub bot: Option<String>,
     /// A bot of the project as it was when the session began; its file may change or go.
@@ -177,8 +180,8 @@ pub struct Session {
     pub mode: Mode,
     #[serde(default)]
     pub place: Place,
-    /// The agent's ID of the conversation, chosen here.
-    pub conversation: String,
+    /// The agent's ID of the conversation. `None` until an agent that chooses it has told it.
+    pub conversation: Option<String>,
     /// The agent has saved the conversation, so it is resumed rather than started.
     pub started: bool,
     /// The conversation begins as a copy of another one up to here.
@@ -424,8 +427,8 @@ impl Workspace {
             .or_else(|| self.projects.first())
     }
 
-    /// Selects a new session in `project`, or one there that nothing was said in yet, with the model
-    /// and mode of the project's latest session. Returns its ID.
+    /// Selects a new session in `project`, or one there that nothing was said in yet, with the agent,
+    /// model and mode of the project's latest session. Returns its ID.
     pub fn new_session(
         &mut self,
         project: &str,
@@ -439,17 +442,19 @@ impl Workspace {
             Some(Worker::ProjectBot(bot)) => (None, Some(bot)),
             None => (None, None),
         };
-        let blank = self
-            .sessions
-            .iter_mut()
-            .find(|session| session.project == project && session.title.is_empty());
+        let blank = self.sessions.iter_mut().find(|session| {
+            session.project == project && session.title.is_empty() && session.agent.is_known()
+        });
         let id = if let Some(session) = blank {
             session.bot = bot;
             session.project_bot = project_bot;
             session.place = place;
             session.id.clone()
         } else {
-            let latest = self.sessions_of(project).next();
+            let latest = self
+                .sessions_of(project)
+                .find(|session| session.agent.is_known());
+            let agent = latest.map_or_default(|session| session.agent.clone());
             let session = Session {
                 id: new_id(),
                 project: project.to_owned(),
@@ -459,7 +464,8 @@ impl Workspace {
                 model: latest.and_then(|session| session.model.clone()),
                 mode: latest.map_or_default(|session| session.mode),
                 place,
-                conversation: new_id(),
+                conversation: agent.new_conversation(),
+                agent,
                 started: false,
                 cut: None,
                 last: None,

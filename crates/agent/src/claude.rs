@@ -13,27 +13,28 @@
 //! - A bot's `remember` tool is an MCP server in this app ([`crate::mcp`]), whose messages arrive as
 //!   control requests too. The call asks for permission like any other.
 
+mod tool;
+
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use redshift_core::bot::is_plain;
 use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
+use crate::mcp::{self, REMEMBER_TOOL};
 use crate::{
-    Answer, Approval, Choice, Command, Event, Image, Inquiry, Model, Output, Question, TurnEnd,
-    mcp, tool,
+    Abilities, Agent, Answer, Approval, Choice, Command, Connection, Denial, Event, Image, Inquiry,
+    Launch, Model, Output, Program, Question, Start, TurnEnd,
 };
 
-pub const PROGRAM: &str = "claude";
-
-/// `--model` aliases, which always resolve to the latest version.
-pub const MODELS: &[Model] = &[
-    model("opus", "Opus"),
-    model("fable", "Fable"),
-    model("sonnet", "Sonnet"),
-    model("haiku", "Haiku"),
+/// `--model` aliases, which always resolve to the latest version, and their names.
+const MODELS: [(&str, &str); 4] = [
+    ("opus", "Opus"),
+    ("fable", "Fable"),
+    ("sonnet", "Sonnet"),
+    ("haiku", "Haiku"),
 ];
 
 const NAMING: &str = "You name coding sessions. Reply with exactly two lines for the session that \
@@ -57,107 +58,160 @@ const UNANSWERED: &str = "The user did not fill in the answers. If they sent a m
 const DENIED: &str =
     "The user denied this. If they said what to do instead, it is in their next message.";
 
-const fn model(id: &'static str, name: &'static str) -> Model {
-    Model { id, name }
-}
+pub(crate) struct ClaudeCode;
 
-/// How a process is started. A change takes a new process.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch {
-    pub conversation: String,
-    /// Continue the conversation instead of starting it.
-    pub resume: bool,
-    /// Start it as a copy of another one up to here.
-    pub cut: Option<Cut>,
-    pub mode: Mode,
-    pub model: Option<String>,
-    pub bot: Option<BotLaunch>,
-}
-
-/// What an agent gets to work as a bot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotLaunch {
-    pub instructions: String,
-    /// What it remembers when it starts, as [`redshift_core::memory::brief`] has it.
-    pub memory: String,
-    /// Folders with files of the bot, which it reads without asking.
-    pub reads: Vec<PathBuf>,
-    /// Folders whose files it cannot edit, in any mode.
-    pub locked: Vec<PathBuf>,
-}
-
-impl Launch {
-    /// Whether a process started with `other` serves for this too. What a bot remembered since is
-    /// no reason for a new one: it is in the conversation.
-    pub fn is_served_by(&self, other: &Self) -> bool {
-        let mut other = Self {
-            resume: self.resume,
-            cut: self.cut.clone(),
-            ..other.clone()
-        };
-        if let (Some(own), Some(bot)) = (&self.bot, &mut other.bot) {
-            bot.memory.clone_from(&own.memory);
-        }
-        *self == other
+impl Agent for ClaudeCode {
+    fn name(&self) -> &'static str {
+        "Claude Code"
     }
 
-    pub fn arguments(&self) -> Vec<String> {
-        let mut args: Vec<String> = [
+    fn program(&self) -> Program {
+        Program {
+            name: "claude",
+            folders: &[".claude/local"],
+            // This app may have been started from a Claude Code.
+            unset: &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"],
+        }
+    }
+
+    fn abilities(&self) -> Abilities {
+        Abilities {
+            starts_over: true,
+            steering: true,
+            denial: Denial::GoesOn,
+            images: true,
+            modes: &[Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::Full],
+            instructions: true,
+            memory: true,
+        }
+    }
+
+    fn models(&self) -> Option<Vec<Model>> {
+        let models = MODELS.map(|(id, name)| Model {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
+        Some(models.to_vec())
+    }
+
+    fn mention(&self, path: &str) -> String {
+        if path.contains(char::is_whitespace) {
+            format!("@\"{path}\"")
+        } else {
+            format!("@{path}")
+        }
+    }
+
+    fn launch(&self, launch: &Launch) -> Start {
+        Start {
+            arguments: arguments(launch),
+            connection: Box::new(Claude::launched(launch)),
+        }
+    }
+
+    /// It has no tools, and nothing of the user's or the project's.
+    fn naming(&self) -> Option<Vec<String>> {
+        let arguments = [
             "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--permission-prompt-tool",
-            "stdio",
-            "--permission-mode",
-            mode_name(self.mode),
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        if self.mode == Mode::Full {
-            args.push("--allow-dangerously-skip-permissions".to_owned());
-        }
-        if let Some(bot) = &self.bot {
-            let prompt = [&*bot.instructions, &*bot.memory].join("\n\n");
-            args.extend(["--append-system-prompt".to_owned(), prompt]);
-            let servers = json!({
-                "mcpServers": { mcp::SERVER: { "type": "sdk", "name": mcp::SERVER } },
-            });
-            args.extend(["--mcp-config".to_owned(), servers.to_string()]);
-            for (flag, tool, folders) in [
-                ("--allowedTools", "Read", &bot.reads),
-                ("--disallowedTools", "Edit", &bot.locked),
-            ] {
-                let rules: Vec<String> = folders
-                    .iter()
-                    .filter_map(|folder| rule(tool, folder))
-                    .collect();
-                if !rules.is_empty() {
-                    args.push(flag.to_owned());
-                    args.extend(rules);
-                }
-            }
-        }
-        if let Some(model) = &self.model {
-            args.extend(["--model".to_owned(), model.clone()]);
-        }
-        if let Some(cut) = self.cut.as_ref().filter(|_| !self.resume) {
-            args.extend(cut_arguments(cut));
-        }
-        args.push(
-            if self.resume {
-                "--resume"
-            } else {
-                "--session-id"
-            }
-            .to_owned(),
-        );
-        args.push(self.conversation.clone());
-        args
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--safe-mode",
+            "--no-session-persistence",
+            "--system-prompt",
+            NAMING,
+        ];
+        Some(arguments.map(str::to_owned).to_vec())
     }
+
+    fn listing(&self) -> Option<Start> {
+        Some(Start {
+            arguments: listing_arguments(),
+            connection: Box::new(Claude::default()),
+        })
+    }
+
+    fn trial(&self, cut: &Cut) -> Option<Start> {
+        Some(Start {
+            arguments: trial_arguments(cut),
+            connection: Box::new(Claude::default()),
+        })
+    }
+
+    fn can_cut(&self, heard: &[Event]) -> Result<(), String> {
+        let mut reason = String::new();
+        for event in heard {
+            match event {
+                // It answers only when it has the conversation.
+                Event::Commands(_) => return Ok(()),
+                Event::TurnEnded {
+                    how: TurnEnd::Failed(text),
+                    ..
+                } => reason.clone_from(text),
+                _ => {}
+            }
+        }
+        Err(reason)
+    }
+}
+
+fn arguments(launch: &Launch) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        mode_name(launch.mode),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    if launch.mode == Mode::Full {
+        args.push("--allow-dangerously-skip-permissions".to_owned());
+    }
+    if let Some(bot) = &launch.bot {
+        let prompt = [&*bot.instructions, &*bot.memory].join("\n\n");
+        args.extend(["--append-system-prompt".to_owned(), prompt]);
+        let servers = json!({
+            "mcpServers": { mcp::SERVER: { "type": "sdk", "name": mcp::SERVER } },
+        });
+        args.extend(["--mcp-config".to_owned(), servers.to_string()]);
+        for (flag, tool, folders) in [
+            ("--allowedTools", "Read", &bot.reads),
+            ("--disallowedTools", "Edit", &bot.locked),
+        ] {
+            let rules: Vec<String> = folders
+                .iter()
+                .filter_map(|folder| rule(tool, folder))
+                .collect();
+            if !rules.is_empty() {
+                args.push(flag.to_owned());
+                args.extend(rules);
+            }
+        }
+    }
+    if let Some(model) = &launch.model {
+        args.extend(["--model".to_owned(), model.clone()]);
+    }
+    if let Some(cut) = launch.cut.as_ref().filter(|_| !launch.resume) {
+        args.extend(cut_arguments(cut));
+    }
+    args.push(
+        if launch.resume {
+            "--resume"
+        } else {
+            "--session-id"
+        }
+        .to_owned(),
+    );
+    args.extend(launch.conversation.clone());
+    args
 }
 
 fn cut_arguments(cut: &Cut) -> [String; 5] {
@@ -171,9 +225,8 @@ fn cut_arguments(cut: &Cut) -> [String; 5] {
     .map(str::to_owned)
 }
 
-/// Arguments of a process that tells whether a conversation can be cut: it gets [`Claude::start`],
-/// and answers only if it can. Nothing is asked of a model or saved.
-pub fn trial_arguments(cut: &Cut) -> Vec<String> {
+/// Of a process that answers only if it has the conversation. Nothing is asked of a model or saved.
+fn trial_arguments(cut: &Cut) -> Vec<String> {
     let mut args = listing_arguments();
     args.extend(cut_arguments(cut));
     args
@@ -188,27 +241,9 @@ fn rule(tool: &str, folder: &Path) -> Option<String> {
     is_plain.then(|| format!("{tool}(/{path}/**)"))
 }
 
-/// Arguments of a process that reads what a session is about from its input and answers with a name
-/// for its branch and a title, a line each. It can do nothing else: no tools, and nothing of the user's or the project's.
-pub fn naming_arguments() -> Vec<String> {
-    [
-        "-p",
-        "--model",
-        "haiku",
-        "--tools",
-        "",
-        "--safe-mode",
-        "--no-session-persistence",
-        "--system-prompt",
-        NAMING,
-    ]
-    .map(str::to_owned)
-    .to_vec()
-}
-
-/// Arguments of a process that lists the commands: it gets [`Claude::start`] and ends with its input.
-/// Nothing is asked of a model, and no hook or MCP server runs.
-pub fn listing_arguments() -> Vec<String> {
+/// Of a process that ends with its input. Nothing is asked of a model, and no hook or MCP server
+/// runs.
+fn listing_arguments() -> Vec<String> {
     [
         "-p",
         "--input-format",
@@ -225,15 +260,6 @@ pub fn listing_arguments() -> Vec<String> {
     .to_vec()
 }
 
-/// How a message names a file, so that the agent reads it.
-pub fn mention(path: &str) -> String {
-    if path.contains(char::is_whitespace) {
-        format!("@\"{path}\"")
-    } else {
-        format!("@{path}")
-    }
-}
-
 fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => "manual",
@@ -245,7 +271,7 @@ fn mode_name(mode: Mode) -> &'static str {
 
 /// One running Claude Code process.
 #[derive(Debug, Default)]
-pub struct Claude {
+struct Claude {
     ready: bool,
     interrupting: bool,
     next_request: u64,
@@ -253,7 +279,8 @@ pub struct Claude {
     streamed: HashSet<String>,
     /// The last message of the turn, as Claude Code names it.
     last: Option<String>,
-    approvals: HashMap<String, Approval>,
+    /// What waits for an answer: the input of the call and the rules for the session.
+    approvals: HashMap<String, (Value, Vec<Value>)>,
     /// Questions that wait, with the input they came in.
     inquiries: HashMap<String, (Inquiry, Value)>,
     /// The agent is a bot and can remember.
@@ -263,121 +290,12 @@ pub struct Claude {
 }
 
 impl Claude {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// For a process with these arguments.
-    pub fn launched(launch: &Launch) -> Self {
+    fn launched(launch: &Launch) -> Self {
         Self {
             remembers: launch.bot.is_some(),
             ..Self::default()
         }
-    }
-
-    /// The last message of the turn that ended, to cut the conversation there. `None` if there was
-    /// none.
-    pub fn take_last(&mut self) -> Option<String> {
-        self.last.take()
-    }
-
-    /// The line a process gets first.
-    pub fn start(&mut self) -> String {
-        let mut request = json!({ "subtype": "initialize" });
-        if self.remembers {
-            request["sdkMcpServers"] = json!([mcp::SERVER]);
-        }
-        self.request(&request)
-    }
-
-    /// Line that sends a user message.
-    pub fn prompt(text: &str, images: &[Image]) -> String {
-        let content = if images.is_empty() {
-            json!(text)
-        } else {
-            // Commands and mentions work only in the last block.
-            let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text }));
-            images
-                .iter()
-                .map(|image| {
-                    json!({
-                        "type": "image",
-                        "source": { "type": "base64", "media_type": image.kind, "data": image.data },
-                    })
-                })
-                .chain(text)
-                .collect()
-        };
-        json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
-    }
-
-    /// Line that changes the mode of a running process. [`Mode::Full`] can only be started with.
-    pub fn set_mode(&mut self, mode: Mode) -> Option<String> {
-        // The wire has no "manual"; it is the default there.
-        let name = match mode {
-            Mode::Full => return None,
-            Mode::Ask => "default",
-            Mode::AcceptEdits | Mode::Auto => mode_name(mode),
-        };
-        Some(self.request(&json!({ "subtype": "set_permission_mode", "mode": name })))
-    }
-
-    /// Lines that stop the turn. What waits for an answer is denied.
-    pub fn interrupt(&mut self) -> Vec<String> {
-        self.interrupting = true;
-        let mut lines = vec![self.request(&json!({ "subtype": "interrupt" }))];
-        let approvals = self.approvals.drain().map(|(id, _)| id);
-        let inquiries = self.inquiries.drain().map(|(id, _)| id);
-        lines.extend(approvals.chain(inquiries).map(|id| {
-            respond(
-                &id,
-                &json!({ "behavior": "deny", "message": DENIED, "interrupt": true }),
-            )
-        }));
-        lines
-    }
-
-    /// Line that answers a request; `None` when it was answered or withdrawn before.
-    pub fn answer(&mut self, id: &str, answer: &Answer) -> Option<String> {
-        let approval = self.approvals.remove(id)?;
-        let response = match answer {
-            Answer::Allow => json!({ "behavior": "allow", "updatedInput": approval.input }),
-            Answer::AllowForSession => json!({
-                "behavior": "allow",
-                "updatedInput": approval.input,
-                "updatedPermissions": approval.session_rules,
-            }),
-            Answer::Deny => json!({ "behavior": "deny", "message": DENIED }),
-        };
-        Some(respond(id, &response))
-    }
-
-    /// Line that answers questions, each with its answer in their order; without `answers` they
-    /// stay open. `None` when they were answered or withdrawn before.
-    pub fn answer_questions(&mut self, id: &str, answers: Option<&[String]>) -> Option<String> {
-        let (inquiry, mut input) = self.inquiries.remove(id)?;
-        let response = match answers {
-            Some(answers) => {
-                let answers: serde_json::Map<String, Value> = inquiry
-                    .questions
-                    .into_iter()
-                    .zip(answers)
-                    .map(|(question, answer)| (question.text, json!(answer)))
-                    .collect();
-                input["answers"] = Value::Object(answers);
-                json!({ "behavior": "allow", "updatedInput": input })
-            }
-            None => json!({ "behavior": "deny", "message": UNANSWERED }),
-        };
-        Some(respond(id, &response))
-    }
-
-    /// Line that tells the agent what came of a [`Event::Remember`], in words for it. `None` when it
-    /// was answered before.
-    pub fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Option<String> {
-        let call = self.memos.remove(id)?;
-        let message = mcp::called(&call, done);
-        Some(respond(id, &json!({ "mcp_response": message })))
     }
 
     fn request(&mut self, request: &Value) -> String {
@@ -388,71 +306,6 @@ impl Claude {
             "request": request,
         })
         .to_string()
-    }
-
-    pub fn handle(&mut self, line: &str) -> Output {
-        let mut output = Output::default();
-        let Ok(message) = serde_json::from_str::<Value>(line) else {
-            return output;
-        };
-        // What a subagent does inside is not part of this conversation; its approvals are.
-        let inside = message["parent_tool_use_id"].is_string();
-        if !inside
-            && matches!(message["type"].as_str(), Some("assistant" | "user"))
-            && let Some(id) = message["uuid"].as_str()
-        {
-            self.last = Some(id.to_owned());
-        }
-        match message["type"].as_str().unwrap_or_default() {
-            "system" if message["subtype"] == "init" && !self.ready => {
-                self.ready = true;
-                output.events.push(Event::Ready);
-            }
-            "system" if message["subtype"] == "commands_changed" => {
-                output.events.extend(commands(&message["commands"]));
-            }
-            "control_response" => {
-                let response = &message["response"]["response"];
-                output.events.extend(commands(&response["commands"]));
-            }
-            "stream_event" if !inside => self.stream(&message["event"], &mut output),
-            "assistant" if !inside => self.assistant(&message["message"], &mut output),
-            "user" if !inside => {
-                for block in blocks(&message["message"]) {
-                    if block["type"] == "tool_result"
-                        && let Some(id) = block["tool_use_id"].as_str()
-                    {
-                        output.events.push(Event::ToolFinished {
-                            id: id.to_owned(),
-                            failed: block["is_error"] == true,
-                            detail: tool::outcome(&block["content"], &message["tool_use_result"]),
-                        });
-                    }
-                }
-            }
-            "control_request" => self.control(&message, &mut output),
-            "control_cancel_request" => {
-                if let Some(id) = message["request_id"].as_str()
-                    && (self.approvals.remove(id).is_some() || self.inquiries.remove(id).is_some())
-                {
-                    output.events.push(Event::Withdrawn { id: id.to_owned() });
-                }
-            }
-            "result" => {
-                let interrupted = std::mem::take(&mut self.interrupting);
-                self.streamed.clear();
-                let failed = message["is_error"] == true || message["subtype"] != "success";
-                output.events.push(Event::TurnEnded(if interrupted {
-                    TurnEnd::Interrupted
-                } else if failed {
-                    TurnEnd::Failed(failure(&message))
-                } else {
-                    TurnEnd::Done
-                }));
-            }
-            _ => {}
-        }
-        output
     }
 
     fn stream(&mut self, event: &Value, output: &mut Output) {
@@ -488,11 +341,16 @@ impl Claude {
                     }
                 }
                 "tool_use" => {
-                    if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                    if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
+                        // What comes of it is an event of its own.
+                        && name != REMEMBER_TOOL
+                    {
+                        let (kind, detail) = tool::describe(name, &block["input"]);
                         output.events.push(Event::ToolStarted {
                             id: id.to_owned(),
                             name: name.to_owned(),
-                            input: block["input"].clone(),
+                            kind,
+                            detail,
                         });
                     }
                 }
@@ -511,7 +369,7 @@ impl Claude {
             match mcp::serve(id, &request["message"]) {
                 mcp::Served::Reply(message) => {
                     let reply = respond(id, &json!({ "mcp_response": message }));
-                    output.replies.push(reply);
+                    output.send.push(reply);
                 }
                 mcp::Served::Remember(memo) => {
                     let call = request["message"]["id"].clone();
@@ -522,7 +380,7 @@ impl Claude {
             return;
         }
         if request["subtype"] != "can_use_tool" {
-            output.replies.push(
+            output.send.push(
                 json!({
                     "type": "control_response",
                     "response": {
@@ -540,7 +398,7 @@ impl Claude {
             let questions = questions(input);
             if questions.is_empty() {
                 let response = json!({ "behavior": "deny", "message": "There was no question." });
-                output.replies.push(respond(id, &response));
+                output.send.push(respond(id, &response));
                 return;
             }
             let inquiry = Inquiry {
@@ -552,18 +410,198 @@ impl Claude {
             output.events.push(Event::Asked(inquiry));
             return;
         }
+        let name = request["tool_name"].as_str().unwrap_or_default();
+        let input = &request["input"];
+        let rules = session_rules(&request["permission_suggestions"]);
+        let (kind, detail) = tool::describe(name, input);
         let approval = Approval {
             id: id.to_owned(),
-            tool: request["tool_name"].as_str().unwrap_or_default().to_owned(),
+            tool: name.to_owned(),
+            kind,
+            detail,
+            text: tool::full_text(name, input),
             reason: request["description"]
                 .as_str()
                 .filter(|text| !text.is_empty())
                 .map(str::to_owned),
-            input: request["input"].clone(),
-            session_rules: session_rules(&request["permission_suggestions"]),
+            session_scope: scope(&rules),
         };
-        self.approvals.insert(id.to_owned(), approval.clone());
+        self.approvals.insert(id.to_owned(), (input.clone(), rules));
         output.events.push(Event::ApprovalRequested(approval));
+    }
+}
+
+fn sends(message: String) -> Output {
+    Output {
+        events: Vec::new(),
+        send: vec![message],
+    }
+}
+
+impl Connection for Claude {
+    fn start(&mut self) -> Output {
+        let mut request = json!({ "subtype": "initialize" });
+        if self.remembers {
+            request["sdkMcpServers"] = json!([mcp::SERVER]);
+        }
+        sends(self.request(&request))
+    }
+
+    fn prompt(&mut self, text: &str, images: &[Image]) -> Output {
+        let content = if images.is_empty() {
+            json!(text)
+        } else {
+            // Commands and mentions work only in the last block.
+            let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text }));
+            images
+                .iter()
+                .map(|image| {
+                    json!({
+                        "type": "image",
+                        "source": { "type": "base64", "media_type": image.kind, "data": image.data },
+                    })
+                })
+                .chain(text)
+                .collect()
+        };
+        let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
+        sends(message.to_string())
+    }
+
+    fn set_mode(&mut self, mode: Mode) -> Option<Output> {
+        // The wire has no "manual"; it is the default there.
+        let name = match mode {
+            Mode::Full => return None,
+            Mode::Ask => "default",
+            Mode::AcceptEdits | Mode::Auto => mode_name(mode),
+        };
+        let request = json!({ "subtype": "set_permission_mode", "mode": name });
+        Some(sends(self.request(&request)))
+    }
+
+    fn interrupt(&mut self) -> Output {
+        self.interrupting = true;
+        let mut output = sends(self.request(&json!({ "subtype": "interrupt" })));
+        let approvals = self.approvals.drain().map(|(id, _)| id);
+        let inquiries = self.inquiries.drain().map(|(id, _)| id);
+        output.send.extend(approvals.chain(inquiries).map(|id| {
+            respond(
+                &id,
+                &json!({ "behavior": "deny", "message": DENIED, "interrupt": true }),
+            )
+        }));
+        output
+    }
+
+    fn answer(&mut self, id: &str, answer: &Answer) -> Output {
+        let Some((input, rules)) = self.approvals.remove(id) else {
+            return Output::default();
+        };
+        let response = match answer {
+            Answer::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+            Answer::AllowForSession => json!({
+                "behavior": "allow",
+                "updatedInput": input,
+                "updatedPermissions": rules,
+            }),
+            Answer::Deny => json!({ "behavior": "deny", "message": DENIED }),
+        };
+        sends(respond(id, &response))
+    }
+
+    fn answer_questions(&mut self, id: &str, answers: Option<&[String]>) -> Output {
+        let Some((inquiry, mut input)) = self.inquiries.remove(id) else {
+            return Output::default();
+        };
+        let response = match answers {
+            Some(answers) => {
+                let answers: serde_json::Map<String, Value> = inquiry
+                    .questions
+                    .into_iter()
+                    .zip(answers)
+                    .map(|(question, answer)| (question.text, json!(answer)))
+                    .collect();
+                input["answers"] = Value::Object(answers);
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+            None => json!({ "behavior": "deny", "message": UNANSWERED }),
+        };
+        sends(respond(id, &response))
+    }
+
+    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Output {
+        let Some(call) = self.memos.remove(id) else {
+            return Output::default();
+        };
+        let message = mcp::called(&call, done);
+        sends(respond(id, &json!({ "mcp_response": message })))
+    }
+
+    fn handle(&mut self, line: &str) -> Output {
+        let mut output = Output::default();
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            return output;
+        };
+        // What a subagent does inside is not part of this conversation; its approvals are.
+        let inside = message["parent_tool_use_id"].is_string();
+        if !inside
+            && matches!(message["type"].as_str(), Some("assistant" | "user"))
+            && let Some(id) = message["uuid"].as_str()
+        {
+            self.last = Some(id.to_owned());
+        }
+        match message["type"].as_str().unwrap_or_default() {
+            "system" if message["subtype"] == "init" && !self.ready => {
+                self.ready = true;
+                output.events.push(Event::Ready { conversation: None });
+            }
+            "system" if message["subtype"] == "commands_changed" => {
+                output.events.extend(commands(&message["commands"]));
+            }
+            "control_response" => {
+                let response = &message["response"]["response"];
+                output.events.extend(commands(&response["commands"]));
+            }
+            "stream_event" if !inside => self.stream(&message["event"], &mut output),
+            "assistant" if !inside => self.assistant(&message["message"], &mut output),
+            "user" if !inside => {
+                for block in blocks(&message["message"]) {
+                    if block["type"] == "tool_result"
+                        && let Some(id) = block["tool_use_id"].as_str()
+                    {
+                        output.events.push(Event::ToolFinished {
+                            id: id.to_owned(),
+                            failed: block["is_error"] == true,
+                            detail: tool::outcome(&block["content"], &message["tool_use_result"]),
+                        });
+                    }
+                }
+            }
+            "control_request" => self.control(&message, &mut output),
+            "control_cancel_request" => {
+                if let Some(id) = message["request_id"].as_str()
+                    && (self.approvals.remove(id).is_some() || self.inquiries.remove(id).is_some())
+                {
+                    output.events.push(Event::Withdrawn { id: id.to_owned() });
+                }
+            }
+            "result" => {
+                let interrupted = std::mem::take(&mut self.interrupting);
+                self.streamed.clear();
+                let failed = message["is_error"] == true || message["subtype"] != "success";
+                let how = if interrupted {
+                    TurnEnd::Interrupted
+                } else if failed {
+                    TurnEnd::Failed(failure(&message))
+                } else {
+                    TurnEnd::Done
+                };
+                let last = self.last.take();
+                output.events.push(Event::TurnEnded { how, last });
+            }
+            _ => {}
+        }
+        output
     }
 }
 
@@ -622,6 +660,37 @@ fn session_rules(suggestions: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The rules as Claude Code writes them, to show before allowing.
+fn scope(rules: &[Value]) -> Vec<String> {
+    let mut scope = Vec::new();
+    for update in rules {
+        match update["type"].as_str() {
+            Some("addRules") => {
+                for rule in update["rules"].as_array().into_iter().flatten() {
+                    let tool = rule["toolName"].as_str().unwrap_or_default();
+                    scope.push(match rule["ruleContent"].as_str() {
+                        Some(content) => format!("{tool}({content})"),
+                        None => tool.to_owned(),
+                    });
+                }
+            }
+            Some("addDirectories") => scope.extend(
+                update["directories"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            ),
+            Some("setMode") => {
+                scope.extend(update["mode"].as_str().map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+    scope
+}
+
 fn respond(id: &str, response: &Value) -> String {
     json!({
         "type": "control_response",
@@ -648,10 +717,13 @@ fn failure(message: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use redshift_core::timeline::ToolKind;
+
+    use crate::BotLaunch;
 
     fn launch() -> Launch {
         Launch {
-            conversation: "abc".into(),
+            conversation: Some("abc".into()),
             resume: false,
             cut: None,
             mode: Mode::Ask,
@@ -663,6 +735,10 @@ mod tests {
     fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         let index = args.iter().position(|arg| arg == flag)?;
         args.get(index + 1).map(String::as_str)
+    }
+
+    fn ended(how: TurnEnd) -> Event {
+        Event::TurnEnded { how, last: None }
     }
 
     fn approval_line() -> String {
@@ -684,13 +760,17 @@ mod tests {
         .to_string()
     }
 
-    fn reply(line: &str) -> Value {
+    fn reply(output: &Output) -> Value {
+        response(&output.send[0])
+    }
+
+    fn response(line: &str) -> Value {
         serde_json::from_str::<Value>(line).unwrap()["response"]["response"].clone()
     }
 
     #[test]
     fn arguments_follow_the_session() {
-        let args = launch().arguments();
+        let args = arguments(&launch());
         assert_eq!(after(&args, "--session-id"), Some("abc"));
         assert_eq!(after(&args, "--permission-mode"), Some("manual"));
         assert_eq!(after(&args, "--permission-prompt-tool"), Some("stdio"));
@@ -698,14 +778,13 @@ mod tests {
             !args.iter().any(|a| a.contains("dangerously")),
             "asking is never skipped unless chosen"
         );
-        let args = Launch {
+        let args = arguments(&Launch {
             resume: true,
             mode: Mode::Full,
             model: Some("haiku".into()),
             bot: Some(bot("Review", "Notes")),
             ..launch()
-        }
-        .arguments();
+        });
         assert_eq!(after(&args, "--resume"), Some("abc"));
         assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
         assert_eq!(after(&args, "--model"), Some("haiku"));
@@ -731,7 +810,7 @@ mod tests {
             cut: Some(cut.clone()),
             ..launch()
         };
-        let args = new.arguments();
+        let args = arguments(&new);
         assert_eq!(after(&args, "--resume"), Some("old"));
         assert_eq!(after(&args, "--resume-session-at"), Some("m1"));
         assert_eq!(after(&args, "--session-id"), Some("abc"));
@@ -741,28 +820,40 @@ mod tests {
             ..launch()
         };
         assert!(resumed.is_served_by(&new), "the agent has it now");
-        assert!(!resumed.arguments().contains(&"--fork-session".to_owned()));
+        assert!(!arguments(&resumed).contains(&"--fork-session".to_owned()));
         let args = trial_arguments(&cut);
         assert_eq!(after(&args, "--resume"), Some("old"));
         assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
     }
 
     #[test]
+    fn a_trial_answers_only_if_it_has_the_conversation() {
+        let failed = ended(TurnEnd::Failed("no such message".into()));
+        let can_cut = |heard: &[Event]| ClaudeCode.can_cut(heard);
+        assert_eq!(can_cut(&[Event::Commands(Vec::new())]), Ok(()));
+        assert_eq!(can_cut(&[failed]), Err("no such message".into()));
+        assert_eq!(can_cut(&[]), Err(String::new()));
+    }
+
+    #[test]
     fn the_last_message_is_known_by_its_id() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         let mut hear = |kind: &str, id: &str, inside: Option<&str>| {
             let line = json!({
                 "type": kind, "uuid": id, "parent_tool_use_id": inside,
                 "message": { "id": "m", "content": [] },
             });
-            claude.handle(&line.to_string());
+            claude.handle(&line.to_string()).events
         };
         hear("assistant", "a", None);
         hear("user", "b", None);
         hear("assistant", "c", Some("tool"));
-        hear("result", "d", None);
-        assert_eq!(claude.take_last().as_deref(), Some("b"));
-        assert_eq!(claude.take_last(), None, "a turn without a message");
+        let mut last = || match hear("result", "d", None).remove(0) {
+            Event::TurnEnded { last, .. } => last,
+            other => panic!("the end of a turn: {other:?}"),
+        };
+        assert_eq!(last().as_deref(), Some("b"));
+        assert_eq!(last(), None, "a turn without a message");
     }
 
     fn bot(instructions: &str, memory: &str) -> BotLaunch {
@@ -772,22 +863,6 @@ mod tests {
             reads: vec!["/own dir".into(), "/a),Bash,Read(b".into()],
             locked: vec!["/own dir".into()],
         }
-    }
-
-    #[test]
-    fn a_new_memory_takes_no_new_process() {
-        let with = |bot| Launch {
-            bot: Some(bot),
-            ..launch()
-        };
-        let old = with(bot("Review", ""));
-        let resumed = Launch {
-            resume: true,
-            ..with(bot("Review", "- a"))
-        };
-        assert!(resumed.is_served_by(&old));
-        assert!(!with(bot("Other", "")).is_served_by(&old));
-        assert!(!launch().is_served_by(&old));
     }
 
     #[test]
@@ -809,12 +884,12 @@ mod tests {
             ..launch()
         };
         let mut claude = Claude::launched(&launch);
-        assert!(claude.start().contains(r#""sdkMcpServers":["redshift"]"#));
+        assert!(claude.start().send[0].contains(r#""sdkMcpServers":["redshift"]"#));
         let list = claude.handle(&request(1, "tools/list", &json!({})));
-        let tools = &reply(&list.replies[0])["mcp_response"]["result"]["tools"];
+        let tools = &reply(&list)["mcp_response"]["result"]["tools"];
         assert_eq!(tools[0]["name"], "remember");
         let odd = claude.handle(&request(2, "tools/call", &json!({ "name": "other" })));
-        assert!(reply(&odd.replies[0])["mcp_response"]["error"].is_object());
+        assert!(reply(&odd)["mcp_response"]["error"].is_object());
         let call = json!({ "name": "remember", "arguments": { "note": "a" } });
         let call = request(3, "tools/call", &call);
         let memo = mcp::Memo {
@@ -825,26 +900,22 @@ mod tests {
         };
         let output = claude.handle(&call);
         assert_eq!(output.events, [Event::Remember(memo)]);
-        assert_eq!(
-            output.replies,
-            Vec::<String>::new(),
-            "not before it is done"
-        );
-        let line = claude.remembered("r3", Err("full")).unwrap();
+        assert_eq!(output.send, Vec::<String>::new(), "not before it is done");
+        let line = claude.remembered("r3", Err("full"));
         let message = &reply(&line)["mcp_response"];
         assert_eq!(
             (&message["id"], &message["result"]["isError"]),
             (&json!(3), &json!(true))
         );
-        assert_eq!(claude.remembered("r3", Ok("again")), None);
-        let mut other = Claude::new();
-        assert!(!other.start().contains("sdkMcpServers"));
+        assert_eq!(claude.remembered("r3", Ok("again")), Output::default());
+        let mut other = Claude::default();
+        assert!(!other.start().send[0].contains("sdkMcpServers"));
         assert_eq!(other.handle(&call).events, [], "only a bot can");
     }
 
     #[test]
     fn streamed_text_is_not_repeated_by_the_whole_message() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         let start = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m"}}}"#;
         assert_eq!(claude.handle(start).events, [Event::TurnStarted]);
         let delta = r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}}"#;
@@ -861,22 +932,24 @@ mod tests {
     #[test]
     fn work_inside_a_subagent_is_hidden() {
         let line = r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"m","content":[{"type":"tool_use","id":"x","name":"Bash","input":{}}]}}"#;
-        assert_eq!(Claude::new().handle(line).events, []);
+        assert_eq!(Claude::default().handle(line).events, []);
     }
 
     #[test]
     fn images_come_before_the_text() {
-        let content =
-            |line: &str| serde_json::from_str::<Value>(line).unwrap()["message"]["content"].clone();
-        assert_eq!(content(&Claude::prompt("hi", &[])), "hi");
+        let content = |text: &str, images: &[Image]| {
+            let output = Claude::default().prompt(text, images);
+            serde_json::from_str::<Value>(&output.send[0]).unwrap()["message"]["content"].clone()
+        };
+        assert_eq!(content("hi", &[]), "hi");
         let image = Image {
             kind: "image/png",
             data: "AA==".into(),
         };
-        let both = content(&Claude::prompt("hi", std::slice::from_ref(&image)));
+        let both = content("hi", std::slice::from_ref(&image));
         assert_eq!(both[0]["source"]["media_type"], "image/png");
         assert_eq!(both[1]["text"], "hi");
-        let alone = content(&Claude::prompt("", &[image]));
+        let alone = content("", &[image]);
         assert_eq!(alone.as_array().unwrap().len(), 1, "no empty text");
     }
 
@@ -889,73 +962,67 @@ mod tests {
             description: "Begin".into(),
         };
         assert_eq!(
-            Claude::new().handle(line).events,
+            Claude::default().handle(line).events,
             [Event::Commands(vec![expected])]
         );
         let line = r#"{"type":"system","subtype":"commands_changed","commands":[]}"#;
         assert_eq!(
-            Claude::new().handle(line).events,
+            Claude::default().handle(line).events,
             [Event::Commands(Vec::new())]
         );
         let other = r#"{"type":"control_response","response":{"response":{}}}"#;
-        assert_eq!(Claude::new().handle(other).events, []);
+        assert_eq!(Claude::default().handle(other).events, []);
     }
 
     #[test]
     fn an_approval_is_answered_once() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         let output = claude.handle(&approval_line());
         let [Event::ApprovalRequested(approval)] = output.events.as_slice() else {
             panic!("one request: {output:?}");
         };
+        assert_eq!(approval.session_scope, ["Bash(touch a)"], "no mode change");
         assert_eq!(
-            approval.session_scope(),
-            ["Bash(touch a)"],
-            "no mode change"
+            (approval.kind, &*approval.detail),
+            (ToolKind::Command, "touch a")
         );
-        let line = claude.answer("r", &Answer::AllowForSession).unwrap();
-        let response = reply(&line);
+        let response = reply(&claude.answer("r", &Answer::AllowForSession));
         assert_eq!(response["behavior"], "allow");
         assert_eq!(response["updatedInput"]["command"], "touch a");
         assert_eq!(response["updatedPermissions"][0]["destination"], "session");
-        assert_eq!(claude.answer("r", &Answer::Allow), None);
+        assert_eq!(claude.answer("r", &Answer::Allow), Output::default());
     }
 
     #[test]
     fn a_denial_is_answered() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         claude.handle(&approval_line());
-        let line = claude.answer("r", &Answer::Deny).unwrap();
+        let line = claude.answer("r", &Answer::Deny);
         assert_eq!(reply(&line)["behavior"], "deny");
         assert_eq!(reply(&line)["message"], DENIED);
     }
 
     #[test]
     fn a_withdrawn_approval_cannot_be_answered() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         claude.handle(&approval_line());
         let output = claude.handle(r#"{"type":"control_cancel_request","request_id":"r"}"#);
         assert_eq!(output.events, [Event::Withdrawn { id: "r".into() }]);
-        assert_eq!(claude.answer("r", &Answer::Allow), None);
+        assert_eq!(claude.answer("r", &Answer::Allow), Output::default());
     }
 
     #[test]
     fn stopping_denies_what_waits_and_is_no_failure() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         claude.handle(&approval_line());
-        let lines = claude.interrupt();
+        let lines = claude.interrupt().send;
         assert_eq!(lines.len(), 2, "the interrupt and the denial");
-        assert_eq!(reply(&lines[1])["behavior"], "deny");
+        assert_eq!(response(&lines[1])["behavior"], "deny");
         let result = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+        assert_eq!(claude.handle(result).events, [ended(TurnEnd::Interrupted)]);
         assert_eq!(
             claude.handle(result).events,
-            [Event::TurnEnded(TurnEnd::Interrupted)]
-        );
-        assert_eq!(
-            claude.handle(result).events,
-            [Event::TurnEnded(TurnEnd::Failed(
-                "error_during_execution".into()
-            ))],
+            [ended(TurnEnd::Failed("error_during_execution".into()))],
             "the next failure is one"
         );
     }
@@ -981,7 +1048,7 @@ mod tests {
 
     #[test]
     fn questions_are_answered_in_their_input() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         let output = claude.handle(&question_line());
         let [Event::Asked(inquiry)] = output.events.as_slice() else {
             panic!("one inquiry: {output:?}");
@@ -996,26 +1063,31 @@ mod tests {
             color.answer(&[], " Green ").unwrap(),
             sizes.answer(&[2, 0], "XL").unwrap(),
         ];
-        let line = claude.answer_questions("q", Some(&answers)).unwrap();
+        let line = claude.answer_questions("q", Some(&answers));
         let response = reply(&line);
         assert_eq!(response["behavior"], "allow");
         let input = &response["updatedInput"];
         assert_eq!(input["answers"]["Which color?"], "Green");
         assert_eq!(input["answers"]["Which sizes?"], "S, L, XL");
         assert_eq!(input["questions"][0]["header"], "Color", "kept");
-        assert_eq!(claude.answer_questions("q", None), None, "answered once");
+        let again = claude.answer_questions("q", None);
+        assert_eq!(again, Output::default(), "answered once");
     }
 
     #[test]
     fn questions_can_be_closed_stopped_or_withdrawn() {
-        let mut claude = Claude::new();
+        let mut claude = Claude::default();
         claude.handle(&question_line());
-        let line = claude.answer_questions("q", None).unwrap();
+        let line = claude.answer_questions("q", None);
         assert_eq!(reply(&line)["behavior"], "deny");
         assert_eq!(reply(&line)["message"], UNANSWERED);
 
         claude.handle(&question_line());
-        assert_eq!(claude.interrupt().len(), 2, "the interrupt and the denial");
+        assert_eq!(
+            claude.interrupt().send.len(),
+            2,
+            "the interrupt and the denial"
+        );
 
         claude.handle(&question_line());
         let output = claude.handle(r#"{"type":"control_cancel_request","request_id":"q"}"#);
@@ -1026,11 +1098,8 @@ mod tests {
     fn unknown_requests_are_refused() {
         let line =
             r#"{"type":"control_request","request_id":"q","request":{"subtype":"elicitation"}}"#;
-        let output = Claude::new().handle(line);
+        let output = Claude::default().handle(line);
         assert!(output.events.is_empty(), "nothing to show");
-        assert!(
-            output.replies[0].contains(r#""subtype":"error""#),
-            "refused"
-        );
+        assert!(output.send[0].contains(r#""subtype":"error""#), "refused");
     }
 }

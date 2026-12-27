@@ -12,8 +12,7 @@ use std::io;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
-use redshift_agent::Memo;
-use redshift_agent::claude::BotLaunch;
+use redshift_agent::{Agent, BotLaunch, Memo};
 use redshift_core::bot::{SKILLS, Soul, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
@@ -562,7 +561,16 @@ impl State {
     }
 
     /// What the session's agent gets to work as its bot.
-    pub(super) fn bot_launch(&self, session: &Session) -> io::Result<Option<BotLaunch>> {
+    pub(super) fn bot_launch(
+        &self,
+        agent: &dyn Agent,
+        session: &Session,
+    ) -> io::Result<Option<BotLaunch>> {
+        let abilities = agent.abilities();
+        if !abilities.instructions && (session.bot.is_some() || session.project_bot.is_some()) {
+            let reason = tr!("agent-no-bots", agent = agent.name());
+            return Err(io::Error::other(reason));
+        }
         let root = profile::bots();
         let root = root.canonicalize().unwrap_or(root);
         let mut launch = BotLaunch {
@@ -597,7 +605,7 @@ impl State {
         } else {
             return Ok(None);
         }
-        if let Some(memory) = self.memory_of(session) {
+        if let Some(memory) = self.memory_of(session).filter(|_| abilities.memory) {
             let folder = root.join(memory.path());
             launch.memory = match memory.index() {
                 Ok(index) => brief(&index, &folder),
@@ -688,13 +696,13 @@ impl State {
     }
 
     fn answer_memo(&mut self, session: &str, serial: u64, memo: &str, done: Result<&str, &str>) {
-        let live = self.lives.get_mut(session);
-        if let Some(agent) = live.and_then(|live| live.agent.as_mut())
-            && agent.serial == serial
-            && let Some(line) = agent.claude.remembered(memo, done)
-        {
-            agent.process.write([line]);
-        }
+        self.tell_agent(session, |agent| {
+            if agent.serial == serial {
+                agent.remembered(memo, done)
+            } else {
+                Vec::new()
+            }
+        });
     }
 
     fn show_memory(&self, project: Option<&str>, folder: &str) {

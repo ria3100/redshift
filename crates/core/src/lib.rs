@@ -5,6 +5,7 @@
 //! Redshift's state and decisions, independent of the UI: projects, sessions, bots, the timeline of
 //! a conversation, and how they are saved.
 
+pub mod agent;
 pub mod attention;
 pub mod bot;
 pub mod completion;

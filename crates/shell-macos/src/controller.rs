@@ -26,10 +26,10 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
-use redshift_agent::claude::{self, Claude, Launch};
 use redshift_agent::{
-    Answer, Approval, Command, Event, Image, Inquiry, Question, REMEMBER_TOOL, TurnEnd, tool,
+    Agent, Answer, Approval, Command, Event, Image, Inquiry, Launch, Model, Question, TurnEnd,
 };
+use redshift_core::agent::AgentId;
 use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::git;
@@ -51,13 +51,14 @@ use self::operation::Operations;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::watch::Watching;
+use crate::agent::{Heard, Prompt, Running};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
 use crate::cocoa::{after, on_main, tell};
 use crate::leftovers;
 use crate::operation::Run;
-use crate::process::{Process, Report, Spawn, tail_of};
+use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
@@ -86,7 +87,7 @@ pub(crate) struct Live {
     pub(crate) inquiries: Vec<Inquiry>,
     /// Seconds since 1970.
     pub(crate) working_since: Option<i64>,
-    agent: Option<Agent>,
+    agent: Option<Running>,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// Messages for the agent once that is done.
@@ -144,15 +145,17 @@ struct Message {
 }
 
 impl Message {
-    /// Files other than images are named in the text.
-    fn new(text: &str, attachments: &[Attachment]) -> Self {
+    /// Files other than images that the agent sees are named in the text.
+    fn new(agent: &dyn Agent, text: &str, attachments: &[Attachment]) -> Self {
         let mut parts = vec![text.to_owned()];
         parts.retain(|text| !text.is_empty());
-        let (images, files): (Vec<_>, Vec<_>) = attachments.iter().partition(|file| file.is_image);
+        let sees = agent.abilities().images;
+        let (images, files): (Vec<_>, Vec<_>) =
+            attachments.iter().partition(|file| file.is_image && sees);
         if !files.is_empty() {
             let names: Vec<String> = files
                 .iter()
-                .map(|file| claude::mention(&file.path.to_string_lossy()))
+                .map(|file| agent.mention(&file.path.to_string_lossy()))
                 .collect();
             parts.push(names.join("\n"));
         }
@@ -162,7 +165,7 @@ impl Message {
         }
     }
 
-    fn line(&self) -> std::io::Result<String> {
+    fn prompt(&self) -> std::io::Result<Prompt> {
         let images = self
             .images
             .iter()
@@ -173,7 +176,10 @@ impl Message {
                 })
             })
             .collect::<std::io::Result<Vec<_>>>()?;
-        Ok(Claude::prompt(&self.text, &images))
+        Ok(Prompt {
+            text: self.text.clone(),
+            images,
+        })
     }
 }
 
@@ -186,14 +192,6 @@ pub(crate) struct Opened {
     pub(crate) full: HashSet<String>,
     /// What came of the tool calls in open rows.
     pub(crate) details: HashMap<String, Detail>,
-}
-
-struct Agent {
-    /// Tells its reports from those of an earlier process of the session.
-    serial: u64,
-    launch: Launch,
-    claude: Claude,
-    process: Process,
 }
 
 impl Live {
@@ -228,8 +226,10 @@ struct State {
     /// Sessions opened or worked in since launch.
     lives: HashMap<String, Live>,
     branches: Branches,
-    /// The commands of the agent by project; empty while they are asked for.
-    commands: HashMap<PathBuf, Vec<Command>>,
+    /// The commands of an agent in a project; empty while they are asked for.
+    commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
+    /// What agents without fixed models have told.
+    models: HashMap<AgentId, Vec<Model>>,
     next_serial: u64,
     sidebar_shown: bool,
     bots: Bots,
@@ -317,6 +317,7 @@ pub(crate) fn load() {
         lives: HashMap::new(),
         branches: Branches::new(),
         commands: HashMap::new(),
+        models: HashMap::new(),
         next_serial: 0,
         sidebar_shown: true,
         bots: Bots::new(read_all(&home)),
@@ -910,17 +911,36 @@ impl State {
 
     /// A stricter mode applies at once, also to a working agent.
     fn set_mode(&mut self, session: &str, mode: Mode) {
+        let can = |agent: &dyn Agent| agent.abilities().modes.contains(&mode);
+        if !self.agent_of(session).is_some_and(can) {
+            return;
+        }
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.mode = mode;
         }
-        if let Some(agent) = self
-            .lives
-            .get_mut(session)
-            .and_then(|live| live.agent.as_mut())
-            && let Some(line) = agent.claude.set_mode(mode)
-        {
-            agent.process.write([line]);
-            agent.launch.mode = mode;
+        self.tell_agent(session, |agent| agent.set_mode(mode));
+    }
+
+    /// `None` if this version does not know it.
+    fn agent_of(&self, session: &str) -> Option<&'static dyn Agent> {
+        redshift_agent::agent(&self.workspace.session(session)?.agent)
+    }
+
+    /// A message reaches the agent at once, whatever it does now.
+    fn hears(&self, session: &str) -> bool {
+        let activity = snapshot::activity_of(&self.lives, session);
+        self.agent_of(session)
+            .is_some_and(|agent| agent.abilities().hears(activity))
+    }
+
+    /// Says something to the session's agent, if one runs, and takes in what came of it.
+    fn tell_agent(&mut self, session: &str, say: impl FnOnce(&mut Running) -> Vec<Event>) {
+        let live = self.lives.get_mut(session);
+        let Some(agent) = live.and_then(|live| live.agent.as_mut()) else {
+            return;
+        };
+        for event in say(agent) {
+            self.happened(session, event);
         }
     }
 
@@ -1033,7 +1053,7 @@ impl State {
             .lives
             .get(session)
             .is_some_and(|live| live.activity() == Activity::Idle)
-            && !self.is_closed(session)
+            && self.can_hear(session)
         {
             self.say_as_user(session, text.to_owned(), Vec::new());
         }
@@ -1197,12 +1217,13 @@ impl State {
     /// Says it to the agent with the comments on the changes and the attached files.
     fn send(&mut self, session: &str, text: &str, when: When) {
         self.open(session);
-        // Kept for later rather than said to nobody.
-        let when = if self.is_closed(session) {
-            When::Done
-        } else {
+        let when = if self.can_hear(session) {
             when
+        } else {
+            // Kept for later rather than said to nobody.
+            When::Done
         };
+        let hears = self.hears(session);
         let attachments = match self.lives.get_mut(session) {
             Some(live) if live.attaching > 0 => {
                 live.held.push((text.to_owned(), when));
@@ -1223,7 +1244,16 @@ impl State {
             return;
         }
         match when {
-            When::Now => self.say_as_user(session, text, attachments),
+            When::Now if hears => self.say_as_user(session, text, attachments),
+            When::Now => {
+                entry.queue.push_first(Queued {
+                    id: new_id(),
+                    text,
+                    attachments,
+                });
+                self.turn_down(session);
+                self.save_workspace();
+            }
             When::Done => {
                 entry.bring_back();
                 entry.queue.push(Queued {
@@ -1261,7 +1291,8 @@ impl State {
             Action::Send { session, text } => self.send(&session, text.trim(), When::Now),
             Action::Queue { session, text } => self.send(&session, text.trim(), When::Done),
             Action::SendQueued { session, id } => {
-                if !self.is_closed(&session)
+                if self.can_hear(&session)
+                    && self.hears(&session)
                     && let Some(message) = self.take_queued(&session, &id)
                 {
                     self.say_as_user(&session, message.text, message.attachments);
@@ -1301,7 +1332,7 @@ impl State {
             .lives
             .get(session)
             .is_none_or(|live| live.activity() != Activity::Idle)
-            || self.is_closed(session)
+            || !self.can_hear(session)
         {
             return;
         }
@@ -1390,6 +1421,8 @@ impl State {
         ) else {
             return;
         };
+        let agent = redshift_agent::agent(&entry.agent);
+        let of_agent = (entry.agent.clone(), project.path.clone());
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -1409,18 +1442,18 @@ impl State {
             });
         }
         if matches!(live.completing, Some(Completing::Command { .. }))
-            && !self.commands.contains_key(&project.path)
+            && let Some(agent) = agent
+            && !self.commands.contains_key(&of_agent)
         {
-            let path = project.path.clone();
-            self.commands.insert(path.clone(), Vec::new());
+            self.commands.insert(of_agent.clone(), Vec::new());
             let owner = session.to_owned();
-            work::list_commands(path.clone(), move |commands| {
+            work::list_commands(agent, of_agent.1.clone(), move |commands| {
                 with(|state| {
                     if commands.is_empty() {
                         // Asked again the next time.
-                        state.commands.remove(&path);
+                        state.commands.remove(&of_agent);
                     } else {
-                        state.commands.insert(path, commands);
+                        state.commands.insert(of_agent, commands);
                     }
                     state.offer(&owner);
                 });
@@ -1431,19 +1464,25 @@ impl State {
     }
 
     fn offer(&mut self, session: &str) {
+        let agent = self.agent_of(session);
         let commands = self
-            .workspace
-            .session(session)
-            .and_then(|entry| self.workspace.project(&entry.project))
-            .and_then(|project| self.commands.get(&project.path));
+            .commands_key(session)
+            .and_then(|key| self.commands.get(&key));
         if let Some(live) = self.lives.get_mut(session) {
-            live.completion = live.completing.clone().and_then(|of| {
-                snapshot::completion(of, &live.files, commands.map_or(&[], Vec::as_slice))
+            live.completion = live.completing.clone().zip(agent).and_then(|(of, agent)| {
+                let commands = commands.map_or(&[][..], Vec::as_slice);
+                snapshot::completion(agent, of, &live.files, commands)
             });
             if live.completing.is_none() {
                 live.files = Vec::new();
             }
         }
+    }
+
+    fn commands_key(&self, session: &str) -> Option<(AgentId, PathBuf)> {
+        let entry = self.workspace.session(session)?;
+        let project = self.workspace.project(&entry.project)?;
+        Some((entry.agent.clone(), project.path.clone()))
     }
 
     /// The agent takes it into account at once when it works. What waits for approval is denied, and
@@ -1452,6 +1491,9 @@ impl State {
         self.open(session);
         self.mix(session);
         let origin = self.origin(session);
+        let Some(agent) = self.agent_of(session) else {
+            return;
+        };
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -1467,23 +1509,13 @@ impl State {
         entry.updated_at = now();
         entry.settle();
         entry.bring_back();
-        let message = Message::new(&text, &attachments);
+        let message = Message::new(agent, &text, &attachments);
         let item = live.timeline.items().len();
         live.timeline.push(Item::User {
             text,
             attachments,
             point: None,
         });
-        let denied: Vec<String> = live
-            .approvals
-            .iter()
-            .map(|approval| approval.id.clone())
-            .collect();
-        let closed: Vec<String> = live
-            .inquiries
-            .iter()
-            .map(|inquiry| inquiry.id.clone())
-            .collect();
         if live.preparing.is_some() {
             live.waiting.push(message);
         } else if live.working_since.is_some() {
@@ -1495,19 +1527,32 @@ impl State {
             live.waiting.push(message);
             self.prepare(session);
         }
+        self.turn_down(session);
+        self.save_items(session);
+    }
+
+    /// Denies what waits for approval and closes the questions.
+    fn turn_down(&mut self, session: &str) {
+        let Some(live) = self.lives.get(session) else {
+            return;
+        };
+        let approvals = live.approvals.iter().map(|approval| approval.id.clone());
+        let denied: Vec<String> = approvals.collect();
+        let inquiries = live.inquiries.iter().map(|inquiry| inquiry.id.clone());
+        let closed: Vec<String> = inquiries.collect();
         for approval in denied {
             self.answer(session, &approval, &Answer::Deny);
         }
         for inquiry in closed {
             self.answer_questions(session, &inquiry, None);
         }
-        self.save_items(session);
     }
 
     fn say(&mut self, session: &str, works: bool, messages: &[Message]) {
-        let lines: std::io::Result<Vec<String>> = messages.iter().map(Message::line).collect();
-        let said = lines.and_then(|lines| {
-            self.agent_for(session, works)?.process.write(lines);
+        let prompts: std::io::Result<Vec<Prompt>> = messages.iter().map(Message::prompt).collect();
+        let said = prompts.and_then(|prompts| {
+            self.ensure_agent(session, works)?;
+            self.tell_agent(session, |agent| agent.say(&prompts));
             Ok(())
         });
         match said {
@@ -1559,6 +1604,7 @@ impl State {
         } else {
             None
         };
+        let agent = self.agent_of(session).ok_or_else(gone)?;
         let entry = self.workspace.session(session).ok_or_else(gone)?;
         let project = self.workspace.project(&entry.project).ok_or_else(gone)?;
         let first = self
@@ -1567,6 +1613,7 @@ impl State {
             .and_then(|live| live.waiting.first())
             .map(|message| message.text.clone());
         Ok(Preparation {
+            agent,
             session: session.to_owned(),
             owns_folder: matches!(entry.place, Place::Worktree(_)),
             project: project.path.clone(),
@@ -1634,10 +1681,11 @@ impl State {
         }
     }
 
-    /// The session's agent, started if there is none or if the session's settings changed while it
+    /// Starts the session's agent if there is none or if the session's settings changed while it
     /// rests. A working agent keeps the settings it started with until its turn ends.
-    fn agent_for(&mut self, session: &str, works: bool) -> std::io::Result<&mut Agent> {
+    fn ensure_agent(&mut self, session: &str, works: bool) -> std::io::Result<()> {
         let gone = || std::io::Error::other("the session is gone");
+        let agent = self.agent_of(session).ok_or_else(gone)?;
         let entry = self.workspace.session(session).ok_or_else(gone)?;
         let folder = self
             .workspace
@@ -1650,38 +1698,35 @@ impl State {
             cut: entry.cut.clone(),
             mode: entry.mode,
             model: entry.model.clone(),
-            bot: self.bot_launch(entry)?,
+            bot: self.bot_launch(agent, entry)?,
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
         let keep = live
             .agent
             .as_ref()
-            .is_some_and(|agent| works || launch.is_served_by(&agent.launch));
-        if !keep {
-            // The old process ends before the new one resumes the conversation.
-            live.agent = None;
-            self.next_serial += 1;
-            let serial = self.next_serial;
-            let owner = session.to_owned();
-            let mut process = Process::spawn(
-                Spawn {
-                    session: session.to_owned(),
-                    args: launch.arguments(),
-                    folder,
-                    log: self.store.log_file(session)?,
-                },
-                move |report| reported(&owner, serial, report),
-            )?;
-            let mut claude = Claude::launched(&launch);
-            process.write([claude.start()]);
-            live.agent = Some(Agent {
-                serial,
-                launch,
-                claude,
-                process,
-            });
+            .is_some_and(|agent| works || agent.serves(&launch));
+        if keep {
+            return Ok(());
         }
-        live.agent.as_mut().ok_or_else(gone)
+        // The old process ends before the new one resumes the conversation.
+        live.agent = None;
+        self.next_serial += 1;
+        let serial = self.next_serial;
+        let owner = session.to_owned();
+        let (running, events) = Running::start(
+            agent,
+            serial,
+            launch,
+            session.to_owned(),
+            folder,
+            self.store.log_file(session)?,
+            move |report| reported(&owner, serial, report),
+        )?;
+        live.agent = Some(running);
+        for event in events {
+            self.happened(session, event);
+        }
+        Ok(())
     }
 
     fn answer(&mut self, session: &str, approval: &str, answer: &Answer) {
@@ -1689,11 +1734,7 @@ impl State {
             return;
         };
         live.approvals.retain(|other| other.id != approval);
-        if let Some(agent) = &mut live.agent
-            && let Some(line) = agent.claude.answer(approval, answer)
-        {
-            agent.process.write([line]);
-        }
+        self.tell_agent(session, |agent| agent.answer(approval, answer));
     }
 
     /// Without `answers`, closes the questions. Answers that do not fit them change nothing.
@@ -1727,11 +1768,9 @@ impl State {
             live.timeline.push(Item::user(text));
         }
         live.inquiries.remove(index);
-        if let Some(agent) = &mut live.agent
-            && let Some(line) = agent.claude.answer_questions(inquiry, answers.as_deref())
-        {
-            agent.process.write([line]);
-        }
+        self.tell_agent(session, |agent| {
+            agent.answer_questions(inquiry, answers.as_deref())
+        });
         self.save_items(session);
     }
 
@@ -1749,10 +1788,7 @@ impl State {
         }
         live.approvals.clear();
         live.inquiries.clear();
-        if let Some(agent) = &mut live.agent {
-            let lines = agent.claude.interrupt();
-            agent.process.write(lines);
-        }
+        self.tell_agent(session, Running::interrupt);
     }
 
     fn reported(&mut self, session: &str, serial: u64, report: Report) {
@@ -1762,16 +1798,13 @@ impl State {
         let Some(agent) = live.agent.as_mut().filter(|agent| agent.serial == serial) else {
             return;
         };
-        match report {
-            Report::Started(stdin) => agent.process.started(stdin),
-            Report::Line(text) => {
-                let output = agent.claude.handle(&text);
-                agent.process.write(output.replies);
-                for event in output.events {
+        match agent.hear(report) {
+            Heard::Events(events) => {
+                for event in events {
                     self.happened(session, event);
                 }
             }
-            Report::Exited(reason) => {
+            Heard::Gone(reason) => {
                 live.agent = None;
                 if live.activity() != Activity::Idle {
                     let notice = Notice::Failed { text: reason };
@@ -1786,20 +1819,20 @@ impl State {
             return;
         };
         match event {
-            Event::Ready => {
+            Event::Ready { conversation } => {
                 if let Some(session) = self.workspace.session_mut(session) {
-                    session.started = true;
-                    session.cut = None;
+                    session.talk_began(conversation);
                 }
                 self.save_workspace();
             }
             Event::Commands(commands) => {
-                let project = self
-                    .workspace
-                    .session(session)
-                    .and_then(|entry| self.workspace.project(&entry.project));
-                if let Some(project) = project {
-                    self.commands.insert(project.path.clone(), commands);
+                if let Some(key) = self.commands_key(session) {
+                    self.commands.insert(key, commands);
+                }
+            }
+            Event::Models(models) => {
+                if let Some(entry) = self.workspace.session(session) {
+                    self.models.insert(entry.agent.clone(), models);
                 }
             }
             Event::TurnStarted => {
@@ -1811,11 +1844,13 @@ impl State {
             }
             Event::Text(text) => live.timeline.text(&text),
             Event::TextEnd => live.timeline.end_text(),
-            // What comes of it is a row of its own.
-            Event::ToolStarted { name, .. } if name == REMEMBER_TOOL => {}
             Event::Remember(memo) => self.remember(session, memo),
-            Event::ToolStarted { id, name, input } => {
-                let (kind, detail) = tool::describe(&name, &input);
+            Event::ToolStarted {
+                id,
+                name,
+                kind,
+                detail,
+            } => {
                 live.timeline.push(Item::Tool(Tool {
                     id,
                     kind,
@@ -1854,12 +1889,11 @@ impl State {
                 live.approvals.retain(|other| other.id != id);
                 live.inquiries.retain(|other| other.id != id);
             }
-            Event::TurnEnded(end) => {
-                let last = live.agent.as_mut().and_then(|a| a.claude.take_last());
+            Event::TurnEnded { how, last } => {
                 if let Some(entry) = self.workspace.session_mut(session) {
                     entry.last = last;
                 }
-                let (notice, outcome) = match end {
+                let (notice, outcome) = match how {
                     TurnEnd::Done => (None, Some(Outcome::Done)),
                     TurnEnd::Interrupted => (Some(Notice::Interrupted), None),
                     TurnEnd::Failed(text) => (Some(Notice::Failed { text }), Some(Outcome::Failed)),
@@ -2092,6 +2126,7 @@ impl State {
             &self.lives,
             &self.branches,
             &self.bots,
+            &self.models,
             &self.watching,
             Panels {
                 sidebar: self.sidebar_shown,

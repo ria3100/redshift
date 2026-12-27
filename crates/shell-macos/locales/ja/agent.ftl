@@ -2,7 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-agent-not-found = 「{ $program }」が見つかりません。Claude Code をインストールしてから、もう一度送信してください。
+agent-not-found = 「{ $program }」が見つかりません。{ $agent } をインストールしてから、もう一度送信してください。
+agent-unknown = このバージョンの Redshift は、エージェント「{ $agent }」に対応していません。セッションは残りますが、続けることはできません。
+agent-no-bots = { $agent } は Bot として動かせません。
 agent-no-folder = プロジェクトのフォルダがありません: { $folder }
 agent-no-worktree = worktree を作成できませんでした。{ $reason }
 agent-setup-failed =

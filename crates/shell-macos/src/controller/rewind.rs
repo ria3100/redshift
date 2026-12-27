@@ -7,12 +7,14 @@
 
 use std::path::{Path, PathBuf};
 
+use redshift_agent::Agent;
 use redshift_core::id::new_id;
 use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
 use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place};
 
 use super::{ChangesScope, State, discard, now, refresh_soon, report_error, with, worktree_of};
+use crate::agent::Running;
 use crate::leftovers;
 use crate::operation::Run;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
@@ -137,9 +139,15 @@ impl State {
         self.is_rewinding(session) || self.is_unfinished(session) || self.is_removing(session)
     }
 
+    /// The agent can be told something: nothing keeps it from hearing, and this version knows it.
+    pub(super) fn can_hear(&self, session: &str) -> bool {
+        !self.is_closed(session) && self.agent_of(session).is_some()
+    }
+
     fn begin_redo(&mut self, session: &str, item: usize) {
         self.open(session);
-        if self.is_closed(session) {
+        let starts_over = |agent: &dyn Agent| agent.abilities().starts_over;
+        if self.is_closed(session) || !self.agent_of(session).is_some_and(starts_over) {
             return;
         }
         self.leave_redo(session);
@@ -323,7 +331,7 @@ impl State {
         }
         let agent = live.agent.take();
         self.end_turn(session, Some(Notice::Interrupted), None);
-        agent.and_then(|agent| agent.process.end())
+        agent.and_then(Running::end)
     }
 
     fn job(
@@ -367,6 +375,7 @@ impl State {
             session: session.to_owned(),
             folder: self.folder(session)?,
             store: self.store.clone(),
+            talks_to: self.agent_of(session)?,
             agent,
             operations,
             trial,

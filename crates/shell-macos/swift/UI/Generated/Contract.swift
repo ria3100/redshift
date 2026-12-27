@@ -273,8 +273,10 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var place: SessionPlace
     public var canChoosePlace: Bool
     public var agent: String
+    public var cannotGoOn: String?
     public var bot: BotItem?
     public var mode: AgentMode
+    public var modes: [AgentMode]
     public var model: String?
     public var models: [ModelItem]
     public var publish: PublishItem?
@@ -288,7 +290,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var cannotRun: String?
     public var stops: [String]
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, bot: BotItem?, mode: AgentMode, model: String?, models: [ModelItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String]) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], model: String?, models: [ModelItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String]) {
         self.id = id
         self.title = title
         self.project = project
@@ -299,8 +301,10 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.place = place
         self.canChoosePlace = canChoosePlace
         self.agent = agent
+        self.cannotGoOn = cannotGoOn
         self.bot = bot
         self.mode = mode
+        self.modes = modes
         self.model = model
         self.models = models
         self.publish = publish

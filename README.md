@@ -37,7 +37,7 @@ Sessions that work in the project's folder see each other's changes.
 | Path | What |
 |---|---|
 | `crates/core` | Projects, sessions, bots, the timeline of a chat, and saving them |
-| `crates/agent` | The protocol of the `claude` CLI |
+| `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI) |
 | `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
 | `crates/shell-macos` | The app: windows, processes, and the SwiftUI screens in `swift/` |
 

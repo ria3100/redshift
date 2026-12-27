@@ -327,6 +327,7 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentId;
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Stage, Talk};
@@ -351,7 +352,7 @@ mod tests {
             at: 0,
             items: items.to_vec(),
             talk: Talk {
-                conversation: "c".into(),
+                conversation: Some("c".into()),
                 started: true,
                 cut: None,
                 last: Some("m".into()),
@@ -404,6 +405,63 @@ mod tests {
             1,
             "the bad file is still there under another name"
         );
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    /// As a version saved it that knew one agent only.
+    const BEFORE_AGENTS: &str = r#"{"version":1,"data":{
+        "projects":[{"id":"p","name":"shop","path":"/tmp/shop","expanded":true}],
+        "sessions":[{"id":"s","project":"p","title":"Work","bot":null,"model":"haiku",
+            "mode":"acceptEdits","place":{"type":"folder"},"conversation":"c","started":true,
+            "last":"m","updated_at":1,"unseen":null}],
+        "own_bots":[],"selected":"s"}}"#;
+
+    #[test]
+    fn sessions_from_before_there_were_agents_go_on_with_claude_code() {
+        let store = store();
+        std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
+        std::fs::write(store.root.join(WORKSPACE_FILE), BEFORE_AGENTS).unwrap();
+        let workspace = store.load_workspace().unwrap().unwrap();
+        let session = &workspace.sessions[0];
+        assert_eq!(session.agent, AgentId::ClaudeCode);
+        assert_eq!(session.conversation.as_deref(), Some("c"));
+        assert!(session.started && session.origin().is_some());
+        store.save_workspace(&workspace).unwrap();
+        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+
+        let undo = r#"{"version":1,"data":{"stage":"done","at":0,"items":[],"moment":null,
+            "talk":{"conversation":"c","started":true},"files":false,"kept":null}}"#;
+        std::fs::write(store.root.join(SESSIONS_DIR).join("s.rewind"), undo).unwrap();
+        let rewind = store.load_rewind("s").unwrap().unwrap();
+        assert_eq!(rewind.talk.conversation.as_deref(), Some("c"));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn a_session_of_an_unknown_agent_is_kept_as_it_is() {
+        let store = store();
+        std::fs::create_dir_all(&store.root).unwrap();
+        let file = store.root.join(WORKSPACE_FILE);
+        let named = r#""agent":"Later One","conversation":null,"started":false"#;
+        let json = BEFORE_AGENTS.replace(r#""conversation":"c","started":true"#, named);
+        std::fs::write(&file, &json).unwrap();
+        let mut workspace = store.load_workspace().unwrap().unwrap();
+        let kept = workspace.sessions[0].clone();
+        assert_eq!(kept.agent, AgentId::Unknown("Later One".into()));
+        workspace.sessions[0].title.clear();
+        let new = workspace.new_session("p", None, crate::workspace::Place::Folder, 2);
+        assert_ne!(new.as_deref(), Some("s"), "it is not begun with another");
+        assert_eq!(workspace.sessions[0].agent, AgentId::ClaudeCode);
+        assert_eq!(workspace.sessions[0].model, None, "a model of the other");
+        store.save_workspace(&workspace).unwrap();
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("\"Later One\"")
+        );
+        let mut read = store.load_workspace().unwrap().unwrap().sessions.remove(1);
+        read.title.clone_from(&kept.title);
+        assert_eq!(read, kept);
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 

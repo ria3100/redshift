@@ -191,7 +191,7 @@ private struct RedoFileRow: View {
     }
 }
 
-private struct Caution: View {
+struct Caution: View {
     let text: String
 
     var body: some View {

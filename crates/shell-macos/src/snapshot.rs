@@ -7,7 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Approval, Command, Inquiry, claude, tool};
+use redshift_agent::{Agent, Approval, Command, Inquiry, Model};
+use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
 use redshift_core::completion::rank;
 use redshift_core::detail::{Detail, PatchHunk};
@@ -51,9 +52,6 @@ const MAX_COMPLETIONS: usize = 30;
 const MAX_REDO_FILES: usize = 200;
 /// Characters shown of a comment on GitHub.
 const REMARK_LENGTH: usize = 200;
-
-/// A proper name.
-const AGENT_NAME: &str = "Claude Code";
 
 /// The branch of each folder that sessions work in, if it has one.
 pub(crate) type Branches = HashMap<PathBuf, String>;
@@ -108,7 +106,7 @@ pub(crate) fn sidebar(
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
             snoozed_until: session.snoozed_until.map(seconds),
-            agent: AGENT_NAME.to_owned(),
+            agent: agent_name(&session.agent),
             bot: bot_of(workspace, bots, session),
             operation: None,
         }
@@ -158,6 +156,7 @@ pub(crate) fn chat(
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
+    models: &HashMap<AgentId, Vec<Model>>,
     watching: &Watching,
     panels: Panels,
 ) -> ChatSnapshot {
@@ -174,7 +173,7 @@ pub(crate) fn chat(
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
         session: session.and_then(|session| {
-            let mut header = header(workspace, session, branches, bots, live)?;
+            let mut header = header(workspace, session, branches, bots, models, live)?;
             header.watch = watch_item(session, live, watching.views.get(&session.id));
             Some(header)
         }),
@@ -249,7 +248,11 @@ fn unfinished(session: &Session, live: &Live) -> Option<Unfinished> {
 
 /// Only where it would do something now.
 fn offer_redo(rows: &mut [ChatRow], session: Option<&Session>, live: &Live) {
-    let is_free = session.is_some_and(|session| session.halfway.is_none())
+    let starts_over = |session: &Session| {
+        let agent = redshift_agent::agent(&session.agent);
+        agent.is_some_and(|agent| agent.abilities().starts_over)
+    };
+    let is_free = session.is_some_and(|session| session.halfway.is_none() && starts_over(session))
         && live.redo.as_ref().is_none_or(|redo| !redo.runs);
     let last = live.timeline.last_redone().filter(|_| {
         let rewind = live.rewind.as_ref();
@@ -399,13 +402,32 @@ fn comment_item(comment: &Comment) -> CommentItem {
     }
 }
 
+/// The name under which an unknown one was saved is all there is of it.
+fn agent_name(id: &AgentId) -> String {
+    redshift_agent::agent(id).map_or_else(
+        || visible(&String::from(id.clone())).into_owned(),
+        |agent| agent.name().to_owned(),
+    )
+}
+
+fn agent_mode(mode: Mode) -> AgentMode {
+    match mode {
+        Mode::Ask => AgentMode::Ask,
+        Mode::AcceptEdits => AgentMode::AcceptEdits,
+        Mode::Auto => AgentMode::Auto,
+        Mode::Full => AgentMode::Full,
+    }
+}
+
 fn header(
     workspace: &Workspace,
     session: &Session,
     branches: &Branches,
     bots: &Bots,
+    models: &HashMap<AgentId, Vec<Model>>,
     live: Option<&Live>,
 ) -> Option<SessionHeader> {
+    let agent = redshift_agent::agent(&session.agent);
     let works = live.is_some_and(|live| live.working_since.is_some());
     let project = workspace.project(&session.project)?;
     Some(SessionHeader {
@@ -425,20 +447,25 @@ fn header(
             && !works
             && !matches!(session.place, Place::Worktree(_))
             && branches.contains_key(&project.path),
-        agent: AGENT_NAME.to_owned(),
+        agent: agent_name(&session.agent),
         bot: bot_of(workspace, bots, session),
-        mode: match session.mode {
-            Mode::Ask => AgentMode::Ask,
-            Mode::AcceptEdits => AgentMode::AcceptEdits,
-            Mode::Auto => AgentMode::Auto,
-            Mode::Full => AgentMode::Full,
-        },
+        cannot_go_on: agent
+            .is_none()
+            .then(|| tr!("agent-unknown", agent = agent_name(&session.agent))),
+        mode: agent_mode(session.mode),
+        modes: agent.map_or_else(Vec::new, |agent| {
+            let all = agent.abilities().modes.iter();
+            all.copied().map(agent_mode).collect()
+        }),
         model: session.model.clone(),
-        models: claude::MODELS
-            .iter()
+        models: agent
+            .and_then(Agent::models)
+            .or_else(|| models.get(&session.agent).cloned())
+            .unwrap_or_default()
+            .into_iter()
             .map(|model| ModelItem {
-                id: model.id.to_owned(),
-                name: model.name.to_owned(),
+                id: model.id,
+                name: visible(&model.name).into_owned(),
             })
             .collect(),
         publish: live
@@ -793,14 +820,14 @@ fn approval_item(approval: &Approval) -> ApprovalItem {
     ApprovalItem {
         id: approval.id.clone(),
         tool: visible(&approval.tool).into_owned(),
-        kind: work_kind(tool::describe(&approval.tool, &approval.input).0),
+        kind: work_kind(approval.kind),
         reason: approval
             .reason
             .as_deref()
             .map(|reason| visible(reason).into_owned()),
-        text: visible(&tool::full_text(&approval.tool, &approval.input)).into_owned(),
+        text: visible(&approval.text).into_owned(),
         session_scope: approval
-            .session_scope()
+            .session_scope
             .iter()
             .map(|rule| visible(rule).into_owned())
             .collect(),
@@ -829,6 +856,7 @@ fn attachment(file: &Attachment) -> AttachmentItem {
 
 /// The files or commands that fit what is typed.
 pub(crate) fn completion(
+    agent: &dyn Agent,
     of: Completing,
     files: &[String],
     commands: &[Command],
@@ -844,7 +872,7 @@ pub(crate) fn completion(
                     // After a folder, the user goes on to what is in it.
                     insert: format!(
                         "{}{}",
-                        claude::mention(file),
+                        agent.mention(file),
                         if is_folder { "" } else { " " }
                     ),
                     title: name.to_owned(),
@@ -909,8 +937,7 @@ fn within<'a>(detail: &'a str, folder: Option<&Path>) -> &'a str {
 
 /// What a waiting session's row shows of the approval.
 fn headline(approval: &Approval, folder: Option<&Path>) -> String {
-    let (_, detail) = tool::describe(&approval.tool, &approval.input);
-    let line = first_line(&detail);
+    let line = first_line(&approval.detail);
     let line = if line.is_empty() {
         &approval.tool
     } else {

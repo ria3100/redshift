@@ -7,6 +7,7 @@
 #[macro_use]
 mod i18n;
 
+mod agent;
 mod app;
 mod attach;
 mod bots;
