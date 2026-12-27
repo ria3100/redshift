@@ -6,7 +6,7 @@
 //! hears its first message, an operation while it runs; the next launch ends those that are left
 //! before any agent starts.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -438,6 +438,12 @@ fn identity(pid: i32) -> Option<Identity> {
         started: started(&info(pid)?),
         program: program(pid)?,
     })
+}
+
+/// Whether `pid` runs the program `own` and was started by `parent`.
+pub(crate) fn is_child_running(pid: i32, parent: u32, own: &Path) -> bool {
+    info(pid).is_some_and(|info| info.pbi_ppid == parent)
+        && program(pid).is_some_and(|program| program == own)
 }
 
 fn started(info: &libc::proc_bsdinfo) -> u64 {

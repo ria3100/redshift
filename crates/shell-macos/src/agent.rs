@@ -19,6 +19,7 @@ use redshift_core::workspace::Mode;
 use crate::cocoa::after;
 use crate::places::resolve;
 use crate::process::{Process, Report, Spawn};
+use crate::relay::{self, Door};
 
 /// What the user says at once.
 pub(crate) struct Prompt {
@@ -48,6 +49,7 @@ pub(crate) fn host(folder: &Path) -> std::io::Result<Host> {
     Ok(Host {
         folder: folder.to_path_buf(),
         executable: std::env::current_exe()?,
+        socket: relay::place(),
         resolve,
     })
 }
@@ -107,16 +109,20 @@ impl Running {
         log: PathBuf,
         report: impl Fn(Report) + Clone + Send + 'static,
     ) -> std::io::Result<(Self, Vec<Event>)> {
+        let host = host(&folder)?;
         let Start {
             arguments,
             connection,
-        } = agent.launch(&launch, &host(&folder)?);
+            relays,
+        } = agent.launch(&launch, &host);
+        let door = relays.then(|| Door::open(host.socket)).transpose()?;
         let spawn = Spawn {
             session,
             program: agent.program(),
             arguments,
             folder,
             log,
+            door,
         };
         let mut running = Self {
             serial,
@@ -144,6 +150,14 @@ impl Running {
             }
             Report::Line(line) => {
                 let output = self.connection.handle(&line);
+                Heard::Events(self.pass(output))
+            }
+            Report::Relay(stream) => {
+                self.process.relays(stream);
+                Heard::Events(Vec::new())
+            }
+            Report::Relayed(message) => {
+                let output = self.connection.relayed(&message);
                 Heard::Events(self.pass(output))
             }
             Report::Overdue(awaited) => {
@@ -192,14 +206,10 @@ impl Running {
         self.pass(output)
     }
 
-    /// `None` if the agent does not hear of it.
-    pub(crate) fn remembered(
-        &mut self,
-        memo: &str,
-        done: Result<&str, &str>,
-    ) -> Option<Vec<Event>> {
-        let output = self.connection.remembered(memo, done)?;
-        Some(self.pass(output))
+    /// What came of a call of one of the app's tools.
+    pub(crate) fn returned(&mut self, call: &str, result: Result<&str, &str>) -> Vec<Event> {
+        let output = self.connection.returned(call, result);
+        self.pass(output)
     }
 
     /// Stops it. The thread ends when it is gone.
@@ -209,6 +219,7 @@ impl Running {
 
     fn pass(&mut self, output: Output) -> Vec<Event> {
         self.process.write(output.send);
+        self.process.write_to_relay(output.relay);
         for event in &output.events {
             if let Event::Ready {
                 conversation: Some(id),

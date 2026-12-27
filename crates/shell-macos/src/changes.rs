@@ -37,7 +37,6 @@ impl Loaded {
 }
 
 pub(crate) struct Changes {
-    pub(crate) shown: bool,
     pub(crate) scope: ChangesScope,
     /// The session that `loaded` is of.
     pub(crate) session: Option<String>,
@@ -51,7 +50,6 @@ pub(crate) struct Changes {
 impl Default for Changes {
     fn default() -> Self {
         Self {
-            shown: false,
             scope: ChangesScope::Uncommitted,
             session: None,
             loaded: Loaded::nothing(ChangesState::NoSession),

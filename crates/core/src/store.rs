@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
@@ -20,10 +21,13 @@ use crate::rewind::Rewind;
 use crate::schedule::Schedules;
 use crate::settings::Settings;
 use crate::timeline::Item;
+use crate::upgrade;
 use crate::workspace::Workspace;
 
 /// Raised when older data can no longer be read as it is.
 const VERSION: u32 = 1;
+/// The same for conversations.
+const CONVERSATION_VERSION: u32 = 2;
 
 const WORKSPACE_FILE: &str = "workspace.json";
 const AGENTS_FILE: &str = "agents.json";
@@ -124,18 +128,30 @@ impl Store {
     }
 
     pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {
-        read(&self.session_file(session, "json")?)
+        let path = self.session_file(session, "json")?;
+        let read = conversation(&path)?;
+        or_aside(
+            &path,
+            read.map(|data| serde_json::from_value(data?).map(items).map_err(text)),
+        )
     }
 
     pub fn save_items(&self, session: &str, items: &[Item]) -> io::Result<()> {
-        write(&self.session_file(session, "json")?, &items)
+        let path = self.session_file(session, "json")?;
+        write_as(CONVERSATION_VERSION, &path, &items)
     }
 
     /// What undoes that the session started over. A file that cannot be read stays, so that the
     /// next launch does not take it for none.
     pub fn load_rewind(&self, session: &str) -> io::Result<Option<Rewind>> {
         let path = self.session_file(session, "rewind")?;
-        parsed(&path)?
+        conversation(&path)?
+            .map(|data| {
+                let mut rewind = data?;
+                let saved = serde_json::from_value(rewind["items"].take()).map_err(text)?;
+                rewind["items"] = serde_json::to_value(items(saved)).map_err(text)?;
+                serde_json::from_value(rewind).map_err(text)
+            })
             .transpose()
             .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
     }
@@ -146,11 +162,14 @@ impl Store {
     }
 
     pub fn save_rewind(&self, session: &str, rewind: &Rewind) -> io::Result<()> {
-        write(&self.session_file(session, "rewind")?, rewind)
+        let path = self.session_file(session, "rewind")?;
+        write_as(CONVERSATION_VERSION, &path, rewind)
     }
 
     pub fn remove_rewind(&self, session: &str) -> io::Result<()> {
-        remove_file(&self.session_file(session, "rewind")?)
+        let path = self.session_file(session, "rewind")?;
+        remove_file(&upgrade::kept(&path))?;
+        remove_file(&path)
     }
 
     /// Keeps what came of the tool call `id`.
@@ -208,7 +227,9 @@ impl Store {
 
     pub fn remove_session(&self, session: &str) -> io::Result<()> {
         for extension in ["json", "log", "details", "rewind"] {
-            remove_file(&self.session_file(session, extension)?)?;
+            let path = self.session_file(session, extension)?;
+            remove_file(&upgrade::kept(&path))?;
+            remove_file(&path)?;
         }
         for extension in ["files", "bot"] {
             remove_dir(&self.session_file(session, extension)?)?;
@@ -292,20 +313,59 @@ fn remove_dir(path: &Path) -> io::Result<()> {
 }
 
 /// `None` when there is no such file, and an error inside when it is not what was saved.
-fn parsed<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Result<T, String>>> {
+fn parsed<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Result<Versioned<T>, String>>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let parsed = serde_json::from_slice::<Versioned<T>>(&bytes)
-        .map_err(|error| error.to_string())
-        .and_then(|file| {
-            (file.version == VERSION)
-                .then_some(file.data)
-                .ok_or_else(|| format!("unknown version {}", file.version))
-        });
-    Ok(Some(parsed))
+    Ok(Some(
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
+    ))
+}
+
+fn unknown(version: u32) -> String {
+    format!("unknown version {version}")
+}
+
+/// A file with a conversation, or part of one.
+fn conversation(path: &Path) -> io::Result<Option<Result<Value, String>>> {
+    let Some(parsed) = parsed::<Value>(path)? else {
+        return Ok(None);
+    };
+    Ok(Some(match parsed {
+        Ok(file) if file.version == CONVERSATION_VERSION => Ok(file.data),
+        // Not read if it cannot be kept, as the next save would take its place.
+        Ok(file) if file.version == upgrade::VERSION => upgrade::keep(path)
+            .map(|()| upgrade::from_first(file.data))
+            .map_err(text),
+        Ok(file) => Err(unknown(file.version)),
+        Err(reason) => Err(reason),
+    }))
+}
+
+/// Each by itself, so that one that cannot be read does not take the others with it.
+fn items(saved: Vec<Value>) -> Vec<Item> {
+    let read = |item: Value| {
+        Item::deserialize(&item).unwrap_or_else(|_| Item::Unreadable {
+            json: item.to_string(),
+        })
+    };
+    saved.into_iter().map(read).collect()
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let parsed = parsed::<T>(path)?.map(|file| {
+        let file = file?;
+        (file.version == VERSION)
+            .then_some(file.data)
+            .ok_or_else(|| unknown(file.version))
+    });
+    or_aside(path, parsed)
 }
 
 fn set_aside(path: &Path) -> io::Result<PathBuf> {
@@ -314,8 +374,8 @@ fn set_aside(path: &Path) -> io::Result<PathBuf> {
     Ok(aside)
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    match parsed(path)?.transpose() {
+fn or_aside<T>(path: &Path, parsed: Option<Result<T, String>>) -> io::Result<Option<T>> {
+    match parsed.transpose() {
         Ok(data) => Ok(data),
         Err(reason) => {
             let aside = set_aside(path)?;
@@ -329,13 +389,14 @@ fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 /// Writes a new file and renames it, so a crash keeps the old contents.
 fn write<T: Serialize>(path: &Path, data: &T) -> io::Result<()> {
+    write_as(VERSION, path, data)
+}
+
+fn write_as<T: Serialize>(version: u32, path: &Path, data: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         create_private_dir(dir)?;
     }
-    let json = serde_json::to_vec(&Versioned {
-        version: VERSION,
-        data,
-    })?;
+    let json = serde_json::to_vec(&Versioned { version, data })?;
     let temporary = path.with_extension("tmp");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -361,6 +422,7 @@ mod tests {
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Stage, Talk};
+    use crate::timeline::Reason;
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
@@ -551,6 +613,107 @@ mod tests {
         let mut read = store.load_workspace().unwrap().unwrap().sessions.remove(1);
         read.title.clone_from(&kept.title);
         assert_eq!(read, kept);
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    /// As the first form had it: all kinds of items.
+    const FIRST_ITEMS: &str = r#"[
+        {"type":"user","text":"Look at @a.txt","attachments":[{"name":"b.png","path":"/f/b.png","isImage":true}],
+         "point":{"origin":"start","moment":{"head":"h","branch":"main","index":"i","tree":"t","rules":"r"}}},
+        {"type":"assistant","text":"I see."},
+        {"type":"tool","id":"t1","kind":"command","name":"Bash","detail":"ls","status":"running"},
+        {"type":"notice","notice":"remembered","note":"figs","file":"fruit.md"},
+        {"type":"notice","notice":"notRemembered","note":"x","reason":"full"},
+        {"type":"turnEnd","seconds":3,"changes":{"before":"a","after":"b","files":1,"added":2,"removed":0}},
+        {"type":"watch","text":"CI failed"},
+        {"type":"notice","notice":"failed","text":"limit","at_limit":true},
+        {"type":"turnEnd","seconds":1},
+        {"type":"watch","text":"Go on","resumes":true},
+        {"type":"notice","notice":"redone"},
+        {"type":"watch","text":"Every day","scheduled":true},
+        {"type":"hologram","text":"?"},
+        {"type":"user","text":"thanks","point":{"origin":{"after":{"conversation":"c","at":"m"}}}}
+    ]"#;
+
+    fn put(store: &Store, name: &str, text: &str) -> PathBuf {
+        let folder = store.root.join(SESSIONS_DIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(name), text).unwrap();
+        folder.join(name)
+    }
+
+    fn assert_first_items(items: &[Item]) {
+        let app = |text: &str, reason| Item::App {
+            text: text.into(),
+            reason,
+        };
+        assert_eq!(items.len(), 14, "each keeps its position");
+        assert_eq!(items[6], app("CI failed", Reason::Watch));
+        assert_eq!(items[9], app("Go on", Reason::Limit));
+        assert_eq!(items[11], app("Every day", Reason::Schedule));
+        let odd = matches!(&items[12], Item::Unreadable { json } if json.contains("hologram"));
+        assert!(odd, "{:?}", items[12]);
+        let others = items.iter().enumerate().filter(|(at, _)| *at != 12);
+        for (at, item) in others {
+            assert!(!matches!(item, Item::Unreadable { .. }), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_in_the_first_form_is_read_and_kept() {
+        let store = store();
+        let first = format!(r#"{{"version":1,"data":{FIRST_ITEMS}}}"#);
+        let path = put(&store, "a.json", &first);
+        let items = store.load_items("a").unwrap().unwrap();
+        assert_first_items(&items);
+        store.save_items("a", &items).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .starts_with(r#"{"version":2,"#)
+        );
+        assert_eq!(store.load_items("a").unwrap(), Some(items));
+        let kept = upgrade::kept(&path);
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), first);
+        store.remove_session("a").unwrap();
+        assert!(!kept.exists());
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn an_undo_in_the_first_form_is_read_and_kept() {
+        let store = store();
+        let first = format!(
+            r#"{{"version":1,"data":{{"stage":"done","at":4,"items":{FIRST_ITEMS},
+                "talk":{{"conversation":"c","started":true}},"moment":null,"files":false,"kept":null}}}}"#
+        );
+        let path = put(&store, "a.rewind", &first);
+        let rewind = store.load_rewind("a").unwrap().unwrap();
+        assert_first_items(&rewind.items);
+        assert_eq!((rewind.at, rewind.stage), (4, Stage::Done));
+        store.save_rewind("a", &rewind).unwrap();
+        assert_eq!(store.load_rewind("a").unwrap(), Some(rewind));
+        assert_eq!(
+            std::fs::read_to_string(upgrade::kept(&path)).unwrap(),
+            first
+        );
+        store.remove_rewind("a").unwrap();
+        assert!(!path.exists() && !upgrade::kept(&path).exists());
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn a_conversation_that_was_cut_off_or_is_of_a_later_version_is_set_aside() {
+        let store = store();
+        let cut = r#"{"version":1,"data":[{"type":"user","te"#;
+        for text in [cut, r#"{"version":3,"data":[]}"#] {
+            let path = put(&store, "a.json", text);
+            assert!(store.load_items("a").is_err());
+            assert!(!path.exists() && !upgrade::kept(&path).exists());
+            let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
+            let kept = files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap());
+            assert!(kept.collect::<Vec<_>>().contains(&text.to_owned()));
+        }
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 

@@ -14,7 +14,6 @@ use serde_json::Value;
 use similar::{ChangeTag, TextDiff};
 
 use super::Dialect;
-use crate::mcp::Memo;
 
 /// Lines around a change.
 const CONTEXT: usize = 3;
@@ -168,10 +167,6 @@ impl<'a> Call<'a> {
         }
         let excerpt = Excerpt::of(&plain_output(text));
         (!excerpt.is_empty()).then_some(Detail::Text(excerpt))
-    }
-
-    pub(super) fn memo(&self, id: &str) -> Option<Memo> {
-        Memo::of(id, self.input())
     }
 }
 

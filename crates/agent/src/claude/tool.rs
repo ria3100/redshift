@@ -11,7 +11,7 @@ use redshift_core::text::plain_output;
 use redshift_core::timeline::ToolKind;
 use serde_json::Value;
 
-use crate::mcp::REMEMBER_TOOL;
+use crate::mcp::REMEMBER;
 
 /// What kind of tool `name` is, and what this call acts on.
 pub(super) fn describe(name: &str, input: &Value) -> (ToolKind, String) {
@@ -30,7 +30,7 @@ pub(super) fn describe(name: &str, input: &Value) -> (ToolKind, String) {
                 .as_str()
                 .map(str::to_owned),
         ),
-        REMEMBER_TOOL => (ToolKind::Memory, field("note")),
+        REMEMBER => (ToolKind::Memory, field("note")),
         _ => (ToolKind::Other, field("description")),
     };
     (kind, detail.unwrap_or_default())
@@ -43,7 +43,7 @@ pub(super) fn full_text(name: &str, input: &Value) -> String {
         "Bash" => &["command", "description"],
         "Write" => &["file_path", "content"],
         "Edit" => &["file_path", "old_string", "new_string", "replace_all"],
-        REMEMBER_TOOL => &["note", "topic", "details"],
+        REMEMBER => &["note", "topic", "details"],
         _ => &[],
     };
     let mut out = String::new();
@@ -72,7 +72,7 @@ pub(super) fn full_text(name: &str, input: &Value) -> String {
                 }
             }
         }
-        REMEMBER_TOOL => {
+        REMEMBER => {
             let topic = field("topic").map(|topic| format!("topic: {topic}"));
             let parts = [field("note"), topic.as_deref(), field("details")];
             out = parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n");
@@ -255,7 +255,7 @@ mod tests {
         );
         assert_eq!(
             full_text(
-                REMEMBER_TOOL,
+                REMEMBER,
                 &json!({ "note": "a", "topic": "t", "details": "b", "odd": 1 })
             ),
             "a\n\ntopic: t\n\nb\nodd: 1"

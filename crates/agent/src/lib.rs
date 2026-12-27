@@ -19,7 +19,7 @@ use std::time::Duration;
 
 pub use acp::meets;
 pub use health::{Answered, Ask, Guide, Health, Standing};
-pub use mcp::{ARGUMENT as MEMORY_ARGUMENT, Memo, hand_over};
+pub use mcp::{Call, Memo, RELAY_ARGUMENT, Wanted};
 pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
@@ -108,8 +108,10 @@ pub struct Program {
 pub struct Host {
     /// The session's folder.
     pub folder: PathBuf,
-    /// This app's program. With [`MEMORY_ARGUMENT`] it hands over what a bot wants to remember.
+    /// This app's program. With [`RELAY_ARGUMENT`] it carries what an agent says to the app's tools.
     pub executable: PathBuf,
+    /// Where that leads.
+    pub socket: PathBuf,
     /// The place that a full path leads to, with links and `..` followed, also of a file that is
     /// not there yet. `None` if that is not certain.
     pub resolve: fn(&Path) -> Option<PathBuf>,
@@ -119,6 +121,9 @@ pub struct Host {
 pub struct Start {
     pub arguments: Vec<String>,
     pub connection: Box<dyn Connection>,
+    /// The agent starts a relay to [`Host::socket`]; what arrives there goes to
+    /// [`Connection::relayed`].
+    pub relays: bool,
 }
 
 /// What decides how the app works with an agent. What an agent may offer with a single request is
@@ -145,8 +150,8 @@ pub struct Abilities {
     pub instructions: bool,
     /// It refuses the automatic mode where the bot's files are in the same folder ([`meets`]).
     pub auto_needs_bot_apart: bool,
-    /// It can add to a bot's memory ([`Event::Remember`]).
-    pub memory: bool,
+    /// It can use the app's tools ([`Event::Called`]).
+    pub tools: bool,
 }
 
 /// What follows when the user denies a call.
@@ -239,8 +244,14 @@ pub trait Connection: Send {
     /// they were answered or withdrawn before.
     fn answer_questions(&mut self, id: &str, answers: Option<&[Reply]>) -> Output;
 
-    /// Tells the agent what came of an [`Event::Remember`], in words for it.
-    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Option<Output>;
+    /// Tells the agent what came of an [`Event::Called`], in words for it. Does nothing when it no
+    /// longer waits.
+    fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output;
+
+    /// A message for the app's tools has come through the relay.
+    fn relayed(&mut self, _message: &str) -> Output {
+        Output::default()
+    }
 
     /// What the agent should answer soon, and how soon. The number tells it from others.
     fn awaits(&self) -> Option<(u64, Duration)> {
@@ -259,6 +270,8 @@ pub struct Output {
     pub events: Vec<Event>,
     /// Messages for the agent, in their order.
     pub send: Vec<String>,
+    /// Messages for its relay.
+    pub relay: Vec<String>,
 }
 
 /// Why an agent cannot be talked to any more. Its process is of no use then.
@@ -325,12 +338,12 @@ pub enum Event {
     },
     ApprovalRequested(Approval),
     Asked(Inquiry),
-    /// The agent no longer waits for this approval or these answers.
+    /// The agent no longer waits for this approval, these answers or what comes of this call.
     Withdrawn {
         id: String,
     },
-    /// The bot wants to remember something; [`Connection::remembered`] tells it what came of that.
-    Remember(Memo),
+    /// The agent uses a tool of the app; [`Connection::returned`] tells it what came of that.
+    Called(Call),
     TurnEnded {
         how: TurnEnd,
         /// The agent's ID of the last message of the turn, to cut the conversation there.

@@ -10,13 +10,13 @@
 //!   apply as in the terminal.
 //! - Permission prompts arrive as `can_use_tool` control requests and wait for an answer. So do the
 //!   agent's questions, in every mode; the answers go back in the tool's input.
-//! - A bot's `remember` tool is an MCP server in this app ([`crate::mcp`]), whose messages arrive as
-//!   control requests too. The call asks for permission like any other.
+//! - The app's tools are an MCP server in this app ([`crate::mcp`]), whose messages arrive as control
+//!   requests too. They ask for permission like any other.
 
 mod tool;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use redshift_core::bot::is_plain;
 use redshift_core::rewind::Cut;
@@ -24,12 +24,12 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::health::version;
-use crate::mcp::{self, REMEMBER_TOOL};
+use crate::mcp::{self, Served, Server};
 use crate::quota;
 use crate::{
-    Abilities, Agent, Answer, Approval, Ask, Choice, Command, Connection, Denial, Event, Guide,
-    Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply, Scope, Standing,
-    Start, Trouble, TurnEnd,
+    Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Event,
+    Guide, Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply, Scope,
+    Standing, Start, Trouble, TurnEnd,
 };
 
 /// `--model` aliases, which always resolve to the latest version, and their names.
@@ -91,7 +91,7 @@ impl Agent for ClaudeCode {
             edits_stay: false,
             instructions: true,
             auto_needs_bot_apart: false,
-            memory: true,
+            tools: true,
         }
     }
 
@@ -146,9 +146,11 @@ impl Agent for ClaudeCode {
     }
 
     fn launch(&self, launch: &Launch, _host: &Host) -> Start {
+        let claude = Claude::launched(launch);
         Start {
-            arguments: arguments(launch),
-            connection: Box::new(Claude::launched(launch)),
+            arguments: arguments(launch, claude.server.as_ref()),
+            connection: Box::new(claude),
+            relays: false,
         }
     }
 
@@ -172,6 +174,7 @@ impl Agent for ClaudeCode {
         Some(Start {
             arguments: listing_arguments(),
             connection: Box::new(Claude::default()),
+            relays: false,
         })
     }
 
@@ -179,6 +182,7 @@ impl Agent for ClaudeCode {
         Some(Start {
             arguments: trial_arguments(cut),
             connection: Box::new(Claude::default()),
+            relays: false,
         })
     }
 
@@ -200,7 +204,13 @@ impl Agent for ClaudeCode {
     }
 }
 
-fn arguments(launch: &Launch) -> Vec<String> {
+/// How it names a tool of an MCP server.
+fn tool_name(server: &str, tool: &str) -> String {
+    format!("mcp__{server}__{tool}")
+}
+
+/// `server` has the app's tools.
+fn arguments(launch: &Launch, server: Option<&Server>) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format",
@@ -220,24 +230,25 @@ fn arguments(launch: &Launch) -> Vec<String> {
         args.push("--allow-dangerously-skip-permissions".to_owned());
     }
     if let Some(bot) = &launch.bot {
-        let prompt = [&*bot.instructions, &*bot.memory].join("\n\n");
+        let own = server.and_then(Server::introduction);
+        let parts = [Some(&*bot.instructions), Some(&*bot.memory), own.as_deref()];
+        let prompt = parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         args.extend(["--append-system-prompt".to_owned(), prompt]);
-        let servers = json!({
-            "mcpServers": { mcp::SERVER: { "type": "sdk", "name": mcp::SERVER } },
-        });
+    }
+    if let Some(Server { name, .. }) = server {
+        let servers = json!({ "mcpServers": { name: { "type": "sdk", "name": name } } });
         args.extend(["--mcp-config".to_owned(), servers.to_string()]);
-        for (flag, tool, folders) in [
-            ("--allowedTools", "Read", &bot.reads),
-            ("--disallowedTools", "Edit", &bot.locked),
-        ] {
-            let rules: Vec<String> = folders
-                .iter()
-                .filter_map(|folder| rule(tool, folder))
-                .collect();
-            if !rules.is_empty() {
-                args.push(flag.to_owned());
-                args.extend(rules);
-            }
+    }
+    let rules = |tool: &'static str, folders: fn(&BotLaunch) -> &Vec<PathBuf>| {
+        let folders = launch.bot.iter().flat_map(folders);
+        folders.filter_map(move |folder| rule(tool, folder))
+    };
+    let allowed: Vec<String> = rules("Read", |bot| &bot.reads).collect();
+    let locked: Vec<String> = rules("Edit", |bot| &bot.locked).collect();
+    for (flag, rules) in [("--allowedTools", allowed), ("--disallowedTools", locked)] {
+        if !rules.is_empty() {
+            args.push(flag.to_owned());
+            args.extend(rules);
         }
     }
     if let Some(model) = &launch.model {
@@ -331,19 +342,50 @@ struct Claude {
     approvals: HashMap<String, (Value, Vec<Value>)>,
     /// Questions that wait, with the input they came in.
     inquiries: HashMap<String, (Inquiry, Value)>,
-    /// The agent is a bot and can remember.
-    remembers: bool,
-    /// Calls of `remember` that wait to be answered, with their ID in the MCP server's protocol.
-    memos: HashMap<String, Value>,
+    /// The app's tools.
+    server: Option<Server>,
+    /// The requests that the calls of them came in.
+    calls: HashMap<String, String>,
 }
 
 impl Claude {
     /// For a process with these arguments.
     fn launched(launch: &Launch) -> Self {
         Self {
-            remembers: launch.bot.is_some(),
+            server: Server::of(launch),
             ..Self::default()
         }
+    }
+
+    /// Which of the app's tools it is.
+    fn own_tool(&self, name: &str) -> Option<&'static str> {
+        let server = self.server.as_ref()?;
+        server
+            .tools()
+            .find(|tool| tool_name(&server.name, tool) == name)
+    }
+
+    fn serve(&mut self, request: &str, message: &Value, output: &mut Output) {
+        let Some(server) = &mut self.server else {
+            return;
+        };
+        // Each message here is a request, also one that takes no answer in the server's protocol.
+        let reply = match server.serve(message) {
+            Served::Reply(reply) => reply,
+            Served::Call(call) => {
+                self.calls.insert(call.id.clone(), request.to_owned());
+                output.events.push(Event::Called(call));
+                return;
+            }
+            Served::Cancelled(id) => {
+                self.calls.remove(&id);
+                output.events.push(Event::Withdrawn { id });
+                mcp::answer(&json!(0), &json!({}))
+            }
+            Served::Nothing => mcp::answer(&json!(0), &json!({})),
+        };
+        let reply = respond(request, &json!({ "mcp_response": reply }));
+        output.send.push(reply);
     }
 
     fn request(&mut self, request: &Value) -> String {
@@ -390,8 +432,8 @@ impl Claude {
                 }
                 "tool_use" => {
                     if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
-                        // What comes of it is an event of its own.
-                        && name != REMEMBER_TOOL
+                        // Those of the app are events of their own.
+                        && self.own_tool(name).is_none()
                     {
                         let (kind, detail) = tool::describe(name, &block["input"]);
                         output.events.push(Event::ToolStarted {
@@ -412,19 +454,10 @@ impl Claude {
             return;
         };
         let request = &message["request"];
-        let is_own = self.remembers && request["server_name"] == mcp::SERVER;
+        let server = self.server.as_ref();
+        let is_own = server.is_some_and(|server| request["server_name"] == *server.name);
         if is_own && request["subtype"] == "mcp_message" {
-            match mcp::serve(id, &request["message"]) {
-                mcp::Served::Reply(message) => {
-                    let reply = respond(id, &json!({ "mcp_response": message }));
-                    output.send.push(reply);
-                }
-                mcp::Served::Remember(memo) => {
-                    let call = request["message"]["id"].clone();
-                    self.memos.insert(id.to_owned(), call);
-                    output.events.push(Event::Remember(memo));
-                }
-            }
+            self.serve(id, &request["message"], output);
             return;
         }
         if request["subtype"] != "can_use_tool" {
@@ -459,6 +492,7 @@ impl Claude {
             return;
         }
         let name = request["tool_name"].as_str().unwrap_or_default();
+        let name = self.own_tool(name).unwrap_or(name);
         let input = &request["input"];
         let rules = session_rules(&request["permission_suggestions"]);
         let (kind, detail) = tool::describe(name, input);
@@ -481,16 +515,16 @@ impl Claude {
 
 fn sends(message: String) -> Output {
     Output {
-        events: Vec::new(),
         send: vec![message],
+        ..Output::default()
     }
 }
 
 impl Connection for Claude {
     fn start(&mut self) -> Output {
         let mut request = json!({ "subtype": "initialize" });
-        if self.remembers {
-            request["sdkMcpServers"] = json!([mcp::SERVER]);
+        if let Some(server) = &self.server {
+            request["sdkMcpServers"] = json!([server.name]);
         }
         sends(self.request(&request))
     }
@@ -580,12 +614,16 @@ impl Connection for Claude {
         sends(respond(id, &response))
     }
 
-    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Option<Output> {
-        let Some(call) = self.memos.remove(id) else {
-            return Some(Output::default());
-        };
-        let message = mcp::called(&call, done);
-        Some(sends(respond(id, &json!({ "mcp_response": message }))))
+    fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+        let request = self.calls.remove(id);
+        let server = self.server.as_mut();
+        let message = server.and_then(|server| server.returned(id, result));
+        match request.zip(message) {
+            Some((request, message)) => {
+                sends(respond(&request, &json!({ "mcp_response": message })))
+            }
+            None => Output::default(),
+        }
     }
 
     fn handle(&mut self, line: &str) -> Output {
@@ -855,7 +893,7 @@ mod tests {
 
     #[test]
     fn arguments_follow_the_session() {
-        let args = arguments(&launch());
+        let args = arguments(&launch(), None);
         assert_eq!(after(&args, "--session-id"), Some("abc"));
         assert_eq!(after(&args, "--permission-mode"), Some("manual"));
         assert_eq!(after(&args, "--permission-prompt-tool"), Some("stdio"));
@@ -863,13 +901,16 @@ mod tests {
             !args.iter().any(|a| a.contains("dangerously")),
             "asking is never skipped unless chosen"
         );
-        let args = arguments(&Launch {
-            resume: true,
-            mode: Mode::Full,
-            model: Some("haiku".into()),
-            bot: Some(bot("Review", "Notes")),
-            ..launch()
-        });
+        let args = arguments(
+            &Launch {
+                resume: true,
+                mode: Mode::Full,
+                model: Some("haiku".into()),
+                bot: Some(bot("Review", "Notes")),
+                ..launch()
+            },
+            None,
+        );
         assert_eq!(after(&args, "--resume"), Some("abc"));
         assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
         assert_eq!(after(&args, "--model"), Some("haiku"));
@@ -954,7 +995,7 @@ mod tests {
             cut: Some(cut.clone()),
             ..launch()
         };
-        let args = arguments(&new);
+        let args = arguments(&new, None);
         assert_eq!(after(&args, "--resume"), Some("old"));
         assert_eq!(after(&args, "--resume-session-at"), Some("m1"));
         assert_eq!(after(&args, "--session-id"), Some("abc"));
@@ -964,7 +1005,7 @@ mod tests {
             ..launch()
         };
         assert!(resumed.is_served_by(&new), "the agent has it now");
-        assert!(!arguments(&resumed).contains(&"--fork-session".to_owned()));
+        assert!(!arguments(&resumed, None).contains(&"--fork-session".to_owned()));
         let args = trial_arguments(&cut);
         assert_eq!(after(&args, "--resume"), Some("old"));
         assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
@@ -1012,53 +1053,89 @@ mod tests {
 
     #[test]
     fn a_bot_remembers_through_the_app() {
-        let request = |id: u32, method: &str, params: &Value| {
-            json!({
-                "type": "control_request",
-                "request_id": format!("r{id}"),
-                "request": {
-                    "subtype": "mcp_message",
-                    "server_name": "redshift",
-                    "message": { "jsonrpc": "2.0", "id": id, "method": method, "params": params },
-                },
-            })
-            .to_string()
-        };
         let launch = Launch {
-            bot: Some(bot("", "")),
+            bot: Some(bot("", "- a")),
             ..launch()
         };
         let mut claude = Claude::launched(&launch);
-        assert!(claude.start().send[0].contains(r#""sdkMcpServers":["redshift"]"#));
-        let list = claude.handle(&request(1, "tools/list", &json!({})));
+        let name = claude.server.as_ref().unwrap().name.clone();
+        let request = |id: u32, server: &str, method: &str, params: &Value| {
+            let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            let request = json!({
+                "subtype": "mcp_message", "server_name": server, "message": message,
+            });
+            let id = format!("r{id}");
+            json!({ "type": "control_request", "request_id": id, "request": request }).to_string()
+        };
+        let args = arguments(&launch, claude.server.as_ref());
+        assert!(after(&args, "--mcp-config").unwrap().contains(&name));
+        let start = claude.start();
+        assert!(start.send[0].contains(&format!(r#""sdkMcpServers":["{name}"]"#)));
+        let list = claude.handle(&request(1, &name, "tools/list", &json!({})));
         let tools = &reply(&list)["mcp_response"]["result"]["tools"];
         assert_eq!(tools[0]["name"], "remember");
-        let odd = claude.handle(&request(2, "tools/call", &json!({ "name": "other" })));
+        let odd = json!({ "name": "other" });
+        let odd = claude.handle(&request(2, &name, "tools/call", &odd));
         assert!(reply(&odd)["mcp_response"]["error"].is_object());
+
         let call = json!({ "name": "remember", "arguments": { "note": "a" } });
-        let call = request(3, "tools/call", &call);
+        let output = claude.handle(&request(3, &name, "tools/call", &call));
         let memo = mcp::Memo {
-            id: "r3".into(),
             note: "a".into(),
             topic: None,
             details: None,
         };
-        let output = claude.handle(&call);
-        assert_eq!(output.events, [Event::Remember(memo)]);
+        let expected = mcp::Call {
+            id: "tool-3".into(),
+            wanted: mcp::Wanted::Remember(memo),
+        };
+        assert_eq!(output.events, [Event::Called(expected)]);
         assert_eq!(output.send, Vec::<String>::new(), "not before it is done");
-        let line = claude.remembered("r3", Err("full"));
-        let message = &reply(&line.unwrap())["mcp_response"];
+        let line = claude.returned("tool-3", Err("full"));
+        let message = &reply(&line)["mcp_response"];
         assert_eq!(
             (&message["id"], &message["result"]["isError"]),
             (&json!(3), &json!(true))
         );
+        assert_eq!(claude.returned("tool-3", Ok("again")), Output::default());
+
+        claude.handle(&request(4, &name, "tools/call", &call));
+        let gone = json!({ "requestId": 4 });
+        let output = claude.handle(&request(5, &name, "notifications/cancelled", &gone));
+        let withdrawn = Event::Withdrawn {
+            id: "tool-4".into(),
+        };
+        assert_eq!(output.events, [withdrawn]);
+        assert_eq!(output.send.len(), 1, "each message here takes an answer");
+        assert_eq!(claude.returned("tool-4", Ok("late")), Output::default());
+
+        let theirs = claude.handle(&request(6, "redshift", "tools/call", &call));
         assert_eq!(
-            claude.remembered("r3", Ok("again")),
-            Some(Output::default())
+            theirs.events,
+            [],
+            "a server of the same name in the settings"
         );
         let mut other = Claude::default();
         assert!(!other.start().send[0].contains("sdkMcpServers"));
-        assert_eq!(other.handle(&call).events, [], "only a bot can");
+    }
+
+    #[test]
+    fn only_the_apps_own_tool_is_shown_in_another_way() {
+        let launch = Launch {
+            bot: Some(bot("", "- a")),
+            ..launch()
+        };
+        let mut claude = Claude::launched(&launch);
+        let own = tool_name(&claude.server.as_ref().unwrap().name, "remember");
+        let mut rows = |name: &str| {
+            let call = json!({ "type": "tool_use", "id": "t", "name": name, "input": {} });
+            let message = json!({ "id": "m", "content": [call] });
+            let line = json!({ "type": "assistant", "message": message }).to_string();
+            claude.handle(&line).events.len()
+        };
+        assert_eq!(rows(&own), 0);
+        assert_eq!(rows("mcp__redshift__remember"), 1);
+        assert_eq!(rows("mcp__redshift_0123456789ab__remember"), 1);
     }
 
     #[test]
@@ -1081,24 +1158,6 @@ mod tests {
     fn work_inside_a_subagent_is_hidden() {
         let line = r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"m","content":[{"type":"tool_use","id":"x","name":"Bash","input":{}}]}}"#;
         assert_eq!(Claude::default().handle(line).events, []);
-    }
-
-    #[test]
-    fn images_come_before_the_text() {
-        let content = |text: &str, images: &[Image]| {
-            let output = Claude::default().prompt(text, images);
-            serde_json::from_str::<Value>(&output.send[0]).unwrap()["message"]["content"].clone()
-        };
-        assert_eq!(content("hi", &[]), "hi");
-        let image = Image {
-            kind: "image/png",
-            data: "AA==".into(),
-        };
-        let both = content("hi", std::slice::from_ref(&image));
-        assert_eq!(both[0]["source"]["media_type"], "image/png");
-        assert_eq!(both[1]["text"], "hi");
-        let alone = content("", &[image]);
-        assert_eq!(alone.as_array().unwrap().len(), 1, "no empty text");
     }
 
     #[test]

@@ -101,7 +101,9 @@ pub(crate) fn can_choose_agent(session: &Session, live: Option<&Live>) -> bool {
         && !session.started
         && session.title.is_empty()
         && live.is_none_or(|live| {
-            live.timeline.is_empty() && live.rewind.is_none() && live.working_since.is_none()
+            live.exchange.timeline.is_empty()
+                && live.rewind.is_none()
+                && live.working_since.is_none()
         })
 }
 

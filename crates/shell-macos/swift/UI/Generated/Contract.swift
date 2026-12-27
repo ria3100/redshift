@@ -972,13 +972,11 @@ nonisolated public struct RedoFile: Codable, Hashable, Sendable {
 
 nonisolated public struct Panels: Codable, Hashable, Sendable {
     public var sidebar: Bool
-    public var changes: Bool
-    public var output: Bool
+    public var beside: SidePanel?
 
-    public init(sidebar: Bool, changes: Bool, output: Bool) {
+    public init(sidebar: Bool, beside: SidePanel?) {
         self.sidebar = sidebar
-        self.changes = changes
-        self.output = output
+        self.beside = beside
     }
 }
 
@@ -1991,8 +1989,7 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case user(id: UInt32, text: String, attachments: [AttachmentItem], canRedo: Bool)
     case redone(id: UInt32, canUndo: Bool)
-    case watch(id: UInt32, text: String, resumes: Bool)
-    case schedule(id: UInt32, text: String)
+    case app(id: UInt32, text: String, reason: AppReason)
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
     case interrupted(id: UInt32)
@@ -2000,9 +1997,10 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case remembered(id: UInt32, note: String, file: String?)
     case notRemembered(id: UInt32, note: String, reason: String)
     case turnEnd(id: UInt32, seconds: UInt32, changes: ChangeCounts?)
+    case unreadable(id: UInt32)
 
     private enum CodingKeys: String, CodingKey {
-        case type, agent, atLimit, attachments, canRedo, canUndo, changes, entries, file, id, isOpen, note, reason, resumes, seconds, streaming, summary, text
+        case type, agent, atLimit, attachments, canRedo, canUndo, changes, entries, file, id, isOpen, note, reason, seconds, streaming, summary, text
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2012,10 +2010,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), attachments: try container.decode([AttachmentItem].self, forKey: .attachments), canRedo: try container.decode(Bool.self, forKey: .canRedo))
         case "redone":
             self = .redone(id: try container.decode(UInt32.self, forKey: .id), canUndo: try container.decode(Bool.self, forKey: .canUndo))
-        case "watch":
-            self = .watch(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), resumes: try container.decode(Bool.self, forKey: .resumes))
-        case "schedule":
-            self = .schedule(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
+        case "app":
+            self = .app(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), reason: try container.decode(AppReason.self, forKey: .reason))
         case "assistant":
             self = .assistant(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), streaming: try container.decode(Bool.self, forKey: .streaming))
         case "work":
@@ -2030,6 +2026,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .notRemembered(id: try container.decode(UInt32.self, forKey: .id), note: try container.decode(String.self, forKey: .note), reason: try container.decode(String.self, forKey: .reason))
         case "turnEnd":
             self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes))
+        case "unreadable":
+            self = .unreadable(id: try container.decode(UInt32.self, forKey: .id))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2048,15 +2046,11 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode("redone", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(canUndo, forKey: .canUndo)
-        case let .watch(id, text, resumes):
-            try container.encode("watch", forKey: .type)
+        case let .app(id, text, reason):
+            try container.encode("app", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
-            try container.encode(resumes, forKey: .resumes)
-        case let .schedule(id, text):
-            try container.encode("schedule", forKey: .type)
-            try container.encode(id, forKey: .id)
-            try container.encode(text, forKey: .text)
+            try container.encode(reason, forKey: .reason)
         case let .assistant(id, text, streaming):
             try container.encode("assistant", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -2092,6 +2086,76 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(seconds, forKey: .seconds)
             try container.encodeIfPresent(changes, forKey: .changes)
+        case let .unreadable(id):
+            try container.encode("unreadable", forKey: .type)
+            try container.encode(id, forKey: .id)
+        }
+    }
+}
+
+nonisolated public enum SidePanel: Codable, Hashable, Sendable {
+    case changes
+    case output
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "changes":
+            self = .changes
+        case "output":
+            self = .output
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .changes:
+            try container.encode("changes", forKey: .type)
+        case .output:
+            try container.encode("output", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum AppReason: Codable, Hashable, Sendable {
+    case watch
+    case limit
+    case schedule
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "watch":
+            self = .watch
+        case "limit":
+            self = .limit
+        case "schedule":
+            self = .schedule
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .watch:
+            try container.encode("watch", forKey: .type)
+        case .limit:
+            try container.encode("limit", forKey: .type)
+        case .schedule:
+            try container.encode("schedule", forKey: .type)
         }
     }
 }

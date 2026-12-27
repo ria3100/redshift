@@ -5,7 +5,7 @@
 //! Sessions whose agent reached its usage limit: they go on after the reset if the user wants that.
 
 use redshift_core::limit::{Hit, Limit, Stage};
-use redshift_core::timeline::{Item, Notice};
+use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Outcome};
 
 use super::usage::STALE;
@@ -28,7 +28,15 @@ fn worked(items: &[Item]) -> bool {
     items
         .iter()
         .rev()
-        .take_while(|item| !matches!(item, Item::Watch { resumes: true, .. }))
+        .take_while(|item| {
+            !matches!(
+                item,
+                Item::App {
+                    reason: Reason::Limit,
+                    ..
+                }
+            )
+        })
         .any(|item| matches!(item, Item::Assistant { .. } | Item::Tool(_)))
 }
 
@@ -84,7 +92,7 @@ impl State {
         };
         let hit = Hit {
             resets_at,
-            worked: worked(live.timeline.items()),
+            worked: worked(live.exchange.timeline.items()),
             for_watch: live.watch_turn.as_ref().is_some_and(|turn| !turn.mixed),
             frees_queue: !entry.queue.is_on_hold(),
         };
@@ -207,10 +215,9 @@ impl State {
             live.working_since = Some(now());
             live.waiting = std::mem::take(&mut live.unheard);
             live.waiting.push(Message::new(agent, RESUME, &[]));
-            live.timeline.push(Item::Watch {
+            live.exchange.timeline.push(Item::App {
                 text: RESUME.to_owned(),
-                resumes: true,
-                scheduled: false,
+                reason: Reason::Limit,
             });
         }
         self.prepare(session);
@@ -255,10 +262,9 @@ mod tests {
     #[test]
     fn only_what_came_after_the_request_counts_as_work() {
         let said = || Item::Assistant { text: "a".into() };
-        let resumes = || Item::Watch {
+        let resumes = || Item::App {
             text: RESUME.into(),
-            resumes: true,
-            scheduled: false,
+            reason: Reason::Limit,
         };
         assert!(worked(&[said()]));
         assert!(!worked(&[said(), resumes()]));

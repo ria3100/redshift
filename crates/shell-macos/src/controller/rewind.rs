@@ -155,13 +155,13 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        let Some(point) = live.timeline.point(item) else {
+        let Some(point) = live.exchange.timeline.point(item) else {
             return;
         };
         let wanted = point.moment.clone().filter(|_| has_worktree);
         let Some(Item::User {
             text, attachments, ..
-        }) = live.timeline.items().get(item)
+        }) = live.exchange.timeline.items().get(item)
         else {
             return;
         };
@@ -330,7 +330,7 @@ impl State {
         if live.preparing.take().is_some() {
             live.unheard = std::mem::take(&mut live.waiting);
         }
-        let agent = live.agent.take();
+        let agent = live.exchange.agent.take();
         self.end_turn(session, Some(Notice::Interrupted), None);
         agent.and_then(Running::end)
     }
@@ -354,15 +354,15 @@ impl State {
         };
         let (trial, record, undoes) = match &redo.purpose {
             Purpose::Again { item, .. } => {
-                let at = live.timeline.cut_for(*item);
-                let trial = match &live.timeline.point(*item)?.origin {
+                let at = live.exchange.timeline.cut_for(*item);
+                let trial = match &live.exchange.timeline.point(*item)?.origin {
                     Origin::Start => None,
                     Origin::After(cut) => Some(cut.clone()),
                 };
                 let record = Rewind {
                     stage: Stage::Begun,
                     at,
-                    items: live.timeline.items()[at..].to_vec(),
+                    items: live.exchange.timeline.items()[at..].to_vec(),
                     talk: entry.talk(),
                     moment: None,
                     files: false,
@@ -444,24 +444,29 @@ impl State {
         live.epoch += 1;
         live.unheard.clear();
         live.before = None;
-        live.opened.rows.retain(|row| *row < record.at);
+        live.exchange.opened.rows.retain(|row| *row < record.at);
         entry.queue.hold();
         if let Some(watch) = &mut entry.watch {
             watch.rewind();
         }
         let again = match redo.purpose {
             Purpose::Again { item, kept, .. } => {
-                let origin = live.timeline.point(item).map(|point| point.origin.clone());
+                let origin = live
+                    .exchange
+                    .timeline
+                    .point(item)
+                    .map(|point| point.origin.clone());
                 match (origin.unwrap_or(Origin::Start), copy) {
                     (Origin::After(cut), Some(copy)) => entry.talk_copied(copy, cut.at),
                     (origin, _) => entry.talk_from(origin),
                 }
                 let mark = vec![Item::Notice(Notice::Redone)];
-                live.timeline.replace_from(record.at, mark);
+                live.exchange.timeline.replace_from(record.at, mark);
                 Some(std::mem::replace(&mut live.attachments, kept))
             }
             Purpose::Undo => {
-                live.timeline
+                live.exchange
+                    .timeline
                     .replace_from(record.at, std::mem::take(&mut record.items));
                 entry.set_talk(record.talk.clone());
                 None
@@ -518,7 +523,9 @@ impl State {
         if let Some(live) = self.lives.get_mut(session)
             && let Some((item, origin)) = live.asked.take()
         {
-            live.timeline.set_point(item, Point { origin, moment });
+            live.exchange
+                .timeline
+                .set_point(item, Point { origin, moment });
         }
     }
 }
@@ -527,7 +534,7 @@ impl super::Live {
     /// The conversation has the file, or gets it back with an undo.
     pub(super) fn has_sent(&self, path: &Path) -> bool {
         let undone = self.rewind.as_ref().map_or(&[][..], |rewind| &rewind.items);
-        sent_files(self.timeline.items().iter().chain(undone)).any(|sent| sent == path)
+        sent_files(self.exchange.timeline.items().iter().chain(undone)).any(|sent| sent == path)
     }
 }
 

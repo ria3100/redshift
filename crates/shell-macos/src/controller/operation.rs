@@ -26,7 +26,7 @@ use crate::snapshot::seconds;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::{
     CommandSheet, Insertion, OperationDraft, OperationItem, OperationKind, OperationMark,
-    OperationMarkState, OutputSnapshot, RunItem, RunState,
+    OperationMarkState, OutputSnapshot, RunItem, RunState, SidePanel,
 };
 
 /// The last run of an operation in a session.
@@ -61,7 +61,6 @@ pub(crate) struct Operations {
     runs: Vec<Entry>,
     /// The run whose output is shown, by session.
     shown: HashMap<String, String>,
-    pub(super) is_shown: bool,
     sent: Option<Sent>,
     sheet: Option<Sheet>,
     insertion: Option<Insertion>,
@@ -573,8 +572,7 @@ impl State {
     }
 
     /// The output is to be sent as if the screen had none.
-    pub(super) fn show_output(&mut self, shown: bool) {
-        self.operations.is_shown = shown;
+    pub(super) fn show_output(&mut self) {
         self.operations.sent = None;
     }
 
@@ -584,7 +582,7 @@ impl State {
 
     /// What the output panel shows, as far as the screen does not have it.
     pub(super) fn new_output(&mut self) -> Option<OutputSnapshot> {
-        if !self.operations.is_shown {
+        if self.panel != Some(SidePanel::Output) {
             return None;
         }
         let (snapshot, end) = self.output(self.operations.sent.as_ref());

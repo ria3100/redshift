@@ -98,17 +98,10 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         point: Option<Box<Point>>,
     },
-    /// What the app asked of the agent because of the pull request it watches, to go on, or for a
-    /// schedule.
-    // Earlier versions read no other kind of item, so all are this one.
-    Watch {
+    /// What the app itself asked of the agent.
+    App {
         text: String,
-        /// A usage limit was reset, and the agent goes on with what it did.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        resumes: bool,
-        /// A schedule asked, and not the watch.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        scheduled: bool,
+        reason: Reason,
     },
     Assistant {
         text: String,
@@ -120,6 +113,21 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changes: Option<TurnChanges>,
     },
+    /// Saved in a form that this version does not know.
+    Unreadable {
+        json: String,
+    },
+}
+
+/// Why the app asks something of the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reason {
+    /// Something happened to the pull request it watches.
+    Watch,
+    /// A usage limit was reset, and the agent goes on with what it did.
+    Limit,
+    Schedule,
 }
 
 /// What a turn changed in the session's folder, as the Git trees before and after it.
@@ -144,14 +152,10 @@ pub enum Row<'a> {
         /// The user can start over from it.
         has_point: bool,
     },
-    Watch {
+    App {
         id: usize,
         text: &'a str,
-        resumes: bool,
-    },
-    Schedule {
-        id: usize,
-        text: &'a str,
+        reason: Reason,
     },
     Assistant {
         id: usize,
@@ -171,6 +175,9 @@ pub enum Row<'a> {
         id: usize,
         seconds: u64,
         changes: Option<&'a TurnChanges>,
+    },
+    Unreadable {
+        id: usize,
     },
 }
 
@@ -380,15 +387,10 @@ impl Timeline {
                     attachments,
                     has_point: point.is_some(),
                 }),
-                Item::Watch {
-                    text,
-                    scheduled: true,
-                    ..
-                } => rows.push(Row::Schedule { id, text }),
-                Item::Watch { text, resumes, .. } => rows.push(Row::Watch {
+                Item::App { text, reason } => rows.push(Row::App {
                     id,
                     text,
-                    resumes: *resumes,
+                    reason: *reason,
                 }),
                 Item::Assistant { text } => rows.push(Row::Assistant {
                     id,
@@ -411,6 +413,7 @@ impl Timeline {
                     seconds: *seconds,
                     changes: changes.as_ref(),
                 }),
+                Item::Unreadable { .. } => rows.push(Row::Unreadable { id }),
             }
         }
         rows

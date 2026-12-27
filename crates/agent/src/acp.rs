@@ -18,7 +18,6 @@ mod places;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use redshift_core::id::new_id;
 use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 use serde_json::{Map, Value, json};
@@ -26,7 +25,7 @@ use serde_json::{Map, Value, json};
 pub(crate) use self::call::Call;
 pub use self::places::meets;
 use self::places::{Places, Verdict};
-use crate::mcp;
+use crate::mcp::{RELAY_ARGUMENT, Served, Server};
 use crate::{
     Answer, Approval, Choice, Command, Connection, Effort, Event, Host, Image, Inquiry, Launch,
     Model, Output, Question, Reply, Scope, Trouble, TurnEnd,
@@ -156,8 +155,8 @@ pub(crate) struct Acp {
     launch: Launch,
     host: Host,
     places: Places,
-    /// The name of this app's MCP server. It is another one each time, and nobody else knows it.
-    server: Option<String>,
+    /// The app's tools.
+    server: Option<Server>,
     stage: Stage,
     session: Option<String>,
     requests: u64,
@@ -207,8 +206,10 @@ impl Acp {
 
     fn new(dialect: &'static dyn Dialect, purpose: Purpose, launch: Launch, host: &Host) -> Self {
         let bot = launch.bot.as_ref();
-        let server = bot.filter(|bot| !bot.memory.is_empty());
-        let server = server.map(|_| format!("{}_{}", mcp::SERVER, new_id().replace('-', "")));
+        let server = match purpose {
+            Purpose::Talk => Server::of(&launch),
+            Purpose::Copy => None,
+        };
         Self {
             dialect,
             purpose,
@@ -321,20 +322,19 @@ impl Acp {
         let mut params = json!({ "cwd": self.host.folder, "mcpServers": [] });
         if let Some(server) = &self.server {
             params["mcpServers"] = json!([{
-                "name": server,
+                "name": server.name,
                 "command": self.host.executable,
-                "args": [mcp::ARGUMENT],
+                "args": [RELAY_ARGUMENT, self.host.socket],
                 "env": [],
             }]);
         }
         let bot = self.launch.bot.as_ref();
         let instructions = bot.map(|bot| {
-            let server = self.server.as_ref();
-            let name = server.map(|name| format!("Here that server is called `{name}`."));
+            let own = self.server.as_ref().and_then(Server::introduction);
             let parts = [
                 &*bot.instructions,
                 &*bot.memory,
-                name.as_deref().unwrap_or(""),
+                own.as_deref().unwrap_or(""),
             ];
             let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
             parts.join("\n\n")
@@ -578,9 +578,12 @@ impl Acp {
         }
     }
 
-    fn is_memo(&self, call: &Call<'_>) -> bool {
-        let server = self.server.as_deref();
-        server.is_some_and(|server| self.dialect.tool(server, mcp::REMEMBER) == call.name())
+    /// The call is of one of the app's tools.
+    fn is_own(&self, call: &Call<'_>) -> bool {
+        self.server.as_ref().is_some_and(|server| {
+            let mut tools = server.tools();
+            tools.any(|tool| self.dialect.tool(&server.name, tool) == call.name())
+        })
     }
 
     /// Something about a call of a tool.
@@ -597,8 +600,9 @@ impl Acp {
         let asked = known.asked;
         let value = Value::Object(known.call.clone());
         let call = Call(&value);
-        let is_memo = self.is_memo(&call);
-        if is_new && !is_memo {
+        // What comes of those arrives through the relay.
+        let is_own = self.is_own(&call);
+        if is_new && !is_own {
             self.end_text(output);
             let (kind, detail) = call.describe(self.dialect);
             output.events.push(Event::ToolStarted {
@@ -617,9 +621,7 @@ impl Acp {
             known.finished = true;
             known.call.clear();
         }
-        if is_memo {
-            let memo = call.memo(id).filter(|_| !failed);
-            output.events.extend(memo.map(Event::Remember));
+        if is_own {
             return;
         }
         let (text, says_failed) = self.dialect.output(&call);
@@ -701,8 +703,8 @@ impl Acp {
 
     fn decide(&self, call: &Call<'_>, grant: Option<&Grant>) -> Verdict {
         let paths = call.paths();
-        // What is kept is a row in the conversation, and the app checks it.
-        if self.is_memo(call) {
+        // The app itself decides about them, and shows what it did.
+        if self.is_own(call) {
             return Verdict::Allow;
         }
         if call.may_change_files() && self.places.locked(&paths).is_some() {
@@ -879,9 +881,28 @@ impl Connection for Acp {
         sends(respond(&form.request, &result))
     }
 
-    /// The agent has its answer already: its tool only hands over.
-    fn remembered(&mut self, _id: &str, _done: Result<&str, &str>) -> Option<Output> {
-        None
+    fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+        let server = self.server.as_mut();
+        let message = server.and_then(|server| server.returned(id, result));
+        Output {
+            relay: message.iter().map(Value::to_string).collect(),
+            ..Output::default()
+        }
+    }
+
+    fn relayed(&mut self, message: &str) -> Output {
+        let mut output = Output::default();
+        let message = serde_json::from_str::<Value>(message);
+        let (Some(server), Ok(message)) = (&mut self.server, message) else {
+            return output;
+        };
+        match server.serve(&message) {
+            Served::Reply(reply) => output.relay.push(reply.to_string()),
+            Served::Call(call) => output.events.push(Event::Called(call)),
+            Served::Cancelled(id) => output.events.push(Event::Withdrawn { id }),
+            Served::Nothing => {}
+        }
+        output
     }
 
     fn awaits(&self) -> Option<(u64, Duration)> {
@@ -901,8 +922,8 @@ impl Connection for Acp {
 
 fn sends(message: String) -> Output {
     Output {
-        events: Vec::new(),
         send: vec![message],
+        ..Output::default()
     }
 }
 

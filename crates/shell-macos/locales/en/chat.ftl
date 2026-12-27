@@ -25,6 +25,7 @@ chat-working = Working for { $time }
 chat-worked = Worked for { $time }
 chat-interrupted = You stopped the agent.
 chat-failed = The agent stopped with an error
+chat-unreadable = This part of the conversation cannot be read
 chat-copy = Copy
 chat-work-commands =
     { $count ->

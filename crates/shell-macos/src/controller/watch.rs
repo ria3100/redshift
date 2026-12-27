@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use redshift_core::attention::Alert;
-use redshift_core::timeline::Item;
+use redshift_core::timeline::{Item, Reason};
 use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
 use redshift_core::workspace::{Activity, Outcome, Place, Session};
 
@@ -369,10 +369,9 @@ impl State {
         live.stirs += 1;
         live.working_since = Some(now());
         live.waiting = vec![Message::new(agent, &text, &[])];
-        live.timeline.push(Item::Watch {
+        live.exchange.timeline.push(Item::App {
             text,
-            resumes: false,
-            scheduled: false,
+            reason: Reason::Watch,
         });
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();

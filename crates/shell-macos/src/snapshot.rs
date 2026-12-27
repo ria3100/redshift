@@ -15,7 +15,9 @@ use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::text::visible;
-use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
+use redshift_core::timeline::{
+    Attachment, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
+};
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
     Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
@@ -24,22 +26,23 @@ use redshift_git::{Change, FileDiff, LineKind};
 
 use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
+use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::rewind::{Purpose, Redo};
 use crate::controller::watch::{View, Watching};
-use crate::controller::{Live, Opened};
+use crate::exchange::Opened;
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
 use crate::swift_ui::contract::{
-    AgentItem, AgentMode, AgentState, ApprovalItem, AttachmentItem, BotEntry, BotItem, BotTint,
-    ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
-    Completing, CompletionItem, CompletionList, EffortItem, FileChange, FileItem, HunkItem,
-    InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem,
-    PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem,
-    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
-    SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem, WatchMark,
-    WorkEntry, WorkKind, WorkResult, WorkStatus,
+    AgentItem, AgentMode, AgentState, AppReason, ApprovalItem, AttachmentItem, BotEntry, BotItem,
+    BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
+    CommentItem, Completing, CompletionItem, CompletionList, EffortItem, FileChange, FileItem,
+    HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem,
+    PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState,
+    RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
+    SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem,
+    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -100,10 +103,10 @@ pub(crate) fn sidebar(
             title: session.title.clone(),
             status: status(session.status(live.map_or_default(Live::activity))),
             waiting_for: live
-                .and_then(|live| live.approvals.first())
+                .and_then(|live| live.exchange.approvals.first())
                 .map(|approval| headline(approval, workspace.folder_of(session))),
             question: live
-                .and_then(|live| live.inquiries.first()?.questions.first())
+                .and_then(|live| live.exchange.inquiries.first()?.questions.first())
                 .map(|question| visible(first_line(&question.text)).into_owned()),
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
@@ -246,19 +249,20 @@ pub(crate) fn chat(
             let folder = session.and_then(|session| workspace.folder_of(session));
             let agent = session.map(|session| &session.agent);
             let mut rows: Vec<ChatRow> = live
+                .exchange
                 .timeline
                 .rows()
                 .iter()
-                .map(|item| row(item, folder, &live.opened, agent))
+                .map(|item| row(item, folder, &live.exchange.opened, agent))
                 .collect();
             offer_redo(&mut rows, session, live);
             rows
         }),
         approvals: live.map_or_else(Vec::new, |live| {
-            live.approvals.iter().map(approval_item).collect()
+            live.exchange.approvals.iter().map(approval_item).collect()
         }),
         inquiries: live.map_or_else(Vec::new, |live| {
-            live.inquiries.iter().map(inquiry_item).collect()
+            live.exchange.inquiries.iter().map(inquiry_item).collect()
         }),
         working_since: live.and_then(|live| live.working_since).map(seconds),
         others_waiting: count(others_waiting),
@@ -319,7 +323,7 @@ fn offer_redo(rows: &mut [ChatRow], session: Option<&Session>, live: &Live) {
     };
     let is_free = session.is_some_and(|session| session.halfway.is_none() && starts_over(session))
         && live.redo.as_ref().is_none_or(|redo| !redo.runs);
-    let last = live.timeline.last_redone().filter(|_| {
+    let last = live.exchange.timeline.last_redone().filter(|_| {
         let rewind = live.rewind.as_ref();
         is_free && rewind.is_some_and(|rewind| rewind.stage == Stage::Done)
     });
@@ -408,7 +412,7 @@ pub(crate) fn changes(
         base: loaded.base.clone(),
         last_turn: session
             .and_then(|session| lives.get(session))
-            .and_then(|live| live.timeline.last_changes())
+            .and_then(|live| live.exchange.timeline.last_changes())
             .map(count),
         state: loaded.state.clone(),
         files: loaded.files.iter().map(file_item).collect(),
@@ -711,15 +715,16 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             attachments: attachments.iter().map(attachment).collect(),
             can_redo: *has_point,
         },
-        Row::Schedule { id, text } => ChatRow::Schedule {
+        Row::App { id, text, reason } => ChatRow::App {
             id: count(*id),
             text: visible(text).into_owned(),
+            reason: match reason {
+                Reason::Watch => AppReason::Watch,
+                Reason::Limit => AppReason::Limit,
+                Reason::Schedule => AppReason::Schedule,
+            },
         },
-        Row::Watch { id, text, resumes } => ChatRow::Watch {
-            id: count(*id),
-            text: (*text).to_owned(),
-            resumes: *resumes,
-        },
+        Row::Unreadable { id } => ChatRow::Unreadable { id: count(*id) },
         Row::Assistant {
             id,
             text,

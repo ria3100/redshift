@@ -16,6 +16,7 @@ mod check;
 mod cocoa;
 mod controller;
 mod debug;
+mod exchange;
 mod leftovers;
 mod login_path;
 mod memory;
@@ -26,6 +27,7 @@ mod places;
 mod process;
 mod profile;
 mod publish;
+mod relay;
 mod rewind;
 mod snapshot;
 mod swift_ui;
@@ -33,33 +35,20 @@ mod watch;
 mod window_glass;
 mod work;
 
-use std::io::Write as _;
-
 use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use redshift_agent::MEMORY_ARGUMENT;
-
-/// Serves an agent that started this program for its bot's memory, until the agent lets go of it.
-/// Nothing of the app is touched.
-fn hand_over_memos() {
-    let mut out = std::io::stdout();
-    for line in std::io::stdin().lines().map_while(Result::ok) {
-        let Some(answer) = redshift_agent::hand_over(&line) else {
-            continue;
-        };
-        if writeln!(out, "{answer}")
-            .and_then(|()| out.flush())
-            .is_err()
-        {
-            return;
-        }
-    }
-}
+use redshift_agent::RELAY_ARGUMENT;
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(MEMORY_ARGUMENT) {
-        hand_over_memos();
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments
+        .next()
+        .is_some_and(|first| first == RELAY_ARGUMENT)
+    {
+        if let Some(socket) = arguments.next() {
+            relay::carry(socket.as_ref());
+        }
         return;
     }
     let mtm = MainThreadMarker::new().expect("must run on the main thread");

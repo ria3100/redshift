@@ -10,7 +10,7 @@ use redshift_core::timeline::ToolKind;
 use super::*;
 use crate::BotLaunch;
 use crate::antigravity::Antigravity;
-use crate::mcp::Memo;
+use crate::mcp::{Call as OwnCall, Memo, Wanted};
 
 const REMEMBER_META: &str = "toolSummary";
 
@@ -39,6 +39,7 @@ fn host(folder: &str) -> Host {
     Host {
         folder: folder.into(),
         executable: "/app/redshift".into(),
+        socket: "/run/tools".into(),
         resolve,
     }
 }
@@ -629,61 +630,68 @@ fn memo(name: &str, id: &str, status: &str) -> Value {
     })
 }
 
+fn server_name(acp: &Acp) -> String {
+    acp.server.as_ref().unwrap().name.clone()
+}
+
 #[test]
-fn only_the_apps_own_tool_remembers_and_once() {
+fn a_bot_remembers_through_the_relay() {
     let mut acp = Acp::talk(&Antigravity, &bot(Mode::Ask), &host("/w"));
     let (all, _) = open(&mut acp);
     let params = &all[1]["params"];
     let prompt = &params["_meta"]["antigravity"]["systemPrompt"]["append"];
     let server = params["mcpServers"][0].clone();
-    let name = server["name"].as_str().unwrap().to_owned();
-    let expected = format!("Squawk\n\n- figs\n\nHere that server is called `{name}`.");
+    let name = server_name(&acp);
+    let expected =
+        format!("Squawk\n\n- figs\n\nThe `remember` tool is the one of the server `{name}`.");
     assert_eq!(*prompt, json!(expected));
+    assert_eq!(server["name"], name);
     assert_eq!(server["command"], "/app/redshift");
-    assert_eq!(
-        (&server["args"], &server["env"]),
-        (&json!(["--memory-tool"]), &json!([]))
-    );
+    assert_eq!(server["args"], json!(["--relay-tools", "/run/tools"]));
     let other = Acp::talk(&Antigravity, &bot(Mode::Ask), &host("/w"));
-    assert_ne!(
-        other.server.as_deref(),
-        Some(&*name),
-        "another one each time"
-    );
+    assert_ne!(server_name(&other), name, "another one each time");
 
-    say(&mut acp, "I like figs");
-    let own = format!("mcp_{name}_remember");
-    let kept = |output: &Output| {
-        let memos = output
-            .events
-            .iter()
-            .filter(|event| matches!(event, Event::Remember(_)));
-        memos.count()
+    let message = |id: u32, method: &str, params: &Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
     };
-    assert_eq!(
-        decided(&mut acp, &memo(&own, "a", "pending")),
-        "allow",
-        "nobody is asked"
-    );
-    let running = hear(&mut acp, &update(&memo(&own, "a", "in_progress")));
-    assert_eq!(kept(&running), 0);
-    let done = hear(&mut acp, &update(&memo(&own, "a", "completed")));
-    let expected = Memo {
-        id: "a".into(),
+    let list = acp.relayed(&message(1, "tools/list", &json!({})));
+    assert_eq!((list.send.len(), list.relay.len()), (0, 1));
+    let call = json!({ "name": "remember", "arguments": { "note": "I like figs" } });
+    let called = acp.relayed(&message(2, "tools/call", &call));
+    let memo = Memo {
         note: "I like figs".into(),
         topic: None,
         details: None,
     };
-    assert_eq!(
-        done.events,
-        [Event::Remember(expected)],
-        "and no row for the call"
-    );
-    let again = hear(&mut acp, &update(&memo(&own, "a", "completed")));
-    assert_eq!(kept(&again), 0, "told again");
-    for status in ["failed", "cancelled"] {
-        let output = hear(&mut acp, &update(&memo(&own, status, status)));
-        assert_eq!(kept(&output), 0, "{status}");
+    let expected = OwnCall {
+        id: "tool-2".into(),
+        wanted: Wanted::Remember(memo),
+    };
+    assert_eq!(called.events, [Event::Called(expected)]);
+    assert_eq!(called.relay, Vec::<String>::new(), "not before it is done");
+    let done = acp.returned("tool-2", Ok("Kept."));
+    assert!(done.relay[0].contains("Kept."));
+    assert_eq!(acp.returned("tool-2", Ok("Kept.")), Output::default());
+    let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    assert_eq!(acp.relayed(ready), Output::default());
+}
+
+#[test]
+fn only_the_apps_own_tool_is_allowed_unasked() {
+    let mut acp = opened(&bot(Mode::Ask), "/w");
+    say(&mut acp, "I like figs");
+    let own = format!("mcp_{}_remember", server_name(&acp));
+    assert_eq!(decided(&mut acp, &memo(&own, "a", "pending")), "allow");
+    for status in ["in_progress", "completed"] {
+        let output = hear(&mut acp, &update(&memo(&own, "a", status)));
+        let rows = output.events.iter();
+        let rows = rows.filter(|event| {
+            matches!(
+                event,
+                Event::ToolStarted { .. } | Event::ToolFinished { .. }
+            )
+        });
+        assert_eq!(rows.count(), 0, "it is shown in another way");
     }
     // Of the user's or the project's settings, or of an earlier start.
     for name in [
@@ -696,11 +704,6 @@ fn only_the_apps_own_tool_remembers_and_once() {
             "ask",
             "{name}"
         );
-        assert_eq!(
-            kept(&hear(&mut acp, &update(&memo(name, name, "completed")))),
-            0,
-            "{name}"
-        );
     }
 }
 
@@ -709,7 +712,7 @@ fn what_is_told_before_it_is_open_is_of_earlier_turns() {
     let mut acp = Acp::talk(&Antigravity, &bot(Mode::Ask), &host("/w"));
     acp.start();
     hear(&mut acp, &hello("1.6.4"));
-    let own = format!("mcp_{}_remember", acp.server.clone().unwrap());
+    let own = format!("mcp_{}_remember", server_name(&acp));
     for message in [text("old", "step-1"), update(&memo(&own, "a", "completed"))] {
         assert_eq!(hear(&mut acp, &message), Output::default());
     }

@@ -19,7 +19,7 @@ use redshift_core::schedule::{
 };
 use redshift_core::store::Store;
 use redshift_core::text::visible;
-use redshift_core::timeline::Item;
+use redshift_core::timeline::{Item, Reason};
 use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
 
 use objc2::MainThreadMarker;
@@ -602,10 +602,9 @@ impl State {
         live.stirs += 1;
         live.working_since = Some(now());
         live.waiting = vec![Message::new(agent, &text, &[])];
-        live.timeline.push(Item::Watch {
+        live.exchange.timeline.push(Item::App {
             text,
-            resumes: false,
-            scheduled: true,
+            reason: Reason::Schedule,
         });
         self.prepare(session);
         self.save_items(session);

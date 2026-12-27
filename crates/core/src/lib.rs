@@ -24,6 +24,7 @@ pub mod settings;
 pub mod store;
 pub mod text;
 pub mod timeline;
+mod upgrade;
 pub mod usage;
 pub mod watch;
 pub mod workspace;

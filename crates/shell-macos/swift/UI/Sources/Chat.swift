@@ -82,8 +82,26 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _, _), let .schedule(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+        case let .user(id, _, _, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
              let .failed(id, _, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
+        }
+    }
+}
+
+private extension AppReason {
+    var title: String {
+        switch self {
+        case .watch: L10n.watchRow
+        case .limit: L10n.limitRowResumed
+        case .schedule: L10n.schedulesRow
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .watch: "eye"
+        case .limit: "play.circle"
+        case .schedule: "clock"
         }
     }
 }
@@ -172,12 +190,12 @@ struct ChatScreen: View {
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
                 if barWidth >= compactBar {
-                    IconButton(L10n.operationOutputToggle, symbol: "terminal", isOn: model.snapshot.panels.output, size: .toolbar, tooltip: L10n.operationOutputToggle + " (⇧⌘D)") {
+                    IconButton(L10n.operationOutputToggle, symbol: "terminal", isOn: model.snapshot.panels.beside == .output, size: .toolbar, tooltip: L10n.operationOutputToggle + " (⇧⌘D)") {
                         rust.send(.toggleOutput)
                     }
                 }
                 if !isTight {
-                    IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
+                    IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.beside == .changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
                         rust.send(.toggleChanges)
                     }
                 }
@@ -387,15 +405,10 @@ private struct RowView: View {
                     Button(L10n.rewindUndoBegin) { rust.send(.beginUndo(session: session.id)) }.buttonStyle(.normal)
                 }
             }
-        case let .watch(_, text, resumes):
-            RequestRow(
-                title: resumes ? L10n.limitRowResumed : L10n.watchRow,
-                symbol: resumes ? "play.circle" : "eye",
-                text: text,
-                stay: stay
-            )
-        case let .schedule(_, text):
-            RequestRow(title: L10n.schedulesRow, symbol: "clock", text: text, stay: stay)
+        case let .app(_, text, reason):
+            RequestRow(title: reason.title, symbol: reason.symbol, text: text, stay: stay)
+        case .unreadable:
+            note(L10n.chatUnreadable, symbol: "questionmark.circle")
         case let .assistant(_, text, _):
             Markdown(source: text).equatable()
         case let .work(id, summary, isOpen, entries):
@@ -960,7 +973,7 @@ private struct Composer: View {
     /// The comments on the changes that go with the message.
     private var comments: some View {
         HStack(spacing: Spacing.small) {
-            Button { if !model.snapshot.panels.changes { rust.send(.toggleChanges) } } label: {
+            Button { if model.snapshot.panels.beside != .changes { rust.send(.toggleChanges) } } label: {
                 Label(L10n.changesComments(count: Int(model.snapshot.comments)), systemImage: "text.bubble")
             }
             .buttonStyle(.plain)

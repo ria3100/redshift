@@ -142,7 +142,7 @@ pub fn brief(index: &str, folder: &Path) -> String {
     let left_out = lines.len() - given;
     let mut text = String::from(
         "# Your memory\n\nYou have a memory that lasts from one conversation to the next. When you \
-         learn something worth keeping, save it with the `remember` tool of the `redshift` server, \
+         learn something worth keeping, save it with the `remember` tool, \
          one thing at a time; do not write its files yourself. ",
     );
     text.push_str(RULES);

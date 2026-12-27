@@ -5,7 +5,8 @@
 //! Agent processes and their I/O. Starting one (which asks the login shell for its PATH) and
 //! reading its output run on a thread of its own; lines are handed over on the main thread.
 
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
@@ -16,6 +17,7 @@ use redshift_agent::Program;
 
 use crate::cocoa::on_main;
 use crate::login_path::login_path;
+use crate::relay::Door;
 
 /// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;
@@ -24,6 +26,10 @@ const ERROR_TAIL: usize = 1000;
 pub(crate) enum Report {
     Started(ChildStdin),
     Line(String),
+    /// The agent's way to the app's tools is there.
+    Relay(UnixStream),
+    /// What it says to them.
+    Relayed(String),
     /// An answer is due that the connection awaits.
     Overdue(u64),
     /// Its program was not found.
@@ -38,6 +44,8 @@ pub(crate) struct Spawn {
     pub(crate) arguments: Vec<String>,
     pub(crate) folder: PathBuf,
     pub(crate) log: PathBuf,
+    /// Where the agent finds the app's tools, if it does not over its connection.
+    pub(crate) door: Option<Door>,
 }
 
 #[derive(Default)]
@@ -52,6 +60,8 @@ pub(crate) struct Process {
     lines: Option<Sender<String>>,
     /// Lines written before it started.
     waiting: Vec<String>,
+    /// To its relay.
+    relay: Option<Sender<String>>,
     shared: Arc<Mutex<Shared>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -59,7 +69,7 @@ pub(crate) struct Process {
 impl Process {
     /// `report` runs on the main thread.
     pub(crate) fn spawn(
-        spawn: Spawn,
+        mut spawn: Spawn,
         report: impl Fn(Report) + Clone + Send + 'static,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -67,12 +77,13 @@ impl Process {
         let thread = std::thread::Builder::new()
             .name("agent-process".into())
             .spawn(move || {
-                let end = run(&spawn, &theirs, &report);
+                let end = run(&mut spawn, &theirs, &report);
                 on_main(move || report(end));
             })?;
         Ok(Self {
             lines: None,
             waiting: Vec::new(),
+            relay: None,
             shared,
             thread: Some(thread),
         })
@@ -83,27 +94,22 @@ impl Process {
         self.thread.take()
     }
 
-    pub(crate) fn started(&mut self, mut stdin: ChildStdin) {
-        let (lines, received) = channel::<String>();
-        let writer = std::thread::Builder::new()
-            .name("agent-input".into())
-            .spawn(move || {
-                for line in received {
-                    // A failure means the process is gone, which is reported on its own.
-                    if writeln!(stdin, "{line}")
-                        .and_then(|()| stdin.flush())
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        if let Err(error) = writer {
-            eprintln!("redshift: could not start a thread: {error}");
-        }
-        self.lines = Some(lines);
+    pub(crate) fn started(&mut self, stdin: ChildStdin) {
+        self.lines = Some(writer(stdin));
         let waiting = std::mem::take(&mut self.waiting);
         self.write(waiting);
+    }
+
+    pub(crate) fn relays(&mut self, stream: UnixStream) {
+        self.relay = Some(writer(stream));
+    }
+
+    pub(crate) fn write_to_relay(&mut self, lines: Vec<String>) {
+        if let Some(relay) = &self.relay {
+            for line in lines {
+                let _ = relay.send(line);
+            }
+        }
     }
 
     pub(crate) fn write(&mut self, lines: impl IntoIterator<Item = String>) {
@@ -116,6 +122,24 @@ impl Process {
             None => self.waiting.extend(lines),
         }
     }
+}
+
+/// Writes lines on a thread of its own until the other end is gone, which is reported on its own.
+fn writer(mut to: impl Write + Send + 'static) -> Sender<String> {
+    let (lines, received) = channel::<String>();
+    let writer = std::thread::Builder::new()
+        .name("agent-input".into())
+        .spawn(move || {
+            for line in received {
+                if writeln!(to, "{line}").and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(error) = writer {
+        eprintln!("redshift: could not start a thread: {error}");
+    }
+    lines
 }
 
 impl Drop for Process {
@@ -142,7 +166,7 @@ fn terminate(child: &Child) {
 
 /// Runs the process to its end and returns how it ended.
 fn run(
-    spawn: &Spawn,
+    spawn: &mut Spawn,
     shared: &Mutex<Shared>,
     report: &(impl Fn(Report) + Clone + Send + 'static),
 ) -> Report {
@@ -168,6 +192,7 @@ fn run(
         Err(error) => return Report::Exited(error.to_string()),
     };
     let kept = crate::leftovers::keep(&spawn.session, child.id());
+    let agent = child.id();
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     {
         let mut shared = lock(shared);
@@ -176,6 +201,12 @@ fn run(
         }
         shared.child = Some(child);
     }
+    let door = spawn.door.take();
+    let attended = door.map(|door| door.attend(agent, report.clone()));
+    let _attended = attended.and_then(|attended| {
+        let failed = |error| eprintln!("redshift: could not wait for the agent's relay: {error}");
+        attended.map_err(failed).ok()
+    });
     if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
         let send = report.clone();
         on_main(move || send(Report::Started(stdin)));

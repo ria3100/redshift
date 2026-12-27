@@ -850,8 +850,7 @@ contract! {
     /// The parts of the window beside the chat that are open.
     struct Panels {
         sidebar: bool,
-        changes: bool,
-        output: bool,
+        beside: Option<SidePanel>,
     }
 
     struct ChangeCounts {
@@ -996,10 +995,8 @@ contract! {
         User { id: u32, text: String, attachments: Vec<AttachmentItem>, can_redo: bool },
         /// The user started over here.
         Redone { id: u32, can_undo: bool },
-        /// What the app asked of the agent for the watch, or to go on after a usage limit.
-        Watch { id: u32, text: String, resumes: bool },
-        /// What a schedule asked of the agent.
-        Schedule { id: u32, text: String },
+        /// What the app itself asked of the agent.
+        App { id: u32, text: String, reason: AppReason },
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
@@ -1009,7 +1006,15 @@ contract! {
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
         TurnEnd { id: u32, seconds: u32, changes: Option<ChangeCounts> },
+        /// Something was here that this version cannot read.
+        Unreadable { id: u32 },
     }
+
+    /// What can be open at the right of the chat, one at a time.
+    enum SidePanel { Changes, Output }
+
+    /// Why the app asks something of the agent.
+    enum AppReason { Watch, Limit, Schedule }
 
     /// `hidden` lines are shown on request; `omitted` ones were not kept.
     enum WorkResult {

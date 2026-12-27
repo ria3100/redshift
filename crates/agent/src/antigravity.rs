@@ -58,7 +58,7 @@ impl Agent for Antigravity {
             edits_stay: true,
             instructions: true,
             auto_needs_bot_apart: true,
-            memory: true,
+            tools: true,
         }
     }
 
@@ -159,6 +159,7 @@ fn start(connection: Acp) -> Start {
     Start {
         arguments: vec!["acp".to_owned()],
         connection: Box::new(connection),
+        relays: true,
     }
 }
 

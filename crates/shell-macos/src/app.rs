@@ -25,7 +25,7 @@ use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
 use crate::controller::{self, attention, limit, operation, rewind, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
-use crate::swift_ui::contract::{SidebarPlace, SnoozeUntil};
+use crate::swift_ui::contract::{SidePanel, SidebarPlace, SnoozeUntil};
 use crate::window_glass::WindowGlass;
 
 /// The app name as shown to the user (menus, window titles).
@@ -61,10 +61,9 @@ struct MainWindow {
     glass: Retained<WindowGlass>,
     split: Retained<NSSplitViewController>,
     sidebar: Retained<NSSplitViewItem>,
-    /// Shows one of the two views.
+    /// Shows one of `views`.
     panel: Retained<NSSplitViewItem>,
-    changes: Retained<NSView>,
-    output: Retained<NSView>,
+    views: Vec<(SidePanel, Retained<NSView>)>,
 }
 
 define_class!(
@@ -573,15 +572,14 @@ fn open_window(delegate: &AppDelegate) {
     chat.setHoldingPriority(sidebar.holdingPriority() - 1.0);
     split.addSplitViewItem(&sidebar);
     split.addSplitViewItem(&chat);
-    let both = NSView::new(mtm);
-    for view in [&columns.changes, &columns.output] {
+    let holder = NSView::new(mtm);
+    for (_, view) in &columns.beside {
         // `fill` goes by the autoresizing mask.
         view.setTranslatesAutoresizingMaskIntoConstraints(true);
+        fill(&holder, view);
+        view.setHidden(true);
     }
-    fill(&both, &columns.changes);
-    fill(&both, &columns.output);
-    columns.output.setHidden(true);
-    let panel = split_item(&both, PANEL_MIN_WIDTH, mtm);
+    let panel = split_item(&holder, PANEL_MIN_WIDTH, mtm);
     panel.setCanCollapse(true);
     panel.setHoldingPriority(sidebar.holdingPriority() - 0.5);
     split.addSplitViewItem(&panel);
@@ -616,8 +614,7 @@ fn open_window(delegate: &AppDelegate) {
             split,
             sidebar,
             panel,
-            changes: columns.changes,
-            output: columns.output,
+            views: columns.beside,
         });
     });
     // SAFETY: The delegate lives as long as the app; displayOptionsDidChange: takes the
@@ -762,65 +759,56 @@ pub(crate) fn toggle_sidebar() {
     }
 }
 
-/// What the panel at the right shows.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Changes,
-    Output,
-}
-
 pub(crate) fn toggle_changes() {
-    toggle(Panel::Changes);
+    toggle(SidePanel::Changes);
 }
 
 pub(crate) fn toggle_output() {
-    toggle(Panel::Output);
+    toggle(SidePanel::Output);
 }
 
 /// Opens the changes panel, or reads its changes again when it is open.
 pub(crate) fn show_changes() {
-    show(Some(Panel::Changes));
+    show(Some(SidePanel::Changes));
 }
 
 pub(crate) fn show_output() {
-    show(Some(Panel::Output));
+    show(Some(SidePanel::Output));
 }
 
-fn shown_panel() -> Option<Panel> {
+fn shown_panel() -> Option<SidePanel> {
     MAIN_WINDOW.with(|main| {
         let main = main.get().filter(|main| !main.panel.isCollapsed())?;
-        Some(if main.output.isHidden() {
-            Panel::Changes
-        } else {
-            Panel::Output
-        })
+        let shown = main.views.iter().find(|(_, view)| !view.isHidden())?;
+        Some(shown.0.clone())
     })
 }
 
-fn toggle(panel: Panel) {
-    show((shown_panel() != Some(panel)).then_some(panel));
+fn toggle(panel: SidePanel) {
+    show((shown_panel().as_ref() != Some(&panel)).then_some(panel));
 }
 
 /// Closes it without a `panel`.
-fn show(panel: Option<Panel>) {
+fn show(panel: Option<SidePanel>) {
     MAIN_WINDOW.with(|main| {
         let Some(main) = main.get() else {
             return;
         };
-        if let Some(panel) = panel {
-            main.changes.setHidden(panel != Panel::Changes);
-            main.output.setHidden(panel != Panel::Output);
+        if let Some(panel) = &panel {
+            for (other, view) in &main.views {
+                view.setHidden(other != panel);
+            }
         }
         let shown = panel.is_some();
         if main.panel.isCollapsed() == shown {
             main.panel.setCollapsed(!shown);
             let split = main.split.splitView();
-            let width = main.changes.frame().size.width;
+            let width = main.views.first();
+            let width = width.map_or(0.0, |(_, view)| view.frame().size.width);
             if shown && width <= PANEL_MIN_WIDTH {
                 split.setPosition_ofDividerAtIndex(split.frame().size.width - PANEL_WIDTH, 1);
             }
         }
     });
-    controller::set_changes_shown(panel == Some(Panel::Changes));
-    controller::set_output_shown(panel == Some(Panel::Output));
+    controller::set_panel(panel);
 }

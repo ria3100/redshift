@@ -31,11 +31,9 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use redshift_agent::{
-    Agent, Answer, Approval, Command, Event, Image, Inquiry, Launch, Question, Reply, Trouble,
-    TurnEnd,
+    Agent, Answer, Call, Command, Event, Image, Launch, Question, Reply, Trouble, TurnEnd, Wanted,
 };
 use redshift_core::agent::AgentId;
-use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::git;
 use redshift_core::id::new_id;
@@ -44,7 +42,7 @@ use redshift_core::queue::Queued;
 use redshift_core::rewind::{Halfway, Origin, Rewind};
 use redshift_core::store::Store;
 use redshift_core::text::visible;
-use redshift_core::timeline::{Attachment, Item, Notice, Timeline, Tool, ToolStatus};
+use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
     Activity, Bot, Comment, Mode, Outcome, Place, Session, Side, Tint, UnmovedBot, Worker,
@@ -65,6 +63,7 @@ use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
 use crate::cocoa::{after, on_main, tell};
+use crate::exchange::{Exchange, Taken};
 use crate::leftovers;
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
@@ -72,8 +71,8 @@ use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, CompletionList,
-    Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot, SidebarPlace,
-    SidebarSnapshot, SnoozeUntil,
+    Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
+    SidebarPlace, SidebarSnapshot, SnoozeUntil,
 };
 use crate::swift_ui::{
     Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_settings_view,
@@ -92,12 +91,9 @@ const MAX_CHECKS: usize = 20;
 /// What a session has while the app runs.
 #[derive(Default)]
 pub(crate) struct Live {
-    pub(crate) timeline: Timeline,
-    pub(crate) approvals: Vec<Approval>,
-    pub(crate) inquiries: Vec<Inquiry>,
+    pub(crate) exchange: Exchange,
     /// Seconds since 1970.
     pub(crate) working_since: Option<i64>,
-    agent: Option<Running>,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// Messages for the agent once that is done.
@@ -136,7 +132,6 @@ pub(crate) struct Live {
     pub(crate) rewind: Option<Rewind>,
     /// A pull request was created that could be watched.
     pub(crate) offers_watch: Option<u32>,
-    pub(crate) opened: Opened,
     /// The model that the agent says it works with.
     using: Option<String>,
 }
@@ -195,25 +190,9 @@ impl Message {
     }
 }
 
-/// What the user opened in the conversation, with what it shows.
-#[derive(Default)]
-pub(crate) struct Opened {
-    /// Rows of tool calls.
-    pub(crate) rows: HashSet<usize>,
-    /// Tool calls that show all that was kept.
-    pub(crate) full: HashSet<String>,
-    /// What came of the tool calls in open rows.
-    pub(crate) details: HashMap<String, Detail>,
-}
-
 impl Live {
     pub(crate) fn prepares(&self) -> bool {
         self.preparing.is_some()
-    }
-
-    /// The agent waits for the user.
-    pub(crate) fn needs_user(&self) -> bool {
-        !self.approvals.is_empty() || !self.inquiries.is_empty()
     }
 
     /// The turn that runs was begun by the watch.
@@ -222,7 +201,7 @@ impl Live {
     }
 
     pub(crate) fn activity(&self) -> Activity {
-        if self.needs_user() {
+        if self.exchange.needs_user() {
             Activity::NeedsApproval
         } else if self.working_since.is_some() {
             Activity::Working
@@ -243,6 +222,8 @@ struct State {
     agents: Agents,
     next_serial: u64,
     sidebar_shown: bool,
+    /// What is open at the right.
+    panel: Option<SidePanel>,
     place: SidebarPlace,
     bots: Bots,
     changes: Changes,
@@ -350,6 +331,7 @@ pub(crate) fn load() {
         agents,
         next_serial: 0,
         sidebar_shown: true,
+        panel: None,
         place: SidebarPlace::Sessions,
         bots: Bots::new(read_all(&home)),
         changes: Changes::default(),
@@ -444,9 +426,8 @@ fn first_bots() -> Vec<UnmovedBot> {
 pub(crate) struct Columns {
     pub(crate) sidebar: Retained<NSView>,
     pub(crate) chat: Retained<NSView>,
-    pub(crate) changes: Retained<NSView>,
-    /// Takes the place of the changes.
-    pub(crate) output: Retained<NSView>,
+    /// Those that share the last one.
+    pub(crate) beside: Vec<(SidePanel, Retained<NSView>)>,
 }
 
 /// Makes the screens; the caller puts them into the window.
@@ -461,8 +442,10 @@ pub(crate) fn make_screens() -> Option<Columns> {
         let views = Columns {
             sidebar: sidebar.view.clone(),
             chat: chat.view.clone(),
-            changes: changes.view.clone(),
-            output: output.view.clone(),
+            beside: vec![
+                (SidePanel::Changes, changes.view.clone()),
+                (SidePanel::Output, output.view.clone()),
+            ],
         };
         state.screens = Some(Screens {
             sidebar,
@@ -528,17 +511,11 @@ pub(crate) fn shows_schedules() -> bool {
     with(|state| state.place == SidebarPlace::Schedules).unwrap_or_default()
 }
 
-pub(crate) fn set_changes_shown(shown: bool) {
+pub(crate) fn set_panel(panel: Option<SidePanel>) {
     with(|state| {
-        state.changes.shown = shown;
+        state.panel = panel;
         state.read_changes();
-        state.refresh();
-    });
-}
-
-pub(crate) fn set_output_shown(shown: bool) {
-    with(|state| {
-        state.show_output(shown);
+        state.show_output();
         state.refresh();
     });
 }
@@ -583,7 +560,7 @@ pub(crate) fn shut_down() {
             }
             state.end_turn(&id, Some(Notice::Interrupted), None);
             if let Some(live) = state.lives.get_mut(&id) {
-                live.agent = None;
+                live.exchange.agent = None;
                 live.preparing = None;
             }
         }
@@ -852,9 +829,9 @@ impl State {
             } => {
                 if let Some(live) = self.lives.get_mut(&session) {
                     if full {
-                        live.opened.full.insert(tool);
+                        live.exchange.opened.full.insert(tool);
                     } else {
-                        live.opened.full.remove(&tool);
+                        live.exchange.opened.full.remove(&tool);
                     }
                 }
             }
@@ -1036,11 +1013,10 @@ impl State {
 
     /// Says something to the session's agent, if one runs, and takes in what came of it.
     fn tell_agent(&mut self, session: &str, say: impl FnOnce(&mut Running) -> Vec<Event>) {
-        let live = self.lives.get_mut(session);
-        let Some(agent) = live.and_then(|live| live.agent.as_mut()) else {
+        let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        for event in say(agent) {
+        for event in live.exchange.tell(say) {
             self.happened(session, event);
         }
     }
@@ -1050,30 +1026,19 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        let tools: HashSet<String> = live
-            .timeline
-            .tools_in(row)
-            .map(|tool| tool.id.clone())
-            .collect();
         if !on {
-            live.opened.rows.remove(&row);
-            for tool in &tools {
-                live.opened.full.remove(tool);
-                live.opened.details.remove(tool);
-            }
+            live.exchange.close(row);
             return;
         }
-        live.opened.rows.insert(row);
+        let tools = live.exchange.open(row);
         let (store, owner) = (self.store.clone(), session.to_owned());
         std::thread::spawn(move || {
             let read = store.load_details(&owner, &tools);
             on_main(move || {
                 with(|state| {
                     let read = report_error("read what tools did", read).unwrap_or_default();
-                    if let Some(live) = state.lives.get_mut(&owner)
-                        && live.opened.rows.contains(&row)
-                    {
-                        live.opened.details.extend(read);
+                    if let Some(live) = state.lives.get_mut(&owner) {
+                        live.exchange.show(row, read);
                     }
                 });
                 refresh_soon();
@@ -1134,7 +1099,7 @@ impl State {
         self.lives.insert(
             session.to_owned(),
             Live {
-                timeline: Timeline::restore(items.unwrap_or_default()),
+                exchange: Exchange::of(items.unwrap_or_default()),
                 rewind,
                 ..Live::default()
             },
@@ -1613,8 +1578,8 @@ impl State {
         entry.settle();
         entry.bring_back();
         let message = Message::new(agent, &text, &attachments);
-        let item = live.timeline.items().len();
-        live.timeline.push(Item::User {
+        let item = live.exchange.timeline.items().len();
+        live.exchange.timeline.push(Item::User {
             text,
             attachments,
             point: None,
@@ -1639,9 +1604,17 @@ impl State {
         let Some(live) = self.lives.get(session) else {
             return;
         };
-        let approvals = live.approvals.iter().map(|approval| approval.id.clone());
+        let approvals = live
+            .exchange
+            .approvals
+            .iter()
+            .map(|approval| approval.id.clone());
         let denied: Vec<String> = approvals.collect();
-        let inquiries = live.inquiries.iter().map(|inquiry| inquiry.id.clone());
+        let inquiries = live
+            .exchange
+            .inquiries
+            .iter()
+            .map(|inquiry| inquiry.id.clone());
         let closed: Vec<String> = inquiries.collect();
         for approval in denied {
             self.answer(session, &approval, &Answer::Deny);
@@ -1799,6 +1772,7 @@ impl State {
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
         let keep = live
+            .exchange
             .agent
             .as_ref()
             .is_some_and(|agent| works || agent.serves(&launch));
@@ -1806,7 +1780,7 @@ impl State {
             return Ok(());
         }
         // The old process ends before the new one resumes the conversation.
-        live.agent = None;
+        live.exchange.agent = None;
         self.next_serial += 1;
         let serial = self.next_serial;
         let owner = session.to_owned();
@@ -1819,7 +1793,7 @@ impl State {
             self.store.log_file(session)?,
             move |report| reported(&owner, serial, report),
         )?;
-        live.agent = Some(running);
+        live.exchange.agent = Some(running);
         for event in events {
             self.happened(session, event);
         }
@@ -1830,8 +1804,9 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        live.approvals.retain(|other| other.id != approval);
-        self.tell_agent(session, |agent| agent.answer(approval, answer));
+        for event in live.exchange.answer(approval, answer) {
+            self.happened(session, event);
+        }
     }
 
     /// Without `answers`, closes the questions. Answers that do not fit them change nothing.
@@ -1844,31 +1819,22 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        let Some(index) = live.inquiries.iter().position(|other| other.id == inquiry) else {
+        let mut asked = live.exchange.inquiries.iter();
+        let Some(asked) = asked.find(|asked| asked.id == inquiry) else {
             return;
         };
-        let questions = &live.inquiries[index].questions;
         let answers = match answers {
-            Some(answers) => match worded(questions, answers) {
+            Some(answers) => match worded(&asked.questions, answers) {
                 Some(answers) => Some(answers),
                 None => return,
             },
             None => None,
         };
-        if let Some((_, words)) = &answers {
-            let text = questions
-                .iter()
-                .zip(words)
-                .map(|(question, answer)| format!("{}\n{answer}", visible(&question.text)))
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            live.timeline.push(Item::user(text));
+        let answers = answers.as_ref();
+        let answers = answers.map(|(replies, words)| (&**replies, &**words));
+        for event in live.exchange.answer_questions(inquiry, answers) {
+            self.happened(session, event);
         }
-        live.inquiries.remove(index);
-        self.tell_agent(session, |agent| {
-            let replies = answers.as_ref().map(|(replies, _)| &**replies);
-            agent.answer_questions(inquiry, replies)
-        });
         self.save_items(session);
     }
 
@@ -1884,8 +1850,7 @@ impl State {
             self.end_turn(session, Some(Notice::Interrupted), None);
             return;
         }
-        live.approvals.clear();
-        live.inquiries.clear();
+        live.exchange.settle();
         self.tell_agent(session, Running::interrupt);
     }
 
@@ -1893,7 +1858,12 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        let Some(agent) = live.agent.as_mut().filter(|agent| agent.serial == serial) else {
+        let Some(agent) = live
+            .exchange
+            .agent
+            .as_mut()
+            .filter(|agent| agent.serial == serial)
+        else {
             return;
         };
         match agent.hear(report) {
@@ -1910,7 +1880,7 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        live.agent = None;
+        live.exchange.agent = None;
         if live.activity() != Activity::Idle {
             self.end_turn(session, Some(notice), Some(Outcome::Failed));
         }
@@ -1938,7 +1908,7 @@ impl State {
         if let Some(live) = self.lives.get_mut(session)
             && live.activity() == Activity::Idle
         {
-            live.timeline.push(Item::Notice(notice.clone()));
+            live.exchange.timeline.push(Item::Notice(notice.clone()));
             self.save_items(session);
         }
         self.lose_agent(session, notice);
@@ -1952,12 +1922,17 @@ impl State {
         else {
             return;
         };
-        let first = live.timeline.items().iter().find_map(|item| match item {
-            Item::User {
-                text, attachments, ..
-            } => Some(title_for(text, attachments)),
-            _ => None,
-        });
+        let first = live
+            .exchange
+            .timeline
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                Item::User {
+                    text, attachments, ..
+                } => Some(title_for(text, attachments)),
+                _ => None,
+            });
         if !title.is_empty() && first.as_ref() == Some(&entry.title) {
             entry.title = title;
             self.save_workspace();
@@ -1967,6 +1942,12 @@ impl State {
     fn happened(&mut self, session: &str, event: Event) {
         let Some(live) = self.lives.get_mut(session) else {
             return;
+        };
+        let event = match live.exchange.take(event) {
+            Taken::Quietly => return,
+            Taken::Tool(kept) => return self.tool_ended(session, kept),
+            Taken::Waits(alert) => return self.call_user(session, alert),
+            Taken::Not(event) => event,
         };
         match event {
             Event::Ready { conversation } => {
@@ -2005,59 +1986,34 @@ impl State {
                 }
                 self.turn_begins(session);
             }
-            Event::Text(text) => live.timeline.text(&text),
-            Event::TextEnd => live.timeline.end_text(),
-            Event::Remember(memo) => self.remember(session, memo),
-            Event::ToolStarted {
-                id,
-                name,
-                kind,
-                detail,
-            } => {
-                live.timeline.push(Item::Tool(Tool {
-                    id,
-                    kind,
-                    name,
-                    detail,
-                    status: ToolStatus::Running,
-                }));
-            }
-            Event::ToolFinished { id, failed, detail } => {
-                live.timeline.finish_tool(&id, failed);
-                if let Some(detail) = detail
-                    && let Some(row) = live.timeline.row_of(&id)
-                {
-                    let kept = self.store.add_detail(session, &id, &detail);
-                    report_error("keep what a tool did", kept);
-                    if live.opened.rows.contains(&row) {
-                        live.opened.details.insert(id, detail);
-                    }
-                }
-                self.read_branches();
-                if self.workspace.selected.as_deref() == Some(session) {
-                    self.read_changes();
-                }
-            }
-            Event::ApprovalRequested(approval) => {
-                let waits = live.needs_user();
-                live.approvals.push(approval);
-                self.call_user(session, (!waits).then_some(Alert::Approval));
-            }
-            Event::Asked(inquiry) => {
-                let waits = live.needs_user();
-                live.inquiries.push(inquiry);
-                self.call_user(session, (!waits).then_some(Alert::Question));
-            }
-            Event::Withdrawn { id } => {
-                live.approvals.retain(|other| other.id != id);
-                live.inquiries.retain(|other| other.id != id);
-            }
+            Event::Called(Call { id, wanted }) => match wanted {
+                Wanted::Remember(memo) => self.remember(session, id, &memo),
+            },
             Event::TurnEnded { how, last } => {
                 if let Some(entry) = self.workspace.session_mut(session) {
                     entry.last = last;
                 }
                 self.turn_ended(session, how);
             }
+            // Taken already.
+            Event::Text(_)
+            | Event::TextEnd
+            | Event::ToolStarted { .. }
+            | Event::ToolFinished { .. }
+            | Event::ApprovalRequested(_)
+            | Event::Asked(_)
+            | Event::Withdrawn { .. } => {}
+        }
+    }
+
+    fn tool_ended(&mut self, session: &str, kept: Option<(String, Detail)>) {
+        if let Some((tool, detail)) = kept {
+            let kept = self.store.add_detail(session, &tool, &detail);
+            report_error("keep what a tool did", kept);
+        }
+        self.read_branches();
+        if self.workspace.selected.as_deref() == Some(session) {
+            self.read_changes();
         }
     }
 
@@ -2086,15 +2042,14 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        live.approvals.clear();
-        live.inquiries.clear();
+        live.exchange.settle();
         live.waiting.clear();
         live.asked = None;
         let Some(since) = live.working_since.take() else {
             return;
         };
         let seconds = u64::try_from(now() - since).unwrap_or_default();
-        let index = live.timeline.end_turn(seconds, notice);
+        let index = live.exchange.timeline.end_turn(seconds, notice);
         let epoch = live.epoch;
         if let Some(before) = live.before.take()
             && let Some(folder) = self
@@ -2113,7 +2068,7 @@ impl State {
                             && let Some(changes) = changes
                             && live.epoch == epoch
                         {
-                            live.timeline.set_changes(index, changes);
+                            live.exchange.timeline.set_changes(index, changes);
                             state.save_items(&owner);
                             state.changes_differ = true;
                         }
@@ -2175,7 +2130,8 @@ impl State {
                 self.read_publish(&selected);
             }
         }
-        if !self.changes.shown || self.changes.session == self.workspace.selected {
+        if self.panel != Some(SidePanel::Changes) || self.changes.session == self.workspace.selected
+        {
             return;
         }
         // A turn is of one session.
@@ -2188,7 +2144,7 @@ impl State {
     /// Reads what the changes panel shows, if it is open. One reading runs at a time; what
     /// changes meanwhile is read after it.
     fn read_changes(&mut self) {
-        if !self.changes.shown {
+        if self.panel != Some(SidePanel::Changes) {
             // What it had is old when it opens again.
             self.changes.clear(None, ChangesState::Loading);
             return;
@@ -2227,6 +2183,7 @@ impl State {
         let changes = self
             .lives
             .get(session)?
+            .exchange
             .timeline
             .changes(usize::try_from(id).ok()?)?;
         Some((changes.before.clone(), changes.after.clone()))
@@ -2269,7 +2226,8 @@ impl State {
         if let Some(live) = self.lives.get(session) {
             report_error(
                 "save a conversation",
-                self.store.save_items(session, live.timeline.items()),
+                self.store
+                    .save_items(session, live.exchange.timeline.items()),
             );
         }
     }
@@ -2277,7 +2235,7 @@ impl State {
     fn save(&self) {
         self.save_workspace();
         for (session, live) in &self.lives {
-            if !live.timeline.is_empty() {
+            if !live.exchange.timeline.is_empty() {
                 self.save_items(session);
             }
         }
@@ -2307,8 +2265,7 @@ impl State {
             &self.watching,
             Panels {
                 sidebar: self.sidebar_shown,
-                changes: self.changes.shown,
-                output: self.operations.is_shown,
+                beside: self.panel.clone(),
             },
         );
         if let Some(session) = &mut chat.session {
@@ -2482,8 +2439,7 @@ mod tests {
             progress: crate::swift_ui::contract::SessionProgress::Agent,
             panels: Panels {
                 sidebar: true,
-                changes: false,
-                output: false,
+                beside: None,
             },
             memory: None,
             commands: None,

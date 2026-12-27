@@ -34,9 +34,6 @@ use crate::swift_ui::contract::{
 };
 use crate::work::spawn;
 
-/// Characters of a note that was not kept.
-const NOTE_SHOWN: usize = 200;
-
 #[derive(Default)]
 pub(crate) struct Bots {
     /// The user's own.
@@ -644,7 +641,7 @@ impl State {
         } else {
             return Ok(None);
         }
-        if let Some(memory) = self.memory_of(session).filter(|_| abilities.memory) {
+        if let Some(memory) = self.memory_of(session).filter(|_| abilities.tools) {
             let folder = root.join(memory.path());
             launch.memory = match memory.index() {
                 Ok(index) => brief(&index, &folder),
@@ -670,8 +667,11 @@ impl State {
     }
 
     /// Adds what the session's bot wants to remember to its memory, and to no other.
-    pub(super) fn remember(&mut self, session: &str, memo: Memo) {
-        let agent = self.lives.get(session).and_then(|live| live.agent.as_ref());
+    pub(super) fn remember(&mut self, session: &str, call: String, memo: &Memo) {
+        let agent = self
+            .lives
+            .get(session)
+            .and_then(|live| live.exchange.agent.as_ref());
         let Some(serial) = agent.map(|agent| agent.serial) else {
             return;
         };
@@ -684,10 +684,7 @@ impl State {
         let (memory, note) = match memory.and_then(|memory| Ok((memory, note?))) {
             Ok(both) => both,
             Err(reason) => {
-                if !self.answer_memo(session, serial, &memo.id, Err(&reason)) {
-                    let note = visible(&memo.note).chars().take(NOTE_SHOWN).collect();
-                    self.show_memo(session, Notice::NotRemembered { note, reason });
-                }
+                self.answer_call(session, serial, &call, Err(&reason));
                 return;
             }
         };
@@ -695,7 +692,7 @@ impl State {
         spawn(move || {
             let added = memory.add(&note);
             on_main(move || {
-                with(|state| state.remembered(&session, serial, &memo.id, note, added));
+                with(|state| state.remembered(&session, serial, &call, note, added));
                 refresh_soon();
             });
         });
@@ -705,13 +702,13 @@ impl State {
         &mut self,
         session: &str,
         serial: u64,
-        memo: &str,
+        call: &str,
         note: Note,
         added: Result<bool, Problem>,
     ) {
         let notice = match added {
             Ok(true) => {
-                self.answer_memo(session, serial, memo, Ok("Remembered."));
+                self.answer_call(session, serial, call, Ok("Remembered."));
                 Notice::Remembered {
                     note: note.text,
                     file: note.topic.map(|topic| topic.file),
@@ -719,12 +716,12 @@ impl State {
             }
             Ok(false) => {
                 let text = "That is in your memory already.";
-                self.answer_memo(session, serial, memo, Ok(text));
+                self.answer_call(session, serial, call, Ok(text));
                 return;
             }
             Err(problem) => {
                 let reason = problem.text();
-                self.answer_memo(session, serial, memo, Err(&reason));
+                self.answer_call(session, serial, call, Err(&reason));
                 Notice::NotRemembered {
                     note: note.text,
                     reason,
@@ -736,29 +733,20 @@ impl State {
 
     fn show_memo(&mut self, session: &str, notice: Notice) {
         if let Some(live) = self.lives.get_mut(session) {
-            live.timeline.push(Item::Notice(notice));
+            live.exchange.timeline.push(Item::Notice(notice));
             self.save_items(session);
         }
     }
 
-    /// Returns whether it is the agent's to know. If not, only the user can be told.
-    fn answer_memo(
-        &mut self,
-        session: &str,
-        serial: u64,
-        memo: &str,
-        done: Result<&str, &str>,
-    ) -> bool {
-        let mut hears = true;
+    /// Tells the agent what came of a tool of the app, unless it is another process by now.
+    fn answer_call(&mut self, session: &str, serial: u64, call: &str, result: Result<&str, &str>) {
         self.tell_agent(session, |agent| {
-            if agent.serial != serial {
-                return Vec::new();
+            if agent.serial == serial {
+                agent.returned(call, result)
+            } else {
+                Vec::new()
             }
-            let events = agent.remembered(memo, done);
-            hears = events.is_some();
-            events.unwrap_or_default()
         });
-        hears
     }
 
     fn show_memory(&self, project: Option<&str>, folder: &str) {
