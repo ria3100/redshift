@@ -11,20 +11,22 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor,
-    NSControlStateValue, NSControlStateValueOff, NSControlStateValueOn, NSGlassEffectView,
-    NSMenuItem, NSSplitView, NSSplitViewController, NSSplitViewItem, NSView, NSViewController,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValue,
+    NSControlStateValueOff, NSControlStateValueOn, NSMenuItem, NSSplitView, NSSplitViewController,
+    NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
-use crate::cocoa::{confirm, keep_when_closed};
+use crate::cocoa::{confirm, fill, keep_when_closed};
 use crate::controller::{self, attention, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::SnoozeUntil;
+use crate::window_glass::WindowGlass;
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -48,6 +50,7 @@ thread_local! {
 
 struct MainWindow {
     window: Retained<NSWindow>,
+    glass: Retained<WindowGlass>,
     split: Retained<NSSplitViewController>,
     sidebar: Retained<NSSplitViewItem>,
     changes: Retained<NSSplitViewItem>,
@@ -108,11 +111,33 @@ define_class!(
     unsafe impl NSWindowDelegate for AppDelegate {
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
+            refresh_window_glass();
             controller::window_came_forward();
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _notification: &NSNotification) {
+            refresh_window_glass();
+        }
+
+        #[unsafe(method(windowDidBecomeMain:))]
+        fn window_did_become_main(&self, _notification: &NSNotification) {
+            refresh_window_glass();
+        }
+
+        #[unsafe(method(windowDidResignMain:))]
+        fn window_did_resign_main(&self, _notification: &NSNotification) {
+            refresh_window_glass();
         }
     }
 
     impl AppDelegate {
+        /// Reduce Transparency, Increase Contrast and the like.
+        #[unsafe(method(displayOptionsDidChange:))]
+        fn display_options_did_change(&self, _notification: &NSNotification) {
+            refresh_window_glass();
+        }
+
         #[unsafe(method(newSession:))]
         fn new_session(&self, _sender: Option<&AnyObject>) {
             show_window();
@@ -384,10 +409,6 @@ fn open_window(delegate: &AppDelegate) {
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setTitlebarAppearsTransparent(true);
 
-    // The glass behind everything shows what is behind the window.
-    window.setOpaque(false);
-    window.setBackgroundColor(Some(&NSColor::clearColor()));
-
     let split = NSSplitViewController::new(mtm);
     // SAFETY: NSView's initializer, on a class that adds no state.
     let split_view: Retained<SplitView> = unsafe { msg_send![SplitView::alloc(mtm), init] };
@@ -412,9 +433,7 @@ fn open_window(delegate: &AppDelegate) {
     let root = NSViewController::new(mtm);
     root.setView(&NSView::new(mtm));
     root.addChildViewController(&split);
-    let glass = NSGlassEffectView::new(mtm);
-    glass.setCornerRadius(0.0);
-    fill(&root.view(), &glass);
+    let glass = WindowGlass::install(&window, &root.view(), mtm);
     fill(&root.view(), &split.view());
     window.setContentViewController(Some(&root));
     window.setContentMinSize(WINDOW_MIN_SIZE);
@@ -433,12 +452,25 @@ fn open_window(delegate: &AppDelegate) {
     MAIN_WINDOW.with(|main| {
         let _ = main.set(MainWindow {
             window,
+            glass,
             split,
             sidebar,
             changes,
             changes_view: columns.changes,
         });
     });
+    // SAFETY: The delegate lives as long as the app; displayOptionsDidChange: takes the
+    // notification.
+    unsafe {
+        NSWorkspace::sharedWorkspace()
+            .notificationCenter()
+            .addObserver_selector_name_object(
+                delegate,
+                sel!(displayOptionsDidChange:),
+                Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                None,
+            );
+    }
     controller::set_sidebar_shown(!collapsed);
     show_window();
     if controller::selected_session().is_none() {
@@ -451,21 +483,21 @@ fn open_window(delegate: &AppDelegate) {
     }
 }
 
-/// Adds `view` to `parent`, always as large as it.
-fn fill(parent: &NSView, view: &NSView) {
-    view.setFrame(parent.bounds());
-    view.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
-    parent.addSubview(view);
-}
-
 fn split_item(view: &NSView, min_width: f64, mtm: MainThreadMarker) -> Retained<NSSplitViewItem> {
     let holder = NSViewController::new(mtm);
     holder.setView(view);
     let item = NSSplitViewItem::splitViewItemWithViewController(&holder);
     item.setMinimumThickness(min_width);
     item
+}
+
+/// Matches the glass to whether the window is active and to the accessibility settings.
+fn refresh_window_glass() {
+    MAIN_WINDOW.with(|main| {
+        if let Some(main) = main.get() {
+            main.glass.refresh(&main.window);
+        }
+    });
 }
 
 fn show_window() {

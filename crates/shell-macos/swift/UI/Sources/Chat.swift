@@ -126,7 +126,8 @@ struct ChatScreen: View {
                     .help(session.title)
                 Text(session.path)
                     .textRole(.caption)
-                    .foregroundStyle(ColorRole.secondaryText)
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .windowGlassInk()
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

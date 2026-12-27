@@ -18,6 +18,13 @@ pub(crate) fn reads_actions() -> bool {
     *READS
 }
 
+/// Whether `REDSHIFT_DEBUG_ACCESSIBILITY` asks to look as with `setting` on (`opaque`, `contrast`).
+pub(crate) fn previews(setting: &str) -> bool {
+    static LIST: LazyLock<String> =
+        LazyLock::new(|| std::env::var("REDSHIFT_DEBUG_ACCESSIBILITY").unwrap_or_default());
+    LIST.split(',').any(|part| part.trim() == setting)
+}
+
 pub(crate) fn start() {
     if !reads_actions() {
         return;

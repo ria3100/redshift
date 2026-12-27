@@ -102,7 +102,10 @@ struct PublishControls: View {
         let state = state(pull)
         return Button { send(.openPull(session: session)) } label: {
             HStack(spacing: Spacing.small) {
-                Image(systemName: state.symbol).foregroundStyle(state.color).accessibilityHidden(true)
+                Image(systemName: state.symbol)
+                    .foregroundStyle(state.color)
+                    .windowGlassInk(unless: state.color != ColorRole.secondaryTextOnGlass)
+                    .accessibilityHidden(true)
                 Text(verbatim: "#\(pull.number)").monospacedDigit()
             }
         }
@@ -113,16 +116,16 @@ struct PublishControls: View {
 
     private func state(_ pull: PullItem) -> (symbol: String, color: Color, label: String?) {
         switch pull.state {
-        case .merged: return ("arrow.triangle.merge", ColorRole.secondaryText, L10n.publishMerged)
-        case .closed: return ("xmark", ColorRole.secondaryText, L10n.publishClosed)
+        case .merged: return ("arrow.triangle.merge", ColorRole.secondaryTextOnGlass, L10n.publishMerged)
+        case .closed: return ("xmark", ColorRole.secondaryTextOnGlass, L10n.publishClosed)
         case .open, .draft: break
         }
         if pull.conflicts { return ("exclamationmark.triangle.fill", ColorRole.danger, L10n.publishHasConflicts) }
         return switch pull.checks {
         case .failed: ("xmark.circle.fill", ColorRole.danger, L10n.publishChecksFailed)
-        case .pending: ("clock", ColorRole.secondaryText, L10n.publishChecksPending)
+        case .pending: ("clock", ColorRole.secondaryTextOnGlass, L10n.publishChecksPending)
         case .passed: ("checkmark.circle.fill", ColorRole.success, L10n.publishChecksPassed)
-        case .none: ("arrow.triangle.pull", ColorRole.secondaryText, pull.state == .draft ? L10n.publishDraft : nil)
+        case .none: ("arrow.triangle.pull", ColorRole.secondaryTextOnGlass, pull.state == .draft ? L10n.publishDraft : nil)
         }
     }
 }

@@ -2,8 +2,9 @@
 
 ## 1. The window
 
-- One window (`app.rs`). Liquid Glass (`NSGlassEffectView`) fills it behind everything and shows what is behind the
-  window. The sidebar and the top bar lie on that glass without a background of their own.
+- One window (`app.rs`). One piece of Liquid Glass (`window_glass.rs`) lies behind everything and shows what is behind the
+  window. It reaches 8pt past the window, so that no line of light shows at the edge. The sidebar and the top bars lie on
+  it without a background of their own.
 - The chat is a panel on the glass: `ColorRole.page`, panel radius, 8pt from the window's right and bottom edges, and
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
   divider is clear and only drags.
@@ -49,7 +50,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
   mark (failed), green check mark (done and not seen yet), accent clock (the snooze is over). Each has a label.
 - Each project ends with a quiet New Session row (24pt).
-- Text on the glass in the secondary color uses `.materialInk()`.
+- Text on the glass in the secondary color uses `secondaryTextOnGlass` with `.windowGlassInk()`.
 
 ## 3. Chat (`Chat.swift`)
 

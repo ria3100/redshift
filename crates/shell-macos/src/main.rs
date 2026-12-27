@@ -24,6 +24,7 @@ mod publish;
 mod snapshot;
 mod swift_ui;
 mod watch;
+mod window_glass;
 mod work;
 
 use objc2::MainThreadMarker;

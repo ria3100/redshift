@@ -71,6 +71,7 @@ struct SidebarScreen: View {
         VStack(spacing: 0) {
             topBar
             SearchField(L10n.sidebarSearch, text: $model.search, clearLabel: L10n.sidebarSearchClear, placeholder: L10n.sidebarSearch)
+                .onWindowGlass()
                 .padding(.horizontal, Spacing.standard)
                 .padding(.bottom, Spacing.standard)
             ScrollView {
@@ -196,8 +197,8 @@ struct SidebarScreen: View {
     private func heading(_ text: String) -> some View {
         Text(text)
             .textRole(.body)
-            .foregroundStyle(ColorRole.secondaryText)
-            .materialInk()
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
             .padding(.leading, rowLeading)
             .accessibilityAddTraits(.isHeader)
     }
@@ -205,7 +206,8 @@ struct SidebarScreen: View {
     private func note(_ text: String) -> some View {
         Text(text)
             .textRole(.body)
-            .foregroundStyle(ColorRole.secondaryText)
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
             .padding(.horizontal, rowLeading)
     }
 }
@@ -223,7 +225,8 @@ private struct BotCell: View {
             VStack(spacing: Spacing.small) {
                 Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
                     .font(.system(size: botSymbolSize, weight: .medium))
-                    .foregroundStyle(isUsable ? bot.tint.color : ColorRole.secondaryText)
+                    .foregroundStyle(isUsable ? bot.tint.color : ColorRole.secondaryTextOnGlass)
+                    .windowGlassInk(unless: isUsable)
                     .frame(height: Sizing.control)
                 Text(bot.name)
                     .textRole(.caption)
@@ -238,7 +241,8 @@ private struct BotCell: View {
                 if entry.project != nil {
                     Image(systemName: "folder")
                         .font(.system(size: originSize))
-                        .foregroundStyle(ColorRole.secondaryText)
+                        .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                        .windowGlassInk()
                         .padding(Spacing.small)
                 }
             }
@@ -326,8 +330,8 @@ private struct ProjectGroup: View {
                         .textRole(.caption)
                 }
             }
-            .foregroundStyle(ColorRole.secondaryText)
-            .materialInk()
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
             .padding(.horizontal, rowLeading)
             .frame(height: headerHeight)
             .rowFill(hovered: hovered)
@@ -378,8 +382,8 @@ private struct NewSessionRow: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryText)
-            .materialInk()
+            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
             .padding(.horizontal, rowLeading)
             .frame(height: newSessionRowHeight)
             .rowFill(hovered: hovered)
@@ -414,8 +418,8 @@ private struct ArchiveHeader: View {
                 Text(count, format: .number)
                     .textRole(.caption)
             }
-            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryText)
-            .materialInk()
+            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
             .padding(.horizontal, rowLeading)
             .frame(height: newSessionRowHeight)
             .rowFill(hovered: hovered)
@@ -474,26 +478,30 @@ private struct SessionRow: View {
                     Monogram(text: monogram)
                     Text(title)
                         .textRole(.listRow, weight: stands ? .semibold : .regular)
-                        .foregroundStyle(session.title.isEmpty ? ColorRole.secondaryText : ColorRole.text)
+                        .foregroundStyle(session.title.isEmpty ? ColorRole.secondaryTextOnGlass : ColorRole.text)
+                        .windowGlassInk(unless: !session.title.isEmpty)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     StatusMark(status: session.status)
                 }
                 HStack(spacing: Spacing.small) {
-                    place
-                    TimelineView(.everyMinute) { context in
-                        if let until = session.snoozedUntil {
-                            Text(shortTime(until)).lineLimit(1)
-                        } else {
-                            Text(age(since: session.updatedAt, now: context.date)).fixedSize()
+                    Group {
+                        place
+                        TimelineView(.everyMinute) { context in
+                            if let until = session.snoozedUntil {
+                                Text(shortTime(until)).lineLimit(1)
+                            } else {
+                                Text(age(since: session.updatedAt, now: context.date)).fixedSize()
+                            }
                         }
                     }
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .windowGlassInk()
                     Spacer(minLength: Spacing.standard)
-                    AgentChip(agent: session.agent, bot: session.bot)
+                    AgentChip(agent: session.agent, bot: session.bot, onGlass: true)
                         .fixedSize()
                 }
                 .textRole(.caption)
-                .foregroundStyle(ColorRole.secondaryText)
             }
             .padding(.horizontal, rowLeading)
             .padding(.vertical, Spacing.standard - Spacing.tight)
@@ -565,7 +573,7 @@ private struct StatusMark: View {
             case .awaitsPush:
                 symbol("arrow.up.circle.fill", ColorRole.accent, L10n.watchStatusPush)
             case .pullEnded:
-                symbol("arrow.triangle.merge", ColorRole.secondaryText, L10n.watchStatusEnded)
+                symbol("arrow.triangle.merge", ColorRole.secondaryTextOnGlass, L10n.watchStatusEnded).windowGlassInk()
             case .returned:
                 symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
             case .snoozed, .idle:

@@ -6,7 +6,7 @@ The look is monochrome. Character comes from glass and motion, not from color: t
 
 ## Principles
 
-1. **Content first.** Controls stay quiet. Glass is only for controls that float over content.
+1. **Content first.** Controls stay quiet. Glass is for the window's frame and for controls that float over content, never for content.
 2. **Standard controls first.** A system control follows OS updates and the user's settings by itself. Draw a part only when no system control gives the look a screen needs, and keep the system's behavior: keyboard focus, Return and Esc, VoiceOver, the disabled look.
 3. **Every value is a named step.** Pick by role and write the name, never the number.
 4. **State never rests on color alone.** On and off, selected, errors and status also differ by fill, symbol, weight or text.
@@ -92,7 +92,8 @@ Each role is a system semantic color, so it follows the theme, the accent color 
 | `text` | label | body, titles, primary symbols, the selected row's text |
 | `secondaryText` | secondary label | descriptions, details, subdued symbols |
 | `tertiaryText` | tertiary label | marks that can go unread: a field's clear button (instructions and hints use `secondaryText`) |
-| `placeholder(increasedContrast:)` | label at 0.6, 0.66 with Increase Contrast | a field's placeholder: at least 4.5:1 on a field in both themes, lighter than typed text |
+| `secondaryTextOnGlass` | black at 0.55 in light, white at 0.78 in dark, secondary label with Increase Contrast | secondary text and symbols on the window's glass |
+| `placeholder(increasedContrast:onWindowGlass:)` | label at 0.6, 0.66 with Increase Contrast; on the window's glass 0.66 in light and 0.8 in dark | a field's placeholder: at least 4.5:1 on a field in both themes, lighter than typed text |
 | `window` | window background | the window's frame; the layer under reading glass |
 | `page` | text background | content surfaces; the title of a primary button |
 | `knob` | white | the knob of a switch, in both themes as the system's |
@@ -156,12 +157,24 @@ Use the system control, without wrapping it, whenever it exists: `Toggle` (with 
 
 ## Glass
 
-Two layers, never mixed:
+Three layers, never mixed:
 
-- **Surfaces** (`.surface(.window / .page / .card / .field, in:)`) are the window itself: its frame, content, cards, fields at rest. They are opaque or faint fills.
-- **Glass** (`.floatingGlass(_:in:)`) is only for controls that float over content: bars while they are edited, suggestions, palettes, confirmation bars, find bars. Never on content, never on list rows, never on top of other glass.
+- **The window's glass** is one piece behind everything in a window (see "The window's glass"). The frame around the content (toolbar, sidebar, margins) rests on it and draws no background.
+- **Surfaces** (`.surface(.window / .page / .card / .field, in:)`) are what rests on it: content, cards, fields at rest, and the frame of a window without glass. They are opaque or faint fills.
+- **Floating glass** (`.floatingGlass(_:in:)`) is only for controls that float over content: bars while they are edited, suggestions, palettes, confirmation bars, find bars. Never on content, never on list rows, never on top of other floating glass, and over the window's frame only where they hang over from the content.
 
 Use the system's glass (`glassEffect`, `GlassEffectContainer`); do not imitate it with blurs.
+
+### The window's glass
+
+- One piece per window, square, at the very back of a clear window. It reaches a little past the window, so that the light on its edge draws no line around it. Never a second piece for a part of the frame, so that no seam shows and glass never lies on glass.
+- The app keeps its style and color in one place (in Redshift at the top of `src/window_glass.rs`). The color is a layer right under the glass, not the glass's `tintColor`, which turns against the theme in an inactive window: lighter in dark, darker in light.
+- The layer has no color in either theme, active or not, so the glass shows as much as it can of what is behind the window. Text keeps its contrast by its own color, not by a denser frame.
+- What covers the frame hides what it covers, since it has no background to cover it with.
+- **Reduce Transparency**: the glass goes and the frame is an opaque gray (white 0.92 in light, 0.19 in dark), so the panels on it keep their edges.
+- **Increase Contrast**: the layer is the window color, 0.4 in light and 0.6 in dark while the window is active, 0.55 and 0.75 while it is not.
+
+Secondary text there is `secondaryTextOnGlass` with `.windowGlassInk()`, which blends it with the glass in light only: in dark, blending makes it as white as other text over a light background. A field on it gets `.onWindowGlass()`, which makes its placeholder stronger.
 
 ### Roles
 
@@ -170,7 +183,7 @@ Use the system's glass (`glassEffect`, `GlassEffectContainer`); do not imitate i
 | `.control` | something acted on, not read: a bar being edited, a round button | regular glass, interactive (reacts to the pointer) |
 | `.reading` | a part whose text is read or which asks for a decision: suggestions, palettes, confirmation and find bars | regular glass over a layer of the window color: 0.6 in light, 0.8 in dark (dark glass picks up more of the page's color), with an edge in both themes |
 
-A part that rests on the window and floats only while active (an address bar at rest in a toolbar, glass while edited) passes `isActive:`; at rest the glass is `.identity` and the part draws a surface instead. Glass over a plain toolbar only looks like a grey capsule, so toolbars stay surfaces.
+A part that rests on the window and floats only while active (an address bar at rest in a toolbar, glass while edited) passes `isActive:`; at rest the glass is `.identity` and the part draws a surface instead. Glass over a plain toolbar only looks like a grey capsule, so a bar at rest in a toolbar stays a surface.
 
 ### Legibility
 

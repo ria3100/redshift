@@ -47,6 +47,12 @@ extension BotTint {
 }
 
 extension View {
+    /// `windowGlassInk` for what is in the secondary color only at times.
+    @ViewBuilder
+    func windowGlassInk(unless plain: Bool) -> some View {
+        if plain { self } else { windowGlassInk() }
+    }
+
     /// Makes a row the top bar of a column.
     func topBar() -> some View {
         frame(height: windowButtonsCenter * 2)
@@ -54,14 +60,15 @@ extension View {
     }
 }
 
-/// Two letters that stand for a project.
+/// Two letters that stand for a project, on the window's glass.
 struct Monogram: View {
     let text: String
 
     var body: some View {
         Text(text)
             .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(ColorRole.secondaryText)
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
             .frame(width: monogramSide, height: monogramSide)
             .background(Fill.selected, in: RoundedRectangle.rounded(monogramRadius))
             .accessibilityHidden(true)
@@ -72,14 +79,19 @@ struct Monogram: View {
 struct AgentChip: View {
     let agent: String
     let bot: BotItem?
+    /// On the window's glass.
+    var onGlass = false
 
     var body: some View {
+        let secondary = onGlass ? ColorRole.secondaryTextOnGlass : ColorRole.secondaryText
         HStack(spacing: Spacing.small) {
             Image(systemName: bot?.symbol ?? "sparkle")
-                .foregroundStyle(bot?.tint.color ?? ColorRole.secondaryText)
+                .foregroundStyle(bot?.tint.color ?? secondary)
+                .windowGlassInk(unless: !onGlass || bot != nil)
                 .accessibilityHidden(true)
             Text(bot?.name ?? agent)
-                .foregroundStyle(ColorRole.secondaryText)
+                .foregroundStyle(secondary)
+                .windowGlassInk(unless: !onGlass)
                 .lineLimit(1)
         }
         .textRole(.caption)

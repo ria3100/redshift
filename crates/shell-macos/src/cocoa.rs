@@ -14,8 +14,8 @@ use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle,
-    NSMenuItem, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSDatePicker,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSMenuItem, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSOperationQueue, NSString, NSTimeZone, NSTimer};
 
@@ -44,6 +44,15 @@ pub(crate) fn menu_item(
 pub(crate) fn keep_when_closed(window: &NSWindow) {
     // SAFETY: Setting false is always safe; only true risks a double release with `Retained`.
     unsafe { window.setReleasedWhenClosed(false) };
+}
+
+/// Adds `view` to `parent`, always as large as it.
+pub(crate) fn fill(parent: &NSView, view: &NSView) {
+    view.setFrame(parent.bounds());
+    view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    parent.addSubview(view);
 }
 
 /// Calls `f` once on the main thread after `seconds`, also while a menu or an alert is open.
