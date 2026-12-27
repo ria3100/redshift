@@ -5,10 +5,8 @@
 import DesignSystem
 import SwiftUI
 
-/// `RAIL_WIDTH` in Rust.
-private let railWidth: CGFloat = 52
-private let markSize: CGFloat = 7
-private let markInset: CGFloat = 5
+private let markSize: CGFloat = 6
+private let markInset: CGFloat = 9
 
 private struct RailItem: Identifiable {
     let title: String
@@ -28,14 +26,13 @@ struct Rail: View {
     let send: (Action) -> Void
 
     var body: some View {
-        VStack(spacing: Spacing.standard) {
+        VStack(spacing: 0) {
             ForEach(places) { button($0) }
             Spacer(minLength: Spacing.standard)
             ForEach(others) { button($0) }
         }
-        .padding(.top, Spacing.small)
-        .padding(.bottom, Spacing.medium)
-        .frame(width: railWidth)
+        .padding(.bottom, Spacing.small)
+        .frame(width: Sizing.rail)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.sidebarRail)
     }

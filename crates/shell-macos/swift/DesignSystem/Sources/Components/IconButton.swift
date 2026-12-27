@@ -12,7 +12,7 @@ public struct IconButton: View {
         case standard
         /// 28 points, in a toolbar.
         case toolbar
-        /// 36 points with a larger symbol, in a rail.
+        /// 28 points with a larger, lighter symbol, in a rail. Takes all of its 40 points there.
         case rail
 
         var side: CGFloat {
@@ -21,6 +21,11 @@ public struct IconButton: View {
             case .toolbar: Sizing.toolbarButton
             case .rail: Sizing.railButton
             }
+        }
+
+        /// The side of the square that can be pressed.
+        var area: CGFloat {
+            self == .rail ? Sizing.rail : side
         }
     }
 
@@ -44,9 +49,9 @@ public struct IconButton: View {
     public var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font((size == .rail ? TextRole.heading : .body).font(size == .rail ? .regular : .medium))
+                .font((size == .rail ? TextRole.listRow : .body).font(size == .rail ? .regular : .medium))
         }
-        .buttonStyle(IconButtonStyle(isOn: isOn, side: size.side))
+        .buttonStyle(IconButtonStyle(isOn: isOn, side: size.side, area: size.area))
         .help(tooltip ?? label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(isOn ? .isSelected : [])

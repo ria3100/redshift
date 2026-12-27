@@ -33,8 +33,8 @@ pub(crate) const APP_NAME: &str = "Redshift";
 
 const WINDOW_SIZE: NSSize = NSSize::new(1180.0, 780.0);
 const WINDOW_MIN_SIZE: NSSize = NSSize::new(760.0, 480.0);
-/// The column of symbols at the sidebar's left; `railWidth` in Swift.
-const RAIL_WIDTH: f64 = 52.0;
+/// The column of symbols at the sidebar's left; `Sizing.rail` in Swift.
+const RAIL_WIDTH: f64 = 40.0;
 const SIDEBAR_WIDTH: f64 = RAIL_WIDTH + 280.0;
 const SIDEBAR_MIN_WIDTH: f64 = RAIL_WIDTH + 240.0;
 const SIDEBAR_MAX_WIDTH: f64 = RAIL_WIDTH + 420.0;

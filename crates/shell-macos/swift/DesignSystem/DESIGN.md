@@ -66,7 +66,8 @@ The system font only; monospaced only for code (`codeText()`). Set text apart by
 | `field` / `fieldLarge` | 28 / 48: fields and search fields |
 | `floatingBar` | 28: bars in a toolbar (address, find) |
 | `row` | 32: list rows |
-| `iconButton` / `toolbarButton` / `railButton` | 22 / 28 / 36 |
+| `iconButton` / `toolbarButton` / `railButton` | 22 / 28 / 28 |
+| `rail` | 40: the width of a rail and the height of each place in it, all of which can be pressed |
 | `icon` | 16: icons in rows |
 | `focusRing` | 3 |
 | `disabledOpacity` / `pressedOpacity` | 0.4 / 0.75 |
@@ -125,7 +126,7 @@ Every part has these states, each visible without color: normal; hover; pressed;
 | `.buttonStyle(.normal)` | every other action | the hover fill; the selected fill under the pointer |
 | `.buttonStyle(.destructive)` | deleting or removing | red title on the normal fill; an irreversible action still asks first |
 | `.controlSize(.large)` | large buttons | 32 tall instead of 24 |
-| `IconButton` | an action shown as a symbol | always has a label (VoiceOver and tooltip; `tooltip` replaces the latter when it says more, such as a shortcut); `isOn` shows the selected fill and the filled symbol; `.toolbar` size in toolbars, `.rail` with a larger symbol in a column of symbols at a window's edge |
+| `IconButton` | an action shown as a symbol | always has a label (VoiceOver and tooltip; `tooltip` replaces the latter when it says more, such as a shortcut); `isOn` shows the selected fill and the filled symbol; `.toolbar` size in toolbars, `.rail` with a larger, lighter symbol (14, regular) in a column of symbols at a window's edge |
 | `InputField` | a line of text | `error:` turns the border red and shows the reason below with a symbol |
 | `TextArea` | longer text | Return starts a line, Tab moves on; the window decides ⌘Return |
 | `SearchField` | searching a list as you type | `.large` for a screen built around one search; it searches on Return. `onCommand` sees keys first (arrows through results, Esc on an empty field to leave); `onMake` hands over the field to focus it |

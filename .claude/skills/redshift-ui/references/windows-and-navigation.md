@@ -9,7 +9,7 @@
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
   divider is clear and only drags.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
-- Sidebar 292–472pt wide (332 by default), 52 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
+- Sidebar 280–460pt wide (320 by default), 40 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
   both together.
 - The third column shows the changes or the output of commands, one at a time; closed at every launch, at least 320pt
   wide and 480 when it first opens. ⌘D and ⇧⌘D, and the two buttons at the right end of the chat's top bar, open, switch
