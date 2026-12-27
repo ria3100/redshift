@@ -9,7 +9,7 @@ private let botCellMin: CGFloat = 68
 private let botSymbolSize: CGFloat = 20
 private let originSize: CGFloat = 9
 /// Where icons and names start in every row.
-private let rowLeading: CGFloat = 10
+let rowLeading: CGFloat = 10
 private let headerHeight: CGFloat = 28
 private let newSessionRowHeight: CGFloat = 24
 private let chevronSize: CGFloat = 9
@@ -50,14 +50,14 @@ struct SidebarScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.section) {
-                    bots
-                    attention
-                    projects
+            HStack(alignment: .top, spacing: 0) {
+                Rail(snapshot: model.snapshot) { rust.send($0) }
+                ZStack(alignment: .top) {
+                    sessions
+                    if let list = model.snapshot.schedules {
+                        ScheduleRows(list: list, hasProjects: !model.snapshot.projects.isEmpty) { rust.send($0) }
+                    }
                 }
-                .padding(.horizontal, Spacing.standard)
-                .padding(.bottom, Spacing.large)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -68,6 +68,9 @@ struct SidebarScreen: View {
         .sheet(item: agreement) { sheet in
             BotAgreement(sheet: sheet, project: model.snapshot.projects.first { $0.id == sheet.project }?.name ?? "") { rust.send($0) }
         }
+        .sheet(item: schedule) { sheet in
+            ScheduleEditor(sheet: sheet, latest: { model.snapshot.scheduleSheet ?? sheet }) { rust.send($0) }
+        }
         .onChange(of: model.snapshot.botSheet?.id) {
             guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }
             model.editor = BotDraft(sheet)
@@ -75,10 +78,33 @@ struct SidebarScreen: View {
         }
     }
 
+    /// Stays while something else is shown, to keep where it was scrolled to.
+    private var sessions: some View {
+        let isShown = model.snapshot.place == .sessions
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.section) {
+                bots
+                attention
+                projects
+            }
+            .sidebarContent()
+        }
+        .opacity(isShown ? 1 : 0)
+        .disabled(!isShown)
+        .accessibilityHidden(!isShown)
+    }
+
     private var agreement: Binding<BotSheet?> {
         let sheet = model.agreement
         return Binding { sheet } set: { new in
             if new == nil, let sheet { rust.send(.closeBotSheet(sheet: sheet.id)) }
+        }
+    }
+
+    private var schedule: Binding<ScheduleSheet?> {
+        let sheet = model.snapshot.scheduleSheet
+        return Binding { sheet } set: { new in
+            if new == nil, let sheet { rust.send(.closeSchedule(sheet: sheet.id)) }
         }
     }
 
@@ -104,24 +130,14 @@ struct SidebarScreen: View {
     private var bots: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack {
-                heading(L10n.botsTitle)
+                SidebarHeading(L10n.botsTitle)
                 Spacer()
-                schedules
                 IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: botCellMin), spacing: Spacing.small)], spacing: Spacing.small) {
                 ForEach(model.snapshot.bots, id: \.id) { cell($0) }
             }
         }
-    }
-
-    private var schedules: some View {
-        let hasTrouble = model.snapshot.scheduleTrouble
-        let label = hasTrouble ? L10n.schedulesOpenTrouble : L10n.schedulesTitle
-        return IconButton(label, symbol: hasTrouble ? "clock.badge.exclamationmark" : "clock") {
-            rust.send(.showSchedules(project: nil, bot: nil))
-        }
-        .disabled(model.snapshot.projects.isEmpty)
     }
 
     private func cell(_ entry: BotEntry) -> some View {
@@ -153,7 +169,7 @@ struct SidebarScreen: View {
         let found = model.attention
         if !found.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.small) {
-                heading(L10n.attentionTitle)
+                SidebarHeading(L10n.attentionTitle)
                 ForEach(found, id: \.session.id) { item in
                     SessionRow(session: item.session, monogram: item.monogram, isSelected: item.session.id == model.snapshot.selected) {
                         rust.send(.selectSession(session: item.session.id))
@@ -167,14 +183,20 @@ struct SidebarScreen: View {
     @ViewBuilder
     private var projects: some View {
         if model.snapshot.projects.isEmpty {
-            note(L10n.sidebarNoProjects)
+            SidebarNote(L10n.sidebarNoProjects)
         }
         ForEach(model.snapshot.projects, id: \.id) { project in
             ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust)
         }
     }
+}
 
-    private func heading(_ text: String) -> some View {
+struct SidebarHeading: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
         Text(text)
             .textRole(.body)
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
@@ -182,13 +204,30 @@ struct SidebarScreen: View {
             .padding(.leading, rowLeading)
             .accessibilityAddTraits(.isHeader)
     }
+}
 
-    private func note(_ text: String) -> some View {
+struct SidebarNote: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
         Text(text)
             .textRole(.body)
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
             .windowGlassInk()
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, rowLeading)
+    }
+}
+
+extension View {
+    /// The insets of what scrolls beside the rail.
+    func sidebarContent() -> some View {
+        padding(.leading, Spacing.small)
+            .padding(.trailing, Spacing.standard)
+            .padding(.bottom, Spacing.large)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

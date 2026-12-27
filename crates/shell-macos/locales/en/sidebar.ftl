@@ -15,3 +15,6 @@ sidebar-status-waiting = Waiting for you
 sidebar-status-working = Working
 sidebar-status-failed = Failed
 sidebar-status-done = Done
+sidebar-rail = Sidebar contents
+sidebar-sessions = Sessions
+sidebar-sessions-wait = Sessions: something needs your attention

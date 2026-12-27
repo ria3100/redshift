@@ -18,14 +18,14 @@ use objc2_app_kit::{
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
 };
 
 use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
 use crate::controller::{self, attention, limit, operation, rewind, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
-use crate::swift_ui::contract::SnoozeUntil;
+use crate::swift_ui::contract::{SidebarPlace, SnoozeUntil};
 use crate::window_glass::WindowGlass;
 
 /// The app name as shown to the user (menus, window titles).
@@ -33,9 +33,11 @@ pub(crate) const APP_NAME: &str = "Redshift";
 
 const WINDOW_SIZE: NSSize = NSSize::new(1180.0, 780.0);
 const WINDOW_MIN_SIZE: NSSize = NSSize::new(760.0, 480.0);
-const SIDEBAR_WIDTH: f64 = 280.0;
-const SIDEBAR_MIN_WIDTH: f64 = 240.0;
-const SIDEBAR_MAX_WIDTH: f64 = 420.0;
+/// The column of symbols at the sidebar's left; `railWidth` in Swift.
+const RAIL_WIDTH: f64 = 52.0;
+const SIDEBAR_WIDTH: f64 = RAIL_WIDTH + 280.0;
+const SIDEBAR_MIN_WIDTH: f64 = RAIL_WIDTH + 240.0;
+const SIDEBAR_MAX_WIDTH: f64 = RAIL_WIDTH + 420.0;
 const CHAT_MIN_WIDTH: f64 = 400.0;
 const PANEL_WIDTH: f64 = 480.0;
 const PANEL_MIN_WIDTH: f64 = 320.0;
@@ -45,7 +47,9 @@ const SETTINGS_MIN_SIZE: NSSize = NSSize::new(420.0, 320.0);
 
 /// Under these names macOS remembers the window's frame and the sidebar's width.
 const WINDOW_AUTOSAVE: &str = "main";
-const SPLIT_AUTOSAVE: &str = "main-columns";
+const SPLIT_AUTOSAVE: &str = "main-columns-with-rail";
+/// Where a width without the rail may be saved.
+const SPLIT_AUTOSAVE_WITHOUT_RAIL: &str = "NSSplitView Subview Frames main-columns";
 
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
@@ -177,10 +181,22 @@ define_class!(
             controller::perform(Action::NewSession { project: None, bot: None, in_folder: true });
         }
 
+        #[unsafe(method(newSchedule:))]
+        fn new_schedule(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            controller::perform(Action::EditSchedule { schedule: None });
+        }
+
+        #[unsafe(method(showSessions:))]
+        fn show_sessions(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            controller::perform(Action::ShowPlace { place: SidebarPlace::Sessions });
+        }
+
         #[unsafe(method(showSchedules:))]
         fn show_schedules(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::ShowSchedules { project: None, bot: None });
+            controller::perform(Action::ShowPlace { place: SidebarPlace::Schedules });
         }
 
         #[unsafe(method(addProject:))]
@@ -383,9 +399,13 @@ define_class!(
             let selected = controller::selected_session();
             if action == Some(sel!(newSession:))
                 || action == Some(sel!(newSessionInFolder:))
-                || action == Some(sel!(showSchedules:))
+                || action == Some(sel!(newSchedule:))
             {
                 controller::has_projects()
+            } else if action == Some(sel!(showSessions:)) {
+                check(item, !controller::shows_schedules())
+            } else if action == Some(sel!(showSchedules:)) {
+                check(item, controller::shows_schedules())
             } else if action == Some(sel!(nextWaiting:)) {
                 controller::others_wait()
             } else if action == Some(sel!(stopSession:)) {
@@ -477,6 +497,11 @@ fn step_of(action: Sel) -> Option<Step> {
     ]
     .into_iter()
     .find_map(|(selector, step)| (selector == action).then_some(step))
+}
+
+fn check(item: &NSMenuItem, on: bool) -> bool {
+    item.setState(state_of(on));
+    true
 }
 
 fn on_selected(action: impl FnOnce(String) -> Action) {
@@ -573,9 +598,10 @@ fn open_window(delegate: &AppDelegate) {
     window.setContentMinSize(WINDOW_MIN_SIZE);
     window.setContentSize(WINDOW_SIZE);
     window.center();
-    split
-        .splitView()
-        .setPosition_ofDividerAtIndex(SIDEBAR_WIDTH, 0);
+    split.splitView().setPosition_ofDividerAtIndex(
+        width_without_rail().map_or(SIDEBAR_WIDTH, |width| width + RAIL_WIDTH),
+        0,
+    );
     split
         .splitView()
         .setAutosaveName(Some(&NSString::from_str(SPLIT_AUTOSAVE)));
@@ -608,6 +634,15 @@ fn open_window(delegate: &AppDelegate) {
     }
     controller::set_sidebar_shown(!collapsed);
     show_window();
+}
+
+/// The width of the sidebar as saved without the rail.
+fn width_without_rail() -> Option<f64> {
+    let key = NSString::from_str(SPLIT_AUTOSAVE_WITHOUT_RAIL);
+    let frames = NSUserDefaults::standardUserDefaults().stringArrayForKey(&key)?;
+    let width = frames.firstObject()?.to_string();
+    let width = width.split(", ").nth(2)?.parse().ok()?;
+    (width >= SIDEBAR_MIN_WIDTH - RAIL_WIDTH).then_some(width)
 }
 
 fn split_item(view: &NSView, min_width: f64, mtm: MainThreadMarker) -> Retained<NSSplitViewItem> {
@@ -707,9 +742,8 @@ pub(crate) fn open_session(session: String) {
     }
     show_window();
     controller::perform(if controller::schedule::is_notification(&session) {
-        Action::ShowSchedules {
-            project: None,
-            bot: None,
+        Action::ShowPlace {
+            place: SidebarPlace::Schedules,
         }
     } else {
         Action::SelectSession { session }

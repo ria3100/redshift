@@ -9,13 +9,24 @@
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
   divider is clear and only drags.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
-- Sidebar 240–420pt wide (280 by default). ⌃⌘S and the button beside the window's buttons hide it.
+- Sidebar 292–472pt wide (332 by default), 52 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
+  both together.
 - The third column shows the changes or the output of commands, one at a time; closed at every launch, at least 320pt
   wide and 480 when it first opens. ⌘D and ⇧⌘D, and the two buttons at the right end of the chat's top bar, open, switch
   and close it. In a bar below 640pt the button for the output is in the run menu instead.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
 
 ## 2. Sidebar (`Sidebar.swift`)
+
+- **The rail** (`Rail.swift`) is a column of symbols at the left, under the top bar, on the glass without a background or a
+  line. Sessions and Schedules choose what is beside it, the chosen one with the selected fill and the filled symbol;
+  Settings, at the bottom, opens the settings window and is never chosen. An item is one entry in `places` or `others`.
+- An accent dot says that there is something to look at: on Schedules while something keeps one from running, on Sessions
+  while a session needs attention and the schedules are shown. The label and the tooltip say it too.
+- Selecting or beginning a session, also by ⌘J or ⌘N, goes back to Sessions, and so does every launch. Both are in the
+  View menu; choosing one there shows a hidden sidebar.
+
+The sessions:
 
 It follows the sidebar of Noctis: plain headers, rows set apart by spacing only, no lines, one quiet row to add.
 
@@ -104,10 +115,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   can run, the tooltip and the menu say why. The Run menu has the same: ⌘R, ⌥⌘R stops.
 - **The command editor** is one sheet with the commands in their order, setup and cleanup. A command with a name but no
   text is not saved; its field says so.
-- **Schedules** (`Schedules.swift`) are one sheet, opened by the clock beside the plus of the bots, by Schedule… in a bot's
-  menu (only those of that bot) and in the File menu. The clock has an exclamation mark while something keeps one from
-  running. The list has for each its bot, project, times, the next and the last run, a switch, and what is in the way with
-  a button that helps. The editor takes the place of the list in the same sheet; its history opens the sessions.
+- **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its bot, times, project, a switch, and what goes on,
+  the next run or what is in the way, with a button that helps. The last run is in the tooltip. Schedules in a bot's menu
+  lists only those of that bot, with a button that shows all. A click on a row opens the editor, a sheet, and so do the plus
+  and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions; its history opens them.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
   triangle (conflicts), red cross (checks failed), clock (running), green check mark (passed), merged, closed. Its title

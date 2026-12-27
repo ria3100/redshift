@@ -13,153 +13,124 @@ private let minutesPerHour: UInt32 = 60
 extension ScheduleSheet: Identifiable {}
 extension ScheduleItem: Identifiable {}
 
-/// All schedules, or the one that is edited.
-struct ScheduleScreen: View {
-    private enum Page: Equatable {
-        case list
-        case new
-        case edit(String)
-    }
-
-    let sheet: ScheduleSheet
-    let latest: () -> ScheduleSheet
+/// The schedules in the sidebar, on the window's glass.
+struct ScheduleRows: View {
+    let list: ScheduleList
+    let hasProjects: Bool
     let send: (Action) -> Void
-    @State private var page = Page.list
 
     var body: some View {
-        let sheet = latest()
-        Group {
-            switch page {
-            case .list:
-                ScheduleList(sheet: sheet, send: send, add: { page = .new }, edit: { page = .edit($0) })
-            case .new:
-                ScheduleEditor(sheet: sheet, item: nil, send: send) { page = .list }
-            case let .edit(id):
-                if let item = sheet.items.first(where: { $0.id == id }) {
-                    ScheduleEditor(sheet: sheet, item: item, send: send) { page = .list }.id(id)
-                } else {
-                    // It was deleted.
-                    Color.clear.frame(height: contentHeight).onAppear { page = .list }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                HStack(spacing: Spacing.small) {
+                    SidebarHeading(L10n.schedulesTitle)
+                    HelpButton(Help(label: L10n.schedulesHelpLabel, text: L10n.schedulesHelp))
+                    Spacer()
+                    IconButton(L10n.schedulesAdd, symbol: "plus", action: add).disabled(!hasProjects)
                 }
-            }
-        }
-        .padding(.vertical, Spacing.section)
-        .frame(width: sheetWidth)
-    }
-}
-
-private struct ScheduleList: View {
-    let sheet: ScheduleSheet
-    let send: (Action) -> Void
-    let add: () -> Void
-    let edit: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.large) {
-            VStack(alignment: .leading, spacing: Spacing.standard) {
-                Text(title).textRole(.heading, weight: .semibold).lineLimit(2)
-                Note(L10n.schedulesHelp)
-                if sheet.isLost { Problem(L10n.schedulesLostTitle + "\n" + L10n.schedulesLost) }
-            }
-            .padding(.horizontal, Spacing.section)
-            Group {
-                if sheet.items.isEmpty {
-                    EmptyState(L10n.schedulesEmpty, symbol: "clock", message: L10n.schedulesEmptyMessage)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let bot = list.onlyBot { filter(bot) }
+                if list.isLost {
+                    Problem(L10n.schedulesLostTitle + "\n" + L10n.schedulesLost).padding(.horizontal, rowLeading)
+                }
+                if list.items.isEmpty {
+                    empty
                 } else {
-                    ScrollView {
-                        VStack(spacing: Spacing.standard) {
-                            ForEach(sheet.items) { item in
-                                ScheduleCell(item: item, send: send) { edit(item.id) }
-                            }
-                        }
-                        .padding(.horizontal, Spacing.section)
-                        .padding(.vertical, Spacing.small)
+                    LazyVStack(spacing: Spacing.small) {
+                        ForEach(list.items) { ScheduleRow(item: $0, send: send) }
                     }
                 }
             }
-            .frame(height: contentHeight)
-            HStack(spacing: Spacing.standard) {
-                Button(L10n.schedulesAdd, systemImage: "plus", action: add)
-                    .buttonStyle(.normal)
-                    .disabled(sheet.projects.isEmpty)
-                Spacer()
-                Button(L10n.schedulesClose) { send(.closeSchedules(sheet: sheet.id)) }
-                    .buttonStyle(.normal)
-                    .keyboardShortcut(.cancelAction)
-            }
-            .controlSize(.large)
-            .padding(.horizontal, Spacing.section)
+            .sidebarContent()
         }
     }
 
-    private var title: String {
-        guard let folder = sheet.onlyBot else { return L10n.schedulesTitle }
-        let choices = sheet.projects.first { sheet.onlyProject == nil || $0.id == sheet.onlyProject }?.bots ?? []
-        let bot = choices.first { $0.bot.id == folder && $0.isOfProject == (sheet.onlyProject != nil) }?.bot
-        return L10n.schedulesTitleOf(bot: bot?.name ?? folder)
+    private func add() { send(.editSchedule(schedule: nil)) }
+
+    private func filter(_ bot: String) -> some View {
+        HStack(spacing: Spacing.standard) {
+            Text(L10n.schedulesOnly(bot: bot))
+                .textRole(.caption)
+                .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                .windowGlassInk()
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(L10n.schedulesAll) { send(.showPlace(place: .schedules)) }
+                .buttonStyle(.normal)
+                .fixedSize()
+        }
+        .padding(.leading, rowLeading)
+        .padding(.bottom, Spacing.small)
+    }
+
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            SidebarNote(hasProjects ? L10n.schedulesEmptyMessage : L10n.sidebarNoProjects)
+            if hasProjects {
+                Button(L10n.schedulesAdd, systemImage: "plus", action: add)
+                    .buttonStyle(.normal)
+                    .padding(.leading, rowLeading)
+            }
+        }
+        .padding(.top, Spacing.small)
     }
 }
 
-private struct ScheduleCell: View {
+private struct ScheduleRow: View {
     let item: ScheduleItem
     let send: (Action) -> Void
-    let edit: () -> Void
 
     var body: some View {
         let project = item.projectName ?? L10n.schedulesGoneProject
-        VStack(alignment: .leading, spacing: Spacing.standard) {
-            HStack(spacing: Spacing.standard) {
-                Button(action: edit) {
-                    HStack(alignment: .top, spacing: Spacing.standard) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Button(action: edit) {
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    HStack(spacing: Spacing.standard) {
                         Image(systemName: item.bot.symbol)
                             .foregroundStyle(item.bot.tint.color)
                             .frame(width: Sizing.icon)
                             .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: Spacing.tight) {
-                            HStack(spacing: Spacing.small) {
-                                Text(verbatim: item.bot.name).textRole(.body, weight: .semibold)
-                                Text(verbatim: project)
-                                    .textRole(.caption)
-                                    .foregroundStyle(ColorRole.secondaryText)
-                            }
+                        Text(verbatim: item.bot.name)
+                            .textRole(.listRow)
+                            .foregroundStyle(ColorRole.text)
                             .lineLimit(1)
-                            Text(item.trigger.text).textRole(.body)
-                            Text(status)
-                                .textRole(.caption)
-                                .foregroundStyle(ColorRole.secondaryText)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .contentShape(.rect)
+                    .frame(height: Sizing.switchHeight)
+                    .padding(.trailing, Sizing.switchWidth + Spacing.standard)
+                    Group {
+                        HStack(spacing: Spacing.small) {
+                            Text(item.trigger.text).layoutPriority(1)
+                            Text(verbatim: "·").accessibilityHidden(true)
+                            Text(verbatim: project)
+                        }
+                        .lineLimit(1)
+                        state
+                    }
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .windowGlassInk()
+                    if let problem = item.problem { Problem(problem) }
                 }
-                .buttonStyle(.plain)
-                .disabled(!canEdit)
-                .help(L10n.schedulesEdit)
-                .accessibilityHint(L10n.schedulesEditNamed(bot: item.bot.name, project: project))
+                .padding(.horizontal, rowLeading)
+                .padding(.vertical, Spacing.standard - Spacing.tight)
+            }
+            .buttonStyle(.row())
+            .disabled(!canEdit)
+            .help(tooltip(project))
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(L10n.schedulesEdit)
+            .overlay(alignment: .topTrailing) {
                 Toggle(L10n.schedulesOnNamed(bot: item.bot.name, project: project), isOn: isOn)
                     .formSwitch()
+                    .padding(.trailing, rowLeading)
+                    .padding(.top, Spacing.standard - Spacing.tight)
             }
-            if let problem = item.problem {
-                Problem(problem)
-                if item.canReview {
-                    Button(L10n.schedulesReview) { send(.reviewScheduledBot(schedule: item.id)) }.buttonStyle(.normal)
-                }
-                if item.canTidy {
-                    Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.buttonStyle(.normal)
-                }
-            } else if let reset = item.limitResetsAt {
-                Label(
-                    L10n.limitReached(time: shortTime(reset, in: .middleOfSentence)),
-                    systemImage: "gauge.with.dots.needle.100percent"
-                )
-                .textRole(.caption)
-                .foregroundStyle(ColorRole.secondaryText)
+            if item.canReview {
+                remedy(L10n.schedulesReview, .reviewScheduledBot(schedule: item.id))
+            }
+            if item.canTidy {
+                remedy(L10n.schedulesTidy, .tidySchedule(schedule: item.id))
             }
         }
-        .padding(Spacing.medium)
-        .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
         .contextMenu {
             Button(L10n.schedulesEdit, action: edit).disabled(!canEdit)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || !canEdit)
@@ -169,6 +140,15 @@ private struct ScheduleCell: View {
         }
     }
 
+    private func edit() { send(.editSchedule(schedule: item.id)) }
+
+    private func remedy(_ title: String, _ action: Action) -> some View {
+        Button(title) { send(action) }
+            .buttonStyle(.normal)
+            .padding(.leading, rowLeading)
+            .padding(.bottom, Spacing.small)
+    }
+
     /// Saving would replace a trigger that this version does not know.
     private var canEdit: Bool { item.trigger != .unknown }
 
@@ -176,19 +156,32 @@ private struct ScheduleCell: View {
         Binding { item.on } set: { send(.setScheduleOn(schedule: item.id, on: $0)) }
     }
 
-    private var status: String {
-        var parts: [String] = []
-        if !item.on {
-            parts.append(L10n.schedulesOff)
-        } else if item.isOwed {
-            parts.append(L10n.schedulesOwed)
-        } else if let next = item.next {
-            parts.append(L10n.schedulesNext(time: shortTime(next)))
+    /// What goes on, else what comes next; a problem says more than either.
+    @ViewBuilder
+    private var state: some View {
+        if item.isBusy, let run = item.runs.first {
+            Label(run.text, systemImage: run.result.symbol)
+        } else if item.on, item.problem == nil {
+            if let reset = item.limitResetsAt {
+                Label(
+                    L10n.limitReached(time: shortTime(reset, in: .middleOfSentence)),
+                    systemImage: "gauge.with.dots.needle.100percent"
+                )
+                .fixedSize(horizontal: false, vertical: true)
+            } else if item.isOwed {
+                Text(L10n.schedulesOwed)
+            } else if let next = item.next {
+                Text(L10n.schedulesNext(time: shortTime(next)))
+            }
         }
+    }
+
+    private func tooltip(_ project: String) -> String {
+        var lines = [L10n.schedulesEditNamed(bot: item.bot.name, project: project)]
         if let run = item.runs.first {
-            parts.append(L10n.schedulesLast(result: run.text, time: shortTime(run.at, in: .middleOfSentence)))
+            lines.append(L10n.schedulesLast(result: run.text, time: shortTime(run.at, in: .middleOfSentence)))
         }
-        return parts.joined(separator: "\n")
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -224,10 +217,10 @@ private struct Choices {
     var effort: String?
     var mode = AgentMode.auto
 
-    init(_ sheet: ScheduleSheet, _ item: ScheduleItem?) {
-        guard let item else {
-            project = sheet.onlyProject ?? sheet.project ?? sheet.projects.first?.id ?? ""
-            bot = sheet.onlyBot.map { Bot(folder: $0, isOfProject: sheet.onlyProject != nil) }
+    init(_ sheet: ScheduleSheet) {
+        guard let item = sheet.item else {
+            project = sheet.project ?? sheet.projects.first?.id ?? ""
+            bot = sheet.bot.map { Bot(folder: $0, isOfProject: sheet.isOfProject) }
             agent = sheet.defaultAgent
             return
         }
@@ -261,34 +254,31 @@ private struct Choices {
     }
 }
 
-private struct ScheduleEditor: View {
-    let sheet: ScheduleSheet
-    let item: ScheduleItem?
+/// Edits a schedule, or makes a new one. Rust closes it when the draft is saved.
+struct ScheduleEditor: View {
+    let latest: () -> ScheduleSheet
     let send: (Action) -> Void
-    let leave: () -> Void
     @State private var choices: Choices
     /// The draft that is being saved.
     @State private var saving: String?
     @State private var problem: String?
 
-    init(sheet: ScheduleSheet, item: ScheduleItem?, send: @escaping (Action) -> Void, leave: @escaping () -> Void) {
-        self.sheet = sheet
-        self.item = item
+    init(sheet: ScheduleSheet, latest: @escaping () -> ScheduleSheet, send: @escaping (Action) -> Void) {
+        self.latest = latest
         self.send = send
-        self.leave = leave
-        _choices = State(initialValue: Choices(sheet, item))
+        _choices = State(initialValue: Choices(sheet))
     }
 
+    private var sheet: ScheduleSheet { latest() }
+    private var item: ScheduleItem? { sheet.item }
     private var project: ScheduleProject? { sheet.projects.first { $0.id == choices.project } }
     private var agent: ScheduleAgent? { sheet.agents.first { $0.id == choices.agent } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
-            HStack(spacing: Spacing.standard) {
-                IconButton(L10n.schedulesBack, symbol: "chevron.backward", action: leave)
-                Text(item == nil ? L10n.schedulesNew : L10n.schedulesEdit).textRole(.heading, weight: .semibold)
-            }
-            .padding(.horizontal, Spacing.section)
+            Text(item == nil ? L10n.schedulesNew : L10n.schedulesEdit)
+                .textRole(.heading, weight: .semibold)
+                .padding(.horizontal, Spacing.section)
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.section) {
                     if let problem = item?.problem { Problem(problem) }
@@ -304,13 +294,16 @@ private struct ScheduleEditor: View {
             if let problem { Problem(problem).padding(.horizontal, Spacing.section) }
             buttons
         }
-        .onChange(of: sheet.saved) { _, saved in
-            guard let saved, saved.draft == saving else { return }
+        .padding(.vertical, Spacing.section)
+        .frame(width: sheetWidth)
+        .onChange(of: sheet.refused) { _, refused in
+            guard let refused, refused.draft == saving else { return }
             saving = nil
-            problem = saved.problem
-            if saved.problem == nil { leave() }
+            problem = refused.problem
         }
     }
+
+    private func leave() { send(.closeSchedule(sheet: sheet.id)) }
 
     private var work: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
@@ -462,7 +455,7 @@ private struct ScheduleEditor: View {
                         ForEach(Array(item.runs.enumerated()), id: \.offset) { index, run in
                             if index > 0 { Divider() }
                             RunRow(run: run) { session in
-                                send(.closeSchedules(sheet: sheet.id))
+                                leave()
                                 send(.selectSession(session: session))
                             }
                         }

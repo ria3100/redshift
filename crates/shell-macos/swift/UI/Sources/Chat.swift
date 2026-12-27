@@ -132,16 +132,6 @@ struct ChatScreen: View {
         .sheet(item: commands) { sheet in
             CommandEditor(sheet: sheet) { rust.send($0) }
         }
-        .sheet(item: schedules) { sheet in
-            ScheduleScreen(sheet: sheet, latest: { model.snapshot.schedules ?? sheet }) { rust.send($0) }
-        }
-    }
-
-    private var schedules: Binding<ScheduleSheet?> {
-        let sheet = model.snapshot.schedules
-        return Binding { sheet } set: { new in
-            if new == nil, let sheet { rust.send(.closeSchedules(sheet: sheet.id)) }
-        }
     }
 
     private var commands: Binding<CommandSheet?> {

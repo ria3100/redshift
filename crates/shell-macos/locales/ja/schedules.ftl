@@ -2,17 +2,17 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-schedules-menu = 予定…
+schedules-menu-new = 新しい予定…
 schedules-title = 予定
-schedules-title-of = { $bot }の予定
+schedules-only = { $bot }の予定のみ
+schedules-all = すべて表示
 schedules-open-trouble = 予定: 実行できないものあり
-schedules-of-bot = 予定…
+schedules-of-bot = 予定
+schedules-help-label = 予定について
 schedules-help = Redshift の起動中、決めた時刻に Bot が作業。毎回、新しい worktree のセッションで動く。逃した分は、あとでまとめて1回だけ実行。
 schedules-empty = 予定なし
 schedules-empty-message = 決めた時刻に Bot が作業します。Redshift がプッシュや PR の作成をすることはありません。
 schedules-add = 予定を追加
-schedules-close = 閉じる
-schedules-back = 一覧に戻る
 schedules-new = 新しい予定
 schedules-edit = 予定を編集
 schedules-edit-named = { $project } の { $bot }の予定を編集
@@ -37,7 +37,6 @@ schedules-when-weekdays = 平日 { $time }
 schedules-when-weekly = 毎週{ $day } { $time }
 schedules-next = 次回: { $time }
 schedules-owed = 始められるようになりしだい実行
-schedules-off = オフ
 schedules-gone-project = なくなったプロジェクト
 schedules-ask-warning = 承認が必要なコマンドがあると、そこで止まって待つ。
 schedules-run-now = 今すぐ実行

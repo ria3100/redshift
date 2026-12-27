@@ -15,3 +15,6 @@ sidebar-status-waiting = 確認待ち
 sidebar-status-working = 作業中
 sidebar-status-failed = 失敗
 sidebar-status-done = 完了
+sidebar-rail = サイドバーの表示
+sidebar-sessions = セッション
+sidebar-sessions-wait = セッション: 対応待ちあり

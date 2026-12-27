@@ -237,6 +237,7 @@ private struct IconButtonsPage: View {
                     ("Standard 22", { IconButton("Share", symbol: "square.and.arrow.up") {} }),
                     ("Toolbar 28", { IconButton("Show Sidebar", symbol: "sidebar.left", size: .toolbar) {} }),
                     ("On", { IconButton("Bookmark", symbol: "star", isOn: true, size: .toolbar) {} }),
+                    ("Rail 36", { IconButton("Clock", symbol: "clock", isOn: true, size: .rail) {} }),
                 ])
             }
         }

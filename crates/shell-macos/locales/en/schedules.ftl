@@ -2,17 +2,17 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-schedules-menu = Schedules…
+schedules-menu-new = New Schedule…
 schedules-title = Schedules
-schedules-title-of = Schedules of { $bot }
+schedules-only = Only those of { $bot }
+schedules-all = Show All
 schedules-open-trouble = Schedules: one of them cannot run
-schedules-of-bot = Schedule…
+schedules-of-bot = Schedules
+schedules-help-label = About schedules
 schedules-help = Bots work at these times while Redshift runs, each time in a new session with a worktree of its own. What was missed is done once, later.
 schedules-empty = No schedules yet
 schedules-empty-message = A bot can work at a time you choose. Redshift itself neither pushes nor creates pull requests for it.
 schedules-add = Add Schedule
-schedules-close = Close
-schedules-back = Back to the list
 schedules-new = New Schedule
 schedules-edit = Edit Schedule
 schedules-edit-named = Edit the schedule of { $bot } in { $project }
@@ -37,7 +37,6 @@ schedules-when-weekdays = Weekdays at { $time }
 schedules-when-weekly = { $day } at { $time }
 schedules-next = Next: { $time }
 schedules-owed = Begins as soon as it can
-schedules-off = Off
 schedules-gone-project = A project that is gone
 schedules-ask-warning = It stops at the first command that needs your approval, and waits.
 schedules-run-now = Run Now

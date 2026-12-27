@@ -38,8 +38,8 @@ use crate::swift_ui::contract::{
     InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem,
     PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem,
     SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
-    SetupKind, SetupStep, SidebarSnapshot, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind,
-    WorkResult, WorkStatus,
+    SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem, WatchMark,
+    WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -125,7 +125,10 @@ pub(crate) fn sidebar(
         project: project.map(|project| project.id.clone()),
         bot_sheet: bots.sheet.as_ref().map(Sheet::item),
         bot_saved: bots.saved.clone(),
+        place: SidebarPlace::Sessions,
         schedule_trouble: false,
+        schedules: None,
+        schedule_sheet: None,
         projects: workspace
             .projects
             .iter()
@@ -283,7 +286,6 @@ pub(crate) fn chat(
         panels,
         memory: bots.memory.as_ref().map(Remembered::item),
         commands: None,
-        schedules: None,
         insertion: None,
         redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
         unfinished: session

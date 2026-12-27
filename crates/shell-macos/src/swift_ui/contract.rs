@@ -327,8 +327,13 @@ contract! {
         project: Option<String>,
         bot_sheet: Option<BotSheet>,
         bot_saved: Option<BotSaved>,
+        /// What is shown beside the rail.
+        place: SidebarPlace,
         /// Something keeps a schedule from running.
         schedule_trouble: bool,
+        /// While they are shown.
+        schedules: Option<ScheduleList>,
+        schedule_sheet: Option<ScheduleSheet>,
         projects: Vec<ProjectItem>,
         /// The sessions the user has something to do about, by ID; they are in `projects` too.
         attention: Vec<String>,
@@ -526,21 +531,29 @@ contract! {
         operations: Vec<OperationDraft>,
     }
 
-    /// Bots that work by themselves, for the user to look at and edit.
+    /// Bots that work by themselves.
+    struct ScheduleList {
+        /// The name of the bot, if only its schedules are listed.
+        only_bot: Option<String>,
+        items: Vec<ScheduleItem>,
+        /// Those saved before could not be read.
+        is_lost: bool,
+    }
+
+    /// A schedule to edit; a new one without `item`.
     struct ScheduleSheet {
         id: String,
-        /// Only those of this bot are listed; it is one of the user's own without `only_project`.
-        only_project: Option<String>,
-        only_bot: Option<String>,
-        /// The project a new one is for at first.
+        item: Option<ScheduleItem>,
+        /// The project and the bot a new one is for at first. The bot is one of the user's own
+        /// unless `is_of_project`.
         project: Option<String>,
-        items: Vec<ScheduleItem>,
+        bot: Option<String>,
+        is_of_project: bool,
         projects: Vec<ScheduleProject>,
         agents: Vec<ScheduleAgent>,
         default_agent: String,
-        /// Those saved before could not be read.
-        is_lost: bool,
-        saved: Option<ScheduleSaved>,
+        /// Why the last draft was not saved.
+        refused: Option<ScheduleRefused>,
     }
 
     struct ScheduleItem {
@@ -636,11 +649,9 @@ contract! {
         mode: AgentMode,
     }
 
-    /// What came of saving a draft.
-    struct ScheduleSaved {
-        id: String,
+    struct ScheduleRefused {
         draft: String,
-        problem: Option<String>,
+        problem: String,
     }
 
     struct OperationDraft {
@@ -793,7 +804,6 @@ contract! {
         panels: Panels,
         memory: Option<MemorySheet>,
         commands: Option<CommandSheet>,
-        schedules: Option<ScheduleSheet>,
         insertion: Option<Insertion>,
         /// Takes the place of the message the user was writing.
         redo: Option<RedoItem>,
@@ -906,6 +916,8 @@ contract! {
         AgreeForSchedule,
         Edit,
     }
+
+    enum SidebarPlace { Sessions, Schedules }
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
@@ -1126,7 +1138,9 @@ contract! {
         SetPlace { session: String, in_folder: bool },
         /// Shows all schedules, or those of a bot, which is one of the user's own without `project`.
         ShowSchedules { project: Option<String>, bot: Option<String> },
-        CloseSchedules { sheet: String },
+        /// Opens the sheet of a schedule, or of a new one.
+        EditSchedule { schedule: Option<String> },
+        CloseSchedule { sheet: String },
         SaveSchedule { draft: ScheduleDraft },
         SetScheduleOn { schedule: String, on: bool },
         /// Now, whether it is on or not.
@@ -1177,6 +1191,7 @@ contract! {
         DeleteComments { session: String },
         NextWaiting,
         ToggleSidebar,
+        ShowPlace { place: SidebarPlace },
         /// With what to do about `agent`.
         OpenSettings { agent: Option<String> },
         CheckAgent { agent: String },

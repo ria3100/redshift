@@ -163,17 +163,23 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var project: String?
     public var botSheet: BotSheet?
     public var botSaved: BotSaved?
+    public var place: SidebarPlace
     public var scheduleTrouble: Bool
+    public var schedules: ScheduleList?
+    public var scheduleSheet: ScheduleSheet?
     public var projects: [ProjectItem]
     public var attention: [String]
     public var selected: String?
 
-    public init(bots: [BotEntry], project: String?, botSheet: BotSheet?, botSaved: BotSaved?, scheduleTrouble: Bool, projects: [ProjectItem], attention: [String], selected: String?) {
+    public init(bots: [BotEntry], project: String?, botSheet: BotSheet?, botSaved: BotSaved?, place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, projects: [ProjectItem], attention: [String], selected: String?) {
         self.bots = bots
         self.project = project
         self.botSheet = botSheet
         self.botSaved = botSaved
+        self.place = place
         self.scheduleTrouble = scheduleTrouble
+        self.schedules = schedules
+        self.scheduleSheet = scheduleSheet
         self.projects = projects
         self.attention = attention
         self.selected = selected
@@ -468,29 +474,39 @@ nonisolated public struct CommandSheet: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct ScheduleList: Codable, Hashable, Sendable {
+    public var onlyBot: String?
+    public var items: [ScheduleItem]
+    public var isLost: Bool
+
+    public init(onlyBot: String?, items: [ScheduleItem], isLost: Bool) {
+        self.onlyBot = onlyBot
+        self.items = items
+        self.isLost = isLost
+    }
+}
+
 nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
     public var id: String
-    public var onlyProject: String?
-    public var onlyBot: String?
+    public var item: ScheduleItem?
     public var project: String?
-    public var items: [ScheduleItem]
+    public var bot: String?
+    public var isOfProject: Bool
     public var projects: [ScheduleProject]
     public var agents: [ScheduleAgent]
     public var defaultAgent: String
-    public var isLost: Bool
-    public var saved: ScheduleSaved?
+    public var refused: ScheduleRefused?
 
-    public init(id: String, onlyProject: String?, onlyBot: String?, project: String?, items: [ScheduleItem], projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, isLost: Bool, saved: ScheduleSaved?) {
+    public init(id: String, item: ScheduleItem?, project: String?, bot: String?, isOfProject: Bool, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, refused: ScheduleRefused?) {
         self.id = id
-        self.onlyProject = onlyProject
-        self.onlyBot = onlyBot
+        self.item = item
         self.project = project
-        self.items = items
+        self.bot = bot
+        self.isOfProject = isOfProject
         self.projects = projects
         self.agents = agents
         self.defaultAgent = defaultAgent
-        self.isLost = isLost
-        self.saved = saved
+        self.refused = refused
     }
 }
 
@@ -642,13 +658,11 @@ nonisolated public struct ScheduleDraft: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated public struct ScheduleSaved: Codable, Hashable, Sendable {
-    public var id: String
+nonisolated public struct ScheduleRefused: Codable, Hashable, Sendable {
     public var draft: String
-    public var problem: String?
+    public var problem: String
 
-    public init(id: String, draft: String, problem: String?) {
-        self.id = id
+    public init(draft: String, problem: String) {
         self.draft = draft
         self.problem = problem
     }
@@ -877,12 +891,11 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var panels: Panels
     public var memory: MemorySheet?
     public var commands: CommandSheet?
-    public var schedules: ScheduleSheet?
     public var insertion: Insertion?
     public var redo: RedoItem?
     public var unfinished: Unfinished?
 
-    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, schedules: ScheduleSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?) {
+    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -901,7 +914,6 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.panels = panels
         self.memory = memory
         self.commands = commands
-        self.schedules = schedules
         self.insertion = insertion
         self.redo = redo
         self.unfinished = unfinished
@@ -1103,6 +1115,37 @@ nonisolated public enum BotSheetPurpose: Codable, Hashable, Sendable {
             try container.encode("agreeForSchedule", forKey: .type)
         case .edit:
             try container.encode("edit", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SidebarPlace: Codable, Hashable, Sendable {
+    case sessions
+    case schedules
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "sessions":
+            self = .sessions
+        case "schedules":
+            self = .schedules
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .sessions:
+            try container.encode("sessions", forKey: .type)
+        case .schedules:
+            try container.encode("schedules", forKey: .type)
         }
     }
 }
@@ -2542,7 +2585,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setMode(session: String, mode: AgentMode)
     case setPlace(session: String, inFolder: Bool)
     case showSchedules(project: String?, bot: String?)
-    case closeSchedules(sheet: String)
+    case editSchedule(schedule: String?)
+    case closeSchedule(sheet: String)
     case saveSchedule(draft: ScheduleDraft)
     case setScheduleOn(schedule: String, on: Bool)
     case runSchedule(schedule: String)
@@ -2578,6 +2622,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case deleteComments(session: String)
     case nextWaiting
     case toggleSidebar
+    case showPlace(place: SidebarPlace)
     case openSettings(agent: String?)
     case checkAgent(agent: String)
     case setDefaultAgent(agent: String)
@@ -2588,7 +2633,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, draft, effort, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, draft, effort, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2700,8 +2745,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setPlace(session: try container.decode(String.self, forKey: .session), inFolder: try container.decode(Bool.self, forKey: .inFolder))
         case "showSchedules":
             self = .showSchedules(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot))
-        case "closeSchedules":
-            self = .closeSchedules(sheet: try container.decode(String.self, forKey: .sheet))
+        case "editSchedule":
+            self = .editSchedule(schedule: try container.decodeIfPresent(String.self, forKey: .schedule))
+        case "closeSchedule":
+            self = .closeSchedule(sheet: try container.decode(String.self, forKey: .sheet))
         case "saveSchedule":
             self = .saveSchedule(draft: try container.decode(ScheduleDraft.self, forKey: .draft))
         case "setScheduleOn":
@@ -2772,6 +2819,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .nextWaiting
         case "toggleSidebar":
             self = .toggleSidebar
+        case "showPlace":
+            self = .showPlace(place: try container.decode(SidebarPlace.self, forKey: .place))
         case "openSettings":
             self = .openSettings(agent: try container.decodeIfPresent(String.self, forKey: .agent))
         case "checkAgent":
@@ -3001,8 +3050,11 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("showSchedules", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)
             try container.encodeIfPresent(bot, forKey: .bot)
-        case let .closeSchedules(sheet):
-            try container.encode("closeSchedules", forKey: .type)
+        case let .editSchedule(schedule):
+            try container.encode("editSchedule", forKey: .type)
+            try container.encodeIfPresent(schedule, forKey: .schedule)
+        case let .closeSchedule(sheet):
+            try container.encode("closeSchedule", forKey: .type)
             try container.encode(sheet, forKey: .sheet)
         case let .saveSchedule(draft):
             try container.encode("saveSchedule", forKey: .type)
@@ -3127,6 +3179,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("nextWaiting", forKey: .type)
         case .toggleSidebar:
             try container.encode("toggleSidebar", forKey: .type)
+        case let .showPlace(place):
+            try container.encode("showPlace", forKey: .type)
+            try container.encode(place, forKey: .place)
         case let .openSettings(agent):
             try container.encode("openSettings", forKey: .type)
             try container.encodeIfPresent(agent, forKey: .agent)

@@ -69,7 +69,7 @@ pub(crate) fn build(
                 COMMAND_SHIFT,
             ),
             item(&tr!("menu-add-project"), sel!(addProject:), "o"),
-            item(&tr!("schedules-menu"), sel!(showSchedules:), ""),
+            item(&tr!("schedules-menu-new"), sel!(newSchedule:), ""),
             line(),
             item(&tr!("menu-close-window"), sel!(performClose:), "w"),
         ],
@@ -89,29 +89,7 @@ pub(crate) fn build(
     );
     let session = session_menu(mtm);
     let run = run_menu(mtm, lister);
-    let view = submenu(
-        mtm,
-        &tr!("menu-view"),
-        &[
-            with(
-                item(
-                    &tr!("menu-toggle-sidebar"),
-                    sel!(toggleSessionSidebar:),
-                    "s",
-                ),
-                COMMAND_CONTROL,
-            ),
-            item(&tr!("menu-toggle-changes"), sel!(toggleChanges:), "d"),
-            with(
-                item(&tr!("operation-output-toggle"), sel!(toggleOutput:), "d"),
-                COMMAND_SHIFT,
-            ),
-            with(
-                item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
-                COMMAND_CONTROL,
-            ),
-        ],
-    );
+    let view = view_menu(mtm);
     let window = submenu(
         mtm,
         &tr!("menu-window"),
@@ -126,6 +104,40 @@ pub(crate) fn build(
     }
     NSApplication::sharedApplication(mtm).setWindowsMenu(window.submenu().as_deref());
     main
+}
+
+fn view_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
+    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
+    let with = |item: Retained<NSMenuItem>, modifiers: NSEventModifierFlags| {
+        item.setKeyEquivalentModifierMask(modifiers);
+        item
+    };
+    submenu(
+        mtm,
+        &tr!("menu-view"),
+        &[
+            with(
+                item(
+                    &tr!("menu-toggle-sidebar"),
+                    sel!(toggleSessionSidebar:),
+                    "s",
+                ),
+                COMMAND_CONTROL,
+            ),
+            item(&tr!("sidebar-sessions"), sel!(showSessions:), ""),
+            item(&tr!("schedules-title"), sel!(showSchedules:), ""),
+            NSMenuItem::separatorItem(mtm),
+            item(&tr!("menu-toggle-changes"), sel!(toggleChanges:), "d"),
+            with(
+                item(&tr!("operation-output-toggle"), sel!(toggleOutput:), "d"),
+                COMMAND_SHIFT,
+            ),
+            with(
+                item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
+                COMMAND_CONTROL,
+            ),
+        ],
+    )
 }
 
 fn run_menu(

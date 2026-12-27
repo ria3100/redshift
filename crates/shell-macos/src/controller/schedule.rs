@@ -34,8 +34,8 @@ use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::{
     BotItem, BotSheetPurpose, EffortItem, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
-    ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleProject, ScheduleRun, ScheduleSaved,
-    ScheduleSheet, ScheduleTrigger,
+    ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused,
+    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
 use crate::work::{self, spawn};
 
@@ -114,14 +114,14 @@ struct Ground {
     bots: Vec<Found>,
 }
 
-/// The schedules while the user looks at them.
+/// A bot of the project, or one of the user's own.
+type OnlyBot = (Option<String>, String);
+
+/// A schedule while the user edits it, or a new one.
 struct Sheet {
     id: String,
-    /// Only those of this bot, of the project or one of the user's own.
-    only: Option<(Option<String>, String)>,
-    /// `None` while the folders are read.
-    grounds: Option<HashMap<String, Ground>>,
-    saved: Option<ScheduleSaved>,
+    schedule: Option<String>,
+    refused: Option<ScheduleRefused>,
 }
 
 #[derive(Default)]
@@ -133,6 +133,10 @@ pub(super) struct Scheduling {
     begins: HashSet<String>,
     obstacles: HashMap<String, Obstacle>,
     notified: HashSet<String>,
+    /// Only those of this bot are listed.
+    only: Option<OnlyBot>,
+    /// As last read, by project.
+    grounds: HashMap<String, Ground>,
     sheet: Option<Sheet>,
     looked_at: i64,
     not_before: i64,
@@ -170,6 +174,21 @@ pub(super) fn start() {
 
 pub(super) fn perform(action: Action) {
     match action {
+        Action::ShowPlace { place } => {
+            with(|state| match place {
+                SidebarPlace::Sessions => state.show_sessions(),
+                SidebarPlace::Schedules => state.show_schedules(None),
+            });
+            reveal_sidebar();
+        }
+        Action::ShowSchedules { project, bot } => {
+            with(|state| state.show_schedules(bot.map(|bot| (project, bot))));
+            reveal_sidebar();
+        }
+        Action::EditSchedule { schedule } => {
+            with(|state| state.edit_schedule(schedule));
+            reveal_sidebar();
+        }
         Action::DeleteSchedule { schedule } => {
             let sure = MainThreadMarker::new().is_some_and(|mtm| {
                 confirm(
@@ -185,16 +204,16 @@ pub(super) fn perform(action: Action) {
         }
         Action::TidySchedule { schedule } => super::removal::tidy(&schedule),
         Action::ReviewScheduledBot { schedule } => {
-            let is_hidden = with(|state| {
-                state.review_bot(&schedule);
-                !state.sidebar_shown
-            });
-            // The files are shown by the sidebar.
-            if is_hidden == Some(true) {
-                crate::app::toggle_sidebar();
-            }
+            with(|state| state.review_bot(&schedule));
+            reveal_sidebar();
         }
         _ => {}
+    }
+}
+
+fn reveal_sidebar() {
+    if with(|state| state.sidebar_shown) == Some(false) {
+        crate::app::toggle_sidebar();
     }
 }
 
@@ -226,13 +245,8 @@ fn is_booked(session: &Session) -> bool {
 impl State {
     pub(super) fn perform_schedule(&mut self, action: Action) {
         match action {
-            Action::ShowSchedules { project, bot } => {
-                self.show_schedules(bot.map(|bot| (project, bot)));
-            }
-            Action::CloseSchedules { sheet } => {
-                let scheduling = &mut self.scheduling;
-                scheduling.sheet.take_if(|shown| shown.id == sheet);
-                scheduling.is_lost = false;
+            Action::CloseSchedule { sheet } => {
+                self.scheduling.sheet.take_if(|shown| shown.id == sheet);
             }
             Action::SaveSchedule { draft } => self.save_schedule(draft),
             Action::SetScheduleOn { schedule, on } => {
@@ -666,6 +680,11 @@ impl State {
         if self.scheduling.kept.remove(goes) > 0 {
             let _ = self.save_schedules();
         }
+        let Scheduling { kept, sheet, .. } = &mut self.scheduling;
+        sheet.take_if(|sheet| {
+            let edited = sheet.schedule.as_deref();
+            edited.is_some_and(|id| kept.get(id).is_none())
+        });
     }
 
     pub(super) fn count_schedules(&self, is: impl Fn(&Schedule) -> bool) -> usize {
@@ -674,13 +693,16 @@ impl State {
     }
 
     fn save_schedule(&mut self, draft: ScheduleDraft) {
-        let problem = self.keep_schedule(&draft).err();
-        if let Some(sheet) = &mut self.scheduling.sheet {
-            sheet.saved = Some(ScheduleSaved {
-                id: new_id(),
-                draft: draft.id,
-                problem,
-            });
+        match self.keep_schedule(&draft) {
+            Ok(()) => self.scheduling.sheet = None,
+            Err(problem) => {
+                if let Some(sheet) = &mut self.scheduling.sheet {
+                    sheet.refused = Some(ScheduleRefused {
+                        draft: draft.id,
+                        problem,
+                    });
+                }
+            }
         }
     }
 
@@ -740,20 +762,45 @@ impl State {
         Ok(())
     }
 
-    /// Shows all schedules, or those of a bot.
-    pub(super) fn show_schedules(&mut self, only: Option<(Option<String>, String)>) {
-        let id = new_id();
-        self.scheduling.sheet = Some(Sheet {
-            id: id.clone(),
-            only,
-            grounds: None,
-            saved: None,
-        });
+    /// Shows all schedules beside the rail, or those of a bot.
+    pub(super) fn show_schedules(&mut self, only: Option<OnlyBot>) {
+        self.place = SidebarPlace::Schedules;
+        self.scheduling.only = only;
         let old: Vec<String> = self.scheduling.notified.drain().collect();
         if !old.is_empty() {
             crate::notify::withdraw(&old);
         }
+        self.look_at_schedules();
+    }
+
+    pub(super) fn show_sessions(&mut self) {
+        if self.place == SidebarPlace::Schedules {
+            self.place = SidebarPlace::Sessions;
+            self.scheduling.is_lost = false;
+        }
+    }
+
+    fn edit_schedule(&mut self, schedule: Option<String>) {
+        let is_gone = |id: &String| self.scheduling.kept.get(id).is_none();
+        if self.scheduling.sheet.is_some() || schedule.as_ref().is_some_and(is_gone) {
+            return;
+        }
+        if self.place != SidebarPlace::Schedules {
+            self.show_schedules(None);
+        }
+        self.scheduling.sheet = Some(Sheet {
+            id: new_id(),
+            schedule,
+            refused: None,
+        });
+    }
+
+    /// Finds out what can run, and what can be chosen if the user looks at it.
+    pub(super) fn look_at_schedules(&mut self) {
         self.examine_schedules();
+        if self.place != SidebarPlace::Schedules && self.scheduling.sheet.is_none() {
+            return;
+        }
         let projects = self.workspace.projects.iter();
         let folders: Vec<(String, PathBuf)> = projects
             .map(|project| (project.id.clone(), project.path.clone()))
@@ -764,13 +811,7 @@ impl State {
                 .map(|(project, folder)| (project, ground(folder)))
                 .collect();
             on_main(move || {
-                with(|state| {
-                    if let Some(sheet) = &mut state.scheduling.sheet
-                        && sheet.id == id
-                    {
-                        sheet.grounds = Some(grounds);
-                    }
-                });
+                with(|state| state.scheduling.grounds = grounds);
                 refresh_soon();
             });
         });
@@ -794,7 +835,6 @@ impl State {
         };
         if let BotRef::Project(folder) = &schedule.plan.bot {
             let (project, folder) = (schedule.plan.project.clone(), folder.clone());
-            self.scheduling.sheet = None;
             self.review(project, folder, BotSheetPurpose::AgreeForSchedule);
         }
     }
@@ -813,10 +853,7 @@ impl State {
             }
             BotRef::Project(_) => {
                 let look = project.map_or_default(|project| look_of(project, folder));
-                let read = project.and_then(|project| {
-                    let grounds = self.scheduling.sheet.as_ref()?.grounds.as_ref()?;
-                    grounds.get(&project.id)
-                });
+                let read = project.and_then(|project| self.scheduling.grounds.get(&project.id));
                 let bots = read.map_or_else(|| self.bots.of(project), |ground| &ground.bots);
                 snapshot::bot(
                     folder,
@@ -837,10 +874,13 @@ impl State {
             })
     }
 
-    pub(super) fn schedule_sheet(&self) -> Option<ScheduleSheet> {
-        let sheet = self.scheduling.sheet.as_ref()?;
+    pub(super) fn schedule_list(&self) -> Option<ScheduleList> {
+        if self.place != SidebarPlace::Schedules {
+            return None;
+        }
+        let only = self.scheduling.only.as_ref();
         let is_shown = |schedule: &&Schedule| {
-            sheet.only.as_ref().is_none_or(|(project, bot)| {
+            only.is_none_or(|(project, bot)| {
                 schedule.plan.bot.folder() == bot
                     && match (&schedule.plan.bot, project) {
                         (BotRef::Own(_), None) => true,
@@ -850,17 +890,46 @@ impl State {
             })
         };
         let all = self.scheduling.kept.all.iter().filter(is_shown);
+        Some(ScheduleList {
+            only_bot: only.map(|only| self.name_of(only)),
+            items: all.map(|schedule| self.schedule_item(schedule)).collect(),
+            is_lost: self.scheduling.is_lost,
+        })
+    }
+
+    fn name_of(&self, (project, folder): &OnlyBot) -> String {
+        let found = match project {
+            None => self.bots.own(folder),
+            Some(project) => {
+                let ground = self.scheduling.grounds.get(project);
+                let bots = ground.map_or_else(
+                    || self.bots.of(self.workspace.project(project)),
+                    |ground| &ground.bots,
+                );
+                bots.iter().find(|bot| bot.folder == *folder)
+            }
+        };
+        let bot = found.and_then(|found| found.bot.as_ref().ok());
+        bot.map_or_else(|| visible(folder).into_owned(), |bot| bot.name.clone())
+    }
+
+    pub(super) fn schedule_sheet(&self) -> Option<ScheduleSheet> {
+        let sheet = self.scheduling.sheet.as_ref()?;
+        let edited = sheet.schedule.as_deref();
+        let edited = edited.and_then(|id| self.scheduling.kept.get(id));
+        let only = self.scheduling.only.as_ref();
+        let current = || self.workspace.current_project().map(|p| p.id.clone());
+        let of_project = only.and_then(|(project, _)| project.clone());
         Some(ScheduleSheet {
             id: sheet.id.clone(),
-            only_project: sheet.only.as_ref().and_then(|(project, _)| project.clone()),
-            only_bot: sheet.only.as_ref().map(|(_, bot)| bot.clone()),
-            project: self.workspace.current_project().map(|p| p.id.clone()),
-            items: all.map(|schedule| self.schedule_item(schedule)).collect(),
-            projects: self.schedule_projects(sheet),
+            item: edited.map(|schedule| self.schedule_item(schedule)),
+            is_of_project: of_project.is_some(),
+            project: of_project.or_else(current),
+            bot: only.map(|(_, bot)| bot.clone()),
+            projects: self.schedule_projects(),
             agents: self.schedule_agents(),
             default_agent: self.agents.first().into(),
-            is_lost: self.scheduling.is_lost,
-            saved: sheet.saved.clone(),
+            refused: sheet.refused.clone(),
         })
     }
 
@@ -928,7 +997,7 @@ impl State {
         }
     }
 
-    fn schedule_projects(&self, sheet: &Sheet) -> Vec<ScheduleProject> {
+    fn schedule_projects(&self) -> Vec<ScheduleProject> {
         let entry = |found: &Found, is_of_project, look| {
             let bot = found.bot.as_ref().ok()?;
             Some(ScheduleBot {
@@ -937,7 +1006,7 @@ impl State {
             })
         };
         let of = |project: &Project| {
-            let ground = sheet.grounds.as_ref().and_then(|all| all.get(&project.id));
+            let ground = self.scheduling.grounds.get(&project.id);
             let theirs = ground.into_iter().flat_map(|ground| &ground.bots);
             let theirs = theirs.filter_map(|bot| entry(bot, true, look_of(project, &bot.folder)));
             let own = self.bots.own.iter();

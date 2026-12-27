@@ -12,6 +12,16 @@ public struct IconButton: View {
         case standard
         /// 28 points, in a toolbar.
         case toolbar
+        /// 36 points with a larger symbol, in a rail.
+        case rail
+
+        var side: CGFloat {
+            switch self {
+            case .standard: Sizing.iconButton
+            case .toolbar: Sizing.toolbarButton
+            case .rail: Sizing.railButton
+            }
+        }
     }
 
     let symbol: String
@@ -34,9 +44,9 @@ public struct IconButton: View {
     public var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(TextRole.body.font(.medium))
+                .font((size == .rail ? TextRole.heading : .body).font(size == .rail ? .regular : .medium))
         }
-        .buttonStyle(IconButtonStyle(isOn: isOn, side: size == .toolbar ? Sizing.toolbarButton : Sizing.iconButton))
+        .buttonStyle(IconButtonStyle(isOn: isOn, side: size.side))
         .help(tooltip ?? label)
         .accessibilityLabel(label)
         .accessibilityAddTraits(isOn ? .isSelected : [])

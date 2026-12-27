@@ -23,6 +23,8 @@ public enum Sizing {
     public static let iconButton: CGFloat = 22
     /// Icon buttons in a toolbar.
     public static let toolbarButton: CGFloat = 28
+    /// Icon buttons in a rail, the column of symbols at a window's edge.
+    public static let railButton: CGFloat = 36
     /// Icons in rows (favicons, symbols).
     public static let icon: CGFloat = 16
     /// Horizontal padding of a button's title.
@@ -69,7 +71,7 @@ public enum Sizing {
     static let all: [(String, CGFloat)] = [
         ("control", control), ("controlLarge", controlLarge), ("field", field),
         ("fieldLarge", fieldLarge), ("floatingBar", floatingBar), ("row", row),
-        ("iconButton", iconButton), ("toolbarButton", toolbarButton), ("icon", icon),
+        ("iconButton", iconButton), ("toolbarButton", toolbarButton), ("railButton", railButton), ("icon", icon),
         ("tile", tile), ("tileIcon", tileIcon), ("switchWidth", switchWidth), ("switchHeight", switchHeight),
         ("appIcon", appIcon), ("stepDot", stepDot),
     ]

@@ -72,8 +72,8 @@ use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, CompletionList,
-    Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot, SidebarSnapshot,
-    SnoozeUntil,
+    Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot, SidebarPlace,
+    SidebarSnapshot, SnoozeUntil,
 };
 use crate::swift_ui::{
     Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_settings_view,
@@ -243,6 +243,7 @@ struct State {
     agents: Agents,
     next_serial: u64,
     sidebar_shown: bool,
+    place: SidebarPlace,
     bots: Bots,
     changes: Changes,
     /// The changes panel does not show what there is.
@@ -349,6 +350,7 @@ pub(crate) fn load() {
         agents,
         next_serial: 0,
         sidebar_shown: true,
+        place: SidebarPlace::Sessions,
         bots: Bots::new(read_all(&home)),
         changes: Changes::default(),
         changes_differ: false,
@@ -506,7 +508,7 @@ pub(crate) fn activated() {
         state.read_bots();
         state.check_agents_to_set_up();
         state.look_at_usage(usage::STALE);
-        state.examine_schedules();
+        state.look_at_schedules();
         if let Some(selected) = state.workspace.selected.clone() {
             state.publish_of = Some(selected.clone());
             state.read_publish(&selected);
@@ -520,6 +522,10 @@ pub(crate) fn set_sidebar_shown(shown: bool) {
         state.sidebar_shown = shown;
         state.refresh();
     });
+}
+
+pub(crate) fn shows_schedules() -> bool {
+    with(|state| state.place == SidebarPlace::Schedules).unwrap_or_default()
 }
 
 pub(crate) fn set_changes_shown(shown: bool) {
@@ -660,7 +666,10 @@ pub(crate) fn perform(action: Action) {
             session,
             until: SnoozeUntil::Choose,
         } => attention::snooze_until_chosen(&session),
-        action @ (Action::DeleteSchedule { .. }
+        action @ (Action::ShowPlace { .. }
+        | Action::ShowSchedules { .. }
+        | Action::EditSchedule { .. }
+        | Action::DeleteSchedule { .. }
         | Action::TidySchedule { .. }
         | Action::ReviewScheduledBot { .. }) => {
             schedule::perform(action);
@@ -893,8 +902,7 @@ impl State {
             | Action::SetAutoPush { .. }
             | Action::DeclineWatch { .. }
             | Action::SetDrafting { .. }) => self.perform_watch(action),
-            action @ (Action::ShowSchedules { .. }
-            | Action::CloseSchedules { .. }
+            action @ (Action::CloseSchedule { .. }
             | Action::SaveSchedule { .. }
             | Action::SetScheduleOn { .. }
             | Action::RunSchedule { .. }) => self.perform_schedule(action),
@@ -1075,6 +1083,7 @@ impl State {
 
     fn select(&mut self, session: &str) {
         self.workspace.select(session);
+        self.show_sessions();
         self.open_selected();
     }
 
@@ -1092,6 +1101,7 @@ impl State {
             let agent = self.agents.first();
             self.workspace
                 .new_session(&project, worker, place, &agent, now());
+            self.show_sessions();
             self.open_selected();
         }
     }
@@ -2280,7 +2290,10 @@ impl State {
         for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
             item.operation = self.operation_mark(&item.id);
         }
+        sidebar.place = self.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
+        sidebar.schedules = self.schedule_list();
+        sidebar.schedule_sheet = self.schedule_sheet();
         sidebar
     }
 
@@ -2309,7 +2322,6 @@ impl State {
             }
         }
         chat.commands = self.command_sheet();
-        chat.schedules = self.schedule_sheet();
         chat.insertion = self.insertion();
         chat
     }
@@ -2377,7 +2389,6 @@ fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
         panels: new.panels.clone(),
         memory: new.memory.clone(),
         commands: new.commands.clone(),
-        schedules: new.schedules.clone(),
         insertion: new.insertion.clone(),
         ..*new
     }
@@ -2476,7 +2487,6 @@ mod tests {
             },
             memory: None,
             commands: None,
-            schedules: None,
             insertion: None,
             redo: None,
             unfinished: None,
