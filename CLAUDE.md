@@ -9,6 +9,7 @@ scripts/check.sh              # every check, then the .app
 scripts/check.sh --no-bundle  # only the checks
 scripts/check.sh --fix        # also formats the code
 scripts/bundle.sh --test      # a test build
+scripts/update.sh             # puts the last commit of main into /Applications and restarts Redshift; only when the user asks
 ```
 
 - Keep clippy warnings at zero (pedantic is enabled; configuration is in `[workspace.lints]` in Cargo.toml and in clippy.toml).
