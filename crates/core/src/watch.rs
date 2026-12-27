@@ -78,6 +78,10 @@ pub struct Record {
 }
 
 /// A session's watch over one pull request.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is saved under its own name"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watch {
     pub pull: u32,
@@ -99,6 +103,9 @@ pub struct Watch {
     /// The user stopped the agent while it worked for the watch.
     #[serde(default)]
     pub paused: bool,
+    /// It is paused because the session started over, and the user has not resumed it.
+    #[serde(default)]
+    pub rewound: bool,
     #[serde(default)]
     pub ended: Option<Ended>,
     #[serde(default)]
@@ -183,6 +190,8 @@ pub enum Wait {
     Snoozed,
     /// An agent of an earlier launch may still work here.
     Leftover,
+    /// A session here was started over and that was not finished.
+    Halfway,
     /// The agent works on something else or waits for the user.
     Busy,
     /// The user has messages that come first.
@@ -218,6 +227,8 @@ pub struct Input {
     pub busy: bool,
     /// An agent of an earlier launch may still work in the folder.
     pub leftover: bool,
+    /// Starting over was not finished in the folder.
+    pub halfway: bool,
     pub unsent: bool,
     pub drafting: bool,
 }
@@ -275,6 +286,32 @@ impl Watch {
                 }
             }
         }
+    }
+
+    /// The session started over, or that was undone: what is in its folder is not what the watch
+    /// left there, so it waits for the user.
+    pub fn rewind(&mut self) {
+        if !self.is_on() {
+            return;
+        }
+        self.auto_push = false;
+        self.paused = true;
+        self.rewound = true;
+        if self.awaits_push
+            && let Some(head) = self.records.last().map(|record| record.head.clone())
+        {
+            // Solved only by commits that may be gone.
+            for record in &mut self.records {
+                if record.head == head && record.progress == Progress::Handled {
+                    record.progress = Progress::Failed;
+                }
+            }
+        }
+    }
+
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.rewound = false;
     }
 
     /// Takes in what GitHub says. Returns whether a problem turned out to stay.
@@ -472,6 +509,8 @@ impl Session {
             Some(Wait::Snoozed)
         } else if input.leftover {
             Some(Wait::Leftover)
+        } else if input.halfway {
+            Some(Wait::Halfway)
         } else if activity != Activity::Idle || input.busy {
             Some(Wait::Busy)
         } else if !self.queue.is_empty() || input.unsent {
@@ -942,6 +981,11 @@ mod tests {
         });
         session.queue.hold();
         assert_eq!(wait(session, idle, &here, None), Some(Wait::Queue));
+        let halfway = Input {
+            halfway: true,
+            ..idle
+        };
+        assert_eq!(wait(session, halfway, &here, None), Some(Wait::Halfway));
         session.snoozed_until = Some(9);
         assert_eq!(wait(session, idle, &here, None), Some(Wait::Snoozed));
         session.archive();
@@ -964,6 +1008,34 @@ mod tests {
         );
         session.archive();
         assert_eq!(session.status(Activity::Idle), Status::Idle);
+    }
+
+    #[test]
+    fn starting_over_leaves_the_watch_to_the_user() {
+        let mut workspace = Workspace::default();
+        let session = session(&mut workspace);
+        let watch = session.watch.as_mut().unwrap();
+        watch.auto_push = true;
+        let seen = seen("c1", &["test"]);
+        watch.begin(&watch.problems(&seen, 9), &seen);
+        watch.finish(TurnResult::Committed);
+        assert!(watch.problems(&seen, 9).is_empty());
+        watch.awaits_push = true;
+        watch.rewind();
+        assert!(!watch.auto_push && watch.paused);
+        assert!(
+            !watch.problems(&seen, 9).is_empty(),
+            "what solved it may be gone"
+        );
+        session.settle();
+        assert_eq!(session.status(Activity::Idle), Status::Rewound);
+        assert_eq!(workspace.attention(|_| Activity::Idle).len(), 1);
+        let watch = workspace.sessions[0].watch.as_mut().unwrap();
+        watch.resume();
+        assert!(!watch.paused && !watch.rewound);
+        watch.ended = Some(Ended::Merged);
+        watch.rewind();
+        assert!(!watch.rewound, "it is over");
     }
 
     #[test]

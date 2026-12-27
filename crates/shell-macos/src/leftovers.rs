@@ -116,6 +116,11 @@ pub(crate) fn may_remain(session: &str) -> bool {
     state.unknown || state.left.iter().any(|agent| agent.session == session)
 }
 
+/// Whether an agent of this launch runs for `session`.
+pub(crate) fn runs(session: &str) -> bool {
+    lock().running.iter().any(|agent| agent.session == session)
+}
+
 /// The app ends; what is saved tells the next launch which agents to look for.
 pub(crate) fn close() {
     lock().store = None;

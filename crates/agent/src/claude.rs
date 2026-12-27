@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use redshift_core::bot::is_plain;
+use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
@@ -66,6 +67,8 @@ pub struct Launch {
     pub conversation: String,
     /// Continue the conversation instead of starting it.
     pub resume: bool,
+    /// Start it as a copy of another one up to here.
+    pub cut: Option<Cut>,
     pub mode: Mode,
     pub model: Option<String>,
     pub bot: Option<BotLaunch>,
@@ -89,6 +92,7 @@ impl Launch {
     pub fn is_served_by(&self, other: &Self) -> bool {
         let mut other = Self {
             resume: self.resume,
+            cut: self.cut.clone(),
             ..other.clone()
         };
         if let (Some(own), Some(bot)) = (&self.bot, &mut other.bot) {
@@ -140,6 +144,9 @@ impl Launch {
         if let Some(model) = &self.model {
             args.extend(["--model".to_owned(), model.clone()]);
         }
+        if let Some(cut) = self.cut.as_ref().filter(|_| !self.resume) {
+            args.extend(cut_arguments(cut));
+        }
         args.push(
             if self.resume {
                 "--resume"
@@ -151,6 +158,25 @@ impl Launch {
         args.push(self.conversation.clone());
         args
     }
+}
+
+fn cut_arguments(cut: &Cut) -> [String; 5] {
+    [
+        "--resume",
+        &cut.conversation,
+        "--fork-session",
+        "--resume-session-at",
+        &cut.at,
+    ]
+    .map(str::to_owned)
+}
+
+/// Arguments of a process that tells whether a conversation can be cut: it gets [`Claude::start`],
+/// and answers only if it can. Nothing is asked of a model or saved.
+pub fn trial_arguments(cut: &Cut) -> Vec<String> {
+    let mut args = listing_arguments();
+    args.extend(cut_arguments(cut));
+    args
 }
 
 /// A permission rule for all files in `folder`. `None` if its path has characters that mean
@@ -225,6 +251,8 @@ pub struct Claude {
     next_request: u64,
     /// Messages whose text was streamed; the complete message then repeats it.
     streamed: HashSet<String>,
+    /// The last message of the turn, as Claude Code names it.
+    last: Option<String>,
     approvals: HashMap<String, Approval>,
     /// Questions that wait, with the input they came in.
     inquiries: HashMap<String, (Inquiry, Value)>,
@@ -245,6 +273,12 @@ impl Claude {
             remembers: launch.bot.is_some(),
             ..Self::default()
         }
+    }
+
+    /// The last message of the turn that ended, to cut the conversation there. `None` if there was
+    /// none.
+    pub fn take_last(&mut self) -> Option<String> {
+        self.last.take()
     }
 
     /// The line a process gets first.
@@ -363,6 +397,12 @@ impl Claude {
         };
         // What a subagent does inside is not part of this conversation; its approvals are.
         let inside = message["parent_tool_use_id"].is_string();
+        if !inside
+            && matches!(message["type"].as_str(), Some("assistant" | "user"))
+            && let Some(id) = message["uuid"].as_str()
+        {
+            self.last = Some(id.to_owned());
+        }
         match message["type"].as_str().unwrap_or_default() {
             "system" if message["subtype"] == "init" && !self.ready => {
                 self.ready = true;
@@ -613,6 +653,7 @@ mod tests {
         Launch {
             conversation: "abc".into(),
             resume: false,
+            cut: None,
             mode: Mode::Ask,
             model: None,
             bot: None,
@@ -678,6 +719,50 @@ mod tests {
             Some("Edit(//own dir/**)")
         );
         assert!(!args.iter().any(|arg| arg.contains("Bash")), "{args:?}");
+    }
+
+    #[test]
+    fn a_conversation_begins_as_a_copy_only_once() {
+        let cut = Cut {
+            conversation: "old".into(),
+            at: "m1".into(),
+        };
+        let new = Launch {
+            cut: Some(cut.clone()),
+            ..launch()
+        };
+        let args = new.arguments();
+        assert_eq!(after(&args, "--resume"), Some("old"));
+        assert_eq!(after(&args, "--resume-session-at"), Some("m1"));
+        assert_eq!(after(&args, "--session-id"), Some("abc"));
+        assert!(args.iter().any(|arg| arg == "--fork-session"));
+        let resumed = Launch {
+            resume: true,
+            ..launch()
+        };
+        assert!(resumed.is_served_by(&new), "the agent has it now");
+        assert!(!resumed.arguments().contains(&"--fork-session".to_owned()));
+        let args = trial_arguments(&cut);
+        assert_eq!(after(&args, "--resume"), Some("old"));
+        assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
+    }
+
+    #[test]
+    fn the_last_message_is_known_by_its_id() {
+        let mut claude = Claude::new();
+        let mut hear = |kind: &str, id: &str, inside: Option<&str>| {
+            let line = json!({
+                "type": kind, "uuid": id, "parent_tool_use_id": inside,
+                "message": { "id": "m", "content": [] },
+            });
+            claude.handle(&line.to_string());
+        };
+        hear("assistant", "a", None);
+        hear("user", "b", None);
+        hear("assistant", "c", Some("tool"));
+        hear("result", "d", None);
+        assert_eq!(claude.take_last().as_deref(), Some("b"));
+        assert_eq!(claude.take_last(), None, "a turn without a message");
     }
 
     fn bot(instructions: &str, memory: &str) -> BotLaunch {

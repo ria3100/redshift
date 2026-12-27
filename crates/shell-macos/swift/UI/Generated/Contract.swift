@@ -445,8 +445,10 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var progress: SessionProgress
     public var panels: Panels
     public var memory: MemorySheet?
+    public var redo: RedoItem?
+    public var unfinished: Unfinished?
 
-    public init(hasProjects: Bool, session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?) {
+    public init(hasProjects: Bool, session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, redo: RedoItem?, unfinished: Unfinished?) {
         self.hasProjects = hasProjects
         self.session = session
         self.keep = keep
@@ -463,6 +465,58 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.progress = progress
         self.panels = panels
         self.memory = memory
+        self.redo = redo
+        self.unfinished = unfinished
+    }
+}
+
+nonisolated public struct RedoItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var undoes: Bool
+    public var text: String
+    public var files: Bool
+    public var canFiles: Bool
+    public var state: RedoState
+    public var changed: [RedoFile]
+    public var count: UInt32
+    public var removed: UInt32
+    public var kept: UInt32
+    public var commits: String?
+    public var problem: String?
+
+    public init(id: String, undoes: Bool, text: String, files: Bool, canFiles: Bool, state: RedoState, changed: [RedoFile], count: UInt32, removed: UInt32, kept: UInt32, commits: String?, problem: String?) {
+        self.id = id
+        self.undoes = undoes
+        self.text = text
+        self.files = files
+        self.canFiles = canFiles
+        self.state = state
+        self.changed = changed
+        self.count = count
+        self.removed = removed
+        self.kept = kept
+        self.commits = commits
+        self.problem = problem
+    }
+}
+
+nonisolated public struct Unfinished: Codable, Hashable, Sendable {
+    public var text: String
+    public var canUndo: Bool
+
+    public init(text: String, canUndo: Bool) {
+        self.text = text
+        self.canUndo = canUndo
+    }
+}
+
+nonisolated public struct RedoFile: Codable, Hashable, Sendable {
+    public var path: String
+    public var change: FileChange
+
+    public init(path: String, change: FileChange) {
+        self.path = path
+        self.change = change
     }
 }
 
@@ -657,9 +711,11 @@ nonisolated public enum BotTint: Codable, Hashable, Sendable {
 nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case needsApproval
     case working
+    case halfway
     case failed
     case stuck
     case awaitsPush
+    case rewound
     case done
     case returned
     case pullEnded
@@ -677,12 +733,16 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             self = .needsApproval
         case "working":
             self = .working
+        case "halfway":
+            self = .halfway
         case "failed":
             self = .failed
         case "stuck":
             self = .stuck
         case "awaitsPush":
             self = .awaitsPush
+        case "rewound":
+            self = .rewound
         case "done":
             self = .done
         case "returned":
@@ -705,12 +765,16 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("needsApproval", forKey: .type)
         case .working:
             try container.encode("working", forKey: .type)
+        case .halfway:
+            try container.encode("halfway", forKey: .type)
         case .failed:
             try container.encode("failed", forKey: .type)
         case .stuck:
             try container.encode("stuck", forKey: .type)
         case .awaitsPush:
             try container.encode("awaitsPush", forKey: .type)
+        case .rewound:
+            try container.encode("rewound", forKey: .type)
         case .done:
             try container.encode("done", forKey: .type)
         case .returned:
@@ -1028,7 +1092,8 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 }
 
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
-    case user(id: UInt32, text: String, attachments: [AttachmentItem])
+    case user(id: UInt32, text: String, attachments: [AttachmentItem], canRedo: Bool)
+    case redone(id: UInt32, canUndo: Bool)
     case watch(id: UInt32, text: String)
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
@@ -1039,14 +1104,16 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case turnEnd(id: UInt32, seconds: UInt32, changes: ChangeCounts?)
 
     private enum CodingKeys: String, CodingKey {
-        case type, attachments, changes, entries, file, id, isOpen, note, reason, seconds, streaming, summary, text
+        case type, attachments, canRedo, canUndo, changes, entries, file, id, isOpen, note, reason, seconds, streaming, summary, text
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(String.self, forKey: .type) {
         case "user":
-            self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), attachments: try container.decode([AttachmentItem].self, forKey: .attachments))
+            self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), attachments: try container.decode([AttachmentItem].self, forKey: .attachments), canRedo: try container.decode(Bool.self, forKey: .canRedo))
+        case "redone":
+            self = .redone(id: try container.decode(UInt32.self, forKey: .id), canUndo: try container.decode(Bool.self, forKey: .canUndo))
         case "watch":
             self = .watch(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "assistant":
@@ -1071,11 +1138,16 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .user(id, text, attachments):
+        case let .user(id, text, attachments, canRedo):
             try container.encode("user", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encode(attachments, forKey: .attachments)
+            try container.encode(canRedo, forKey: .canRedo)
+        case let .redone(id, canUndo):
+            try container.encode("redone", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(canUndo, forKey: .canUndo)
         case let .watch(id, text):
             try container.encode("watch", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -1235,6 +1307,7 @@ nonisolated public enum SessionPlace: Codable, Hashable, Sendable {
 nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case agent
     case preparing
+    case rewinding
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -1247,6 +1320,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             self = .agent
         case "preparing":
             self = .preparing
+        case "rewinding":
+            self = .rewinding
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -1259,6 +1334,54 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             try container.encode("agent", forKey: .type)
         case .preparing:
             try container.encode("preparing", forKey: .type)
+        case .rewinding:
+            try container.encode("rewinding", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum RedoState: Codable, Hashable, Sendable {
+    case looking
+    case stopsFirst
+    case ready
+    case blocked
+    case runs
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "looking":
+            self = .looking
+        case "stopsFirst":
+            self = .stopsFirst
+        case "ready":
+            self = .ready
+        case "blocked":
+            self = .blocked
+        case "runs":
+            self = .runs
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .looking:
+            try container.encode("looking", forKey: .type)
+        case .stopsFirst:
+            try container.encode("stopsFirst", forKey: .type)
+        case .ready:
+            try container.encode("ready", forKey: .type)
+        case .blocked:
+            try container.encode("blocked", forKey: .type)
+        case .runs:
+            try container.encode("runs", forKey: .type)
         }
     }
 }
@@ -1528,6 +1651,13 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case removeQueued(session: String, id: String)
     case resumeQueue(session: String)
     case stop(session: String)
+    case beginRedo(session: String, row: UInt32)
+    case setRedoFiles(session: String, on: Bool)
+    case cancelRedo(session: String)
+    case redo(session: String, text: String)
+    case beginUndo(session: String)
+    case undo(session: String)
+    case keepUnfinished(session: String)
     case openWork(session: String, row: UInt32, on: Bool)
     case showResult(session: String, tool: String, full: Bool)
     case decide(session: String, approval: String, decision: Decision)
@@ -1630,6 +1760,20 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .resumeQueue(session: try container.decode(String.self, forKey: .session))
         case "stop":
             self = .stop(session: try container.decode(String.self, forKey: .session))
+        case "beginRedo":
+            self = .beginRedo(session: try container.decode(String.self, forKey: .session), row: try container.decode(UInt32.self, forKey: .row))
+        case "setRedoFiles":
+            self = .setRedoFiles(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
+        case "cancelRedo":
+            self = .cancelRedo(session: try container.decode(String.self, forKey: .session))
+        case "redo":
+            self = .redo(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text))
+        case "beginUndo":
+            self = .beginUndo(session: try container.decode(String.self, forKey: .session))
+        case "undo":
+            self = .undo(session: try container.decode(String.self, forKey: .session))
+        case "keepUnfinished":
+            self = .keepUnfinished(session: try container.decode(String.self, forKey: .session))
         case "openWork":
             self = .openWork(session: try container.decode(String.self, forKey: .session), row: try container.decode(UInt32.self, forKey: .row), on: try container.decode(Bool.self, forKey: .on))
         case "showResult":
@@ -1819,6 +1963,30 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
         case let .stop(session):
             try container.encode("stop", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .beginRedo(session, row):
+            try container.encode("beginRedo", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(row, forKey: .row)
+        case let .setRedoFiles(session, on):
+            try container.encode("setRedoFiles", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(on, forKey: .on)
+        case let .cancelRedo(session):
+            try container.encode("cancelRedo", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .redo(session, text):
+            try container.encode("redo", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(text, forKey: .text)
+        case let .beginUndo(session):
+            try container.encode("beginUndo", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .undo(session):
+            try container.encode("undo", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .keepUnfinished(session):
+            try container.encode("keepUnfinished", forKey: .type)
             try container.encode(session, forKey: .session)
         case let .openWork(session, row, on):
             try container.encode("openWork", forKey: .type)

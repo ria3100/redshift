@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::detail::Detail;
 use crate::id::is_valid_id;
 use crate::launched::Launched;
+use crate::rewind::Rewind;
 use crate::timeline::Item;
 use crate::workspace::Workspace;
 
@@ -89,6 +90,28 @@ impl Store {
         write(&self.session_file(session, "json")?, &items)
     }
 
+    /// What undoes that the session started over. A file that cannot be read stays, so that the
+    /// next launch does not take it for none.
+    pub fn load_rewind(&self, session: &str) -> io::Result<Option<Rewind>> {
+        let path = self.session_file(session, "rewind")?;
+        parsed(&path)?
+            .transpose()
+            .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
+    }
+
+    /// Puts one that cannot be read where it is not found any more.
+    pub fn set_rewind_aside(&self, session: &str) -> io::Result<()> {
+        set_aside(&self.session_file(session, "rewind")?).map(drop)
+    }
+
+    pub fn save_rewind(&self, session: &str, rewind: &Rewind) -> io::Result<()> {
+        write(&self.session_file(session, "rewind")?, rewind)
+    }
+
+    pub fn remove_rewind(&self, session: &str) -> io::Result<()> {
+        remove_file(&self.session_file(session, "rewind")?)
+    }
+
     /// Keeps what came of the tool call `id`.
     pub fn add_detail(&self, session: &str, id: &str, detail: &Detail) -> io::Result<()> {
         let path = self.session_file(session, "details")?;
@@ -143,11 +166,8 @@ impl Store {
     }
 
     pub fn remove_session(&self, session: &str) -> io::Result<()> {
-        for extension in ["json", "log", "details"] {
-            match std::fs::remove_file(self.session_file(session, extension)?) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
+        for extension in ["json", "log", "details", "rewind"] {
+            remove_file(&self.session_file(session, extension)?)?;
         }
         for extension in ["files", "bot"] {
             remove_dir(&self.session_file(session, extension)?)?;
@@ -216,6 +236,13 @@ impl Store {
     }
 }
 
+fn remove_file(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 fn remove_dir(path: &Path) -> io::Result<()> {
     match std::fs::remove_dir_all(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -223,7 +250,8 @@ fn remove_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+/// `None` when there is no such file, and an error inside when it is not what was saved.
+fn parsed<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Result<T, String>>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -236,11 +264,20 @@ fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
                 .then_some(file.data)
                 .ok_or_else(|| format!("unknown version {}", file.version))
         });
-    match parsed {
-        Ok(data) => Ok(Some(data)),
+    Ok(Some(parsed))
+}
+
+fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let aside = path.with_extension(format!("unreadable-{}", crate::id::new_id()));
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match parsed(path)?.transpose() {
+        Ok(data) => Ok(data),
         Err(reason) => {
-            let aside = path.with_extension(format!("unreadable-{}", crate::id::new_id()));
-            std::fs::rename(path, &aside)?;
+            let aside = set_aside(path)?;
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("{reason}; kept as {}", aside.display()),
@@ -282,6 +319,7 @@ mod tests {
     use super::*;
     use crate::detail::Excerpt;
     use crate::id::new_id;
+    use crate::rewind::{Halfway, Stage, Talk};
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
@@ -298,10 +336,49 @@ mod tests {
 
         let items = [Item::user("hi")];
         store.save_items("a", &items).unwrap();
+        let rewind = Rewind {
+            stage: Stage::Begun,
+            at: 0,
+            items: items.to_vec(),
+            talk: Talk {
+                conversation: "c".into(),
+                started: true,
+                cut: None,
+                last: Some("m".into()),
+            },
+            moment: None,
+            files: false,
+            kept: None,
+        };
+        store.save_rewind("a", &rewind).unwrap();
+        assert_eq!(store.load_rewind("a").unwrap(), Some(rewind));
         assert_eq!(store.load_items("a").unwrap().as_deref(), Some(&items[..]));
         store.remove_session("a").unwrap();
         store.remove_session("a").unwrap();
         assert_eq!(store.load_items("a").unwrap(), None);
+        assert_eq!(store.load_rewind("a").unwrap(), None);
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_undo_is_never_taken_for_none() {
+        let store = store();
+        std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
+        assert_eq!(Halfway::found(&store.load_rewind("a")), None);
+        let path = store.root.join(SESSIONS_DIR).join("a.rewind");
+        for text in ["", "{", r#"{"version":9,"data":{}}"#] {
+            std::fs::write(&path, text).unwrap();
+            for _ in 0..2 {
+                let found = Halfway::found(&store.load_rewind("a"));
+                assert_eq!(found, Some(Halfway::Unreadable), "{text}");
+            }
+        }
+        store.set_rewind_aside("a").unwrap();
+        assert_eq!(Halfway::found(&store.load_rewind("a")), None);
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 

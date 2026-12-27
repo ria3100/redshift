@@ -12,6 +12,7 @@ use redshift_core::bot::same_name;
 use redshift_core::completion::rank;
 use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::queue::Queued;
+use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Notice, Row, Tool, ToolKind, ToolStatus, WorkCounts};
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
@@ -23,17 +24,19 @@ use redshift_git::{Change, FileDiff, LineKind};
 use crate::bots::Found;
 use crate::changes::Changes;
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
+use crate::controller::rewind::{Purpose, Redo};
 use crate::controller::watch::{View, Watching};
 use crate::controller::{Live, Opened};
 use crate::publish::{self, Publish};
+use crate::rewind::saved_name;
 use crate::swift_ui::contract::{
     AgentMode, ApprovalItem, AttachmentItem, BotEntry, BotItem, BotTint, ChangeCounts,
     ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing,
     CompletionItem, CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange,
     LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem, PullItem, PullState,
-    QuestionItem, QueuedItem, RemarkItem, SessionHeader, SessionItem, SessionPlace,
-    SessionProgress, SessionStatus, SidebarSnapshot, WatchItem, WatchMark, WorkEntry, WorkKind,
-    WorkResult, WorkStatus,
+    QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader,
+    SessionItem, SessionPlace, SessionProgress, SessionStatus, SidebarSnapshot, Unfinished,
+    WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -44,6 +47,8 @@ const PREVIEW_PATCH: usize = 14;
 const SLACK: usize = 2;
 /// Files or commands offered at once.
 const MAX_COMPLETIONS: usize = 30;
+/// Files listed that starting over changes.
+const MAX_REDO_FILES: usize = 200;
 /// Characters shown of a comment on GitHub.
 const REMARK_LENGTH: usize = 200;
 
@@ -176,11 +181,14 @@ pub(crate) fn chat(
         keep: 0,
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.folder_of(session));
-            live.timeline
+            let mut rows: Vec<ChatRow> = live
+                .timeline
                 .rows()
                 .iter()
                 .map(|item| row(item, folder, &live.opened))
-                .collect()
+                .collect();
+            offer_redo(&mut rows, session, live);
+            rows
         }),
         approvals: live.map_or_else(Vec::new, |live| {
             live.approvals.iter().map(approval_item).collect()
@@ -199,7 +207,12 @@ pub(crate) fn chat(
             session.queue.items().iter().map(queued).collect()
         }),
         queue_on_hold: session.is_some_and(|session| session.queue.is_on_hold()),
-        progress: if session.is_some_and(|session| session.place == Place::NewWorktree)
+        progress: if live
+            .and_then(|live| live.redo.as_ref())
+            .is_some_and(|redo| redo.runs)
+        {
+            SessionProgress::Rewinding
+        } else if session.is_some_and(|session| session.place == Place::NewWorktree)
             && live.is_some_and(Live::prepares)
         {
             SessionProgress::Preparing
@@ -208,6 +221,103 @@ pub(crate) fn chat(
         },
         panels,
         memory: bots.memory.as_ref().map(Remembered::item),
+        redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
+        unfinished: session
+            .zip(live)
+            .and_then(|(session, live)| unfinished(session, live)),
+    }
+}
+
+fn unfinished(session: &Session, live: &Live) -> Option<Unfinished> {
+    if live.redo.as_ref().is_some_and(|redo| redo.runs) {
+        return None;
+    }
+    let kept = live.rewind.as_ref().and_then(|rewind| rewind.kept.as_ref());
+    Some(Unfinished {
+        text: match (session.halfway?, kept) {
+            (Halfway::Unreadable, _) => {
+                tr!("rewind-unreadable", name = saved_name(&session.id))
+            }
+            (Halfway::Begun, Some(kept)) => tr!("rewind-unfinished-kept", name = kept.clone()),
+            (Halfway::Begun, None) => tr!("rewind-unfinished"),
+        },
+        can_undo: live.rewind.is_some(),
+    })
+}
+
+/// Only where it would do something now.
+fn offer_redo(rows: &mut [ChatRow], session: Option<&Session>, live: &Live) {
+    let is_free = session.is_some_and(|session| session.halfway.is_none())
+        && live.redo.as_ref().is_none_or(|redo| !redo.runs);
+    let last = live.timeline.last_redone().filter(|_| {
+        let rewind = live.rewind.as_ref();
+        is_free && rewind.is_some_and(|rewind| rewind.stage == Stage::Done)
+    });
+    for row in rows {
+        match row {
+            ChatRow::User { can_redo, .. } => *can_redo &= is_free,
+            ChatRow::Redone { id, can_undo } => *can_undo = last.map(count) == Some(*id),
+            _ => {}
+        }
+    }
+}
+
+fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
+    let plan = redo.plan.as_ref().filter(|_| redo.files);
+    let ready = plan.and_then(|plan| plan.as_ref().ok());
+    let changed = ready.map_or(&[][..], |plan| &plan.changed);
+    RedoItem {
+        id: redo.id.clone(),
+        undoes: matches!(redo.purpose, Purpose::Undo),
+        text: match &redo.purpose {
+            Purpose::Again { text, .. } => text.clone(),
+            Purpose::Undo => String::new(),
+        },
+        files: redo.files,
+        can_files: redo.wanted.is_some(),
+        state: match plan {
+            _ if redo.runs => RedoState::Runs,
+            _ if !redo.files => RedoState::Ready,
+            Some(Ok(_)) => RedoState::Ready,
+            Some(Err(_)) => RedoState::Blocked,
+            None if live.activity() == Activity::Idle => RedoState::Looking,
+            None => RedoState::StopsFirst,
+        },
+        changed: changed
+            .iter()
+            .take(MAX_REDO_FILES)
+            .map(|file| RedoFile {
+                path: visible(&file.path.to_string_lossy()).into_owned(),
+                change: change(file.change),
+            })
+            .collect(),
+        count: count(changed.len()),
+        removed: count(
+            changed
+                .iter()
+                .filter(|file| file.change == Change::Deleted)
+                .count(),
+        ),
+        kept: count(ready.map_or(0, |plan| plan.kept)),
+        commits: ready.and_then(|plan| match plan.commits {
+            Commits::Same => None,
+            Commits::Back(commits) => Some(tr!("rewind-commits-back", count = commits)),
+            Commits::Stay { known: true, .. } => Some(tr!("rewind-commits-pushed")),
+            Commits::Stay { known: false, .. } => Some(tr!("rewind-commits-unknown")),
+        }),
+        problem: match plan {
+            Some(Err(problem)) => Some(problem.clone()),
+            _ => redo.problem.clone(),
+        },
+    }
+}
+
+fn change(change: Change) -> FileChange {
+    match change {
+        Change::Added => FileChange::Added,
+        Change::Modified => FileChange::Modified,
+        Change::Deleted => FileChange::Deleted,
+        Change::Renamed => FileChange::Renamed,
     }
 }
 
@@ -244,12 +354,7 @@ fn file_item(file: &FileDiff) -> FileItem {
     FileItem {
         path: file.path.clone(),
         old_path: file.old_path.clone(),
-        change: match file.change {
-            Change::Added => FileChange::Added,
-            Change::Modified => FileChange::Modified,
-            Change::Deleted => FileChange::Deleted,
-            Change::Renamed => FileChange::Renamed,
-        },
+        change: change(file.change),
         added: count(file.added),
         removed: count(file.removed),
         binary: file.binary,
@@ -406,6 +511,9 @@ fn watch_state(
     if live.is_some_and(Live::works_for_watch) {
         return (WatchMark::Working, tr!("watch-state-working"));
     }
+    if watch.rewound {
+        return (WatchMark::Paused, tr!("watch-state-rewound"));
+    }
     if watch.paused {
         return (WatchMark::Paused, tr!("watch-state-paused"));
     }
@@ -416,6 +524,7 @@ fn watch_state(
     let state = match wait {
         Some(Wait::Archived) => tr!("watch-wait-archived"),
         Some(Wait::Leftover) => tr!("watch-wait-leftover"),
+        Some(Wait::Halfway) => tr!("watch-wait-halfway"),
         Some(Wait::Snoozed) => tr!("watch-wait-snoozed"),
         Some(Wait::Busy) => tr!("watch-wait-busy"),
         Some(Wait::Queue) => tr!("watch-wait-queue"),
@@ -468,10 +577,12 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
             id,
             text,
             attachments,
+            has_point,
         } => ChatRow::User {
             id: count(*id),
             text: (*text).to_owned(),
             attachments: attachments.iter().map(attachment).collect(),
+            can_redo: *has_point,
         },
         Row::Watch { id, text } => ChatRow::Watch {
             id: count(*id),
@@ -510,6 +621,10 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
                 id: count(*id),
                 note: note.clone(),
                 reason: reason.clone(),
+            },
+            Notice::Redone => ChatRow::Redone {
+                id: count(*id),
+                can_undo: false,
             },
         },
         Row::TurnEnd {
@@ -816,6 +931,8 @@ fn status(status: Status) -> SessionStatus {
         Status::Failed => SessionStatus::Failed,
         Status::Stuck => SessionStatus::Stuck,
         Status::AwaitsPush => SessionStatus::AwaitsPush,
+        Status::Rewound => SessionStatus::Rewound,
+        Status::Halfway => SessionStatus::Halfway,
         Status::Done => SessionStatus::Done,
         Status::PullEnded => SessionStatus::PullEnded,
         Status::Returned => SessionStatus::Returned,

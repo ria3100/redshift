@@ -89,7 +89,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   switch, what the watch does or waits for and when it last looked, the switch for pushing automatically, what was not
   solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches are in the
   Session menu too. In the sidebar, a blue arrow means that fixes wait to be pushed, a red eye that something was not
-  solved, a gray merge mark that the pull request is merged or closed.
+  solved, a blue crossed-out eye that the watch is paused because the
+  session started over, a gray merge mark that the pull request is merged or closed.
 - **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
   No key acts and nothing is offered while an input method is composing.
@@ -98,6 +99,17 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
   is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
   scrolls after four. On hold, it says so and has a Resume button, also in the Session menu.
+- **Starting over** (`Rewind.swift`): a message the user can start over from has an arrow back beside it, always visible.
+  It puts the message and its attachments into the composer, with a panel over them; what was being written there comes
+  back afterwards. The panel has the choice between files and conversation (only where files can go back), the files
+  that change with a sign and a word for each and how many are removed, how many stay because Git ignored them then, what becomes of the commits, what does not go back, and Cancel. Sending
+  does it. While the agent works, sending stops it first and then shows the files; if something changed since they
+  were shown, they are shown again with a warning. The queue and the comments are hidden meanwhile.
+- "Started over from here" stands in the conversation where that was done, with "Undo…" on the last one, also in the
+  Session menu. The undo has the same panel with an Undo button in place of the text.
+- If starting over was not finished, a card over the composer says so, and the sidebar has an orange warning
+  triangle, also at the top under what needs the user. The card has "Put Back…" and "Leave as It Is"; nothing can
+  be sent until then.
 - "Next → ⌘J" over the composer appears while other sessions need attention.
 - One line over the composer says that the session is archived or snoozed, with a button that ends it, or that its pull
   request is merged, with Archive and a cross that keeps it in the list for good, or that one was just created,

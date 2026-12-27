@@ -21,6 +21,7 @@ mod notify;
 mod process;
 mod profile;
 mod publish;
+mod rewind;
 mod snapshot;
 mod swift_ui;
 mod watch;

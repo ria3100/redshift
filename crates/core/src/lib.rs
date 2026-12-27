@@ -14,6 +14,7 @@ pub mod id;
 pub mod launched;
 pub mod memory;
 pub mod queue;
+pub mod rewind;
 pub mod store;
 pub mod text;
 pub mod timeline;

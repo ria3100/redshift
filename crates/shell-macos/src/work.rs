@@ -15,9 +15,10 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use redshift_agent::Event;
 use redshift_agent::claude::{self, Claude};
+use redshift_agent::{Event, TurnEnd};
 use redshift_core::completion::with_folders;
+use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
 use redshift_core::workspace::{Place, Worktree, title_of};
@@ -25,6 +26,7 @@ use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name
 
 use crate::cocoa::on_main;
 use crate::process::{error_tail, find_program, login_path};
+use crate::rewind::from_git;
 
 /// A branch is named by the first message after this long without an answer.
 const NAMING_LIMIT: Duration = Duration::from_secs(15);
@@ -57,12 +59,15 @@ pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) {
 
 /// What a session needs before its agent hears the first message of a turn.
 pub(crate) struct Preparation {
+    pub(crate) session: String,
     pub(crate) project: PathBuf,
     pub(crate) project_name: String,
     /// Where the session works now.
     pub(crate) folder: PathBuf,
     /// Make a worktree for a session that begins with this message.
     pub(crate) worktree_for: Option<String>,
+    /// The folder is a worktree of the session's own.
+    pub(crate) owns_folder: bool,
     pub(crate) setup: String,
     pub(crate) log: PathBuf,
 }
@@ -73,6 +78,8 @@ pub(crate) struct Prepared {
     pub(crate) place: Option<Place>,
     /// The tree of the folder before the turn.
     pub(crate) before: Option<String>,
+    /// All of the folder then, if it is the session's own.
+    pub(crate) moment: Option<Moment>,
     /// What to call the session.
     pub(crate) title: Option<String>,
     /// Why the turn cannot begin.
@@ -138,16 +145,22 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             ..Prepared::default()
         };
     };
+    let session = &preparation.session;
     let Some(message) = &preparation.worktree_for else {
+        let moment = (preparation.owns_folder)
+            .then(|| moment(&repository, session))
+            .flatten();
+        let tree = moment.as_ref().map(|moment| moment.tree.clone());
         return Prepared {
-            before: before(&repository),
+            before: tree.or_else(|| before(&repository, session)),
+            moment,
             ..Prepared::default()
         };
     };
     if !repository.has_commit() {
         return Prepared {
             place: Some(Place::Folder),
-            before: before(&repository),
+            before: before(&repository, session),
             ..Prepared::default()
         };
     }
@@ -164,8 +177,10 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
         }
     };
     let problem = set_up(preparation, &made.folder, running).err();
+    let moment = moment(&repository.at(&made.folder), session);
     Prepared {
-        before: before(&repository.at(&made.folder)),
+        before: moment.as_ref().map(|moment| moment.tree.clone()),
+        moment,
         place: Some(Place::Worktree(Worktree {
             root: made.root,
             folder: made.folder,
@@ -178,11 +193,28 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
     }
 }
 
-fn before(repository: &Repository) -> Option<String> {
+fn before(repository: &Repository, session: &str) -> Option<String> {
+    if !repository.is_repository() {
+        return None;
+    }
+    let tree = repository.snapshot().ok()?;
+    keep(repository, session, &[&tree], None);
+    Some(tree)
+}
+
+/// Records a folder to be taken back to it. `None` if that would not last.
+fn moment(repository: &Repository, session: &str) -> Option<Moment> {
+    let moment = from_git(repository.moment().ok()?);
+    let trees = [&*moment.tree, &*moment.index, &*moment.rules];
+    keep(repository, session, &trees, Some(&moment.head)).then_some(moment)
+}
+
+/// Whether Git keeps them until the session is deleted.
+fn keep(repository: &Repository, session: &str, trees: &[&str], commit: Option<&str>) -> bool {
     repository
-        .is_repository()
-        .then(|| repository.snapshot().ok())
-        .flatten()
+        .keep(session, trees, commit)
+        .inspect_err(|error| eprintln!("redshift: could not keep what a turn began with: {error}"))
+        .is_ok()
 }
 
 /// Runs the project's setup command in the user's login shell.
@@ -353,8 +385,32 @@ pub(crate) fn list_commands(
 }
 
 fn ask_for_commands(folder: &Path) -> Option<Vec<redshift_agent::Command>> {
+    let events = hear_out(folder, claude::listing_arguments())?;
+    events.into_iter().find_map(|event| match event {
+        Event::Commands(commands) => Some(commands),
+        _ => None,
+    })
+}
+
+/// Whether the agent can cut the conversation there; if not, why.
+pub(crate) fn can_cut(folder: &Path, cut: &Cut) -> Result<(), String> {
+    let events = hear_out(folder, claude::trial_arguments(cut)).unwrap_or_default();
+    let mut reason = String::new();
+    for event in events {
+        match event {
+            // It answers only when it has the conversation.
+            Event::Commands(_) => return Ok(()),
+            Event::TurnEnded(TurnEnd::Failed(text)) => reason = text,
+            _ => {}
+        }
+    }
+    Err(reason)
+}
+
+/// All that a process says to [`Claude::start`].
+fn hear_out(folder: &Path, args: Vec<String>) -> Option<Vec<Event>> {
     let mut command = agent_command(folder)?;
-    command.args(claude::listing_arguments());
+    command.args(args);
     let mut claude = Claude::new();
     let start = claude.start();
     let (send, answer) = channel();
@@ -378,12 +434,11 @@ fn ask_for_commands(folder: &Path) -> Option<Vec<redshift_agent::Command>> {
     )
     .ok()?;
     let text = answer.recv_timeout(LISTING_LIMIT).ok()?;
-    text.lines()
-        .flat_map(|line| claude.handle(line).events)
-        .find_map(|event| match event {
-            Event::Commands(commands) => Some(commands),
-            _ => None,
-        })
+    Some(
+        text.lines()
+            .flat_map(|line| claude.handle(line).events)
+            .collect(),
+    )
 }
 
 /// The agent's program in `folder`, for a short question.
@@ -405,6 +460,7 @@ fn agent_command(folder: &Path) -> Option<Command> {
 /// Records what changed in `folder` since `before`, if something did; `report` runs on the main
 /// thread.
 pub(crate) fn capture(
+    session: String,
     folder: PathBuf,
     before: String,
     report: impl FnOnce(Option<TurnChanges>) + Send + 'static,
@@ -415,6 +471,7 @@ pub(crate) fn capture(
             if after == before {
                 return None;
             }
+            keep(&repository, &session, &[&before, &after], None);
             let stats = repository.stats(&before, &after).ok()?;
             Some(TurnChanges {
                 before,

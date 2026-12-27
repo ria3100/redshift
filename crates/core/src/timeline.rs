@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::rewind::Point;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolKind {
@@ -52,6 +54,8 @@ pub enum Notice {
     Remembered { note: String, file: Option<String> },
     /// It wanted to, but this is why it does not.
     NotRemembered { note: String, reason: String },
+    /// The user started over from here.
+    Redone,
 }
 
 /// A file that goes with a message of the user.
@@ -71,6 +75,10 @@ pub enum Item {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
+        /// Where starting over from it leads. `None` if that is not known, as for a message said
+        /// while the agent worked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        point: Option<Box<Point>>,
     },
     /// What the app asked of the agent because of the pull request it watches.
     Watch {
@@ -99,14 +107,16 @@ pub struct TurnChanges {
     pub removed: usize,
 }
 
-/// A row of the chat. `id` is the position of its first item, which never changes since items are
-/// only appended.
+/// A row of the chat. `id` is the position of its first item. Items are only appended, except when
+/// the user starts over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row<'a> {
     User {
         id: usize,
         text: &'a str,
         attachments: &'a [Attachment],
+        /// The user can start over from it.
+        has_point: bool,
     },
     Watch {
         id: usize,
@@ -147,6 +157,7 @@ impl Item {
         Self::User {
             text: text.into(),
             attachments: Vec::new(),
+            point: None,
         }
     }
 }
@@ -246,6 +257,46 @@ impl Timeline {
         }
     }
 
+    /// Tells where starting over from the message at `index` leads.
+    pub fn set_point(&mut self, index: usize, new: Point) {
+        if let Some(Item::User { point, .. }) = self.items.get_mut(index) {
+            *point = Some(Box::new(new));
+        }
+    }
+
+    pub fn point(&self, index: usize) -> Option<&Point> {
+        match self.items.get(index)? {
+            Item::User { point, .. } => point.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Where the conversation is cut to start over from the message at `index`.
+    pub fn cut_for(&self, index: usize) -> usize {
+        match index
+            .checked_sub(1)
+            .and_then(|before| self.items.get(before))
+        {
+            Some(Item::Notice(Notice::Redone)) => index - 1,
+            _ => index,
+        }
+    }
+
+    /// Replaces all from `at` on with `items`, and returns what was there.
+    pub fn replace_from(&mut self, at: usize, items: Vec<Item>) -> Vec<Item> {
+        self.end_text();
+        let old = self.items.split_off(at.min(self.items.len()));
+        self.items.extend(items);
+        old
+    }
+
+    /// The last place the user started over from.
+    pub fn last_redone(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .rposition(|item| matches!(item, Item::Notice(Notice::Redone)))
+    }
+
     /// What the turn that ended at `index` changed.
     pub fn changes(&self, index: usize) -> Option<&TurnChanges> {
         match self.items.get(index)? {
@@ -288,10 +339,15 @@ impl Timeline {
         let mut rows: Vec<Row<'_>> = Vec::new();
         for (id, item) in self.items.iter().enumerate() {
             match item {
-                Item::User { text, attachments } => rows.push(Row::User {
+                Item::User {
+                    text,
+                    attachments,
+                    point,
+                } => rows.push(Row::User {
                     id,
                     text,
                     attachments,
+                    has_point: point.is_some(),
                 }),
                 Item::Watch { text } => rows.push(Row::Watch { id, text }),
                 Item::Assistant { text } => rows.push(Row::Assistant {
@@ -367,6 +423,30 @@ mod tests {
             detail: detail.into(),
             status: ToolStatus::Running,
         })
+    }
+
+    #[test]
+    fn starting_over_cuts_and_puts_back() {
+        let point = Point {
+            origin: crate::rewind::Origin::Start,
+            moment: None,
+        };
+        let mut timeline = Timeline::default();
+        for text in ["a", "b", "c"] {
+            timeline.push(Item::user(text));
+        }
+        timeline.set_point(1, point.clone());
+        assert_eq!(timeline.point(1), Some(&point));
+        assert_eq!(timeline.point(2), None);
+        let whole = timeline.items().to_vec();
+        let at = timeline.cut_for(1);
+        let old = timeline.replace_from(at, vec![Item::Notice(Notice::Redone)]);
+        assert_eq!((at, old.len()), (1, 2));
+        timeline.push(Item::user("b again"));
+        assert_eq!(timeline.cut_for(2), 1, "the notice goes too");
+        assert_eq!(timeline.last_redone(), Some(1));
+        timeline.replace_from(at, old);
+        assert_eq!(timeline.items(), whole);
     }
 
     #[test]

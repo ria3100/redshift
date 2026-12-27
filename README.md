@@ -20,6 +20,7 @@ open target/debug/Redshift.app
 - Messages that wait until the agent is done, sent one by one
 - Streaming answers in Markdown, and what the agent ran and changed, with outputs and differences
 - Approving, approving for the session, or denying; writing a message denies and says what to do instead
+- Starting over from a message you sent: the conversation goes back, in a worktree the files and commits that were not pushed too, and it can be undone once
 - Approval mode and model per session, stopping, and going on with a conversation after a restart
 - A worktree and branch for each session, prepared by a command of the project, or work directly in the project's folder (⇧⌘N) for small things
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message
@@ -33,7 +34,7 @@ Sessions that work in the project's folder see each other's changes.
 |---|---|
 | `crates/core` | Projects, sessions, bots, the timeline of a chat, and saving them |
 | `crates/agent` | The protocol of the `claude` CLI |
-| `crates/git` | Worktrees, differences and pushing, with the `git` command |
+| `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
 | `crates/shell-macos` | The app: windows, processes, and the SwiftUI screens in `swift/` |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`, worktrees are in `~/.redshift/worktrees`, your own bots and the memory of all bots in `~/.redshift/bots`.

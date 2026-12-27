@@ -6,7 +6,7 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 - `crates/core` keeps the data without any I/O besides saving: `Workspace` (projects, sessions, how bots look and which were agreed to), what the files of a bot and its memory say, `Timeline` (what happened in a chat, grouped into rows), `Store` (JSON files written atomically, readable by the user only), `Detail` (what came of a tool call, within limits).
 - `crates/agent` speaks the CLI's protocol as lines in and events out. It starts no process, so tests run it on recorded lines.
-- `crates/git` runs the `git` command: worktrees, differences between two states of a folder, and where a branch began and is pushed to.
+- `crates/git` runs the `git` command: worktrees, differences between two states of a folder, going back to one, and where a branch began and is pushed to.
 - `crates/shell-macos`, Rust side: `controller.rs` holds the one state and runs every action; `process.rs` runs `claude`; `leftovers.rs` ends those that a crash left; `work.rs` gets a session's folder ready and records what a turn changed; `changes.rs` reads what the changes panel shows; `publish.rs` pushes and asks `gh` about the pull request; `watch.rs` asks about the watched ones; `snapshot.rs` turns the state into what the screens show; `app.rs` makes the window; `window_glass.rs` lays the one piece of glass under all of it and says how much of it the panels let through.
 - `crates/shell-macos/swift/UI`: what is drawn and how it is interacted with, and text being edited.
 
@@ -60,10 +60,22 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 ## Changes
 
 - Every state is a Git tree: the files as they are, including new ones, are written to a tree through a temporary index, so the user's own index is not touched. A difference is always one between two trees.
-- A tree is recorded before and after each turn, and the end of the turn keeps both.
+- A tree is recorded before and after each turn, and the end of the turn keeps both. References under `refs/redshift/<session>` keep them from `git gc`; see “Starting over”.
 - In the project's folder, a turn's changes include what others changed there meanwhile.
 - Only one reading runs at a time; what changes meanwhile is read once after it. The panel's snapshot is made only when something in it changed.
 - Comments are kept with the session until the next message, which carries them with the lines they are about.
+
+## Starting over
+
+- The user can start over from a message they sent: the conversation goes back to just before it, and in a worktree the files, the index and the branch do too, if they want. `core/rewind.rs` decides whether that may be, `git/src/rewind.rs` looks and does it, `src/rewind.rs` runs the steps on a thread, and `controller/rewind.rs` holds what is being prepared.
+- A message has a *point* if it began a turn and where the conversation was is known: the CLI's ID of the last message before it, and the *moment* of the folder (HEAD, branch, index, tree, and what said which files Git ignores). One sent into a turn, an answer to a question and a request of the watch have none, nor does what was sent before points were kept. In the project's folder no moment is kept, so only the conversation goes back.
+- The CLI cuts a conversation with `--resume <id> --fork-session --resume-session-at <message>`; the old one stays as it was. This is not a documented API, so the cut is tried first, with a process that saves nothing, runs no hook and hears no message. If that fails, nothing is touched. The first message starts a new conversation instead.
+- The order is: stop the agent and wait until its processes have ended; try the cut; look at the folder again and stop if it is not what the user was shown; save the moment; write the record `sessions/<id>.rewind` as begun; take files, index and branch back; cut the conversation and save it; mark the record as done; send the message. An agent is never started in between.
+- A step that fails puts back what was changed. If that fails too, or the app ends in between, the record stays begun: the session says so and names the reference with the saved moment, and it sends nothing until the user puts it back or leaves it as it is. Every launch looks at the records of all sessions, open or not (`Session::halfway`): such a session comes out of the archive and into the list of what needs the user, its queue is on hold, its watch is paused with pushing automatically off, and no watch begins in its folder, whichever session it is of. A record that cannot be read counts as begun and stays where it is until the user decides.
+- Commits go from the branch only if none of them was pushed. That is asked of the remote branches known here and of the remote itself. If one was, or it cannot be told, the branch stays and the difference becomes changes that are not committed, so a push by force is never needed.
+- Files stay, with the reason shown, if another session works in the folder, an agent of an earlier launch may be left, commits are being pushed, a merge or the like is not finished, another branch is checked out, the checkout is sparse, a submodule or a repository inside differs, or a file that Git ignores would be overwritten. Ignored files are neither recorded nor removed. That goes by the rules of now and by those of the moment gone back to: a file that Git ignored then and does not ignore now is left alone, unless it was tracked then. The rules are kept with the moment as a tree of all `.gitignore` files, ignored ones too, and of what the clone and the user exclude. What was left alone is noted in the saved moment, so an undo leaves it alone as well. Links are taken back as links and never followed.
+- The last time can be undone, once and in the same way. The conversation as it was is in the record; the moment is under `refs/redshift/<session>/saved`, and the one before an undo under `undone`. The references are not branches and an ordinary push does not send them; they are removed with the session.
+- The queue is put on hold, and a watch is paused with pushing automatically off, also by an undo. The model, the approval mode, a bot's memory and comments not sent yet stay as they are.
 
 ## On the way to GitHub
 

@@ -145,7 +145,7 @@ impl State {
             }
             Action::ResumeWatch { session } => {
                 if let Some(watch) = self.watch_mut(&session) {
-                    watch.paused = false;
+                    watch.resume();
                     self.watching.rounds.hurry(&session);
                     self.look_next();
                 }
@@ -322,8 +322,9 @@ impl State {
             ..Input::default()
         });
         let input = Input {
-            busy: input.busy || others_work,
+            busy: input.busy || others_work || self.is_rewinding(session),
             leftover,
+            halfway: self.workspace.is_halfway_at(session),
             ..input
         };
         let activity = activity_of(&self.lives, session);
@@ -443,6 +444,7 @@ impl State {
         }
         let folder = self.folder(session);
         let is_seen = self.sees(session);
+        let unchanged = unchanged && !self.workspace.is_halfway_at(session);
         let Some(watch) = self.watch_mut(session) else {
             // Turned off meanwhile, so it was a turn like any other.
             if is_done {

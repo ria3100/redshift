@@ -206,6 +206,7 @@ impl Publish {
             records: Vec::new(),
             awaits_push: false,
             paused: false,
+            rewound: false,
             ended: None,
             news: None,
             checked_at: None,

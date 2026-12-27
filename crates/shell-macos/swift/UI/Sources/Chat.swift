@@ -35,12 +35,19 @@ final class ChatModel {
 
     func apply(_ new: ChatSnapshot) {
         rows = Array(rows.prefix(Int(new.keep))) + new.rows
+        if let session = snapshot.session, session.id == new.session?.id, let redo = snapshot.redo, redo.id != new.redo?.id {
+            drafts[redo.id] = nil
+        }
         snapshot = new
     }
 
+    /// While the user starts over from a message, its text takes the place of the draft.
     var draft: String {
-        get { snapshot.session.flatMap { drafts[$0.id] } ?? "" }
-        set { if let session = snapshot.session { drafts[session.id] = newValue } }
+        get {
+            if let redo = snapshot.redo { return drafts[redo.id] ?? redo.text }
+            return snapshot.session.flatMap { drafts[$0.id] } ?? ""
+        }
+        set { if let key = snapshot.redo?.id ?? snapshot.session?.id { drafts[key] = newValue } }
     }
 }
 
@@ -55,7 +62,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _), let .watch(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+        case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
              let .failed(id, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
@@ -196,7 +203,7 @@ private struct Conversation: View {
                         }
                     }
                     if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
-                        WorkingRow(since: since, prepares: snapshot.progress == .preparing)
+                        WorkingRow(since: since, progress: snapshot.progress)
                     }
                 }
                 .padding(.horizontal, Spacing.section)
@@ -246,22 +253,36 @@ private struct RowView: View {
 
     var body: some View {
         switch row {
-        case let .user(_, text, files):
-            VStack(alignment: .leading, spacing: Spacing.standard) {
-                if !files.isEmpty { AttachmentList(files: files) }
-                if !text.isEmpty {
-                    Text(text)
-                        .textRole(.listRow)
-                        .lineSpacing(Spacing.small)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+        case let .user(id, text, files, canRedo):
+            HStack(alignment: .top, spacing: Spacing.small) {
+                if canRedo {
+                    IconButton(L10n.rewindBegin, symbol: "arrow.uturn.backward") {
+                        rust.send(.beginRedo(session: session.id, row: id))
+                    }
                 }
-            }
+                VStack(alignment: .leading, spacing: Spacing.standard) {
+                    if !files.isEmpty { AttachmentList(files: files) }
+                    if !text.isEmpty {
+                        Text(text)
+                            .textRole(.listRow)
+                            .lineSpacing(Spacing.small)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 .padding(.horizontal, Spacing.medium)
                 .padding(.vertical, Spacing.standard)
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
-                .padding(.leading, userInset)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.leading, canRedo ? userInset - Sizing.iconButton - Spacing.small : userInset)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        case let .redone(_, canUndo):
+            HStack(spacing: Spacing.medium) {
+                note(L10n.rewindRedone, symbol: "arrow.uturn.backward")
+                if canUndo {
+                    Button(L10n.rewindUndoBegin) { rust.send(.beginUndo(session: session.id)) }.buttonStyle(.normal)
+                }
+            }
         case let .watch(_, text):
             WatchRow(text: text, stay: stay)
         case let .assistant(_, text, _):
@@ -508,19 +529,28 @@ extension WorkKind {
 
 private struct WorkingRow: View {
     let since: Double
-    /// Its worktree is being made; the agent has not begun.
-    let prepares: Bool
+    let progress: SessionProgress
 
     var body: some View {
         TimelineView(.periodic(from: Date(timeIntervalSince1970: since), by: 1)) { context in
             HStack(spacing: Spacing.standard) {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
                 let time = spokenDuration(max(Int(context.date.timeIntervalSince1970 - since), 0))
-                Text(prepares ? L10n.chatPreparing(time: time) : L10n.chatWorking(time: time))
+                Text(text(time))
                     .textRole(.caption)
                     .monospacedDigit()
                     .foregroundStyle(ColorRole.secondaryText)
             }
+        }
+    }
+}
+
+extension WorkingRow {
+    private func text(_ time: String) -> String {
+        switch progress {
+        case .agent: L10n.chatWorking(time: time)
+        case .preparing: L10n.chatPreparing(time: time)
+        case .rewinding: L10n.rewindRuns
         }
     }
 }
@@ -669,20 +699,29 @@ private struct Composer: View {
                 .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
             }
             PutAwayNote(session: session) { rust.send($0) }
+            if let unfinished = snapshot.unfinished, snapshot.redo == nil {
+                UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
+            }
             VStack(alignment: .leading, spacing: Spacing.medium) {
-                if !snapshot.queue.isEmpty { queue }
-                if snapshot.comments > 0 { comments }
-                if !snapshot.attachments.isEmpty {
-                    AttachmentList(files: snapshot.attachments) {
-                        rust.send(.removeAttachment(session: session.id, path: $0.path))
+                if let redo = snapshot.redo {
+                    RedoPanel(redo: redo, session: session.id) { rust.send($0) }
+                } else {
+                    if !snapshot.queue.isEmpty { queue }
+                    if snapshot.comments > 0 { comments }
+                }
+                if snapshot.redo?.undoes != true {
+                    if !snapshot.attachments.isEmpty {
+                        AttachmentList(files: snapshot.attachments) {
+                            rust.send(.removeAttachment(session: session.id, path: $0.path))
+                        }
                     }
+                    HStack(alignment: .bottom, spacing: Spacing.standard) {
+                        input
+                        if snapshot.workingSince != nil, snapshot.redo == nil, !isBlank { sendMenu }
+                        sendButton
+                    }
+                    bar
                 }
-                HStack(alignment: .bottom, spacing: Spacing.standard) {
-                    input
-                    if snapshot.workingSince != nil, !isBlank { sendMenu }
-                    sendButton
-                }
-                bar
             }
             .padding(Spacing.medium)
             .surface(.field, in: RoundedRectangle.rounded(Radius.floating))
@@ -708,7 +747,7 @@ private struct Composer: View {
     }
 
     private var input: some View {
-        MessageInput(text: $model.draft, label: placeholder, focus: session.id, editor: editor, onSubmit: send, onSubmitLater: sendLater) {
+        MessageInput(text: $model.draft, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: editor, onSubmit: send, onSubmitLater: sendLater) {
             typed = $0
         } onKey: {
             press($0)
@@ -785,7 +824,7 @@ private struct Composer: View {
 
     /// There is nothing to send.
     private var isBlank: Bool {
-        model.snapshot.comments == 0 && model.snapshot.attachments.isEmpty && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (model.snapshot.comments == 0 || model.snapshot.redo != nil) && model.snapshot.attachments.isEmpty && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The comments on the changes that go with the message.
@@ -839,10 +878,15 @@ private struct Composer: View {
         .accessibilityLabel(L10n.queueOptions)
     }
 
+    private var canSend: Bool {
+        !isBlank && model.snapshot.unfinished == nil && model.snapshot.redo?.isReady != false
+    }
+
     /// Stops a working agent, unless there is text to send it.
     private var sendButton: some View {
-        let stops = model.snapshot.workingSince != nil && isBlank
-        let label = stops ? L10n.chatStop : L10n.chatSend
+        let redoes = model.snapshot.redo != nil
+        let stops = model.snapshot.workingSince != nil && isBlank && !redoes
+        let label = stops ? L10n.chatStop : redoes ? L10n.rewindSend : L10n.chatSend
         return Button {
             if stops { rust.send(.stop(session: session.id)) } else { send() }
         } label: {
@@ -853,8 +897,8 @@ private struct Composer: View {
                 .background(ColorRole.text, in: RoundedRectangle.rounded(Radius.row))
         }
         .buttonStyle(.plain)
-        .disabled(!stops && isBlank)
-        .opacity(!stops && isBlank ? Sizing.disabledOpacity : 1)
+        .disabled(!stops && !canSend)
+        .opacity(!stops && !canSend ? Sizing.disabledOpacity : 1)
         .help(stops ? label + " (⌘.)" : label)
         .accessibilityLabel(label)
     }
@@ -936,13 +980,19 @@ private struct Composer: View {
     }
 
     private func sendLater() {
-        guard !isBlank else { return }
+        guard canSend else { return }
+        if model.snapshot.redo != nil { return send() }
         rust.send(.queue(session: session.id, text: model.draft))
         model.draft = ""
     }
 
     private func send() {
-        guard !isBlank else { return }
+        guard canSend else { return }
+        if model.snapshot.redo != nil {
+            // The text stays until it is sent: it may turn out that something else would change.
+            rust.send(.redo(session: session.id, text: model.draft))
+            return
+        }
         rust.send(.send(session: session.id, text: model.draft))
         model.draft = ""
     }

@@ -10,6 +10,7 @@
 
 pub(crate) mod attention;
 pub(crate) mod bots;
+pub(crate) mod rewind;
 pub(crate) mod watch;
 
 use std::cell::{Cell, RefCell};
@@ -32,6 +33,7 @@ use redshift_core::detail::Detail;
 use redshift_core::git;
 use redshift_core::id::new_id;
 use redshift_core::queue::Queued;
+use redshift_core::rewind::{Halfway, Origin, Rewind};
 use redshift_core::store::Store;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice, Timeline, Tool, ToolStatus};
@@ -43,6 +45,7 @@ use redshift_core::workspace::{
 use redshift_git::{Destination, Known, Left};
 
 use self::bots::Bots;
+use self::rewind::{Redo, sent_files};
 use self::watch::Watching;
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
@@ -104,6 +107,14 @@ pub(crate) struct Live {
     stirs: u64,
     /// The user has begun a message.
     drafting: bool,
+    /// Counts how often the conversation was cut, as positions in it then mean something else.
+    epoch: u64,
+    /// The message that begins the turn, and what it comes after, until the folder is ready.
+    asked: Option<(usize, Origin)>,
+    /// What the user prepares: to start over from a message, or to undo that.
+    pub(crate) redo: Option<Redo>,
+    /// Undoes the last time the session started over.
+    pub(crate) rewind: Option<Rewind>,
     /// A pull request was created that could be watched.
     pub(crate) offers_watch: Option<u32>,
     pub(crate) opened: Opened,
@@ -278,6 +289,13 @@ pub(crate) fn load() {
         tell_later(tr!("bots-move-failed-title"), problem.text());
     }
     for session in &mut workspace.sessions {
+        let rewind = store.load_rewind(&session.id);
+        if let Err(error) = &rewind {
+            eprintln!("redshift: could not read an undo: {error}");
+        }
+        if let Some(halfway) = Halfway::found(&rewind) {
+            session.stop_halfway(halfway);
+        }
         if let Some(watch) = &mut session.watch {
             watch.restore();
         }
@@ -456,12 +474,16 @@ pub(crate) fn working_count() -> usize {
 /// Ends the agents and saves everything.
 pub(crate) fn shut_down() {
     leftovers::close();
+    crate::rewind::settle();
     with(|state| {
         let ids: Vec<String> = state.lives.keys().cloned().collect();
         for id in ids {
             // Not stopped by the user: the watch goes on at the next start.
             if let Some(live) = state.lives.get_mut(&id) {
                 live.watch_turn = None;
+                if live.redo.as_ref().is_some_and(|redo| redo.runs) {
+                    live.working_since = None;
+                }
             }
             state.end_turn(&id, Some(Notice::Interrupted), None);
             if let Some(live) = state.lives.get_mut(&id) {
@@ -655,6 +677,9 @@ fn remove_project(project: &str) {
                 .filter_map(|session| worktree_of(&session.place))
                 .collect();
             for session in state.workspace.remove_project(project) {
+                if let Some(folder) = folder.clone() {
+                    crate::rewind::release(folder, session.clone(), true);
+                }
                 state.forget(&session);
             }
             state.open_selected();
@@ -682,6 +707,9 @@ fn delete_session(session: &str) {
         return;
     };
     let session = session.to_owned();
+    if with(|state| state.is_rewinding(&session)).unwrap_or_default() {
+        return;
+    }
     match worktree_of(&place) {
         Some(worktree) => work::inspect(worktree.clone(), move |left| {
             delete_after_asking(&session, Some((worktree, left)));
@@ -741,6 +769,9 @@ fn delete_after_asking(session: &str, worktree: Option<(Worktree, Option<Left>)>
             .map(|project| project.path.clone());
         state.workspace.remove_session(session);
         state.forget(session);
+        if let Some(project) = project.clone() {
+            crate::rewind::release(project, session.to_owned(), true);
+        }
         state.open_selected();
         state.save_workspace();
         state.follow_selection();
@@ -870,6 +901,13 @@ impl State {
             | Action::SetAutoPush { .. }
             | Action::DeclineWatch { .. }
             | Action::SetDrafting { .. }) => self.perform_watch(action),
+            action @ (Action::BeginRedo { .. }
+            | Action::SetRedoFiles { .. }
+            | Action::CancelRedo { .. }
+            | Action::Redo { .. }
+            | Action::BeginUndo { .. }
+            | Action::Undo { .. }
+            | Action::KeepUnfinished { .. }) => self.perform_rewind(action),
             other => self.edit(other),
         }
     }
@@ -1052,18 +1090,21 @@ impl State {
             return;
         }
         let items = report_error("read a conversation", self.store.load_items(session)).flatten();
-        if let Some(items) = &items {
+        let rewind = self.store.load_rewind(session);
+        let is_known = rewind.is_ok();
+        if !is_known && let Some(entry) = self.workspace.session_mut(session) {
+            entry.stop_halfway(Halfway::Unreadable);
+        }
+        let rewind = report_error("read an undo", rewind).flatten();
+        // Without the undo it is not known which files it needs.
+        if let Some(items) = items.as_ref().filter(|_| is_known) {
             let queued = self.workspace.session(session).into_iter();
             let queued = queued.flat_map(|entry| entry.queue.items());
-            let used = items
-                .iter()
-                .filter_map(|item| match item {
-                    Item::User { attachments, .. } => Some(attachments),
-                    _ => None,
-                })
-                .chain(queued.map(|message| &message.attachments))
-                .flatten()
-                .map(|file| file.path.clone())
+            let queued = queued.flat_map(|message| &message.attachments);
+            let undone = rewind.iter().flat_map(|rewind| &rewind.items);
+            let used = sent_files(items.iter().chain(undone))
+                .chain(queued.map(|file| &file.path))
+                .cloned()
                 .collect();
             let kept = self.store.keep_files(session, &used);
             report_error("remove images that were not sent", kept);
@@ -1072,6 +1113,7 @@ impl State {
             session.to_owned(),
             Live {
                 timeline: Timeline::restore(items.unwrap_or_default()),
+                rewind,
                 ..Live::default()
             },
         );
@@ -1093,6 +1135,7 @@ impl State {
             .lives
             .get(session)
             .is_some_and(|live| live.activity() == Activity::Idle)
+            && !self.is_closed(session)
         {
             self.say_as_user(session, text.to_owned(), Vec::new());
         }
@@ -1134,6 +1177,9 @@ impl State {
     }
 
     fn push(&mut self, session: &str) {
+        if self.is_closed(session) {
+            return;
+        }
         let Some(folder) = self.folder(session) else {
             return;
         };
@@ -1253,6 +1299,12 @@ impl State {
     /// Says it to the agent with the comments on the changes and the attached files.
     fn send(&mut self, session: &str, text: &str, when: When) {
         self.open(session);
+        // Kept for later rather than said to nobody.
+        let when = if self.is_closed(session) {
+            When::Done
+        } else {
+            when
+        };
         let attachments = match self.lives.get_mut(session) {
             Some(live) if live.attaching > 0 => {
                 live.held.push((text.to_owned(), when));
@@ -1311,7 +1363,9 @@ impl State {
             Action::Send { session, text } => self.send(&session, text.trim(), When::Now),
             Action::Queue { session, text } => self.send(&session, text.trim(), When::Done),
             Action::SendQueued { session, id } => {
-                if let Some(message) = self.take_queued(&session, &id) {
+                if !self.is_closed(&session)
+                    && let Some(message) = self.take_queued(&session, &id)
+                {
                     self.say_as_user(&session, message.text, message.attachments);
                 }
             }
@@ -1349,6 +1403,7 @@ impl State {
             .lives
             .get(session)
             .is_none_or(|live| live.activity() != Activity::Idle)
+            || self.is_closed(session)
         {
             return;
         }
@@ -1408,6 +1463,7 @@ impl State {
             for (text, when) in std::mem::take(&mut live.held) {
                 self.send(session, &text, when);
             }
+            self.go_on_with_redo(session);
         }
     }
 
@@ -1418,7 +1474,10 @@ impl State {
         let Some(index) = live.attachments.iter().position(|file| file.path == path) else {
             return;
         };
-        discard(live.attachments.remove(index));
+        let file = live.attachments.remove(index);
+        if !live.has_sent(&file.path) {
+            discard(file);
+        }
     }
 
     /// Offers what fits what is typed; what it chooses from may have to be read first.
@@ -1494,6 +1553,7 @@ impl State {
     fn say_as_user(&mut self, session: &str, text: String, attachments: Vec<Attachment>) {
         self.open(session);
         self.mix(session);
+        let origin = self.origin(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -1510,7 +1570,12 @@ impl State {
         entry.settle();
         entry.bring_back();
         let message = Message::new(&text, &attachments);
-        live.timeline.push(Item::User { text, attachments });
+        let item = live.timeline.items().len();
+        live.timeline.push(Item::User {
+            text,
+            attachments,
+            point: None,
+        });
         let denied: Vec<String> = live
             .approvals
             .iter()
@@ -1527,6 +1592,7 @@ impl State {
             self.say(session, true, &[message]);
         } else {
             live.working_since = Some(now());
+            live.asked = origin.map(|origin| (item, origin));
             live.waiting = std::mem::take(&mut live.unheard);
             live.waiting.push(message);
             self.prepare(session);
@@ -1597,6 +1663,8 @@ impl State {
             .and_then(|live| live.waiting.first())
             .map(|message| message.text.clone());
         Ok(Preparation {
+            session: session.to_owned(),
+            owns_folder: matches!(entry.place, Place::Worktree(_)),
             project: project.path.clone(),
             project_name: project.name.clone(),
             folder: self
@@ -1647,15 +1715,17 @@ impl State {
             self.read_branches();
             self.save_workspace();
         }
-        match prepared.problem {
-            Some(text) => {
-                self.end_turn(
-                    session,
-                    Some(Notice::Failed { text }),
-                    Some(Outcome::Failed),
-                );
-            }
-            None => self.say(session, false, &waiting),
+        if let Some(text) = prepared.problem {
+            self.end_turn(
+                session,
+                Some(Notice::Failed { text }),
+                Some(Outcome::Failed),
+            );
+        } else {
+            self.mark(session, prepared.moment);
+            self.turn_begins(session);
+            self.save_items(session);
+            self.say(session, false, &waiting);
         }
     }
 
@@ -1672,6 +1742,7 @@ impl State {
         let launch = Launch {
             conversation: entry.conversation.clone(),
             resume: entry.started,
+            cut: entry.cut.clone(),
             mode: entry.mode,
             model: entry.model.clone(),
             bot: self.bot_launch(entry)?,
@@ -1813,6 +1884,7 @@ impl State {
             Event::Ready => {
                 if let Some(session) = self.workspace.session_mut(session) {
                     session.started = true;
+                    session.cut = None;
                 }
                 self.save_workspace();
             }
@@ -1830,6 +1902,7 @@ impl State {
                 if let Some(entry) = self.workspace.session_mut(session) {
                     entry.archived = false;
                 }
+                self.turn_begins(session);
             }
             Event::Text(text) => live.timeline.text(&text),
             Event::TextEnd => live.timeline.end_text(),
@@ -1877,6 +1950,10 @@ impl State {
                 live.inquiries.retain(|other| other.id != id);
             }
             Event::TurnEnded(end) => {
+                let last = live.agent.as_mut().and_then(|a| a.claude.take_last());
+                if let Some(entry) = self.workspace.session_mut(session) {
+                    entry.last = last;
+                }
                 let (notice, outcome) = match end {
                     TurnEnd::Done => (None, Some(Outcome::Done)),
                     TurnEnd::Interrupted => (Some(Notice::Interrupted), None),
@@ -1884,6 +1961,14 @@ impl State {
                 };
                 self.end_turn(session, notice, outcome);
             }
+        }
+    }
+
+    /// Where the conversation is cut is not certain until the turn ends, also after a crash.
+    fn turn_begins(&mut self, session: &str) {
+        let entry = self.workspace.session_mut(session);
+        if entry.is_some_and(|entry| entry.last.take().is_some()) {
+            self.save_workspace();
         }
     }
 
@@ -1895,11 +1980,13 @@ impl State {
         live.approvals.clear();
         live.inquiries.clear();
         live.waiting.clear();
+        live.asked = None;
         let Some(since) = live.working_since.take() else {
             return;
         };
         let seconds = u64::try_from(now() - since).unwrap_or_default();
         let index = live.timeline.end_turn(seconds, notice);
+        let epoch = live.epoch;
         if let Some(before) = live.before.take()
             && let Some(folder) = self
                 .workspace
@@ -1907,20 +1994,26 @@ impl State {
                 .and_then(|session| self.workspace.folder_of(session))
         {
             let owner = session.to_owned();
-            work::capture(folder.to_path_buf(), before, move |changes| {
-                with(|state| {
-                    if let Some(live) = state.lives.get_mut(&owner)
-                        && let Some(changes) = changes
-                    {
-                        live.timeline.set_changes(index, changes);
-                        state.save_items(&owner);
-                        state.changes_differ = true;
-                    }
-                    // Not before: the next turn's changes would count as this one's.
-                    state.go_on(&owner);
-                });
-                refresh_soon();
-            });
+            work::capture(
+                owner.clone(),
+                folder.to_path_buf(),
+                before,
+                move |changes| {
+                    with(|state| {
+                        if let Some(live) = state.lives.get_mut(&owner)
+                            && let Some(changes) = changes
+                            && live.epoch == epoch
+                        {
+                            live.timeline.set_changes(index, changes);
+                            state.save_items(&owner);
+                            state.changes_differ = true;
+                        }
+                        // Not before: the next turn's changes would count as this one's.
+                        state.go_on(&owner);
+                    });
+                    refresh_soon();
+                },
+            );
         } else {
             let owner = session.to_owned();
             after(0.0, move || {
@@ -1942,6 +2035,7 @@ impl State {
         }
         self.read_bots();
         self.read_publish(session);
+        self.look_back(session);
         self.save_items(session);
         self.save_workspace();
     }
@@ -2133,6 +2227,8 @@ fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
     ChatSnapshot {
         keep: u32::try_from(keep).unwrap_or_default(),
         rows: new.rows[keep..].to_vec(),
+        redo: new.redo.clone(),
+        unfinished: new.unfinished.clone(),
         has_projects: new.has_projects,
         session: new.session.clone(),
         queue: new.queue.clone(),
@@ -2208,6 +2304,7 @@ mod tests {
                     id,
                     text: (*text).to_owned(),
                     attachments: Vec::new(),
+                    can_redo: false,
                 })
                 .collect(),
             approvals: Vec::new(),
@@ -2225,6 +2322,8 @@ mod tests {
                 changes: false,
             },
             memory: None,
+            redo: None,
+            unfinished: None,
         }
     }
 

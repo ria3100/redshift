@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::diff::{FileDiff, parse};
 use crate::folder_name;
@@ -20,7 +20,7 @@ pub struct Repository {
     git: PathBuf,
     /// The `PATH` for Git and the hooks it runs.
     path: Option<String>,
-    folder: PathBuf,
+    pub(crate) folder: PathBuf,
 }
 
 /// A worktree made for a session.
@@ -138,7 +138,7 @@ impl Repository {
         }
     }
 
-    fn command(&self) -> Command {
+    pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.git);
         command
             .current_dir(&self.folder)
@@ -156,25 +156,15 @@ impl Repository {
         command
     }
 
-    fn bytes(&self, args: &[&str], index: Option<&Path>) -> io::Result<Vec<u8>> {
+    pub(crate) fn bytes(&self, args: &[&str], index: Option<&Path>) -> io::Result<Vec<u8>> {
         let mut command = self.command();
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
-        let output = command.args(args).output()?;
-        if output.status.success() {
-            Ok(output.stdout)
-        } else {
-            let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            Err(io::Error::other(if error.is_empty() {
-                output.status.to_string()
-            } else {
-                error
-            }))
-        }
+        outcome(command.args(args).output()?)
     }
 
-    fn run(&self, args: &[&str]) -> io::Result<String> {
+    pub(crate) fn run(&self, args: &[&str]) -> io::Result<String> {
         let bytes = self.bytes(args, None)?;
         Ok(String::from_utf8_lossy(&bytes)
             .trim_end_matches('\n')
@@ -220,7 +210,7 @@ impl Repository {
             .is_ok_and(|answer| answer == "true")
     }
 
-    fn commit(&self, name: &str) -> io::Result<String> {
+    pub(crate) fn commit(&self, name: &str) -> io::Result<String> {
         let commit = format!("{name}^{{commit}}");
         self.run(&[
             "rev-parse",
@@ -231,7 +221,7 @@ impl Repository {
         ])
     }
 
-    fn branch(&self) -> Option<String> {
+    pub(crate) fn branch(&self) -> Option<String> {
         self.run(&["symbolic-ref", "--quiet", "--short", "HEAD"])
             .ok()
     }
@@ -409,7 +399,7 @@ impl Repository {
             .ok_or_else(|| io::Error::other("no branch is checked out"))
     }
 
-    fn count(&self, commits: &[&str]) -> io::Result<usize> {
+    pub(crate) fn count(&self, commits: &[&str]) -> io::Result<usize> {
         let args = [&["rev-list", "--count"], commits].concat();
         self.run(&args)?.parse().map_err(io::Error::other)
     }
@@ -421,7 +411,7 @@ impl Repository {
         self.count(&commits)
     }
 
-    fn config(&self, key: &str) -> Option<String> {
+    pub(crate) fn config(&self, key: &str) -> Option<String> {
         self.run(&["config", "--get", key])
             .ok()
             .filter(|value| !value.is_empty())
@@ -433,7 +423,7 @@ impl Repository {
     }
 
     /// Where a push of `branch` belongs: under its own name, unless it is set to follow another.
-    fn destination(&self, branch: &str) -> Destination {
+    pub(crate) fn destination(&self, branch: &str) -> Destination {
         let setting = |name: &str| self.config(&format!("branch.{branch}.{name}"));
         // "." is this repository: the branch follows another one in it.
         let followed = setting("remote").filter(|remote| remote != ".");
@@ -588,17 +578,40 @@ impl Repository {
     /// Records the files as they are, including new ones that are not ignored, and returns the
     /// tree's ID. The user's index is not touched.
     pub fn snapshot(&self) -> io::Result<String> {
-        let root = self.at(Path::new(&self.run(&["rev-parse", "--show-toplevel"])?));
-        let index = PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"])?).join("index");
         let scratch = Scratch::new()?;
         let copy = scratch.0.join("index");
-        // From a copy, Git reads only the files that changed since.
-        match std::fs::copy(&index, &copy) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
+        self.copy_index(&copy)?;
+        self.root()?.record(&copy)
+    }
+
+    /// The top folder.
+    pub(crate) fn root(&self) -> io::Result<Self> {
+        Ok(self.at(Path::new(&self.run(&["rev-parse", "--show-toplevel"])?)))
+    }
+
+    /// Where Git keeps what belongs to this worktree only.
+    pub(crate) fn own_dir(&self) -> io::Result<PathBuf> {
+        Ok(PathBuf::from(
+            self.run(&["rev-parse", "--absolute-git-dir"])?,
+        ))
+    }
+
+    /// From a copy of the index, Git reads only the files that changed since.
+    pub(crate) fn copy_index(&self, to: &Path) -> io::Result<()> {
+        match std::fs::copy(self.own_dir()?.join("index"), to) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
         }
-        root.bytes(&["add", "--all", "--ignore-errors", "--", "."], Some(&copy))?;
-        let tree = root.bytes(&["write-tree"], Some(&copy))?;
+    }
+
+    /// Brings `index` up to date with the files below this folder, and returns its tree.
+    pub(crate) fn record(&self, index: &Path) -> io::Result<String> {
+        self.bytes(&["add", "--all", "--ignore-errors", "--", "."], Some(index))?;
+        self.written(index)
+    }
+
+    pub(crate) fn written(&self, index: &Path) -> io::Result<String> {
+        let tree = self.bytes(&["write-tree"], Some(index))?;
         Ok(String::from_utf8_lossy(&tree).trim().to_owned())
     }
 
@@ -637,7 +650,7 @@ impl Repository {
             .find(|name| self.commit(&format!("refs/heads/{name}")).is_ok())
     }
 
-    fn tree(&self, commit: &str) -> io::Result<String> {
+    pub(crate) fn tree(&self, commit: &str) -> io::Result<String> {
         self.run(&[
             "rev-parse",
             "--verify",
@@ -682,11 +695,24 @@ impl Repository {
     }
 }
 
+/// What Git printed, or why it failed.
+pub(crate) fn outcome(output: Output) -> io::Result<Vec<u8>> {
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    Err(io::Error::other(if error.is_empty() {
+        output.status.to_string()
+    } else {
+        error
+    }))
+}
+
 /// A folder of its own that is removed again.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -709,18 +735,18 @@ impl Drop for Scratch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Change;
 
-    struct Fixture {
+    pub(crate) struct Fixture {
         _folder: Scratch,
-        parent: PathBuf,
-        repository: Repository,
+        pub(crate) parent: PathBuf,
+        pub(crate) repository: Repository,
     }
 
     /// A repository on `main` with `a.txt` in `sub`, opened at `sub`.
-    fn fixture() -> Fixture {
+    pub(crate) fn fixture() -> Fixture {
         let folder = Scratch::new().unwrap();
         let root = folder.0.canonicalize().unwrap();
         let sub = root.join("shop/sub");

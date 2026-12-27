@@ -60,11 +60,15 @@ impl Session {
             && !self.title.is_empty()
             && activity == Activity::Idle
             && !self.queue.goes_on()
+            && self.halfway.is_none()
     }
 
     /// Not while its agent waits for the user, which would end the snooze.
     pub fn can_be_snoozed(&self, activity: Activity) -> bool {
-        !self.archived && !self.title.is_empty() && activity != Activity::NeedsApproval
+        !self.archived
+            && !self.title.is_empty()
+            && activity != Activity::NeedsApproval
+            && self.halfway.is_none()
     }
 
     pub fn archive(&mut self) {
@@ -112,12 +116,14 @@ impl Workspace {
             .filter_map(|session| {
                 let rank = match session.status(activity(&session.id)) {
                     Status::NeedsApproval => 0,
-                    Status::Failed => 1,
-                    Status::Stuck => 2,
-                    Status::AwaitsPush => 3,
-                    Status::Done => 4,
-                    Status::Returned => 5,
-                    Status::PullEnded => 6,
+                    // Nothing goes on there before it is decided.
+                    Status::Halfway => 1,
+                    Status::Failed => 2,
+                    Status::Stuck => 3,
+                    Status::AwaitsPush | Status::Rewound => 4,
+                    Status::Done => 5,
+                    Status::Returned => 6,
+                    Status::PullEnded => 7,
                     Status::Working | Status::Snoozed | Status::Idle => return None,
                 };
                 Some((rank, session))

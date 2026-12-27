@@ -508,6 +508,46 @@ contract! {
         progress: SessionProgress,
         panels: Panels,
         memory: Option<MemorySheet>,
+        /// Takes the place of the message the user was writing.
+        redo: Option<RedoItem>,
+        /// Files were left in between when the session started over.
+        unfinished: Option<Unfinished>,
+    }
+
+    /// Starting over from a message, or undoing that, before it is done.
+    struct RedoItem {
+        id: String,
+        undoes: bool,
+        /// What the message said.
+        text: String,
+        /// The files are taken back too.
+        files: bool,
+        can_files: bool,
+        state: RedoState,
+        /// What that does to the files, at most the first of them.
+        changed: Vec<RedoFile>,
+        /// How many there are.
+        count: u32,
+        /// How many of them go.
+        removed: u32,
+        /// Those left alone because Git ignored them then.
+        kept: u32,
+        /// What becomes of the commits since.
+        commits: Option<String>,
+        /// Why the files cannot be taken back, or nothing came of it.
+        problem: Option<String>,
+    }
+
+    struct Unfinished {
+        /// What to know about it.
+        text: String,
+        /// It is known how all was before.
+        can_undo: bool,
+    }
+
+    struct RedoFile {
+        path: String,
+        change: FileChange,
     }
 
     /// The parts of the window beside the chat that are open.
@@ -579,7 +619,7 @@ contract! {
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum SessionStatus { NeedsApproval, Working, Failed, Stuck, AwaitsPush, Done, Returned, PullEnded, Snoozed, Idle }
+    enum SessionStatus { NeedsApproval, Working, Halfway, Failed, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Idle }
 
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 
@@ -596,7 +636,9 @@ contract! {
     enum WorkStatus { Running, Done, Failed }
 
     enum ChatRow {
-        User { id: u32, text: String, attachments: Vec<AttachmentItem> },
+        User { id: u32, text: String, attachments: Vec<AttachmentItem>, can_redo: bool },
+        /// The user started over here.
+        Redone { id: u32, can_undo: bool },
         /// What the app asked of the agent for the watch.
         Watch { id: u32, text: String },
         Assistant { id: u32, text: String, streaming: bool },
@@ -622,7 +664,17 @@ contract! {
     enum SessionPlace { Folder, NewWorktree, Worktree }
 
     /// What a session that works is at.
-    enum SessionProgress { Agent, Preparing }
+    enum SessionProgress { Agent, Preparing, Rewinding }
+
+    enum RedoState {
+        /// What it does to the files is being found out.
+        Looking,
+        /// As that, but the agent works and is stopped first.
+        StopsFirst,
+        Ready,
+        Blocked,
+        Runs,
+    }
 
     enum FileChange { Added, Modified, Deleted, Renamed }
 
@@ -690,6 +742,18 @@ contract! {
         RemoveQueued { session: String, id: String },
         ResumeQueue { session: String },
         Stop { session: String },
+        /// Prepares to start over from the message of a row.
+        BeginRedo { session: String, row: u32 },
+        SetRedoFiles { session: String, on: bool },
+        /// Also when an undo is prepared.
+        CancelRedo { session: String },
+        /// Goes back and says the text.
+        Redo { session: String, text: String },
+        /// Prepares to undo that.
+        BeginUndo { session: String },
+        Undo { session: String },
+        /// Leaves the files that were left in between as they are.
+        KeepUnfinished { session: String },
         /// Shows or hides the tool calls of a row.
         OpenWork { session: String, row: u32, on: bool },
         /// Shows all or only the ends of what came of a tool call.

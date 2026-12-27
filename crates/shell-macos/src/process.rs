@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::JoinHandle;
 
 use redshift_agent::claude;
 
@@ -46,6 +47,7 @@ pub(crate) struct Process {
     /// Lines written before it started.
     waiting: Vec<String>,
     shared: Arc<Mutex<Shared>>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Process {
@@ -56,7 +58,7 @@ impl Process {
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let theirs = shared.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("agent-process".into())
             .spawn(move || {
                 let reason = run(&spawn, &theirs, &report);
@@ -66,7 +68,13 @@ impl Process {
             lines: None,
             waiting: Vec::new(),
             shared,
+            thread: Some(thread),
         })
+    }
+
+    /// Stops the process. The thread ends when it is gone.
+    pub(crate) fn end(mut self) -> Option<JoinHandle<()>> {
+        self.thread.take()
     }
 
     pub(crate) fn started(&mut self, mut stdin: ChildStdin) {

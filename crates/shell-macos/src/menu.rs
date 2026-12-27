@@ -127,6 +127,7 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             item(&tr!("menu-stop"), sel!(stopSession:), "."),
             item(&tr!("menu-resume-queue"), sel!(resumeQueue:), ""),
             item(&tr!("attach-choose"), sel!(attachFiles:), ""),
+            item(&tr!("rewind-undo-menu"), sel!(undoStartingOver:), ""),
             line(),
             // No keys: these make work public.
             item(&tr!("publish-commit"), sel!(commitChanges:), ""),

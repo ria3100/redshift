@@ -1,0 +1,515 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Starting over from a message, and undoing that once. Until the user sends the message, only
+//! what the composer shows is another; the conversation and the files follow together.
+
+use std::path::{Path, PathBuf};
+
+use redshift_core::id::new_id;
+use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
+use redshift_core::timeline::{Attachment, Item, Notice};
+use redshift_core::workspace::{Activity, Place};
+
+use super::{ChangesScope, State, discard, now, refresh_soon, report_error, with, worktree_of};
+use crate::leftovers;
+use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
+use crate::swift_ui::Action;
+
+/// What the user is about to do instead of sending a new message.
+pub(crate) struct Redo {
+    pub(crate) id: String,
+    pub(crate) purpose: Purpose,
+    /// Take the files back too.
+    pub(crate) files: bool,
+    /// Where they would go, if they can go at all.
+    pub(crate) wanted: Option<Moment>,
+    /// `None` while that is found out.
+    pub(crate) plan: Option<Result<Plan, String>>,
+    /// Tells the answer to the last look from older ones.
+    looks: u64,
+    /// Why nothing came of it.
+    pub(crate) problem: Option<String>,
+    pub(crate) runs: bool,
+    /// Text to go on with when files were read to attach.
+    held: Option<String>,
+}
+
+pub(crate) enum Purpose {
+    Again {
+        /// The position of the message.
+        item: usize,
+        text: String,
+        /// Those of the message that the user was writing.
+        kept: Vec<Attachment>,
+    },
+    Undo,
+}
+
+impl Redo {
+    fn new(purpose: Purpose, wanted: Option<Moment>, files: bool) -> Self {
+        Self {
+            id: new_id(),
+            purpose,
+            files: files && wanted.is_some(),
+            wanted,
+            plan: None,
+            looks: 0,
+            problem: None,
+            runs: false,
+            held: None,
+        }
+    }
+}
+
+/// Whether the last time the session started over can be undone.
+pub(crate) fn can_undo(session: &str) -> bool {
+    with(|state| {
+        let live = state.lives.get(session);
+        live.is_some_and(|live| live.rewind.is_some() && live.redo.is_none())
+    })
+    .unwrap_or_default()
+}
+
+impl State {
+    pub(super) fn perform_rewind(&mut self, action: Action) {
+        match action {
+            Action::BeginRedo { session, row } => {
+                self.begin_redo(&session, usize::try_from(row).unwrap_or_default());
+            }
+            Action::SetRedoFiles { session, on } => {
+                if let Some(redo) = self.redo_mut(&session) {
+                    redo.files = on && redo.wanted.is_some();
+                    redo.problem = None;
+                    self.look_back(&session);
+                }
+            }
+            Action::CancelRedo { session } => {
+                if self.redo_mut(&session).is_some() {
+                    self.leave_redo(&session);
+                }
+            }
+            Action::Redo { session, text } => self.redo(&session, text.trim()),
+            Action::BeginUndo { session } => self.begin_undo(&session),
+            Action::Undo { session } => self.redo(&session, ""),
+            Action::KeepUnfinished { session } => {
+                self.open(&session);
+                if self.is_unfinished(&session)
+                    && let Some(live) = self.lives.get_mut(&session)
+                    && !live.redo.as_ref().is_some_and(|redo| redo.runs)
+                {
+                    live.rewind = None;
+                    let entry = self.workspace.session_mut(&session);
+                    let forgot = match entry.and_then(|entry| entry.halfway.take()) {
+                        Some(Halfway::Unreadable) => self.store.set_rewind_aside(&session),
+                        _ => self.store.remove_rewind(&session),
+                    };
+                    report_error("forget an undo", forgot);
+                    self.leave_redo(&session);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What the user prepares, unless it is being done already.
+    fn redo_mut(&mut self, session: &str) -> Option<&mut Redo> {
+        let redo = self.lives.get_mut(session)?.redo.as_mut();
+        redo.filter(|redo| !redo.runs)
+    }
+
+    pub(super) fn is_rewinding(&self, session: &str) -> bool {
+        let live = self.lives.get(session);
+        live.and_then(|live| live.redo.as_ref())
+            .is_some_and(|redo| redo.runs)
+    }
+
+    /// The app ended while files were being taken back, or they could not be put back.
+    pub(super) fn is_unfinished(&self, session: &str) -> bool {
+        let entry = self.workspace.session(session);
+        entry.is_some_and(|entry| entry.halfway.is_some())
+    }
+
+    /// The agent is not to hear anything now.
+    pub(super) fn is_closed(&self, session: &str) -> bool {
+        self.is_rewinding(session) || self.is_unfinished(session)
+    }
+
+    fn begin_redo(&mut self, session: &str, item: usize) {
+        self.open(session);
+        if self.is_closed(session) {
+            return;
+        }
+        self.leave_redo(session);
+        let has_worktree = self.has_worktree(session);
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        let Some(point) = live.timeline.point(item) else {
+            return;
+        };
+        let wanted = point.moment.clone().filter(|_| has_worktree);
+        let Some(Item::User {
+            text, attachments, ..
+        }) = live.timeline.items().get(item)
+        else {
+            return;
+        };
+        let (text, attachments) = (text.clone(), attachments.clone());
+        let kept = std::mem::replace(&mut live.attachments, attachments);
+        let purpose = Purpose::Again { item, text, kept };
+        live.redo = Some(Redo::new(purpose, wanted, true));
+        self.look_back(session);
+    }
+
+    fn begin_undo(&mut self, session: &str) {
+        self.open(session);
+        if self.is_rewinding(session) {
+            return;
+        }
+        self.leave_redo(session);
+        let has_worktree = self.has_worktree(session);
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        let Some(rewind) = &live.rewind else {
+            return;
+        };
+        let wanted = rewind.moment.clone().filter(|_| has_worktree);
+        live.redo = Some(Redo::new(Purpose::Undo, wanted, rewind.files));
+        self.look_back(session);
+    }
+
+    /// The composer goes back to the message there was.
+    fn leave_redo(&mut self, session: &str) {
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        if let Some(redo) = live.redo.take()
+            && let Purpose::Again { kept, .. } = redo.purpose
+        {
+            let left = std::mem::replace(&mut live.attachments, kept);
+            for file in left {
+                if !live.has_sent(&file.path) {
+                    discard(file);
+                }
+            }
+        }
+    }
+
+    fn has_worktree(&self, session: &str) -> bool {
+        self.workspace
+            .session(session)
+            .is_some_and(|entry| matches!(entry.place, Place::Worktree(_)))
+    }
+
+    fn around(&self, session: &str) -> Around {
+        let root = self
+            .workspace
+            .session(session)
+            .and_then(|entry| worktree_of(&entry.place))
+            .map(|worktree| worktree.root);
+        let shared = root.is_some_and(|root| {
+            self.workspace.sessions.iter().any(|other| {
+                other.id != session
+                    && other.place != Place::NewWorktree
+                    && self
+                        .workspace
+                        .folder_of(other)
+                        .is_some_and(|folder| overlap(&root, folder))
+            })
+        });
+        let live = self.lives.get(session);
+        Around {
+            shared,
+            leftover: leftovers::may_remain(session),
+            pushing: live.is_some_and(|live| live.publish.pushing),
+        }
+    }
+
+    /// Finds out what taking the files back would do now. While the agent works that changes all
+    /// the time, so it is done after the agent was stopped.
+    pub(super) fn look_back(&mut self, session: &str) {
+        let (around, folder) = (self.around(session), self.folder(session));
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        let idle = live.activity() == Activity::Idle;
+        let Some(redo) = live.redo.as_mut().filter(|redo| !redo.runs) else {
+            return;
+        };
+        redo.looks += 1;
+        redo.plan = None;
+        let (Some(folder), Some(wanted)) = (folder, redo.wanted.clone()) else {
+            return;
+        };
+        if !idle || !redo.files {
+            return;
+        }
+        let (id, looks) = (redo.id.clone(), redo.looks);
+        let owner = session.to_owned();
+        rewind::look(folder, wanted, around, move |plan| {
+            with(|state| {
+                if let Some(redo) = state.redo_mut(&owner)
+                    && redo.id == id
+                    && redo.looks == looks
+                {
+                    redo.plan = Some(plan);
+                }
+            });
+            refresh_soon();
+        });
+    }
+
+    /// Does what was prepared: takes the session back and says `text`, or undoes that.
+    pub(super) fn redo(&mut self, session: &str, text: &str) {
+        let is_unfinished = self.is_unfinished(session);
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        let attaches = live.attaching > 0;
+        let says = !text.is_empty() || !live.attachments.is_empty() || attaches;
+        let works = live.activity() != Activity::Idle;
+        let Some(redo) = live.redo.as_mut().filter(|redo| !redo.runs) else {
+            return;
+        };
+        let undoes = matches!(redo.purpose, Purpose::Undo);
+        if !undoes && (!says || is_unfinished) {
+            return;
+        }
+        if !undoes && attaches {
+            redo.held = Some(text.to_owned());
+            return;
+        }
+        let is_ready = !redo.files || works || matches!(redo.plan, Some(Ok(_)));
+        if !is_ready {
+            return;
+        }
+        redo.runs = true;
+        redo.problem = None;
+        let agent = self.halt(session);
+        let Some(job) = self.job(session, agent) else {
+            self.redo_ended(session, Outcome::Refused(tr!("rewind-unrecorded")), "");
+            return;
+        };
+        if let Some(live) = self.lives.get_mut(session) {
+            // Nothing else begins until it is over.
+            live.working_since = Some(now());
+        }
+        let (owner, text) = (session.to_owned(), text.to_owned());
+        rewind::begin(job, move |outcome| {
+            with(|state| state.redo_ended(&owner, outcome, &text));
+            refresh_soon();
+        });
+    }
+
+    /// Stops the agent for good. Returns the thread that waits for its end.
+    fn halt(&mut self, session: &str) -> Option<std::thread::JoinHandle<()>> {
+        self.stir(session);
+        let live = self.lives.get_mut(session)?;
+        if live.preparing.take().is_some() {
+            live.unheard = std::mem::take(&mut live.waiting);
+        }
+        let agent = live.agent.take();
+        self.end_turn(session, Some(Notice::Interrupted), None);
+        agent.and_then(|agent| agent.process.end())
+    }
+
+    fn job(&self, session: &str, agent: Option<std::thread::JoinHandle<()>>) -> Option<Job> {
+        let live = self.lives.get(session)?;
+        let redo = live.redo.as_ref()?;
+        let entry = self.workspace.session(session)?;
+        let files = match &redo.wanted {
+            Some(wanted) if redo.files => Some(Files {
+                wanted: wanted.clone(),
+                around: self.around(session),
+                shown: redo.plan.clone().and_then(Result::ok),
+            }),
+            _ => None,
+        };
+        let (trial, record, undoes) = match &redo.purpose {
+            Purpose::Again { item, .. } => {
+                let at = live.timeline.cut_for(*item);
+                let trial = match &live.timeline.point(*item)?.origin {
+                    Origin::Start => None,
+                    Origin::After(cut) => Some(cut.clone()),
+                };
+                let record = Rewind {
+                    stage: Stage::Begun,
+                    at,
+                    items: live.timeline.items()[at..].to_vec(),
+                    talk: entry.talk(),
+                    moment: None,
+                    files: false,
+                    kept: None,
+                };
+                (trial, record, false)
+            }
+            Purpose::Undo => (None, live.rewind.clone()?, true),
+        };
+        Some(Job {
+            session: session.to_owned(),
+            folder: self.folder(session)?,
+            store: self.store.clone(),
+            agent,
+            trial,
+            files,
+            saves: self.has_worktree(session),
+            undoes,
+            record,
+            old: live.rewind.clone(),
+        })
+    }
+
+    fn redo_ended(&mut self, session: &str, outcome: Outcome, text: &str) {
+        let Some(live) = self.lives.get_mut(session) else {
+            // Deleted meanwhile.
+            report_error("remove a conversation", self.store.remove_session(session));
+            return;
+        };
+        live.working_since = None;
+        let Some(redo) = &mut live.redo else {
+            return;
+        };
+        redo.runs = false;
+        match outcome {
+            Outcome::Differs(plan) => {
+                let was_shown = redo.plan.is_some();
+                redo.plan = Some(Ok(*plan));
+                redo.looks += 1;
+                redo.problem = Some(if was_shown {
+                    tr!("rewind-differs")
+                } else {
+                    tr!("rewind-look-first")
+                });
+            }
+            Outcome::Refused(problem) => {
+                self.look_back(session);
+                if let Some(redo) = self.redo_mut(session) {
+                    redo.problem = Some(problem);
+                }
+            }
+            Outcome::Stuck(record, problem) => {
+                redo.plan = Some(Err(problem));
+                live.rewind = Some(*record);
+                if let Some(entry) = self.workspace.session_mut(session) {
+                    entry.stop_halfway(Halfway::Begun);
+                }
+            }
+            Outcome::Done(record) => self.follow(session, *record, text),
+        }
+        self.read_branches();
+        self.read_publish(session);
+        self.save_workspace();
+    }
+
+    /// The files are there; now the conversation.
+    fn follow(&mut self, session: &str, mut record: Rewind, text: &str) {
+        let (Some(live), Some(entry)) = (
+            self.lives.get_mut(session),
+            self.workspace.session_mut(session),
+        ) else {
+            return;
+        };
+        let Some(redo) = live.redo.take() else {
+            return;
+        };
+        live.epoch += 1;
+        live.unheard.clear();
+        live.before = None;
+        live.opened.rows.retain(|row| *row < record.at);
+        entry.queue.hold();
+        if let Some(watch) = &mut entry.watch {
+            watch.rewind();
+        }
+        let again = match redo.purpose {
+            Purpose::Again { item, kept, .. } => {
+                let origin = live.timeline.point(item).map(|point| point.origin.clone());
+                entry.talk_from(origin.unwrap_or(Origin::Start));
+                let mark = vec![Item::Notice(Notice::Redone)];
+                live.timeline.replace_from(record.at, mark);
+                Some(std::mem::replace(&mut live.attachments, kept))
+            }
+            Purpose::Undo => {
+                live.timeline
+                    .replace_from(record.at, std::mem::take(&mut record.items));
+                entry.set_talk(record.talk.clone());
+                None
+            }
+        };
+        if matches!(self.changes.scope, ChangesScope::Turn { .. }) {
+            self.changes.scope = ChangesScope::Uncommitted;
+        }
+        self.save_items(session);
+        self.save_workspace();
+        // Last: until then the next launch says that this was not finished.
+        if let Some(attachments) = again {
+            record.stage = Stage::Done;
+            report_error("save an undo", self.store.save_rewind(session, &record));
+            if let Some(live) = self.lives.get_mut(session) {
+                live.rewind = Some(record);
+            }
+            self.say_as_user(session, text.to_owned(), attachments);
+        } else {
+            report_error("forget an undo", self.store.remove_rewind(session));
+            if let Some(live) = self.lives.get_mut(session) {
+                live.rewind = None;
+            }
+            if let Some(folder) = self.folder(session) {
+                rewind::release(folder, session.to_owned(), false);
+            }
+        }
+        if let Some(entry) = self.workspace.session_mut(session) {
+            entry.halfway = None;
+        }
+        if self.workspace.selected.as_deref() == Some(session) {
+            self.read_changes();
+        }
+    }
+
+    /// Goes on with what waited for files to be read.
+    pub(super) fn go_on_with_redo(&mut self, session: &str) {
+        if let Some(text) = self.redo_mut(session).and_then(|redo| redo.held.take()) {
+            self.redo(session, &text);
+        }
+    }
+
+    /// What the next message to an idle agent comes after, if that is known for certain.
+    pub(super) fn origin(&self, session: &str) -> Option<Origin> {
+        let live = self.lives.get(session)?;
+        if !live.unheard.is_empty() {
+            return None;
+        }
+        self.workspace.session(session)?.origin()
+    }
+
+    /// The message that began the turn can be started over from.
+    pub(super) fn mark(&mut self, session: &str, moment: Option<Moment>) {
+        if let Some(live) = self.lives.get_mut(session)
+            && let Some((item, origin)) = live.asked.take()
+        {
+            live.timeline.set_point(item, Point { origin, moment });
+        }
+    }
+}
+
+impl super::Live {
+    /// The conversation has the file, or gets it back with an undo.
+    pub(super) fn has_sent(&self, path: &Path) -> bool {
+        let undone = self.rewind.as_ref().map_or(&[][..], |rewind| &rewind.items);
+        sent_files(self.timeline.items().iter().chain(undone)).any(|sent| sent == path)
+    }
+}
+
+pub(super) fn sent_files<'a>(
+    items: impl Iterator<Item = &'a Item>,
+) -> impl Iterator<Item = &'a PathBuf> {
+    items
+        .filter_map(|item| match item {
+            Item::User { attachments, .. } => Some(attachments),
+            _ => None,
+        })
+        .flatten()
+        .map(|file| &file.path)
+}

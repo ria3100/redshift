@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::bot::Skill;
 use crate::id::new_id;
 use crate::queue::Queue;
+use crate::rewind::{Cut, Halfway};
 use crate::watch::{News, Watch};
 
 /// Characters of the first message used as a session's title.
@@ -169,6 +170,13 @@ pub struct Session {
     pub conversation: String,
     /// The agent has saved the conversation, so it is resumed rather than started.
     pub started: bool,
+    /// The conversation begins as a copy of another one up to here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<Cut>,
+    /// The agent's ID of the last message of the last turn; `None` while a turn runs, and when it
+    /// is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
     /// Seconds since 1970.
     pub updated_at: i64,
     /// How the last turn ended, until the user looks at it.
@@ -193,6 +201,9 @@ pub struct Session {
     /// Stays after its pull request is merged or closed, until the user begins another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// Found out at each launch by what is kept to undo that the session started over.
+    #[serde(skip)]
+    pub halfway: Option<Halfway>,
 }
 
 /// Which version of a file a line number is of.
@@ -263,9 +274,13 @@ pub enum Activity {
 pub enum Status {
     NeedsApproval,
     Working,
+    /// It was started over and that was not finished.
+    Halfway,
     Failed,
     /// What the watch found is still there after all tries.
     Stuck,
+    /// The session started over, so the watch waits for the user.
+    Rewound,
     /// The user has to push what was done for the watch.
     AwaitsPush,
     Done,
@@ -284,9 +299,11 @@ impl Session {
         match (activity, self.unseen) {
             (Activity::NeedsApproval, _) => Status::NeedsApproval,
             (Activity::Working, _) => Status::Working,
+            (Activity::Idle, _) if self.halfway.is_some() => Status::Halfway,
             (Activity::Idle, _) if self.snoozed_until.is_some() => Status::Snoozed,
             (Activity::Idle, Some(Outcome::Failed)) => Status::Failed,
             (Activity::Idle, _) if news == Some(News::Stuck) => Status::Stuck,
+            (Activity::Idle, _) if watch.is_some_and(|watch| watch.rewound) => Status::Rewound,
             (Activity::Idle, _) if watch.is_some_and(|watch| watch.awaits_push) => {
                 Status::AwaitsPush
             }
@@ -425,6 +442,8 @@ impl Workspace {
                 place,
                 conversation: new_id(),
                 started: false,
+                cut: None,
+                last: None,
                 updated_at: now,
                 unseen: None,
                 archived: false,
@@ -434,6 +453,7 @@ impl Workspace {
                 comments: Vec::new(),
                 queue: Queue::default(),
                 watch: None,
+                halfway: None,
             };
             let id = session.id.clone();
             self.sessions.insert(0, session);
