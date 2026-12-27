@@ -69,6 +69,7 @@ pub(crate) fn build(
                 COMMAND_SHIFT,
             ),
             item(&tr!("menu-add-project"), sel!(addProject:), "o"),
+            item(&tr!("schedules-menu"), sel!(showSchedules:), ""),
             line(),
             item(&tr!("menu-close-window"), sel!(performClose:), "w"),
         ],

@@ -18,7 +18,10 @@ use objc2_app_kit::{
     NSDatePickerElementFlags, NSDatePickerStyle, NSFont, NSFontWeightRegular, NSMenuItem,
     NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSOperationQueue, NSRange, NSSize, NSString, NSTimeZone, NSTimer};
+use objc2_foundation::{
+    NSDate, NSDateFormatter, NSDateFormatterStyle, NSOperationQueue, NSRange, NSSize, NSString,
+    NSTimeZone, NSTimer,
+};
 
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
@@ -155,6 +158,31 @@ fn date(seconds: i64) -> Retained<NSDate> {
 pub(crate) fn time_offset(at: i64) -> i64 {
     let offset = NSTimeZone::localTimeZone().secondsFromGMTForDate(&date(at));
     i64::try_from(offset).unwrap_or_default()
+}
+
+/// As [`time_offset`], in the time zone with this name; as here if macOS does not know it.
+pub(crate) fn time_offset_in(zone: &str, at: i64) -> i64 {
+    let Some(zone) = NSTimeZone::timeZoneWithName(&NSString::from_str(zone)) else {
+        return time_offset(at);
+    };
+    i64::try_from(zone.secondsFromGMTForDate(&date(at))).unwrap_or_default()
+}
+
+/// The name of the time zone that the Mac is in now.
+pub(crate) fn time_zone() -> String {
+    // Without this, a change while the app runs is not seen.
+    NSTimeZone::resetSystemTimeZone();
+    NSTimeZone::localTimeZone().name().to_string()
+}
+
+/// A day and time in the user's format.
+pub(crate) fn short_time(at: i64) -> String {
+    NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
+        &date(at),
+        NSDateFormatterStyle::ShortStyle,
+        NSDateFormatterStyle::ShortStyle,
+    )
+    .to_string()
 }
 
 /// Asks before something irreversible: Return and Esc cancel, and the button that goes on has no

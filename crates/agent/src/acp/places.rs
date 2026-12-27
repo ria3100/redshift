@@ -107,9 +107,13 @@ impl Places {
     /// Whether the agent could edit such a file as one of its own folder.
     pub(super) fn has_locked_within(&self) -> bool {
         let folder = self.folder.as_ref().unwrap_or(&self.host.folder);
-        let meets = |locked: &PathBuf| is_within(locked, folder) || is_within(folder, locked);
-        self.locked.iter().any(meets)
+        self.locked.iter().any(|locked| meets(locked, folder))
     }
+}
+
+/// Whether one of the two folders is in the other.
+pub fn meets(one: &Path, other: &Path) -> bool {
+    is_within(one, other) || is_within(other, one)
 }
 
 /// Whatever the case: most volumes do not tell it apart.

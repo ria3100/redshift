@@ -16,6 +16,7 @@ use redshift_agent::{Agent, BotLaunch, Memo};
 use redshift_core::bot::{SKILLS, Soul, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
+use redshift_core::schedule::{BotRef, Schedule};
 use redshift_core::store::Store;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
@@ -110,14 +111,19 @@ impl Sheet {
     }
 
     fn copy(&self) -> Bot {
-        Bot {
-            id: self.folder.clone(),
-            name: self.read.name.clone(),
-            instructions: self.read.text().to_owned(),
-            symbol: self.look.symbol.clone(),
-            tint: self.look.tint,
-            skills: self.read.skills.clone(),
-        }
+        copy_of(&self.folder, &self.read, &self.look)
+    }
+}
+
+/// What a session keeps of a project's bot.
+pub(super) fn copy_of(folder: &str, read: &Read, look: &Look) -> Bot {
+    Bot {
+        id: folder.to_owned(),
+        name: read.name.clone(),
+        instructions: read.text().to_owned(),
+        symbol: look.symbol.clone(),
+        tint: look.tint,
+        skills: read.skills.clone(),
     }
 }
 
@@ -252,6 +258,14 @@ pub(super) fn delete(project: Option<&str>, bot: &str) {
         }
         None => tr!("dialog-delete-bot-message"),
     };
+    let is_its = |schedule: &Schedule| match (&schedule.plan.bot, project) {
+        (BotRef::Own(folder), None) => folder == bot,
+        (BotRef::Project(folder), Some(project)) => {
+            folder == bot && schedule.plan.project == project
+        }
+        _ => false,
+    };
+    let message = with_schedules(message, is_its);
     let sure = confirm(
         mtm,
         &tr!("dialog-delete-bot-title", folder = visible(bot)),
@@ -281,8 +295,17 @@ pub(super) fn delete(project: Option<&str>, bot: &str) {
             }
             None => state.workspace.remove_bot(bot),
         }
+        state.drop_schedules(is_its);
         state.read_bots();
     });
+}
+
+/// Adds to a question how many schedules go too.
+pub(super) fn with_schedules(message: String, goes: impl Fn(&Schedule) -> bool) -> String {
+    match with(|state| state.count_schedules(goes)).unwrap_or_default() {
+        0 => message,
+        count => format!("{message}\n\n{}", tr!("schedules-go-too", count = count)),
+    }
 }
 
 /// Reads a bot, then shows or uses it.
@@ -379,7 +402,11 @@ impl State {
                     && let Some(project) = shown.project.clone()
                 {
                     self.agree(&project, &shown.folder, &shown.read);
-                    self.begin_with(&project, &shown);
+                    if shown.purpose == BotSheetPurpose::AgreeForSchedule {
+                        self.show_schedules(None);
+                    } else {
+                        self.begin_with(&project, &shown);
+                    }
                 }
             }
             Action::CloseBotSheet { sheet } => {
@@ -415,6 +442,15 @@ impl State {
                 self.bots.memory.take_if(|shown| shown.id == sheet);
             }
             _ => {}
+        }
+    }
+
+    /// Shows the files of a project's bot.
+    pub(super) fn review(&mut self, project: String, folder: String, purpose: BotSheetPurpose) {
+        if let Some(home) = self.home(Some(&project)) {
+            read(home, folder.clone(), move |state, read| {
+                state.show_bot(purpose, Some(project), folder, read);
+            });
         }
     }
 

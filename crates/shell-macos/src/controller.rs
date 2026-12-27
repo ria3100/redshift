@@ -15,6 +15,7 @@ pub(crate) mod limit;
 pub(crate) mod operation;
 mod removal;
 pub(crate) mod rewind;
+pub(crate) mod schedule;
 mod usage;
 pub(crate) mod watch;
 
@@ -56,6 +57,7 @@ use self::bots::Bots;
 use self::operation::Operations;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
+use self::schedule::Scheduling;
 use self::usage::Allowances;
 use self::watch::Watching;
 use crate::agent::{Heard, Prompt, Running, explain};
@@ -69,9 +71,9 @@ use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
-    AgentMode, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot,
-    SidebarSnapshot, SnoozeUntil,
+    ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, CompletionList,
+    Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot, SidebarSnapshot,
+    SnoozeUntil,
 };
 use crate::swift_ui::{
     Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_settings_view,
@@ -257,6 +259,7 @@ struct State {
     clock: u64,
     operations: Operations,
     removals: Vec<Removal>,
+    scheduling: Scheduling,
     screens: Option<Screens>,
     settings: Option<SettingsScreen>,
 }
@@ -336,6 +339,7 @@ pub(crate) fn load() {
         session.limit = session.limit.and_then(Limit::restored);
     }
     let agents = Agents::load(&store);
+    let scheduling = Scheduling::load(&store, &mut workspace);
     let mut state = State {
         store,
         workspace,
@@ -356,6 +360,7 @@ pub(crate) fn load() {
         clock: 0,
         operations: Operations::default(),
         removals: Vec::new(),
+        scheduling,
         screens: None,
         settings: None,
     };
@@ -370,6 +375,8 @@ pub(crate) fn load() {
     STATE.set(Some(state));
     watch_pull();
     watch::start();
+    schedule::start();
+    schedule::tell_if_lost();
 }
 
 /// Keeps looking at the selected session's pull request while it is open and the app is in front.
@@ -499,6 +506,7 @@ pub(crate) fn activated() {
         state.read_bots();
         state.check_agents_to_set_up();
         state.look_at_usage(usage::STALE);
+        state.examine_schedules();
         if let Some(selected) = state.workspace.selected.clone() {
             state.publish_of = Some(selected.clone());
             state.read_publish(&selected);
@@ -557,6 +565,7 @@ pub(crate) fn shut_down() {
     crate::rewind::settle();
     crate::check::end_all();
     with(|state| {
+        state.interrupt_runs();
         let ids: Vec<String> = state.lives.keys().cloned().collect();
         for id in ids {
             // Not stopped by the user: the watch goes on at the next start.
@@ -651,6 +660,11 @@ pub(crate) fn perform(action: Action) {
             session,
             until: SnoozeUntil::Choose,
         } => attention::snooze_until_chosen(&session),
+        action @ (Action::DeleteSchedule { .. }
+        | Action::TidySchedule { .. }
+        | Action::ReviewScheduledBot { .. }) => {
+            schedule::perform(action);
+        }
         Action::DeleteBot { project, bot } => bots::delete(project.as_deref(), &bot),
         Action::RevealBot { project, bot } => bots::reveal(project.as_deref(), &bot),
         Action::RevealProject { project } => {
@@ -695,6 +709,7 @@ pub(crate) fn perform(action: Action) {
         }
     }
     with(|state| {
+        state.end_left_runs();
         state.read_branches();
         state.save_workspace();
         state.follow_selection();
@@ -785,13 +800,7 @@ impl State {
                 }
             }
             Action::SetMode { session, mode } => {
-                let mode = match mode {
-                    AgentMode::Ask => Mode::Ask,
-                    AgentMode::AcceptEdits => Mode::AcceptEdits,
-                    AgentMode::Auto => Mode::Auto,
-                    AgentMode::Full => Mode::Full,
-                };
-                self.set_mode(&session, mode);
+                self.set_mode(&session, mode.into());
             }
             _ => {}
         }
@@ -884,6 +893,11 @@ impl State {
             | Action::SetAutoPush { .. }
             | Action::DeclineWatch { .. }
             | Action::SetDrafting { .. }) => self.perform_watch(action),
+            action @ (Action::ShowSchedules { .. }
+            | Action::CloseSchedules { .. }
+            | Action::SaveSchedule { .. }
+            | Action::SetScheduleOn { .. }
+            | Action::RunSchedule { .. }) => self.perform_schedule(action),
             action @ (Action::BeginRedo { .. }
             | Action::SetRedoFiles { .. }
             | Action::CancelRedo { .. }
@@ -1698,6 +1712,7 @@ impl State {
                 .folder_of(entry)
                 .ok_or_else(gone)?
                 .to_path_buf(),
+            is_scheduled: entry.schedule.is_some(),
             worktree_for: first.filter(|_| entry.place == Place::NewWorktree),
             setup: project.setup.clone(),
             port,
@@ -2106,6 +2121,7 @@ impl State {
             });
         }
         self.settle_limit(session, outcome);
+        self.end_run(session, outcome, since);
         let is_told = self.end_watch_turn(session, outcome);
         let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session) {
@@ -2264,6 +2280,7 @@ impl State {
         for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
             item.operation = self.operation_mark(&item.id);
         }
+        sidebar.schedule_trouble = self.has_schedule_trouble();
         sidebar
     }
 
@@ -2292,6 +2309,7 @@ impl State {
             }
         }
         chat.commands = self.command_sheet();
+        chat.schedules = self.schedule_sheet();
         chat.insertion = self.insertion();
         chat
     }
@@ -2359,6 +2377,7 @@ fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
         panels: new.panels.clone(),
         memory: new.memory.clone(),
         commands: new.commands.clone(),
+        schedules: new.schedules.clone(),
         insertion: new.insertion.clone(),
         ..*new
     }
@@ -2457,6 +2476,7 @@ mod tests {
             },
             memory: None,
             commands: None,
+            schedules: None,
             insertion: None,
             redo: None,
             unfinished: None,

@@ -99,7 +99,7 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - `core/limit.rs` decides what follows, without a clock or sending anything. The session goes on 60 s after the reset if the user booked that, or without being asked if the setting is on. If it is refused again without having done anything, it tries at the new reset, or after 5 and then 15 minutes, and stops after three tries. A limit after new work is a new one.
 - `controller/limit.rs` looks at the clock at least every minute, so that sleep and a clock that is set only move the time. One session goes on at a time, 15 s apart. That it does is saved before the message is sent, and if it cannot be saved nothing is sent. After a restart, what was booked asks the user again, and what had been sent is not sent again.
 - What the user says ends a booking, and so do starting over, undoing and archiving. A snooze, or another model, effort or mode, leaves it; the new choice counts when the session goes on. The queue is on hold meanwhile and goes on after the resumed turn if the limit had stopped it. The watch begins nothing before the reset or while a session is booked; a turn of its own that a limit stopped is not counted as a try, and the watch asks again itself after the reset, also after a restart.
-- The message to go on is an `Item::Watch` with `resumes`, since earlier versions read no other kind of item.
+- The message to go on is an `Item::Watch` with `resumes`, and that of a schedule one with `scheduled`, since earlier versions read no other kind of item.
 
 ## Attention
 
@@ -136,6 +136,19 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - `gh pr view` tells of the pull request. When it fails (not installed, offline, not a GitHub remote), what was known of the same branch stays, and creating a pull request is offered only after GitHub has answered. A report on a folder or branch the session has left is dropped.
 - The agent may switch branches, as with `gh pr checkout`, so everything is judged by the branch that is checked out. It is compared with the base of its pull request, or else with what the worktree was made from if it is still that branch, or else with the main branch. The app never fetches: while the base here is older than the one on GitHub, changes merged from it can show as the branch's own.
 - A push goes to a branch of the same name, or for a pull request of a fork to the address and name that `gh pr checkout` set. If the branch follows one of another name, other than the main one, nothing is pushed and the alert says why.
+
+## Schedules
+
+- A bot can work at times the user chose: every hour, every day, on weekdays or every week, and by hand. A schedule has a bot, a project, an instruction, an agent and a mode, which is never full access. All are in `schedules.json`, on this Mac only; nothing about them is written to or read from a repository. `core/schedule.rs` decides about times and what came of a run and is given the time; `controller/schedule.rs` looks at the clock every 30 s while the app runs.
+- Times are those of the clock on the wall where the Mac is. Times that passed during sleep or while the app was closed count as one. After sleep nothing begins for 15 s. In another time zone the next time is that of the new one.
+- Each run is a new session with a worktree of its own; it takes neither the selection nor the focus. A project without a commit has no worktrees, so nothing runs there. The run is saved before the agent hears anything, so a crash does not begin it again.
+- While the last run goes on or waits for the user, the next is skipped and counted. At most two runs work at the same time, without those that wait for the user. After three failures in a row the schedule is turned off. How a turn's end counts is decided in one place (`ending_of`).
+- A run that ends at a usage limit is no failure. If its session goes on by itself after the reset, by the user's booking or the setting, the run goes on until that turn ends, and the next one is skipped meanwhile. Otherwise it ends as stopped at the limit; if the user has the session go on later, that is no run.
+- An agent that reached its limit, in any session, begins nothing by the clock until 60 s after the reset. The time that has come waits, with the reason shown, and then it goes by the usual order and number; runs that are due to go on after the limit take their places first. What the agent said last counts, and a turn that began later and went well ends it. It is kept in `schedules.json`, so it holds after a restart. The user can begin a run at any time.
+- After a restart a run that waited for the reset is over, stopped at the limit, and its session asks whether to resume. An answer that never comes would otherwise keep the schedule from running.
+- What keeps a schedule from running is found out when it is due, when the app comes to the front, and when the user looks at the schedules: no bot, project, folder or commit, an agent that is not ready, a project's bot whose files were not agreed to as they are now, a bot's files where the agent would work by itself, or 30 worktrees of its sessions. The user is told once, and the time that has come waits.
+- The user can delete the sessions of a schedule that have no changes left: at rest, not selected, already looked at since the last turn or since the app cut it off (a report may be nowhere but in the conversation), not stopped at a usage limit or waiting for its reset, no changes that are not committed and no commit without a branch. They go one by one as any session that is deleted.
+- A kind of trigger that this version does not know is kept as it was saved and does not run.
 
 ## Watching a pull request
 

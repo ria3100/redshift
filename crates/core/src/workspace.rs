@@ -204,6 +204,9 @@ pub struct Session {
     pub updated_at: i64,
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
+    /// The app ended while a schedule's run went on there, and the user has not looked since.
+    #[serde(default)]
+    pub cut_off: bool,
     #[serde(default)]
     pub archived: bool,
     /// Seconds since 1970.
@@ -236,6 +239,9 @@ pub struct Session {
     /// An operation failed since the user looked.
     #[serde(skip)]
     pub operation_failed: bool,
+    /// The schedule that began it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
 }
 
 /// Which version of a file a line number is of.
@@ -329,6 +335,41 @@ pub enum Status {
 }
 
 impl Session {
+    /// One that nothing was said in yet, in the project's folder.
+    pub(crate) fn new(project: &str, agent: &AgentId, now: i64) -> Self {
+        Self {
+            id: new_id(),
+            project: project.to_owned(),
+            title: String::new(),
+            agent: agent.clone(),
+            bot: None,
+            project_bot: None,
+            model: None,
+            effort: None,
+            mode: Mode::default(),
+            place: Place::Folder,
+            conversation: agent.new_conversation(),
+            started: false,
+            cut: None,
+            last: None,
+            updated_at: now,
+            unseen: None,
+            cut_off: false,
+            archived: false,
+            snoozed_until: None,
+            returned: false,
+            kept_after: None,
+            comments: Vec::new(),
+            queue: Queue::default(),
+            watch: None,
+            limit: None,
+            halfway: None,
+            port: None,
+            operation_failed: false,
+            schedule: None,
+        }
+    }
+
     pub fn status(&self, activity: Activity) -> Status {
         let watch = self.watch.as_ref().filter(|_| !self.archived);
         let news = watch.and_then(|watch| watch.news);
@@ -448,7 +489,8 @@ impl Workspace {
     }
 
     /// Selects a new session in `project`, or one there that nothing was said in yet, with the agent,
-    /// model and mode of the project's latest session. Without one it has `agent`. Returns its ID.
+    /// model and mode of the project's latest session that the user began. Without one it has
+    /// `agent`. Returns its ID.
     pub fn new_session(
         &mut self,
         project: &str,
@@ -474,36 +516,16 @@ impl Workspace {
         } else {
             let latest = self
                 .sessions_of(project)
-                .find(|session| session.agent.is_known());
+                .find(|session| session.agent.is_known() && session.schedule.is_none());
             let agent = latest.map_or(agent, |session| &session.agent).clone();
             let session = Session {
-                id: new_id(),
-                project: project.to_owned(),
-                title: String::new(),
                 bot,
                 project_bot,
                 model: latest.and_then(|session| session.model.clone()),
                 effort: latest.and_then(|session| session.effort.clone()),
                 mode: latest.map_or_default(|session| session.mode),
                 place,
-                conversation: agent.new_conversation(),
-                agent,
-                started: false,
-                cut: None,
-                last: None,
-                updated_at: now,
-                unseen: None,
-                archived: false,
-                snoozed_until: None,
-                returned: false,
-                kept_after: None,
-                comments: Vec::new(),
-                queue: Queue::default(),
-                watch: None,
-                limit: None,
-                halfway: None,
-                port: None,
-                operation_failed: false,
+                ..Session::new(project, &agent, now)
             };
             let id = session.id.clone();
             self.sessions.insert(0, session);

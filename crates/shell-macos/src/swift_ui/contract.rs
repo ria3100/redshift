@@ -327,6 +327,8 @@ contract! {
         project: Option<String>,
         bot_sheet: Option<BotSheet>,
         bot_saved: Option<BotSaved>,
+        /// Something keeps a schedule from running.
+        schedule_trouble: bool,
         projects: Vec<ProjectItem>,
         /// The sessions the user has something to do about, by ID; they are in `projects` too.
         attention: Vec<String>,
@@ -524,6 +526,123 @@ contract! {
         operations: Vec<OperationDraft>,
     }
 
+    /// Bots that work by themselves, for the user to look at and edit.
+    struct ScheduleSheet {
+        id: String,
+        /// Only those of this bot are listed; it is one of the user's own without `only_project`.
+        only_project: Option<String>,
+        only_bot: Option<String>,
+        /// The project a new one is for at first.
+        project: Option<String>,
+        items: Vec<ScheduleItem>,
+        projects: Vec<ScheduleProject>,
+        agents: Vec<ScheduleAgent>,
+        default_agent: String,
+        /// Those saved before could not be read.
+        is_lost: bool,
+        saved: Option<ScheduleSaved>,
+    }
+
+    struct ScheduleItem {
+        id: String,
+        bot: BotItem,
+        /// The bot comes with the project's repository.
+        is_of_project: bool,
+        project: String,
+        /// `None` if the project is gone.
+        project_name: Option<String>,
+        instruction: String,
+        trigger: ScheduleTrigger,
+        agent: String,
+        agent_name: String,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: AgentMode,
+        on: bool,
+        /// Seconds since 1970.
+        next: Option<f64>,
+        /// Its time has come, and it has not begun yet.
+        is_owed: bool,
+        /// Why it cannot run.
+        problem: Option<String>,
+        /// Its time has come, but its agent is at the usage limit until then, in seconds since 1970.
+        limit_resets_at: Option<f64>,
+        /// The user can agree to the bot's files.
+        can_review: bool,
+        /// Its sessions that have a worktree.
+        worktrees: u32,
+        /// There are too many of them.
+        can_tidy: bool,
+        /// Its last run goes on.
+        is_busy: bool,
+        /// Newest first.
+        runs: Vec<ScheduleRun>,
+    }
+
+    struct ScheduleRun {
+        /// Seconds since 1970.
+        at: f64,
+        by_hand: bool,
+        /// `None` if there is none any more.
+        session: Option<String>,
+        result: RunResult,
+        /// How often in a row it was skipped.
+        times: u32,
+    }
+
+    struct ScheduleProject {
+        id: String,
+        name: String,
+        /// Why no bot can work there by itself.
+        problem: Option<String>,
+        bots: Vec<ScheduleBot>,
+        /// The agents that would not work in the automatic mode there.
+        refuses_auto: Vec<String>,
+    }
+
+    struct ScheduleBot {
+        is_of_project: bool,
+        bot: BotItem,
+    }
+
+    struct ScheduleAgent {
+        id: String,
+        name: String,
+        /// What it needs before it can be used.
+        problem: Option<String>,
+        models: Vec<ModelItem>,
+        efforts: Vec<ScheduleEfforts>,
+        modes: Vec<AgentMode>,
+    }
+
+    /// How much an agent can think with a model; `None` is its default one.
+    struct ScheduleEfforts {
+        model: Option<String>,
+        efforts: Vec<EffortItem>,
+    }
+
+    /// What the user wrote about a schedule; a new one without `schedule`.
+    struct ScheduleDraft {
+        id: String,
+        schedule: Option<String>,
+        bot: String,
+        is_of_project: bool,
+        project: String,
+        instruction: String,
+        trigger: ScheduleTrigger,
+        agent: String,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: AgentMode,
+    }
+
+    /// What came of saving a draft.
+    struct ScheduleSaved {
+        id: String,
+        draft: String,
+        problem: Option<String>,
+    }
+
     struct OperationDraft {
         id: String,
         name: String,
@@ -674,6 +793,7 @@ contract! {
         panels: Panels,
         memory: Option<MemorySheet>,
         commands: Option<CommandSheet>,
+        schedules: Option<ScheduleSheet>,
         insertion: Option<Insertion>,
         /// Takes the place of the message the user was writing.
         redo: Option<RedoItem>,
@@ -782,6 +902,8 @@ contract! {
         Agree,
         /// As before, because they have changed since the user agreed.
         AgreeAgain,
+        /// The bot is to work by itself, so no session begins with it now.
+        AgreeForSchedule,
         Edit,
     }
 
@@ -815,6 +937,30 @@ contract! {
         GaveUp,
     }
 
+    /// Times of day are in minutes since midnight, days of the week count from Monday.
+    enum ScheduleTrigger {
+        Hourly { minute: u32 },
+        Daily { at: u32 },
+        Weekdays { at: u32 },
+        Weekly { day: u32, at: u32 },
+        /// Of a later version.
+        Unknown {},
+    }
+
+    enum RunResult {
+        Running,
+        Waits,
+        /// It goes on by itself when the usage limit is reset.
+        Booked,
+        Done,
+        Failed,
+        Stopped,
+        Interrupted,
+        /// At the usage limit.
+        Limited,
+        Skipped,
+    }
+
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 
     enum SnoozeUntil { Hour, Tomorrow, NextWeek, Choose }
@@ -840,6 +986,8 @@ contract! {
         Redone { id: u32, can_undo: bool },
         /// What the app asked of the agent for the watch, or to go on after a usage limit.
         Watch { id: u32, text: String, resumes: bool },
+        /// What a schedule asked of the agent.
+        Schedule { id: u32, text: String },
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
@@ -976,6 +1124,18 @@ contract! {
         SetMode { session: String, mode: AgentMode },
         /// Before the session begins.
         SetPlace { session: String, in_folder: bool },
+        /// Shows all schedules, or those of a bot, which is one of the user's own without `project`.
+        ShowSchedules { project: Option<String>, bot: Option<String> },
+        CloseSchedules { sheet: String },
+        SaveSchedule { draft: ScheduleDraft },
+        SetScheduleOn { schedule: String, on: bool },
+        /// Now, whether it is on or not.
+        RunSchedule { schedule: String },
+        DeleteSchedule { schedule: String },
+        /// Deletes its sessions that were seen and have no changes left.
+        TidySchedule { schedule: String },
+        /// Shows the files of its bot, to agree to them.
+        ReviewScheduledBot { schedule: String },
         /// Shows the commands of a project to edit.
         EditCommands { project: String },
         SaveCommands { sheet: String, setup: String, cleanup: String, operations: Vec<OperationDraft> },

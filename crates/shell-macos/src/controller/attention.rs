@@ -51,6 +51,7 @@ pub(crate) fn can_snooze(session: &str) -> bool {
 /// Whether what a notification says is still so.
 pub(crate) fn is_notified(session: &str) -> bool {
     with(|state| state.notified.contains(session)).unwrap_or_default()
+        || super::schedule::is_notified(session)
 }
 
 /// Asks the user for the time.

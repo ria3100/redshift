@@ -24,6 +24,7 @@ use redshift_core::workspace::Mode;
 use serde_json::{Map, Value, json};
 
 pub(crate) use self::call::Call;
+pub use self::places::meets;
 use self::places::{Places, Verdict};
 use crate::mcp;
 use crate::{

@@ -125,6 +125,7 @@ pub(crate) fn sidebar(
         project: project.map(|project| project.id.clone()),
         bot_sheet: bots.sheet.as_ref().map(Sheet::item),
         bot_saved: bots.saved.clone(),
+        schedule_trouble: false,
         projects: workspace
             .projects
             .iter()
@@ -282,6 +283,7 @@ pub(crate) fn chat(
         panels,
         memory: bots.memory.as_ref().map(Remembered::item),
         commands: None,
+        schedules: None,
         insertion: None,
         redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
         unfinished: session
@@ -464,14 +466,25 @@ fn comment_item(comment: &Comment) -> CommentItem {
 }
 
 /// The name under which an unknown one was saved is all there is of it.
-fn agent_name(id: &AgentId) -> String {
+pub(crate) fn agent_name(id: &AgentId) -> String {
     redshift_agent::agent(id).map_or_else(
         || visible(&String::from(id.clone())).into_owned(),
         |agent| agent.name().to_owned(),
     )
 }
 
-fn agent_mode(mode: Mode) -> AgentMode {
+impl From<AgentMode> for Mode {
+    fn from(mode: AgentMode) -> Self {
+        match mode {
+            AgentMode::Ask => Self::Ask,
+            AgentMode::AcceptEdits => Self::AcceptEdits,
+            AgentMode::Auto => Self::Auto,
+            AgentMode::Full => Self::Full,
+        }
+    }
+}
+
+pub(crate) fn agent_mode(mode: Mode) -> AgentMode {
     match mode {
         Mode::Ask => AgentMode::Ask,
         Mode::AcceptEdits => AgentMode::AcceptEdits,
@@ -695,6 +708,10 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             text: (*text).to_owned(),
             attachments: attachments.iter().map(attachment).collect(),
             can_redo: *has_point,
+        },
+        Row::Schedule { id, text } => ChatRow::Schedule {
+            id: count(*id),
+            text: visible(text).into_owned(),
         },
         Row::Watch { id, text, resumes } => ChatRow::Watch {
             id: count(*id),
@@ -1119,7 +1136,7 @@ pub(crate) fn with_tilde(path: &Path) -> String {
     }
 }
 
-fn count(n: usize) -> u32 {
+pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 

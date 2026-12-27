@@ -66,7 +66,7 @@ struct SidebarScreen: View {
             BotEditor(draft: draft, model: model) { rust.send($0) }
         }
         .sheet(item: agreement) { sheet in
-            BotAgreement(sheet: sheet, project: model.project?.name ?? "") { rust.send($0) }
+            BotAgreement(sheet: sheet, project: model.snapshot.projects.first { $0.id == sheet.project }?.name ?? "") { rust.send($0) }
         }
         .onChange(of: model.snapshot.botSheet?.id) {
             guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }
@@ -106,12 +106,22 @@ struct SidebarScreen: View {
             HStack {
                 heading(L10n.botsTitle)
                 Spacer()
+                schedules
                 IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: botCellMin), spacing: Spacing.small)], spacing: Spacing.small) {
                 ForEach(model.snapshot.bots, id: \.id) { cell($0) }
             }
         }
+    }
+
+    private var schedules: some View {
+        let hasTrouble = model.snapshot.scheduleTrouble
+        let label = hasTrouble ? L10n.schedulesOpenTrouble : L10n.schedulesTitle
+        return IconButton(label, symbol: hasTrouble ? "clock.badge.exclamationmark" : "clock") {
+            rust.send(.showSchedules(project: nil, bot: nil))
+        }
+        .disabled(model.snapshot.projects.isEmpty)
     }
 
     private func cell(_ entry: BotEntry) -> some View {
@@ -128,6 +138,7 @@ struct SidebarScreen: View {
             if entry.problem == nil {
                 Button(L10n.botsEdit) { rust.send(.editBot(project: project, bot: bot)) }
                 Button(L10n.botsMemory) { rust.send(.showMemory(project: project, bot: bot)) }
+                Button(L10n.schedulesOfBot) { rust.send(.showSchedules(project: project, bot: bot)) }
             }
             Button(L10n.botsReveal) { rust.send(.revealBot(project: project, bot: bot)) }
             if entry.problem == nil {

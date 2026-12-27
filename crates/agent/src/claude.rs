@@ -90,6 +90,7 @@ impl Agent for ClaudeCode {
             modes: &Mode::ALL,
             edits_stay: false,
             instructions: true,
+            auto_needs_bot_apart: false,
             memory: true,
         }
     }

@@ -57,6 +57,7 @@ impl Agent for Antigravity {
             modes: &Mode::ALL,
             edits_stay: true,
             instructions: true,
+            auto_needs_bot_apart: true,
             memory: true,
         }
     }

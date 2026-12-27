@@ -183,8 +183,13 @@ impl Limit {
     }
 
     fn can_go_on_at(&self) -> i64 {
-        self.resets_at.saturating_add(MARGIN)
+        can_go_on_at(self.resets_at)
     }
+}
+
+/// When an agent whose allowance is reset at `resets_at` is asked again.
+pub(crate) fn can_go_on_at(resets_at: i64) -> i64 {
+    resets_at.saturating_add(MARGIN)
 }
 
 #[cfg(test)]

@@ -372,6 +372,7 @@ impl State {
         live.timeline.push(Item::Watch {
             text,
             resumes: false,
+            scheduled: false,
         });
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();

@@ -177,6 +177,12 @@ define_class!(
             controller::perform(Action::NewSession { project: None, bot: None, in_folder: true });
         }
 
+        #[unsafe(method(showSchedules:))]
+        fn show_schedules(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            controller::perform(Action::ShowSchedules { project: None, bot: None });
+        }
+
         #[unsafe(method(addProject:))]
         fn add_project(&self, _sender: Option<&AnyObject>) {
             show_window();
@@ -375,7 +381,10 @@ define_class!(
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             let action = item.action();
             let selected = controller::selected_session();
-            if action == Some(sel!(newSession:)) || action == Some(sel!(newSessionInFolder:)) {
+            if action == Some(sel!(newSession:))
+                || action == Some(sel!(newSessionInFolder:))
+                || action == Some(sel!(showSchedules:))
+            {
                 controller::has_projects()
             } else if action == Some(sel!(nextWaiting:)) {
                 controller::others_wait()
@@ -697,7 +706,14 @@ pub(crate) fn open_session(session: String) {
         NSApplication::sharedApplication(mtm).activate();
     }
     show_window();
-    controller::perform(Action::SelectSession { session });
+    controller::perform(if controller::schedule::is_notification(&session) {
+        Action::ShowSchedules {
+            project: None,
+            bot: None,
+        }
+    } else {
+        Action::SelectSession { session }
+    });
 }
 
 pub(crate) fn toggle_sidebar() {

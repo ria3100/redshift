@@ -161,11 +161,12 @@ private struct RemarkRow: View {
     }
 }
 
-/// What the app asked of the agent, for the watch or after a usage limit. It is not the user's, so
-/// it is no bubble.
-struct WatchRow: View {
+/// What the app asked of the agent, as for the watch or after a usage limit. It is not the user's,
+/// so it is no bubble.
+struct RequestRow: View {
+    let title: String
+    let symbol: String
     let text: String
-    let resumes: Bool
     let stay: () -> Void
     @State private var isOpen = false
 
@@ -176,8 +177,8 @@ struct WatchRow: View {
                 isOpen.toggle()
             } label: {
                 HStack(spacing: Spacing.standard) {
-                    Image(systemName: resumes ? "play.circle" : "eye").accessibilityHidden(true)
-                    Text(resumes ? L10n.limitRowResumed : L10n.watchRow)
+                    Image(systemName: symbol).accessibilityHidden(true)
+                    Text(title)
                     Image(systemName: "chevron.right")
                         .font(TextRole.caption.font(.semibold))
                         .rotationEffect(.degrees(isOpen ? 90 : 0))

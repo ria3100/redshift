@@ -90,6 +90,7 @@ impl Session {
     /// The user saw it, so nothing in it is new.
     pub fn settle(&mut self) {
         self.unseen = None;
+        self.cut_off = false;
         self.returned = false;
         self.operation_failed = false;
         if let Some(watch) = &mut self.watch {

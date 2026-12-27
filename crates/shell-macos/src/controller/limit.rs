@@ -100,6 +100,7 @@ impl State {
         };
         // One that goes on by itself needs nobody.
         let outcome = (!goes_on).then_some(Outcome::Failed);
+        self.limit_run(session, resets_at);
         self.end_turn(session, Some(notice), outcome);
         self.await_times();
     }
@@ -209,6 +210,7 @@ impl State {
             live.timeline.push(Item::Watch {
                 text: RESUME.to_owned(),
                 resumes: true,
+                scheduled: false,
             });
         }
         self.prepare(session);
@@ -256,6 +258,7 @@ mod tests {
         let resumes = || Item::Watch {
             text: RESUME.into(),
             resumes: true,
+            scheduled: false,
         };
         assert!(worked(&[said()]));
         assert!(!worked(&[said(), resumes()]));

@@ -17,6 +17,7 @@ mod quota;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use acp::meets;
 pub use health::{Answered, Ask, Guide, Health, Standing};
 pub use mcp::{ARGUMENT as MEMORY_ARGUMENT, Memo, hand_over};
 pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
@@ -142,6 +143,8 @@ pub struct Abilities {
     pub edits_stay: bool,
     /// It takes the instructions of a bot.
     pub instructions: bool,
+    /// It refuses the automatic mode where the bot's files are in the same folder ([`meets`]).
+    pub auto_needs_bot_apart: bool,
     /// It can add to a bot's memory ([`Event::Remember`]).
     pub memory: bool,
 }

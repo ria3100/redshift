@@ -17,6 +17,7 @@ use crate::detail::Detail;
 use crate::id::is_valid_id;
 use crate::launched::{Launched, LaunchedGroup};
 use crate::rewind::Rewind;
+use crate::schedule::Schedules;
 use crate::settings::Settings;
 use crate::timeline::Item;
 use crate::workspace::Workspace;
@@ -29,6 +30,7 @@ const AGENTS_FILE: &str = "agents.json";
 const OPERATIONS_FILE: &str = "operations.json";
 const SETTINGS_FILE: &str = "settings.json";
 const OFFERS_FILE: &str = "offers.json";
+const SCHEDULES_FILE: &str = "schedules.json";
 const SESSIONS_DIR: &str = "sessions";
 /// What earlier versions called [`SESSIONS_DIR`].
 const OLD_SESSIONS_DIR: &str = "tasks";
@@ -111,6 +113,14 @@ impl Store {
 
     pub fn save_offers(&self, offers: &HashMap<AgentId, Offers>) -> io::Result<()> {
         write(&self.root.join(OFFERS_FILE), offers)
+    }
+
+    pub fn load_schedules(&self) -> io::Result<Option<Schedules>> {
+        read(&self.root.join(SCHEDULES_FILE))
+    }
+
+    pub fn save_schedules(&self, schedules: &Schedules) -> io::Result<()> {
+        write(&self.root.join(SCHEDULES_FILE), schedules)
     }
 
     pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {

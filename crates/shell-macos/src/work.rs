@@ -41,6 +41,9 @@ const POLL: Duration = Duration::from_millis(50);
 /// Bytes of the first message that a branch is named by.
 const NAMING_INPUT: usize = 4000;
 
+/// Held while a worktree is added: two sessions that begin together would choose the same name.
+static ADDING: Mutex<()> = Mutex::new(());
+
 /// Git for `folder`, if Git is installed. Asks the login shell for its PATH the first time.
 pub(crate) fn repository(folder: &Path) -> Option<Repository> {
     Some(Repository::new(
@@ -69,6 +72,8 @@ pub(crate) struct Preparation {
     pub(crate) folder: PathBuf,
     /// Make a worktree for a session that begins with this message.
     pub(crate) worktree_for: Option<String>,
+    /// It works in a worktree or not at all, and no model is asked for names.
+    pub(crate) is_scheduled: bool,
     /// The folder is a worktree of the session's own.
     pub(crate) owns_folder: bool,
     pub(crate) setup: String,
@@ -143,6 +148,12 @@ pub(crate) fn prepare(
 fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
     crate::leftovers::wait();
     let Some(repository) = repository(&preparation.folder) else {
+        if preparation.is_scheduled {
+            return Prepared {
+                problem: Some(tr!("schedules-no-repository")),
+                ..Prepared::default()
+            };
+        }
         // Without Git there is nothing to prepare.
         return Prepared {
             place: preparation.worktree_for.is_some().then_some(Place::Folder),
@@ -162,15 +173,30 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
         };
     };
     if !repository.has_commit() {
+        if preparation.is_scheduled {
+            return Prepared {
+                problem: Some(tr!("schedules-no-repository")),
+                ..Prepared::default()
+            };
+        }
         return Prepared {
             place: Some(Place::Folder),
             before: before(&repository, session),
             ..Prepared::default()
         };
     }
-    let (name, title) = names_for(preparation.agent, message, running);
+    let (name, title) = if preparation.is_scheduled {
+        let first = message.lines().next().unwrap_or_default();
+        (branch_name(first).unwrap_or_else(chance_name), None)
+    } else {
+        names_for(preparation.agent, message, running)
+    };
     let parent = crate::profile::worktrees().join(folder_name(&preparation.project_name));
-    let made = match repository.add_worktree(&parent, &name) {
+    let made = {
+        let _alone = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
+        repository.add_worktree(&parent, &name)
+    };
+    let made = match made {
         Ok(made) => made,
         Err(error) => {
             return Prepared {

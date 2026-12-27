@@ -36,7 +36,7 @@ pub(crate) use contract::Action;
 pub(crate) struct ViewId(u64);
 
 enum Queued {
-    Action(ViewId, Action),
+    Action(ViewId, Box<Action>),
     Closed(ViewId),
     Call(Box<dyn FnOnce()>),
 }
@@ -124,7 +124,7 @@ fn handle(item: Queued) {
         Queued::Action(view, action) => {
             let handler = HANDLERS.with_borrow(|handlers| handlers.get(&view).cloned());
             if let Some(handler) = handler {
-                handler(action);
+                handler(*action);
             }
         }
         Queued::Closed(view) => {
@@ -306,7 +306,7 @@ pub unsafe extern "C" fn redshift_ui_action(view: u64, json: *const u8, len: usi
         // SAFETY: The caller passes `len` readable bytes.
         let bytes = unsafe { std::slice::from_raw_parts(json, len) };
         match serde_json::from_slice::<Action>(bytes) {
-            Ok(action) => enqueue(Queued::Action(ViewId(view), action)),
+            Ok(action) => enqueue(Queued::Action(ViewId(view), Box::new(action))),
             Err(error) => eprintln!("swift_ui: unreadable action: {error}"),
         }
     });

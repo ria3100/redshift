@@ -163,15 +163,17 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var project: String?
     public var botSheet: BotSheet?
     public var botSaved: BotSaved?
+    public var scheduleTrouble: Bool
     public var projects: [ProjectItem]
     public var attention: [String]
     public var selected: String?
 
-    public init(bots: [BotEntry], project: String?, botSheet: BotSheet?, botSaved: BotSaved?, projects: [ProjectItem], attention: [String], selected: String?) {
+    public init(bots: [BotEntry], project: String?, botSheet: BotSheet?, botSaved: BotSaved?, scheduleTrouble: Bool, projects: [ProjectItem], attention: [String], selected: String?) {
         self.bots = bots
         self.project = project
         self.botSheet = botSheet
         self.botSaved = botSaved
+        self.scheduleTrouble = scheduleTrouble
         self.projects = projects
         self.attention = attention
         self.selected = selected
@@ -466,6 +468,192 @@ nonisolated public struct CommandSheet: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
+    public var id: String
+    public var onlyProject: String?
+    public var onlyBot: String?
+    public var project: String?
+    public var items: [ScheduleItem]
+    public var projects: [ScheduleProject]
+    public var agents: [ScheduleAgent]
+    public var defaultAgent: String
+    public var isLost: Bool
+    public var saved: ScheduleSaved?
+
+    public init(id: String, onlyProject: String?, onlyBot: String?, project: String?, items: [ScheduleItem], projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, isLost: Bool, saved: ScheduleSaved?) {
+        self.id = id
+        self.onlyProject = onlyProject
+        self.onlyBot = onlyBot
+        self.project = project
+        self.items = items
+        self.projects = projects
+        self.agents = agents
+        self.defaultAgent = defaultAgent
+        self.isLost = isLost
+        self.saved = saved
+    }
+}
+
+nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var bot: BotItem
+    public var isOfProject: Bool
+    public var project: String
+    public var projectName: String?
+    public var instruction: String
+    public var trigger: ScheduleTrigger
+    public var agent: String
+    public var agentName: String
+    public var model: String?
+    public var effort: String?
+    public var mode: AgentMode
+    public var on: Bool
+    public var next: Double?
+    public var isOwed: Bool
+    public var problem: String?
+    public var limitResetsAt: Double?
+    public var canReview: Bool
+    public var worktrees: UInt32
+    public var canTidy: Bool
+    public var isBusy: Bool
+    public var runs: [ScheduleRun]
+
+    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, worktrees: UInt32, canTidy: Bool, isBusy: Bool, runs: [ScheduleRun]) {
+        self.id = id
+        self.bot = bot
+        self.isOfProject = isOfProject
+        self.project = project
+        self.projectName = projectName
+        self.instruction = instruction
+        self.trigger = trigger
+        self.agent = agent
+        self.agentName = agentName
+        self.model = model
+        self.effort = effort
+        self.mode = mode
+        self.on = on
+        self.next = next
+        self.isOwed = isOwed
+        self.problem = problem
+        self.limitResetsAt = limitResetsAt
+        self.canReview = canReview
+        self.worktrees = worktrees
+        self.canTidy = canTidy
+        self.isBusy = isBusy
+        self.runs = runs
+    }
+}
+
+nonisolated public struct ScheduleRun: Codable, Hashable, Sendable {
+    public var at: Double
+    public var byHand: Bool
+    public var session: String?
+    public var result: RunResult
+    public var times: UInt32
+
+    public init(at: Double, byHand: Bool, session: String?, result: RunResult, times: UInt32) {
+        self.at = at
+        self.byHand = byHand
+        self.session = session
+        self.result = result
+        self.times = times
+    }
+}
+
+nonisolated public struct ScheduleProject: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var problem: String?
+    public var bots: [ScheduleBot]
+    public var refusesAuto: [String]
+
+    public init(id: String, name: String, problem: String?, bots: [ScheduleBot], refusesAuto: [String]) {
+        self.id = id
+        self.name = name
+        self.problem = problem
+        self.bots = bots
+        self.refusesAuto = refusesAuto
+    }
+}
+
+nonisolated public struct ScheduleBot: Codable, Hashable, Sendable {
+    public var isOfProject: Bool
+    public var bot: BotItem
+
+    public init(isOfProject: Bool, bot: BotItem) {
+        self.isOfProject = isOfProject
+        self.bot = bot
+    }
+}
+
+nonisolated public struct ScheduleAgent: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var problem: String?
+    public var models: [ModelItem]
+    public var efforts: [ScheduleEfforts]
+    public var modes: [AgentMode]
+
+    public init(id: String, name: String, problem: String?, models: [ModelItem], efforts: [ScheduleEfforts], modes: [AgentMode]) {
+        self.id = id
+        self.name = name
+        self.problem = problem
+        self.models = models
+        self.efforts = efforts
+        self.modes = modes
+    }
+}
+
+nonisolated public struct ScheduleEfforts: Codable, Hashable, Sendable {
+    public var model: String?
+    public var efforts: [EffortItem]
+
+    public init(model: String?, efforts: [EffortItem]) {
+        self.model = model
+        self.efforts = efforts
+    }
+}
+
+nonisolated public struct ScheduleDraft: Codable, Hashable, Sendable {
+    public var id: String
+    public var schedule: String?
+    public var bot: String
+    public var isOfProject: Bool
+    public var project: String
+    public var instruction: String
+    public var trigger: ScheduleTrigger
+    public var agent: String
+    public var model: String?
+    public var effort: String?
+    public var mode: AgentMode
+
+    public init(id: String, schedule: String?, bot: String, isOfProject: Bool, project: String, instruction: String, trigger: ScheduleTrigger, agent: String, model: String?, effort: String?, mode: AgentMode) {
+        self.id = id
+        self.schedule = schedule
+        self.bot = bot
+        self.isOfProject = isOfProject
+        self.project = project
+        self.instruction = instruction
+        self.trigger = trigger
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.mode = mode
+    }
+}
+
+nonisolated public struct ScheduleSaved: Codable, Hashable, Sendable {
+    public var id: String
+    public var draft: String
+    public var problem: String?
+
+    public init(id: String, draft: String, problem: String?) {
+        self.id = id
+        self.draft = draft
+        self.problem = problem
+    }
+}
+
 nonisolated public struct OperationDraft: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
@@ -689,11 +877,12 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var panels: Panels
     public var memory: MemorySheet?
     public var commands: CommandSheet?
+    public var schedules: ScheduleSheet?
     public var insertion: Insertion?
     public var redo: RedoItem?
     public var unfinished: Unfinished?
 
-    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?) {
+    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, schedules: ScheduleSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -712,6 +901,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.panels = panels
         self.memory = memory
         self.commands = commands
+        self.schedules = schedules
         self.insertion = insertion
         self.redo = redo
         self.unfinished = unfinished
@@ -879,6 +1069,7 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
 nonisolated public enum BotSheetPurpose: Codable, Hashable, Sendable {
     case agree
     case agreeAgain
+    case agreeForSchedule
     case edit
 
     private enum CodingKeys: String, CodingKey {
@@ -892,6 +1083,8 @@ nonisolated public enum BotSheetPurpose: Codable, Hashable, Sendable {
             self = .agree
         case "agreeAgain":
             self = .agreeAgain
+        case "agreeForSchedule":
+            self = .agreeForSchedule
         case "edit":
             self = .edit
         case let other:
@@ -906,6 +1099,8 @@ nonisolated public enum BotSheetPurpose: Codable, Hashable, Sendable {
             try container.encode("agree", forKey: .type)
         case .agreeAgain:
             try container.encode("agreeAgain", forKey: .type)
+        case .agreeForSchedule:
+            try container.encode("agreeForSchedule", forKey: .type)
         case .edit:
             try container.encode("edit", forKey: .type)
         }
@@ -1240,6 +1435,123 @@ nonisolated public enum LimitState: Codable, Hashable, Sendable {
             try container.encode("asks", forKey: .type)
         case .gaveUp:
             try container.encode("gaveUp", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum ScheduleTrigger: Codable, Hashable, Sendable {
+    case hourly(minute: UInt32)
+    case daily(at: UInt32)
+    case weekdays(at: UInt32)
+    case weekly(day: UInt32, at: UInt32)
+    case unknown
+
+    private enum CodingKeys: String, CodingKey {
+        case type, at, day, minute
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "hourly":
+            self = .hourly(minute: try container.decode(UInt32.self, forKey: .minute))
+        case "daily":
+            self = .daily(at: try container.decode(UInt32.self, forKey: .at))
+        case "weekdays":
+            self = .weekdays(at: try container.decode(UInt32.self, forKey: .at))
+        case "weekly":
+            self = .weekly(day: try container.decode(UInt32.self, forKey: .day), at: try container.decode(UInt32.self, forKey: .at))
+        case "unknown":
+            self = .unknown
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .hourly(minute):
+            try container.encode("hourly", forKey: .type)
+            try container.encode(minute, forKey: .minute)
+        case let .daily(at):
+            try container.encode("daily", forKey: .type)
+            try container.encode(at, forKey: .at)
+        case let .weekdays(at):
+            try container.encode("weekdays", forKey: .type)
+            try container.encode(at, forKey: .at)
+        case let .weekly(day, at):
+            try container.encode("weekly", forKey: .type)
+            try container.encode(day, forKey: .day)
+            try container.encode(at, forKey: .at)
+        case .unknown:
+            try container.encode("unknown", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum RunResult: Codable, Hashable, Sendable {
+    case running
+    case waits
+    case booked
+    case done
+    case failed
+    case stopped
+    case interrupted
+    case limited
+    case skipped
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "running":
+            self = .running
+        case "waits":
+            self = .waits
+        case "booked":
+            self = .booked
+        case "done":
+            self = .done
+        case "failed":
+            self = .failed
+        case "stopped":
+            self = .stopped
+        case "interrupted":
+            self = .interrupted
+        case "limited":
+            self = .limited
+        case "skipped":
+            self = .skipped
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .running:
+            try container.encode("running", forKey: .type)
+        case .waits:
+            try container.encode("waits", forKey: .type)
+        case .booked:
+            try container.encode("booked", forKey: .type)
+        case .done:
+            try container.encode("done", forKey: .type)
+        case .failed:
+            try container.encode("failed", forKey: .type)
+        case .stopped:
+            try container.encode("stopped", forKey: .type)
+        case .interrupted:
+            try container.encode("interrupted", forKey: .type)
+        case .limited:
+            try container.encode("limited", forKey: .type)
+        case .skipped:
+            try container.encode("skipped", forKey: .type)
         }
     }
 }
@@ -1637,6 +1949,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case user(id: UInt32, text: String, attachments: [AttachmentItem], canRedo: Bool)
     case redone(id: UInt32, canUndo: Bool)
     case watch(id: UInt32, text: String, resumes: Bool)
+    case schedule(id: UInt32, text: String)
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
     case interrupted(id: UInt32)
@@ -1658,6 +1971,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .redone(id: try container.decode(UInt32.self, forKey: .id), canUndo: try container.decode(Bool.self, forKey: .canUndo))
         case "watch":
             self = .watch(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), resumes: try container.decode(Bool.self, forKey: .resumes))
+        case "schedule":
+            self = .schedule(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "assistant":
             self = .assistant(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), streaming: try container.decode(Bool.self, forKey: .streaming))
         case "work":
@@ -1695,6 +2010,10 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encode(resumes, forKey: .resumes)
+        case let .schedule(id, text):
+            try container.encode("schedule", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(text, forKey: .text)
         case let .assistant(id, text, streaming):
             try container.encode("assistant", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -2222,6 +2541,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setEffort(session: String, effort: String?)
     case setMode(session: String, mode: AgentMode)
     case setPlace(session: String, inFolder: Bool)
+    case showSchedules(project: String?, bot: String?)
+    case closeSchedules(sheet: String)
+    case saveSchedule(draft: ScheduleDraft)
+    case setScheduleOn(schedule: String, on: Bool)
+    case runSchedule(schedule: String)
+    case deleteSchedule(schedule: String)
+    case tidySchedule(schedule: String)
+    case reviewScheduledBot(schedule: String)
     case editCommands(project: String)
     case saveCommands(sheet: String, setup: String, cleanup: String, operations: [OperationDraft])
     case closeCommands(sheet: String)
@@ -2261,7 +2588,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, draft, effort, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, project, pull, remark, row, run, scope, session, setup, sheet, side, symbol, text, tint, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, draft, effort, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2371,6 +2698,22 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setMode(session: try container.decode(String.self, forKey: .session), mode: try container.decode(AgentMode.self, forKey: .mode))
         case "setPlace":
             self = .setPlace(session: try container.decode(String.self, forKey: .session), inFolder: try container.decode(Bool.self, forKey: .inFolder))
+        case "showSchedules":
+            self = .showSchedules(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot))
+        case "closeSchedules":
+            self = .closeSchedules(sheet: try container.decode(String.self, forKey: .sheet))
+        case "saveSchedule":
+            self = .saveSchedule(draft: try container.decode(ScheduleDraft.self, forKey: .draft))
+        case "setScheduleOn":
+            self = .setScheduleOn(schedule: try container.decode(String.self, forKey: .schedule), on: try container.decode(Bool.self, forKey: .on))
+        case "runSchedule":
+            self = .runSchedule(schedule: try container.decode(String.self, forKey: .schedule))
+        case "deleteSchedule":
+            self = .deleteSchedule(schedule: try container.decode(String.self, forKey: .schedule))
+        case "tidySchedule":
+            self = .tidySchedule(schedule: try container.decode(String.self, forKey: .schedule))
+        case "reviewScheduledBot":
+            self = .reviewScheduledBot(schedule: try container.decode(String.self, forKey: .schedule))
         case "editCommands":
             self = .editCommands(project: try container.decode(String.self, forKey: .project))
         case "saveCommands":
@@ -2654,6 +2997,32 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("setPlace", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(inFolder, forKey: .inFolder)
+        case let .showSchedules(project, bot):
+            try container.encode("showSchedules", forKey: .type)
+            try container.encodeIfPresent(project, forKey: .project)
+            try container.encodeIfPresent(bot, forKey: .bot)
+        case let .closeSchedules(sheet):
+            try container.encode("closeSchedules", forKey: .type)
+            try container.encode(sheet, forKey: .sheet)
+        case let .saveSchedule(draft):
+            try container.encode("saveSchedule", forKey: .type)
+            try container.encode(draft, forKey: .draft)
+        case let .setScheduleOn(schedule, on):
+            try container.encode("setScheduleOn", forKey: .type)
+            try container.encode(schedule, forKey: .schedule)
+            try container.encode(on, forKey: .on)
+        case let .runSchedule(schedule):
+            try container.encode("runSchedule", forKey: .type)
+            try container.encode(schedule, forKey: .schedule)
+        case let .deleteSchedule(schedule):
+            try container.encode("deleteSchedule", forKey: .type)
+            try container.encode(schedule, forKey: .schedule)
+        case let .tidySchedule(schedule):
+            try container.encode("tidySchedule", forKey: .type)
+            try container.encode(schedule, forKey: .schedule)
+        case let .reviewScheduledBot(schedule):
+            try container.encode("reviewScheduledBot", forKey: .type)
+            try container.encode(schedule, forKey: .schedule)
         case let .editCommands(project):
             try container.encode("editCommands", forKey: .type)
             try container.encode(project, forKey: .project)

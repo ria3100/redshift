@@ -11,15 +11,18 @@ use std::path::Path;
 use redshift_core::id::new_id;
 use redshift_core::operation::Outcome;
 use redshift_core::output::Output;
+use redshift_core::schedule::Schedule;
 use redshift_core::text::visible;
-use redshift_core::workspace::Worktree;
+use redshift_core::workspace::{Session, Worktree};
 use redshift_git::Left;
 
 use objc2::MainThreadMarker;
 
+use super::bots::with_schedules;
 use super::operation::result;
 use super::{State, now, refresh_soon, with, worktree_of};
 use crate::cocoa::{Choice, after, choose, confirm, on_main, tell};
+use crate::snapshot::activity_of;
 use crate::work::{self, Kept, inspect};
 
 /// Seconds after which the user is asked whether to wait longer for a cleanup command.
@@ -41,6 +44,8 @@ pub(super) struct Removal {
     since: i64,
     /// What the user was told would be lost.
     shown: Kept,
+    /// Sessions that go one by one after this one.
+    then: Vec<(String, Kept)>,
     /// Sessions whose worktree still has to be cleaned up.
     rest: Vec<String>,
     /// The run that does so now.
@@ -66,6 +71,24 @@ impl State {
                 Subject::Project(id) => Some(id) == project,
             })?;
         Some(removal.since)
+    }
+
+    /// Whether a session of a schedule may be deleted with the others.
+    fn can_tidy(&self, session: &Session) -> bool {
+        let id = &session.id;
+        self.workspace
+            .can_be_tidied(session, activity_of(&self.lives, id))
+            && self.lives.get(id).is_none_or(|live| {
+                live.preparing.is_none()
+                    && live.redo.is_none()
+                    && !live.judges
+                    && !live.drafting
+                    && live.attachments.is_empty()
+                    && live.attaching == 0
+                    && live.unheard.is_empty()
+            })
+            && !self.operations.of(id).any(|entry| entry.run.is_active())
+            && !self.is_removing(id)
     }
 
     fn removal(&mut self, id: &str) -> Option<&mut Removal> {
@@ -95,17 +118,24 @@ pub(super) fn remove_project(project: &str) {
     }) else {
         return;
     };
-    let sure = sessions == 0
+    let is_its = |schedule: &Schedule| schedule.plan.project == project;
+    let schedules = with(|state| state.count_schedules(is_its)).unwrap_or_default();
+    let sure = (sessions == 0 && schedules == 0)
         || MainThreadMarker::new().is_some_and(|mtm| {
+            let message = tr!("dialog-remove-project-message", count = sessions);
             confirm(
                 mtm,
                 &tr!("dialog-remove-project-title", name = name),
-                &tr!("dialog-remove-project-message", count = sessions),
+                &with_schedules(message, is_its),
                 &tr!("dialog-remove-project-button"),
             )
         });
     if sure {
-        begin(Subject::Project(project.to_owned()), Kept::default());
+        begin(
+            Subject::Project(project.to_owned()),
+            Kept::default(),
+            Vec::new(),
+        );
     }
 }
 
@@ -151,7 +181,7 @@ fn delete_after_asking(session: &str, worktree: Option<Kept>) {
         );
     if sure {
         let subject = Subject::Session(session.to_owned());
-        begin(subject, worktree.unwrap_or_default());
+        begin(subject, worktree.unwrap_or_default(), Vec::new());
     }
 }
 
@@ -176,7 +206,7 @@ fn losses(intro: String, left: Option<&Left>) -> String {
 }
 
 /// Stops all that runs there and waits for its end.
-fn begin(subject: Subject, shown: Kept) {
+fn begin(subject: Subject, shown: Kept, then: Vec<(String, Kept)>) {
     let id = new_id();
     let begun = with(|state| {
         let going = state.going(&subject);
@@ -195,6 +225,7 @@ fn begin(subject: Subject, shown: Kept) {
             subject,
             since: now(),
             shown,
+            then,
             rest: Vec::new(),
             cleanup: None,
             asks: false,
@@ -393,6 +424,67 @@ fn ask(id: &str, run: &str) {
     }
 }
 
+/// Whether all that was done in a worktree is on a branch. Not if that could not be told.
+fn has_no_changes(left: Option<&Left>) -> bool {
+    left.is_some_and(|left| left.files == 0 && left.loose == 0)
+}
+
+/// Deletes the sessions of a schedule that have no changes left in their worktree, if the user agrees.
+pub(super) fn tidy(schedule: &str) {
+    let found = with(|state| {
+        let sessions = state.workspace.worktrees_of(schedule);
+        let free = sessions.filter(|session| state.can_tidy(session));
+        free.filter_map(|session| Some((session.id.clone(), worktree_of(&session.place)?)))
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    work::spawn(move || {
+        let looked = found
+            .into_iter()
+            .map(|(session, worktree)| (session, inspect(worktree)));
+        let goes: Vec<_> = looked
+            .filter(|(_, kept)| has_no_changes(kept.left.as_ref()))
+            .collect();
+        on_main(move || tidy_after_asking(goes));
+    });
+}
+
+fn tidy_after_asking(goes: Vec<(String, Kept)>) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if goes.is_empty() {
+        tell(
+            mtm,
+            &tr!("schedules-tidy-none-title"),
+            &tr!("schedules-tidy-none"),
+        );
+    } else if confirm(
+        mtm,
+        &tr!("schedules-tidy-title", count = goes.len()),
+        &tr!("schedules-tidy-message"),
+        &tr!("dialog-delete-button"),
+    ) {
+        tidy_next(goes);
+    }
+}
+
+/// Begins with the first that may still go.
+fn tidy_next(mut goes: Vec<(String, Kept)>) {
+    while !goes.is_empty() {
+        let (session, kept) = goes.remove(0);
+        let may_go = with(|state| {
+            let entry = state.workspace.session(&session);
+            entry.is_some_and(|entry| state.can_tidy(entry))
+        });
+        if may_go == Some(true) {
+            begin(Subject::Session(session), kept, goes);
+            return;
+        }
+    }
+    with(State::examine_schedules);
+}
+
 fn end_of(output: &Output) -> String {
     let lines = output.lines_from(output.end().saturating_sub(SHOWN_LINES as u64));
     lines.join("\n")
@@ -402,6 +494,8 @@ fn end_of(output: &Output) -> String {
 fn finish(id: &str) {
     let subject = with(|state| Some(state.removal(id)?.subject.clone())).flatten();
     let going = with(|state| state.going(subject.as_ref()?).pop()).flatten();
+    let then = with(|state| Some(std::mem::take(&mut state.removal(id)?.then)));
+    let then = then.flatten().unwrap_or_default();
     match (subject, going) {
         (Some(Subject::Project(project)), _) => {
             leave(id, None);
@@ -411,12 +505,16 @@ fn finish(id: &str) {
             let id = id.to_owned();
             work::spawn(move || {
                 let kept = inspect(worktree);
-                on_main(move || delete_unless_changed(&id, &session, &kept));
+                on_main(move || {
+                    delete_unless_changed(&id, &session, &kept);
+                    tidy_next(then);
+                });
             });
         }
         (Some(Subject::Session(session)), _) => {
             leave(id, None);
             drop_session(&session, false);
+            tidy_next(then);
         }
         (None, _) => {}
     }
@@ -456,6 +554,7 @@ fn drop_project(project: &str) {
             }
             state.forget(&session);
         }
+        state.drop_schedules(|schedule| schedule.plan.project == project);
         state.show_what_is_left();
         // Those with changes that are not committed stay, as the user was told.
         if let Some(folder) = folder {
@@ -511,5 +610,23 @@ impl State {
         self.save_workspace();
         self.follow_selection();
         self.refresh();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_worktrees_without_changes_are_tidied() {
+        let left = |files, loose| Left {
+            files,
+            branch: Some("work".into()),
+            loose,
+        };
+        assert!(has_no_changes(Some(&left(0, 0))), "the branch stays");
+        assert!(!has_no_changes(Some(&left(1, 0))));
+        assert!(!has_no_changes(Some(&left(0, 1))));
+        assert!(!has_no_changes(None), "it could not be told");
     }
 }

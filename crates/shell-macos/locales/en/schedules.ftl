@@ -1,0 +1,108 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+schedules-menu = Schedules…
+schedules-title = Schedules
+schedules-title-of = Schedules of { $bot }
+schedules-open-trouble = Schedules: one of them cannot run
+schedules-of-bot = Schedule…
+schedules-help = Bots work at these times while Redshift runs, each time in a new session with a worktree of its own. What was missed is done once, later.
+schedules-empty = No schedules yet
+schedules-empty-message = A bot can work at a time you choose. Redshift itself neither pushes nor creates pull requests for it.
+schedules-add = Add Schedule
+schedules-close = Close
+schedules-back = Back to the list
+schedules-new = New Schedule
+schedules-edit = Edit Schedule
+schedules-edit-named = Edit the schedule of { $bot } in { $project }
+schedules-on = On
+schedules-on-named = { $bot } in { $project } is on
+schedules-bot = Bot
+schedules-project = Project
+schedules-no-bots = No bot can be used here
+schedules-instruction = Instruction
+schedules-instruction-placeholder = What the bot does each time
+schedules-when = When
+schedules-hourly = Every hour
+schedules-daily = Every day
+schedules-weekdays = On weekdays
+schedules-weekly = Every week
+schedules-minute = Minute
+schedules-time = Time
+schedules-day = Day
+schedules-when-hourly = Every hour at :{ $minute }
+schedules-when-daily = Every day at { $time }
+schedules-when-weekdays = Weekdays at { $time }
+schedules-when-weekly = { $day } at { $time }
+schedules-next = Next: { $time }
+schedules-owed = Begins as soon as it can
+schedules-off = Off
+schedules-gone-project = A project that is gone
+schedules-ask-warning = It stops at the first command that needs your approval, and waits.
+schedules-run-now = Run Now
+schedules-runs = History
+schedules-no-runs = It has not run yet.
+schedules-run-open = Open the session of { $time }
+schedules-by-hand = by hand
+schedules-result-running = Running
+schedules-result-waits = Waits for you
+schedules-result-booked = Waits for the usage limit to reset
+schedules-result-done = Done
+schedules-result-failed = Failed
+schedules-result-stopped = Stopped
+schedules-result-interrupted = Cut off as Redshift ended
+schedules-result-limited = Stopped at the usage limit
+schedules-result-skipped =
+    { $count ->
+        [one] Skipped, as the one before still ran
+       *[other] Skipped { $count } times, as the one before still ran
+    }
+schedules-last = Last: { $result }, { $time }
+schedules-review = Look at the Files…
+schedules-delete = Delete…
+schedules-delete-title = Delete this schedule?
+schedules-delete-message = Its sessions and their worktrees stay.
+schedules-go-too =
+    { $count ->
+        [one] { $count } schedule is deleted too.
+       *[other] { $count } schedules are deleted too.
+    }
+schedules-agree-message = This bot of { $project } is to work by itself. The agent will follow these files. If they change, it waits until you have looked at them again:
+schedules-agree-button = Agree
+schedules-session = { $bot }, { $time }
+schedules-row = Asked by a schedule
+schedules-no-project = The project is no longer in Redshift.
+schedules-no-repository = The project has no Git repository with a commit, so no worktree can be made.
+schedules-no-bot = The bot cannot be used: { $reason }
+schedules-not-agreed = You have not agreed to the files of this bot, which come with the repository.
+schedules-bot-changed = The bot’s files have changed since you agreed to them.
+schedules-unknown-agent = This version of Redshift does not know the agent “{ $agent }”.
+schedules-auto-with-bot = With automatic permissions, { $agent } could change the bot’s own files, because they are in the folder it would work in. Choose other permissions.
+schedules-unsaved = It did not begin, because this could not be saved: { $reason }
+schedules-gave-up = Turned off after failing 3 times in a row. Turn it on to try again.
+schedules-incomplete = Choose a bot, a project and a time, and write an instruction.
+schedules-gone = This schedule was deleted meanwhile.
+schedules-notify-blocked = The schedule cannot run
+schedules-notify-gave-up = The schedule was turned off after failing 3 times
+schedules-lost-title = The schedules could not be read
+schedules-lost = The file was kept under another name beside it, and nothing in it runs. Make the schedules again.
+schedules-when-unknown = A kind this version does not know
+schedules-unknown-trigger = This version of Redshift does not know when it should run. It is kept, but does not run.
+schedules-no-full = A schedule cannot have full access. Choose other permissions.
+schedules-too-many = Its sessions have { $count } worktrees. Delete some of them, and it goes on.
+schedules-worktrees =
+    { $count ->
+        [one] { $count } session with a worktree
+       *[other] { $count } sessions with worktrees
+    }
+schedules-tidy = Delete Sessions without Changes…
+schedules-tidy-title =
+    { $count ->
+        [one] Delete { $count } session of this schedule?
+       *[other] Delete { $count } sessions of this schedule?
+    }
+schedules-tidy-message = Their conversations are deleted, with what the bot reported there. So are their worktrees, with the files that Git ignores. Commits stay on their branches. Sessions stay that you have not looked at, that have changes that are not committed, that stopped at a usage limit, or where something still goes on.
+schedules-tidy-none-title = No session can be deleted
+schedules-tidy-none = Those that are left are ones you have not looked at, have changes that are not committed, stopped at a usage limit, are still in use, or are the one you are looking at.
+schedules-bot-gone = Its folder is no longer there.

@@ -82,7 +82,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+        case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _, _), let .schedule(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
              let .failed(id, _, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
@@ -131,6 +131,16 @@ struct ChatScreen: View {
         }
         .sheet(item: commands) { sheet in
             CommandEditor(sheet: sheet) { rust.send($0) }
+        }
+        .sheet(item: schedules) { sheet in
+            ScheduleScreen(sheet: sheet, latest: { model.snapshot.schedules ?? sheet }) { rust.send($0) }
+        }
+    }
+
+    private var schedules: Binding<ScheduleSheet?> {
+        let sheet = model.snapshot.schedules
+        return Binding { sheet } set: { new in
+            if new == nil, let sheet { rust.send(.closeSchedules(sheet: sheet.id)) }
         }
     }
 
@@ -388,7 +398,14 @@ private struct RowView: View {
                 }
             }
         case let .watch(_, text, resumes):
-            WatchRow(text: text, resumes: resumes, stay: stay)
+            RequestRow(
+                title: resumes ? L10n.limitRowResumed : L10n.watchRow,
+                symbol: resumes ? "play.circle" : "eye",
+                text: text,
+                stay: stay
+            )
+        case let .schedule(_, text):
+            RequestRow(title: L10n.schedulesRow, symbol: "clock", text: text, stay: stay)
         case let .assistant(_, text, _):
             Markdown(source: text).equatable()
         case let .work(id, summary, isOpen, entries):
@@ -1220,7 +1237,7 @@ private struct Completion: Identifiable {
 }
 
 extension AgentMode {
-    fileprivate var title: String {
+    var title: String {
         switch self {
         case .ask: L10n.modeAsk
         case .acceptEdits: L10n.modeEdits

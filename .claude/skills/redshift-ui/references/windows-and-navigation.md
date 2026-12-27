@@ -63,8 +63,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
-- **What the watch asked** (`WatchRow`) is a gray row with an eye, "Asked for the watch", that opens to the whole message.
-  The message to go on after a usage limit is the same row with a play symbol, "Resumed after the usage limit".
+- **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked for the watch",
+  with a clock, "Asked by a schedule", or with a play symbol, "Resumed after the usage limit".
   It is the app's and not the user's, so it is no bubble.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
@@ -104,6 +104,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   can run, the tooltip and the menu say why. The Run menu has the same: ⌘R, ⌥⌘R stops.
 - **The command editor** is one sheet with the commands in their order, setup and cleanup. A command with a name but no
   text is not saved; its field says so.
+- **Schedules** (`Schedules.swift`) are one sheet, opened by the clock beside the plus of the bots, by Schedule… in a bot's
+  menu (only those of that bot) and in the File menu. The clock has an exclamation mark while something keeps one from
+  running. The list has for each its bot, project, times, the next and the last run, a switch, and what is in the way with
+  a button that helps. The editor takes the place of the list in the same sheet; its history opens the sessions.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
   triangle (conflicts), red cross (checks failed), clock (running), green check mark (passed), merged, closed. Its title

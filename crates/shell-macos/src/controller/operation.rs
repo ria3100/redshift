@@ -86,7 +86,7 @@ impl Operations {
         self.runs.iter().find(|entry| entry.id == id)
     }
 
-    fn of<'a>(&'a self, session: &'a str) -> impl DoubleEndedIterator<Item = &'a Entry> {
+    pub(super) fn of<'a>(&'a self, session: &'a str) -> impl DoubleEndedIterator<Item = &'a Entry> {
         self.runs
             .iter()
             .filter(move |entry| entry.session == session)
