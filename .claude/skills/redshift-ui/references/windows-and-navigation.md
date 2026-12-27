@@ -18,7 +18,7 @@
 
 It follows the sidebar of Noctis: plain headers, rows set apart by spacing only, no lines, one quiet row to add.
 
-- From the top: search, Bots, Needs Attention, then the projects, 24pt apart. The search field stays while the rest scrolls.
+- From the top: Bots, Needs Attention, then the projects, 24pt apart. All of it scrolls under the top bar.
 - **Bots** are cards with symbol and name, the description in the tooltip. A click starts a session with that bot in the
   current project; editing, its memory, showing it in the Finder and deleting are in the context menu. A bot's color is
   one of five, the only free color in the app.
@@ -35,9 +35,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   topics when there are any. A topic is deleted when the sheet is saved, and until then that can be undone. What a
   session remembers meanwhile is kept.
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
-  that ask something, then failed, done and not seen, and back from a snooze. Without any, there is no header; it is
-  hidden while searching. ⌘J goes through it in its order.
-- **Archived** is a folded list at the end of a project, there only if it has sessions. A search looks into it too.
+  that ask something, then failed, done and not seen, and back from a snooze. Without any, there is no header.
+  ⌘J goes through it in its order.
+- **Archived** is a folded list at the end of a project, there only if it has sessions.
 - **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen
   in an alert with a date field.
 - Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply.

@@ -2,15 +2,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-sidebar-search = Search sessions
-sidebar-search-clear = Clear search
 sidebar-toggle = Show or hide the sidebar
 sidebar-add-project = Add project
 sidebar-new-session = New session
 sidebar-new-session-in = New session in { $project }
 sidebar-untitled = New session
 sidebar-no-projects = Add a project to begin.
-sidebar-no-matches = No matching sessions
 sidebar-reveal = Show in Finder
 sidebar-remove-project = Remove Project…
 sidebar-delete-session = Delete Session…

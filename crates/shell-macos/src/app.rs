@@ -481,14 +481,6 @@ fn open_window(delegate: &AppDelegate) {
     }
     controller::set_sidebar_shown(!collapsed);
     show_window();
-    if controller::selected_session().is_none() {
-        // Otherwise the search field takes the focus.
-        MAIN_WINDOW.with(|main| {
-            if let Some(main) = main.get() {
-                main.window.makeFirstResponder(None);
-            }
-        });
-    }
 }
 
 fn split_item(view: &NSView, min_width: f64, mtm: MainThreadMarker) -> Retained<NSSplitViewItem> {

@@ -22,7 +22,6 @@ private let blinkMinOpacity: Double = 0.25
 @Observable
 final class SidebarModel {
     var snapshot: SidebarSnapshot
-    var search = ""
     var editor: BotDraft?
     var setup: SetupDraft?
 
@@ -34,27 +33,9 @@ final class SidebarModel {
     /// The bot that waits for the user to agree.
     var agreement: BotSheet? { snapshot.botSheet.flatMap { $0.purpose == .edit ? nil : $0 } }
 
-    /// While searching, only projects with matching sessions, all of them open.
-    var projects: [ProjectItem] {
-        let words = search.trimmingCharacters(in: .whitespaces)
-        guard !words.isEmpty else { return snapshot.projects }
-        return snapshot.projects.compactMap { project in
-            var found = project
-            found.expanded = true
-            if !project.name.localizedStandardContains(words) {
-                found.sessions = project.sessions.filter { $0.title.localizedStandardContains(words) }
-                found.archived = project.archived.filter { $0.title.localizedStandardContains(words) }
-                found.archiveExpanded = true
-            }
-            return found.sessions.isEmpty && found.archived.isEmpty ? nil : found
-        }
-    }
-
-    /// Sessions of all projects with their project's monogram. None while searching, which finds
-    /// them in their projects.
+    /// Sessions of all projects with their project's monogram.
     var attention: [(session: SessionItem, monogram: String)] {
-        guard search.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
-        return snapshot.attention.compactMap { id in
+        snapshot.attention.compactMap { id in
             for project in snapshot.projects {
                 if let session = project.sessions.first(where: { $0.id == id }) { return (session, project.monogram) }
             }
@@ -70,10 +51,6 @@ struct SidebarScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             topBar
-            SearchField(L10n.sidebarSearch, text: $model.search, clearLabel: L10n.sidebarSearchClear, placeholder: L10n.sidebarSearch)
-                .onWindowGlass()
-                .padding(.horizontal, Spacing.standard)
-                .padding(.bottom, Spacing.standard)
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.section) {
                     bots
@@ -184,10 +161,8 @@ struct SidebarScreen: View {
     private var projects: some View {
         if model.snapshot.projects.isEmpty {
             note(L10n.sidebarNoProjects)
-        } else if model.projects.isEmpty {
-            note(L10n.sidebarNoMatches)
         }
-        ForEach(model.projects, id: \.id) { project in
+        ForEach(model.snapshot.projects, id: \.id) { project in
             ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust) {
                 model.setup = SetupDraft(project)
             }
