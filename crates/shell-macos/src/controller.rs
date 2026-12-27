@@ -10,6 +10,8 @@
 
 pub(crate) mod attention;
 pub(crate) mod bots;
+pub(crate) mod operation;
+mod removal;
 pub(crate) mod rewind;
 pub(crate) mod watch;
 
@@ -39,27 +41,33 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice, Timeline, Tool, ToolStatus};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, Bot, Comment, Mode, Outcome, Place, Side, Tint, UnmovedBot, Worker, Workspace,
-    Worktree, message_with, title_of,
+    Activity, Bot, Comment, Mode, Outcome, Place, Session, Side, Tint, UnmovedBot, Worker,
+    Workspace, Worktree, message_with, title_of,
 };
-use redshift_git::{Destination, Known, Left};
+use redshift_git::{Destination, Known};
 
 use self::bots::Bots;
+use self::operation::Operations;
+use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::watch::Watching;
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
-use crate::cocoa::{after, confirm, on_main, tell};
+use crate::cocoa::{after, on_main, tell};
 use crate::leftovers;
+use crate::operation::Run;
 use crate::process::{Process, Report, Spawn, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     AgentMode, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SidebarSnapshot, SnoozeUntil,
+    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SidebarSnapshot,
+    SnoozeUntil,
 };
-use crate::swift_ui::{Action, SwiftView, make_changes_view, make_chat_view, make_sidebar_view};
+use crate::swift_ui::{
+    Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_sidebar_view,
+};
 use crate::work::{self, Preparation, Prepared, Preparing};
 
 /// Seconds that changes from an agent are gathered before the screens get them.
@@ -235,6 +243,8 @@ struct State {
     /// The end of the next snooze is being waited for.
     awaits_snooze: bool,
     watching: Watching,
+    operations: Operations,
+    removals: Vec<Removal>,
     screens: Option<Screens>,
 }
 
@@ -242,6 +252,7 @@ struct Screens {
     sidebar: SwiftView,
     chat: SwiftView,
     changes: SwiftView,
+    output: SwiftView,
     sent_sidebar: SidebarSnapshot,
     /// With all rows.
     sent_chat: ChatSnapshot,
@@ -273,7 +284,7 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
 /// Loads what was saved.
 pub(crate) fn load() {
     let store = crate::profile::store();
-    leftovers::begin(store.clone());
+    leftovers::begin(store.clone(), |unclear| operation::tell_unclear(&unclear));
     let home = Home::Own(crate::profile::bots());
     let mut workspace = report_error("read the workspace", store.load_workspace())
         .flatten()
@@ -315,6 +326,8 @@ pub(crate) fn load() {
         notified: HashSet::new(),
         awaits_snooze: false,
         watching: Watching::default(),
+        operations: Operations::default(),
+        removals: Vec::new(),
         screens: None,
     };
     state.end_snoozes();
@@ -392,6 +405,8 @@ pub(crate) struct Columns {
     pub(crate) sidebar: Retained<NSView>,
     pub(crate) chat: Retained<NSView>,
     pub(crate) changes: Retained<NSView>,
+    /// Takes the place of the changes.
+    pub(crate) output: Retained<NSView>,
 }
 
 /// Makes the screens; the caller puts them into the window.
@@ -402,15 +417,18 @@ pub(crate) fn make_screens() -> Option<Columns> {
         let sidebar = make_sidebar_view(&sent_sidebar, perform)?;
         let chat = make_chat_view(&sent_chat, perform)?;
         let changes = make_changes_view(&state.changes(), perform)?;
+        let output = make_output_view(&state.first_output(), perform)?;
         let views = Columns {
             sidebar: sidebar.view.clone(),
             chat: chat.view.clone(),
             changes: changes.view.clone(),
+            output: output.view.clone(),
         };
         state.screens = Some(Screens {
             sidebar,
             chat,
             changes,
+            output,
             sent_sidebar,
             sent_chat,
         });
@@ -459,6 +477,13 @@ pub(crate) fn set_changes_shown(shown: bool) {
     });
 }
 
+pub(crate) fn set_output_shown(shown: bool) {
+    with(|state| {
+        state.show_output(shown);
+        state.refresh();
+    });
+}
+
 /// How many sessions an agent works in.
 pub(crate) fn working_count() -> usize {
     with(|state| {
@@ -471,8 +496,18 @@ pub(crate) fn working_count() -> usize {
     .unwrap_or_default()
 }
 
-/// Ends the agents and saves everything.
+/// Ends the operations and the agents, and saves everything.
 pub(crate) fn shut_down() {
+    let runs: Vec<Run> = with(|state| {
+        let runs = state.operations.all().filter(|run| run.is_active());
+        runs.cloned().collect()
+    })
+    .unwrap_or_default();
+    runs.iter().for_each(Run::stop);
+    // Those that do not end stay on record for the next launch.
+    for run in &runs {
+        run.wait();
+    }
     leftovers::close();
     crate::rewind::settle();
     with(|state| {
@@ -548,6 +583,10 @@ pub(crate) fn others_wait() -> bool {
 /// Runs an action from a screen or a menu.
 pub(crate) fn perform(action: Action) {
     match action {
+        action @ (Action::RunOperation { .. }
+        | Action::RunAgain { .. }
+        | Action::OpenAddress { .. }
+        | Action::ToggleOutput) => operation::perform(action),
         Action::AddProject => {
             if let Some(folder) = choose_folder() {
                 with(|state| {
@@ -560,8 +599,8 @@ pub(crate) fn perform(action: Action) {
             let paths = choose_files();
             with(|state| state.perform(Action::Attach { session, paths }));
         }
-        Action::RemoveProject { project } => remove_project(&project),
-        Action::DeleteSession { session } => delete_session(&session),
+        Action::RemoveProject { project } => removal::remove_project(&project),
+        Action::DeleteSession { session } => removal::delete_session(&session),
         Action::Snooze {
             session,
             until: SnoozeUntil::Choose,
@@ -652,147 +691,11 @@ fn choose_folder() -> Option<PathBuf> {
     Some(PathBuf::from(panel.URL()?.path()?.to_string()))
 }
 
-fn remove_project(project: &str) {
-    let Some(Some((name, sessions))) = with(|state| {
-        let name = state.workspace.project(project)?.name.clone();
-        Some((name, state.workspace.sessions_of(project).count()))
-    }) else {
-        return;
-    };
-    let sure = sessions == 0
-        || MainThreadMarker::new().is_some_and(|mtm| {
-            confirm(
-                mtm,
-                &tr!("dialog-remove-project-title", name = name),
-                &tr!("dialog-remove-project-message", count = sessions),
-                &tr!("dialog-remove-project-button"),
-            )
-        });
-    if sure {
-        with(|state| {
-            let folder = state.workspace.project(project).map(|p| p.path.clone());
-            let worktrees: Vec<Worktree> = state
-                .workspace
-                .sessions_of(project)
-                .filter_map(|session| worktree_of(&session.place))
-                .collect();
-            for session in state.workspace.remove_project(project) {
-                if let Some(folder) = folder.clone() {
-                    crate::rewind::release(folder, session.clone(), true);
-                }
-                state.forget(&session);
-            }
-            state.open_selected();
-            // Those with changes that are not committed stay, as the user was told.
-            if let Some(folder) = folder {
-                for worktree in worktrees {
-                    work::remove(folder.clone(), worktree, false, |_, _| {});
-                }
-            }
-        });
-    }
-}
-
 fn worktree_of(place: &Place) -> Option<Worktree> {
     match place {
         Place::Worktree(worktree) => Some(worktree.clone()),
         Place::Folder | Place::NewWorktree => None,
     }
-}
-
-/// Looks at the session's worktree first, to say what would be lost.
-fn delete_session(session: &str) {
-    let Some(Some(place)) = with(|state| Some(state.workspace.session(session)?.place.clone()))
-    else {
-        return;
-    };
-    let session = session.to_owned();
-    if with(|state| state.is_rewinding(&session)).unwrap_or_default() {
-        return;
-    }
-    match worktree_of(&place) {
-        Some(worktree) => work::inspect(worktree.clone(), move |left| {
-            delete_after_asking(&session, Some((worktree, left)));
-        }),
-        None => delete_after_asking(&session, None),
-    }
-}
-
-fn delete_after_asking(session: &str, worktree: Option<(Worktree, Option<Left>)>) {
-    let (Some(Some(title)), Some(mtm)) = (
-        with(|state| Some(state.workspace.session(session)?.title.clone())),
-        MainThreadMarker::new(),
-    ) else {
-        return;
-    };
-    let files = worktree
-        .as_ref()
-        .and_then(|(_, left)| left.as_ref())
-        .map_or(0, |left| left.files);
-    let message = match &worktree {
-        None => tr!("dialog-delete-session-message"),
-        Some((_, left)) => {
-            let mut parts = vec![tr!("dialog-delete-worktree-message")];
-            if files > 0 {
-                parts.push(tr!("dialog-delete-worktree-files", count = files));
-            }
-            if let Some(left) = left {
-                if let Some(branch) = &left.branch {
-                    parts.push(tr!(
-                        "dialog-delete-worktree-commits",
-                        branch = branch.clone()
-                    ));
-                }
-                if left.loose > 0 {
-                    parts.push(tr!("dialog-delete-worktree-loose", count = left.loose));
-                }
-            }
-            parts.join("\n\n")
-        }
-    };
-    // Nothing is lost with a session that nothing was said in.
-    let sure = title.is_empty()
-        || confirm(
-            mtm,
-            &tr!("dialog-delete-session-title", title = title),
-            &message,
-            &tr!("dialog-delete-button"),
-        );
-    if !sure {
-        return;
-    }
-    with(|state| {
-        let project = state
-            .workspace
-            .session(session)
-            .and_then(|session| state.workspace.project(&session.project))
-            .map(|project| project.path.clone());
-        state.workspace.remove_session(session);
-        state.forget(session);
-        if let Some(project) = project.clone() {
-            crate::rewind::release(project, session.to_owned(), true);
-        }
-        state.open_selected();
-        state.save_workspace();
-        state.follow_selection();
-        state.refresh();
-        if let (Some(project), Some((worktree, _))) = (project, worktree) {
-            // Without `discard`, changes made since the question keep the worktree.
-            work::remove(project, worktree, files > 0, |root, reason| {
-                if let Some(mtm) = MainThreadMarker::new() {
-                    tell(
-                        mtm,
-                        &tr!("dialog-worktree-kept-title"),
-                        &tr!(
-                            "dialog-worktree-kept-message",
-                            folder = root.display().to_string(),
-                            reason = reason
-                        ),
-                    );
-                }
-            });
-        }
-    });
 }
 
 /// A report from process `serial` of `session`.
@@ -943,11 +846,6 @@ impl State {
                 }
                 self.read_publish(&session);
             }
-            Action::SetSetup { project, command } => {
-                if let Some(project) = self.workspace.project_mut(&project) {
-                    command.trim().clone_into(&mut project.setup);
-                }
-            }
             Action::SaveComment {
                 session,
                 id,
@@ -987,8 +885,7 @@ impl State {
                 }
                 self.changes_differ = true;
             }
-            // The others are done before they get here.
-            _ => {}
+            other => self.perform_operation(other),
         }
     }
 
@@ -1122,6 +1019,7 @@ impl State {
     /// Ends a removed session's agent and removes its data.
     fn forget(&mut self, session: &str) {
         self.lives.remove(session);
+        self.operations.forget(session);
         report_error("remove a conversation", self.store.remove_session(session));
     }
 
@@ -1653,8 +1551,14 @@ impl State {
         }
     }
 
-    fn preparation(&self, session: &str) -> std::io::Result<Preparation> {
+    fn preparation(&mut self, session: &str) -> std::io::Result<Preparation> {
         let gone = || std::io::Error::other("the session is gone");
+        let is_new = |entry: &Session| entry.place == Place::NewWorktree;
+        let port = if self.workspace.session(session).is_some_and(is_new) {
+            self.port(session)
+        } else {
+            None
+        };
         let entry = self.workspace.session(session).ok_or_else(gone)?;
         let project = self.workspace.project(&entry.project).ok_or_else(gone)?;
         let first = self
@@ -1674,6 +1578,7 @@ impl State {
                 .to_path_buf(),
             worktree_for: first.filter(|_| entry.place == Place::NewWorktree),
             setup: project.setup.clone(),
+            port,
             log: self.store.log_file(session)?,
         })
     }
@@ -2172,11 +2077,17 @@ impl State {
     }
 
     fn sidebar(&self) -> SidebarSnapshot {
-        snapshot::sidebar(&self.workspace, &self.lives, &self.branches, &self.bots)
+        let mut sidebar =
+            snapshot::sidebar(&self.workspace, &self.lives, &self.branches, &self.bots);
+        let projects = sidebar.projects.iter_mut();
+        for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
+            item.operation = self.operation_mark(&item.id);
+        }
+        sidebar
     }
 
     fn chat(&self) -> ChatSnapshot {
-        snapshot::chat(
+        let mut chat = snapshot::chat(
             &self.workspace,
             &self.lives,
             &self.branches,
@@ -2185,8 +2096,20 @@ impl State {
             Panels {
                 sidebar: self.sidebar_shown,
                 changes: self.changes.shown,
+                output: self.operations.is_shown,
             },
-        )
+        );
+        if let Some(session) = &mut chat.session {
+            (session.operations, session.cannot_run) = self.operation_items(&session.id);
+            session.stops = self.stops(&session.id);
+            if let Some(since) = self.removing_since(&session.id) {
+                chat.progress = SessionProgress::Removing;
+                chat.working_since = Some(snapshot::seconds(since));
+            }
+        }
+        chat.commands = self.command_sheet();
+        chat.insertion = self.insertion();
+        chat
     }
 
     fn changes(&self) -> ChangesSnapshot {
@@ -2199,9 +2122,13 @@ impl State {
         let (sidebar, chat) = (self.sidebar(), self.chat());
         // Compared by a mark, not by value: they can be large.
         let changes = std::mem::take(&mut self.changes_differ).then(|| self.changes());
+        let output = self.new_output();
         let Some(screens) = &mut self.screens else {
             return;
         };
+        if let Some(output) = output {
+            screens.output.update(&output);
+        }
         if sidebar != screens.sent_sidebar {
             screens.sidebar.update(&sidebar);
             screens.sent_sidebar = sidebar;
@@ -2239,6 +2166,8 @@ fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
         progress: new.progress.clone(),
         panels: new.panels.clone(),
         memory: new.memory.clone(),
+        commands: new.commands.clone(),
+        insertion: new.insertion.clone(),
         ..*new
     }
 }
@@ -2320,8 +2249,11 @@ mod tests {
             panels: Panels {
                 sidebar: true,
                 changes: false,
+                output: false,
             },
             memory: None,
+            commands: None,
+            insertion: None,
             redo: None,
             unfinished: None,
         }

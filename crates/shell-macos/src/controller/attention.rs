@@ -76,12 +76,17 @@ impl State {
         match action {
             Action::SetArchived { session, on } => {
                 let activity = activity_of(&self.lives, &session);
+                let mut stops = false;
                 if let Some(session) = self.workspace.session_mut(&session) {
                     if !on {
                         session.bring_back();
                     } else if session.can_be_archived(activity) {
                         session.archive();
+                        stops = true;
                     }
+                }
+                if stops {
+                    self.stop_operations(&session);
                 }
             }
             Action::SetArchiveExpanded { project, on } => {
@@ -217,6 +222,7 @@ impl State {
             Alert::Failed => tr!("attention-notify-failed"),
             Alert::Push => tr!("watch-notify-push"),
             Alert::Stuck => tr!("watch-notify-stuck"),
+            Alert::Operation => tr!("operation-notify-failed"),
         };
         self.notified.insert(session.to_owned());
         crate::notify::post(session.to_owned(), title, project, text);

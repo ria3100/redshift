@@ -110,6 +110,7 @@ pub(crate) fn sidebar(
             snoozed_until: session.snoozed_until.map(seconds),
             agent: AGENT_NAME.to_owned(),
             bot: bot_of(workspace, bots, session),
+            operation: None,
         }
     };
     let sessions = |project: &Project, archived: bool| -> Vec<SessionItem> {
@@ -133,7 +134,6 @@ pub(crate) fn sidebar(
                 monogram: monogram(&project.name),
                 path: with_tilde(&project.path),
                 expanded: project.expanded,
-                setup: project.setup.clone(),
                 sessions: sessions(project, false),
                 archived: sessions(project, true),
                 archive_expanded: project.archive_expanded,
@@ -221,6 +221,8 @@ pub(crate) fn chat(
         },
         panels,
         memory: bots.memory.as_ref().map(Remembered::item),
+        commands: None,
+        insertion: None,
         redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
         unfinished: session
             .zip(live)
@@ -410,6 +412,7 @@ fn header(
         id: session.id.clone(),
         title: session.title.clone(),
         project: project.name.clone(),
+        project_id: project.id.clone(),
         monogram: monogram(&project.name),
         path: with_tilde(workspace.folder_of(session)?),
         branch: branch_of(workspace, session, branches),
@@ -456,6 +459,9 @@ fn header(
                 let merged = pull.filter(|pull| pull.state == publish::PullState::Merged);
                 session.merged(merged.map(|pull| pull.number))
             }),
+        operations: Vec::new(),
+        cannot_run: None,
+        stops: Vec::new(),
     })
 }
 
@@ -1002,7 +1008,7 @@ fn count(n: usize) -> u32 {
     clippy::cast_precision_loss,
     reason = "times are far below 2^53 seconds"
 )]
-fn seconds(time: i64) -> f64 {
+pub(crate) fn seconds(time: i64) -> f64 {
     time as f64
 }
 

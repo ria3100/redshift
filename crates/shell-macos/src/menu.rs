@@ -6,9 +6,9 @@
 //! at the end of the responder chain.
 
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::NSString;
 
 use crate::app::APP_NAME;
@@ -21,7 +21,11 @@ const COMMAND_OPTION: NSEventModifierFlags =
 const COMMAND_CONTROL: NSEventModifierFlags =
     NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Control.0);
 
-pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
+/// `lister` fills the menu of operations each time it opens.
+pub(crate) fn build(
+    mtm: MainThreadMarker,
+    lister: &ProtocolObject<dyn NSMenuDelegate>,
+) -> Retained<NSMenu> {
     let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
     let with = |item: Retained<NSMenuItem>, modifiers: NSEventModifierFlags| {
         item.setKeyEquivalentModifierMask(modifiers);
@@ -81,6 +85,7 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
         ],
     );
     let session = session_menu(mtm);
+    let run = run_menu(mtm, lister);
     let view = submenu(
         mtm,
         &tr!("menu-view"),
@@ -94,6 +99,10 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
                 COMMAND_CONTROL,
             ),
             item(&tr!("menu-toggle-changes"), sel!(toggleChanges:), "d"),
+            with(
+                item(&tr!("operation-output-toggle"), sel!(toggleOutput:), "d"),
+                COMMAND_SHIFT,
+            ),
             with(
                 item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
                 COMMAND_CONTROL,
@@ -109,11 +118,35 @@ pub(crate) fn build(mtm: MainThreadMarker) -> Retained<NSMenu> {
         ],
     );
     let main = NSMenu::new(mtm);
-    for menu in [&app, &file, &edit, &view, &session, &window] {
+    for menu in [&app, &file, &edit, &view, &session, &run, &window] {
         main.addItem(menu);
     }
     NSApplication::sharedApplication(mtm).setWindowsMenu(window.submenu().as_deref());
     main
+}
+
+fn run_menu(
+    mtm: MainThreadMarker,
+    lister: &ProtocolObject<dyn NSMenuDelegate>,
+) -> Retained<NSMenuItem> {
+    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
+    let stop = item(&tr!("operation-stop-all"), sel!(stopOperations:), "r");
+    stop.setKeyEquivalentModifierMask(COMMAND_OPTION);
+    let list = submenu(mtm, &tr!("operation-all"), &[]);
+    if let Some(menu) = list.submenu() {
+        menu.setDelegate(Some(lister));
+    }
+    submenu(
+        mtm,
+        &tr!("operation-run-menu"),
+        &[
+            item(&tr!("operation-run"), sel!(runFirstOperation:), "r"),
+            list,
+            stop,
+            NSMenuItem::separatorItem(mtm),
+            item(&tr!("operation-edit"), sel!(editCommands:), ""),
+        ],
+    )
 }
 
 fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {

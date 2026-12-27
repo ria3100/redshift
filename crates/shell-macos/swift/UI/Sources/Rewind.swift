@@ -13,27 +13,24 @@ private let maxFiles = 6
 struct RedoPanel: View {
     let redo: RedoItem
     let session: String
+    /// Operations that end before files are taken back.
+    let stops: [String]
     let send: (Action) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
-            HStack(spacing: Spacing.standard) {
-                Image(systemName: "arrow.uturn.backward")
-                    .frame(width: Sizing.icon)
-                    .accessibilityHidden(true)
-                Text(redo.undoes ? L10n.rewindUndoTitle : L10n.rewindTitle)
-                    .textRole(.body, weight: .semibold)
-                    .lineLimit(1)
-                Spacer(minLength: Spacing.standard)
-                if redo.canFiles { scope }
-                Button(L10n.rewindCancel) { send(.cancelRedo(session: session)) }
-                    .buttonStyle(.normal)
-                    .fixedSize()
-                if redo.undoes {
-                    Button(L10n.rewindUndo) { send(.undo(session: session)) }
-                        .buttonStyle(.primary)
-                        .fixedSize()
-                        .disabled(!redo.isReady)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.standard) {
+                    heading
+                    if redo.canFiles { scope }
+                    buttons
+                }
+                VStack(alignment: .leading, spacing: Spacing.standard) {
+                    HStack(spacing: Spacing.standard) {
+                        heading
+                        buttons
+                    }
+                    if redo.canFiles { scope }
                 }
             }
             .disabled(redo.state == .runs)
@@ -41,9 +38,39 @@ struct RedoPanel: View {
                 Caution(text: problem)
             }
             if redo.files { files }
+            if redo.files, !stops.isEmpty, redo.state != .blocked {
+                Label(L10n.rewindStopsOperations(names: stops.joined(separator: ", ")), systemImage: "terminal")
+                    .textRole(.body)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if redo.state != .blocked { caption(limits) }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private var heading: some View {
+        HStack(spacing: Spacing.standard) {
+            Image(systemName: "arrow.uturn.backward")
+                .frame(width: Sizing.icon)
+                .accessibilityHidden(true)
+            Text(redo.undoes ? L10n.rewindUndoTitle : L10n.rewindTitle)
+                .textRole(.body, weight: .semibold)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Spacing.standard) {
+            Button(L10n.rewindCancel) { send(.cancelRedo(session: session)) }
+                .buttonStyle(.normal)
+            if redo.undoes {
+                Button(L10n.rewindUndo) { send(.undo(session: session)) }
+                    .buttonStyle(.primary)
+                    .disabled(!redo.isReady)
+            }
+        }
+        .fixedSize()
     }
 
     private var limits: String {

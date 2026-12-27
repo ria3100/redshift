@@ -12,17 +12,17 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
     NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValue,
-    NSControlStateValueOff, NSControlStateValueOn, NSMenuItem, NSSplitView, NSSplitViewController,
-    NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWindowTitleVisibility, NSWorkspace,
+    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem, NSSplitView,
+    NSSplitViewController, NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
-use crate::cocoa::{confirm, fill, keep_when_closed};
-use crate::controller::{self, attention, rewind, watch};
+use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
+use crate::controller::{self, attention, operation, rewind, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::SnoozeUntil;
@@ -37,8 +37,8 @@ const SIDEBAR_WIDTH: f64 = 280.0;
 const SIDEBAR_MIN_WIDTH: f64 = 240.0;
 const SIDEBAR_MAX_WIDTH: f64 = 420.0;
 const CHAT_MIN_WIDTH: f64 = 400.0;
-const CHANGES_WIDTH: f64 = 480.0;
-const CHANGES_MIN_WIDTH: f64 = 320.0;
+const PANEL_WIDTH: f64 = 480.0;
+const PANEL_MIN_WIDTH: f64 = 320.0;
 
 /// Under these names macOS remembers the window's frame and the sidebar's width.
 const WINDOW_AUTOSAVE: &str = "main";
@@ -53,8 +53,10 @@ struct MainWindow {
     glass: Retained<WindowGlass>,
     split: Retained<NSSplitViewController>,
     sidebar: Retained<NSSplitViewItem>,
-    changes: Retained<NSSplitViewItem>,
-    changes_view: Retained<NSView>,
+    /// Shows one of the two views.
+    panel: Retained<NSSplitViewItem>,
+    changes: Retained<NSView>,
+    output: Retained<NSView>,
 }
 
 define_class!(
@@ -128,6 +130,22 @@ define_class!(
         #[unsafe(method(windowDidResignMain:))]
         fn window_did_resign_main(&self, _notification: &NSNotification) {
             refresh_window_glass();
+        }
+    }
+
+    unsafe impl NSMenuDelegate for AppDelegate {
+        /// Lists the operations of the selected session's project.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            menu.removeAllItems();
+            let session = controller::selected_session();
+            for operation in session.as_deref().map_or_default(operation::list) {
+                let action = Some(sel!(runOperation:));
+                let item = menu_item(self.mtm(), &operation.name, action, "");
+                // SAFETY: The item keeps the string, which is taken for one when it is chosen.
+                unsafe { item.setRepresentedObject(Some(&NSString::from_str(&operation.id))) };
+                menu.addItem(&item);
+            }
         }
     }
 
@@ -283,6 +301,56 @@ define_class!(
             toggle_changes();
         }
 
+        #[unsafe(method(toggleOutput:))]
+        fn toggle_output(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            toggle_output();
+        }
+
+        #[unsafe(method(runFirstOperation:))]
+        fn run_first_operation(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            if let Some(session) = controller::selected_session()
+                && let Some(first) = operation::list(&session).into_iter().next()
+            {
+                controller::perform(Action::RunOperation { session, operation: first.id });
+            }
+        }
+
+        /// Of the menu that lists them.
+        #[unsafe(method(runOperation:))]
+        fn run_operation(&self, sender: Option<&AnyObject>) {
+            show_window();
+            let item = sender.and_then(|sender| sender.downcast_ref::<NSMenuItem>());
+            let id = item
+                .and_then(NSMenuItem::representedObject)
+                .and_then(|id| id.downcast::<NSString>().ok());
+            if let Some(operation) = id {
+                on_selected(|session| Action::RunOperation {
+                    session,
+                    operation: operation.to_string(),
+                });
+            }
+        }
+
+        #[unsafe(method(stopOperations:))]
+        fn stop_operations(&self, _sender: Option<&AnyObject>) {
+            if let Some(session) = controller::selected_session() {
+                for run in operation::active_runs(&session) {
+                    controller::perform(Action::StopRun { session: session.clone(), run });
+                }
+            }
+        }
+
+        #[unsafe(method(editCommands:))]
+        fn edit_commands(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            let session = controller::selected_session();
+            if let Some(project) = session.and_then(|session| operation::project_of(&session)) {
+                controller::perform(Action::EditCommands { project });
+            }
+        }
+
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             let action = item.action();
@@ -297,6 +365,19 @@ define_class!(
                 selected.is_some_and(|session| controller::has_queue_on_hold(&session))
             } else if action == Some(sel!(undoStartingOver:)) {
                 selected.as_deref().is_some_and(rewind::can_undo)
+            } else if action == Some(sel!(runFirstOperation:)) {
+                let first = selected.as_deref().map_or_default(operation::list);
+                item.setTitle(&NSString::from_str(&match first.first() {
+                    Some(first) => tr!("operation-run-named", name = first.name.clone()),
+                    None => tr!("operation-run"),
+                }));
+                !first.is_empty() && selected.as_deref().is_some_and(operation::can_run)
+            } else if action == Some(sel!(runOperation:)) {
+                selected.as_deref().is_some_and(operation::can_run)
+            } else if action == Some(sel!(stopOperations:)) {
+                selected.is_some_and(|session| !operation::active_runs(&session).is_empty())
+            } else if action == Some(sel!(editCommands:)) {
+                selected.is_some()
             } else if action == Some(sel!(archiveSession:)) {
                 let archived = selected.as_deref().is_some_and(attention::is_archived);
                 item.setTitle(&NSString::from_str(&if archived {
@@ -430,11 +511,19 @@ fn open_window(delegate: &AppDelegate) {
     chat.setHoldingPriority(sidebar.holdingPriority() - 1.0);
     split.addSplitViewItem(&sidebar);
     split.addSplitViewItem(&chat);
-    let changes = split_item(&columns.changes, CHANGES_MIN_WIDTH, mtm);
-    changes.setCanCollapse(true);
-    changes.setHoldingPriority(sidebar.holdingPriority() - 0.5);
-    split.addSplitViewItem(&changes);
-    changes.setCollapsed(true);
+    let both = NSView::new(mtm);
+    for view in [&columns.changes, &columns.output] {
+        // `fill` goes by the autoresizing mask.
+        view.setTranslatesAutoresizingMaskIntoConstraints(true);
+    }
+    fill(&both, &columns.changes);
+    fill(&both, &columns.output);
+    columns.output.setHidden(true);
+    let panel = split_item(&both, PANEL_MIN_WIDTH, mtm);
+    panel.setCanCollapse(true);
+    panel.setHoldingPriority(sidebar.holdingPriority() - 0.5);
+    split.addSplitViewItem(&panel);
+    panel.setCollapsed(true);
     split
         .splitView()
         .setDividerStyle(objc2_app_kit::NSSplitViewDividerStyle::Thin);
@@ -455,7 +544,7 @@ fn open_window(delegate: &AppDelegate) {
         .setAutosaveName(Some(&NSString::from_str(SPLIT_AUTOSAVE)));
     window.setFrameAutosaveName(&NSString::from_str(WINDOW_AUTOSAVE));
     // Opens closed: reading changes at every launch is for nothing if they are not looked at.
-    changes.setCollapsed(true);
+    panel.setCollapsed(true);
     let collapsed = sidebar.isCollapsed();
     MAIN_WINDOW.with(|main| {
         let _ = main.set(MainWindow {
@@ -463,8 +552,9 @@ fn open_window(delegate: &AppDelegate) {
             glass,
             split,
             sidebar,
-            changes,
-            changes_view: columns.changes,
+            panel,
+            changes: columns.changes,
+            output: columns.output,
         });
     });
     // SAFETY: The delegate lives as long as the app; displayOptionsDidChange: takes the
@@ -545,33 +635,65 @@ pub(crate) fn toggle_sidebar() {
     }
 }
 
+/// What the panel at the right shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Changes,
+    Output,
+}
+
 pub(crate) fn toggle_changes() {
-    let shown = MAIN_WINDOW.with(|main| Some(!main.get()?.changes.isCollapsed()));
-    if shown == Some(true) {
-        set_changes_shown(false);
-    } else {
-        show_changes();
-    }
+    toggle(Panel::Changes);
+}
+
+pub(crate) fn toggle_output() {
+    toggle(Panel::Output);
 }
 
 /// Opens the changes panel, or reads its changes again when it is open.
 pub(crate) fn show_changes() {
-    set_changes_shown(true);
+    show(Some(Panel::Changes));
 }
 
-fn set_changes_shown(shown: bool) {
+pub(crate) fn show_output() {
+    show(Some(Panel::Output));
+}
+
+fn shown_panel() -> Option<Panel> {
+    MAIN_WINDOW.with(|main| {
+        let main = main.get().filter(|main| !main.panel.isCollapsed())?;
+        Some(if main.output.isHidden() {
+            Panel::Changes
+        } else {
+            Panel::Output
+        })
+    })
+}
+
+fn toggle(panel: Panel) {
+    show((shown_panel() != Some(panel)).then_some(panel));
+}
+
+/// Closes it without a `panel`.
+fn show(panel: Option<Panel>) {
     MAIN_WINDOW.with(|main| {
         let Some(main) = main.get() else {
             return;
         };
-        if main.changes.isCollapsed() == shown {
-            main.changes.setCollapsed(!shown);
+        if let Some(panel) = panel {
+            main.changes.setHidden(panel != Panel::Changes);
+            main.output.setHidden(panel != Panel::Output);
+        }
+        let shown = panel.is_some();
+        if main.panel.isCollapsed() == shown {
+            main.panel.setCollapsed(!shown);
             let split = main.split.splitView();
-            let width = main.changes_view.frame().size.width;
-            if shown && width <= CHANGES_MIN_WIDTH {
-                split.setPosition_ofDividerAtIndex(split.frame().size.width - CHANGES_WIDTH, 1);
+            let width = main.changes.frame().size.width;
+            if shown && width <= PANEL_MIN_WIDTH {
+                split.setPosition_ofDividerAtIndex(split.frame().size.width - PANEL_WIDTH, 1);
             }
         }
     });
-    controller::set_changes_shown(shown);
+    controller::set_changes_shown(panel == Some(Panel::Changes));
+    controller::set_output_shown(panel == Some(Panel::Output));
 }

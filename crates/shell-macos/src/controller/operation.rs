@@ -1,0 +1,731 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The commands of a project that run in its sessions' folders: starting and stopping them, what
+//! their output shows, and editing them.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use redshift_core::attention::Alert;
+use redshift_core::id::new_id;
+use redshift_core::launched::LaunchedGroup;
+use redshift_core::operation::{Exit, Kind, Operation, Outcome, Phase, port_for, tidy};
+use redshift_core::rewind::overlap;
+use redshift_core::text::visible;
+use redshift_core::workspace::Session;
+
+use objc2_app_kit::NSWorkspace;
+use objc2_foundation::{NSString, NSURL};
+
+use super::{State, now, removal, tell_later, with};
+use crate::operation::{Order, Run, is_free};
+use crate::snapshot::seconds;
+use crate::swift_ui::Action;
+use crate::swift_ui::contract::{
+    CommandSheet, Insertion, OperationDraft, OperationItem, OperationKind, OperationMark,
+    OperationMarkState, OutputSnapshot, RunItem, RunState,
+};
+
+/// The last run of an operation in a session.
+pub(crate) struct Entry {
+    id: String,
+    session: String,
+    operation: Operation,
+    /// All of the folder it may change.
+    ground: PathBuf,
+    pub(super) run: Run,
+    /// Seconds since 1970.
+    since: i64,
+    stage: Stage,
+    /// It is to begin again once it has ended.
+    again: bool,
+    is_cleanup: bool,
+}
+
+/// What was done about how a run goes on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Goes,
+    /// The user knows what came of it.
+    Settled,
+    /// The user knows that it cannot be stopped.
+    Stuck,
+    Over,
+}
+
+#[derive(Default)]
+pub(crate) struct Operations {
+    runs: Vec<Entry>,
+    /// The run whose output is shown, by session.
+    shown: HashMap<String, String>,
+    pub(super) is_shown: bool,
+    sent: Option<Sent>,
+    sheet: Option<Sheet>,
+    insertion: Option<Insertion>,
+}
+
+/// What the screen has.
+struct Sent {
+    /// Without lines.
+    rest: OutputSnapshot,
+    end: u64,
+    /// The line that was not complete.
+    open: Vec<String>,
+}
+
+struct Sheet {
+    id: String,
+    project: String,
+}
+
+impl Operations {
+    fn entry(&self, id: &str) -> Option<&Entry> {
+        self.runs.iter().find(|entry| entry.id == id)
+    }
+
+    fn of<'a>(&'a self, session: &'a str) -> impl DoubleEndedIterator<Item = &'a Entry> {
+        self.runs
+            .iter()
+            .filter(move |entry| entry.session == session)
+    }
+
+    pub(super) fn run(&self, id: &str) -> Option<&Run> {
+        Some(&self.entry(id)?.run)
+    }
+
+    pub(super) fn all(&self) -> impl Iterator<Item = &Run> {
+        self.runs.iter().map(|entry| &entry.run)
+    }
+
+    /// Those that may change something in `ground`.
+    fn active_at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a Entry> {
+        self.runs
+            .iter()
+            .filter(move |entry| overlap(&entry.ground, ground) && entry.run.is_active())
+    }
+
+    pub(super) fn forget(&mut self, session: &str) {
+        self.runs.retain(|entry| entry.session != session);
+        self.shown.remove(session);
+    }
+}
+
+/// Runs what needs no state to be held.
+pub(super) fn perform(action: Action) {
+    match action {
+        Action::RunOperation { session, operation } => {
+            if with(|state| state.run_operation(&session, &operation)) == Some(true) {
+                crate::app::show_output();
+            }
+        }
+        Action::RunAgain { session, run } => {
+            with(|state| state.run_again(&session, &run));
+        }
+        Action::OpenAddress {
+            session,
+            run,
+            address,
+        } => {
+            let is_known = with(|state| {
+                let entry = state.operations.entry(&run)?;
+                let addresses = entry.run.state().output.addresses();
+                Some(entry.session == session && addresses.contains(&address))
+            });
+            if is_known.flatten() == Some(true)
+                && let Some(url) = NSURL::URLWithString(&NSString::from_str(&address))
+            {
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        }
+        Action::ToggleOutput => crate::app::toggle_output(),
+        _ => {}
+    }
+}
+
+/// The operations of the session's project.
+pub(crate) fn list(session: &str) -> Vec<OperationItem> {
+    with(|state| state.operation_items(session).0).unwrap_or_default()
+}
+
+pub(crate) fn can_run(session: &str) -> bool {
+    with(|state| state.cannot_run(session).is_none()).unwrap_or_default()
+}
+
+/// The runs of the session that can be stopped.
+pub(crate) fn active_runs(session: &str) -> Vec<String> {
+    with(|state| {
+        let active = (state.operations.of(session)).filter(|entry| entry.run.is_active());
+        active.map(|entry| entry.id.clone()).collect()
+    })
+    .unwrap_or_default()
+}
+
+pub(crate) fn project_of(session: &str) -> Option<String> {
+    with(|state| Some(state.workspace.session(session)?.project.clone())).flatten()
+}
+
+/// Tells of operations of an earlier launch that were left alone.
+pub(super) fn tell_unclear(groups: &[LaunchedGroup]) {
+    let names: Vec<String> = groups
+        .iter()
+        .map(|group| {
+            tr!(
+                "operation-unclear-item",
+                name = visible(&group.name).into_owned(),
+                group = group.group.to_string()
+            )
+        })
+        .collect();
+    tell_later(
+        tr!("operation-unclear-title"),
+        tr!("operation-unclear-message", names = names.join("\n")),
+    );
+}
+
+/// The run `id` went on.
+fn changed(id: &str) {
+    with(|state| state.run_changed(id));
+    super::refresh_soon();
+    removal::run_changed(id);
+}
+
+impl State {
+    pub(super) fn perform_operation(&mut self, action: Action) {
+        match action {
+            Action::StopRun { session, run } => {
+                if let Some(entry) = self.entry_mut(&session, &run) {
+                    entry.again = false;
+                    entry.run.stop();
+                }
+            }
+            Action::ShowRun { session, run } => {
+                if self.entry_mut(&session, &run).is_some() {
+                    self.operations.shown.insert(session, run);
+                }
+            }
+            Action::QuoteRun { session, run } => {
+                if let Some(entry) = self.operations.entry(&run)
+                    && entry.session == session
+                    && let Some(text) = entry.quotation()
+                {
+                    let id = new_id();
+                    self.operations.insertion = Some(Insertion { id, session, text });
+                }
+            }
+            Action::EditCommands { project } => {
+                if self.workspace.project(&project).is_some() {
+                    let id = new_id();
+                    self.operations.sheet = Some(Sheet { id, project });
+                }
+            }
+            Action::CloseCommands { sheet } => {
+                self.operations.sheet.take_if(|open| open.id == sheet);
+            }
+            Action::SaveCommands {
+                sheet,
+                setup,
+                cleanup,
+                operations,
+            } => {
+                let Some(open) = self.operations.sheet.take_if(|open| open.id == sheet) else {
+                    return;
+                };
+                if let Some(project) = self.workspace.project_mut(&open.project) {
+                    setup.trim().clone_into(&mut project.setup);
+                    cleanup.trim().clone_into(&mut project.cleanup);
+                    project.operations = tidy(operations.into_iter().map(operation).collect());
+                }
+            }
+            // The others are done before they get here.
+            _ => {}
+        }
+    }
+
+    fn entry_mut(&mut self, session: &str, run: &str) -> Option<&mut Entry> {
+        let mut runs = self.operations.runs.iter_mut();
+        runs.find(|entry| entry.id == run && entry.session == session)
+    }
+
+    /// Why no operation can run in the session now.
+    fn cannot_run(&self, session: &str) -> Option<String> {
+        let entry = self.workspace.session(session)?;
+        if self.is_removing(session) {
+            return Some(tr!("operation-not-removing"));
+        }
+        let Some(ground) = self.workspace.ground_of(entry) else {
+            let live = self.lives.get(session);
+            return Some(if live.is_some_and(super::Live::prepares) {
+                tr!("operation-not-prepared")
+            } else {
+                tr!("operation-no-worktree")
+            });
+        };
+        let is_moving = self
+            .sharing_ground(ground)
+            .any(|other| self.is_rewinding(&other.id) || self.workspace.is_halfway_at(&other.id));
+        is_moving.then(|| tr!("operation-not-rewinding"))
+    }
+
+    /// The sessions that may change something in `ground`.
+    fn sharing_ground<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a Session> {
+        let shares = move |other: &&Session| {
+            let there = self.workspace.ground_of(other);
+            there.is_some_and(|there| overlap(there, ground))
+        };
+        self.workspace.sessions.iter().filter(shares)
+    }
+
+    /// Returns whether there is something to show.
+    fn run_operation(&mut self, session: &str, operation: &str) -> bool {
+        let Some(entry) = self.workspace.session(session) else {
+            return false;
+        };
+        let project = self.workspace.project(&entry.project);
+        let mut operations = project.into_iter().flat_map(|project| &project.operations);
+        let Some(operation) = operations.find(|other| other.id == operation).cloned() else {
+            return false;
+        };
+        let active = self
+            .operations
+            .of(session)
+            .find(|entry| entry.operation.id == operation.id && entry.run.is_active())
+            .map(|entry| entry.id.clone());
+        if let Some(active) = active {
+            self.operations.shown.insert(session.to_owned(), active);
+            return true;
+        }
+        if self.cannot_run(session).is_some() {
+            return false;
+        }
+        if let Some(entry) = self.workspace.session_mut(session) {
+            entry.archived = false;
+        }
+        self.start_run(session, operation, false).is_some()
+    }
+
+    fn run_again(&mut self, session: &str, run: &str) {
+        let Some(entry) = self
+            .entry_mut(session, run)
+            .filter(|entry| !entry.is_cleanup)
+        else {
+            return;
+        };
+        if entry.run.is_active() {
+            entry.again = true;
+            entry.run.stop();
+            return;
+        }
+        entry.again = false;
+        let old = entry.operation.clone();
+        let project = self.workspace.session(session).map(|entry| &entry.project);
+        let project = project.and_then(|project| self.workspace.project(project));
+        let mut operations = project.into_iter().flat_map(|project| &project.operations);
+        // As it is defined now, if it still is.
+        let operation = operations.find(|other| other.id == old.id).cloned();
+        if self.cannot_run(session).is_none() {
+            self.start_run(session, operation.unwrap_or(old), false);
+        }
+    }
+
+    pub(super) fn start_cleanup(&mut self, session: &str) -> Option<String> {
+        let project = &self.workspace.session(session)?.project;
+        let command = self.workspace.project(project)?.cleanup.clone();
+        let operation = Operation {
+            id: String::new(),
+            name: tr!("operation-cleanup"),
+            command,
+            kind: Kind::Ends,
+        };
+        self.start_run(session, operation, true)
+    }
+
+    fn start_run(
+        &mut self,
+        session: &str,
+        operation: Operation,
+        is_cleanup: bool,
+    ) -> Option<String> {
+        let port = self.port(session);
+        let entry = self.workspace.session(session)?;
+        let ground = self.workspace.ground_of(entry)?.to_path_buf();
+        let order = Order {
+            session: session.to_owned(),
+            name: operation.name.clone(),
+            command: operation.command.clone(),
+            kind: operation.kind,
+            folder: self.workspace.folder_of(entry)?.to_path_buf(),
+            project: self.workspace.project(&entry.project)?.path.clone(),
+            port,
+        };
+        self.mark_operated(&ground);
+        let id = new_id();
+        let report = {
+            let id = id.clone();
+            move || changed(&id)
+        };
+        let runs = &mut self.operations.runs;
+        runs.retain(|other| other.session != session || other.operation.id != operation.id);
+        runs.push(Entry {
+            id: id.clone(),
+            session: session.to_owned(),
+            operation,
+            ground,
+            run: Run::start(order, report),
+            since: now(),
+            stage: Stage::Goes,
+            again: false,
+            is_cleanup,
+        });
+        let shown = &mut self.operations.shown;
+        shown.insert(session.to_owned(), id.clone());
+        Some(id)
+    }
+
+    /// The port for the session's commands. It stays the same while one of them runs.
+    pub(super) fn port(&mut self, session: &str) -> Option<u16> {
+        let before = self.workspace.session(session)?.port;
+        let runs = self
+            .operations
+            .of(session)
+            .any(|entry| entry.run.is_active());
+        if before.is_some() && runs {
+            return before;
+        }
+        let others = (self.workspace.sessions.iter()).filter(|other| other.id != session);
+        let taken: Vec<u16> = others.filter_map(|other| other.port).collect();
+        let port = port_for(session, before, &taken, is_free);
+        self.workspace.session_mut(session)?.port = port;
+        port
+    }
+
+    /// What a turn of a watch commits in `ground` may be of an operation from now on.
+    fn mark_operated(&mut self, ground: &Path) {
+        let sessions: Vec<String> = self
+            .sharing_ground(ground)
+            .map(|session| session.id.clone())
+            .collect();
+        for session in sessions {
+            self.stir(&session);
+            if let Some(live) = self.lives.get_mut(&session)
+                && let Some(turn) = &mut live.watch_turn
+            {
+                turn.operated = true;
+            }
+        }
+    }
+
+    /// Whether an operation may change something where the session works.
+    pub(super) fn is_operated(&self, session: &str) -> bool {
+        !self.operations_around(session).is_empty()
+    }
+
+    /// The operations that may change something where the session works.
+    fn operations_around(&self, session: &str) -> Vec<&Entry> {
+        self.workspace
+            .session(session)
+            .and_then(|session| self.workspace.ground_of(session))
+            .map_or_else(Vec::new, |ground| {
+                self.operations.active_at(ground).collect()
+            })
+    }
+
+    /// Names of what starting over with the session's files stops.
+    pub(super) fn stops(&self, session: &str) -> Vec<String> {
+        let around = self.operations_around(session).into_iter();
+        around
+            .map(|entry| visible(&entry.operation.name).into_owned())
+            .collect()
+    }
+
+    /// Tells the operations that may change something where the session works to stop.
+    pub(super) fn stop_around(&mut self, session: &str) -> Vec<Run> {
+        let around = self.operations_around(session).into_iter();
+        let runs: Vec<Run> = around.map(|entry| entry.run.clone()).collect();
+        for run in &runs {
+            run.stop();
+        }
+        for entry in &mut self.operations.runs {
+            entry.again &= !entry.run.state().course.is_active();
+        }
+        runs
+    }
+
+    /// Tells the session's operations to stop.
+    pub(super) fn stop_operations(&mut self, session: &str) -> Vec<Run> {
+        let mut runs = Vec::new();
+        for entry in &mut self.operations.runs {
+            if entry.session == session && entry.run.is_active() {
+                entry.again = false;
+                entry.run.stop();
+                runs.push(entry.run.clone());
+            }
+        }
+        runs
+    }
+
+    fn run_changed(&mut self, id: &str) {
+        let Some(entry) = self.operations.runs.iter_mut().find(|entry| entry.id == id) else {
+            return;
+        };
+        let course = entry.run.state().course;
+        let session = entry.session.clone();
+        let mut stage = entry.stage;
+        let is_new = stage == Stage::Goes;
+        if is_new && course.outcome().is_some() {
+            stage = Stage::Settled;
+        }
+        if course.phase() == Phase::Stuck && stage != Stage::Stuck {
+            stage = Stage::Stuck;
+            let name = visible(&entry.operation.name).into_owned();
+            tell_later(
+                tr!("operation-stuck-title", name = name),
+                tr!("operation-stuck-message"),
+            );
+        }
+        let has_ended = !course.is_active() && stage != Stage::Over;
+        if has_ended {
+            stage = Stage::Over;
+        }
+        entry.stage = stage;
+        let failed = is_new && course.outcome() == Some(Outcome::Failed) && !entry.is_cleanup;
+        let again = has_ended && std::mem::take(&mut entry.again);
+        if failed {
+            let seen = self.sees(&session);
+            if let Some(entry) = self.workspace.session_mut(&session)
+                && entry.note_failed_operation(seen)
+            {
+                self.notify(&session, Alert::Operation);
+            }
+        }
+        if has_ended {
+            self.stir(&session);
+            self.read_publish(&session);
+            if self.workspace.selected.as_ref() == Some(&session) {
+                self.read_changes();
+            }
+        }
+        if again {
+            self.run_again(&session, id);
+        }
+    }
+
+    pub(super) fn operation_mark(&self, session: &str) -> Option<OperationMark> {
+        let (state, names) = if self.is_removing(session) {
+            (OperationMarkState::Removing, String::new())
+        } else {
+            let names = |entries: Vec<&Entry>| -> String {
+                let names = entries.iter().map(|entry| visible(&entry.operation.name));
+                names.collect::<Vec<_>>().join(", ")
+            };
+            let of = || self.operations.of(session);
+            let active: Vec<&Entry> = of().filter(|entry| entry.run.is_active()).collect();
+            let failed = || of().filter(|entry| entry.has_failed()).collect();
+            if self.workspace.session(session)?.operation_failed {
+                (OperationMarkState::Failed, names(failed()))
+            } else if active.is_empty() {
+                return None;
+            } else {
+                (OperationMarkState::Runs, names(active))
+            }
+        };
+        Some(OperationMark { state, names })
+    }
+
+    /// The operations of the session's project, and why they cannot run now.
+    pub(super) fn operation_items(&self, session: &str) -> (Vec<OperationItem>, Option<String>) {
+        let project = self
+            .workspace
+            .session(session)
+            .and_then(|entry| self.workspace.project(&entry.project));
+        let items = project.into_iter().flat_map(|project| &project.operations);
+        let items = items.map(|operation| {
+            let mut runs = self.operations.of(session);
+            let last = runs.find(|entry| entry.operation.id == operation.id);
+            let active = last.filter(|entry| entry.run.is_active());
+            OperationItem {
+                id: operation.id.clone(),
+                name: visible(&operation.name).into_owned(),
+                command: visible(&operation.command).into_owned(),
+                run: active.map(|entry| entry.id.clone()),
+                has_failed: last.is_some_and(Entry::has_failed),
+            }
+        });
+        (items.collect(), self.cannot_run(session))
+    }
+
+    pub(super) fn command_sheet(&self) -> Option<CommandSheet> {
+        let sheet = self.operations.sheet.as_ref()?;
+        let project = self.workspace.project(&sheet.project)?;
+        Some(CommandSheet {
+            id: sheet.id.clone(),
+            project: project.name.clone(),
+            setup: project.setup.clone(),
+            cleanup: project.cleanup.clone(),
+            operations: project.operations.iter().map(draft).collect(),
+        })
+    }
+
+    pub(super) fn insertion(&self) -> Option<Insertion> {
+        self.operations.insertion.clone()
+    }
+
+    /// The output is to be sent as if the screen had none.
+    pub(super) fn show_output(&mut self, shown: bool) {
+        self.operations.is_shown = shown;
+        self.operations.sent = None;
+    }
+
+    pub(super) fn first_output(&self) -> OutputSnapshot {
+        self.output(None).0
+    }
+
+    /// What the output panel shows, as far as the screen does not have it.
+    pub(super) fn new_output(&mut self) -> Option<OutputSnapshot> {
+        if !self.operations.is_shown {
+            return None;
+        }
+        let (snapshot, end) = self.output(self.operations.sent.as_ref());
+        let rest = OutputSnapshot {
+            lines: Vec::new(),
+            from: 0,
+            ..snapshot.clone()
+        };
+        if let Some(sent) = &self.operations.sent
+            && sent.rest == rest
+            && sent.end == end
+            && sent.open == snapshot.lines
+        {
+            return None;
+        }
+        let complete = usize::try_from(end - snapshot.from).unwrap_or_default();
+        let open = snapshot.lines.get(complete..).unwrap_or_default().to_vec();
+        self.operations.sent = Some(Sent { rest, end, open });
+        Some(snapshot)
+    }
+
+    /// The snapshot, and the number after its last complete line.
+    fn output(&self, sent: Option<&Sent>) -> (OutputSnapshot, u64) {
+        let session = self.workspace.selected.as_deref();
+        let project = session
+            .and_then(|session| self.workspace.session(session))
+            .and_then(|entry| self.workspace.project(&entry.project));
+        let of = || session.into_iter().flat_map(|id| self.operations.of(id));
+        let shown = session
+            .and_then(|session| self.operations.shown.get(session))
+            .and_then(|id| self.operations.entry(id))
+            .or_else(|| of().next_back());
+        let mut snapshot = OutputSnapshot {
+            session: session.map(str::to_owned),
+            runs: of().map(|entry| self.run_item(entry)).collect(),
+            shown: shown.map(|entry| entry.id.clone()),
+            first: 0,
+            from: 0,
+            lines: Vec::new(),
+            project: project.map(|project| project.id.clone()),
+            has_operations: project.is_some_and(|project| !project.operations.is_empty()),
+        };
+        let Some(entry) = shown else {
+            return (snapshot, 0);
+        };
+        let state = entry.run.state();
+        let sent = sent.filter(|sent| sent.rest.shown == snapshot.shown);
+        snapshot.first = state.output.first();
+        snapshot.from = sent.map_or(0, |sent| sent.end).max(snapshot.first);
+        snapshot.lines = state.output.lines_from(snapshot.from);
+        (snapshot, state.output.end())
+    }
+
+    fn run_item(&self, entry: &Entry) -> RunItem {
+        let state = entry.run.state();
+        let course = &state.course;
+        let outcome = course.outcome();
+        RunItem {
+            id: entry.id.clone(),
+            name: visible(&entry.operation.name).into_owned(),
+            command: visible(&entry.operation.command).into_owned(),
+            state: match (course.phase(), outcome) {
+                (Phase::Runs, _) => RunState::Runs,
+                (Phase::Lingers, _) => RunState::Lingers,
+                (Phase::Stops, _) => RunState::Stops,
+                (Phase::Stuck, _) => RunState::Stuck,
+                (Phase::Over, Some(Outcome::Done)) => RunState::Done,
+                (Phase::Over, Some(Outcome::Stopped)) => RunState::Stopped,
+                (Phase::Over, Some(Outcome::Failed) | None) => RunState::Failed,
+            },
+            // That it was stopped says it all.
+            result: result(&state).filter(|_| outcome != Some(Outcome::Stopped)),
+            since: seconds(entry.since),
+            took: state.took.as_ref().map(Duration::as_secs_f64),
+            addresses: if course.is_active() {
+                state.output.addresses()
+            } else {
+                Vec::new()
+            },
+            can_quote: outcome == Some(Outcome::Failed) && !entry.is_cleanup,
+            can_run_again: !entry.is_cleanup && self.cannot_run(&entry.session).is_none(),
+        }
+    }
+}
+
+impl Entry {
+    fn has_failed(&self) -> bool {
+        self.run.state().course.outcome() == Some(Outcome::Failed) && !self.is_cleanup
+    }
+
+    /// The end of what it wrote, marked as a quotation, once it has failed.
+    fn quotation(&self) -> Option<String> {
+        if !self.has_failed() {
+            return None;
+        }
+        let state = self.run.state();
+        let name = visible(&self.operation.name).into_owned();
+        let result = result(&state).unwrap_or_default();
+        Some(match state.output.quoted_end() {
+            quoted if quoted.is_empty() => {
+                tr!("operation-quote-empty", name = name, result = result)
+            }
+            quoted => {
+                let intro = tr!("operation-quote", name = name, result = result);
+                format!("{intro}\n\n{quoted}")
+            }
+        })
+    }
+}
+
+/// How a command ended, or why it did not start.
+pub(super) fn result(state: &crate::operation::State) -> Option<String> {
+    if let Some(problem) = &state.problem {
+        return Some(tr!("operation-not-started", reason = problem.clone()));
+    }
+    state.course.exit().map(|exit| match exit {
+        Exit::Code(code) => tr!("operation-exit", code = code.to_string()),
+        Exit::Signal(signal) => tr!("operation-signal", signal = signal.to_string()),
+    })
+}
+
+fn operation(draft: OperationDraft) -> Operation {
+    Operation {
+        id: draft.id,
+        name: draft.name,
+        command: draft.command,
+        kind: match draft.kind {
+            OperationKind::Stays => Kind::Stays,
+            OperationKind::Ends => Kind::Ends,
+        },
+    }
+}
+
+fn draft(operation: &Operation) -> OperationDraft {
+    OperationDraft {
+        id: operation.id.clone(),
+        name: operation.name.clone(),
+        command: operation.command.clone(),
+        kind: match operation.kind {
+            Kind::Stays => OperationKind::Stays,
+            Kind::Ends => OperationKind::Ends,
+        },
+    }
+}

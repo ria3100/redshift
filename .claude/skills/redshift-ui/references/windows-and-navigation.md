@@ -10,8 +10,9 @@
   divider is clear and only drags.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
 - Sidebar 240–420pt wide (280 by default). ⌃⌘S and the button beside the window's buttons hide it.
-- The third column is the changes panel, closed at every launch, at least 320pt wide and 480 when it first opens. ⌘D and the button at
-  the right end of the chat's top bar open and close it.
+- The third column shows the changes or the output of commands, one at a time; closed at every launch, at least 320pt
+  wide and 480 when it first opens. ⌘D and ⇧⌘D, and the two buttons at the right end of the chat's top bar, open, switch
+  and close it. In a bar below 640pt the button for the output is in the run menu instead.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
 
 ## 2. Sidebar (`Sidebar.swift`)
@@ -49,6 +50,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   worktree of its own keeps it.
 - State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
   mark (failed), green check mark (done and not seen yet), accent clock (the snooze is over). Each has a label.
+- **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
+  never takes the place of the agent's mark.
 - Each project ends with a quiet New Session row (24pt).
 - Text on the glass in the secondary color uses `secondaryTextOnGlass` with `.windowGlassInk()`.
 
@@ -76,6 +79,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   without text.
 - The end of a turn has a button with what it changed ("2 files changed +5 −1"), which shows it in the panel.
 - "Preparing the worktree" stands where "Working" does until the agent begins.
+- **Run controls** (`Commands.swift`) stand first among the buttons of the top bar: the project's first command as one
+  button, and a menu with all of them, stopping, the output and Edit Commands…. While the first one runs, its button shows
+  the output. The name is left out in a bar below 640pt; below 380pt only the menu is left, which then has the changes
+  too, and the monogram goes. Without commands there is only an outlined play symbol that opens the editor. When nothing
+  can run, the tooltip and the menu say why. The Run menu has the same: ⌘R, ⌥⌘R stops.
+- **The command editor** is one sheet with the commands in their order, setup and cleanup. A command with a name but no
+  text is not saved; its field says so.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
   triangle (conflicts), red cross (checks failed), clock (running), green check mark (passed), merged, closed. Its title
@@ -128,3 +138,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the finished comment stand under the last line. Return saves. One whose lines are not shown stands at the top of its
   file.
 - Every state without files says why: no changes, no repository, no base branch, or the error.
+
+## 5. Output (`Output.swift`)
+
+- A panel like that of the changes. Its top bar has the command, as a menu when several ran, Run Again, Stop and close.
+  Under it: state with exit code and time, the command itself, and a button for each address on this Mac.
+- The text is plain, monospaced and can be selected. It stays at its end until the user scrolls up; a round button goes
+  back. It says when the start was left out.
+- After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
+  after what is written there. It never sends.
+- Without a run it says what will show here.

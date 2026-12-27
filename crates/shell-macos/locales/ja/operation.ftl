@@ -1,0 +1,77 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+operation-run = コマンドを実行
+operation-run-named = 「{ $name }」を実行
+operation-run-menu = 実行
+operation-stop-all = コマンドを停止
+operation-stop-named = 「{ $name }」を停止
+operation-show-named = 「{ $name }」を実行中。出力を表示
+operation-more = ほかのコマンド
+operation-all = すべてのコマンド
+operation-add = サーバーの起動やテストなどのコマンドを追加
+operation-output = コマンドの出力
+operation-output-toggle = 出力を表示／非表示
+operation-output-close = 出力を閉じる
+operation-output-choose = 表示する出力を選択
+operation-output-jump = 末尾へ移動
+operation-none-title = まだ何も実行していない
+operation-none-message = プロジェクトのコマンドの出力をここに表示します。
+operation-stop = 停止
+operation-again = 再実行
+operation-open = { $address } を開く
+operation-open-help = ブラウザで開く
+operation-quote-button = 入力欄に引用
+operation-quote-help = 出力の末尾を入力欄に入れる（送信はしない）
+operation-state-runs = 実行中
+operation-state-lingers = 終了。起動したプロセスが動作中
+operation-state-stops = 停止中
+operation-state-stuck = 停止できない
+operation-state-done = 完了
+operation-state-failed = 失敗
+operation-state-stopped = 停止した
+operation-exit = 終了コード { $code }
+operation-signal = シグナル { $signal } で終了
+operation-not-started = 起動できない: { $reason }
+operation-cleanup = 後片付け
+operation-no-worktree = worktree は最初の送信で作られる。コマンドはその後に実行できる
+operation-not-prepared = worktree を準備中
+operation-not-rewinding = ファイルを戻している途中、または途中で止まっている
+operation-not-removing = セッションを削除中
+operation-mark-runs = 実行中: { $names }
+operation-mark-failed = 失敗: { $names }
+operation-mark-removing = 削除中
+operation-notify-failed = コマンドが失敗
+operation-stuck-title = 「{ $name }」を停止できませんでした
+operation-stuck-message = 終了しないプロセスがあります。次の起動時にもう一度確認します。
+operation-unclear-title = 前回のコマンドがまだ動いている可能性があります
+operation-unclear-message =
+    同じプロセスだと確かめられないため、停止していません。
+
+    { $names }
+operation-quote = 「{ $name }」が失敗しました（{ $result }）。以下は出力の末尾の引用です。
+operation-quote-empty = 「{ $name }」が失敗しました（{ $result }）。出力はありません。
+operation-edit = コマンドを編集…
+operation-edit-title = { $project } のコマンド
+operation-edit-message = セッションのフォルダで、ログインシェルを使って実行します。設定はこの Mac にだけ保存します。$REDSHIFT_PROJECT はプロジェクトのフォルダ、$REDSHIFT_PORT はセッションごとのポート番号です。続く 9 個の番号も使えます。
+operation-edit-list = 実行ボタン
+operation-edit-list-help = 先頭のコマンドは 1 回押すだけで実行
+operation-edit-name = 名前
+operation-edit-command = コマンド
+operation-edit-command-placeholder = npm run dev -- --port $REDSHIFT_PORT
+operation-edit-kind = 種類
+operation-edit-stays = 動かし続ける
+operation-edit-ends = 終わるまで
+operation-edit-add = コマンドを追加
+operation-edit-up = 上へ移動
+operation-edit-down = 下へ移動
+operation-edit-remove = 取り除く
+operation-edit-setup = 準備
+operation-edit-setup-help = 新しい worktree ごとに、エージェントが始める前に実行。Git に含まれないものの用意に使う
+operation-edit-setup-placeholder = cp "$REDSHIFT_PROJECT/.env" . && npm install
+operation-edit-cleanup = 後片付け
+operation-edit-cleanup-help = worktree を削除する直前に実行。セッションの片付けでは実行しない
+operation-edit-cleanup-placeholder = docker compose down --volumes
+operation-unclear-item = { $name }（プロセスグループ { $group }）
+operation-edit-missing = コマンドを入力するか、この項目を取り除く

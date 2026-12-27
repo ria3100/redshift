@@ -15,12 +15,14 @@ use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSMenuItem, NSView, NSWindow,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSFont, NSFontWeightRegular, NSMenuItem,
+    NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSOperationQueue, NSString, NSTimeZone, NSTimer};
+use objc2_foundation::{NSDate, NSOperationQueue, NSRange, NSSize, NSString, NSTimeZone, NSTimer};
 
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
+const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
 
 /// Menu item. Without a target, the action is sent along the responder chain.
 pub(crate) fn menu_item(
@@ -167,4 +169,52 @@ pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button:
     go_on.setHasDestructiveAction(true);
     go_on.setKeyEquivalent(&NSString::from_str(""));
     alert.runModal() == NSAlertFirstButtonReturn + 1
+}
+
+/// An answer to [`choose`].
+pub(crate) enum Choice {
+    Safe(String),
+    Destructive(String),
+}
+
+/// Asks what to do about something that wrote `output`, and returns the position of the answer.
+/// Return stands for the first choice, which has to be a safe one. Runs a nested event loop, so
+/// hold no borrow.
+pub(crate) fn choose(
+    mtm: MainThreadMarker,
+    title: &str,
+    message: &str,
+    output: &str,
+    choices: &[Choice],
+) -> usize {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    for choice in choices {
+        let (Choice::Safe(name) | Choice::Destructive(name)) = choice;
+        let button = alert.addButtonWithTitle(&NSString::from_str(name));
+        if matches!(choice, Choice::Destructive(_)) {
+            button.setHasDestructiveAction(true);
+            button.setKeyEquivalent(&NSString::from_str(""));
+        }
+    }
+    if !output.is_empty() {
+        let scroll = NSTextView::scrollableTextView(mtm);
+        scroll.setFrameSize(OUTPUT_SIZE);
+        if let Some(view) = scroll.documentView()
+            && let Ok(text) = view.downcast::<NSTextView>()
+        {
+            text.setString(&NSString::from_str(output));
+            text.setEditable(false);
+            let size = NSFont::smallSystemFontSize();
+            // SAFETY: A constant of AppKit.
+            let weight = unsafe { NSFontWeightRegular };
+            text.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
+                size, weight,
+            )));
+            text.scrollRangeToVisible(NSRange::new(text.string().length(), 0));
+        }
+        alert.setAccessoryView(Some(&scroll));
+    }
+    usize::try_from(alert.runModal() - NSAlertFirstButtonReturn).unwrap_or_default()
 }

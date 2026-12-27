@@ -271,8 +271,8 @@ impl Workspace {
             })
     }
 
-    /// All of the folder that the session's agent may change, if there is one already.
-    fn ground_of<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
+    /// All of the folder that the session may change, if there is one already.
+    pub fn ground_of<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
         match &session.place {
             Place::NewWorktree => None,
             Place::Worktree(worktree) => Some(&worktree.root),

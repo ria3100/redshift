@@ -19,7 +19,7 @@ struct WatchControls: View {
         if let pull {
             IconButton(label, symbol: symbol, isOn: isOn, size: .toolbar) { isShown.toggle() }
                 .popover(isPresented: $isShown, arrowEdge: .bottom) {
-                    WatchPanel(pull: pull, watch: current, session: session.id, send: send)
+                    WatchPanel(pull: pull, watch: current, session: session.id, isOperated: !session.stops.isEmpty, send: send)
                 }
         }
     }
@@ -50,6 +50,8 @@ private struct WatchPanel: View {
     let pull: UInt32
     let watch: WatchItem?
     let session: String
+    /// An operation may change the session's files.
+    let isOperated: Bool
     let send: (Action) -> Void
 
     private var isOn: Bool { watch?.on ?? false }
@@ -65,6 +67,7 @@ private struct WatchPanel: View {
                     setting(L10n.watchAutoPush, detail: L10n.watchAutoPushHelp, isOn: watch.autoPush) {
                         send(.setAutoPush(session: session, on: $0))
                     }
+                    if watch.autoPush, isOperated { caption(L10n.watchOperated) }
                 }
                 if !watch.givenUp.isEmpty { givenUp(watch.givenUp) }
                 if !watch.others.isEmpty { others(watch.others) }

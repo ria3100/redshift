@@ -25,6 +25,7 @@ use redshift_core::workspace::{Place, Worktree, title_of};
 use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name};
 
 use crate::cocoa::on_main;
+use crate::operation::shell;
 use crate::process::{error_tail, find_program, login_path};
 use crate::rewind::from_git;
 
@@ -69,6 +70,7 @@ pub(crate) struct Preparation {
     /// The folder is a worktree of the session's own.
     pub(crate) owns_folder: bool,
     pub(crate) setup: String,
+    pub(crate) port: Option<u16>,
     pub(crate) log: PathBuf,
 }
 
@@ -229,15 +231,9 @@ fn set_up(
     let failed = |reason: String| tr!("agent-setup-failed", reason = reason);
     let log = std::fs::File::create(&preparation.log).map_err(|error| failed(error.to_string()))?;
     let output = log.try_clone().map_err(|error| failed(error.to_string()))?;
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut command = Command::new(shell);
-    command
-        .args(["-l", "-c", &preparation.setup])
-        .current_dir(folder)
-        .env("REDSHIFT_PROJECT", &preparation.project)
-        .stdin(Stdio::null())
-        .stdout(output)
-        .stderr(log);
+    let (project, port) = (&preparation.project, preparation.port);
+    let mut command = shell(&preparation.setup, folder, project, port);
+    command.stdout(output).stderr(log);
     match wait(&mut command, running, None, |_| {}) {
         Ok(true) => Ok(()),
         Ok(false) => Err(failed(error_tail(&preparation.log))),
@@ -494,13 +490,23 @@ pub(crate) fn made(worktree: Worktree) -> Made {
     }
 }
 
-/// Asks what only `worktree` has; `None` if that cannot be told, as when it is gone.
-pub(crate) fn inspect(worktree: Worktree, report: impl FnOnce(Option<Left>) + Send + 'static) {
-    spawn(move || {
-        let left = repository(&worktree.folder)
-            .and_then(|repository| repository.left(&made(worktree)).ok());
-        on_main(move || report(left));
-    });
+/// What only one worktree has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Kept {
+    /// `None` if that cannot be told, as when it is gone.
+    pub(crate) left: Option<Left>,
+    /// All of it, to tell whether something changed.
+    moment: Option<Moment>,
+}
+
+pub(crate) fn inspect(worktree: Worktree) -> Kept {
+    let Some(repository) = repository(&worktree.folder) else {
+        return Kept::default();
+    };
+    Kept {
+        left: repository.left(&made(worktree)).ok(),
+        moment: repository.moment().ok().map(from_git),
+    }
 }
 
 /// Removes a worktree of the repository `project` is in. Unless `discard`, one with changes that

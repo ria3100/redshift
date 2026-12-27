@@ -14,6 +14,7 @@ use redshift_core::workspace::{Activity, Place};
 
 use super::{ChangesScope, State, discard, now, refresh_soon, report_error, with, worktree_of};
 use crate::leftovers;
+use crate::operation::Run;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
 use crate::swift_ui::Action;
 
@@ -133,7 +134,7 @@ impl State {
 
     /// The agent is not to hear anything now.
     pub(super) fn is_closed(&self, session: &str) -> bool {
-        self.is_rewinding(session) || self.is_unfinished(session)
+        self.is_rewinding(session) || self.is_unfinished(session) || self.is_removing(session)
     }
 
     fn begin_redo(&mut self, session: &str, item: usize) {
@@ -165,7 +166,7 @@ impl State {
 
     fn begin_undo(&mut self, session: &str) {
         self.open(session);
-        if self.is_rewinding(session) {
+        if self.is_rewinding(session) || self.is_removing(session) {
             return;
         }
         self.leave_redo(session);
@@ -264,6 +265,9 @@ impl State {
 
     /// Does what was prepared: takes the session back and says `text`, or undoes that.
     pub(super) fn redo(&mut self, session: &str, text: &str) {
+        if self.is_removing(session) {
+            return;
+        }
         let is_unfinished = self.is_unfinished(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
@@ -288,8 +292,14 @@ impl State {
         }
         redo.runs = true;
         redo.problem = None;
+        let takes_files = redo.files;
         let agent = self.halt(session);
-        let Some(job) = self.job(session, agent) else {
+        let operations = if takes_files {
+            self.stop_around(session)
+        } else {
+            Vec::new()
+        };
+        let Some(job) = self.job(session, agent, operations) else {
             self.redo_ended(session, Outcome::Refused(tr!("rewind-unrecorded")), "");
             return;
         };
@@ -305,7 +315,7 @@ impl State {
     }
 
     /// Stops the agent for good. Returns the thread that waits for its end.
-    fn halt(&mut self, session: &str) -> Option<std::thread::JoinHandle<()>> {
+    pub(super) fn halt(&mut self, session: &str) -> Option<std::thread::JoinHandle<()>> {
         self.stir(session);
         let live = self.lives.get_mut(session)?;
         if live.preparing.take().is_some() {
@@ -316,7 +326,12 @@ impl State {
         agent.and_then(|agent| agent.process.end())
     }
 
-    fn job(&self, session: &str, agent: Option<std::thread::JoinHandle<()>>) -> Option<Job> {
+    fn job(
+        &self,
+        session: &str,
+        agent: Option<std::thread::JoinHandle<()>>,
+        operations: Vec<Run>,
+    ) -> Option<Job> {
         let live = self.lives.get(session)?;
         let redo = live.redo.as_ref()?;
         let entry = self.workspace.session(session)?;
@@ -353,6 +368,7 @@ impl State {
             folder: self.folder(session)?,
             store: self.store.clone(),
             agent,
+            operations,
             trial,
             files,
             saves: self.has_worktree(session),

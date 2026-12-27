@@ -2,15 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Agents that go on after the app crashed or was killed. Each one is saved before it hears its
-//! first message; the next launch ends those that are left before any agent starts.
+//! Agents and operations that go on after the app crashed or was killed. An agent is saved before it
+//! hears its first message, an operation while it runs; the next launch ends those that are left
+//! before any agent starts.
 
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use redshift_core::launched::{Found, Identity, Launched, Verdict};
+use redshift_core::launched::{
+    Found, FoundGroup, Identity, Known, Launched, LaunchedGroup, Verdict,
+};
+use redshift_core::operation::{Step, Stop};
 use redshift_core::store::Store;
+
+use crate::cocoa::on_main;
 
 /// An agent first ends the commands it runs.
 const GRACE: Duration = Duration::from_secs(5);
@@ -27,6 +33,9 @@ struct State {
     left: Vec<Launched>,
     /// What was saved could not be read, so any session may have one.
     unknown: bool,
+    /// Operations of this launch.
+    operations: Vec<LaunchedGroup>,
+    operations_left: Vec<LaunchedGroup>,
     /// Those of earlier launches are being ended.
     settles: bool,
 }
@@ -36,6 +45,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     running: Vec::new(),
     left: Vec::new(),
     unknown: false,
+    operations: Vec::new(),
+    operations_left: Vec::new(),
     settles: false,
 });
 static SETTLED: Condvar = Condvar::new();
@@ -55,10 +66,22 @@ impl State {
             eprintln!("redshift: could not save the running agents: {error}");
         }
     }
+
+    fn save_operations(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let all = self.operations_left.iter().chain(&self.operations);
+        let all: Vec<LaunchedGroup> = all.cloned().collect();
+        if let Err(error) = store.save_operations(&all) {
+            eprintln!("redshift: could not save the running operations: {error}");
+        }
+    }
 }
 
-/// Begins to end what earlier launches left.
-pub(crate) fn begin(store: Store) {
+/// Begins to end what earlier launches left. `tell` hears on the main thread which operations go on
+/// because it is not certain that they are the same.
+pub(crate) fn begin(store: Store, tell: impl FnOnce(Vec<LaunchedGroup>) + Send + 'static) {
     let mut state = lock();
     match store.load_agents() {
         Ok(saved) => state.left = saved.unwrap_or_default(),
@@ -67,16 +90,30 @@ pub(crate) fn begin(store: Store) {
             state.unknown = true;
         }
     }
+    match store.load_operations() {
+        Ok(saved) => state.operations_left = saved.unwrap_or_default(),
+        Err(error) => {
+            eprintln!("redshift: could not read the operations of the last launch: {error}");
+            state.unknown = true;
+        }
+    }
     state.store = Some(store);
-    if state.left.is_empty() {
+    if state.left.is_empty() && state.operations_left.is_empty() {
         return;
     }
     state.settles = true;
-    let left = state.left.clone();
+    let (left, operations) = (state.left.clone(), state.operations_left.clone());
     drop(state);
     let spawned = std::thread::Builder::new()
         .name("leftovers".into())
-        .spawn(move || settled(end_all(left)));
+        .spawn(move || {
+            let operations = end_groups(operations);
+            let unclear = operations.clone();
+            settled(end_all(left), operations);
+            if !unclear.is_empty() {
+                on_main(move || tell(unclear));
+            }
+        });
     if let Err(error) = spawned {
         eprintln!("redshift: could not start a thread: {error}");
         lock().settles = false;
@@ -84,11 +121,13 @@ pub(crate) fn begin(store: Store) {
     }
 }
 
-fn settled(left: Vec<Launched>) {
+fn settled(left: Vec<Launched>, operations: Vec<LaunchedGroup>) {
     let mut state = lock();
     state.left = left;
+    state.operations_left = operations;
     state.settles = false;
     state.save();
+    state.save_operations();
     SETTLED.notify_all();
 }
 
@@ -102,7 +141,7 @@ pub(crate) fn wait() {
     );
 }
 
-/// Whether an agent of an earlier launch may still work for `session`.
+/// Whether an agent or an operation of an earlier launch may still work for `session`.
 pub(crate) fn may_remain(session: &str) -> bool {
     let mut state = lock();
     if state.settles {
@@ -113,7 +152,15 @@ pub(crate) fn may_remain(session: &str) -> bool {
     if state.left.len() != before {
         state.save();
     }
-    state.unknown || state.left.iter().any(|agent| agent.session == session)
+    let before = state.operations_left.len();
+    let operations = &mut state.operations_left;
+    operations.retain(|group| group_verdict(group) != Verdict::Gone);
+    if state.operations_left.len() != before {
+        state.save_operations();
+    }
+    state.unknown
+        || state.left.iter().any(|agent| agent.session == session)
+        || (state.operations_left.iter()).any(|group| group.session == session)
 }
 
 /// Whether an agent of this launch runs for `session`.
@@ -170,6 +217,154 @@ impl Drop for Kept {
         state.running.retain(|agent| agent.pid != self.pid);
         state.save();
     }
+}
+
+/// An operation of this launch, saved until it is dropped.
+pub(crate) struct KeptGroup(LaunchedGroup);
+
+impl KeptGroup {
+    /// `group` is the ID of the shell's process, which leads a group of its own.
+    pub(crate) fn new(session: &str, name: &str, group: i32) -> Option<Self> {
+        let app = i32::try_from(std::process::id()).ok()?;
+        Some(Self(LaunchedGroup {
+            session: session.to_owned(),
+            name: name.to_owned(),
+            app: known(app)?,
+            group,
+            members: Vec::new(),
+        }))
+    }
+
+    /// Saves what runs now, if that is something else than before.
+    pub(crate) fn update(&mut self, members: &[Known]) {
+        if self.0.members == members {
+            return;
+        }
+        self.0.members = members.to_vec();
+        let mut state = lock();
+        state.operations.retain(|other| other.group != self.0.group);
+        state.operations.push(self.0.clone());
+        state.save_operations();
+    }
+}
+
+impl Drop for KeptGroup {
+    fn drop(&mut self) {
+        let mut state = lock();
+        state.operations.retain(|other| other.group != self.0.group);
+        state.save_operations();
+    }
+}
+
+/// The processes of an operation.
+pub(crate) struct Pack {
+    /// The ID of a process group that is the operation's own.
+    group: Option<i32>,
+    pub(crate) members: Vec<Known>,
+}
+
+impl Pack {
+    pub(crate) fn of(group: i32) -> Self {
+        Self {
+            group: Some(group),
+            members: Vec::new(),
+        }
+    }
+
+    /// Looks at what runs now: the group, and what those in it started. A process that left both is
+    /// on its own. Returns whether there is any.
+    pub(crate) fn look(&mut self) -> bool {
+        self.members.clear();
+        self.gather()
+    }
+
+    /// As [`Self::look`], but keeps those found before that still run.
+    pub(crate) fn gather(&mut self) -> bool {
+        self.members.retain(runs_still);
+        let group = self.group.map_or_default(in_group);
+        self.add(group.into_iter().filter_map(known));
+        for at in 0..self.members.len() {
+            let below = below(self.members[at].pid).into_iter();
+            self.add(below.map(|(pid, identity)| Known { pid, identity }));
+        }
+        !self.members.is_empty()
+    }
+
+    fn add(&mut self, found: impl Iterator<Item = Known>) {
+        for process in found {
+            if self.members.iter().all(|known| known.pid != process.pid) {
+                self.members.push(process);
+            }
+        }
+    }
+
+    pub(crate) fn signal(&self, signal: i32) {
+        for process in &self.members {
+            if runs_still(process) {
+                kill(process.pid, signal);
+            }
+        }
+    }
+}
+
+fn known(pid: i32) -> Option<Known> {
+    let identity = identity(pid)?;
+    Some(Known { pid, identity })
+}
+
+/// It may run another program by now.
+fn runs_still(process: &Known) -> bool {
+    info(process.pid).is_some_and(|info| started(&info) == process.identity.started)
+}
+
+fn group_verdict(group: &LaunchedGroup) -> Verdict {
+    group.judge(&FoundGroup {
+        app: find(group.app.pid),
+        members: (group.members.iter())
+            .map(|member| find(member.pid))
+            .collect(),
+        is_there: in_group(group.group).iter().any(|pid| info(*pid).is_some()),
+    })
+}
+
+/// What is left of a saved group and certainly of it.
+fn left_of(saved: &LaunchedGroup) -> Pack {
+    let members: Vec<Known> = (saved.members.iter())
+        .filter(|member| member.is(&find(member.pid)))
+        .cloned()
+        .collect();
+    let has_group = members.iter().any(|member| {
+        let group = info(member.pid).and_then(|info| i32::try_from(info.pbi_pgid).ok());
+        group == Some(saved.group)
+    });
+    Pack {
+        group: has_group.then_some(saved.group),
+        members,
+    }
+}
+
+/// Ends the operations that are left and returns those that may still run.
+fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
+    let mut packs: Vec<Pack> = (groups.iter())
+        .filter(|group| group_verdict(group) == Verdict::Left)
+        .map(left_of)
+        .collect();
+    let mut stop = Stop::default();
+    let began = Instant::now();
+    loop {
+        let mut runs = false;
+        for pack in &mut packs {
+            runs |= pack.gather();
+        }
+        match stop.next(began.elapsed(), runs) {
+            Step::Terminate => packs.iter().for_each(|pack| pack.signal(libc::SIGTERM)),
+            Step::Kill => packs.iter().for_each(|pack| pack.signal(libc::SIGKILL)),
+            Step::Wait => std::thread::sleep(POLL),
+            Step::Ended | Step::GiveUp => break,
+        }
+    }
+    groups.retain(|group| group_verdict(group) != Verdict::Gone);
+    groups
 }
 
 /// Ends the agents that are left and returns those that may still run.
@@ -296,14 +491,24 @@ fn below(pid: i32) -> Vec<(i32, Identity)> {
 }
 
 fn children(pid: i32) -> Vec<i32> {
-    let mut children = vec![0_i32; MAX_CHILDREN];
-    let Ok(size) = libc::c_int::try_from(size_of_val(children.as_slice())) else {
+    // SAFETY: The buffer has the size that is passed.
+    list(|buffer, size| unsafe { libc::proc_listchildpids(pid, buffer, size) })
+}
+
+/// The processes of a group, also those that have ended and were not waited for.
+fn in_group(group: i32) -> Vec<i32> {
+    // SAFETY: The buffer has the size that is passed.
+    list(|buffer, size| unsafe { libc::proc_listpgrppids(group, buffer, size) })
+}
+
+fn list(fill: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec<i32> {
+    let mut found = vec![0_i32; MAX_CHILDREN];
+    let Ok(size) = libc::c_int::try_from(size_of_val(found.as_slice())) else {
         return Vec::new();
     };
-    // SAFETY: The buffer has the size that is passed.
-    unsafe { libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), size) };
-    children.retain(|child| *child > 1);
-    children
+    fill(found.as_mut_ptr().cast(), size);
+    found.retain(|pid| *pid > 1);
+    found
 }
 
 #[cfg(test)]

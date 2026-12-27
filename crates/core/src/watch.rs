@@ -244,6 +244,8 @@ pub struct Turn {
     pub clean: bool,
     /// The user or another session took part, so what came of it is not only the watch's.
     pub mixed: bool,
+    /// An operation ran in the folder, so its changes may be in what was committed.
+    pub operated: bool,
 }
 
 impl Turn {
@@ -253,6 +255,7 @@ impl Turn {
             pull_head: seen.head.clone(),
             clean: local.uncommitted == 0 && local.unpushed == 0,
             mixed: false,
+            operated: false,
         }
     }
 }
@@ -457,6 +460,7 @@ impl Watch {
             && self.is_on()
             && turn.clean
             && !turn.mixed
+            && !turn.operated
             && local.branch == self.branch
             && local.head != turn.from
             && local.uncommitted == 0
@@ -807,6 +811,13 @@ mod tests {
                 "the user took part",
                 Turn {
                     mixed: true,
+                    ..turn.clone()
+                },
+            ),
+            (
+                "an operation ran",
+                Turn {
+                    operated: true,
                     ..turn.clone()
                 },
             ),

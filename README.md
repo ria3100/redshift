@@ -25,7 +25,8 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - Approving, approving for the session, or denying; writing a message denies and says what to do instead
 - Starting over from a message you sent: the conversation goes back, in a worktree the files and commits that were not pushed too, and it can be undone once
 - Approval mode and model per session, stopping, and going on with a conversation after a restart
-- A worktree and branch for each session, prepared by a command of the project, or work directly in the project's folder (⇧⌘N) for small things
+- Commands of a project, such as a server or its tests, run in each session's folder with one press (⌘R), with their output beside the chat (⇧⌘D) and a port of its own for every session
+- A worktree and branch for each session, prepared by a command of the project and cleaned up by another before it is deleted, or work directly in the project's folder (⇧⌘N) for small things
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message
 - The way to GitHub from the chat's top bar: commit, push, create a pull request, see its checks and conflicts, and have the agent fix them. To go on with an existing pull request, ask the agent to `gh pr checkout` it
 

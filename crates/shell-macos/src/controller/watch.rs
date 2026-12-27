@@ -322,7 +322,10 @@ impl State {
             ..Input::default()
         });
         let input = Input {
-            busy: input.busy || others_work || self.is_rewinding(session),
+            busy: input.busy
+                || others_work
+                || self.is_rewinding(session)
+                || self.is_removing(session),
             leftover,
             halfway: self.workspace.is_halfway_at(session),
             ..input
@@ -342,6 +345,7 @@ impl State {
             return;
         }
         let text = watch::message(watch, &seen.base_name, &problems);
+        let operated = self.is_operated(session);
         self.open(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
@@ -353,7 +357,10 @@ impl State {
         {
             watch.begin(&problems, seen);
         }
-        live.watch_turn = Some(Turn::new(local, seen));
+        live.watch_turn = Some(Turn {
+            operated,
+            ..Turn::new(local, seen)
+        });
         live.stirs += 1;
         live.working_since = Some(now());
         live.waiting = vec![Message::new(&text, &[])];

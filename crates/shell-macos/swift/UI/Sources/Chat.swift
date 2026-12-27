@@ -15,6 +15,11 @@ private let endSlack: CGFloat = 24
 /// answer it.
 private let approvalDelay: Duration = .milliseconds(600)
 private let sendSide: CGFloat = 28
+/// A top bar narrower than this shows the operation without its name, and its output in the menu.
+private let compactBar: CGFloat = 640
+/// Without the window's own buttons.
+private let tightBar: CGFloat = 380
+private let titleMinWidth: CGFloat = 48
 /// Puts what came of a call under its name.
 private let resultInset: CGFloat = Spacing.small + (Sizing.icon + Spacing.standard) * 2
 
@@ -28,6 +33,9 @@ final class ChatModel {
     /// Answers not yet given, by session and inquiry.
     fileprivate var answers: [String: [AnswerDraft]] = [:]
 
+    /// The last text that was put into a draft for Rust.
+    private var inserted: String?
+
     init(_ snapshot: ChatSnapshot) {
         self.snapshot = snapshot
         rows = snapshot.rows
@@ -39,6 +47,18 @@ final class ChatModel {
             drafts[redo.id] = nil
         }
         snapshot = new
+        if let insertion = new.insertion, insertion.id != inserted {
+            inserted = insertion.id
+            insert(insertion)
+        }
+    }
+
+    /// After what the user is writing.
+    private func insert(_ insertion: Insertion) {
+        let redo = snapshot.session?.id == insertion.session ? snapshot.redo : nil
+        let key = redo?.id ?? insertion.session
+        let text = drafts[key] ?? redo?.text ?? ""
+        drafts[key] = [text, insertion.text].filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n\n"
     }
 
     /// While the user starts over from a message, its text takes the place of the draft.
@@ -73,6 +93,7 @@ struct ChatScreen: View {
     let rust: RustBridge
     /// Files are held over it.
     @State private var isTarget = false
+    @State private var barWidth: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -108,6 +129,16 @@ struct ChatScreen: View {
         .sheet(item: memory) { sheet in
             MemoryEditor(sheet: sheet) { rust.send($0) }
         }
+        .sheet(item: commands) { sheet in
+            CommandEditor(sheet: sheet) { rust.send($0) }
+        }
+    }
+
+    private var commands: Binding<CommandSheet?> {
+        let sheet = model.snapshot.commands
+        return Binding { sheet } set: { new in
+            if new == nil, let sheet { rust.send(.closeCommands(sheet: sheet.id)) }
+        }
     }
 
     private var memory: Binding<MemorySheet?> {
@@ -115,6 +146,11 @@ struct ChatScreen: View {
         return Binding { sheet } set: { new in
             if new == nil, let sheet { rust.send(.closeMemory(sheet: sheet.id)) }
         }
+    }
+
+    /// There is hardly room for the buttons.
+    private var isTight: Bool {
+        barWidth - (model.snapshot.panels.sidebar ? 0 : windowButtonsWidth) < tightBar
     }
 
     private var topBar: some View {
@@ -125,32 +161,60 @@ struct ChatScreen: View {
                 }
             }
             if let session = model.snapshot.session {
-                Monogram(text: session.monogram)
-                Text(session.title.isEmpty ? L10n.sidebarUntitled : session.title)
-                    .textRole(.body, weight: .semibold)
-                    .lineLimit(1)
-                    .help(session.title)
-                Text(session.path)
-                    .textRole(.caption)
-                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .windowGlassInk()
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if !isTight { Monogram(text: session.monogram) }
+                title(of: session)
             }
             Spacer(minLength: 0)
             if let session = model.snapshot.session {
+                RunControls(session: session, size: isTight ? .tight : barWidth < compactBar ? .compact : .full) { rust.send($0) }
                 if let publish = session.publish {
                     PublishControls(publish: publish, session: session.id, works: model.snapshot.workingSince != nil) { rust.send($0) }
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
-                IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
-                    rust.send(.toggleChanges)
+                if barWidth >= compactBar {
+                    IconButton(L10n.operationOutputToggle, symbol: "terminal", isOn: model.snapshot.panels.output, size: .toolbar, tooltip: L10n.operationOutputToggle + " (⇧⌘D)") {
+                        rust.send(.toggleOutput)
+                    }
+                }
+                if !isTight {
+                    IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
+                        rust.send(.toggleChanges)
+                    }
                 }
             }
         }
         .padding(.leading, model.snapshot.panels.sidebar ? Spacing.standard : windowButtonsWidth)
         .padding(.trailing, Spacing.large)
+        // The width there is, also when the content needs more.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .topBar()
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { barWidth = $0 }
+    }
+
+    /// The title and the folder, each cut off only as long as enough of it stays to be told; the
+    /// sidebar has the title too.
+    private func title(of session: SessionHeader) -> some View {
+        let title = Text(session.title.isEmpty ? L10n.sidebarUntitled : session.title)
+            .textRole(.body, weight: .semibold)
+            .lineLimit(1)
+            .help(session.title)
+        let path = Text(session.path)
+            .textRole(.caption)
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .windowGlassInk()
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(minWidth: titleMinWidth, idealWidth: titleMinWidth, alignment: .leading)
+            .help(session.path)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.standard) {
+                title.fixedSize()
+                path
+            }
+            title
+            title.frame(minWidth: titleMinWidth, idealWidth: titleMinWidth, alignment: .leading)
+            Color.clear.frame(width: 0, height: 0)
+        }
     }
 
     private var empty: some View {
@@ -551,6 +615,7 @@ extension WorkingRow {
         case .agent: L10n.chatWorking(time: time)
         case .preparing: L10n.chatPreparing(time: time)
         case .rewinding: L10n.rewindRuns
+        case .removing: L10n.removalRuns
         }
     }
 }
@@ -704,7 +769,7 @@ private struct Composer: View {
             }
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if let redo = snapshot.redo {
-                    RedoPanel(redo: redo, session: session.id) { rust.send($0) }
+                    RedoPanel(redo: redo, session: session.id, stops: session.stops) { rust.send($0) }
                 } else {
                     if !snapshot.queue.isEmpty { queue }
                     if snapshot.comments > 0 { comments }
@@ -885,7 +950,7 @@ private struct Composer: View {
     /// Stops a working agent, unless there is text to send it.
     private var sendButton: some View {
         let redoes = model.snapshot.redo != nil
-        let stops = model.snapshot.workingSince != nil && isBlank && !redoes
+        let stops = model.snapshot.workingSince != nil && isBlank && !redoes && model.snapshot.progress != .removing
         let label = stops ? L10n.chatStop : redoes ? L10n.rewindSend : L10n.chatSend
         return Button {
             if stops { rust.send(.stop(session: session.id)) } else { send() }

@@ -25,6 +25,7 @@ pub enum Alert {
     Push,
     /// The watch could not solve a problem.
     Stuck,
+    Operation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,7 @@ impl Session {
     pub fn settle(&mut self) {
         self.unseen = None;
         self.returned = false;
+        self.operation_failed = false;
         if let Some(watch) = &mut self.watch {
             watch.news = None;
         }
@@ -103,6 +105,14 @@ impl Session {
             Outcome::Failed => Alert::Failed,
         };
         self.snoozed_until.is_none().then_some(alert)
+    }
+}
+
+impl Session {
+    /// Records that an operation failed. Returns whether to notify the user of it.
+    pub fn note_failed_operation(&mut self, seen: bool) -> bool {
+        self.operation_failed = !seen;
+        self.operation_failed && !self.archived && self.snoozed_until.is_none()
     }
 }
 
@@ -124,6 +134,11 @@ impl Workspace {
                     Status::Done => 5,
                     Status::Returned => 6,
                     Status::PullEnded => 7,
+                    Status::Working | Status::Idle
+                        if session.operation_failed && !session.archived =>
+                    {
+                        5
+                    }
                     Status::Working | Status::Snoozed | Status::Idle => return None,
                 };
                 Some((rank, session))
@@ -254,6 +269,37 @@ mod tests {
         workspace.select("failed");
         workspace.select("asks");
         assert_eq!(ids(&workspace), ["asks", "newer", "done"], "seen or not");
+    }
+
+    #[test]
+    fn a_failed_operation_counts_until_it_is_seen() {
+        let mut workspace = workspace(&["idle", "works", "failed"]);
+        workspace.session_mut("failed").unwrap().unseen = Some(Outcome::Failed);
+        let activity = |id: &str| match id {
+            "works" => Activity::Working,
+            _ => Activity::Idle,
+        };
+        let count = |workspace: &Workspace| workspace.attention(activity).len();
+        for id in ["idle", "works"] {
+            let session = workspace.session_mut(id).unwrap();
+            assert!(!session.note_failed_operation(true), "it is on the screen");
+            assert!(session.note_failed_operation(false));
+        }
+        assert_eq!(
+            workspace.attention(activity)[0].id,
+            "failed",
+            "agents first"
+        );
+        assert_eq!(count(&workspace), 3);
+        workspace.select("works");
+        workspace.session_mut("idle").unwrap().snoozed_until = Some(1);
+        assert_eq!(count(&workspace), 1);
+        assert!(
+            !workspace
+                .session_mut("idle")
+                .unwrap()
+                .note_failed_operation(false)
+        );
     }
 
     #[test]

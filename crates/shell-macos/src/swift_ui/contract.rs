@@ -299,6 +299,14 @@ contract! {
         snoozed_until: Option<f64>,
         agent: String,
         bot: Option<BotItem>,
+        operation: Option<OperationMark>,
+    }
+
+    /// What goes on in a session besides its agent.
+    struct OperationMark {
+        state: OperationMarkState,
+        /// The names of the operations.
+        names: String,
     }
 
     struct ProjectItem {
@@ -308,8 +316,6 @@ contract! {
         /// Abbreviated with a tilde.
         path: String,
         expanded: bool,
-        /// The command that prepares a new worktree.
-        setup: String,
         sessions: Vec<SessionItem>,
         archived: Vec<SessionItem>,
         archive_expanded: bool,
@@ -382,6 +388,7 @@ contract! {
         id: String,
         title: String,
         project: String,
+        project_id: String,
         monogram: String,
         path: String,
         branch: Option<String>,
@@ -406,6 +413,79 @@ contract! {
         snoozed_until: Option<f64>,
         /// The merged pull request that is a reason to archive the session.
         merged: Option<u32>,
+        /// The first has a button of its own.
+        operations: Vec<OperationItem>,
+        /// Why none of them can run now.
+        cannot_run: Option<String>,
+        /// Names of the operations that are stopped before its files are taken back.
+        stops: Vec<String>,
+    }
+
+    struct OperationItem {
+        id: String,
+        name: String,
+        command: String,
+        /// The run that goes on.
+        run: Option<String>,
+        /// Its last run did, whether it goes on or not.
+        has_failed: bool,
+    }
+
+    /// The commands of a project, for the user to edit.
+    struct CommandSheet {
+        id: String,
+        project: String,
+        setup: String,
+        cleanup: String,
+        operations: Vec<OperationDraft>,
+    }
+
+    struct OperationDraft {
+        id: String,
+        name: String,
+        command: String,
+        kind: OperationKind,
+    }
+
+    /// Text to put after what the user is writing in the session, once.
+    struct Insertion {
+        id: String,
+        session: String,
+        text: String,
+    }
+
+    struct RunItem {
+        id: String,
+        name: String,
+        command: String,
+        state: RunState,
+        /// How it ended, or why it did not start.
+        result: Option<String>,
+        /// Seconds since 1970.
+        since: f64,
+        /// Seconds it took.
+        took: Option<f64>,
+        /// Leads to servers on this Mac.
+        addresses: Vec<String>,
+        /// The end of its output can go into the message.
+        can_quote: bool,
+        can_run_again: bool,
+    }
+
+    /// The output of what ran in the selected session. The screen keeps its lines of the same run
+    /// up to number `from`; `lines` follow them.
+    struct OutputSnapshot {
+        session: Option<String>,
+        runs: Vec<RunItem>,
+        shown: Option<String>,
+        /// The number of the first line there is; those before are gone.
+        first: u64,
+        from: u64,
+        lines: Vec<String>,
+        /// The session has a project, whose commands can be edited.
+        project: Option<String>,
+        /// It has operations.
+        has_operations: bool,
     }
 
     struct WorkEntry {
@@ -508,6 +588,8 @@ contract! {
         progress: SessionProgress,
         panels: Panels,
         memory: Option<MemorySheet>,
+        commands: Option<CommandSheet>,
+        insertion: Option<Insertion>,
         /// Takes the place of the message the user was writing.
         redo: Option<RedoItem>,
         /// Files were left in between when the session started over.
@@ -554,6 +636,7 @@ contract! {
     struct Panels {
         sidebar: bool,
         changes: bool,
+        output: bool,
     }
 
     struct ChangeCounts {
@@ -621,6 +704,22 @@ contract! {
 
     enum SessionStatus { NeedsApproval, Working, Halfway, Failed, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Idle }
 
+    enum OperationMarkState { Runs, Failed, Removing }
+
+    enum OperationKind { Stays, Ends }
+
+    enum RunState {
+        Runs,
+        /// The shell has ended, and what it started goes on.
+        Lingers,
+        Stops,
+        /// It could not be stopped.
+        Stuck,
+        Done,
+        Failed,
+        Stopped,
+    }
+
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 
     enum SnoozeUntil { Hour, Tomorrow, NextWeek, Choose }
@@ -664,7 +763,7 @@ contract! {
     enum SessionPlace { Folder, NewWorktree, Worktree }
 
     /// What a session that works is at.
-    enum SessionProgress { Agent, Preparing, Rewinding }
+    enum SessionProgress { Agent, Preparing, Rewinding, Removing }
 
     enum RedoState {
         /// What it does to the files is being found out.
@@ -773,7 +872,21 @@ contract! {
         SetMode { session: String, mode: AgentMode },
         /// Before the session begins.
         SetPlace { session: String, in_folder: bool },
-        SetSetup { project: String, command: String },
+        /// Shows the commands of a project to edit.
+        EditCommands { project: String },
+        SaveCommands { sheet: String, setup: String, cleanup: String, operations: Vec<OperationDraft> },
+        CloseCommands { sheet: String },
+        /// Shows its output if it runs already.
+        RunOperation { session: String, operation: String },
+        /// Stops it first if it runs.
+        RunAgain { session: String, run: String },
+        StopRun { session: String, run: String },
+        ShowRun { session: String, run: String },
+        /// In the browser.
+        OpenAddress { session: String, run: String, address: String },
+        /// Puts the end of its output into the message.
+        QuoteRun { session: String, run: String },
+        ToggleOutput,
         /// Asks the agent to commit, and so on.
         Commit { session: String },
         CreatePull { session: String },

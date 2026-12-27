@@ -18,6 +18,7 @@ use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
 
 use crate::cocoa::on_main;
 use crate::leftovers;
+use crate::operation::Run;
 use crate::work::{self, repository, spawn};
 
 /// For an agent to end after it was told to.
@@ -73,6 +74,8 @@ pub(crate) struct Job {
     pub(crate) store: Store,
     /// The thread of the agent that was told to end.
     pub(crate) agent: Option<JoinHandle<()>>,
+    /// Those that were told to stop because they may change the files.
+    pub(crate) operations: Vec<Run>,
     /// Where the conversation is to be cut.
     pub(crate) trial: Option<Cut>,
     pub(crate) files: Option<Files>,
@@ -191,6 +194,9 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
     if !has_ended(job.agent.as_ref(), &session) {
         return Err(refused(tr!("rewind-not-stopped")));
     }
+    if !job.operations.iter().all(Run::wait) {
+        return Err(refused(tr!("rewind-operation-not-stopped")));
+    }
     if let Some(cut) = &job.trial {
         work::can_cut(&folder, cut)
             .map_err(|reason| refused(tr!("rewind-no-cut", reason = reason)))?;
@@ -275,7 +281,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
 
 /// Whether the session has no agent any more. What an agent runs keeps its output open, so its
 /// thread ends after that has ended too.
-fn has_ended(agent: Option<&JoinHandle<()>>, session: &str) -> bool {
+pub(crate) fn has_ended(agent: Option<&JoinHandle<()>>, session: &str) -> bool {
     let began = Instant::now();
     loop {
         let runs = agent.is_some_and(|agent| !agent.is_finished());

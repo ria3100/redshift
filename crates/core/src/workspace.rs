@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bot::Skill;
 use crate::id::new_id;
+use crate::operation::Operation;
 use crate::queue::Queue;
 use crate::rewind::{Cut, Halfway};
 use crate::watch::{News, Watch};
@@ -28,6 +29,12 @@ pub struct Project {
     /// A shell command that prepares a new worktree; empty for none.
     #[serde(default)]
     pub setup: String,
+    /// A shell command that runs before a worktree is removed; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cleanup: String,
+    /// What the user can run in a session's folder; the first has a button of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<Operation>,
     /// Kept here because the project's bots are files that anyone can write, by folder name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub bots: HashMap<String, KnownBot>,
@@ -150,6 +157,10 @@ pub enum Worker {
     ProjectBot(Bot),
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is saved under its own name"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
@@ -204,6 +215,12 @@ pub struct Session {
     /// Found out at each launch by what is kept to undo that the session started over.
     #[serde(skip)]
     pub halfway: Option<Halfway>,
+    /// The port its commands were last given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// An operation failed since the user looked.
+    #[serde(skip)]
+    pub operation_failed: bool,
 }
 
 /// Which version of a file a line number is of.
@@ -377,6 +394,8 @@ impl Workspace {
             path: path.to_path_buf(),
             expanded: true,
             setup: String::new(),
+            cleanup: String::new(),
+            operations: Vec::new(),
             bots: HashMap::new(),
             archive_expanded: false,
         });
@@ -454,6 +473,8 @@ impl Workspace {
                 queue: Queue::default(),
                 watch: None,
                 halfway: None,
+                port: None,
+                operation_failed: false,
             };
             let id = session.id.clone();
             self.sessions.insert(0, session);

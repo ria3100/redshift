@@ -165,6 +165,11 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
+        pub(super) fn redshift_ui_output_view(
+            view: u64,
+            json: *const u8,
+            len: usize,
+        ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize);
     }
 }
@@ -242,6 +247,14 @@ pub(crate) fn make_changes_view(
     handler: impl Fn(Action) + 'static,
 ) -> Option<SwiftView> {
     make_view(snapshot, handler, ffi::redshift_ui_changes_view)
+}
+
+/// The output of operations, in the place of the changes; its actions go to `handler`.
+pub(crate) fn make_output_view(
+    snapshot: &contract::OutputSnapshot,
+    handler: impl Fn(Action) + 'static,
+) -> Option<SwiftView> {
+    make_view(snapshot, handler, ffi::redshift_ui_output_view)
 }
 
 /// `constructor` takes a view ID and a JSON snapshot.

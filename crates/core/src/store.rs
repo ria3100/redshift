@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::detail::Detail;
 use crate::id::is_valid_id;
-use crate::launched::Launched;
+use crate::launched::{Launched, LaunchedGroup};
 use crate::rewind::Rewind;
 use crate::timeline::Item;
 use crate::workspace::Workspace;
@@ -24,6 +24,7 @@ const VERSION: u32 = 1;
 
 const WORKSPACE_FILE: &str = "workspace.json";
 const AGENTS_FILE: &str = "agents.json";
+const OPERATIONS_FILE: &str = "operations.json";
 const SESSIONS_DIR: &str = "sessions";
 /// What earlier versions called [`SESSIONS_DIR`].
 const OLD_SESSIONS_DIR: &str = "tasks";
@@ -80,6 +81,15 @@ impl Store {
 
     pub fn save_agents(&self, agents: &[Launched]) -> io::Result<()> {
         write(&self.root.join(AGENTS_FILE), &agents)
+    }
+
+    /// The processes of operations that ran when this was last saved.
+    pub fn load_operations(&self) -> io::Result<Option<Vec<LaunchedGroup>>> {
+        read(&self.root.join(OPERATIONS_FILE))
+    }
+
+    pub fn save_operations(&self, groups: &[LaunchedGroup]) -> io::Result<()> {
+        write(&self.root.join(OPERATIONS_FILE), &groups)
     }
 
     pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {

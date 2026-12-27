@@ -23,7 +23,6 @@ private let blinkMinOpacity: Double = 0.25
 final class SidebarModel {
     var snapshot: SidebarSnapshot
     var editor: BotDraft?
-    var setup: SetupDraft?
 
     init(_ snapshot: SidebarSnapshot) { self.snapshot = snapshot }
 
@@ -73,9 +72,6 @@ struct SidebarScreen: View {
             guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }
             model.editor = BotDraft(sheet)
             rust.send(.closeBotSheet(sheet: sheet.id))
-        }
-        .sheet(item: $model.setup) { draft in
-            SetupEditor(draft: draft) { rust.send($0) }
         }
     }
 
@@ -163,9 +159,7 @@ struct SidebarScreen: View {
             note(L10n.sidebarNoProjects)
         }
         ForEach(model.snapshot.projects, id: \.id) { project in
-            ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust) {
-                model.setup = SetupDraft(project)
-            }
+            ProjectGroup(project: project, selected: model.snapshot.selected, rust: rust)
         }
     }
 
@@ -251,7 +245,6 @@ private struct ProjectGroup: View {
     let project: ProjectItem
     let selected: String?
     let rust: RustBridge
-    let editSetup: () -> Void
     @State private var hovered = false
 
     var body: some View {
@@ -320,7 +313,7 @@ private struct ProjectGroup: View {
             Button(L10n.sidebarNewSession, action: newSession)
             Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
             Divider()
-            Button(L10n.setupEdit, action: editSetup)
+            Button(L10n.operationEdit) { rust.send(.editCommands(project: project.id)) }
             Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
             Divider()
             Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
@@ -457,6 +450,7 @@ private struct SessionRow: View {
                         .windowGlassInk(unless: !session.title.isEmpty)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if let operation = session.operation { OperationStateMark(mark: operation) }
                     StatusMark(status: session.status)
                 }
                 HStack(spacing: Spacing.small) {
@@ -489,7 +483,8 @@ private struct SessionRow: View {
 
     /// The user has something to look at here.
     private var stands: Bool {
-        switch session.status {
+        if session.operation?.state == .failed { return true }
+        return switch session.status {
         case .needsApproval, .halfway, .failed, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded: true
         case .working, .snoozed, .idle: false
         }
@@ -519,6 +514,37 @@ private struct SessionRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Text(verbatim: "·")
+        }
+    }
+}
+
+/// What goes on besides the agent, whose own mark stays beside it.
+private struct OperationStateMark: View {
+    let mark: OperationMark
+
+    var body: some View {
+        Group {
+            switch mark.state {
+            case .runs:
+                Image(systemName: "terminal")
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .windowGlassInk()
+            case .failed:
+                Image(systemName: "terminal.fill").foregroundStyle(ColorRole.danger)
+            case .removing:
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .textRole(.caption)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        switch mark.state {
+        case .runs: L10n.operationMarkRuns(names: mark.names)
+        case .failed: L10n.operationMarkFailed(names: mark.names)
+        case .removing: L10n.operationMarkRemoving
         }
     }
 }

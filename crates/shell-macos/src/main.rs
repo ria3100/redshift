@@ -18,6 +18,7 @@ mod leftovers;
 mod memory;
 mod menu;
 mod notify;
+mod operation;
 mod process;
 mod profile;
 mod publish;
@@ -39,6 +40,9 @@ fn main() {
     // NSApplication holds its delegate weakly, so it is kept here until exit.
     let delegate = app::AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    app.setMainMenu(Some(&menu::build(mtm)));
+    app.setMainMenu(Some(&menu::build(
+        mtm,
+        ProtocolObject::from_ref(&*delegate),
+    )));
     app.run();
 }

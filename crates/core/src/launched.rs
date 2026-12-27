@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Agent processes that the app started, and whether one that is found later is the same.
+//! Processes that the app started, agents and the commands of operations, and whether one that is
+//! found later is the same.
 
 use std::path::PathBuf;
 
@@ -26,6 +27,38 @@ pub struct Identity {
     /// Microseconds since 1970.
     pub started: u64,
     pub program: PathBuf,
+}
+
+/// A process as it is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    pub pid: i32,
+    #[serde(flatten)]
+    pub identity: Identity,
+}
+
+/// The processes of an operation as they are saved. The shell leads a process group, which goes on
+/// without it as long as anything it started does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchedGroup {
+    pub session: String,
+    /// What the user calls the operation.
+    pub name: String,
+    pub app: Known,
+    /// The ID of the shell's process, and of the group.
+    pub group: i32,
+    /// The shell, and what was below it when this was saved.
+    pub members: Vec<Known>,
+}
+
+/// What the system says of a saved group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundGroup {
+    pub app: Found,
+    /// In the order they were saved.
+    pub members: Vec<Found>,
+    /// There are processes with the group's ID.
+    pub is_there: bool,
 }
 
 /// What the system says of a process ID.
@@ -65,9 +98,112 @@ impl Launched {
     }
 }
 
+impl LaunchedGroup {
+    pub fn judge(&self, found: &FoundGroup) -> Verdict {
+        let is_same = |known: &Known, found: &Found| matches!(found, Found::Process { started, .. } if *started == known.identity.started);
+        if is_same(&self.app, &found.app) || found.app == Found::Unreadable {
+            // Another launch with the same data still has it.
+            return if found.is_there {
+                Verdict::Unclear
+            } else {
+                Verdict::Gone
+            };
+        }
+        let members = || self.members.iter().zip(&found.members);
+        if members().any(|(known, found)| known.is(found)) {
+            return Verdict::Left;
+        }
+        // One that runs another program by now.
+        if members().any(|(known, found)| is_same(known, found) || *found == Found::Unreadable) {
+            return Verdict::Unclear;
+        }
+        let has_new_leader = members().any(|(known, found)| {
+            known.pid == self.group && matches!(found, Found::Process { .. })
+        });
+        // An ID is not given to a new process as long as a group has it.
+        if found.is_there && !has_new_leader {
+            Verdict::Unclear
+        } else {
+            Verdict::Gone
+        }
+    }
+}
+
+impl Known {
+    /// Whether it is the very process that was saved.
+    pub fn is(&self, found: &Found) -> bool {
+        matches!(
+            found,
+            Found::Process { started, program: Some(program), .. }
+                if *started == self.identity.started && *program == self.identity.program
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn group(app: Found, members: Vec<Found>, is_there: bool) -> Verdict {
+        let known = |pid, started, program: &str| Known {
+            pid,
+            identity: Identity {
+                started,
+                program: program.into(),
+            },
+        };
+        let saved = LaunchedGroup {
+            session: "s".into(),
+            name: "Dev".into(),
+            app: known(5, 500, "/bin/app"),
+            group: 7,
+            members: vec![known(7, 1000, "/bin/zsh"), known(8, 1001, "/bin/node")],
+        };
+        saved.judge(&FoundGroup {
+            app,
+            members,
+            is_there,
+        })
+    }
+
+    #[test]
+    fn a_group_is_left_as_long_as_one_of_it_is() {
+        let shell = || found(1000, Some("/bin/zsh"), 1);
+        let child = || found(1001, Some("/bin/node"), 1);
+        let gone = || Found::Nothing;
+        assert_eq!(group(gone(), vec![shell(), child()], true), Verdict::Left);
+        let orphan = group(gone(), vec![gone(), child()], true);
+        assert_eq!(orphan, Verdict::Left, "the shell has ended");
+        let other_app = found(501, Some("/bin/app"), 1);
+        assert_eq!(group(other_app, vec![shell(), gone()], true), Verdict::Left);
+        assert_eq!(group(gone(), vec![gone(), gone()], false), Verdict::Gone);
+    }
+
+    #[test]
+    fn a_group_that_is_not_known_for_sure_is_unclear() {
+        let gone = || Found::Nothing;
+        let app = found(500, Some("/bin/app"), 1);
+        let shell = found(1000, Some("/bin/zsh"), 5);
+        let has_app = group(app, vec![shell, gone()], true);
+        assert_eq!(has_app, Verdict::Unclear, "its app runs");
+        let nobody = group(gone(), vec![gone(), gone()], true);
+        assert_eq!(
+            nobody,
+            Verdict::Unclear,
+            "only processes that were not saved"
+        );
+        let other = found(1000, Some("/bin/x"), 1);
+        assert_eq!(group(gone(), vec![other, gone()], true), Verdict::Unclear);
+        let hidden = group(gone(), vec![gone(), Found::Unreadable], false);
+        assert_eq!(hidden, Verdict::Unclear);
+    }
+
+    #[test]
+    fn a_group_with_an_id_that_was_used_again_is_gone() {
+        let next = found(2000, Some("/bin/zsh"), 1);
+        let verdict = group(Found::Nothing, vec![next, Found::Nothing], true);
+        assert_eq!(verdict, Verdict::Gone);
+    }
 
     fn saved() -> Launched {
         Launched {

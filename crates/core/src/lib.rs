@@ -13,6 +13,8 @@ pub mod git;
 pub mod id;
 pub mod launched;
 pub mod memory;
+pub mod operation;
+pub mod output;
 pub mod queue;
 pub mod rewind;
 pub mod store;
