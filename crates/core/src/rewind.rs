@@ -485,6 +485,7 @@ mod tests {
         session.queue.push(Queued {
             id: "q".into(),
             text: "next".into(),
+            mentions: Vec::new(),
             attachments: Vec::new(),
         });
         session.archive();

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::errand::{self, Errand, Mention};
 use crate::rewind::Point;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +92,9 @@ pub struct Attachment {
 pub enum Item {
     User {
         text: String,
+        /// The bots that the user pointed at in it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<Mention>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<Attachment>,
         /// Where starting over from it leads. `None` if that is not known, as for a message said
@@ -107,6 +111,8 @@ pub enum Item {
         text: String,
     },
     Tool(Tool),
+    /// The agent had a bot do something.
+    Errand(Errand),
     Notice(Notice),
     TurnEnd {
         seconds: u64,
@@ -148,6 +154,7 @@ pub enum Row<'a> {
     User {
         id: usize,
         text: &'a str,
+        mentions: &'a [Mention],
         attachments: &'a [Attachment],
         /// The user can start over from it.
         has_point: bool,
@@ -166,6 +173,10 @@ pub enum Row<'a> {
     Work {
         id: usize,
         tools: Vec<&'a Tool>,
+    },
+    Errand {
+        id: usize,
+        errand: &'a Errand,
     },
     Notice {
         id: usize,
@@ -194,6 +205,7 @@ impl Item {
     pub fn user(text: impl Into<String>) -> Self {
         Self::User {
             text: text.into(),
+            mentions: Vec::new(),
             attachments: Vec::new(),
             point: None,
         }
@@ -201,13 +213,17 @@ impl Item {
 }
 
 impl Timeline {
-    /// A saved conversation. Tools that were running when it was saved never finished.
+    /// A saved conversation. What was running when it was saved never finished.
     pub fn restore(mut items: Vec<Item>) -> Self {
         for item in &mut items {
-            if let Item::Tool(tool) = item
-                && tool.status == ToolStatus::Running
-            {
-                tool.status = ToolStatus::Failed;
+            match item {
+                Item::Tool(tool) if tool.status == ToolStatus::Running => {
+                    tool.status = ToolStatus::Failed;
+                }
+                Item::Errand(errand) if errand.state == errand::State::Running => {
+                    errand.state = errand::State::Stopped;
+                }
+                _ => {}
             }
         }
         Self {
@@ -286,6 +302,17 @@ impl Timeline {
             changes: None,
         });
         self.items.len() - 1
+    }
+
+    pub fn errands(&self) -> impl DoubleEndedIterator<Item = &Errand> {
+        errands(&self.items)
+    }
+
+    pub fn errand_mut(&mut self, id: &str) -> Option<&mut Errand> {
+        self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Errand(errand) if errand.id == id => Some(errand),
+            _ => None,
+        })
     }
 
     /// Adds what the turn that ended at `index` changed.
@@ -379,11 +406,13 @@ impl Timeline {
             match item {
                 Item::User {
                     text,
+                    mentions,
                     attachments,
                     point,
                 } => rows.push(Row::User {
                     id,
                     text,
+                    mentions,
                     attachments,
                     has_point: point.is_some(),
                 }),
@@ -407,6 +436,7 @@ impl Timeline {
                         });
                     }
                 }
+                Item::Errand(errand) => rows.push(Row::Errand { id, errand }),
                 Item::Notice(notice) => rows.push(Row::Notice { id, notice }),
                 Item::TurnEnd { seconds, changes } => rows.push(Row::TurnEnd {
                     id,
@@ -418,6 +448,13 @@ impl Timeline {
         }
         rows
     }
+}
+
+pub fn errands(items: &[Item]) -> impl DoubleEndedIterator<Item = &Errand> {
+    items.iter().filter_map(|item| match item {
+        Item::Errand(errand) => Some(errand),
+        _ => None,
+    })
 }
 
 /// What a run of tool calls did, for its one-line summary.

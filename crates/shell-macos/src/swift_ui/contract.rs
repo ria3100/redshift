@@ -230,6 +230,20 @@ contract! {
         tint: BotTint,
     }
 
+    /// A bot that the user can point at in a message.
+    struct PointedBot {
+        bot: BotItem,
+        /// It comes with the project's repository.
+        of_project: bool,
+    }
+
+    /// Where a message has `@` and the name of a bot that the user chose.
+    struct BotMention {
+        /// UTF-16 units before it.
+        at: u32,
+        bot: PointedBot,
+    }
+
     /// A bot to begin a session with.
     struct BotEntry {
         /// The project whose folder it is in; `None` for one of the user's own.
@@ -666,6 +680,7 @@ contract! {
         id: String,
         session: String,
         text: String,
+        mentions: Vec<BotMention>,
     }
 
     struct RunItem {
@@ -723,11 +738,20 @@ contract! {
         text: String,
         /// What "for this session" allows; empty when that is not offered.
         session_scope: Vec<String>,
+        /// `None` if the session's own agent asks.
+        asker: Option<Asker>,
+    }
+
+    /// A bot on an errand that waits for the user.
+    struct Asker {
+        errand: String,
+        bot: String,
     }
 
     struct InquiryItem {
         id: String,
         questions: Vec<QuestionItem>,
+        asker: Option<Asker>,
     }
 
     struct QuestionItem {
@@ -747,6 +771,7 @@ contract! {
     struct QueuedItem {
         id: String,
         text: String,
+        mentions: Vec<BotMention>,
         /// Names of its attachments.
         files: Vec<String>,
     }
@@ -769,6 +794,8 @@ contract! {
         title: String,
         detail: String,
         is_folder: bool,
+        /// If it is one.
+        bot: Option<PointedBot>,
     }
 
     struct QuestionAnswer {
@@ -817,6 +844,7 @@ contract! {
         undoes: bool,
         /// What the message said.
         text: String,
+        mentions: Vec<BotMention>,
         /// The files are taken back too.
         files: bool,
         can_files: bool,
@@ -833,6 +861,57 @@ contract! {
         commits: Option<String>,
         /// Why the files cannot be taken back, or nothing came of it.
         problem: Option<String>,
+    }
+
+    /// Something that the agent has a bot do.
+    struct ErrandItem {
+        id: String,
+        bot: BotItem,
+        state: ErrandState,
+        /// Seconds since 1970.
+        began: f64,
+        /// How long it took.
+        seconds: u32,
+        /// How many things the bot keeps in its memory since.
+        remembered: u32,
+        /// The agent was not told yet what came of it.
+        is_owed: bool,
+    }
+
+    /// The errands of the selected session, and one of them closer. `keep` and `rows` are as in
+    /// [`ChatSnapshot`], for the errand that is shown.
+    struct ErrandsSnapshot {
+        session: Option<String>,
+        errands: Vec<ErrandItem>,
+        shown: Option<String>,
+        /// The bot waits for the user, who answers in the chat.
+        needs_user: bool,
+        /// In the agent's words.
+        request: String,
+        /// `None` until it is known.
+        given: Option<GivenItem>,
+        keep: u32,
+        rows: Vec<ChatRow>,
+    }
+
+    /// The changes that a bot was given.
+    struct GivenItem {
+        /// Which they are.
+        note: String,
+        /// How many files changed.
+        count: u32,
+        is_open: bool,
+        /// Only if it is open.
+        files: Vec<GivenFile>,
+    }
+
+    struct GivenFile {
+        path: String,
+        added: u32,
+        removed: u32,
+        hunks: Vec<HunkItem>,
+        /// Lines are left out.
+        cut: bool,
     }
 
     struct Unfinished {
@@ -913,6 +992,8 @@ contract! {
         AgreeAgain,
         /// The bot is to work by itself, so no session begins with it now.
         AgreeForSchedule,
+        /// The user pointed at the bot in a message, which is sent then.
+        AgreeToAsk { again: bool },
         Edit,
     }
 
@@ -992,13 +1073,14 @@ contract! {
     enum WorkStatus { Running, Done, Failed }
 
     enum ChatRow {
-        User { id: u32, text: String, attachments: Vec<AttachmentItem>, can_redo: bool },
+        User { id: u32, text: String, mentions: Vec<BotMention>, attachments: Vec<AttachmentItem>, can_redo: bool },
         /// The user started over here.
         Redone { id: u32, can_undo: bool },
         /// What the app itself asked of the agent.
         App { id: u32, text: String, reason: AppReason },
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
+        Errand { id: u32, errand: ErrandItem },
         Interrupted { id: u32 },
         /// `agent` is the one to set up before it can go on.
         Failed { id: u32, text: String, agent: Option<String>, at_limit: bool },
@@ -1011,7 +1093,9 @@ contract! {
     }
 
     /// What can be open at the right of the chat, one at a time.
-    enum SidePanel { Changes, Output }
+    enum SidePanel { Changes, Output, Errand }
+
+    enum ErrandState { Running, Done, Stopped, Failed, Limited, TimedOut }
 
     /// Why the app asks something of the agent.
     enum AppReason { Watch, Limit, Schedule }
@@ -1091,15 +1175,15 @@ contract! {
         DeleteBot { project: Option<String>, bot: String },
         RevealBot { project: Option<String>, bot: String },
         ShowMemory { project: Option<String>, bot: String },
-        /// Of the session's bot.
-        ShowSessionMemory { session: String },
+        /// Of the session's bot, or of the one on the errand.
+        ShowSessionMemory { session: String, errand: Option<String> },
         /// A page without text is removed.
         SaveMemory { sheet: String, pages: Vec<MemoryPage> },
         CloseMemory { sheet: String },
         /// While an approval or questions wait, the text is said instead of answering them.
-        Send { session: String, text: String },
+        Send { session: String, text: String, mentions: Vec<BotMention> },
         /// Sends the text when the agent is done with what it does and what was queued before.
-        Queue { session: String, text: String },
+        Queue { session: String, text: String, mentions: Vec<BotMention> },
         /// Sends a queued message now.
         SendQueued { session: String, id: String },
         /// Takes a queued message back; the screen has its text.
@@ -1113,17 +1197,18 @@ contract! {
         /// Also when an undo is prepared.
         CancelRedo { session: String },
         /// Goes back and says the text.
-        Redo { session: String, text: String },
+        Redo { session: String, text: String, mentions: Vec<BotMention> },
         /// Prepares to undo that.
         BeginUndo { session: String },
         Undo { session: String },
         /// Leaves the files that were left in between as they are.
         KeepUnfinished { session: String },
-        /// Shows or hides the tool calls of a row.
-        OpenWork { session: String, row: u32, on: bool },
+        /// Shows or hides the tool calls of a row. With `errand`, this and the next ones are about
+        /// what the bot on it does.
+        OpenWork { session: String, errand: Option<String>, row: u32, on: bool },
         /// Shows all or only the ends of what came of a tool call.
-        ShowResult { session: String, tool: String, full: bool },
-        Decide { session: String, approval: String, decision: Decision },
+        ShowResult { session: String, errand: Option<String>, tool: String, full: bool },
+        Decide { session: String, errand: Option<String>, approval: String, decision: Decision },
         /// Asks for `completion`; without `of`, ends it.
         Complete { session: String, of: Option<Completing> },
         /// Lets the user choose files.
@@ -1133,7 +1218,7 @@ contract! {
         AttachImage { session: String, data: String },
         RemoveAttachment { session: String, path: String },
         /// Without `answers`, closes the questions.
-        AnswerQuestions { session: String, inquiry: String, answers: Option<Vec<QuestionAnswer>> },
+        AnswerQuestions { session: String, errand: Option<String>, inquiry: String, answers: Option<Vec<QuestionAnswer>> },
         /// Of a session where nothing was said yet.
         SetAgent { session: String, agent: String },
         SetModel { session: String, model: Option<String> },
@@ -1170,6 +1255,11 @@ contract! {
         /// Puts the end of its output into the message.
         QuoteRun { session: String, run: String },
         ToggleOutput,
+        /// Shows what a bot does or did.
+        ShowErrand { session: String, errand: String },
+        /// Shows or hides the changes that the bot was given.
+        ShowGiven { session: String, errand: String, on: bool },
+        CloseErrand,
         /// Asks the agent to commit, and so on.
         Commit { session: String },
         CreatePull { session: String },

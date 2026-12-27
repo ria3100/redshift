@@ -170,6 +170,11 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
+        pub(super) fn redshift_ui_errands_view(
+            view: u64,
+            json: *const u8,
+            len: usize,
+        ) -> *mut c_void;
         pub(super) fn redshift_ui_settings_view(
             view: u64,
             json: *const u8,
@@ -260,6 +265,14 @@ pub(crate) fn make_output_view(
     handler: impl Fn(Action) + 'static,
 ) -> Option<SwiftView> {
     make_view(snapshot, handler, ffi::redshift_ui_output_view)
+}
+
+/// What bots do for the agent, in the same place; its actions go to `handler`.
+pub(crate) fn make_errands_view(
+    snapshot: &contract::ErrandsSnapshot,
+    handler: impl Fn(Action) + 'static,
+) -> Option<SwiftView> {
+    make_view(snapshot, handler, ffi::redshift_ui_errands_view)
 }
 
 /// The content of the settings window; its actions go to `handler`.

@@ -7,8 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
+use redshift_core::detail::PatchHunk;
+use redshift_core::errand::{Changed, Given, Scope};
 use redshift_core::workspace::Side;
-use redshift_git::{FileDiff, Known, Repository};
+use redshift_git::{FileDiff, Known, LineKind, Repository};
 
 use crate::cocoa::on_main;
 use crate::swift_ui::contract::{ChangesScope, ChangesState};
@@ -98,6 +100,59 @@ pub(crate) fn read(
         let loaded = load(&folder, &compare);
         on_main(move || report(loaded));
     });
+}
+
+/// What a bot is given: what is not committed, or else what the branch has. Not on the main thread.
+pub(crate) fn given(folder: &Path, known: &Known) -> Given {
+    let repository = crate::work::repository(folder).filter(Repository::is_repository);
+    let Some(repository) = repository else {
+        return Given::default();
+    };
+    let start = repository.start(known);
+    let base = start.as_ref().and_then(|start| start.name.clone());
+    let trees = || Ok((repository.head_tree()?, repository.snapshot()?));
+    let Ok((head, now)): std::io::Result<_> = trees() else {
+        return Given::default();
+    };
+    let fork = start.and_then(|start| repository.fork_tree(&start).ok());
+    let commits = fork.as_ref().is_some_and(|fork| *fork != head);
+    let (scope, from) = match fork {
+        _ if now != head => (Scope::Uncommitted { commits, base }, head),
+        Some(fork) if commits => (Scope::Branch { base }, fork),
+        _ => return Given::new(Scope::Nothing, Vec::new()),
+    };
+    match repository.diff(&from, &now) {
+        Ok(files) => Given::new(scope, files.into_iter().map(changed).collect()),
+        Err(_) => Given::default(),
+    }
+}
+
+fn changed(file: FileDiff) -> Changed {
+    let hunks = file.hunks.into_iter().map(|hunk| {
+        let first = |number: fn(&redshift_git::DiffLine) -> Option<u32>| {
+            hunk.lines.iter().find_map(number).unwrap_or_default()
+        };
+        let lines = hunk.lines.iter().map(|line| {
+            let sign = match line.kind {
+                LineKind::Same => ' ',
+                LineKind::Added => '+',
+                LineKind::Removed => '-',
+            };
+            format!("{sign}{}", line.text)
+        });
+        PatchHunk {
+            old: first(|line| line.old),
+            new: first(|line| line.new),
+            lines: lines.collect(),
+        }
+    });
+    Changed {
+        hunks: hunks.collect(),
+        path: file.path,
+        added: file.added,
+        removed: file.removed,
+        cut: file.cut,
+    }
 }
 
 fn load(folder: &Path, compare: &Compare) -> Loaded {

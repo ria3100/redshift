@@ -997,6 +997,7 @@ mod tests {
         session.queue.push(Queued {
             id: "q".to_owned(),
             text: "Next".to_owned(),
+            mentions: Vec::new(),
             attachments: Vec::new(),
         });
         session.queue.hold();

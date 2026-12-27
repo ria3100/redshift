@@ -8,6 +8,7 @@
 //! between the agent and a socket of the app.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use redshift_core::id::new_id;
 use redshift_core::memory::RULES;
@@ -19,6 +20,8 @@ use crate::Launch;
 pub const RELAY_ARGUMENT: &str = "--relay-tools";
 
 pub(crate) const REMEMBER: &str = "remember";
+pub(crate) const ASK_BOT: &str = "ask_bot";
+pub(crate) const WAIT_FOR_BOT: &str = "wait_for_bot";
 
 const NAME: &str = "redshift";
 /// Characters that tell the server of one start from any other.
@@ -37,6 +40,10 @@ pub struct Call {
 pub enum Wanted {
     /// The bot wants to keep something in its memory.
     Remember(Memo),
+    /// Another bot is to do something and answer.
+    AskBot { bot: String, request: String },
+    /// The agent still wants the answer of the bot it asked.
+    WaitForBot,
 }
 
 /// What the agent wants its bot to remember, unchecked.
@@ -65,19 +72,25 @@ pub(crate) struct Server {
     /// taken for the app's.
     pub(crate) name: String,
     remembers: bool,
+    asks: bool,
+    /// The agent does not wait long for a tool, so it has to wait again.
+    waits_again: bool,
     /// Calls that wait, with their ID in the protocol.
     calls: HashMap<String, Value>,
 }
 
 impl Server {
-    /// `None` if there is no tool for it.
-    pub(crate) fn of(launch: &Launch) -> Option<Self> {
+    /// `patience` is how long the agent waits for a tool. `None` if there is no tool for it.
+    pub(crate) fn of(launch: &Launch, patience: Option<Duration>) -> Option<Self> {
         let bot = launch.bot.as_ref();
         let remembers = bot.is_some_and(|bot| !bot.memory.is_empty());
+        let asks = !launch.is_errand;
         let mark: String = new_id().replace('-', "");
-        remembers.then(|| Self {
+        (remembers || asks).then(|| Self {
             name: format!("{NAME}_{}", &mark[..MARK_LENGTH.min(mark.len())]),
             remembers,
+            asks,
+            waits_again: asks && patience.is_some(),
             calls: HashMap::new(),
         })
     }
@@ -94,7 +107,15 @@ impl Server {
 
     /// The names of the tools it has.
     pub(crate) fn tools(&self) -> impl Iterator<Item = &'static str> {
-        self.remembers.then_some(REMEMBER).into_iter()
+        let tools = [
+            (REMEMBER, self.remembers),
+            (ASK_BOT, self.asks),
+            (WAIT_FOR_BOT, self.waits_again),
+        ];
+        tools
+            .into_iter()
+            .filter(|(_, has)| *has)
+            .map(|(tool, _)| tool)
     }
 
     pub(crate) fn serve(&mut self, message: &Value) -> Served {
@@ -152,6 +173,11 @@ impl Server {
                 topic: field("topic"),
                 details: field("details"),
             })),
+            ASK_BOT => Some(Wanted::AskBot {
+                bot: field("bot")?,
+                request: field("request")?,
+            }),
+            WAIT_FOR_BOT => Some(Wanted::WaitForBot),
             _ => None,
         }
     }
@@ -175,16 +201,14 @@ fn error(message: &Value, code: i32, text: &str) -> Value {
 }
 
 fn described(tool: &str) -> Value {
-    json!({
-        "name": tool,
-        "description": format!(
-            "Saves one thing in your own memory, which you are given at the start of every later \
-             conversation, in any project folder or worktree you work in. The user sees what you \
-             save and can change it. {RULES}"
-        ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
+    let (description, properties, required) = match tool {
+        REMEMBER => (
+            format!(
+                "Saves one thing in your own memory, which you are given at the start of every \
+                 later conversation, in any project folder or worktree you work in. The user sees \
+                 what you save and can change it. {RULES}"
+            ),
+            json!({
                 "note": {
                     "type": "string",
                     "description": "One line that makes sense on its own later.",
@@ -199,10 +223,87 @@ fn described(tool: &str) -> Value {
                     "description": "What does not fit in one line, in Markdown. It is read only \
                         when needed, so `note` has to say what is there.",
                 },
-            },
-            "required": ["note"],
-        },
+            }),
+            json!(["note"]),
+        ),
+        WAIT_FOR_BOT => (
+            "Waits on for the bot that you asked with `ask_bot` and returns its answer.".to_owned(),
+            json!({}),
+            json!([]),
+        ),
+        _ => (
+            "Has one of the user's bots do something in this folder and returns its answer. Only \
+             for bots that the user pointed at with @ in this conversation, and only when the user \
+             wants that from the bot. It can take many minutes; you wait meanwhile. The bot knows \
+             nothing of this conversation: it gets your request and the changes in the folder."
+                .to_owned(),
+            json!({
+                "bot": {
+                    "type": "string",
+                    "description": "The bot's name, as the user's message has it.",
+                },
+                "request": {
+                    "type": "string",
+                    "description": "All that the bot has to know: what the user wants from it, \
+                        what it is about, and whether it may change files.",
+                },
+            }),
+            json!(["bot", "request"]),
+        ),
+    };
+    json!({
+        "name": tool,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": properties, "required": required },
         // Without this the agent would have to look for the tool first.
         "_meta": { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_core::workspace::Mode;
+
+    use super::*;
+
+    fn launch(is_errand: bool) -> Launch {
+        Launch {
+            conversation: None,
+            resume: false,
+            cut: None,
+            mode: Mode::Ask,
+            model: None,
+            effort: None,
+            bot: None,
+            is_errand,
+        }
+    }
+
+    #[test]
+    fn a_bot_on_an_errand_cannot_ask_bots() {
+        let short = Some(Duration::from_secs(1));
+        assert!(Server::of(&launch(true), short).is_none());
+        let tools = |patience| {
+            let server = Server::of(&launch(false), patience).unwrap();
+            server.tools().collect::<Vec<_>>()
+        };
+        assert_eq!(tools(None), [ASK_BOT]);
+        assert_eq!(tools(short), [ASK_BOT, WAIT_FOR_BOT]);
+    }
+
+    #[test]
+    fn a_call_without_its_request_is_refused() {
+        let mut server = Server::of(&launch(false), None).unwrap();
+        let mut call = |arguments: Value| {
+            let params = json!({ "name": ASK_BOT, "arguments": arguments });
+            server.serve(&json!({ "id": 1, "method": "tools/call", "params": params }))
+        };
+        assert!(matches!(call(json!({ "bot": "a" })), Served::Reply(_)));
+        let whole = json!({ "bot": "a", "request": "look" });
+        assert!(matches!(
+            call(whole),
+            Served::Call(Call { wanted: Wanted::AskBot { bot, request }, .. })
+                if bot == "a" && request == "look"
+        ));
+    }
 }

@@ -772,6 +772,16 @@ pub(crate) fn show_changes() {
     show(Some(SidePanel::Changes));
 }
 
+pub(crate) fn show_errand() {
+    show(Some(SidePanel::Errand));
+}
+
+pub(crate) fn close_errand() {
+    if shown_panel() == Some(SidePanel::Errand) {
+        show(None);
+    }
+}
+
 pub(crate) fn show_output() {
     show(Some(SidePanel::Output));
 }

@@ -6,12 +6,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::errand::Mention;
 use crate::timeline::Attachment;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Mention>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
@@ -100,6 +103,7 @@ mod tests {
             queue.push(Queued {
                 id: (*id).into(),
                 text: format!("do {id}"),
+                mentions: Vec::new(),
                 attachments: Vec::new(),
             });
         }
@@ -122,6 +126,7 @@ mod tests {
         queue.push_first(Queued {
             id: "now".into(),
             text: "do it".into(),
+            mentions: Vec::new(),
             attachments: Vec::new(),
         });
         assert_eq!(queue.take_next().unwrap().id, "now");

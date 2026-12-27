@@ -53,6 +53,7 @@ fn launch(mode: Mode) -> Launch {
         model: Some("small".into()),
         effort: Some("low".into()),
         bot: None,
+        is_errand: false,
     }
 }
 
@@ -144,7 +145,7 @@ fn opened(launch: &Launch, folder: &str) -> Acp {
 
 /// Says something. Returns the request's ID.
 fn say(acp: &mut Acp, text: &str) -> u64 {
-    let request = sent(&acp.prompt(text, &[])).remove(0);
+    let request = sent(&acp.prompt(None, text, &[])).remove(0);
     assert_eq!(request["method"], "session/prompt");
     request["id"].as_u64().unwrap()
 }
@@ -209,7 +210,7 @@ fn decided(acp: &mut Acp, call: &Value) -> String {
 #[test]
 fn a_conversation_is_opened_and_set_before_anything_is_said() {
     let mut acp = Acp::talk(&Antigravity, &launch(Mode::Auto), &host("/w"));
-    assert_eq!(acp.prompt("hi", &[]), Output::default(), "it is held");
+    assert_eq!(acp.prompt(None, "hi", &[]), Output::default(), "it is held");
     let (all, events) = open(&mut acp);
     let methods: Vec<&str> = all.iter().map(|m| m["method"].as_str().unwrap()).collect();
     let set = "session/set_config_option";
@@ -217,7 +218,9 @@ fn a_conversation_is_opened_and_set_before_anything_is_said() {
         methods,
         ["initialize", "session/new", set, set, set, "session/prompt"]
     );
-    assert_eq!(all[1]["params"], json!({ "cwd": "/w", "mcpServers": [] }));
+    assert_eq!(all[1]["params"]["cwd"], "/w");
+    let servers = all[1]["params"]["mcpServers"].as_array().unwrap();
+    assert_eq!(servers.len(), 1, "it can ask bots");
     assert_eq!(
         all[2]["params"],
         json!({ "sessionId": "s", "configId": "model", "value": "small" })
@@ -408,7 +411,7 @@ fn a_turn_is_over_when_no_message_waits() {
 fn stopping_before_it_is_open_ends_the_turn_at_once() {
     let mut acp = Acp::talk(&Antigravity, &launch(Mode::Ask), &host("/w"));
     acp.start();
-    acp.prompt("hi", &[]);
+    acp.prompt(None, "hi", &[]);
     let output = acp.interrupt();
     assert!(matches!(
         output.events[..],

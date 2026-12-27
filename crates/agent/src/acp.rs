@@ -46,6 +46,9 @@ const MODE: &str = "mode";
 
 /// What the protocol leaves to the agent.
 pub(crate) trait Dialect: Send + Sync {
+    /// See [`crate::Abilities::tool_patience`].
+    fn tool_patience(&self) -> Option<Duration>;
+
     /// Why the app cannot work with this version of it.
     fn problem(&self, info: &Value) -> Option<Trouble>;
 
@@ -200,6 +203,7 @@ impl Acp {
             model: None,
             effort: None,
             bot: None,
+            is_errand: true,
         };
         Self::new(dialect, Purpose::Copy, launch, host)
     }
@@ -207,7 +211,7 @@ impl Acp {
     fn new(dialect: &'static dyn Dialect, purpose: Purpose, launch: Launch, host: &Host) -> Self {
         let bot = launch.bot.as_ref();
         let server = match purpose {
-            Purpose::Talk => Server::of(&launch),
+            Purpose::Talk => Server::of(&launch, dialect.tool_patience()),
             Purpose::Copy => None,
         };
         Self {
@@ -804,13 +808,15 @@ impl Connection for Acp {
         output
     }
 
-    fn prompt(&mut self, text: &str, images: &[Image]) -> Output {
+    fn prompt(&mut self, material: Option<&str>, text: &str, images: &[Image]) -> Output {
         let mut output = Output::default();
         let images = images
             .iter()
             .map(|image| json!({ "type": "image", "mimeType": image.kind, "data": image.data }));
-        let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text }));
-        let content: Value = images.chain(text).collect();
+        let block = |text: &str| json!({ "type": "text", "text": text });
+        let text = (!text.is_empty()).then(|| block(text));
+        let material = material.map(block).into_iter();
+        let content: Value = material.chain(images).chain(text).collect();
         self.stopping = None;
         if self.stage == Stage::Open {
             self.say(&content, &mut output);

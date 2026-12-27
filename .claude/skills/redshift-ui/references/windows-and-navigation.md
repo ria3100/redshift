@@ -11,9 +11,10 @@
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
 - Sidebar 280–460pt wide (320 by default), 40 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
   both together.
-- The third column shows the changes or the output of commands, one at a time; closed at every launch, at least 320pt
+- The third column shows the changes, the output of commands or what a bot was asked, one at a time; closed at every launch, at least 320pt
   wide and 480 when it first opens. ⌘D and ⇧⌘D, and the two buttons at the right end of the chat's top bar, open, switch
-  and close it. In a bar below 640pt the button for the output is in the run menu instead.
+  and close it. In a bar below 640pt the button for the output is in the run menu instead. What a bot was asked has no
+  button there: its row in the chat opens it.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
 
 ## 2. Sidebar (`Sidebar.swift`)
@@ -77,6 +78,16 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked for the watch",
   with a clock, "Asked by a schedule", or with a play symbol, "Resumed after the usage limit".
   It is the app's and not the user's, so it is no bubble.
+- **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
+  with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light fill in
+  the bot's color. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
+  Send"; Cancel puts the message back.
+- **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Asked Critic, working for 2m", then
+  "Asked Critic · 2m" or how it ended, and small what was remembered. An answer that the agent does not have yet is
+  a second, small line. It is no session in the sidebar and has no notification of its own.
+- The row opens **the errand's panel** (`ErrandsScreen`), whose bar has the bot's name, a menu of all errands if there are more,
+  and a close button. Under it come the state, the request, the changes it was given in one row that opens, and the bot's
+  work with the same rows as the chat. It is only for reading: approvals show in the chat. It closes with a session that has none.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
 - The view follows new text until the user scrolls away; a round button goes back to the end.
@@ -85,7 +96,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
-  the folder and where not. No key equivalents; no input for its first 0.6 s.
+  the folder and where not. No key equivalents; no input for its first 0.6 s. That of a bot on an errand has the bot's
+  name, and the menu covers only the errand.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, who
   works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,

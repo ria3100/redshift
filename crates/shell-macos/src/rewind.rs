@@ -75,8 +75,8 @@ pub(crate) struct Job {
     pub(crate) store: Store,
     /// Whose conversation it is.
     pub(crate) talks_to: &'static dyn Agent,
-    /// The thread of the agent that was told to end.
-    pub(crate) agent: Option<JoinHandle<()>>,
+    /// The threads of the agents that were told to end.
+    pub(crate) agents: Vec<JoinHandle<()>>,
     /// Those that were told to stop because they may change the files.
     pub(crate) operations: Vec<Run>,
     /// Where the conversation is to be cut.
@@ -195,7 +195,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         ..
     } = job;
     leftovers::wait();
-    if !has_ended(job.agent.as_ref(), &session) {
+    if !has_ended(&job.agents, &session) {
         return Err(refused(tr!("rewind-not-stopped")));
     }
     if !job.operations.iter().all(Run::wait) {
@@ -286,10 +286,10 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
 
 /// Whether the session has no agent any more. What an agent runs keeps its output open, so its
 /// thread ends after that has ended too.
-pub(crate) fn has_ended(agent: Option<&JoinHandle<()>>, session: &str) -> bool {
+pub(crate) fn has_ended(agents: &[JoinHandle<()>], session: &str) -> bool {
     let began = Instant::now();
     loop {
-        let runs = agent.is_some_and(|agent| !agent.is_finished());
+        let runs = agents.iter().any(|agent| !agent.is_finished());
         if !runs && !leftovers::runs(session) {
             return true;
         }

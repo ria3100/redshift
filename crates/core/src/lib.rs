@@ -10,6 +10,7 @@ pub mod attention;
 pub mod bot;
 pub mod completion;
 pub mod detail;
+pub mod errand;
 pub mod git;
 pub mod id;
 pub mod launched;

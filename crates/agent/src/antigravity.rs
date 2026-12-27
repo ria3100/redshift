@@ -12,6 +12,8 @@
 //!   for the next one.
 //! - A conversation that is resumed has its instructions, but not its model, effort and mode.
 
+use std::time::Duration;
+
 use redshift_core::rewind::Cut;
 use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
@@ -32,6 +34,9 @@ const OLDEST_NAME: &str = "1.6.4";
 /// How `agy login --status` begins to say that nobody is. It fails in the same way when it could not
 /// find out.
 const SIGNED_OUT: &str = "Error: not signed in";
+
+/// It gives up on a tool after 180 seconds, and nothing that a server says changes that.
+const TOOL_PATIENCE: Duration = Duration::from_secs(150);
 
 pub(crate) struct Antigravity;
 
@@ -59,6 +64,7 @@ impl Agent for Antigravity {
             instructions: true,
             auto_needs_bot_apart: true,
             tools: true,
+            tool_patience: Some(TOOL_PATIENCE),
         }
     }
 
@@ -164,6 +170,10 @@ fn start(connection: Acp) -> Start {
 }
 
 impl Dialect for Antigravity {
+    fn tool_patience(&self) -> Option<Duration> {
+        Some(TOOL_PATIENCE)
+    }
+
     fn problem(&self, info: &Value) -> Option<Trouble> {
         let version = info["version"].as_str();
         let is_new = version

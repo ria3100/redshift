@@ -8,20 +8,22 @@
 
 use std::borrow::Cow;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
-use redshift_agent::{Agent, BotLaunch, Memo};
+use redshift_agent::{Agent, BotLaunch, Memo, meets};
 use redshift_core::bot::{SKILLS, Soul, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
 use redshift_core::schedule::{BotRef, Schedule};
-use redshift_core::store::Store;
+use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
 
+use super::mention::Asking;
 use super::{State, refresh_soon, tell_later, with};
 use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
 use crate::cocoa::{confirm, on_main};
@@ -46,6 +48,8 @@ pub(crate) struct Bots {
     pub(crate) sheet: Option<Sheet>,
     pub(crate) saved: Option<BotSaved>,
     pub(crate) memory: Option<Remembered>,
+    /// A message that waits until the user agreed to the bots it points at.
+    pub(super) asking: Option<Asking>,
 }
 
 impl Bots {
@@ -112,6 +116,37 @@ impl Sheet {
     }
 }
 
+/// The bot that an agent works as.
+pub(super) enum At<'a> {
+    /// One of the user's own, by its folder.
+    Own(&'a str),
+    /// The project's, as the user agreed to it, with where its files were copied to.
+    Project {
+        bot: &'a Bot,
+        copy: PathBuf,
+        project: &'a Path,
+    },
+}
+
+/// A call of one of the app's tools.
+pub(super) struct Asked {
+    pub(super) session: String,
+    /// The bot on this errand called it, not the session's agent.
+    pub(super) errand: Option<String>,
+    /// The process that waits for the answer.
+    pub(super) serial: u64,
+    pub(super) call: String,
+}
+
+pub(super) fn real(path: PathBuf) -> PathBuf {
+    path.canonicalize().unwrap_or(path)
+}
+
+/// Whether the agent would not work by itself in `folder`, since the files of bots are there too.
+pub(super) fn refuses_auto(agent: &dyn Agent, folder: &Path) -> bool {
+    agent.abilities().auto_needs_bot_apart && meets(&real(profile::bots()), folder)
+}
+
 /// What a session keeps of a project's bot.
 pub(super) fn copy_of(folder: &str, read: &Read, look: &Look) -> Bot {
     Bot {
@@ -162,7 +197,7 @@ pub(crate) fn own_look(workspace: &Workspace, folder: &str) -> Look {
     known.map_or_default(|bot| bot.look.clone())
 }
 
-fn tint_of(tint: &BotTint) -> Tint {
+pub(super) fn tint_of(tint: &BotTint) -> Tint {
     match tint {
         BotTint::Green => Tint::Green,
         BotTint::Orange => Tint::Orange,
@@ -399,15 +434,16 @@ impl State {
                     && let Some(project) = shown.project.clone()
                 {
                     self.agree(&project, &shown.folder, &shown.read);
-                    if shown.purpose == BotSheetPurpose::AgreeForSchedule {
-                        self.show_schedules(None);
-                    } else {
-                        self.begin_with(&project, &shown);
+                    match shown.purpose {
+                        BotSheetPurpose::AgreeForSchedule => self.show_schedules(None),
+                        BotSheetPurpose::AgreeToAsk { .. } => self.go_on_asking(&shown.id),
+                        _ => self.begin_with(&project, &shown),
                     }
                 }
             }
             Action::CloseBotSheet { sheet } => {
                 self.bots.sheet.take_if(|shown| shown.id == sheet);
+                self.give_up_asking(&sheet);
             }
             Action::SaveBot {
                 draft,
@@ -426,10 +462,9 @@ impl State {
                 self.save_bot(draft, project, bot.zip(mark), Draft { name, body }, look);
             }
             Action::ShowMemory { project, bot } => self.show_memory(project.as_deref(), &bot),
-            Action::ShowSessionMemory { session } => {
-                if let Some(entry) = self.workspace.session(&session)
-                    && let Some(memory) = self.memory_of(entry)
-                    && let Some(bot) = snapshot::bot_of(&self.workspace, &self.bots, entry)
+            Action::ShowSessionMemory { session, errand } => {
+                if let Some(memory) = self.memory_in(&session, errand.as_deref())
+                    && let Some(bot) = self.bot_in(&session, errand.as_deref())
                 {
                     show(memory, bot);
                 }
@@ -476,22 +511,21 @@ impl State {
         self.show_bot(purpose, Some(project), folder, read);
     }
 
-    fn show_bot(
+    /// Returns the ID of the sheet.
+    pub(super) fn show_bot(
         &mut self,
         purpose: BotSheetPurpose,
         project: Option<String>,
         folder: String,
         read: Read,
-    ) {
+    ) -> Option<String> {
         let look = match &project {
-            Some(project) => match self.workspace.project(project) {
-                Some(project) => look_of(project, &folder),
-                None => return,
-            },
+            Some(project) => look_of(self.workspace.project(project)?, &folder),
             None => own_look(&self.workspace, &folder),
         };
+        let id = new_id();
         self.bots.sheet = Some(Sheet {
-            id: new_id(),
+            id: id.clone(),
             purpose,
             look,
             project,
@@ -499,6 +533,7 @@ impl State {
             read,
             shown: 0,
         });
+        Some(id)
     }
 
     fn agree(&mut self, project: &str, folder: &str, read: &Read) {
@@ -514,7 +549,9 @@ impl State {
             Place::NewWorktree,
         );
         if let Some(id) = self.workspace.selected.clone() {
-            let copied = self.store.save_bot_files(&id, sheet.read.skill_files());
+            let copied = self
+                .store
+                .save_bot_files(Whose::Session(&id), sheet.read.skill_files());
             if let Err(error) = copied {
                 if let Some(bot) = self
                     .workspace
@@ -596,52 +633,74 @@ impl State {
         }
     }
 
+    fn bot_at<'a>(&'a self, session: &'a Session) -> io::Result<Option<At<'a>>> {
+        if let Some(bot) = &session.project_bot {
+            let project = self.workspace.project(&session.project);
+            return Ok(Some(At::Project {
+                bot,
+                copy: self.store.bot_folder(Whose::Session(&session.id))?,
+                project: project.map_or(Path::new(""), |project| &project.path),
+            }));
+        }
+        Ok(session.bot.as_deref().map(At::Own))
+    }
+
     /// What the session's agent gets to work as its bot.
     pub(super) fn bot_launch(
         &self,
         agent: &dyn Agent,
         session: &Session,
     ) -> io::Result<Option<BotLaunch>> {
+        match self.bot_at(session)? {
+            Some(bot) => self.launch_as(agent, &bot),
+            None => Ok(None),
+        }
+    }
+
+    /// What an agent gets to work as `bot`. `None` if the user removed it.
+    pub(super) fn launch_as(
+        &self,
+        agent: &dyn Agent,
+        bot: &At<'_>,
+    ) -> io::Result<Option<BotLaunch>> {
         let abilities = agent.abilities();
-        if !abilities.instructions && (session.bot.is_some() || session.project_bot.is_some()) {
+        if !abilities.instructions {
             let reason = tr!("agent-no-bots", agent = agent.name());
             return Err(io::Error::other(reason));
         }
-        let root = profile::bots();
-        let root = root.canonicalize().unwrap_or(root);
+        let root = real(profile::bots());
         let mut launch = BotLaunch {
             instructions: String::new(),
             memory: String::new(),
             reads: Vec::new(),
             locked: vec![root.clone()],
         };
-        if let Some(bot) = &session.project_bot {
-            let copy = self.store.bot_folder(&session.id)?;
-            launch.instructions = with_skills(&bot.instructions, &bot.skills, &copy.join(SKILLS));
-            if !bot.skills.is_empty() {
-                launch.reads.push(copy.clone());
-                launch.locked.push(copy);
+        match bot {
+            At::Project { bot, copy, .. } => {
+                launch.instructions =
+                    with_skills(&bot.instructions, &bot.skills, &copy.join(SKILLS));
+                if !bot.skills.is_empty() {
+                    launch.reads.push(copy.clone());
+                    launch.locked.push(copy.clone());
+                }
             }
-        } else if let Some(folder) = &session.bot {
-            let unmoved = self.workspace.unmoved_bots.iter();
-            if let Some(unmoved) = unmoved.map(|b| &b.bot).find(|bot| bot.id == *folder) {
-                launch.instructions.clone_from(&unmoved.instructions);
-                return Ok(Some(launch));
+            At::Own(folder) => {
+                if let Some(unmoved) = self.unmoved(folder) {
+                    launch.instructions.clone_from(&unmoved.instructions);
+                    return Ok(Some(launch));
+                }
+                let bot = match bots::read(&Home::Own(root.clone()), folder) {
+                    Err(problem) if problem.is_missing() => return Ok(None),
+                    read => read.map_err(|problem| io::Error::other(problem.text()))?,
+                };
+                let skills = root.join(folder).join(SKILLS);
+                launch.instructions = with_skills(bot.text(), &bot.skills, &skills);
+                if !bot.skills.is_empty() {
+                    launch.reads.push(skills);
+                }
             }
-            let bot = match bots::read(&Home::Own(root.clone()), folder) {
-                // The user removed it.
-                Err(problem) if problem.is_missing() => return Ok(None),
-                read => read.map_err(|problem| io::Error::other(problem.text()))?,
-            };
-            let skills = root.join(folder).join(SKILLS);
-            launch.instructions = with_skills(bot.text(), &bot.skills, &skills);
-            if !bot.skills.is_empty() {
-                launch.reads.push(skills);
-            }
-        } else {
-            return Ok(None);
         }
-        if let Some(memory) = self.memory_of(session).filter(|_| abilities.tools) {
+        if let Some(memory) = self.memory_at(bot).filter(|_| abilities.tools) {
             let folder = root.join(memory.path());
             launch.memory = match memory.index() {
                 Ok(index) => brief(&index, &folder),
@@ -652,97 +711,120 @@ impl State {
         Ok(Some(launch))
     }
 
-    fn memory_of(&self, session: &Session) -> Option<Memory> {
-        let root = profile::bots();
-        if let Some(bot) = &session.project_bot {
-            let project = self.workspace.project(&session.project)?;
-            return Memory::of_project(&root, &project.path, &bot.id);
-        }
-        let folder = session.bot.as_deref()?;
+    fn unmoved(&self, bot: &str) -> Option<&Bot> {
         let mut unmoved = self.workspace.unmoved_bots.iter();
-        if unmoved.any(|unmoved| unmoved.bot.id == folder) {
-            return None;
-        }
-        Memory::of_own(&root, folder)
+        unmoved.find_map(|unmoved| (unmoved.bot.id == bot).then_some(&unmoved.bot))
     }
 
-    /// Adds what the session's bot wants to remember to its memory, and to no other.
-    pub(super) fn remember(&mut self, session: &str, call: String, memo: &Memo) {
+    fn memory_at(&self, bot: &At<'_>) -> Option<Memory> {
+        let root = profile::bots();
+        match bot {
+            At::Project { bot, project, .. } => Memory::of_project(&root, project, &bot.id),
+            At::Own(folder) if self.unmoved(folder).is_some() => None,
+            At::Own(folder) => Memory::of_own(&root, folder),
+        }
+    }
+
+    /// The memory of the session's bot, or of the one on an errand.
+    fn memory_in(&self, session: &str, errand: Option<&str>) -> Option<Memory> {
+        let entry = self.workspace.session(session)?;
+        let Some(errand) = errand else {
+            return self.memory_at(&self.bot_at(entry).ok()??);
+        };
+        let root = profile::bots();
+        match &self.errand(session, errand)?.helper.bot {
+            BotRef::Own(folder) => Memory::of_own(&root, folder),
+            BotRef::Project(folder) => {
+                let project = self.workspace.project(&entry.project)?;
+                Memory::of_project(&root, &project.path, folder)
+            }
+        }
+    }
+
+    fn bot_in(&self, session: &str, errand: Option<&str>) -> Option<BotItem> {
+        if let Some(errand) = errand {
+            return Some(snapshot::helper(&self.errand(session, errand)?.helper));
+        }
+        let entry = self.workspace.session(session)?;
+        snapshot::bot_of(&self.workspace, &self.bots, entry)
+    }
+
+    /// Adds what the bot that works there wants to remember to its memory, and to no other.
+    pub(super) fn remember(
+        &mut self,
+        session: &str,
+        errand: Option<&str>,
+        call: String,
+        memo: &Memo,
+    ) {
+        let memory = self
+            .memory_in(session, errand)
+            .ok_or_else(|| "This session has no memory.".to_owned());
         let agent = self
-            .lives
-            .get(session)
-            .and_then(|live| live.exchange.agent.as_ref());
+            .exchange_mut(session, errand)
+            .and_then(|exchange| exchange.agent.as_ref());
         let Some(serial) = agent.map(|agent| agent.serial) else {
             return;
         };
-        let memory = self
-            .workspace
-            .session(session)
-            .and_then(|entry| self.memory_of(entry))
-            .ok_or_else(|| "This session has no memory.".to_owned());
+        let asked = Asked {
+            session: session.to_owned(),
+            errand: errand.map(str::to_owned),
+            serial,
+            call,
+        };
         let note = Note::new(&memo.note, memo.topic.as_deref(), memo.details.as_deref());
         let (memory, note) = match memory.and_then(|memory| Ok((memory, note?))) {
             Ok(both) => both,
-            Err(reason) => {
-                self.answer_call(session, serial, &call, Err(&reason));
-                return;
-            }
+            Err(reason) => return self.answer_call(&asked, Err(&reason)),
         };
-        let session = session.to_owned();
         spawn(move || {
             let added = memory.add(&note);
             on_main(move || {
-                with(|state| state.remembered(&session, serial, &call, note, added));
+                with(|state| state.remembered(&asked, note, added));
                 refresh_soon();
             });
         });
     }
 
-    fn remembered(
-        &mut self,
-        session: &str,
-        serial: u64,
-        call: &str,
-        note: Note,
-        added: Result<bool, Problem>,
-    ) {
+    fn remembered(&mut self, asked: &Asked, note: Note, added: Result<bool, Problem>) {
         let notice = match added {
             Ok(true) => {
-                self.answer_call(session, serial, call, Ok("Remembered."));
+                self.answer_call(asked, Ok("Remembered."));
                 Notice::Remembered {
                     note: note.text,
                     file: note.topic.map(|topic| topic.file),
                 }
             }
-            Ok(false) => {
-                let text = "That is in your memory already.";
-                self.answer_call(session, serial, call, Ok(text));
-                return;
-            }
+            Ok(false) => return self.answer_call(asked, Ok("That is in your memory already.")),
             Err(problem) => {
                 let reason = problem.text();
-                self.answer_call(session, serial, call, Err(&reason));
+                self.answer_call(asked, Err(&reason));
                 Notice::NotRemembered {
                     note: note.text,
                     reason,
                 }
             }
         };
-        self.show_memo(session, notice);
+        self.show_memo(&asked.session, asked.errand.as_deref(), notice);
     }
 
-    fn show_memo(&mut self, session: &str, notice: Notice) {
-        if let Some(live) = self.lives.get_mut(session) {
-            live.exchange.timeline.push(Item::Notice(notice));
-            self.save_items(session);
+    fn show_memo(&mut self, session: &str, errand: Option<&str>, notice: Notice) {
+        if let Some(errand) = errand
+            && matches!(notice, Notice::Remembered { .. })
+        {
+            self.count_memo(session, errand);
+        }
+        if let Some(exchange) = self.exchange_mut(session, errand) {
+            exchange.timeline.push(Item::Notice(notice));
+            self.save_talk(session, errand);
         }
     }
 
     /// Tells the agent what came of a tool of the app, unless it is another process by now.
-    fn answer_call(&mut self, session: &str, serial: u64, call: &str, result: Result<&str, &str>) {
-        self.tell_agent(session, |agent| {
-            if agent.serial == serial {
-                agent.returned(call, result)
+    pub(super) fn answer_call(&mut self, asked: &Asked, result: Result<&str, &str>) {
+        self.tell_agent(&asked.session, asked.errand.as_deref(), |agent| {
+            if agent.serial == asked.serial {
+                agent.returned(&asked.call, result)
             } else {
                 Vec::new()
             }
@@ -846,10 +928,8 @@ fn show(memory: Memory, bot: BotItem) {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
-
     use redshift_core::workspace::UnmovedBot;
+    use std::fs;
 
     use redshift_core::agent::AgentId;
 

@@ -29,7 +29,7 @@ final class ChatModel {
     /// All rows; the snapshot has only those that changed.
     private(set) var rows: [ChatRow]
     /// Unsent text by session.
-    private var drafts: [String: String] = [:]
+    private var drafts: [String: Draft] = [:]
     /// Answers not yet given, by session and inquiry.
     fileprivate var answers: [String: [AnswerDraft]] = [:]
 
@@ -57,23 +57,36 @@ final class ChatModel {
     private func insert(_ insertion: Insertion) {
         let redo = snapshot.session?.id == insertion.session ? snapshot.redo : nil
         let key = redo?.id ?? insertion.session
-        let text = drafts[key] ?? redo?.text ?? ""
-        drafts[key] = [text, insertion.text].filter { !$0.isEmpty }.joined(separator: "\n\n") + "\n\n"
+        let draft = drafts[key] ?? redo?.draft ?? Draft()
+        drafts[key] = draft.adding(Draft(text: insertion.text, mentions: insertion.mentions))
     }
 
-    /// While the user starts over from a message, its text takes the place of the draft.
-    var draft: String {
+    /// While the user starts over from a message, that takes the place of the draft.
+    var draft: Draft {
         get {
-            if let redo = snapshot.redo { return drafts[redo.id] ?? redo.text }
-            return snapshot.session.flatMap { drafts[$0.id] } ?? ""
+            if let redo = snapshot.redo { return drafts[redo.id] ?? redo.draft }
+            return snapshot.session.flatMap { drafts[$0.id] } ?? Draft()
         }
         set { if let key = snapshot.redo?.id ?? snapshot.session?.id { drafts[key] = newValue } }
     }
 }
 
+extension RedoItem {
+    fileprivate var draft: Draft { Draft(text: text, mentions: mentions) }
+}
+
+/// The agent and a bot may give two things the same ID.
+extension ApprovalItem {
+    fileprivate var key: String { (asker?.errand ?? "") + "/" + id }
+}
+
+extension InquiryItem {
+    fileprivate var key: String { (asker?.errand ?? "") + "/" + id }
+}
+
 extension ChatModel {
     func answers(to inquiry: InquiryItem, in session: String) -> Binding<[AnswerDraft]> {
-        let key = "\(session)/\(inquiry.id)"
+        let key = "\(session)/\(inquiry.key)"
         let none = Array(repeating: AnswerDraft(), count: inquiry.questions.count)
         return Binding(get: { self.answers[key] ?? none }, set: { self.answers[key] = $0 })
     }
@@ -82,7 +95,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+        case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
              let .failed(id, _, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
@@ -291,48 +304,17 @@ private struct Shortened: Layout {
     }
 }
 
-/// The rows, kept at the end while they grow until the user scrolls away from it.
-private struct Conversation: View {
-    let model: ChatModel
-    let session: SessionHeader
-    let rust: RustBridge
+/// Is kept at its end while it grows, until the user scrolls away from there or opens something,
+/// which `content` tells with the function it gets. Goes to the end again when `restart` changes.
+struct GrowingScroll<Content: View, Restart: Equatable>: View {
+    let restart: Restart
+    @ViewBuilder let content: (@escaping () -> Void) -> Content
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var follows = true
     @State private var userScrolls = false
 
     var body: some View {
-        let snapshot = model.snapshot
-        if model.rows.isEmpty, snapshot.workingSince == nil {
-            EmptyState(
-                session.bot.map { L10n.chatEmptyBotTitle(bot: $0.name, project: session.project) } ?? L10n.chatEmptyTitle(project: session.project),
-                symbol: session.bot?.symbol ?? "sparkle"
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.large) {
-                    ForEach(model.rows, id: \.id) { row in
-                        RowView(row: row, session: session, rust: rust) { follows = false }
-                    }
-                    ForEach(snapshot.approvals, id: \.id) { approval in
-                        ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent) {
-                            rust.send(.decide(session: session.id, approval: approval.id, decision: $0))
-                        }
-                    }
-                    ForEach(snapshot.inquiries, id: \.id) { inquiry in
-                        QuestionCard(inquiry: inquiry, agent: session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
-                            rust.send(.answerQuestions(session: session.id, inquiry: inquiry.id, answers: $0))
-                        }
-                    }
-                    if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
-                        WorkingRow(since: since, progress: snapshot.progress)
-                    }
-                }
-                .padding(.horizontal, Spacing.section)
-                .padding(.vertical, Spacing.large)
-                .frame(maxWidth: columnWidth)
-                .frame(maxWidth: .infinity)
-            }
+        ScrollView { content { follows = false } }
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onScrollPhaseChange { _, phase in
@@ -347,7 +329,7 @@ private struct Conversation: View {
             .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.height + $0.containerSize.height }) { _, _ in
                 if follows { position.scrollTo(edge: .bottom) }
             }
-            .onChange(of: lastUserRow) { follows = true; position.scrollTo(edge: .bottom) }
+            .onChange(of: restart) { follows = true; position.scrollTo(edge: .bottom) }
             .overlay(alignment: .bottomTrailing) {
                 if !follows {
                     IconButton(L10n.chatJump, symbol: "arrow.down", size: .toolbar) {
@@ -358,6 +340,47 @@ private struct Conversation: View {
                     .padding(Spacing.large)
                 }
             }
+    }
+}
+
+private struct Conversation: View {
+    let model: ChatModel
+    let session: SessionHeader
+    let rust: RustBridge
+
+    var body: some View {
+        let snapshot = model.snapshot
+        if model.rows.isEmpty, snapshot.workingSince == nil {
+            EmptyState(
+                session.bot.map { L10n.chatEmptyBotTitle(bot: $0.name, project: session.project) } ?? L10n.chatEmptyTitle(project: session.project),
+                symbol: session.bot?.symbol ?? "sparkle"
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GrowingScroll(restart: lastUserRow) { stay in
+                VStack(alignment: .leading, spacing: Spacing.large) {
+                    ForEach(model.rows, id: \.id) { row in
+                        RowView(row: row, session: session.id, errand: nil, rust: rust, stay: stay)
+                    }
+                    ForEach(snapshot.approvals, id: \.key) { approval in
+                        ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent) {
+                            rust.send(.decide(session: session.id, errand: approval.asker?.errand, approval: approval.id, decision: $0))
+                        }
+                    }
+                    ForEach(snapshot.inquiries, id: \.key) { inquiry in
+                        QuestionCard(inquiry: inquiry, agent: inquiry.asker?.bot ?? session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
+                            rust.send(.answerQuestions(session: session.id, errand: inquiry.asker?.errand, inquiry: inquiry.id, answers: $0))
+                        }
+                    }
+                    if let since = snapshot.workingSince, snapshot.approvals.isEmpty, snapshot.inquiries.isEmpty {
+                        WorkingRow(since: since, progress: snapshot.progress)
+                    }
+                }
+                .padding(.horizontal, Spacing.section)
+                .padding(.vertical, Spacing.large)
+                .frame(maxWidth: columnWidth)
+                .frame(maxWidth: .infinity)
+            }
         }
     }
 
@@ -366,26 +389,28 @@ private struct Conversation: View {
     }
 }
 
-private struct RowView: View {
+/// A row of the session's conversation, or of a bot's on an errand.
+struct RowView: View {
     let row: ChatRow
-    let session: SessionHeader
+    let session: String
+    let errand: String?
     let rust: RustBridge
     /// What the user opens or closes stays in place, also at the end of the conversation.
     let stay: () -> Void
 
     var body: some View {
         switch row {
-        case let .user(id, text, files, canRedo):
+        case let .user(id, text, mentions, files, canRedo):
             HStack(alignment: .top, spacing: Spacing.small) {
                 if canRedo {
                     IconButton(L10n.rewindBegin, symbol: "arrow.uturn.backward") {
-                        rust.send(.beginRedo(session: session.id, row: id))
+                        rust.send(.beginRedo(session: session, row: id))
                     }
                 }
                 VStack(alignment: .leading, spacing: Spacing.standard) {
                     if !files.isEmpty { AttachmentList(files: files) }
                     if !text.isEmpty {
-                        Text(text)
+                        Text(marked(text, mentions))
                             .textRole(.listRow)
                             .lineSpacing(Spacing.small)
                             .textSelection(.enabled)
@@ -402,7 +427,7 @@ private struct RowView: View {
             HStack(spacing: Spacing.medium) {
                 note(L10n.rewindRedone, symbol: "arrow.uturn.backward")
                 if canUndo {
-                    Button(L10n.rewindUndoBegin) { rust.send(.beginUndo(session: session.id)) }.buttonStyle(.normal)
+                    Button(L10n.rewindUndoBegin) { rust.send(.beginUndo(session: session)) }.buttonStyle(.normal)
                 }
             }
         case let .app(_, text, reason):
@@ -414,13 +439,15 @@ private struct RowView: View {
         case let .work(id, summary, isOpen, entries):
             WorkRow(summary: summary, entries: entries, isOpen: isOpen) {
                 stay()
-                rust.send(.openWork(session: session.id, row: id, on: !isOpen))
+                rust.send(.openWork(session: session, errand: errand, row: id, on: !isOpen))
             } show: { entry, full in
                 stay()
-                rust.send(.showResult(session: session.id, tool: entry, full: full))
+                rust.send(.showResult(session: session, errand: errand, tool: entry, full: full))
             }
+        case let .errand(_, errand):
+            ErrandRow(errand: errand) { rust.send(.showErrand(session: session, errand: errand.id)) }
         case .interrupted:
-            note(L10n.chatInterrupted, symbol: "stop.circle")
+            note(errand == nil ? L10n.chatInterrupted : L10n.errandStateStopped, symbol: "stop.circle")
         case let .failed(_, text, agent, atLimit):
             VStack(alignment: .leading, spacing: Spacing.standard) {
                 Label(atLimit ? L10n.limitRow : L10n.chatFailed, systemImage: atLimit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
@@ -442,7 +469,7 @@ private struct RowView: View {
         case let .remembered(_, text, file):
             HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
                 memory(L10n.chatRemembered, text: text, detail: file)
-                Button(L10n.chatMemory) { rust.send(.showSessionMemory(session: session.id)) }
+                Button(L10n.chatMemory) { rust.send(.showSessionMemory(session: session, errand: errand)) }
                     .buttonStyle(.normal)
             }
         case let .notRemembered(_, text, reason):
@@ -568,7 +595,7 @@ private struct WorkEntryRow: View {
 }
 
 /// What came of a call: both ends of an output, or the change to a file.
-private struct WorkResultView: View {
+struct WorkResultView: View {
     let result: WorkResult
     let isFull: Bool
     let show: (Bool) -> Void
@@ -722,7 +749,9 @@ private struct ApprovalCard: View {
                     .buttonStyle(.primary)
                 if !approval.sessionScope.isEmpty {
                     Menu {
-                        Button(L10n.approvalSession(scope: approval.sessionScope.joined(separator: ", "))) { decide(.allowForSession) }
+                        let scope = approval.sessionScope.joined(separator: ", ")
+                        // A bot's process ends with its errand.
+                        Button(approval.asker == nil ? L10n.approvalSession(scope: scope) : L10n.approvalErrand(scope: scope)) { decide(.allowForSession) }
                     } label: {
                         Image(systemName: "ellipsis")
                     }
@@ -746,7 +775,8 @@ private struct ApprovalCard: View {
     }
 
     private var title: String {
-        switch approval.kind {
+        let agent = approval.asker?.bot ?? agent
+        return switch approval.kind {
         case .command: L10n.approvalCommand(agent: agent)
         case .edit: L10n.approvalEdit(agent: agent)
         case .read: L10n.approvalRead(agent: agent)
@@ -890,7 +920,7 @@ private struct Composer: View {
     }
 
     private var input: some View {
-        MessageInput(text: $model.draft, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: editor, onSubmit: send, onSubmitLater: sendLater) {
+        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: editor, onSubmit: send, onSubmitLater: sendLater) {
             typed = $0
         } onKey: {
             press($0)
@@ -901,7 +931,7 @@ private struct Composer: View {
         }
 
             .overlay(alignment: .topLeading) {
-                if model.draft.isEmpty {
+                if model.draft.text.isEmpty {
                     Text(placeholder)
                         .textRole(.listRow)
                         .foregroundStyle(ColorRole.secondaryText)
@@ -927,11 +957,15 @@ private struct Composer: View {
         return FloatingList(items, highlighted: highlighted) { completion, isHighlighted in
             let item = completion.item
             ListRow(
-                item.title, symbol: completion.symbol, detail: item.detail,
+                item.title, symbol: completion.symbol, symbolColor: item.bot?.bot.tint.color, detail: item.detail,
                 label: item.detail.isEmpty ? item.title : item.title + ", " + item.detail,
                 isSelected: isHighlighted, tooltip: item.detail.isEmpty ? item.title : item.detail
-            ) { editor.complete(with: item.insert) }
+            ) { take(item) }
         }
+    }
+
+    private func take(_ item: CompletionItem) {
+        editor.complete(with: item.insert, bot: item.bot)
     }
 
     private func press(_ key: CompletionKey) -> Bool {
@@ -942,11 +976,11 @@ private struct Composer: View {
         case .up: highlight((current + items.count - 1) % items.count, of: items)
         case .down: highlight((current + 1) % items.count, of: items)
         case .close: closed = typed
-        case .accept: editor.complete(with: items[current].insert)
+        case .accept: take(items[current])
         case .submit:
             // It is written out already.
-            if editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
-            editor.complete(with: items[current].insert)
+            if items[current].bot == nil, editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
+            take(items[current])
         }
         return true
     }
@@ -957,17 +991,18 @@ private struct Composer: View {
     }
 
     private var placeholder: String {
-        if !model.snapshot.approvals.isEmpty { return L10n.chatPlaceholderApproval }
-        if !model.snapshot.inquiries.isEmpty { return L10n.chatPlaceholderQuestion }
+        // What is said to the agent does not answer a bot.
+        if model.snapshot.approvals.contains(where: { $0.asker == nil }) { return L10n.chatPlaceholderApproval }
+        if model.snapshot.inquiries.contains(where: { $0.asker == nil }) { return L10n.chatPlaceholderQuestion }
         return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking
     }
 
     /// Of which session it is, so that going to another one tells that too.
-    private var isDrafting: Drafting { Drafting(session: session.id, on: !model.draft.isEmpty) }
+    private var isDrafting: Drafting { Drafting(session: session.id, on: !model.draft.text.isEmpty) }
 
     /// There is nothing to send.
     private var isBlank: Bool {
-        (model.snapshot.comments == 0 || model.snapshot.redo != nil) && model.snapshot.attachments.isEmpty && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (model.snapshot.comments == 0 || model.snapshot.redo != nil) && model.snapshot.attachments.isEmpty && model.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The comments on the changes that go with the message.
@@ -988,7 +1023,7 @@ private struct Composer: View {
         QueueList(items: model.snapshot.queue, isOnHold: model.snapshot.queueOnHold) {
             rust.send(.sendQueued(session: session.id, id: $0.id))
         } edit: {
-            model.draft = [model.draft, $0.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            model.draft = model.draft.adding(Draft(text: $0.text, mentions: $0.mentions))
             rust.send(.editQueued(session: session.id, id: $0.id))
         } remove: {
             rust.send(.removeQueued(session: session.id, id: $0.id))
@@ -1212,28 +1247,29 @@ private struct Composer: View {
     private func sendLater() {
         guard canSend else { return }
         if model.snapshot.redo != nil { return send() }
-        rust.send(.queue(session: session.id, text: model.draft))
-        model.draft = ""
+        rust.send(.queue(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
+        model.draft = Draft()
     }
 
     private func send() {
         guard canSend else { return }
         if model.snapshot.redo != nil {
             // The text stays until it is sent: it may turn out that something else would change.
-            rust.send(.redo(session: session.id, text: model.draft))
+            rust.send(.redo(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
             return
         }
-        rust.send(.send(session: session.id, text: model.draft))
-        model.draft = ""
+        rust.send(.send(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
+        model.draft = Draft()
     }
 }
 
 private struct Completion: Identifiable {
     let item: CompletionItem
 
-    var id: String { item.insert }
+    var id: String { item.bot.map { "\($0.ofProject)/\($0.bot.id)" } ?? item.insert }
 
     var symbol: String {
+        if let bot = item.bot?.bot { return bot.symbol }
         if item.insert.hasPrefix("/") { return "command" }
         return item.isFolder ? "folder" : "doc"
     }

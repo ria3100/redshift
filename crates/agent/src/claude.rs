@@ -11,7 +11,8 @@
 //! - Permission prompts arrive as `can_use_tool` control requests and wait for an answer. So do the
 //!   agent's questions, in every mode; the answers go back in the tool's input.
 //! - The app's tools are an MCP server in this app ([`crate::mcp`]), whose messages arrive as control
-//!   requests too. They ask for permission like any other.
+//!   requests too. `remember` asks for permission like any other tool; asking a bot does not, as the
+//!   user pointed at it. It waits as long as that takes.
 
 mod tool;
 
@@ -24,7 +25,7 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::health::version;
-use crate::mcp::{self, Served, Server};
+use crate::mcp::{self, ASK_BOT, Served, Server};
 use crate::quota;
 use crate::{
     Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Event,
@@ -92,6 +93,7 @@ impl Agent for ClaudeCode {
             instructions: true,
             auto_needs_bot_apart: false,
             tools: true,
+            tool_patience: None,
         }
     }
 
@@ -229,6 +231,9 @@ fn arguments(launch: &Launch, server: Option<&Server>) -> Vec<String> {
     if launch.mode == Mode::Full {
         args.push("--allow-dangerously-skip-permissions".to_owned());
     }
+    if launch.is_errand {
+        args.push("--no-session-persistence".to_owned());
+    }
     if let Some(bot) = &launch.bot {
         let own = server.and_then(Server::introduction);
         let parts = [Some(&*bot.instructions), Some(&*bot.memory), own.as_deref()];
@@ -243,7 +248,9 @@ fn arguments(launch: &Launch, server: Option<&Server>) -> Vec<String> {
         let folders = launch.bot.iter().flat_map(folders);
         folders.filter_map(move |folder| rule(tool, folder))
     };
-    let allowed: Vec<String> = rules("Read", |bot| &bot.reads).collect();
+    let asks = server.filter(|server| server.tools().any(|tool| tool == ASK_BOT));
+    let asks = asks.map(|server| tool_name(&server.name, ASK_BOT));
+    let allowed: Vec<String> = rules("Read", |bot| &bot.reads).chain(asks).collect();
     let locked: Vec<String> = rules("Edit", |bot| &bot.locked).collect();
     for (flag, rules) in [("--allowedTools", allowed), ("--disallowedTools", locked)] {
         if !rules.is_empty() {
@@ -352,7 +359,7 @@ impl Claude {
     /// For a process with these arguments.
     fn launched(launch: &Launch) -> Self {
         Self {
-            server: Server::of(launch),
+            server: Server::of(launch, None),
             ..Self::default()
         }
     }
@@ -529,20 +536,23 @@ impl Connection for Claude {
         sends(self.request(&request))
     }
 
-    fn prompt(&mut self, text: &str, images: &[Image]) -> Output {
-        let content = if images.is_empty() {
+    fn prompt(&mut self, material: Option<&str>, text: &str, images: &[Image]) -> Output {
+        let content = if images.is_empty() && material.is_none() {
             json!(text)
         } else {
             // Commands and mentions work only in the last block.
-            let text = (!text.is_empty()).then(|| json!({ "type": "text", "text": text }));
-            images
-                .iter()
-                .map(|image| {
-                    json!({
-                        "type": "image",
-                        "source": { "type": "base64", "media_type": image.kind, "data": image.data },
-                    })
+            let block = |text: &str| json!({ "type": "text", "text": text });
+            let text = (!text.is_empty()).then(|| block(text));
+            let images = images.iter().map(|image| {
+                json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": image.kind, "data": image.data },
                 })
+            });
+            material
+                .map(block)
+                .into_iter()
+                .chain(images)
                 .chain(text)
                 .collect()
         };
@@ -852,6 +862,7 @@ mod tests {
             model: None,
             effort: None,
             bot: None,
+            is_errand: false,
         }
     }
 
@@ -924,6 +935,13 @@ mod tests {
             Some("Edit(//own dir/**)")
         );
         assert!(!args.iter().any(|arg| arg.contains("Bash")), "{args:?}");
+        let is_kept = |args: &[String]| !args.iter().any(|a| a == "--no-session-persistence");
+        assert!(is_kept(&args));
+        let errand = Launch {
+            is_errand: true,
+            ..launch()
+        };
+        assert!(!is_kept(&arguments(&errand, None)));
     }
 
     fn limit_lines(info: &Value, error: &str) -> [String; 3] {
@@ -1158,6 +1176,31 @@ mod tests {
     fn work_inside_a_subagent_is_hidden() {
         let line = r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"m","content":[{"type":"tool_use","id":"x","name":"Bash","input":{}}]}}"#;
         assert_eq!(Claude::default().handle(line).events, []);
+    }
+
+    #[test]
+    fn images_come_before_the_text() {
+        let content = |text: &str, images: &[Image]| {
+            let output = Claude::default().prompt(None, text, images);
+            serde_json::from_str::<Value>(&output.send[0]).unwrap()["message"]["content"].clone()
+        };
+        assert_eq!(content("hi", &[]), "hi");
+        let image = Image {
+            kind: "image/png",
+            data: "AA==".into(),
+        };
+        let both = content("hi", std::slice::from_ref(&image));
+        assert_eq!(both[0]["source"]["media_type"], "image/png");
+        assert_eq!(both[1]["text"], "hi");
+        let alone = content("", &[image]);
+        assert_eq!(alone.as_array().unwrap().len(), 1, "no empty text");
+        let output = Claude::default().prompt(Some("> @a"), "/hi", &[]);
+        let sent: Value = serde_json::from_str(&output.send[0]).unwrap();
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        assert_eq!(
+            sent["message"]["content"],
+            json!([text("> @a"), text("/hi")])
+        );
     }
 
     #[test]

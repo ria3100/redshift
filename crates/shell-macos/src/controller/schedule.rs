@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use redshift_agent::{Standing, meets};
+use redshift_agent::Standing;
 use redshift_core::agent::AgentId;
 use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
@@ -17,7 +17,7 @@ use redshift_core::schedule::{
     Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
     Trigger,
 };
-use redshift_core::store::Store;
+use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason};
 use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
@@ -25,8 +25,8 @@ use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Worksp
 use objc2::MainThreadMarker;
 
 use super::agents::Found as FoundAgent;
-use super::bots::{copy_of, look_of, own_look};
-use super::{Message, State, now, refresh_soon, report_error, tell_later, with};
+use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
+use super::{From, Message, State, now, refresh_soon, report_error, tell_later, with};
 use crate::bots::{self, Found, Home, Read};
 use crate::cocoa::{after, confirm, on_main, short_time, time_offset, time_offset_in, time_zone};
 use crate::profile;
@@ -575,7 +575,8 @@ impl State {
             schedule.begin(cause, &session, now);
         }
         let copied = if is_copy {
-            self.store.save_bot_files(&session, read.skill_files())
+            self.store
+                .save_bot_files(Whose::Session(&session), read.skill_files())
         } else {
             Ok(())
         };
@@ -601,7 +602,7 @@ impl State {
         };
         live.stirs += 1;
         live.working_since = Some(now());
-        live.waiting = vec![Message::new(agent, &text, &[])];
+        live.waiting = vec![Message::new(From::App, agent, &text, &[])];
         live.exchange.timeline.push(Item::App {
             text,
             reason: Reason::Schedule,
@@ -1099,14 +1100,8 @@ fn ground(folder: PathBuf) -> Ground {
 
 /// Whether the agent would not work by itself, since the bot's files are where it works.
 fn auto_is_refused(agent: &AgentId, project: &Project) -> bool {
-    let is_apart =
-        redshift_agent::agent(agent).is_none_or(|agent| !agent.abilities().auto_needs_bot_apart);
-    if is_apart {
-        return false;
-    }
-    let real = |path: PathBuf| path.canonicalize().unwrap_or(path);
     let folder = real(profile::worktrees()).join(redshift_git::folder_name(&project.name));
-    meets(&real(profile::bots()), &folder)
+    redshift_agent::agent(agent).is_some_and(|agent| refuses_auto(agent, &folder))
 }
 
 fn trigger_of(trigger: &ScheduleTrigger) -> Option<Trigger> {

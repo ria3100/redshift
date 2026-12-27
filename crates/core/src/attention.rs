@@ -212,6 +212,7 @@ mod tests {
         Queued {
             id: "m".into(),
             text: "next".into(),
+            mentions: Vec::new(),
             attachments: Vec::new(),
         }
     }

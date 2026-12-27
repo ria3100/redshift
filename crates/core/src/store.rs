@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
+use crate::errand::{Given, Record};
 use crate::id::is_valid_id;
 use crate::launched::{Launched, LaunchedGroup};
 use crate::rewind::Rewind;
@@ -39,8 +40,30 @@ const SESSIONS_DIR: &str = "sessions";
 /// What earlier versions called [`SESSIONS_DIR`].
 const OLD_SESSIONS_DIR: &str = "tasks";
 
+/// The extension of the folder with the errands of a session.
+const ERRANDS: &str = "errands";
+
 /// Bytes of a session's tool results after which no more are kept.
 const MAX_DETAILS: u64 = 64_000_000;
+
+/// Whose conversation something is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose<'a> {
+    Session(&'a str),
+    /// A bot on an errand for the agent of a session.
+    Errand {
+        session: &'a str,
+        id: &'a str,
+    },
+}
+
+/// A saved [`Record`].
+#[derive(Serialize, Deserialize)]
+struct SavedErrand<R, G, I> {
+    request: R,
+    given: G,
+    items: I,
+}
 
 /// A line of the file with a session's tool results.
 #[derive(Serialize, Deserialize)]
@@ -173,9 +196,8 @@ impl Store {
     }
 
     /// Keeps what came of the tool call `id`.
-    pub fn add_detail(&self, session: &str, id: &str, detail: &Detail) -> io::Result<()> {
-        let path = self.session_file(session, "details")?;
-        create_private_dir(&self.root.join(SESSIONS_DIR))?;
+    pub fn add_detail(&self, of: Whose<'_>, id: &str, detail: &Detail) -> io::Result<()> {
+        let path = self.made_for(of, "details")?;
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
@@ -195,10 +217,10 @@ impl Store {
     /// What came of the tool calls `ids`, as far as it was kept.
     pub fn load_details(
         &self,
-        session: &str,
+        of: Whose<'_>,
         ids: &HashSet<String>,
     ) -> io::Result<HashMap<String, Detail>> {
-        let file = match std::fs::File::open(self.session_file(session, "details")?) {
+        let file = match std::fs::File::open(self.file_of(of, "details")?) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
             Err(error) => return Err(error),
@@ -219,10 +241,54 @@ impl Store {
     }
 
     /// Where the agent's error output goes; its folder exists afterwards.
-    pub fn log_file(&self, session: &str) -> io::Result<PathBuf> {
-        let path = self.session_file(session, "log")?;
-        create_private_dir(&self.root.join(SESSIONS_DIR))?;
-        Ok(path)
+    pub fn log_file(&self, of: Whose<'_>) -> io::Result<PathBuf> {
+        self.made_for(of, "log")
+    }
+
+    pub fn save_errand(&self, session: &str, id: &str, record: &Record) -> io::Result<()> {
+        let path = self.file_of(Whose::Errand { session, id }, "json")?;
+        let saved = SavedErrand {
+            request: &record.request,
+            given: &record.given,
+            items: &record.items,
+        };
+        write_as(CONVERSATION_VERSION, &path, &saved)
+    }
+
+    pub fn load_errand(&self, session: &str, id: &str) -> io::Result<Option<Record>> {
+        let path = self.file_of(Whose::Errand { session, id }, "json")?;
+        let read = conversation(&path)?.map(|data| {
+            let saved: SavedErrand<String, Given, Vec<Value>> =
+                serde_json::from_value(data?).map_err(text)?;
+            Ok(Record {
+                request: saved.request,
+                given: saved.given,
+                items: items(saved.items),
+            })
+        });
+        or_aside(&path, read)
+    }
+
+    /// Removes the errands that no conversation has any more.
+    pub fn keep_errands(&self, session: &str, used: &HashSet<&str>) -> io::Result<()> {
+        let entries = match std::fs::read_dir(self.session_file(session, ERRANDS)?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            let id = name.and_then(|name| name.split('.').next());
+            if id.is_some_and(|id| used.contains(id)) {
+                continue;
+            }
+            if path.is_dir() {
+                remove_dir(&path)?;
+            } else {
+                remove_file(&path)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn remove_session(&self, session: &str) -> io::Result<()> {
@@ -231,20 +297,20 @@ impl Store {
             remove_file(&upgrade::kept(&path))?;
             remove_file(&path)?;
         }
-        for extension in ["files", "bot"] {
+        for extension in ["files", "bot", ERRANDS] {
             remove_dir(&self.session_file(session, extension)?)?;
         }
         Ok(())
     }
 
-    /// Where a session has its copy of a project's bot. It may not exist.
-    pub fn bot_folder(&self, session: &str) -> io::Result<PathBuf> {
-        self.session_file(session, "bot")
+    /// Where the copy of the project's bot that works in it is. It may not exist.
+    pub fn bot_folder(&self, of: Whose<'_>) -> io::Result<PathBuf> {
+        self.file_of(of, "bot")
     }
 
     /// Replaces that copy; the paths are relative to it. The files cannot be written afterwards.
-    pub fn save_bot_files(&self, session: &str, files: &[(String, String)]) -> io::Result<()> {
-        let folder = self.bot_folder(session)?;
+    pub fn save_bot_files(&self, of: Whose<'_>, files: &[(String, String)]) -> io::Result<()> {
+        let folder = self.bot_folder(of)?;
         remove_dir(&folder)?;
         for (path, text) in files {
             let path = folder.join(path);
@@ -282,6 +348,28 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    fn file_of(&self, of: Whose<'_>, extension: &str) -> io::Result<PathBuf> {
+        match of {
+            Whose::Session(session) => self.session_file(session, extension),
+            Whose::Errand { session, id } if is_valid_id(id) => Ok(self
+                .session_file(session, ERRANDS)?
+                .join(format!("{id}.{extension}"))),
+            Whose::Errand { .. } => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not an errand's ID",
+            )),
+        }
+    }
+
+    /// The same, in a folder that exists.
+    fn made_for(&self, of: Whose<'_>, extension: &str) -> io::Result<PathBuf> {
+        let path = self.file_of(of, extension)?;
+        if let Some(folder) = path.parent() {
+            create_private_dir(folder)?;
+        }
+        Ok(path)
     }
 
     fn session_file(&self, session: &str, extension: &str) -> io::Result<PathBuf> {
@@ -755,15 +843,28 @@ mod tests {
         let store = store();
         let detail = |text: &str| Detail::Text(Excerpt::of(text));
         let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
-        assert!(store.load_details("s", &ids(&["a"])).unwrap().is_empty());
-        store.add_detail("s", "a", &detail("one")).unwrap();
-        store.add_detail("s", "b", &detail("two")).unwrap();
+        assert!(
+            store
+                .load_details(Whose::Session("s"), &ids(&["a"]))
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .add_detail(Whose::Session("s"), "a", &detail("one"))
+            .unwrap();
+        store
+            .add_detail(Whose::Session("s"), "b", &detail("two"))
+            .unwrap();
         let path = store.session_file("s", "details").unwrap();
         let mut text = std::fs::read_to_string(&path).unwrap();
         text.push_str("{\"id\":\"c\",\"det\n");
         std::fs::write(&path, text).unwrap();
-        store.add_detail("s", "d", &detail("three")).unwrap();
-        let found = store.load_details("s", &ids(&["b", "c", "d"])).unwrap();
+        store
+            .add_detail(Whose::Session("s"), "d", &detail("three"))
+            .unwrap();
+        let found = store
+            .load_details(Whose::Session("s"), &ids(&["b", "c", "d"]))
+            .unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!(found["b"], detail("two"));
         store.remove_session("s").unwrap();
@@ -774,13 +875,18 @@ mod tests {
     fn a_session_has_its_own_copy_of_a_bot() {
         let store = store();
         let file = |path: &str| (path.to_owned(), "x".to_owned());
-        let copy = |path: &str| store.bot_folder("s").unwrap().join(path);
+        let copy = |path: &str| store.bot_folder(Whose::Session("s")).unwrap().join(path);
         store
-            .save_bot_files("s", &[file("SOUL.md"), file("skills/a/SKILL.md")])
+            .save_bot_files(
+                Whose::Session("s"),
+                &[file("SOUL.md"), file("skills/a/SKILL.md")],
+            )
             .unwrap();
         assert!(copy("skills/a/SKILL.md").exists());
         assert!(std::fs::write(copy("SOUL.md"), "y").is_err());
-        store.save_bot_files("s", &[file("SOUL.md")]).unwrap();
+        store
+            .save_bot_files(Whose::Session("s"), &[file("SOUL.md")])
+            .unwrap();
         assert!(copy("SOUL.md").exists() && !copy("skills").exists());
         store.remove_session("s").unwrap();
         assert!(!copy("").exists());
@@ -790,5 +896,41 @@ mod tests {
     #[test]
     fn session_ids_cannot_leave_the_folder() {
         assert!(store().save_items("../x", &[]).is_err(), "not an ID");
+    }
+
+    #[test]
+    fn errands_are_kept_as_long_as_a_conversation_has_them() {
+        let store = store();
+        let record = Record {
+            request: "look".into(),
+            items: vec![Item::user("a")],
+            ..Record::default()
+        };
+        let detail = Detail::Text(Excerpt::of("one"));
+        for id in ["a", "b"] {
+            store.save_errand("s", id, &record).unwrap();
+            let talk = Whose::Errand { session: "s", id };
+            store.add_detail(talk, "t", &detail).unwrap();
+            store
+                .save_bot_files(talk, &[("x.md".into(), "x".into())])
+                .unwrap();
+        }
+        assert!(store.save_errand("s", "../a", &record).is_err());
+        store.keep_errands("s", &HashSet::from(["b"])).unwrap();
+        assert_eq!(store.load_errand("s", "a").unwrap(), None);
+        assert_eq!(store.load_errand("s", "b").unwrap(), Some(record));
+        let talk = Whose::Errand {
+            session: "s",
+            id: "b",
+        };
+        assert_eq!(
+            store
+                .load_details(talk, &HashSet::from(["t".to_owned()]))
+                .unwrap()
+                .len(),
+            1
+        );
+        store.remove_session("s").unwrap();
+        assert_eq!(store.load_errand("s", "b").unwrap(), None);
     }
 }

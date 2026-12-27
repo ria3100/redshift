@@ -16,6 +16,8 @@ enum CompletionKey { case up, down, accept, submit, close }
 /// is offered for it.
 struct MessageInput: NSViewRepresentable {
     @Binding var text: String
+    /// The bots marked in it.
+    var mentions: Binding<[BotMention]> = .constant([])
     let label: String
     /// A change gives it the focus.
     let focus: String
@@ -63,8 +65,11 @@ struct MessageInput: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let view = scroll.documentView as? NSTextView else { return }
-        if !view.hasMarkedText(), view.string != text {
+        if !view.hasMarkedText(), view.string != text || view.mentions != mentions.wrappedValue {
             view.string = text
+            // It took on what the text before began with.
+            view.trimMarks()
+            mentions.wrappedValue.forEach { view.mark($0.bot, at: Int($0.at)) }
             view.undoManager?.removeAllActions(withTarget: view)
         }
         view.setAccessibilityLabel(label)
@@ -108,13 +113,18 @@ struct MessageInput: NSViewRepresentable {
 
         @objc private func undone(_ notification: Notification) {
             guard let view, notification.object as? UndoManager === view.undoManager else { return }
-            parent.text = view.string
-            report(view)
+            read(view)
         }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
+            if !view.hasMarkedText() { view.trimMarks() }
+            read(view)
+        }
+
+        private func read(_ view: NSTextView) {
             parent.text = view.string
+            parent.mentions.wrappedValue = view.mentions
             report(view)
         }
 
@@ -158,9 +168,16 @@ struct MessageInput: NSViewRepresentable {
 final class MessageEditor {
     fileprivate(set) weak var view: NSTextView?
 
-    /// Puts `text` in the place of what is typed.
-    func complete(with text: String) {
+    /// Puts `text` in the place of what is typed. With a `bot`, that is its name, and means it.
+    func complete(with text: String, bot: PointedBot? = nil) {
         guard let view, !view.hasMarkedText(), let typed = view.typed else { return }
+        if let bot {
+            view.insertText(text + " ", replacementRange: typed.range)
+            view.mark(bot, at: typed.range.location)
+            view.didChangeText()
+            view.window?.makeFirstResponder(view)
+            return
+        }
         let before = (view.string as NSString).substring(to: typed.range.location)
         // The agent sees a mention only after a space.
         let needsSpace = before.last.map { !$0.isWhitespace } ?? false
@@ -175,11 +192,11 @@ final class MessageEditor {
 }
 
 extension NSTextView {
-    /// What is typed at the insertion point: `@` and a part of a file's name, or `/` and a part of
+    /// What is typed at the insertion point: `@` and a part of a bot's or a file's name, or `/` and a part of
     /// a command at the start of the text.
     fileprivate var typed: (what: Completing, range: NSRange)? {
         let caret = selectedRange()
-        guard caret.length == 0, !hasMarkedText() else { return nil }
+        guard caret.length == 0, !hasMarkedText(), !isMarked(before: caret.location) else { return nil }
         let before = (string as NSString).substring(to: caret.location)
         let word = before.suffix(while: { !$0.isWhitespace })
         if word.count == before.count, word.first == "/" {

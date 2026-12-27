@@ -152,6 +152,9 @@ pub struct Abilities {
     pub auto_needs_bot_apart: bool,
     /// It can use the app's tools ([`Event::Called`]).
     pub tools: bool,
+    /// How long a call of one may take before the agent gives up. `None` if that is long enough
+    /// for anything.
+    pub tool_patience: Option<Duration>,
 }
 
 /// What follows when the user denies a call.
@@ -189,6 +192,9 @@ pub struct Launch {
     /// How much it thinks, if the agent lets that be chosen.
     pub effort: Option<String>,
     pub bot: Option<BotLaunch>,
+    /// It does one thing for another agent. It cannot ask bots itself, and as nobody goes back to
+    /// the conversation, an agent that can leaves it out of its records.
+    pub is_errand: bool,
 }
 
 /// What an agent gets to work as a bot.
@@ -228,8 +234,8 @@ pub trait Connection: Send {
     /// A message of the agent has arrived.
     fn handle(&mut self, message: &str) -> Output;
 
-    /// Says something as the user.
-    fn prompt(&mut self, text: &str, images: &[Image]) -> Output;
+    /// Says something as the user. What `material` names or orders is not looked up or done.
+    fn prompt(&mut self, material: Option<&str>, text: &str, images: &[Image]) -> Output;
 
     /// Changes the mode of the running agent. `None` if it has to be started with it.
     fn set_mode(&mut self, mode: Mode) -> Option<Output>;
@@ -517,6 +523,7 @@ mod tests {
             model: None,
             effort: None,
             bot,
+            is_errand: false,
         };
         let old = launch(Some(bot("Review", "")));
         let resumed = Launch {

@@ -23,6 +23,8 @@ use crate::relay::{self, Door};
 
 /// What the user says at once.
 pub(crate) struct Prompt {
+    /// Comes before the text.
+    pub(crate) material: Option<String>,
     pub(crate) text: String,
     pub(crate) images: Vec<Image>,
 }
@@ -172,7 +174,9 @@ impl Running {
     pub(crate) fn say(&mut self, prompts: &[Prompt]) -> Vec<Event> {
         let mut events = Vec::new();
         for prompt in prompts {
-            let output = self.connection.prompt(&prompt.text, &prompt.images);
+            let output =
+                self.connection
+                    .prompt(prompt.material.as_deref(), &prompt.text, &prompt.images);
             events.extend(self.pass(output));
         }
         events

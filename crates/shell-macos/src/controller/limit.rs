@@ -9,7 +9,7 @@ use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Outcome};
 
 use super::usage::STALE;
-use super::{Message, State, now, refresh_soon, with};
+use super::{From, Message, State, now, refresh_soon, with};
 use crate::cocoa::after;
 use crate::snapshot::seconds;
 use crate::swift_ui::Action;
@@ -214,7 +214,8 @@ impl State {
         if let Some(live) = self.lives.get_mut(session) {
             live.working_since = Some(now());
             live.waiting = std::mem::take(&mut live.unheard);
-            live.waiting.push(Message::new(agent, RESUME, &[]));
+            live.waiting
+                .push(Message::new(From::App, agent, RESUME, &[]));
             live.exchange.timeline.push(Item::App {
                 text: RESUME.to_owned(),
                 reason: Reason::Limit,

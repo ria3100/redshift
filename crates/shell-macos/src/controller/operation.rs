@@ -211,7 +211,12 @@ impl State {
                     && let Some(text) = entry.quotation()
                 {
                     let id = new_id();
-                    self.operations.insertion = Some(Insertion { id, session, text });
+                    self.insert(Insertion {
+                        id,
+                        session,
+                        text: format!("{text}\n\n"),
+                        mentions: Vec::new(),
+                    });
                 }
             }
             Action::EditCommands { project } => {
@@ -565,6 +570,11 @@ impl State {
             cleanup: project.cleanup.clone(),
             operations: project.operations.iter().map(draft).collect(),
         })
+    }
+
+    /// Puts text into the message that the user writes.
+    pub(super) fn insert(&mut self, insertion: Insertion) {
+        self.operations.insertion = Some(insertion);
     }
 
     pub(super) fn insertion(&self) -> Option<Insertion> {

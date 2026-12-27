@@ -11,7 +11,9 @@
 pub(crate) mod agents;
 pub(crate) mod attention;
 pub(crate) mod bots;
+pub(crate) mod errand;
 pub(crate) mod limit;
+mod mention;
 pub(crate) mod operation;
 mod removal;
 pub(crate) mod rewind;
@@ -35,12 +37,13 @@ use redshift_agent::{
 };
 use redshift_core::agent::AgentId;
 use redshift_core::detail::Detail;
+use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
 use redshift_core::id::new_id;
 use redshift_core::limit::Limit;
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Halfway, Origin, Rewind};
-use redshift_core::store::Store;
+use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::watch::Turn;
@@ -52,6 +55,8 @@ use redshift_git::{Destination, Known};
 
 use self::agents::Agents;
 use self::bots::Bots;
+use self::errand::Errands;
+use self::mention::Then;
 use self::operation::Operations;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
@@ -71,17 +76,19 @@ use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, CompletionList,
-    Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
-    SidebarPlace, SidebarSnapshot, SnoozeUntil,
+    Decision, ErrandsSnapshot, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot,
+    SidePanel, SidebarPlace, SidebarSnapshot, SnoozeUntil,
 };
 use crate::swift_ui::{
-    Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_settings_view,
-    make_sidebar_view,
+    Action, SwiftView, make_changes_view, make_chat_view, make_errands_view, make_output_view,
+    make_settings_view, make_sidebar_view,
 };
 use crate::work::{self, Preparation, Prepared, Preparing};
 
 /// Seconds that changes from an agent are gathered before the screens get them.
 const REFRESH_INTERVAL: f64 = 0.05;
+/// Seconds that what is said is gathered before it is saved.
+const SAVE_INTERVAL: f64 = 1.0;
 
 /// Seconds between looks at a pull request that is open.
 const PULL_INTERVAL: f64 = 30.0;
@@ -105,7 +112,7 @@ pub(crate) struct Live {
     /// Times that files are being read to attach.
     attaching: usize,
     /// Said by the user while files were being read; sent with them.
-    held: Vec<(String, When)>,
+    held: Vec<(Said, When)>,
     pub(crate) completion: Option<CompletionList>,
     /// What is typed now; `completion` may still be of something before.
     completing: Option<Completing>,
@@ -134,6 +141,8 @@ pub(crate) struct Live {
     pub(crate) offers_watch: Option<u32>,
     /// The model that the agent says it works with.
     using: Option<String>,
+    /// What bots do for the agent.
+    pub(crate) errands: Errands,
 }
 
 /// When the agent hears a message.
@@ -144,16 +153,25 @@ enum When {
     Done,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum From {
+    User,
+    App,
+}
+
 /// What the agent is told at once.
 #[derive(Clone)]
 struct Message {
     text: String,
+    from: From,
+    /// Goes before the text, for the agent alone.
+    material: Option<String>,
     images: Vec<PathBuf>,
 }
 
 impl Message {
     /// Files other than images that the agent sees are named in the text.
-    fn new(agent: &dyn Agent, text: &str, attachments: &[Attachment]) -> Self {
+    fn new(from: From, agent: &dyn Agent, text: &str, attachments: &[Attachment]) -> Self {
         let mut parts = vec![text.to_owned()];
         parts.retain(|text| !text.is_empty());
         let sees = agent.abilities().images;
@@ -167,6 +185,8 @@ impl Message {
             parts.push(names.join("\n"));
         }
         Self {
+            from,
+            material: None,
             text: parts.join("\n\n"),
             images: images.into_iter().map(|image| image.path.clone()).collect(),
         }
@@ -184,6 +204,7 @@ impl Message {
             })
             .collect::<std::io::Result<Vec<_>>>()?;
         Ok(Prompt {
+            material: self.material.clone(),
             text: self.text.clone(),
             images,
         })
@@ -201,12 +222,10 @@ impl Live {
     }
 
     pub(crate) fn activity(&self) -> Activity {
-        if self.exchange.needs_user() {
-            Activity::NeedsApproval
-        } else if self.working_since.is_some() {
-            Activity::Working
-        } else {
-            Activity::Idle
+        match self.own_activity() {
+            _ if self.errands.needs_user() => Activity::NeedsApproval,
+            Activity::Idle if self.errands.is_running() => Activity::Working,
+            own => own,
         }
     }
 }
@@ -251,9 +270,11 @@ struct Screens {
     chat: SwiftView,
     changes: SwiftView,
     output: SwiftView,
+    errands: SwiftView,
     sent_sidebar: SidebarSnapshot,
-    /// With all rows.
+    /// With all rows, as the next one.
     sent_chat: ChatSnapshot,
+    sent_errands: ErrandsSnapshot,
 }
 
 /// The settings, once they were opened.
@@ -439,12 +460,15 @@ pub(crate) fn make_screens() -> Option<Columns> {
         let chat = make_chat_view(&sent_chat, perform)?;
         let changes = make_changes_view(&state.changes(), perform)?;
         let output = make_output_view(&state.first_output(), perform)?;
+        let sent_errands = state.errands_shown();
+        let errands = make_errands_view(&sent_errands, perform)?;
         let views = Columns {
             sidebar: sidebar.view.clone(),
             chat: chat.view.clone(),
             beside: vec![
                 (SidePanel::Changes, changes.view.clone()),
                 (SidePanel::Output, output.view.clone()),
+                (SidePanel::Errand, errands.view.clone()),
             ],
         };
         state.screens = Some(Screens {
@@ -452,8 +476,10 @@ pub(crate) fn make_screens() -> Option<Columns> {
             chat,
             changes,
             output,
+            errands,
             sent_sidebar,
             sent_chat,
+            sent_errands,
         });
         Some(views)
     })
@@ -558,6 +584,7 @@ pub(crate) fn shut_down() {
                     live.working_since = None;
                 }
             }
+            state.end_errand(&id, ErrandState::Stopped, Some(Notice::Interrupted));
             state.end_turn(&id, Some(Notice::Interrupted), None);
             if let Some(live) = state.lives.get_mut(&id) {
                 live.exchange.agent = None;
@@ -683,6 +710,11 @@ pub(crate) fn perform(action: Action) {
             crate::app::show_settings();
         }
         Action::ToggleChanges => crate::app::toggle_changes(),
+        action @ Action::ShowErrand { .. } => {
+            with(|state| state.perform_errand(action));
+            crate::app::show_errand();
+        }
+        Action::CloseErrand => crate::app::close_errand(),
         Action::ShowChanges { scope } => {
             with(|state| {
                 state.changes.scope = scope;
@@ -768,6 +800,15 @@ fn refresh_soon() {
     }
 }
 
+/// Lets the session go on with its queue once what ended is taken in.
+fn go_on_soon(session: &str) {
+    let owner = session.to_owned();
+    after(0.0, move || {
+        with(|state| state.go_on(&owner));
+        refresh_soon();
+    });
+}
+
 impl State {
     /// How the session's agent is to work.
     fn set_up(&mut self, action: Action) {
@@ -787,6 +828,50 @@ impl State {
             }
             Action::SetMode { session, mode } => {
                 self.set_mode(&session, mode.into());
+            }
+            _ => {}
+        }
+    }
+
+    /// What the user looks at or answers in a conversation.
+    fn attend(&mut self, action: Action) {
+        match action {
+            Action::OpenWork {
+                session,
+                errand,
+                row,
+                on,
+            } => {
+                let row = usize::try_from(row).unwrap_or_default();
+                self.open_work(&session, errand.as_deref(), row, on);
+            }
+            action @ Action::ShowGiven { .. } => self.perform_errand(action),
+            Action::ShowResult {
+                session,
+                errand,
+                tool,
+                full,
+            } => {
+                if let Some(exchange) = self.exchange_mut(&session, errand.as_deref()) {
+                    if full {
+                        exchange.opened.full.insert(tool);
+                    } else {
+                        exchange.opened.full.remove(&tool);
+                    }
+                }
+            }
+            Action::Decide {
+                session,
+                errand,
+                approval,
+                decision,
+            } => {
+                let answer = match decision {
+                    Decision::Allow => Answer::Allow,
+                    Decision::AllowForSession => Answer::AllowForSession,
+                    Decision::Deny => Answer::Deny,
+                };
+                self.answer(&session, errand.as_deref(), &approval, &answer);
             }
             _ => {}
         }
@@ -819,34 +904,10 @@ impl State {
             | Action::SaveMemory { .. }
             | Action::CloseMemory { .. }) => self.perform_bot(action),
             Action::Stop { session } => self.stop(&session),
-            Action::OpenWork { session, row, on } => {
-                self.open_work(&session, usize::try_from(row).unwrap_or_default(), on);
-            }
-            Action::ShowResult {
-                session,
-                tool,
-                full,
-            } => {
-                if let Some(live) = self.lives.get_mut(&session) {
-                    if full {
-                        live.exchange.opened.full.insert(tool);
-                    } else {
-                        live.exchange.opened.full.remove(&tool);
-                    }
-                }
-            }
-            Action::Decide {
-                session,
-                approval,
-                decision,
-            } => {
-                let answer = match decision {
-                    Decision::Allow => Answer::Allow,
-                    Decision::AllowForSession => Answer::AllowForSession,
-                    Decision::Deny => Answer::Deny,
-                };
-                self.answer(&session, &approval, &answer);
-            }
+            action @ (Action::OpenWork { .. }
+            | Action::ShowResult { .. }
+            | Action::ShowGiven { .. }
+            | Action::Decide { .. }) => self.attend(action),
             action @ (Action::Complete { .. }
             | Action::Attach { .. }
             | Action::AttachImage { .. }
@@ -996,7 +1057,8 @@ impl State {
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.mode = mode;
         }
-        self.tell_agent(session, |agent| agent.set_mode(mode));
+        self.tell_agent(session, None, |agent| agent.set_mode(mode));
+        self.tighten_errand(session);
     }
 
     /// `None` if this version does not know it.
@@ -1006,39 +1068,58 @@ impl State {
 
     /// A message reaches the agent at once, whatever it does now.
     fn hears(&self, session: &str) -> bool {
-        let activity = snapshot::activity_of(&self.lives, session);
+        let live = self.lives.get(session);
+        // Until the bot is done, there is nothing to tell the agent of what it left to it.
+        if live.is_some_and(Live::leaves_errand) {
+            return false;
+        }
+        let activity = live.map_or_default(Live::own_activity);
         self.agent_of(session)
             .is_some_and(|agent| agent.abilities().hears(activity))
     }
 
-    /// Says something to the session's agent, if one runs, and takes in what came of it.
-    fn tell_agent(&mut self, session: &str, say: impl FnOnce(&mut Running) -> Vec<Event>) {
-        let Some(live) = self.lives.get_mut(session) else {
-            return;
-        };
-        for event in live.exchange.tell(say) {
-            self.happened(session, event);
+    /// Says something to the session's agent or to the bot on an errand, if it runs, and takes in
+    /// what came of it.
+    fn tell_agent(
+        &mut self,
+        session: &str,
+        errand: Option<&str>,
+        say: impl FnOnce(&mut Running) -> Vec<Event>,
+    ) {
+        if let Some(exchange) = self.exchange_mut(session, errand) {
+            let events = exchange.tell(say);
+            self.take_in(session, errand, events);
+        }
+    }
+
+    fn take_in(&mut self, session: &str, errand: Option<&str>, events: Vec<Event>) {
+        for event in events {
+            match errand {
+                Some(errand) => self.happened_on_errand(session, errand, event),
+                None => self.happened(session, event),
+            }
         }
     }
 
     /// Opens or closes a row of tool calls. What came of them is read on a thread.
-    fn open_work(&mut self, session: &str, row: usize, on: bool) {
-        let Some(live) = self.lives.get_mut(session) else {
+    fn open_work(&mut self, session: &str, errand: Option<&str>, row: usize, on: bool) {
+        let Some(exchange) = self.exchange_mut(session, errand) else {
             return;
         };
         if !on {
-            live.exchange.close(row);
+            exchange.close(row);
             return;
         }
-        let tools = live.exchange.open(row);
+        let tools = exchange.open(row);
         let (store, owner) = (self.store.clone(), session.to_owned());
+        let errand = errand.map(str::to_owned);
         std::thread::spawn(move || {
-            let read = store.load_details(&owner, &tools);
+            let read = store.load_details(whose(&owner, errand.as_deref()), &tools);
             on_main(move || {
                 with(|state| {
                     let read = report_error("read what tools did", read).unwrap_or_default();
-                    if let Some(live) = state.lives.get_mut(&owner) {
-                        live.exchange.show(row, read);
+                    if let Some(exchange) = state.exchange_mut(&owner, errand.as_deref()) {
+                        exchange.show(row, read);
                     }
                 });
                 refresh_soon();
@@ -1083,7 +1164,8 @@ impl State {
             entry.stop_halfway(Halfway::Unreadable);
         }
         let rewind = report_error("read an undo", rewind).flatten();
-        // Without the undo it is not known which files it needs.
+        // Without the undo it is not known what it needs.
+        let cleans = is_known && items.is_some();
         if let Some(items) = items.as_ref().filter(|_| is_known) {
             let queued = self.workspace.session(session).into_iter();
             let queued = queued.flat_map(|entry| entry.queue.items());
@@ -1104,6 +1186,9 @@ impl State {
                 ..Live::default()
             },
         );
+        if cleans {
+            self.drop_errands(session);
+        }
     }
 
     /// Ends a removed session's agent and removes its data.
@@ -1125,7 +1210,7 @@ impl State {
             .is_some_and(|live| live.activity() == Activity::Idle)
             && self.can_hear(session)
         {
-            self.say_as_user(session, text.to_owned(), Vec::new());
+            self.say_as_user(session, Said::new(text, Vec::new()), Vec::new());
         }
     }
 
@@ -1285,7 +1370,7 @@ impl State {
     }
 
     /// Says it to the agent with the comments on the changes and the attached files.
-    fn send(&mut self, session: &str, text: &str, when: When) {
+    fn send(&mut self, session: &str, said: Said, when: When) {
         self.open(session);
         let when = if self.can_hear(session) {
             when
@@ -1296,7 +1381,7 @@ impl State {
         let hears = self.hears(session);
         let attachments = match self.lives.get_mut(session) {
             Some(live) if live.attaching > 0 => {
-                live.held.push((text.to_owned(), when));
+                live.held.push((said, when));
                 return;
             }
             Some(live) => std::mem::take(&mut live.attachments),
@@ -1305,7 +1390,9 @@ impl State {
         let Some(entry) = self.workspace.session_mut(session) else {
             return;
         };
-        let text = message_with(text, &entry.comments);
+        // The comments come after, so what is marked in the text stays where it is.
+        let text = message_with(&said.text, &entry.comments);
+        let mentions = said.mentions;
         if !entry.comments.is_empty() {
             entry.comments.clear();
             self.changes_differ = true;
@@ -1314,11 +1401,12 @@ impl State {
             return;
         }
         match when {
-            When::Now if hears => self.say_as_user(session, text, attachments),
+            When::Now if hears => self.say_as_user(session, Said { text, mentions }, attachments),
             When::Now => {
                 entry.queue.push_first(Queued {
                     id: new_id(),
                     text,
+                    mentions,
                     attachments,
                 });
                 self.turn_down(session);
@@ -1329,6 +1417,7 @@ impl State {
                 entry.queue.push(Queued {
                     id: new_id(),
                     text,
+                    mentions,
                     attachments,
                 });
                 self.go_on(session);
@@ -1355,17 +1444,34 @@ impl State {
             }
             Action::AnswerQuestions {
                 session,
+                errand,
                 inquiry,
                 answers,
-            } => self.answer_questions(&session, &inquiry, answers.as_deref()),
-            Action::Send { session, text } => self.send(&session, text.trim(), When::Now),
-            Action::Queue { session, text } => self.send(&session, text.trim(), When::Done),
+            } => {
+                self.answer_questions(&session, errand.as_deref(), &inquiry, answers.as_deref());
+            }
+            Action::Send {
+                session,
+                text,
+                mentions,
+            } => {
+                let said = self.said(&session, &text, mentions);
+                self.say_if_agreed(&session, said, Then::Say(When::Now));
+            }
+            Action::Queue {
+                session,
+                text,
+                mentions,
+            } => {
+                let said = self.said(&session, &text, mentions);
+                self.say_if_agreed(&session, said, Then::Say(When::Done));
+            }
             Action::SendQueued { session, id } => {
                 if self.can_hear(&session)
                     && self.hears(&session)
                     && let Some(message) = self.take_queued(&session, &id)
                 {
-                    self.say_as_user(&session, message.text, message.attachments);
+                    self.say_queued(&session, message);
                 }
             }
             Action::EditQueued { session, id } => {
@@ -1411,9 +1517,19 @@ impl State {
             .session_mut(session)
             .and_then(|entry| entry.queue.take_next());
         if let Some(message) = next {
-            self.say_as_user(session, message.text, message.attachments);
+            self.say_queued(session, message);
             self.save_workspace();
         }
+    }
+
+    fn say_queued(&mut self, session: &str, message: Queued) {
+        let Queued {
+            text,
+            mentions,
+            attachments,
+            ..
+        } = message;
+        self.say_as_user(session, Said { text, mentions }, attachments);
     }
 
     fn attach(&mut self, session: &str, mut sources: Vec<Source>) {
@@ -1459,8 +1575,8 @@ impl State {
             tell_later(tr!("attach-failed-title"), names.join("\n"));
         }
         if live.attaching == 0 {
-            for (text, when) in std::mem::take(&mut live.held) {
-                self.send(session, &text, when);
+            for (said, when) in std::mem::take(&mut live.held) {
+                self.send(session, said, when);
             }
             self.go_on_with_redo(session);
         }
@@ -1535,13 +1651,14 @@ impl State {
 
     fn offer(&mut self, session: &str) {
         let agent = self.agent_of(session);
+        let bots = self.bots_to_point_at(session);
         let commands = self
             .commands_key(session)
             .and_then(|key| self.commands.get(&key));
         if let Some(live) = self.lives.get_mut(session) {
             live.completion = live.completing.clone().zip(agent).and_then(|(of, agent)| {
                 let commands = commands.map_or(&[][..], Vec::as_slice);
-                snapshot::completion(agent, of, &live.files, commands)
+                snapshot::completion(agent, of, &live.files, commands, &bots)
             });
             if live.completing.is_none() {
                 live.files = Vec::new();
@@ -1557,7 +1674,8 @@ impl State {
 
     /// The agent takes it into account at once when it works. What waits for approval is denied, and
     /// questions are closed.
-    fn say_as_user(&mut self, session: &str, text: String, attachments: Vec<Attachment>) {
+    fn say_as_user(&mut self, session: &str, said: Said, attachments: Vec<Attachment>) {
+        let Said { text, mentions } = said;
         self.open(session);
         self.mix(session);
         self.drop_limit(session);
@@ -1577,13 +1695,18 @@ impl State {
         entry.updated_at = now();
         entry.settle();
         entry.bring_back();
-        let message = Message::new(agent, &text, &attachments);
+        let mut message = Message::new(From::User, agent, &text, &attachments);
         let item = live.exchange.timeline.items().len();
         live.exchange.timeline.push(Item::User {
             text,
+            mentions: mentions.clone(),
             attachments,
             point: None,
         });
+        message.material = self.introduce(session, &mentions);
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
         if live.preparing.is_some() {
             live.waiting.push(message);
         } else if live.working_since.is_some() {
@@ -1617,18 +1740,31 @@ impl State {
             .map(|inquiry| inquiry.id.clone());
         let closed: Vec<String> = inquiries.collect();
         for approval in denied {
-            self.answer(session, &approval, &Answer::Deny);
+            self.answer(session, None, &approval, &Answer::Deny);
         }
         for inquiry in closed {
-            self.answer_questions(session, &inquiry, None);
+            self.answer_questions(session, None, &inquiry, None);
         }
     }
 
     fn say(&mut self, session: &str, works: bool, messages: &[Message]) {
         let prompts: std::io::Result<Vec<Prompt>> = messages.iter().map(Message::prompt).collect();
-        let said = prompts.and_then(|prompts| {
+        let user = messages
+            .iter()
+            .position(|message| message.from == From::User);
+        let said = prompts.and_then(|mut prompts| {
             self.ensure_agent(session, works)?;
-            self.tell_agent(session, |agent| agent.say(&prompts));
+            if let Some(first) = user
+                && let Some(reports) = self.bring_reports(session)
+            {
+                let material = &mut prompts[first].material;
+                let parts = [Some(reports), material.take()];
+                *material = Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"));
+            }
+            self.tell_agent(session, None, |agent| agent.say(&prompts));
+            if works {
+                self.reports_arrived(session);
+            }
             Ok(())
         });
         match said {
@@ -1699,7 +1835,7 @@ impl State {
             worktree_for: first.filter(|_| entry.place == Place::NewWorktree),
             setup: project.setup.clone(),
             port,
-            log: self.store.log_file(session)?,
+            log: self.store.log_file(Whose::Session(session))?,
         })
     }
 
@@ -1769,6 +1905,7 @@ impl State {
             model: entry.model.clone(),
             effort: entry.effort.clone(),
             bot: self.bot_launch(agent, entry)?,
+            is_errand: false,
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
         let keep = live
@@ -1790,7 +1927,7 @@ impl State {
             launch,
             session.to_owned(),
             folder,
-            self.store.log_file(session)?,
+            self.store.log_file(Whose::Session(session))?,
             move |report| reported(&owner, serial, report),
         )?;
         live.exchange.agent = Some(running);
@@ -1800,12 +1937,11 @@ impl State {
         Ok(())
     }
 
-    fn answer(&mut self, session: &str, approval: &str, answer: &Answer) {
-        let Some(live) = self.lives.get_mut(session) else {
-            return;
-        };
-        for event in live.exchange.answer(approval, answer) {
-            self.happened(session, event);
+    fn answer(&mut self, session: &str, errand: Option<&str>, approval: &str, answer: &Answer) {
+        if let Some(exchange) = self.exchange_mut(session, errand) {
+            let events = exchange.answer(approval, answer);
+            self.time_errand(session);
+            self.take_in(session, errand, events);
         }
     }
 
@@ -1813,13 +1949,14 @@ impl State {
     fn answer_questions(
         &mut self,
         session: &str,
+        errand: Option<&str>,
         inquiry: &str,
         answers: Option<&[QuestionAnswer]>,
     ) {
-        let Some(live) = self.lives.get_mut(session) else {
+        let Some(exchange) = self.exchange_mut(session, errand) else {
             return;
         };
-        let mut asked = live.exchange.inquiries.iter();
+        let mut asked = exchange.inquiries.iter();
         let Some(asked) = asked.find(|asked| asked.id == inquiry) else {
             return;
         };
@@ -1832,10 +1969,36 @@ impl State {
         };
         let answers = answers.as_ref();
         let answers = answers.map(|(replies, words)| (&**replies, &**words));
-        for event in live.exchange.answer_questions(inquiry, answers) {
-            self.happened(session, event);
+        let events = exchange.answer_questions(inquiry, answers);
+        self.time_errand(session);
+        self.take_in(session, errand, events);
+        self.save_talk(session, errand);
+    }
+
+    fn save_talk(&self, session: &str, errand: Option<&str>) {
+        match errand {
+            Some(errand) => self.save_errand(session, errand),
+            None => self.save_items(session),
         }
-        self.save_items(session);
+    }
+
+    /// Keeps what a crash would lose of a long turn, without saving at every word.
+    fn save_talk_soon(&mut self, session: &str, errand: Option<&str>) {
+        let Some(exchange) = self.exchange_mut(session, errand) else {
+            return;
+        };
+        if std::mem::replace(&mut exchange.is_save_due, true) {
+            return;
+        }
+        let (session, errand) = (session.to_owned(), errand.map(str::to_owned));
+        after(SAVE_INTERVAL, move || {
+            with(|state| {
+                if let Some(exchange) = state.exchange_mut(&session, errand.as_deref()) {
+                    exchange.is_save_due = false;
+                    state.save_talk(&session, errand.as_deref());
+                }
+            });
+        });
     }
 
     fn stop(&mut self, session: &str) {
@@ -1851,7 +2014,17 @@ impl State {
             return;
         }
         live.exchange.settle();
-        self.tell_agent(session, Running::interrupt);
+        // An idle agent would take the stop for one of its next turn.
+        let is_working = live.own_activity() != Activity::Idle;
+        if live.leaves_errand()
+            && let Some(entry) = self.workspace.session_mut(session)
+        {
+            entry.queue.hold();
+        }
+        self.end_errand(session, ErrandState::Stopped, Some(Notice::Interrupted));
+        if is_working {
+            self.tell_agent(session, None, Running::interrupt);
+        }
     }
 
     fn reported(&mut self, session: &str, serial: u64, report: Report) {
@@ -1881,7 +2054,7 @@ impl State {
             return;
         };
         live.exchange.agent = None;
-        if live.activity() != Activity::Idle {
+        if live.own_activity() != Activity::Idle {
             self.end_turn(session, Some(notice), Some(Outcome::Failed));
         }
     }
@@ -1906,7 +2079,7 @@ impl State {
             self.check_agent(&id);
         }
         if let Some(live) = self.lives.get_mut(session)
-            && live.activity() == Activity::Idle
+            && live.own_activity() == Activity::Idle
         {
             live.exchange.timeline.push(Item::Notice(notice.clone()));
             self.save_items(session);
@@ -1944,8 +2117,11 @@ impl State {
             return;
         };
         let event = match live.exchange.take(event) {
-            Taken::Quietly => return,
-            Taken::Tool(kept) => return self.tool_ended(session, kept),
+            Taken::Quietly => return self.save_talk_soon(session, None),
+            Taken::Tool(kept) => {
+                self.save_talk_soon(session, None);
+                return self.tool_ended(session, Whose::Session(session), kept);
+            }
             Taken::Waits(alert) => return self.call_user(session, alert),
             Taken::Not(event) => event,
         };
@@ -1981,14 +2157,18 @@ impl State {
             Event::Broken(trouble) => self.broke(session, &trouble),
             Event::TurnStarted => {
                 live.working_since.get_or_insert_with(now);
+                self.reports_arrived(session);
                 if let Some(entry) = self.workspace.session_mut(session) {
                     entry.archived = false;
                 }
                 self.turn_begins(session);
             }
             Event::Called(Call { id, wanted }) => match wanted {
-                Wanted::Remember(memo) => self.remember(session, id, &memo),
+                Wanted::Remember(memo) => self.remember(session, None, id, &memo),
+                Wanted::AskBot { bot, request } => self.ask_bot(session, id, &bot, request),
+                Wanted::WaitForBot => self.wait_for_bot(session, id),
             },
+            Event::Withdrawn { id } => self.withdraw_errand_call(session, &id),
             Event::TurnEnded { how, last } => {
                 if let Some(entry) = self.workspace.session_mut(session) {
                     entry.last = last;
@@ -2001,14 +2181,13 @@ impl State {
             | Event::ToolStarted { .. }
             | Event::ToolFinished { .. }
             | Event::ApprovalRequested(_)
-            | Event::Asked(_)
-            | Event::Withdrawn { .. } => {}
+            | Event::Asked(_) => {}
         }
     }
 
-    fn tool_ended(&mut self, session: &str, kept: Option<(String, Detail)>) {
+    fn tool_ended(&mut self, session: &str, of: Whose<'_>, kept: Option<(String, Detail)>) {
         if let Some((tool, detail)) = kept {
-            let kept = self.store.add_detail(session, &tool, &detail);
+            let kept = self.store.add_detail(of, &tool, &detail);
             report_error("keep what a tool did", kept);
         }
         self.read_branches();
@@ -2039,6 +2218,9 @@ impl State {
 
     /// Ends the turn, if one runs. `outcome` is what the session's row says until the user looks.
     fn end_turn(&mut self, session: &str, notice: Option<Notice>, outcome: Option<Outcome>) {
+        if notice == Some(Notice::Interrupted) {
+            self.end_errand(session, ErrandState::Stopped, notice.clone());
+        }
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -2050,41 +2232,12 @@ impl State {
         };
         let seconds = u64::try_from(now() - since).unwrap_or_default();
         let index = live.exchange.timeline.end_turn(seconds, notice);
-        let epoch = live.epoch;
-        if let Some(before) = live.before.take()
-            && let Some(folder) = self
-                .workspace
-                .session(session)
-                .and_then(|session| self.workspace.folder_of(session))
-        {
-            let owner = session.to_owned();
-            work::capture(
-                owner.clone(),
-                folder.to_path_buf(),
-                before,
-                move |changes| {
-                    with(|state| {
-                        if let Some(live) = state.lives.get_mut(&owner)
-                            && let Some(changes) = changes
-                            && live.epoch == epoch
-                        {
-                            live.exchange.timeline.set_changes(index, changes);
-                            state.save_items(&owner);
-                            state.changes_differ = true;
-                        }
-                        // Not before: the next turn's changes would count as this one's.
-                        state.go_on(&owner);
-                    });
-                    refresh_soon();
-                },
-            );
-        } else {
-            let owner = session.to_owned();
-            after(0.0, move || {
-                with(|state| state.go_on(&owner));
-                refresh_soon();
-            });
+        let before = live.before.take();
+        match before.and_then(|before| live.errands.hold_turn(index, before)) {
+            Some(before) => self.capture(session, index, before),
+            None => go_on_soon(session),
         }
+        self.end_errands_of_turn(session, outcome);
         self.settle_limit(session, outcome);
         self.end_run(session, outcome, since);
         let is_told = self.end_watch_turn(session, outcome);
@@ -2105,6 +2258,30 @@ impl State {
         self.look_at_usage(usage::RECENT);
         self.save_items(session);
         self.save_workspace();
+    }
+
+    /// Finds out what the turn that ended at `turn` changed, and goes on after that.
+    fn capture(&mut self, session: &str, turn: usize, before: String) {
+        let (Some(folder), Some(live)) = (self.folder(session), self.lives.get(session)) else {
+            return;
+        };
+        let epoch = live.epoch;
+        let owner = session.to_owned();
+        work::capture(owner.clone(), folder, before, move |changes| {
+            with(|state| {
+                if let Some(live) = state.lives.get_mut(&owner)
+                    && let Some(changes) = changes
+                    && live.epoch == epoch
+                {
+                    live.exchange.timeline.set_changes(turn, changes);
+                    state.save_items(&owner);
+                    state.changes_differ = true;
+                }
+                // Not before: the next turn's changes would count as this one's.
+                state.go_on(&owner);
+            });
+            refresh_soon();
+        });
     }
 
     fn read_branches(&mut self) {
@@ -2294,6 +2471,14 @@ impl State {
         // Compared by a mark, not by value: they can be large.
         let changes = std::mem::take(&mut self.changes_differ).then(|| self.changes());
         let output = self.new_output();
+        self.follow_errand();
+        let errands = (self.panel == Some(SidePanel::Errand)).then(|| self.errands_shown());
+        if errands
+            .as_ref()
+            .is_some_and(|errands| errands.shown.is_none())
+        {
+            after(0.0, crate::app::close_errand);
+        }
         if let Some(settings) = &mut self.settings {
             let new = snapshot::settings(&self.agents);
             if new != settings.sent {
@@ -2306,6 +2491,21 @@ impl State {
         };
         if let Some(output) = output {
             screens.output.update(&output);
+        }
+        if let Some(errands) = errands
+            && errands != screens.sent_errands
+        {
+            let keep = if errands.shown == screens.sent_errands.shown {
+                same_start(&screens.sent_errands.rows, &errands.rows)
+            } else {
+                0
+            };
+            screens.errands.update(&ErrandsSnapshot {
+                keep: u32::try_from(keep).unwrap_or_default(),
+                rows: errands.rows[keep..].to_vec(),
+                ..errands.clone()
+            });
+            screens.sent_errands = errands;
         }
         if sidebar != screens.sent_sidebar {
             screens.sidebar.update(&sidebar);
@@ -2356,6 +2556,13 @@ fn same_start(old: &[ChatRow], new: &[ChatRow]) -> usize {
         .zip(new)
         .take_while(|(before, after)| before == after)
         .count()
+}
+
+fn whose<'a>(session: &'a str, errand: Option<&'a str>) -> Whose<'a> {
+    match errand {
+        Some(id) => Whose::Errand { session, id },
+        None => Whose::Session(session),
+    }
 }
 
 fn place(in_folder: bool) -> Place {
@@ -2423,6 +2630,7 @@ mod tests {
                 .map(|(text, id)| ChatRow::User {
                     id,
                     text: (*text).to_owned(),
+                    mentions: Vec::new(),
                     attachments: Vec::new(),
                     can_redo: false,
                 })

@@ -93,8 +93,8 @@ pub struct Worktree {
     pub base_branch: Option<String>,
 }
 
-/// What an agent may do without asking.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What an agent may do without asking, the strictest first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     /// Asks before commands and edits.

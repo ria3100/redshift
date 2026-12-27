@@ -12,8 +12,10 @@ use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
 use redshift_core::completion::rank;
 use redshift_core::detail::{Detail, PatchHunk};
+use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Commits, Halfway, Stage};
+use redshift_core::schedule::BotRef;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
     Attachment, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
@@ -31,18 +33,19 @@ use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::rewind::{Purpose, Redo};
 use crate::controller::watch::{View, Watching};
-use crate::exchange::Opened;
+use crate::exchange::{Exchange, Opened};
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
 use crate::swift_ui::contract::{
-    AgentItem, AgentMode, AgentState, AppReason, ApprovalItem, AttachmentItem, BotEntry, BotItem,
-    BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
-    CommentItem, Completing, CompletionItem, CompletionList, EffortItem, FileChange, FileItem,
-    HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem,
-    PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState,
-    RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
-    SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem,
-    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    AgentItem, AgentMode, AgentState, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry,
+    BotItem, BotMention, BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot,
+    ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionList, EffortItem,
+    ErrandItem, ErrandState, FileChange, FileItem, GivenFile, GivenItem, HunkItem, InquiryItem,
+    LineChange, LineItem, LineSide, ModelItem, Panels, PointedBot, ProjectItem, PublishItem,
+    PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem,
+    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
+    SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem, WatchMark,
+    WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -103,10 +106,17 @@ pub(crate) fn sidebar(
             title: session.title.clone(),
             status: status(session.status(live.map_or_default(Live::activity))),
             waiting_for: live
-                .and_then(|live| live.exchange.approvals.first())
+                .and_then(|live| {
+                    live.exchanges()
+                        .find_map(|(_, talk)| talk.approvals.first())
+                })
                 .map(|approval| headline(approval, workspace.folder_of(session))),
             question: live
-                .and_then(|live| live.exchange.inquiries.first()?.questions.first())
+                .and_then(|live| {
+                    live.exchanges()
+                        .find_map(|(_, talk)| talk.inquiries.first())
+                })
+                .and_then(|inquiry| inquiry.questions.first())
                 .map(|question| visible(first_line(&question.text)).into_owned()),
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
@@ -248,23 +258,25 @@ pub(crate) fn chat(
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.folder_of(session));
             let agent = session.map(|session| &session.agent);
-            let mut rows: Vec<ChatRow> = live
-                .exchange
-                .timeline
-                .rows()
-                .iter()
-                .map(|item| row(item, folder, &live.exchange.opened, agent))
-                .collect();
+            let mut rows = rows(&live.exchange, folder, agent);
             offer_redo(&mut rows, session, live);
             rows
         }),
         approvals: live.map_or_else(Vec::new, |live| {
-            live.exchange.approvals.iter().map(approval_item).collect()
+            let approvals = live.exchanges().flat_map(|(asker, talk)| {
+                let approvals = talk.approvals.iter();
+                approvals.map(move |approval| approval_item(approval, asker))
+            });
+            approvals.collect()
         }),
         inquiries: live.map_or_else(Vec::new, |live| {
-            live.exchange.inquiries.iter().map(inquiry_item).collect()
+            let inquiries = live.exchanges().flat_map(|(asker, talk)| {
+                let inquiries = talk.inquiries.iter();
+                inquiries.map(move |inquiry| inquiry_item(inquiry, asker))
+            });
+            inquiries.collect()
         }),
-        working_since: live.and_then(|live| live.working_since).map(seconds),
+        working_since: live.and_then(Live::busy_since).map(seconds),
         others_waiting: count(others_waiting),
         comments: session.map_or(0, |session| count(session.comments.len())),
         attachments: live.map_or_else(Vec::new, |live| {
@@ -344,8 +356,12 @@ fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
         id: redo.id.clone(),
         undoes: matches!(redo.purpose, Purpose::Undo),
         text: match &redo.purpose {
-            Purpose::Again { text, .. } => text.clone(),
+            Purpose::Again { said, .. } => said.text.clone(),
             Purpose::Undo => String::new(),
+        },
+        mentions: match &redo.purpose {
+            Purpose::Again { said, .. } => mentions(&said.mentions),
+            Purpose::Undo => Vec::new(),
         },
         files: redo.files,
         can_files: redo.wanted.is_some(),
@@ -702,16 +718,102 @@ fn publish_item(publish: &Publish) -> Option<PublishItem> {
     })
 }
 
+/// A conversation, which `agent` is one of the parties of.
+pub(crate) fn rows(
+    exchange: &Exchange,
+    folder: Option<&Path>,
+    agent: Option<&AgentId>,
+) -> Vec<ChatRow> {
+    let rows = exchange.timeline.rows();
+    let rows = rows.iter();
+    rows.map(|item| row(item, folder, &exchange.opened, agent))
+        .collect()
+}
+
+pub(crate) fn errand(errand: &Errand) -> ErrandItem {
+    ErrandItem {
+        id: errand.id.clone(),
+        bot: helper(&errand.helper),
+        state: match errand.state {
+            errand::State::Running => ErrandState::Running,
+            errand::State::Done => ErrandState::Done,
+            errand::State::Stopped => ErrandState::Stopped,
+            errand::State::Failed => ErrandState::Failed,
+            errand::State::Limited => ErrandState::Limited,
+            errand::State::TimedOut => ErrandState::TimedOut,
+        },
+        began: seconds(errand.began),
+        seconds: u32::try_from(errand.seconds).unwrap_or(u32::MAX),
+        remembered: count(errand.remembered),
+        is_owed: errand.is_owed,
+    }
+}
+
+pub(crate) fn helper(helper: &Helper) -> BotItem {
+    bot(helper.bot.folder(), &helper.name, &helper.look)
+}
+
+pub(crate) fn mentions(mentions: &[Mention]) -> Vec<BotMention> {
+    let mentions = mentions.iter().map(|mention| BotMention {
+        at: count(mention.at),
+        bot: PointedBot {
+            bot: helper(&mention.helper),
+            of_project: matches!(mention.helper.bot, BotRef::Project(_)),
+        },
+    });
+    mentions.collect()
+}
+
+/// The changes that a bot was given.
+pub(crate) fn given(given: &Given, is_open: bool) -> GivenItem {
+    let branch = |base: &Option<String>| match base {
+        Some(base) => tr!("errand-given-since", base = visible(base).into_owned()),
+        None => tr!("errand-given-branch"),
+    };
+    let files = given
+        .files
+        .iter()
+        .filter(|_| is_open)
+        .map(|file| GivenFile {
+            path: visible(&file.path).into_owned(),
+            added: count(file.added),
+            removed: count(file.removed),
+            hunks: file
+                .hunks
+                .iter()
+                .map(|hunk| hunk_item(hunk, hunk.lines.len()))
+                .collect(),
+            cut: file.cut,
+        });
+    GivenItem {
+        note: match &given.scope {
+            errand::Scope::Unknown => tr!("errand-given-unknown"),
+            errand::Scope::Nothing => tr!("errand-given-nothing"),
+            errand::Scope::Uncommitted { .. } => tr!("errand-given-uncommitted"),
+            errand::Scope::Branch { base } => branch(base),
+        },
+        count: count(given.files.len()),
+        is_open,
+        files: files.collect(),
+    }
+}
+
+pub(crate) fn shown(text: &str) -> String {
+    visible(text).into_owned()
+}
+
 fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&AgentId>) -> ChatRow {
     match row {
         Row::User {
             id,
             text,
+            mentions: marks,
             attachments,
             has_point,
         } => ChatRow::User {
             id: count(*id),
             text: (*text).to_owned(),
+            mentions: mentions(marks),
             attachments: attachments.iter().map(attachment).collect(),
             can_redo: *has_point,
         },
@@ -723,6 +825,10 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
                 Reason::Limit => AppReason::Limit,
                 Reason::Schedule => AppReason::Schedule,
             },
+        },
+        Row::Errand { id, errand: of } => ChatRow::Errand {
+            id: count(*id),
+            errand: errand(of),
         },
         Row::Unreadable { id } => ChatRow::Unreadable { id: count(*id) },
         Row::Assistant {
@@ -926,8 +1032,16 @@ fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
     }
 }
 
-fn approval_item(approval: &Approval) -> ApprovalItem {
+fn asker(errand: &Errand) -> Asker {
+    Asker {
+        errand: errand.id.clone(),
+        bot: shown(&errand.helper.name),
+    }
+}
+
+fn approval_item(approval: &Approval, by: Option<&Errand>) -> ApprovalItem {
     ApprovalItem {
+        asker: by.map(asker),
         id: approval.id.clone(),
         tool: visible(&approval.tool).into_owned(),
         kind: work_kind(approval.kind),
@@ -952,6 +1066,7 @@ fn queued(message: &Queued) -> QueuedItem {
     QueuedItem {
         id: message.id.clone(),
         text: message.text.clone(),
+        mentions: mentions(&message.mentions),
         files: message
             .attachments
             .iter()
@@ -968,32 +1083,31 @@ fn attachment(file: &Attachment) -> AttachmentItem {
     }
 }
 
-/// The files or commands that fit what is typed.
+/// The bots and files, or the commands, that fit what is typed.
 pub(crate) fn completion(
     agent: &dyn Agent,
     of: Completing,
     files: &[String],
     commands: &[Command],
+    bots: &[(PointedBot, String)],
 ) -> Option<CompletionList> {
     let items: Vec<CompletionItem> = match &of {
-        Completing::File { text } => rank(text, files.iter().map(String::as_str), MAX_COMPLETIONS)
-            .into_iter()
-            .map(|file| {
-                let is_folder = file.ends_with('/');
-                let path = file.trim_end_matches('/');
-                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-                CompletionItem {
-                    // After a folder, the user goes on to what is in it.
-                    insert: format!(
-                        "{}{}",
-                        agent.mention(file),
-                        if is_folder { "" } else { " " }
-                    ),
-                    title: name.to_owned(),
-                    detail: parent.to_owned(),
-                    is_folder,
-                }
+        Completing::File { text } => bots
+            .iter()
+            .filter(|(bot, _)| fits(&bot.bot.name, text))
+            .map(|(bot, role)| CompletionItem {
+                insert: format!("@{}", bot.bot.name),
+                title: shown(&bot.bot.name),
+                detail: {
+                    let project = bot.of_project.then(|| tr!("errand-from-project"));
+                    let role = Some(shown(first_line(role))).filter(|role| !role.is_empty());
+                    let parts: Vec<String> = project.into_iter().chain(role).collect();
+                    parts.join(" · ")
+                },
+                is_folder: false,
+                bot: Some(bot.clone()),
             })
+            .chain(ranked_files(agent, text, files))
             .collect(),
         Completing::Command { text } => rank(
             text,
@@ -1007,15 +1121,45 @@ pub(crate) fn completion(
             title: format!("/{}", visible(&command.name)),
             detail: visible(first_line(&command.description)).into_owned(),
             is_folder: false,
+            bot: None,
         })
         .collect(),
     };
     (!items.is_empty()).then_some(CompletionList { of, items })
 }
 
-fn inquiry_item(inquiry: &Inquiry) -> InquiryItem {
-    let shown = |text: &str| visible(text).into_owned();
+fn fits(name: &str, typed: &str) -> bool {
+    name.to_lowercase().contains(&typed.to_lowercase())
+}
+
+fn ranked_files(
+    agent: &dyn Agent,
+    typed: &str,
+    files: &[String],
+) -> impl Iterator<Item = CompletionItem> {
+    let files = rank(typed, files.iter().map(String::as_str), MAX_COMPLETIONS);
+    files.into_iter().map(|file| {
+        let is_folder = file.ends_with('/');
+        let path = file.trim_end_matches('/');
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        CompletionItem {
+            // After a folder, the user goes on to what is in it.
+            insert: format!(
+                "{}{}",
+                agent.mention(file),
+                if is_folder { "" } else { " " }
+            ),
+            title: name.to_owned(),
+            detail: parent.to_owned(),
+            is_folder,
+            bot: None,
+        }
+    })
+}
+
+fn inquiry_item(inquiry: &Inquiry, by: Option<&Errand>) -> InquiryItem {
     InquiryItem {
+        asker: by.map(asker),
         id: inquiry.id.clone(),
         questions: inquiry
             .questions

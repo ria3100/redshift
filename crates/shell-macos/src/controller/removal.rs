@@ -240,7 +240,7 @@ fn begin(subject: Subject, shown: Kept, then: Vec<(String, Kept)>) {
     work::spawn(move || {
         let has_ended = agents
             .iter()
-            .all(|(session, agent)| crate::rewind::has_ended(agent.as_ref(), session))
+            .all(|(session, agents)| crate::rewind::has_ended(agents, session))
             && runs.iter().all(crate::operation::Run::wait);
         let rest = going.into_iter().filter_map(|(session, worktree)| {
             let worktree = worktree.filter(|worktree| worktree.folder.is_dir())?;

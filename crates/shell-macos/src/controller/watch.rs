@@ -16,7 +16,7 @@ use redshift_core::workspace::{Activity, Outcome, Place, Session};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
-use super::{Message, State, now, refresh_soon, with};
+use super::{From, Message, State, now, refresh_soon, with};
 use crate::cocoa::{after, on_main};
 use crate::leftovers;
 use crate::snapshot::activity_of;
@@ -368,7 +368,7 @@ impl State {
         });
         live.stirs += 1;
         live.working_since = Some(now());
-        live.waiting = vec![Message::new(agent, &text, &[])];
+        live.waiting = vec![Message::new(From::App, agent, &text, &[])];
         live.exchange.timeline.push(Item::App {
             text,
             reason: Reason::Watch,

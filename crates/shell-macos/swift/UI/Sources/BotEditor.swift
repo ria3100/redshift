@@ -144,9 +144,12 @@ struct BotAgreement: View {
     @State private var listHeight: CGFloat = 0
 
     var body: some View {
-        let isAgain = sheet.purpose == .agreeAgain
+        let isToAsk = if case .agreeToAsk = sheet.purpose { true } else { false }
+        let isAgain = sheet.purpose == .agreeAgain || sheet.purpose == .agreeToAsk(again: true)
         let isForSchedule = sheet.purpose == .agreeForSchedule
-        let message = isForSchedule ? L10n.schedulesAgreeMessage(project: project) : L10n.botsAgreeMessage(project: project)
+        let message = isForSchedule ? L10n.schedulesAgreeMessage(project: project)
+            : isToAsk ? (isAgain ? L10n.errandAgreeAgainMessage(project: project) : L10n.errandAgreeMessage(project: project))
+            : isAgain ? L10n.botsAgreeAgainMessage : L10n.botsAgreeMessage(project: project)
         VStack(alignment: .leading, spacing: Spacing.large) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
                 Image(systemName: sheet.bot.symbol)
@@ -156,7 +159,7 @@ struct BotAgreement: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .textRole(.heading, weight: .semibold)
-            Text(isAgain ? L10n.botsAgreeAgainMessage : message)
+            Text(message)
                 .textRole(.body)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: Spacing.small) {
@@ -175,7 +178,7 @@ struct BotAgreement: View {
                     .buttonStyle(.normal)
                     .keyboardShortcut(.cancelAction)
                 // No key: agreeing by a stray Return would skip the reading.
-                Button(isForSchedule ? L10n.schedulesAgreeButton : L10n.botsAgreeButton) { send(.agreeToBot(sheet: sheet.id)) }
+                Button(isForSchedule ? L10n.schedulesAgreeButton : isToAsk ? L10n.errandAgreeButton : L10n.botsAgreeButton) { send(.agreeToBot(sheet: sheet.id)) }
                     .buttonStyle(.primary)
             }
             .controlSize(.large)

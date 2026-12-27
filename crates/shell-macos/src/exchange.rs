@@ -22,6 +22,7 @@ pub(crate) struct Exchange {
     pub(crate) inquiries: Vec<Inquiry>,
     pub(crate) agent: Option<Running>,
     pub(crate) opened: Opened,
+    pub(crate) is_save_due: bool,
 }
 
 /// What the user opened to look closer.

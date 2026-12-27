@@ -1,0 +1,118 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Bots that the user points at in a message: `@` and the name in the text, and beside it which bot
+// that is.
+
+import AppKit
+import DesignSystem
+import SwiftUI
+
+private let markFill: Double = 0.22
+
+/// A message that is not sent yet.
+struct Draft: Equatable {
+    var text = ""
+    var mentions: [BotMention] = []
+
+    /// With another one after it.
+    func adding(_ other: Draft) -> Draft {
+        if text.isEmpty { return other }
+        if other.text.isEmpty { return self }
+        let start = text + "\n\n"
+        let moved = other.mentions.map { BotMention(at: $0.at + UInt32(start.utf16.count), bot: $0.bot) }
+        return Draft(text: start + other.text, mentions: mentions + moved)
+    }
+}
+
+extension BotMention {
+    /// As it stands in the text.
+    fileprivate var written: String { bot.written }
+}
+
+extension PointedBot {
+    fileprivate var written: String { "@" + bot.name }
+}
+
+/// A message with its bots marked.
+func marked(_ text: String, _ mentions: [BotMention]) -> AttributedString {
+    let units = text as NSString
+    var result = AttributedString()
+    var end = 0
+    for mention in mentions {
+        let range = NSRange(location: Int(mention.at), length: mention.written.utf16.count)
+        guard range.location >= end, NSMaxRange(range) <= units.length, units.substring(with: range) == mention.written else { continue }
+        result += AttributedString(units.substring(with: NSRange(location: end, length: range.location - end)))
+        var name = AttributedString(mention.written)
+        name.backgroundColor = mention.bot.bot.tint.color.opacity(markFill)
+        result += name
+        end = NSMaxRange(range)
+    }
+    return result + AttributedString(units.substring(from: end))
+}
+
+/// In a text view, the bot that a piece of its text means. One for each place, so that two beside
+/// each other stay two.
+private final class BotMark: NSObject {
+    let bot: PointedBot
+
+    init(_ bot: PointedBot) { self.bot = bot }
+}
+
+extension NSAttributedString.Key {
+    private static let ours = NSAttributedString.Key("RedshiftBot")
+    fileprivate static var botMark: NSAttributedString.Key { ours }
+}
+
+extension NSTextView {
+    /// The bots marked in the text, each where its whole name still stands.
+    var mentions: [BotMention] {
+        marks.compactMap { mark, range in
+            range.map { BotMention(at: UInt32($0.location), bot: mark.bot) }
+        }
+    }
+
+    /// Whether the character before `position` belongs to a bot's name.
+    func isMarked(before position: Int) -> Bool {
+        guard let textStorage, position > 0, position <= textStorage.length else { return false }
+        return textStorage.attribute(.botMark, at: position - 1, effectiveRange: nil) != nil
+    }
+
+    func mark(_ bot: PointedBot, at location: Int) {
+        let range = NSRange(location: location, length: bot.written.utf16.count)
+        guard let textStorage, NSMaxRange(range) <= textStorage.length, (string as NSString).substring(with: range) == bot.written else { return }
+        textStorage.addAttributes([.botMark: BotMark(bot), .backgroundColor: NSColor(bot.bot.tint.color).withAlphaComponent(markFill)], range: range)
+    }
+
+    /// What is typed at the end of a name is not part of it, and a name that was changed means
+    /// nothing any more.
+    func trimMarks() {
+        guard let textStorage else { return }
+        let found = marks
+        let whole = NSRange(location: 0, length: textStorage.length)
+        textStorage.beginEditing()
+        textStorage.removeAttribute(.botMark, range: whole)
+        textStorage.removeAttribute(.backgroundColor, range: whole)
+        for (mark, range) in found {
+            if let range { self.mark(mark.bot, at: range.location) }
+        }
+        textStorage.endEditing()
+        typingAttributes[.botMark] = nil
+        typingAttributes[.backgroundColor] = nil
+    }
+
+    /// Each with where its name stands, if it does.
+    private var marks: [(BotMark, NSRange?)] {
+        guard let textStorage else { return [] }
+        var found: [(BotMark, NSRange?)] = []
+        textStorage.enumerateAttribute(.botMark, in: NSRange(location: 0, length: textStorage.length)) { value, range, _ in
+            guard let mark = value as? BotMark else { return }
+            let name = (mark.bot.written as NSString).length
+            let stands = range.length >= name
+                && (textStorage.string as NSString).substring(with: NSRange(location: range.location, length: name)) == mark.bot.written
+            found.append((mark, stands ? NSRange(location: range.location, length: name) : nil))
+        }
+        return found
+    }
+}

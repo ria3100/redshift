@@ -1,0 +1,41 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+errand-changed = 「{ $bot }」のファイルが同意後に変わっています。もう一度 @ で指すと内容を確認できます。
+errand-no-bot = 「{ $bot }」はもうありません。
+errand-limit = 利用上限に達しました。{ $time } にリセットされます。
+errand-timed-out = { $minutes } 分以内に終わらなかったため停止しました。
+errand-running = { $bot } に依頼中 · { $time }
+errand-done = { $bot } に依頼 · { $time }
+errand-stopped = { $bot } に依頼 · 停止
+errand-failed = { $bot } に依頼 · 失敗
+errand-limited = { $bot } に依頼 · 利用上限
+errand-timed-out-short = { $bot } に依頼 · 時間切れ
+errand-remembered = 覚えたこと { $count } 件
+errand-owed = 答えはまだ届いていない
+errand-owed-tooltip = 次に送る文と一緒にエージェントに届く
+errand-show = { $bot } の作業を表示
+errand-close = 閉じる
+errand-choose = 依頼を選択
+errand-choice = { $bot }、{ $time }
+errand-state-running = 作業中 { $time }
+errand-state-waits = 確認待ち
+errand-state-done = 完了 · { $time }
+errand-state-stopped = 停止
+errand-state-failed = 失敗
+errand-state-limited = 利用上限
+errand-state-timed-out = 時間切れ
+errand-request = 依頼
+errand-given-files = 変更 { $count } ファイルを添付
+errand-given-uncommitted = 未コミットの変更
+errand-given-branch = ブランチの変更
+errand-given-since = { $base } からの変更
+errand-given-nothing = 添付した変更なし
+errand-given-unknown = 変更を読み取れなかった
+errand-given-named = 名前だけを添付
+errand-given-cut = 一部の行を省略
+errand-from-project = プロジェクト
+errand-agree-message = { $project } のこの Bot に、このセッションのエージェントが依頼できるようになります。Bot は次のファイルに従います。
+errand-agree-again-message = { $project } のこの Bot は、同意後に変わっています。Bot は次のファイルに従います。
+errand-agree-button = 同意して送信
