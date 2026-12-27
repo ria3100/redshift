@@ -123,8 +123,7 @@ struct ChangesScreen: View {
             topBar
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(ColorRole.page)
-                .clipShape(RoundedRectangle.rounded(Radius.panel))
+                .panel()
                 .padding([.trailing, .bottom], Spacing.standard)
         }
         .ignoresSafeArea()
@@ -252,7 +251,6 @@ private struct FileHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(ColorRole.page)
         .overlay(alignment: .bottom) { Rectangle().fill(Fill.border).frame(height: 1) }
         .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
     }
@@ -274,31 +272,34 @@ private struct FileRows: View {
     let rust: RustBridge
 
     var body: some View {
-        ForEach(rows.indices, id: \.self) { index in
-            switch rows[index] {
-            case let .gap(context):
-                Text(context.isEmpty ? "⋯" : context)
-                    .codeText()
-                    .foregroundStyle(ColorRole.secondaryText)
-                    .lineLimit(1)
-                    .padding(.horizontal, Spacing.medium)
-                    .padding(.vertical, Spacing.small)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Fill.hover)
-            case let .line(line):
-                LineRow(line: line, isCovered: covers(line)) { extends in comment(on: line, extends: extends) }
-            case let .comment(comment):
-                CommentCard(comment: comment, model: model, rust: rust)
-                    .padding(Spacing.standard)
-            case .editor:
-                CommentEditor(model: model, rust: rust)
-                    .padding(Spacing.standard)
+        Group {
+            ForEach(rows.indices, id: \.self) { index in
+                switch rows[index] {
+                case let .gap(context):
+                    Text(context.isEmpty ? "⋯" : context)
+                        .codeText()
+                        .foregroundStyle(ColorRole.secondaryText)
+                        .lineLimit(1)
+                        .padding(.horizontal, Spacing.medium)
+                        .padding(.vertical, Spacing.small)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Fill.hover)
+                case let .line(line):
+                    LineRow(line: line, isCovered: covers(line)) { extends in comment(on: line, extends: extends) }
+                case let .comment(comment):
+                    CommentCard(comment: comment, model: model, rust: rust)
+                        .padding(Spacing.standard)
+                case .editor:
+                    CommentEditor(model: model, rust: rust)
+                        .padding(Spacing.standard)
+                }
+            }
+            if !model.isFolded(file.path) {
+                if file.binary { note(L10n.changesBinary) }
+                if file.cut { note(L10n.changesCut) }
             }
         }
-        if !model.isFolded(file.path) {
-            if file.binary { note(L10n.changesBinary) }
-            if file.cut { note(L10n.changesCut) }
-        }
+        .cutOff(under: headerHeight)
     }
 
     private func note(_ text: String) -> some View {

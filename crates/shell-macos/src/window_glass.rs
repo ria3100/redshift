@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The one piece of glass under everything in the window, and its color. The sidebar, the top bars
-//! and the margins rest on it and draw no background of their own.
+//! and the margins rest on it and draw no background of their own; the panels of content lay a denser
+//! layer of the window color on it, which the screens draw (`panel()` in Swift).
 
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -21,6 +22,7 @@ use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize};
 
 use crate::cocoa::fill;
 use crate::debug::previews;
+use crate::swift_ui::set_panel_opacity;
 
 const STYLE: NSGlassEffectViewStyle = NSGlassEffectViewStyle::Regular;
 
@@ -36,6 +38,12 @@ const INACTIVE_STRONG: (f64, f64) = (0.55, 0.75);
 
 /// Shown instead of the glass with Reduce Transparency, as white: apart from the panels on it.
 const OPAQUE_WHITE: (f64, f64) = (0.92, 0.19);
+
+/// How much of the window color a panel of content (the conversation, the changes) lays on the
+/// glass.
+const PANEL_ACTIVE: f64 = 0.9;
+/// The same in an inactive window.
+const PANEL_INACTIVE: f64 = 0.87;
 
 /// How far the glass reaches past the window, in points, so that the light on its edge is not a
 /// line around the window.
@@ -97,11 +105,17 @@ impl WindowGlass {
         this
     }
 
-    /// Matches the glass to whether `window` is active and to the accessibility settings. The
-    /// colors follow the theme by themselves.
+    /// Matches the glass and the panels on it to whether `window` is active and to the
+    /// accessibility settings. The colors follow the theme by themselves.
     pub(crate) fn refresh(&self, window: &NSWindow) {
         let opaque = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
             || previews("opaque");
+        let active = window.isKeyWindow() || window.isMainWindow();
+        set_panel_opacity(match (opaque, active) {
+            (true, _) => 1.0,
+            (false, true) => PANEL_ACTIVE,
+            (false, false) => PANEL_INACTIVE,
+        });
         let Parts { color, glass } = self.ivars();
         glass.setHidden(opaque);
         let fill = if opaque {
@@ -110,7 +124,7 @@ impl WindowGlass {
                 NSColor::colorWithWhite_alpha(white, 1.0)
             })
         } else {
-            let (normal, strong) = if window.isKeyWindow() || window.isMainWindow() {
+            let (normal, strong) = if active {
                 (ACTIVE, ACTIVE_STRONG)
             } else {
                 (INACTIVE, INACTIVE_STRONG)

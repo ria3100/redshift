@@ -93,8 +93,7 @@ struct ChatScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ColorRole.page)
-            .clipShape(RoundedRectangle.rounded(Radius.panel))
+            .panel()
             .padding(.leading, model.snapshot.panels.sidebar ? 0 : Spacing.standard)
             .padding([.trailing, .bottom], Spacing.standard)
         }

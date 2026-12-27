@@ -160,7 +160,7 @@ Use the system control, without wrapping it, whenever it exists: `Toggle` (with 
 Three layers, never mixed:
 
 - **The window's glass** is one piece behind everything in a window (see "The window's glass"). The frame around the content (toolbar, sidebar, margins) rests on it and draws no background.
-- **Surfaces** (`.surface(.window / .page / .card / .field, in:)`) are what rests on it: content, cards, fields at rest, and the frame of a window without glass. They are opaque or faint fills.
+- **Surfaces** (`.surface(.window / .page / .card / .field, in:)`) are what rests on it: content, cards, fields at rest, and the frame of a window without glass. They are opaque or faint fills; a large panel of content can be a dense layer of the window color instead (see below).
 - **Floating glass** (`.floatingGlass(_:in:)`) is only for controls that float over content: bars while they are edited, suggestions, palettes, confirmation bars, find bars. Never on content, never on list rows, never on top of other floating glass, and over the window's frame only where they hang over from the content.
 
 Use the system's glass (`glassEffect`, `GlassEffectContainer`); do not imitate it with blurs.
@@ -171,7 +171,8 @@ Use the system's glass (`glassEffect`, `GlassEffectContainer`); do not imitate i
 - The app keeps its style and color in one place (in Redshift at the top of `src/window_glass.rs`). The color is a layer right under the glass, not the glass's `tintColor`, which turns against the theme in an inactive window: lighter in dark, darker in light.
 - The layer has no color in either theme, active or not, so the glass shows as much as it can of what is behind the window. Text keeps its contrast by its own color, not by a denser frame.
 - What covers the frame hides what it covers, since it has no background to cover it with.
-- **Reduce Transparency**: the glass goes and the frame is an opaque gray (white 0.92 in light, 0.19 in dark), so the panels on it keep their edges.
+- A large panel of content on the frame can let a little of the glass through: one layer of the window color, 0.9 in an active window and 0.87 in an inactive one, without blur or glass of its own. Nothing in it lays the same layer again. A header that rows scroll under has no background; the rows are cut off where it is.
+- **Reduce Transparency**: the glass goes and the frame is an opaque gray (white 0.92 in light, 0.19 in dark), so the panels on it, opaque too, keep their edges.
 - **Increase Contrast**: the layer is the window color, 0.4 in light and 0.6 in dark while the window is active, 0.55 and 0.75 while it is not.
 
 Secondary text there is `secondaryTextOnGlass` with `.windowGlassInk()`, which blends it with the glass in light only: in dark, blending makes it as white as other text over a light background. A field on it gets `.onWindowGlass()`, which makes its placeholder stronger.

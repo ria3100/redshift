@@ -153,6 +153,7 @@ mod ffi {
 
     unsafe extern "C" {
         pub(super) fn redshift_ui_show_gallery();
+        pub(super) fn redshift_ui_set_panel_opacity(opacity: f64);
         pub(super) fn redshift_ui_sidebar_view(
             view: u64,
             json: *const u8,
@@ -174,6 +175,12 @@ pub(crate) fn show_debug_gallery() {
         // SAFETY: Takes nothing and is called on the main thread, where the queue runs.
         defer_to_swift(|| unsafe { ffi::redshift_ui_show_gallery() });
     }
+}
+
+/// How much of the window color the panels of all screens lay on the window's glass.
+pub(crate) fn set_panel_opacity(opacity: f64) {
+    // SAFETY: Takes a value and is called on the main thread, where the queue runs.
+    defer_to_swift(move || unsafe { ffi::redshift_ui_set_panel_opacity(opacity) });
 }
 
 /// Sends `snapshot` to the Swift screen whose host view is `host`.

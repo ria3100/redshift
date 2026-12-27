@@ -5,7 +5,7 @@
 - One window (`app.rs`). One piece of Liquid Glass (`window_glass.rs`) lies behind everything and shows what is behind the
   window. It reaches 8pt past the window, so that no line of light shows at the edge. The sidebar and the top bars lie on
   it without a background of their own.
-- The chat is a panel on the glass: `ColorRole.page`, panel radius, 8pt from the window's right and bottom edges, and
+- The chat is a panel on the glass: `.panel()` (`Panel.swift`: a dense layer of the window color), panel radius, 8pt from the window's right and bottom edges, and
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
   divider is clear and only drags.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
@@ -108,7 +108,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - A panel on the glass like the chat's. Its top bar has the scope as a menu (uncommitted, since the base branch, last
   turn), the lines added and removed, and a close button.
 - Files one under another in one list. A header stays at the top while its file scrolls; a click folds it. Only this
-  header has a line under it, to set it apart from the code that scrolls below.
+  header has a line under it, to set it apart from the code that scrolls below. It has no background: rows are cut off
+  where it is (`.cutOff(under:)`), as a second translucent layer would be denser than the panel.
 - Lines wrap; old and new numbers, a sign, and a fill of the success or danger color at 14%. The sign tells them apart
   without color.
 - **Comments**: a plus appears on the line under the pointer; ⇧-click on another line makes it a range. The field and

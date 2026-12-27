@@ -22,7 +22,10 @@ The parts, the values and the rules for glass are in
 - Text and symbols on it in the secondary color use `secondaryTextOnGlass` with `.windowGlassInk()`, also on the faint
   fills there (a selected row, a bot's cell); primary text and colored symbols are plain. A field on it gets
   `.onWindowGlass()`. Parts that are on glass in one place and on a panel in another take `onGlass`.
-- Content (the conversation, the approval card, the composer) is opaque or a light fill on the page color. A control
+- The panels of content (the conversation, the changes) are `.panel()`: the window color at 0.9, or 0.87 in an inactive
+  window, and opaque with "Reduce transparency". The values are in `window_glass.rs`; Rust sends the one that applies.
+  A panel has this layer once, and neither blur nor glass of its own.
+- What lies on a panel (the approval card, the composer, code) is a light fill, not another layer. A control
   that floats over the conversation uses `.floatingGlass(.control, …)`.
 - "Reduce transparency" makes floating glass opaque by itself; `window_glass` replaces the window's glass with an opaque
   gray.
