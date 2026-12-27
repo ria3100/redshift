@@ -7,7 +7,10 @@ Requires macOS 26 on Apple Silicon, Xcode, Nix, and the [Claude Code](https://cl
 ```sh
 scripts/check.sh                   # checks, then builds the .app
 open target/debug/Redshift.app
+scripts/update.sh                  # puts the last commit of main into /Applications and restarts Redshift
 ```
+
+`scripts/update.sh` leaves the working tree alone, keeps the app from before (`--restore` goes back to it), and deletes old build output in `target` once it is over 3 GB.
 
 ## What works
 

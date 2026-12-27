@@ -1,0 +1,362 @@
+#!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Puts the last commit of the local `main` into /Applications/Redshift.app: builds it apart from the
+# working tree, quits Redshift, swaps the app and opens it. Redshift asks first if agents are working.
+# The app there was before is kept, the last one only.
+#
+# Usage: scripts/update.sh [--restore]
+#   --restore: swaps the app with the one kept, without building. Doing it again undoes it.
+#
+# From the moment Redshift is asked to quit, the update goes on even if what started it ends, such as
+# an agent in Redshift.
+#
+# REDSHIFT_UPDATE_TEST=<folder> tries it with a test build (<ID>.test), and with the app, the one kept
+# and the data in that folder.
+set -euo pipefail
+
+# Build output beyond this is deleted, the largest part first.
+LIMIT_MB=3072
+# For the user to answer whether agents may be stopped.
+QUIT_SECONDS=180
+# For the app to quit once its question is gone.
+ANSWERED_SECONDS=5
+LAUNCH_SECONDS=20
+# It has to run this long to count as opened.
+STEADY_SECONDS=3
+KEPT_LOGS=5
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+self="$root/scripts/update.sh"
+place="$root/target/update"
+source="$place/source"
+bundle_id="io.github.ria3100.redshift"
+name="Redshift"
+installed="/Applications/Redshift.app"
+# Not named .app, so that macOS does not take it for a second Redshift.
+kept="$place/Redshift.previous"
+bundle_args=(--release)
+open_args=()
+if [[ -n "${REDSHIFT_UPDATE_TEST:-}" ]]; then
+    mkdir -p "$REDSHIFT_UPDATE_TEST/Applications"
+    trial="$(cd "$REDSHIFT_UPDATE_TEST" && pwd -P)"
+    bundle_id="$bundle_id.test"
+    name="Redshift Test"
+    installed="$trial/Applications/Redshift.app"
+    kept="$trial/Redshift.previous"
+    bundle_args+=(--test)
+    open_args=(-g --env "REDSHIFT_DATA=$trial/data")
+fi
+# Where the app was run from before it was installed.
+developed="$root/target/debug/$name.app"
+# Beside the app, so that a rename is enough to swap them.
+incoming="$(dirname "$installed")/.Redshift.incoming"
+outgoing="$(dirname "$installed")/.Redshift.outgoing"
+
+say() { printf '%s\n' "$*"; }
+fail() {
+    printf 'error: %s\n' "$*" >&2
+    exit 1
+}
+
+code_of() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
+id_of() { plutil -extract CFBundleIdentifier raw -o - "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+# check_ours <path>: stops unless there is nothing, or a Redshift.
+check_ours() {
+    [[ -e "$1" || -L "$1" ]] || return 0
+    [[ ! -L "$1" && "$(id_of "$1")" == "$bundle_id" ]] || fail "$1 is not $name ($bundle_id); nothing was changed."
+}
+
+# The process ID and the path of each running Redshift.
+running() {
+    osascript -l JavaScript - "$bundle_id" <<'JS'
+ObjC.import("AppKit");
+function run([id]) {
+    return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id).js
+        .map((app) => `${app.processIdentifier}\t${app.bundleURL.path.js}`).join("\n");
+}
+JS
+}
+
+ask_to_quit() {
+    osascript -l JavaScript - "$1" >/dev/null <<'JS'
+ObjC.import("AppKit");
+function run([pid]) { $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid)).terminate; }
+JS
+}
+
+# The numbers of the windows of the process <pid>; those of <all|shown>.
+windows() {
+    osascript -l JavaScript - "$1" "$2" <<'JS'
+ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
+function run([pid, which]) {
+    return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, 0)))
+        .filter((window) => window.kCGWindowOwnerPID === Number(pid) && (which === "all" || window.kCGWindowIsOnscreen))
+        .map((window) => window.kCGWindowNumber).join("\n");
+}
+JS
+}
+
+is_running() { kill -0 "$1" 2>/dev/null; }
+
+# quit <pid> <path>: ends the app the way the user does; stops if it stays.
+quit() {
+    local pid="$1" before question="" answered=0 end
+    before="$(windows "$pid" all)"
+    say "Quitting $name…"
+    ask_to_quit "$pid"
+    end=$((SECONDS + QUIT_SECONDS))
+    while is_running "$pid"; do
+        if [[ -z "$question" ]]; then
+            # A window that was not there is its question.
+            question="$(windows "$pid" shown | grep -vxF -e "$before" | head -n 1 || true)"
+            if [[ -n "$question" ]]; then
+                say "$name asks whether to stop the agents that are working. Waiting for the answer (${QUIT_SECONDS} s)…"
+                open "$2"
+            fi
+        elif windows "$pid" all | grep -qxF "$question"; then
+            answered=0
+        else
+            ((answered)) || answered=$SECONDS
+            ((SECONDS - answered < ANSWERED_SECONDS)) || fail "quitting was cancelled in $name; the app was not replaced."
+        fi
+        ((SECONDS < end)) || fail "$name did not quit within ${QUIT_SECONDS} s; the app was not replaced, and will not be if it quits later."
+        sleep 0.3
+    done
+}
+
+# launch <app>: opens it and waits until it runs steadily.
+launch() {
+    local pid="" since=0 end=$((SECONDS + LAUNCH_SECONDS))
+    while ((SECONDS < end)); do
+        if [[ -z "$pid" ]]; then
+            # Refused for a moment after the other one quit.
+            open ${open_args[@]+"${open_args[@]}"} "$1" || true
+            sleep 1
+            pid="$(running | awk -F '\t' -v app="$1" '$2 == app { print $1; exit }')"
+            since=$SECONDS
+        elif ! is_running "$pid"; then
+            return 1
+        elif ((SECONDS - since >= STEADY_SECONDS)); then
+            return 0
+        fi
+        sleep 0.3
+    done
+    return 1
+}
+
+# An update that was cut off between its two renames left no app.
+recover() {
+    if [[ -d "$outgoing" && ! -e "$installed" ]]; then
+        mv "$outgoing" "$installed"
+        say "Put back the app that an earlier update had left aside."
+    elif [[ -d "$outgoing" ]]; then
+        rm -rf "$kept"
+        mv "$outgoing" "$kept"
+    fi
+    rm -rf "$incoming"
+}
+
+build() {
+    say "Building $(git -C "$root" log -1 --format='%h %s' refs/heads/main)…"
+    [[ -d "$source/.git" ]] || git clone -q --no-checkout "$root" "$source"
+    git -C "$source" fetch -q "$root" refs/heads/main
+    # Leaves files that did not change as they are, so that only what did is built.
+    git -C "$source" -c core.hooksPath=/dev/null checkout -q --force --detach FETCH_HEAD
+    git -C "$source" clean -qfdx -e /target
+    "$source/scripts/bundle.sh" "${bundle_args[@]}"
+}
+
+# Swaps in what is at `incoming`. The app that was there ends up at `outgoing`.
+swap() {
+    if [[ -e "$installed" ]]; then
+        mv "$installed" "$outgoing" || return 1
+    fi
+    mv "$incoming" "$installed" && return 0
+    put_back
+    return 1
+}
+
+put_back() {
+    if [[ -e "$outgoing" ]]; then
+        rm -rf "$installed"
+        mv "$outgoing" "$installed"
+    fi
+}
+
+# Fails while a build or a check of this repository runs.
+is_quiet() {
+    local pids
+    pids="$({ pgrep -x cargo; pgrep -f 'scripts/(check|bundle)\.sh'; } | paste -sd , -)"
+    [[ -n "$pids" ]] || return 0
+    ! lsof -a -d cwd -p "$pids" -Fn 2>/dev/null | sed -n 's/^n//p' | awk -v root="$root/" \
+        'index($0 "/", root) == 1 { found = 1 } END { exit !found }'
+}
+
+# empty <folder>: deletes the build output in it but the apps, holding cargo's own lock.
+empty() {
+    [[ -f "$1/.cargo-lock" ]] || return 0
+    # shellcheck disable=SC2016
+    lockf -k -s -t 0 "$1/.cargo-lock" /bin/bash -c \
+        'find "$1" -mindepth 1 -maxdepth 1 ! -name "*.app" ! -name ".cargo*lock" -exec rm -rf {} +' _ "$1"
+}
+
+size_mb() { du -sk "$1" 2>/dev/null | awk '{ print int($1 / 1024) }'; }
+
+clean() {
+    local total size folder
+    total="$(size_mb "$root/target")"
+    ((total > LIMIT_MB)) || return 0
+    if [[ -L "$root/target" ]]; then
+        return 0
+    fi
+    while read -r size folder; do
+        ((total > LIMIT_MB)) || break
+        if ! is_quiet || ! empty "$folder"; then
+            say "Build output takes $total MB. It was not deleted, since something is being built; the next update tries again."
+            return 0
+        fi
+        say "Deleted build output in $folder ($size MB)."
+        total="$(size_mb "$root/target")"
+    done < <(for folder in "$root"/target/{debug,release,clippy/debug} "$source"/target/{debug,release}; do
+        [[ ! -d "$folder" ]] || echo "$(size_mb "$folder") $folder"
+    done | sort -rn)
+}
+
+# work <new|restore> <pid of the caller>
+work() {
+    local what="$1" caller="$2" fresh="" old="" apps pid="" path=""
+    mkdir -p "$place"
+    recover
+    check_ours "$installed"
+    check_ours "$kept"
+    [[ -w "$(dirname "$installed")" ]] || fail "$(dirname "$installed") cannot be written to."
+
+    if [[ "$what" == restore ]]; then
+        [[ -d "$kept" ]] || fail "there is no earlier app at $kept."
+        fresh="$kept"
+    else
+        build
+        fresh="$source/target/release/$name.app"
+    fi
+    [[ "$(id_of "$fresh")" == "$bundle_id" ]] || fail "$fresh is not $name ($bundle_id)."
+    ditto "$fresh" "$incoming"
+    codesign --verify --strict "$incoming" || fail "the signature of the new app is not valid."
+
+    if [[ -d "$installed" && "$(code_of "$installed")" == "$(code_of "$incoming")" ]]; then
+        [[ "$(running)" == *$'\t'"$installed" ]] || say "It is not running: open $installed"
+        say "Done: $installed is this version already. Nothing was changed."
+        return
+    fi
+
+    apps="$(running)"
+    [[ "$(grep -c . <<<"$apps" || true)" -le 1 ]] || fail "more than one $name is running; quit all but one:
+$apps"
+    # Building takes a while, so look again.
+    check_ours "$installed"
+    is_running "$caller" || fail "what started the update has ended; the app was not replaced."
+    trap '' TERM INT HUP
+    if [[ -n "$apps" ]]; then
+        IFS=$'\t' read -r pid path <<<"$apps"
+        quit "$pid" "$path"
+    fi
+
+    say "Replacing $installed…"
+    if ! swap; then
+        [[ -z "$pid" ]] || launch "$path" || true
+        fail "the app could not be replaced; the one from before is in its place."
+    fi
+    if ! launch "$installed"; then
+        [[ -z "$(running)" ]] || fail "$installed was replaced and is running, but not steadily. The one from before is at $outgoing until the next update."
+        if [[ -e "$outgoing" ]]; then
+            put_back
+        else
+            rm -rf "$installed"
+        fi
+        [[ -z "$pid" ]] || launch "$path" || true
+        fail "the new app did not start; the one from before is in its place."
+    fi
+
+    old="$outgoing"
+    if [[ ! -e "$old" && ! -e "$kept" && "$(id_of "$developed")" == "$bundle_id" ]]; then
+        old="$developed"
+    fi
+    if [[ -e "$old" ]]; then
+        rm -rf "$kept"
+        mv "$old" "$kept"
+    fi
+    clean || true
+    say "Done: $installed is running."
+    [[ ! -d "$kept" ]] || say "The one from before is at $kept. To go back to it: scripts/update.sh --restore"
+}
+
+# Prints what was added to the log since the last time.
+follow() {
+    local line
+    while IFS= read -r line <&3; do printf '%s\n' "$line"; done
+    printf '%s' "$line"
+}
+
+main() {
+    if [[ "${1:-}" == --work ]]; then
+        shift
+        # The lock is held by lockf, which runs this.
+        trap 'status=$?; rm -rf "$incoming"; echo "$status" >"$result"' EXIT
+        trap 'say "Stopped; the app was not replaced."; exit 130' TERM INT HUP
+        result="$3"
+        work "$1" "$2"
+        return
+    fi
+
+    local what=new
+    case "${1:-}" in
+    "") ;;
+    --restore) what=restore ;;
+    *) fail "unknown option $1" ;;
+    esac
+    (($# <= 1)) || fail "too many arguments"
+
+    # The build takes the toolchain of what it builds, and its own folders.
+    unset IN_NIX_SHELL CARGO_TARGET_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    mkdir -p "$place/logs"
+    local log worker result old
+    log="$place/logs/$(date +%Y%m%d-%H%M%S)-$$.log"
+    result="${log%.log}.status"
+    : >"$log"
+    say "Log: $log"
+    # A session of its own, so that it outlives the terminal or the agent it was started from.
+    worker="$(perl -MPOSIX -e '
+        my $log = shift;
+        my $pid = fork // die "fork: $!";
+        if ($pid) { print $pid; exit }
+        setsid;
+        open STDIN, "<", "/dev/null";
+        open STDOUT, ">>", $log;
+        open STDERR, ">&", \*STDOUT;
+        exec @ARGV or die "exec: $!"' "$log" \
+        lockf -k -s -t 0 "$place/lock" "$BASH" "$self" --work "$what" "$$" "$result")"
+    trap 'kill -TERM -- "-$worker" 2>/dev/null || true' INT TERM HUP
+    exec 3<"$log"
+    while is_running "$worker"; do
+        follow
+        sleep 0.3
+    done
+    follow
+    # Without a result, lockf did not get to run it.
+    [[ -f "$result" ]] || fail "another update is running."
+    local status
+    status="$(cat "$result")"
+    rm -f "$result"
+    # Of runs whose caller ended first.
+    find "$place/logs" -name '*.status' -mtime +1 -delete
+    # shellcheck disable=SC2012
+    /bin/ls -t "$place/logs"/*.log | tail -n "+$((KEPT_LOGS + 1))" | while read -r old; do rm -f "$old"; done
+    exit "$status"
+}
+
+main "$@"
+exit
