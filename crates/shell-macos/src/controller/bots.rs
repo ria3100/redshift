@@ -827,6 +827,8 @@ mod tests {
 
     use redshift_core::workspace::UnmovedBot;
 
+    use redshift_core::agent::AgentId;
+
     use super::*;
 
     struct Data(PathBuf);
@@ -881,7 +883,13 @@ mod tests {
                 folder: None,
             });
             let session = workspace
-                .new_session(&project, Some(Worker::Bot(id.into())), Place::Folder, 0)
+                .new_session(
+                    &project,
+                    Some(Worker::Bot(id.into())),
+                    Place::Folder,
+                    &AgentId::ClaudeCode,
+                    0,
+                )
                 .unwrap();
             workspace.session_mut(&session).unwrap().title = id.into();
         }

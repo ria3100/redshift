@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Agent, Approval, Command, Effort, Inquiry, Model, Scope};
+use redshift_agent::{Agent, Approval, Command, Inquiry, Offers, Scope, Standing};
 use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
 use redshift_core::completion::rank;
@@ -22,8 +22,9 @@ use redshift_core::workspace::{
 };
 use redshift_git::{Change, FileDiff, LineKind};
 
-use crate::bots::Found;
+use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
+use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::rewind::{Purpose, Redo};
 use crate::controller::watch::{View, Watching};
@@ -31,13 +32,14 @@ use crate::controller::{Live, Opened};
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
 use crate::swift_ui::contract::{
-    AgentMode, ApprovalItem, AttachmentItem, BotEntry, BotItem, BotTint, ChangeCounts,
-    ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing,
-    CompletionItem, CompletionList, EffortItem, FileChange, FileItem, HunkItem, InquiryItem,
-    LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem, PullItem,
-    PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader,
-    SessionItem, SessionPlace, SessionProgress, SessionStatus, SidebarSnapshot, Unfinished,
-    WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    AgentItem, AgentMode, AgentState, ApprovalItem, AttachmentItem, BotEntry, BotItem, BotTint,
+    ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
+    Completing, CompletionItem, CompletionList, EffortItem, FileChange, FileItem, HunkItem,
+    InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem,
+    PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem,
+    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
+    SetupKind, SetupStep, SidebarSnapshot, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind,
+    WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -65,7 +67,7 @@ pub(crate) fn sidebar(
     let project = workspace.current_project();
     let found = bots.of(project);
     // The project's bot takes the place of the user's own with the same name.
-    let is_hidden = |own: &Found| {
+    let is_hidden = |own: &FoundBot| {
         let name = own.bot.as_ref().map(|bot| &bot.name);
         name.is_ok_and(|name| {
             found
@@ -74,13 +76,13 @@ pub(crate) fn sidebar(
                 .any(|other| same_name(&other.name, name))
         })
     };
-    let place = |bot: &Found| {
+    let place = |bot: &FoundBot| {
         let mut known = workspace.own_bots.iter();
         known
             .position(|known| known.folder == bot.folder)
             .unwrap_or(usize::MAX)
     };
-    let mut own: Vec<&Found> = bots.own.iter().filter(|bot| !is_hidden(bot)).collect();
+    let mut own: Vec<&FoundBot> = bots.own.iter().filter(|bot| !is_hidden(bot)).collect();
     own.sort_by_key(|bot| place(bot));
     let own = own
         .into_iter()
@@ -146,17 +148,64 @@ pub(crate) fn sidebar(
     }
 }
 
-pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activity {
-    lives.get(session).map_or_default(Live::activity)
+pub(crate) fn settings(agents: &Agents) -> SettingsSnapshot {
+    SettingsSnapshot {
+        agents: agent_items(agents),
+        default_agent: agents.first().into(),
+        auto_push: agents.settings.auto_push,
+        guides: agents.guides.clone().map(String::from),
+    }
 }
 
-/// What agents have told of what can be chosen.
-#[derive(Default)]
-pub(crate) struct Told {
-    /// Of those without fixed models.
-    pub(crate) models: HashMap<AgentId, Vec<Model>>,
-    /// How much a model can think; `None` is the agent's default model.
-    pub(crate) efforts: HashMap<(AgentId, Option<String>), Vec<Effort>>,
+/// The agents that this version works with.
+fn agent_items(agents: &Agents) -> Vec<AgentItem> {
+    let known = AgentId::KNOWN.into_iter();
+    known
+        .filter_map(|id| {
+            let agent = redshift_agent::agent(&id)?;
+            let guide = agent.guide();
+            let step = |kind, command: &str| SetupStep {
+                kind,
+                command: command.to_owned(),
+            };
+            let (install, sign_in) = (
+                step(SetupKind::Install, guide.install),
+                step(SetupKind::SignIn, guide.sign_in),
+            );
+            let found = agents.found(&id);
+            let mut needed = None;
+            let (state, steps) = match found.map(Found::standing) {
+                None => (AgentState::Unknown, Vec::new()),
+                Some(None) => (AgentState::Missing, vec![install, sign_in]),
+                Some(Some(Standing::Usable)) => (AgentState::Usable, Vec::new()),
+                Some(Some(Standing::SignedOut)) => (AgentState::SignedOut, vec![sign_in]),
+                Some(Some(Standing::Unclear)) => (AgentState::Unclear, Vec::new()),
+                Some(Some(Standing::TooOld { needed: oldest })) => {
+                    needed = Some(oldest.to_owned());
+                    let update = step(SetupKind::Update, guide.update);
+                    (AgentState::TooOld, vec![update])
+                }
+            };
+            Some(AgentItem {
+                name: agent.name().to_owned(),
+                state,
+                version: match found {
+                    Some(Found::There(health)) => health.version.as_deref(),
+                    _ => None,
+                }
+                .map(|version| visible(version).into_owned()),
+                needed,
+                is_checked: agents.is_checked(&id),
+                steps,
+                page: guide.page.to_owned(),
+                id: id.into(),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activity {
+    lives.get(session).map_or_default(Live::activity)
 }
 
 /// The chat with all of its rows (`keep` is 0).
@@ -165,7 +214,7 @@ pub(crate) fn chat(
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
-    told: &Told,
+    agents: &Agents,
     watching: &Watching,
     panels: Panels,
 ) -> ChatSnapshot {
@@ -181,19 +230,21 @@ pub(crate) fn chat(
         .count();
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
+        agents: agent_items(agents),
         session: session.and_then(|session| {
-            let mut header = header(workspace, session, branches, bots, told, live)?;
+            let mut header = header(workspace, session, branches, bots, agents, live)?;
             header.watch = watch_item(session, live, watching.views.get(&session.id));
             Some(header)
         }),
         keep: 0,
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.folder_of(session));
+            let agent = session.map(|session| &session.agent);
             let mut rows: Vec<ChatRow> = live
                 .timeline
                 .rows()
                 .iter()
-                .map(|item| row(item, folder, &live.opened))
+                .map(|item| row(item, folder, &live.opened, agent))
                 .collect();
             offer_redo(&mut rows, session, live);
             rows
@@ -433,10 +484,11 @@ fn header(
     session: &Session,
     branches: &Branches,
     bots: &Bots,
-    told: &Told,
+    agents: &Agents,
     live: Option<&Live>,
 ) -> Option<SessionHeader> {
     let agent = redshift_agent::agent(&session.agent);
+    let offers: Option<&Offers> = agents.offers.get(&session.agent);
     let works = live.is_some_and(|live| live.working_since.is_some());
     let project = workspace.project(&session.project)?;
     Some(SessionHeader {
@@ -457,6 +509,8 @@ fn header(
             && !matches!(session.place, Place::Worktree(_))
             && branches.contains_key(&project.path),
         agent: agent_name(&session.agent),
+        agent_id: session.agent.clone().into(),
+        can_choose_agent: can_choose_agent(session, live),
         bot: bot_of(workspace, bots, session),
         cannot_go_on: agent
             .is_none()
@@ -470,7 +524,7 @@ fn header(
         model: session.model.clone(),
         models: agent
             .and_then(Agent::models)
-            .or_else(|| told.models.get(&session.agent).cloned())
+            .or_else(|| offers.map(|offers| offers.models.clone()))
             .unwrap_or_default()
             .into_iter()
             .map(|model| ModelItem {
@@ -479,11 +533,11 @@ fn header(
             })
             .collect(),
         effort: session.effort.clone(),
-        efforts: told
-            .efforts
-            .get(&(session.agent.clone(), session.model.clone()))
-            .into_iter()
-            .flatten()
+        efforts: offers
+            .map_or(&[][..], |offers| {
+                offers.efforts_of(session.model.as_deref())
+            })
+            .iter()
             .map(|effort| EffortItem {
                 id: effort.id.clone(),
                 name: visible(&effort.name).into_owned(),
@@ -625,7 +679,7 @@ fn publish_item(publish: &Publish) -> Option<PublishItem> {
     })
 }
 
-fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
+fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&AgentId>) -> ChatRow {
     match row {
         Row::User {
             id,
@@ -662,9 +716,10 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened) -> ChatRow {
         },
         Row::Notice { id, notice } => match notice {
             Notice::Interrupted => ChatRow::Interrupted { id: count(*id) },
-            Notice::Failed { text } => ChatRow::Failed {
+            Notice::Failed { text, needs_setup } => ChatRow::Failed {
                 id: count(*id),
                 text: text.clone(),
+                agent: agent.filter(|_| *needs_setup).cloned().map(String::from),
             },
             Notice::Remembered { note, file } => ChatRow::Remembered {
                 id: count(*id),
@@ -1012,7 +1067,7 @@ pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> O
     Some(bot(folder, name, &own_look(workspace, folder)))
 }
 
-fn bot_entry(project: Option<String>, look: &Look, found: &Found) -> BotEntry {
+fn bot_entry(project: Option<String>, look: &Look, found: &FoundBot) -> BotEntry {
     let (name, description, problem) = match &found.bot {
         Ok(bot) => (bot.name.clone(), bot.description.clone(), None),
         Err(problem) => (

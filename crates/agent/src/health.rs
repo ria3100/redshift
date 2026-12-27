@@ -1,0 +1,199 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What an agent's program says about itself: its version, whether the user is signed in, and what
+//! it offers. The commands and how their answers are read are here; the app runs them.
+
+use redshift_core::agent::{Effort, Model, Offers};
+
+/// How an agent's program answered a command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answered {
+    /// It ended without a failure.
+    pub success: bool,
+    /// Its output.
+    pub said: String,
+    /// Its error output.
+    pub complained: String,
+}
+
+/// Runs the agent's program with these arguments. `None` if it could not be run or did not end in
+/// time.
+pub type Ask<'a> = dyn FnMut(&[&str]) -> Option<Answered> + 'a;
+
+/// What was found out about an agent whose program is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Health {
+    pub version: Option<String>,
+    pub standing: Standing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It is signed in, and no reason is known why it would not work.
+    Usable,
+    TooOld {
+        needed: &'static str,
+    },
+    SignedOut,
+    /// Nothing certain can be said.
+    Unclear,
+}
+
+/// Commands that the user runs in a terminal, as the agent's own documentation has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Guide {
+    pub install: &'static str,
+    pub update: &'static str,
+    pub sign_in: &'static str,
+    /// The page with that.
+    pub page: &'static str,
+}
+
+/// Of a version such as `1.6.4` or `1.7.0-beta`.
+pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
+    let version = version.split(['-', '+']).next()?;
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    let numbers = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(numbers)
+}
+
+/// The version that `--version` tells first, as it is written and in numbers.
+pub(crate) fn version(ask: &mut Ask<'_>) -> Option<(String, [u64; 3])> {
+    let answered = ask(&["--version"]).filter(|answered| answered.success)?;
+    let word = answered.said.split_whitespace().next()?;
+    Some((word.to_owned(), numbers(word)?))
+}
+
+/// How much a model thinks, as it ends the IDs in a list, from the least on.
+const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Reads a list with a line for each model and effort: `some-model-high`, a tab and
+/// `Some Model (High)`. Other lines are passed over.
+pub(crate) fn listed(text: &str) -> Option<Offers> {
+    let mut offers = Offers::default();
+    let mut efforts: Vec<(String, usize, Effort)> = Vec::new();
+    for line in text.lines() {
+        let Some((id, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let (id, name) = (id.trim(), name.trim());
+        if id.is_empty() || name.is_empty() {
+            continue;
+        }
+        let model = match apart(id, name) {
+            Some((model, rank, effort)) => {
+                efforts.push((model.id.clone(), rank, effort));
+                model
+            }
+            None => Model {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            },
+        };
+        if !offers.models.iter().any(|known| known.id == model.id) {
+            offers.models.push(model);
+        }
+    }
+    efforts.sort_by_key(|(_, rank, _)| *rank);
+    for model in &offers.models {
+        let own = efforts.iter().filter(|(id, _, _)| *id == model.id);
+        let own: Vec<Effort> = own.map(|(_, _, effort)| effort.clone()).collect();
+        offers.efforts.push((Some(model.id.clone()), own));
+    }
+    (!offers.models.is_empty()).then_some(offers)
+}
+
+/// The model and the effort of a line, if both the ID and the name end with the same effort.
+fn apart(id: &str, name: &str) -> Option<(Model, usize, Effort)> {
+    let (model, effort) = id.rsplit_once('-')?;
+    let rank = EFFORTS.iter().position(|known| *known == effort)?;
+    let (title, label) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    label.eq_ignore_ascii_case(effort).then(|| {
+        let model = Model {
+            id: model.to_owned(),
+            name: title.to_owned(),
+        };
+        let effort = Effort {
+            id: effort.to_owned(),
+            name: label.to_owned(),
+        };
+        (model, rank, effort)
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A program that answers these commands, and none other.
+    pub(crate) fn program<'a>(
+        answers: &'a [(&'a str, bool, &'a str)],
+    ) -> impl FnMut(&[&str]) -> Option<Answered> + 'a {
+        move |arguments| {
+            let command = arguments.join(" ");
+            let (_, success, said) = answers.iter().find(|(known, _, _)| *known == command)?;
+            Some(Answered {
+                success: *success,
+                said: if *success {
+                    (*said).to_owned()
+                } else {
+                    String::new()
+                },
+                complained: if *success {
+                    String::new()
+                } else {
+                    (*said).to_owned()
+                },
+            })
+        }
+    }
+
+    #[test]
+    fn only_a_version_in_numbers_is_one() {
+        for (text, expected) in [
+            ("1.6.4\n", Some([1, 6, 4])),
+            ("2.1.358 (Claude Code)", Some([2, 1, 358])),
+            ("1.7.0-beta.1", Some([1, 7, 0])),
+            ("version 1.6.4", None),
+            ("1.6", None),
+            ("", None),
+        ] {
+            let found = version(&mut program(&[("--version", true, text)]));
+            assert_eq!(found.map(|(_, numbers)| numbers), expected, "{text}");
+        }
+        assert_eq!(
+            version(&mut program(&[("--version", false, "1.6.4")])),
+            None
+        );
+        assert_eq!(version(&mut program(&[])), None);
+    }
+
+    #[test]
+    fn a_list_is_split_into_models_and_efforts() {
+        let offers = listed(
+            "Fetching available models...\n\
+             gemini-4-neon-high\tGemini Neon (High)\n\
+             gemini-4-neon-xhigh\tGemini Neon (XHigh)\n\
+             gemini-4-neon-low\tGemini Neon (Low)\n\
+             gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n\
+             plain-high\tPlain\n",
+        )
+        .unwrap();
+        let models: Vec<_> = offers.models.iter().map(|m| (&*m.id, &*m.name)).collect();
+        let expected = [
+            ("gemini-4-neon", "Gemini Neon"),
+            ("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+            ("plain-high", "Plain"),
+        ];
+        assert_eq!(models, expected);
+        let efforts = |model| -> Vec<&str> {
+            let efforts = offers.efforts_of(Some(model)).iter();
+            efforts.map(|effort| &*effort.id).collect()
+        };
+        assert_eq!(efforts("gemini-4-neon"), ["low", "high", "xhigh"]);
+        assert_eq!(efforts("gemini-pro-orchestrator-neon"), [""; 0]);
+        assert_eq!(listed("Error: no network\n"), None);
+    }
+}

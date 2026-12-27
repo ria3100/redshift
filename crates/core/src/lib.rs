@@ -18,6 +18,7 @@ pub mod operation;
 pub mod output;
 pub mod queue;
 pub mod rewind;
+pub mod settings;
 pub mod store;
 pub mod text;
 pub mod timeline;

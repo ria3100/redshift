@@ -12,10 +12,12 @@ use std::path::{Path, PathBuf};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
+use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
 use crate::id::is_valid_id;
 use crate::launched::{Launched, LaunchedGroup};
 use crate::rewind::Rewind;
+use crate::settings::Settings;
 use crate::timeline::Item;
 use crate::workspace::Workspace;
 
@@ -25,6 +27,8 @@ const VERSION: u32 = 1;
 const WORKSPACE_FILE: &str = "workspace.json";
 const AGENTS_FILE: &str = "agents.json";
 const OPERATIONS_FILE: &str = "operations.json";
+const SETTINGS_FILE: &str = "settings.json";
+const OFFERS_FILE: &str = "offers.json";
 const SESSIONS_DIR: &str = "sessions";
 /// What earlier versions called [`SESSIONS_DIR`].
 const OLD_SESSIONS_DIR: &str = "tasks";
@@ -90,6 +94,23 @@ impl Store {
 
     pub fn save_operations(&self, groups: &[LaunchedGroup]) -> io::Result<()> {
         write(&self.root.join(OPERATIONS_FILE), &groups)
+    }
+
+    pub fn load_settings(&self) -> io::Result<Option<Settings>> {
+        read(&self.root.join(SETTINGS_FILE))
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
+        write(&self.root.join(SETTINGS_FILE), settings)
+    }
+
+    /// What agents last told that can be chosen.
+    pub fn load_offers(&self) -> io::Result<Option<HashMap<AgentId, Offers>>> {
+        read(&self.root.join(OFFERS_FILE))
+    }
+
+    pub fn save_offers(&self, offers: &HashMap<AgentId, Offers>) -> io::Result<()> {
+        write(&self.root.join(OFFERS_FILE), offers)
     }
 
     pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {
@@ -327,7 +348,6 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::AgentId;
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Stage, Talk};
@@ -438,6 +458,58 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_without_an_id_is_saved_as_an_empty_one() {
+        let store = store();
+        std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
+        let file = store.root.join(WORKSPACE_FILE);
+        for unknown in ["null", r#""""#] {
+            let named =
+                format!(r#""agent":"antigravity","conversation":{unknown},"started":false"#);
+            let json = BEFORE_AGENTS.replace(r#""conversation":"c","started":true"#, &named);
+            std::fs::write(&file, json).unwrap();
+            let workspace = store.load_workspace().unwrap().unwrap();
+            assert_eq!(workspace.sessions[0].conversation, None, "{unknown}");
+            store.save_workspace(&workspace).unwrap();
+            let saved = std::fs::read_to_string(&file).unwrap();
+            assert!(saved.contains(r#""conversation":"""#), "{saved}");
+            assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+        }
+        for unknown in [r#""conversation":null,"#, r#""conversation":"","#, ""] {
+            let undo = format!(
+                r#"{{"version":1,"data":{{"stage":"done","at":0,"items":[],"moment":null,
+                "talk":{{{unknown}"started":false}},"files":false,"kept":null}}}}"#
+            );
+            let path = store.root.join(SESSIONS_DIR).join("s.rewind");
+            std::fs::write(&path, undo).unwrap();
+            let rewind = store.load_rewind("s").unwrap().unwrap();
+            assert_eq!(rewind.talk.conversation, None);
+            store.save_rewind("s", &rewind).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains(r#""conversation":"""#), "{saved}");
+        }
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn settings_and_offers_are_read_as_saved() {
+        let store = store();
+        assert_eq!(store.load_settings().unwrap(), None);
+        let settings = Settings {
+            agent: Some(AgentId::Antigravity),
+            auto_push: true,
+        };
+        store.save_settings(&settings).unwrap();
+        assert_eq!(store.load_settings().unwrap(), Some(settings));
+        let mut offers = Offers::default();
+        offers.set_efforts(None, Vec::new());
+        offers.set_efforts(Some("m"), Vec::new());
+        let offers = HashMap::from([(AgentId::Antigravity, offers)]);
+        store.save_offers(&offers).unwrap();
+        assert_eq!(store.load_offers().unwrap(), Some(offers));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
     fn a_session_of_an_unknown_agent_is_kept_as_it_is() {
         let store = store();
         std::fs::create_dir_all(&store.root).unwrap();
@@ -449,7 +521,13 @@ mod tests {
         let kept = workspace.sessions[0].clone();
         assert_eq!(kept.agent, AgentId::Unknown("Later One".into()));
         workspace.sessions[0].title.clear();
-        let new = workspace.new_session("p", None, crate::workspace::Place::Folder, 2);
+        let new = workspace.new_session(
+            "p",
+            None,
+            crate::workspace::Place::Folder,
+            &AgentId::ClaudeCode,
+            2,
+        );
         assert_ne!(new.as_deref(), Some("s"), "it is not begun with another");
         assert_eq!(workspace.sessions[0].agent, AgentId::ClaudeCode);
         assert_eq!(workspace.sessions[0].model, None, "a model of the other");
@@ -472,7 +550,13 @@ mod tests {
         workspace.add_project(Path::new("/tmp/shop"));
         let project = workspace.projects[0].id.clone();
         let id = workspace
-            .new_session(&project, None, crate::workspace::Place::Folder, 1)
+            .new_session(
+                &project,
+                None,
+                crate::workspace::Place::Folder,
+                &AgentId::ClaudeCode,
+                1,
+            )
             .unwrap();
         store.save_workspace(&workspace).unwrap();
         let items = [Item::user("hi")];

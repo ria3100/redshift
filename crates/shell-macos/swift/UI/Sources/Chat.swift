@@ -83,7 +83,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _, _), let .redone(id, _), let .watch(id, _), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
-             let .failed(id, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
+             let .failed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
 }
@@ -224,12 +224,52 @@ struct ChatScreen: View {
                     Button(L10n.menuNewSession) { rust.send(.newSession(project: nil, bot: nil, inFolder: false)) }.buttonStyle(.primary)
                 }
             } else {
-                EmptyState(L10n.chatNoProjectsTitle, symbol: "folder", message: L10n.chatNoProjectsMessage) {
-                    Button(L10n.menuAddProject) { rust.send(.addProject) }.buttonStyle(.primary)
+                // The content is at least as high as the view, so it begins at the top when it grows.
+                GeometryReader { area in
+                    ScrollView {
+                        VStack(spacing: Spacing.standard) {
+                            EmptyState(L10n.chatNoProjectsTitle, symbol: "folder", message: L10n.chatNoProjectsMessage) {
+                                Button(L10n.menuAddProject) { rust.send(.addProject) }.buttonStyle(.primary)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            AgentGuide(agents: model.snapshot.agents) { rust.send($0) }
+                        }
+                        .padding(Spacing.section)
+                        .frame(maxWidth: .infinity, minHeight: area.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// VoiceOver reads the title also when it is not shown.
+private struct OptionalTitle: LabelStyle {
+    let isShown: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if isShown {
+            Label { configuration.title } icon: { configuration.icon }.labelStyle(.titleAndIcon)
+        } else {
+            Label { configuration.title } icon: { configuration.icon }.labelStyle(.iconOnly)
+        }
+    }
+}
+
+/// Text that is cut off rather than having its row take another form.
+private struct Shortened: Layout {
+    let enough: CGFloat = 80
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let whole = content.sizeThatFits(.unspecified).width
+        return content.sizeThatFits(ProposedViewSize(width: min(whole, proposal.width ?? enough), height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -361,7 +401,7 @@ private struct RowView: View {
             }
         case .interrupted:
             note(L10n.chatInterrupted, symbol: "stop.circle")
-        case let .failed(_, text):
+        case let .failed(_, text, agent):
             VStack(alignment: .leading, spacing: Spacing.standard) {
                 Label(L10n.chatFailed, systemImage: "exclamationmark.triangle.fill")
                     .textRole(.body, weight: .semibold)
@@ -371,6 +411,9 @@ private struct RowView: View {
                         .codeText()
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if let agent {
+                    Button(L10n.agentSettings) { rust.send(.openSettings(agent: agent)) }.buttonStyle(.normal)
                 }
             }
             .padding(Spacing.medium)
@@ -971,31 +1014,62 @@ private struct Composer: View {
         .accessibilityLabel(label)
     }
 
+    /// In a narrow chat the names of the place and the mode go, then what is about the agent gets a
+    /// line of its own.
     private var bar: some View {
-        HStack(spacing: Spacing.large) {
-            IconButton(L10n.attachChoose, symbol: "paperclip") { rust.send(.chooseFiles(session: session.id)) }
-            if session.canChoosePlace {
-                placeMenu
-            } else if let branch = session.branch {
-                Label(branch, systemImage: "arrow.triangle.branch")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(branch)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.large) {
+                workControls(named: true)
+                Spacer(minLength: 0)
+                agentControls
             }
-            if !session.modes.isEmpty { modeMenu }
-            Spacer(minLength: 0)
-            AgentChip(agent: session.agent, bot: session.bot)
-            if session.cannotGoOn == nil {
-                modelMenu
-                if !session.efforts.isEmpty { effortMenu }
+            HStack(spacing: Spacing.large) {
+                workControls(named: false)
+                Spacer(minLength: 0)
+                agentControls
             }
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                HStack(spacing: Spacing.large) { workControls(named: true) }
+                HStack(spacing: Spacing.large) { agentControls }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .textRole(.caption)
         .foregroundStyle(ColorRole.secondaryText)
     }
 
+    @ViewBuilder
+    private func workControls(named: Bool) -> some View {
+        IconButton(L10n.attachChoose, symbol: "paperclip") { rust.send(.chooseFiles(session: session.id)) }
+        if session.canChoosePlace {
+            placeMenu(named: named)
+        } else if let branch = session.branch {
+            Shortened {
+                Label(branch, systemImage: "arrow.triangle.branch")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .help(branch)
+        }
+        if !session.modes.isEmpty { modeMenu(named: named) }
+    }
+
+    @ViewBuilder
+    private var agentControls: some View {
+        if session.canChooseAgent {
+            if session.bot != nil { AgentChip(agent: session.agent, bot: session.bot) }
+            agentMenu
+        } else {
+            AgentChip(agent: session.agent, bot: session.bot)
+        }
+        if session.cannotGoOn == nil {
+            modelMenu
+            if !session.efforts.isEmpty { effortMenu }
+        }
+    }
+
     /// Where the session will work; it is settled when the session begins.
-    private var placeMenu: some View {
+    private func placeMenu(named: Bool) -> some View {
         let inFolder = session.place == .folder
         return Menu {
             Toggle(isOn: Binding(get: { !inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: false)) })) {
@@ -1008,6 +1082,7 @@ private struct Composer: View {
             }
         } label: {
             Label(inFolder ? L10n.placeFolder : L10n.placeWorktree, systemImage: inFolder ? "folder" : "arrow.triangle.branch")
+                .labelStyle(OptionalTitle(isShown: named))
                 .foregroundStyle(ColorRole.secondaryText)
         }
         .menuStyle(.button)
@@ -1016,7 +1091,7 @@ private struct Composer: View {
         .help(L10n.placeTitle)
     }
 
-    private var modeMenu: some View {
+    private func modeMenu(named: Bool) -> some View {
         Menu {
             ForEach(session.modes, id: \.self) { mode in
                 Toggle(isOn: Binding(get: { session.mode == mode }, set: { _ in rust.send(.setMode(session: session.id, mode: mode)) })) {
@@ -1026,12 +1101,47 @@ private struct Composer: View {
             }
         } label: {
             Label(session.mode.title, systemImage: session.mode == .full ? "exclamationmark.shield" : "checkmark.shield")
+                .labelStyle(OptionalTitle(isShown: named))
                 .foregroundStyle(session.mode == .full ? ColorRole.warning : ColorRole.secondaryText)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .fixedSize()
         .help(L10n.modeTitle)
+    }
+
+    /// It is settled with the first message.
+    private var agentMenu: some View {
+        let current = model.snapshot.agents.first { $0.id == session.agentId }
+        let needsSetup = current?.needsSetup ?? false
+        return Menu {
+            Section(L10n.agentTitle) {
+                ForEach(model.snapshot.agents, id: \.id) { agent in
+                    Toggle(isOn: Binding(get: { agent.id == session.agentId }, set: { _ in rust.send(.setAgent(session: session.id, agent: agent.id)) })) {
+                        Text(agent.name)
+                        if agent.state != .usable { Text(agent.stateText) }
+                    }
+                    .disabled(agent.needsSetup)
+                }
+            }
+            Divider()
+            Button(L10n.agentSettings) { rust.send(.openSettings(agent: needsSetup ? session.agentId : nil)) }
+        } label: {
+            Label(session.agent, systemImage: needsSetup ? "exclamationmark.triangle" : "sparkle")
+                .foregroundStyle(needsSetup ? ColorRole.warning : ColorRole.secondaryText)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(needsSetup ? L10n.agentStateNamed(agent: session.agent, state: current?.stateText ?? "") : L10n.agentTitle)
+        .accessibilityLabel(L10n.agentTitle)
+        .accessibilityValue(needsSetup ? L10n.agentStateNamed(agent: session.agent, state: current?.stateText ?? "") : session.agent)
+    }
+
+    /// One that the agent does not offer any more is named as it was chosen.
+    private var modelName: String {
+        guard let id = session.model else { return L10n.modelDefault }
+        return session.models.first { $0.id == id }?.name ?? id
     }
 
     private var modelMenu: some View {
@@ -1042,7 +1152,7 @@ private struct Composer: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Text(session.models.first { $0.id == session.model }?.name ?? L10n.modelDefault)
+            Text(modelName)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)

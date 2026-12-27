@@ -522,8 +522,20 @@ mod tests {
         Launched {
             session: "s".into(),
             pid,
-            identity: identity(pid).expect("the process runs"),
+            identity: sleeping(pid),
         }
+    }
+
+    /// Who `pid` is once it is `sleep`: between fork and exec it still is the shell.
+    fn sleeping(pid: i32) -> Identity {
+        for _ in 0..500 {
+            let identity = identity(pid).expect("the process runs");
+            if identity.program.ends_with("sleep") {
+                return identity;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("process {pid} did not become sleep");
     }
 
     /// The ID of a process that `script` leaves behind and names on its first line.
@@ -583,8 +595,9 @@ mod tests {
             .read_line(&mut line)
             .unwrap();
         let child: i32 = line.trim().parse().unwrap();
+        let expected = [(child, sleeping(child))];
         let found = below(i32::try_from(shell.id()).unwrap());
-        assert_eq!(found, [(child, identity(child).unwrap())]);
+        assert_eq!(found, expected);
         assert!(kill(child, libc::SIGTERM));
         shell.wait().unwrap();
     }

@@ -410,6 +410,12 @@ impl Acp {
                 continue;
             }
             let has = |setting: &Setting| setting.options.iter().any(|(id, _)| *id == wanted);
+            if key == MODEL
+                && setting.is_some_and(|setting| !setting.options.is_empty() && !has(setting))
+            {
+                self.breaks(Trouble::NoModel(wanted), output);
+                return;
+            }
             // What there is depends on the model.
             if key == EFFORT && !setting.is_some_and(has) {
                 continue;

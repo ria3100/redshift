@@ -1,8 +1,8 @@
 # Redshift
 
-An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code working in a Git worktree or in the project's folder. Bots are agents with instructions, skills and a memory of their own.
+An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code or Antigravity working in a Git worktree or in the project's folder. Bots are agents with instructions, skills and a memory of their own.
 
-Requires macOS 26 on Apple Silicon, Xcode, Nix, and the [Claude Code](https://claude.com/claude-code) CLI, signed in. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
+Requires macOS 26 on Apple Silicon, Xcode, Nix, and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI, or the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
 ```sh
 scripts/check.sh                   # checks, then builds the .app
@@ -24,7 +24,8 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - Streaming answers in Markdown, and what the agent ran and changed, with outputs and differences
 - Approving, approving for the session, or denying; writing a message denies and says what to do instead
 - Starting over from a message you sent: the conversation goes back, in a worktree the files and commits that were not pushed too, and it can be undone once
-- Approval mode and model per session, stopping, and going on with a conversation after a restart
+- Agent, approval mode and model per session; which agents can be used, and the defaults, in the settings (⌘,)
+- Stopping, and going on with a conversation after a restart
 - Commands of a project, such as a server or its tests, run in each session's folder with one press (⌘R), with their output beside the chat (⇧⌘D) and a port of its own for every session
 - A worktree and branch for each session, prepared by a command of the project and cleaned up by another before it is deleted, or work directly in the project's folder (⇧⌘N) for small things
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message

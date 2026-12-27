@@ -43,6 +43,8 @@ pub(crate) fn build(
                 "",
             ),
             line(),
+            item(&tr!("menu-settings"), sel!(openSettings:), ","),
+            line(),
             item(&tr!("menu-hide", app = APP_NAME), sel!(hide:), "h"),
             with(
                 item(&tr!("menu-hide-others"), sel!(hideOtherApplications:), "h"),

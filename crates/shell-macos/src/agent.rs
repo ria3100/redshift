@@ -56,6 +56,16 @@ pub(crate) fn host(folder: &Path) -> std::io::Result<Host> {
 pub(crate) fn explain(agent: &dyn Agent, trouble: &Trouble) -> String {
     let name = agent.name();
     match trouble {
+        Trouble::Missing => tr!(
+            "agent-not-found",
+            program = agent.program().name,
+            agent = name
+        ),
+        Trouble::NoModel(model) => tr!(
+            "agent-no-model",
+            agent = name,
+            model = visible(model).into_owned()
+        ),
         Trouble::TooOld {
             found: Some(found),
             needed,
@@ -72,7 +82,7 @@ pub(crate) fn explain(agent: &dyn Agent, trouble: &Trouble) -> String {
         Trouble::SignedOut => tr!(
             "agent-signed-out",
             agent = name,
-            program = agent.program().name
+            command = agent.guide().sign_in
         ),
         Trouble::NoAnswer => tr!("agent-no-answer", agent = name),
         Trouble::Refused(reason) => reason.clone(),
@@ -103,7 +113,6 @@ impl Running {
         } = agent.launch(&launch, &host(&folder)?);
         let spawn = Spawn {
             session,
-            agent: agent.name(),
             program: agent.program(),
             arguments,
             folder,
@@ -141,6 +150,7 @@ impl Running {
                 let output = self.connection.give_up(awaited);
                 Heard::Events(self.pass(output))
             }
+            Report::Missing => Heard::Events(vec![Event::Broken(Trouble::Missing)]),
             Report::Exited(reason) => Heard::Gone(reason),
         }
     }

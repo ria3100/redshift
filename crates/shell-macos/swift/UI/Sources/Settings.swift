@@ -1,0 +1,69 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import DesignSystem
+import SwiftUI
+
+@Observable
+final class SettingsModel {
+    fileprivate(set) var snapshot: SettingsSnapshot
+
+    init(_ snapshot: SettingsSnapshot) { self.snapshot = snapshot }
+}
+
+struct SettingsScreen: View {
+    let model: SettingsModel
+    let rust: RustBridge
+
+    var body: some View {
+        let snapshot = model.snapshot
+        let allNeedSetup = snapshot.agents.allSatisfy(\.needsSetup)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.section) {
+                FormSection(L10n.settingsAgents) {
+                    ForEach(snapshot.agents, id: \.id) { agent in
+                        AgentRow(agent: agent, opens: allNeedSetup || snapshot.guides == agent.id) { rust.send($0) }
+                    }
+                }
+                FormSection(L10n.settingsNewProjects) {
+                    SettingsRow(L10n.settingsDefaultAgent, description: L10n.settingsDefaultAgentDetail) {
+                        Picker(L10n.settingsDefaultAgent, selection: defaultAgent) {
+                            ForEach(snapshot.agents, id: \.id) { Text($0.name).tag($0.id) }
+                        }
+                        .fixedSize()
+                    }
+                }
+                FormSection(L10n.settingsWatch) {
+                    SettingsRow(L10n.settingsAutoPush, description: L10n.settingsAutoPushDetail) {
+                        Toggle(L10n.settingsAutoPush, isOn: autoPush).formSwitch()
+                    }
+                }
+            }
+            .padding(Spacing.section)
+            .frame(maxWidth: Sizing.formWidth)
+            .frame(maxWidth: .infinity)
+        }
+        .background(ColorRole.page)
+    }
+
+    private var defaultAgent: Binding<String> {
+        Binding { model.snapshot.defaultAgent } set: { rust.send(.setDefaultAgent(agent: $0)) }
+    }
+
+    private var autoPush: Binding<Bool> {
+        Binding { model.snapshot.autoPush } set: { rust.send(.setAutoPushByDefault(on: $0)) }
+    }
+}
+
+/// Makes the content of the settings window for view `view` from a JSON `SettingsSnapshot`; returns
+/// a +1 retained NSView, or null if the snapshot cannot be read.
+@_cdecl("redshift_ui_settings_view")
+public func redshiftUISettingsView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
+    guard let snapshot = decode(SettingsSnapshot.self, json, len) else { return nil }
+    let rust = RustBridge(view: view)
+    let host = SwiftScreenHost(viewID: view, model: SettingsModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+        if let snapshot = decode(SettingsSnapshot.self, json, len) { model.snapshot = snapshot }
+    }, content: { SettingsScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
+    return Unmanaged.passRetained(host as NSView).toOpaque()
+}

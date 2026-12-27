@@ -4,23 +4,12 @@
 
 //! For checking the app without its window in front: with `REDSHIFT_DEBUG_ACTIONS` set, a debug
 //! build stays in the background and runs each line of its standard input as an action of a
-//! screen (the JSON of `Action`). `{"session":"…","agent":"antigravity"}` gives a session that has not
-//! begun that agent.
+//! screen (the JSON of `Action`).
 
 use std::sync::LazyLock;
 
-use redshift_core::agent::AgentId;
-use serde::Deserialize;
-
 use crate::cocoa::on_main;
 use crate::swift_ui::Action;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Choice {
-    session: String,
-    agent: AgentId,
-}
 
 pub(crate) fn reads_actions() -> bool {
     static READS: LazyLock<bool> = LazyLock::new(|| {
@@ -42,10 +31,6 @@ pub(crate) fn start() {
     }
     std::thread::spawn(|| {
         for line in std::io::stdin().lines().map_while(Result::ok) {
-            if let Ok(Choice { session, agent }) = serde_json::from_str(&line) {
-                on_main(move || crate::controller::set_agent(&session, agent));
-                continue;
-            }
             match serde_json::from_str::<Action>(&line) {
                 Ok(action) => on_main(move || crate::controller::perform(action)),
                 Err(error) => eprintln!("redshift: unreadable action: {error}"),

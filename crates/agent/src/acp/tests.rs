@@ -311,6 +311,15 @@ fn what_keeps_it_from_starting_is_told() {
         Trouble::Refused("model: small".into()),
         "it says yes but does not"
     );
+    let without = answer(
+        2,
+        &json!({ "sessionId": "s", "configOptions": [{
+            "id": "model", "category": "model", "currentValue": "big",
+            "options": [{ "value": "big", "name": "Big" }],
+        }] }),
+    );
+    let gone = Trouble::NoModel("small".into());
+    assert_eq!(broken(&[hello("1.6.4"), without]), gone);
 }
 
 #[test]

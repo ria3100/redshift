@@ -49,13 +49,27 @@ pub enum Notice {
     /// The user stopped the turn.
     Interrupted,
     /// The turn failed, in the agent's words.
-    Failed { text: String },
+    Failed {
+        text: String,
+        /// The agent has to be installed, updated or signed in to first.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        needs_setup: bool,
+    },
     /// The bot will know this in later sessions.
     Remembered { note: String, file: Option<String> },
     /// It wanted to, but this is why it does not.
     NotRemembered { note: String, reason: String },
     /// The user started over from here.
     Redone,
+}
+
+impl Notice {
+    pub fn failed(text: String) -> Self {
+        Self::Failed {
+            text,
+            needs_setup: false,
+        }
+    }
 }
 
 /// A file that goes with a message of the user.
@@ -546,7 +560,7 @@ mod tests {
         let items = vec![
             Item::user("hi"),
             tool("a", ToolKind::Command, "ls"),
-            Item::Notice(Notice::Failed { text: "no".into() }),
+            Item::Notice(Notice::failed("no".into())),
             Item::TurnEnd {
                 seconds: 1,
                 changes: None,

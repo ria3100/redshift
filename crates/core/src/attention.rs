@@ -176,6 +176,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::agent::AgentId;
     use crate::queue::Queued;
     use crate::workspace::Place;
 
@@ -189,7 +190,7 @@ mod tests {
         let project = workspace.add_project(Path::new("/shop"));
         for (time, title) in (0..).zip(titles.iter().rev()) {
             let id = workspace
-                .new_session(&project, None, Place::Folder, time)
+                .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, time)
                 .unwrap();
             let session = workspace.session_mut(&id).unwrap();
             session.title = (*title).into();

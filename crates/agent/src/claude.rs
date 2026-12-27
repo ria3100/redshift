@@ -23,10 +23,12 @@ use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
+use crate::health::version;
 use crate::mcp::{self, REMEMBER_TOOL};
 use crate::{
-    Abilities, Agent, Answer, Approval, Choice, Command, Connection, Denial, Event, Host, Image,
-    Inquiry, Launch, Model, Output, Program, Question, Reply, Scope, Start, Trouble, TurnEnd,
+    Abilities, Agent, Answer, Approval, Ask, Choice, Command, Connection, Denial, Event, Guide,
+    Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply, Scope, Standing,
+    Start, Trouble, TurnEnd,
 };
 
 /// `--model` aliases, which always resolve to the latest version, and their names.
@@ -46,6 +48,10 @@ const NAMING: &str = "You name coding sessions. Reply with exactly two lines for
 /// Commands that do something only in a terminal, and `clear`, which would begin a conversation
 /// unknown to the app.
 const NOT_OFFERED: &[&str] = &["clear", "color", "doctor", "focus", "reload-plugins"];
+
+/// From this version on, asking who is signed in leaves the sign-in as it is: earlier ones could lose
+/// it or leave a lock behind. Before 2.1.41 the words would be a message to the agent.
+const TELLS_SIGN_IN: [u64; 3] = [2, 1, 325];
 
 /// The tool that asks the user.
 const ASK: &str = "AskUserQuestion";
@@ -93,6 +99,40 @@ impl Agent for ClaudeCode {
             name: name.to_owned(),
         });
         Some(models.to_vec())
+    }
+
+    fn health(&self, ask: &mut Ask<'_>) -> Health {
+        let Some((version, numbers)) = version(ask) else {
+            return Health {
+                version: None,
+                standing: Standing::Unclear,
+            };
+        };
+        let answered = (numbers >= TELLS_SIGN_IN)
+            .then(|| ask(&["auth", "status", "--json"]))
+            .flatten();
+        // The rest of the answer is about the user and goes no further.
+        let signed_in = answered.and_then(|answered| {
+            let answer: Value = serde_json::from_str(&answered.said).ok()?;
+            answer["loggedIn"].as_bool()
+        });
+        Health {
+            version: Some(version),
+            standing: match signed_in {
+                Some(true) => Standing::Usable,
+                Some(false) => Standing::SignedOut,
+                None => Standing::Unclear,
+            },
+        }
+    }
+
+    fn guide(&self) -> Guide {
+        Guide {
+            install: "curl -fsSL https://claude.ai/install.sh | bash",
+            update: "claude update",
+            sign_in: "claude auth login",
+            page: "https://code.claude.com/docs/en/setup",
+        }
     }
 
     fn mention(&self, path: &str) -> String {
@@ -144,6 +184,7 @@ impl Agent for ClaudeCode {
         let mut reason = String::new();
         for event in heard {
             match event {
+                Event::Broken(trouble) => return Err(trouble.clone()),
                 // It answers only when it has the conversation.
                 Event::Commands(_) => return Ok(None),
                 Event::TurnEnded {
@@ -567,7 +608,15 @@ impl Connection for Claude {
                 output.events.extend(commands(&response["commands"]));
             }
             "stream_event" if !inside => self.stream(&message["event"], &mut output),
-            "assistant" if !inside => self.assistant(&message["message"], &mut output),
+            "assistant" if !inside => {
+                // It names a command of its own, which there is not here.
+                if message["api_error"] != "no_credential" {
+                    self.assistant(&message["message"], &mut output);
+                }
+                if message["error"] == "authentication_failed" {
+                    output.events.push(Event::Broken(Trouble::SignedOut));
+                }
+            }
             "user" if !inside => {
                 for block in blocks(&message["message"]) {
                     if block["type"] == "tool_result"
@@ -721,6 +770,8 @@ fn failure(message: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Answered;
+    use crate::health::tests::program;
     use redshift_core::timeline::ToolKind;
 
     use crate::BotLaunch;
@@ -1107,6 +1158,65 @@ mod tests {
         claude.handle(&question_line());
         let output = claude.handle(r#"{"type":"control_cancel_request","request_id":"q"}"#);
         assert_eq!(output.events, [Event::Withdrawn { id: "q".into() }]);
+    }
+
+    #[test]
+    fn the_sign_in_is_asked_only_where_that_is_safe() {
+        let standing =
+            |answers: &[(&str, bool, &str)]| ClaudeCode.health(&mut program(answers)).standing;
+        let new = ("--version", true, "2.1.358 (Claude Code)\n");
+        let says = |success, text| standing(&[new, ("auth status --json", success, text)]);
+        let signed_in = r#"{"loggedIn":true,"email":"someone@example.com"}"#;
+        assert_eq!(says(true, signed_in), Standing::Usable);
+        assert_eq!(says(true, "Signed in"), Standing::Unclear);
+        assert_eq!(standing(&[new]), Standing::Unclear, "it did not answer");
+        let mut asked = Vec::new();
+        let health = ClaudeCode.health(&mut |arguments| {
+            asked.push(arguments.join(" "));
+            Some(Answered {
+                success: true,
+                said: "2.1.324 (Claude Code)".into(),
+                complained: String::new(),
+            })
+        });
+        assert_eq!(health.standing, Standing::Unclear);
+        assert_eq!(asked, ["--version"], "an older one could lose the sign-in");
+        // It fails without a sign-in, but says so in its output.
+        let health = ClaudeCode.health(&mut |arguments| {
+            let is_version = arguments == ["--version"];
+            let said = if is_version {
+                "2.1.358"
+            } else {
+                r#"{"loggedIn":false}"#
+            };
+            Some(Answered {
+                success: is_version,
+                said: said.into(),
+                complained: String::new(),
+            })
+        });
+        assert_eq!(health.standing, Standing::SignedOut);
+    }
+
+    #[test]
+    fn a_missing_sign_in_is_no_answer() {
+        let mut claude = Claude::default();
+        let said = |api: &str| {
+            json!({
+                "type": "assistant", "error": "authentication_failed", "api_error": api,
+                "message": { "content": [{ "type": "text", "text": "Please run /login" }] },
+            })
+            .to_string()
+        };
+        let broken = Event::Broken(Trouble::SignedOut);
+        let events = claude.handle(&said("no_credential")).events;
+        assert_eq!(events, std::slice::from_ref(&broken));
+        let events = claude.handle(&said("expired")).events;
+        assert_eq!(
+            events.first(),
+            Some(&Event::Text("Please run /login".into()))
+        );
+        assert_eq!(events.last(), Some(&broken));
     }
 
     #[test]

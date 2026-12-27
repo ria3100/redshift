@@ -25,14 +25,14 @@ pub(crate) enum Report {
     Line(String),
     /// An answer is due that the connection awaits.
     Overdue(u64),
+    /// Its program was not found.
+    Missing,
     /// It ended, or never started; why, as far as is known.
     Exited(String),
 }
 
 pub(crate) struct Spawn {
     pub(crate) session: String,
-    /// The name of the agent.
-    pub(crate) agent: &'static str,
     pub(crate) program: Program,
     pub(crate) arguments: Vec<String>,
     pub(crate) folder: PathBuf,
@@ -66,8 +66,8 @@ impl Process {
         let thread = std::thread::Builder::new()
             .name("agent-process".into())
             .spawn(move || {
-                let reason = run(&spawn, &theirs, &report);
-                on_main(move || report(Report::Exited(reason)));
+                let end = run(&spawn, &theirs, &report);
+                on_main(move || report(end));
             })?;
         Ok(Self {
             lines: None,
@@ -139,25 +139,21 @@ fn terminate(child: &Child) {
     }
 }
 
-/// Runs the process to its end and returns why it ended.
+/// Runs the process to its end and returns how it ended.
 fn run(
     spawn: &Spawn,
     shared: &Mutex<Shared>,
     report: &(impl Fn(Report) + Clone + Send + 'static),
-) -> String {
+) -> Report {
     crate::leftovers::wait();
     if !spawn.folder.is_dir() {
-        return tr!(
+        return Report::Exited(tr!(
             "agent-no-folder",
             folder = spawn.folder.display().to_string()
-        );
+        ));
     }
     let Some(mut command) = command_of(&spawn.program) else {
-        return tr!(
-            "agent-not-found",
-            program = spawn.program.name,
-            agent = spawn.agent
-        );
+        return Report::Missing;
     };
     let stderr = std::fs::File::create(&spawn.log).map_or_else(|_| Stdio::null(), Stdio::from);
     command
@@ -168,7 +164,7 @@ fn run(
         .stderr(stderr);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return error.to_string(),
+        Err(error) => return Report::Exited(error.to_string()),
     };
     let kept = crate::leftovers::keep(&spawn.session, child.id());
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
@@ -195,11 +191,11 @@ fn run(
     let status = child.and_then(|mut child| child.wait().ok());
     drop(kept);
     let errors = error_tail(&spawn.log);
-    if errors.is_empty() {
+    Report::Exited(if errors.is_empty() {
         status.map_or_else(String::new, |status| status.to_string())
     } else {
         errors
-    }
+    })
 }
 
 pub(crate) fn error_tail(log: &Path) -> String {

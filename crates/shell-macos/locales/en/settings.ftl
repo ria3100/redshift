@@ -1,0 +1,12 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+settings-title = Settings
+settings-agents = Agents
+settings-new-projects = New Projects
+settings-default-agent = Default agent
+settings-default-agent-detail = Begins in a project without sessions. Later sessions follow the latest one.
+settings-watch = Pull Requests
+settings-auto-push = Push fixes automatically
+settings-auto-push-detail = For watches you begin from now on: what the agent commits goes to GitHub without asking you. Each watch can be changed on its own.

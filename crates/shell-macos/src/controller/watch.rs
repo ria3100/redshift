@@ -134,8 +134,9 @@ impl State {
                 };
                 if !on {
                     entry.watch = None;
-                } else if new.is_some() {
-                    entry.watch = new;
+                } else if let Some(mut new) = new {
+                    new.auto_push = self.agents.settings.auto_push;
+                    entry.watch = Some(new);
                 } else {
                     return;
                 }

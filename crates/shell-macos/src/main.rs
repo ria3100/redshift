@@ -12,6 +12,7 @@ mod app;
 mod attach;
 mod bots;
 mod changes;
+mod check;
 mod cocoa;
 mod controller;
 mod debug;

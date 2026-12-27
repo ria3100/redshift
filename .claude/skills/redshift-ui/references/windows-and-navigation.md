@@ -75,7 +75,15 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the folder and where not. No key equivalents; no input for its first 0.6 s.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, who
-  works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder.
+  works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,
+  and who works is a menu of the agents. One that needs setup is off in it, with the reason under its name; the last item opens the settings.
+  If the chosen agent needs setup, its name has the orange warning triangle. A model the agent no longer lists shows its ID.
+- When the row below does not fit, the names of the place and the approval mode go (VoiceOver still reads them) and a branch is cut in
+  its middle; if that is not enough, agent, model and thinking get a line of their own.
+- A turn that failed because its agent is missing, too old or signed out has a button that opens the settings with the
+  commands for that agent showing.
+- **No projects yet**: the page has the button that adds one, and under it the agents as in the settings. The commands show at once
+  only if no agent can be used. Nothing there keeps the user from adding a project.
 - Comments on changes show in the composer as one chip with their number, which opens the panel; they can be sent
   without text.
 - The end of a turn has a button with what it changed ("2 files changed +5 −1"), which shows it in the panel.
@@ -151,3 +159,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
   after what is written there. It never sends.
 - Without a run it says what will show here.
+
+## 6. Settings (`Settings.swift`, `Agents.swift`)
+
+- A window of its own (⌘,), 560pt wide and high at first, with one page of three `FormSection`s: the agents, the agent of
+  new projects, and whether new watches push by themselves. Every change applies at once.
+- **An agent** (`AgentRow`) has a symbol and a word for its state (never the color alone), its version, and a button that checks
+  again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
+  The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.

@@ -40,12 +40,16 @@ const CHAT_MIN_WIDTH: f64 = 400.0;
 const PANEL_WIDTH: f64 = 480.0;
 const PANEL_MIN_WIDTH: f64 = 320.0;
 
+const SETTINGS_SIZE: NSSize = NSSize::new(560.0, 560.0);
+const SETTINGS_MIN_SIZE: NSSize = NSSize::new(420.0, 320.0);
+
 /// Under these names macOS remembers the window's frame and the sidebar's width.
 const WINDOW_AUTOSAVE: &str = "main";
 const SPLIT_AUTOSAVE: &str = "main-columns";
 
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
+    static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
 }
 
 struct MainWindow {
@@ -154,6 +158,11 @@ define_class!(
         #[unsafe(method(displayOptionsDidChange:))]
         fn display_options_did_change(&self, _notification: &NSNotification) {
             refresh_window_glass();
+        }
+
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, _sender: Option<&AnyObject>) {
+            controller::perform(Action::OpenSettings { agent: None });
         }
 
         #[unsafe(method(newSession:))]
@@ -600,6 +609,55 @@ fn show_window() {
             }
         }
     });
+}
+
+/// Makes the settings window the first time.
+pub(crate) fn show_settings() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let window = SETTINGS.with(|settings| {
+        if settings.get().is_none()
+            && let Some(window) = make_settings_window(mtm)
+        {
+            let _ = settings.set(window);
+        }
+        settings.get().cloned()
+    });
+    if let Some(window) = window {
+        if crate::debug::reads_actions() {
+            window.orderBack(None);
+        } else {
+            window.makeKeyAndOrderFront(None);
+        }
+    }
+}
+
+fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
+    let content = controller::make_settings()?;
+    let style = NSWindowStyleMask::Titled
+        | NSWindowStyleMask::Closable
+        | NSWindowStyleMask::Miniaturizable
+        | NSWindowStyleMask::Resizable;
+    // SAFETY: NSWindow's designated initializer; the window is kept in `SETTINGS`.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            NSRect::new(NSPoint::ZERO, SETTINGS_SIZE),
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    keep_when_closed(&window);
+    window.setTitle(&NSString::from_str(&tr!("settings-title")));
+    let root = NSView::new(mtm);
+    content.setTranslatesAutoresizingMaskIntoConstraints(true);
+    window.setContentView(Some(&root));
+    fill(&root, &content);
+    window.setContentMinSize(SETTINGS_MIN_SIZE);
+    window.center();
+    Some(window)
 }
 
 /// The user can see the window.

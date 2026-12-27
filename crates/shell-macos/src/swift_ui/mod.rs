@@ -170,6 +170,11 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
+        pub(super) fn redshift_ui_settings_view(
+            view: u64,
+            json: *const u8,
+            len: usize,
+        ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize);
     }
 }
@@ -255,6 +260,14 @@ pub(crate) fn make_output_view(
     handler: impl Fn(Action) + 'static,
 ) -> Option<SwiftView> {
     make_view(snapshot, handler, ffi::redshift_ui_output_view)
+}
+
+/// The content of the settings window; its actions go to `handler`.
+pub(crate) fn make_settings_view(
+    snapshot: &contract::SettingsSnapshot,
+    handler: impl Fn(Action) + 'static,
+) -> Option<SwiftView> {
+    make_view(snapshot, handler, ffi::redshift_ui_settings_view)
 }
 
 /// `constructor` takes a view ID and a JSON snapshot.

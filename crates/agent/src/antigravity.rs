@@ -17,11 +17,19 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::acp::{Acp, Call, Dialect};
-use crate::{Abilities, Agent, Denial, Event, Host, Launch, Model, Program, Start, Trouble};
+use crate::health::{listed, numbers, version};
+use crate::{
+    Abilities, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers, Program,
+    Standing, Start, Trouble,
+};
 
 /// Earlier ones have not been tried.
 const OLDEST: [u64; 3] = [1, 6, 4];
 const OLDEST_NAME: &str = "1.6.4";
+
+/// How `agy login --status` begins to say that nobody is. It fails in the same way when it could not
+/// find out.
+const SIGNED_OUT: &str = "Error: not signed in";
 
 pub(crate) struct Antigravity;
 
@@ -53,6 +61,51 @@ impl Agent for Antigravity {
 
     fn models(&self) -> Option<Vec<Model>> {
         None
+    }
+
+    /// An older one is asked nothing more: what it makes of the command is not known.
+    fn health(&self, ask: &mut Ask<'_>) -> Health {
+        let Some((version, numbers)) = version(ask) else {
+            return Health {
+                version: None,
+                standing: Standing::Unclear,
+            };
+        };
+        let standing = if numbers < OLDEST {
+            Standing::TooOld {
+                needed: OLDEST_NAME,
+            }
+        } else {
+            match ask(&["login", "--status"]) {
+                Some(answered) if answered.success => Standing::Usable,
+                Some(answered)
+                    if [&answered.said, &answered.complained]
+                        .iter()
+                        .any(|text| text.trim_start().starts_with(SIGNED_OUT)) =>
+                {
+                    Standing::SignedOut
+                }
+                _ => Standing::Unclear,
+            }
+        };
+        Health {
+            version: Some(version),
+            standing,
+        }
+    }
+
+    fn offers(&self, ask: &mut Ask<'_>) -> Option<Offers> {
+        let answered = ask(&["models"]).filter(|answered| answered.success)?;
+        listed(&answered.said)
+    }
+
+    fn guide(&self) -> Guide {
+        Guide {
+            install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            update: "agy update",
+            sign_in: "agy login",
+            page: "https://antigravity.google/docs/getting-started?tab=cli",
+        }
     }
 
     fn mention(&self, path: &str) -> String {
@@ -164,17 +217,10 @@ impl Dialect for Antigravity {
     }
 }
 
-/// Of a version such as `1.6.4` or `1.7.0-beta`.
-fn numbers(version: &str) -> Option<[u64; 3]> {
-    let version = version.split(['-', '+']).next()?;
-    let mut parts = version.split('.').map(|part| part.parse().ok());
-    let numbers = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(numbers)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::health::tests::program;
 
     #[test]
     fn an_older_version_is_not_worked_with() {
@@ -189,6 +235,23 @@ mod tests {
             assert!(old(json!(version)), "{version}");
         }
         assert!(old(Value::Null), "it does not say");
+    }
+
+    #[test]
+    fn what_is_not_certain_is_unclear() {
+        let standing =
+            |answers: &[(&str, bool, &str)]| Antigravity.health(&mut program(answers)).standing;
+        let new = ("--version", true, "1.6.4\n");
+        let says = |success, text| standing(&[new, ("login --status", success, text)]);
+        assert_eq!(says(true, "Signed in as someone."), Standing::Usable);
+        let out = "Error: not signed in; run 'antigravity login' to sign in\n";
+        assert_eq!(says(false, out), Standing::SignedOut);
+        assert_eq!(says(false, "Error: no network"), Standing::Unclear);
+        assert_eq!(standing(&[new]), Standing::Unclear, "it did not answer");
+        assert_eq!(standing(&[]), Standing::Unclear);
+        let old = [("--version", true, "1.5.9"), ("login --status", true, "")];
+        let needed = OLDEST_NAME;
+        assert_eq!(standing(&old), Standing::TooOld { needed });
     }
 
     #[test]

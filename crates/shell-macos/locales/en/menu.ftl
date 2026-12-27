@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 menu-about = About { $app }
+menu-settings = Settings…
 menu-hide = Hide { $app }
 menu-hide-others = Hide Others
 menu-show-all = Show All

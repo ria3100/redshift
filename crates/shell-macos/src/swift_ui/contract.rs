@@ -333,6 +333,35 @@ contract! {
         selected: Option<String>,
     }
 
+    struct AgentItem {
+        id: String,
+        name: String,
+        state: AgentState,
+        version: Option<String>,
+        /// The oldest version that can be used, if this one is older.
+        needed: Option<String>,
+        /// It is being looked at.
+        is_checked: bool,
+        /// What the user runs in a terminal before it can be used.
+        steps: Vec<SetupStep>,
+        /// The page with that.
+        page: String,
+    }
+
+    struct SetupStep {
+        kind: SetupKind,
+        command: String,
+    }
+
+    struct SettingsSnapshot {
+        agents: Vec<AgentItem>,
+        default_agent: String,
+        /// New watches push by themselves.
+        auto_push: bool,
+        /// The agent whose steps are shown at once.
+        guides: Option<String>,
+    }
+
     struct ModelItem {
         id: String,
         name: String,
@@ -401,6 +430,9 @@ contract! {
         /// The session has not begun, so the user can still choose the place.
         can_choose_place: bool,
         agent: String,
+        agent_id: String,
+        /// Nothing was said yet, so the user can still choose the agent.
+        can_choose_agent: bool,
         /// Why nothing can be said to the agent; `None` if it can.
         cannot_go_on: Option<String>,
         bot: Option<BotItem>,
@@ -583,6 +615,7 @@ contract! {
     /// this session; `rows` follow them.
     struct ChatSnapshot {
         has_projects: bool,
+        agents: Vec<AgentItem>,
         session: Option<SessionHeader>,
         keep: u32,
         rows: Vec<ChatRow>,
@@ -743,6 +776,11 @@ contract! {
 
     enum ChecksState { None, Pending, Passed, Failed }
 
+    /// What is known about an agent.
+    enum AgentState { Unknown, Usable, Missing, TooOld, SignedOut, Unclear }
+
+    enum SetupKind { Install, Update, SignIn }
+
     enum AgentMode { Ask, AcceptEdits, Auto, Full }
 
     enum WorkKind { Command, Edit, Read, Search, Memory, Other }
@@ -758,7 +796,8 @@ contract! {
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Interrupted { id: u32 },
-        Failed { id: u32, text: String },
+        /// `agent` is the one to set up before it can go on.
+        Failed { id: u32, text: String, agent: Option<String> },
         /// `file` is the page of the bot's memory that has more, if there is more.
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
@@ -883,6 +922,8 @@ contract! {
         RemoveAttachment { session: String, path: String },
         /// Without `answers`, closes the questions.
         AnswerQuestions { session: String, inquiry: String, answers: Option<Vec<QuestionAnswer>> },
+        /// Of a session where nothing was said yet.
+        SetAgent { session: String, agent: String },
         SetModel { session: String, model: Option<String> },
         SetEffort { session: String, effort: Option<String> },
         SetMode { session: String, mode: AgentMode },
@@ -929,6 +970,11 @@ contract! {
         DeleteComments { session: String },
         NextWaiting,
         ToggleSidebar,
+        /// With what to do about `agent`.
+        OpenSettings { agent: Option<String> },
+        CheckAgent { agent: String },
+        SetDefaultAgent { agent: String },
+        SetAutoPushByDefault { on: bool },
     }
     }
 }

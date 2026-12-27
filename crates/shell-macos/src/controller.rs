@@ -8,6 +8,7 @@
 //! State is borrowed only inside [`with`]; nothing in there opens a nested event loop or calls
 //! into Swift (snapshots are queued).
 
+pub(crate) mod agents;
 pub(crate) mod attention;
 pub(crate) mod bots;
 pub(crate) mod operation;
@@ -47,6 +48,7 @@ use redshift_core::workspace::{
 };
 use redshift_git::{Destination, Known};
 
+use self::agents::Agents;
 use self::bots::Bots;
 use self::operation::Operations;
 use self::removal::Removal;
@@ -61,14 +63,15 @@ use crate::leftovers;
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
-use crate::snapshot::{self, Branches, Told};
+use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     AgentMode, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SidebarSnapshot,
-    SnoozeUntil,
+    CompletionList, Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot,
+    SidebarSnapshot, SnoozeUntil,
 };
 use crate::swift_ui::{
-    Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_sidebar_view,
+    Action, SwiftView, make_changes_view, make_chat_view, make_output_view, make_settings_view,
+    make_sidebar_view,
 };
 use crate::work::{self, Preparation, Prepared, Preparing};
 
@@ -229,8 +232,7 @@ struct State {
     branches: Branches,
     /// The commands of an agent in a project; empty while they are asked for.
     commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
-    /// What agents without fixed models have told.
-    told: Told,
+    agents: Agents,
     next_serial: u64,
     sidebar_shown: bool,
     bots: Bots,
@@ -247,6 +249,7 @@ struct State {
     operations: Operations,
     removals: Vec<Removal>,
     screens: Option<Screens>,
+    settings: Option<SettingsScreen>,
 }
 
 struct Screens {
@@ -257,6 +260,12 @@ struct Screens {
     sent_sidebar: SidebarSnapshot,
     /// With all rows.
     sent_chat: ChatSnapshot,
+}
+
+/// The settings, once they were opened.
+struct SettingsScreen {
+    view: SwiftView,
+    sent: SettingsSnapshot,
 }
 
 thread_local! {
@@ -301,6 +310,10 @@ pub(crate) fn load() {
         tell_later(tr!("bots-move-failed-title"), problem.text());
     }
     for session in &mut workspace.sessions {
+        // Saved by a version that did not know the session's agent.
+        if session.conversation.is_none() && !session.started {
+            session.conversation = session.agent.new_conversation();
+        }
         let rewind = store.load_rewind(&session.id);
         if let Err(error) = &rewind {
             eprintln!("redshift: could not read an undo: {error}");
@@ -312,13 +325,14 @@ pub(crate) fn load() {
             watch.restore();
         }
     }
+    let agents = Agents::load(&store);
     let mut state = State {
         store,
         workspace,
         lives: HashMap::new(),
         branches: Branches::new(),
         commands: HashMap::new(),
-        told: Told::default(),
+        agents,
         next_serial: 0,
         sidebar_shown: true,
         bots: Bots::new(read_all(&home)),
@@ -331,6 +345,7 @@ pub(crate) fn load() {
         operations: Operations::default(),
         removals: Vec::new(),
         screens: None,
+        settings: None,
     };
     state.end_snoozes();
     if let Some(selected) = state.workspace.selected.clone() {
@@ -338,6 +353,7 @@ pub(crate) fn load() {
     }
     state.read_branches();
     state.read_bots();
+    state.check_agents();
     STATE.set(Some(state));
     watch_pull();
     watch::start();
@@ -439,6 +455,18 @@ pub(crate) fn make_screens() -> Option<Columns> {
     .flatten()
 }
 
+/// Makes the content of the settings window.
+pub(crate) fn make_settings() -> Option<Retained<NSView>> {
+    with(|state| {
+        let sent = snapshot::settings(&state.agents);
+        let view = make_settings_view(&sent, perform)?;
+        let content = view.view.clone();
+        state.settings = Some(SettingsScreen { view, sent });
+        Some(content)
+    })
+    .flatten()
+}
+
 /// The window can be seen again, or an alert over it closed.
 pub(crate) fn window_came_forward() {
     // Not within what brought it forward, which may hold the state.
@@ -456,6 +484,7 @@ pub(crate) fn activated() {
         state.read_branches();
         state.read_changes();
         state.read_bots();
+        state.check_agents_to_set_up();
         if let Some(selected) = state.workspace.selected.clone() {
             state.publish_of = Some(selected.clone());
             state.read_publish(&selected);
@@ -512,6 +541,7 @@ pub(crate) fn shut_down() {
     }
     leftovers::close();
     crate::rewind::settle();
+    crate::check::end_all();
     with(|state| {
         let ids: Vec<String> = state.lives.keys().cloned().collect();
         for id in ids {
@@ -582,12 +612,6 @@ pub(crate) fn others_wait() -> bool {
     with(|state| state.next_waiting().is_some()).unwrap_or_default()
 }
 
-/// Gives a session that has not begun another agent. Only [`crate::debug`] can ask for it.
-pub(crate) fn set_agent(session: &str, agent: AgentId) {
-    with(|state| state.set_agent(session, agent));
-    refresh_soon();
-}
-
 /// Runs an action from a screen or a menu.
 pub(crate) fn perform(action: Action) {
     match action {
@@ -637,6 +661,13 @@ pub(crate) fn perform(action: Action) {
         }
         Action::OpenRemark { session, remark } => watch::open_remark(&session, &remark),
         Action::ToggleSidebar => crate::app::toggle_sidebar(),
+        Action::OpenSettings { agent } => {
+            with(|state| {
+                state.agents.guides = agent.map(AgentId::from);
+                state.check_agents();
+            });
+            crate::app::show_settings();
+        }
         Action::ToggleChanges => crate::app::toggle_changes(),
         Action::ShowChanges { scope } => {
             with(|state| {
@@ -814,6 +845,10 @@ impl State {
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
             | Action::ResumeQueue { .. }) => self.compose(action),
+            action @ (Action::SetAgent { .. }
+            | Action::CheckAgent { .. }
+            | Action::SetDefaultAgent { .. }
+            | Action::SetAutoPushByDefault { .. }) => self.perform_agents(action),
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),
@@ -1018,7 +1053,9 @@ impl State {
             .map(str::to_owned)
             .or_else(|| self.workspace.current_project().map(|p| p.id.clone()));
         if let Some(project) = project {
-            self.workspace.new_session(&project, worker, place, now());
+            let agent = self.agents.first();
+            self.workspace
+                .new_session(&project, worker, place, &agent, now());
             self.open_selected();
         }
     }
@@ -1507,27 +1544,6 @@ impl State {
         Some((entry.agent.clone(), project.path.clone()))
     }
 
-    fn set_agent(&mut self, session: &str, agent: AgentId) {
-        if self
-            .lives
-            .get(session)
-            .is_some_and(|live| !live.timeline.is_empty())
-        {
-            return;
-        }
-        if let Some(entry) = self
-            .workspace
-            .session_mut(session)
-            .filter(|entry| !entry.started)
-        {
-            entry.conversation = agent.new_conversation();
-            entry.agent = agent;
-            entry.model = None;
-            entry.effort = None;
-            self.save_workspace();
-        }
-    }
-
     /// The agent takes it into account at once when it works. What waits for approval is denied, and
     /// questions are closed.
     fn say_as_user(&mut self, session: &str, text: String, attachments: Vec<Attachment>) {
@@ -1598,9 +1614,7 @@ impl State {
         match said {
             Ok(()) => {}
             Err(error) => {
-                let notice = Notice::Failed {
-                    text: error.to_string(),
-                };
+                let notice = Notice::failed(error.to_string());
                 self.end_turn(session, Some(notice), Some(Outcome::Failed));
             }
         }
@@ -1628,9 +1642,7 @@ impl State {
                 }));
             }
             Err(error) => {
-                let notice = Notice::Failed {
-                    text: error.to_string(),
-                };
+                let notice = Notice::failed(error.to_string());
                 self.end_turn(session, Some(notice), Some(Outcome::Failed));
             }
         }
@@ -1708,11 +1720,7 @@ impl State {
             self.save_workspace();
         }
         if let Some(text) = prepared.problem {
-            self.end_turn(
-                session,
-                Some(Notice::Failed { text }),
-                Some(Outcome::Failed),
-            );
+            self.end_turn(session, Some(Notice::failed(text)), Some(Outcome::Failed));
         } else {
             self.mark(session, prepared.moment);
             self.turn_begins(session);
@@ -1846,17 +1854,16 @@ impl State {
                     self.happened(session, event);
                 }
             }
-            Heard::Gone(reason) => self.lose_agent(session, reason),
+            Heard::Gone(reason) => self.lose_agent(session, Notice::failed(reason)),
         }
     }
 
-    fn lose_agent(&mut self, session: &str, reason: String) {
+    fn lose_agent(&mut self, session: &str, notice: Notice) {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
         live.agent = None;
         if live.activity() != Activity::Idle {
-            let notice = Notice::Failed { text: reason };
             self.end_turn(session, Some(notice), Some(Outcome::Failed));
         }
     }
@@ -1865,15 +1872,27 @@ impl State {
         let Some(agent) = self.agent_of(session) else {
             return;
         };
-        let text = explain(agent, trouble);
+        let notice = Notice::Failed {
+            text: explain(agent, trouble),
+            needs_setup: matches!(
+                trouble,
+                Trouble::Missing | Trouble::TooOld { .. } | Trouble::SignedOut
+            ),
+        };
+        if let Notice::Failed {
+            needs_setup: true, ..
+        } = notice
+            && let Some(id) = self.workspace.session(session).map(|e| e.agent.clone())
+        {
+            self.check_agent(&id);
+        }
         if let Some(live) = self.lives.get_mut(session)
             && live.activity() == Activity::Idle
         {
-            let notice = Notice::Failed { text: text.clone() };
-            live.timeline.push(Item::Notice(notice));
+            live.timeline.push(Item::Notice(notice.clone()));
             self.save_items(session);
         }
-        self.lose_agent(session, text);
+        self.lose_agent(session, notice);
     }
 
     /// The agent's title takes the place of the first message's, and of no other.
@@ -1914,13 +1933,16 @@ impl State {
             }
             Event::Models(models) => {
                 if let Some(entry) = self.workspace.session(session) {
-                    self.told.models.insert(entry.agent.clone(), models);
+                    let agent = entry.agent.clone();
+                    self.change_offers(agent, |offers| offers.models = models);
                 }
             }
             Event::Efforts(efforts) => {
                 if let Some(entry) = self.workspace.session(session) {
-                    let key = (entry.agent.clone(), entry.model.clone());
-                    self.told.efforts.insert(key, efforts);
+                    let (agent, model) = (entry.agent.clone(), entry.model.clone());
+                    self.change_offers(agent, |offers| {
+                        offers.set_efforts(model.as_deref(), efforts);
+                    });
                 }
             }
             Event::Titled(title) => self.titled(session, &title),
@@ -1986,7 +2008,7 @@ impl State {
                 let (notice, outcome) = match how {
                     TurnEnd::Done => (None, Some(Outcome::Done)),
                     TurnEnd::Interrupted => (Some(Notice::Interrupted), None),
-                    TurnEnd::Failed(text) => (Some(Notice::Failed { text }), Some(Outcome::Failed)),
+                    TurnEnd::Failed(text) => (Some(Notice::failed(text)), Some(Outcome::Failed)),
                 };
                 self.end_turn(session, notice, outcome);
             }
@@ -2216,7 +2238,7 @@ impl State {
             &self.lives,
             &self.branches,
             &self.bots,
-            &self.told,
+            &self.agents,
             &self.watching,
             Panels {
                 sidebar: self.sidebar_shown,
@@ -2248,6 +2270,13 @@ impl State {
         // Compared by a mark, not by value: they can be large.
         let changes = std::mem::take(&mut self.changes_differ).then(|| self.changes());
         let output = self.new_output();
+        if let Some(settings) = &mut self.settings {
+            let new = snapshot::settings(&self.agents);
+            if new != settings.sent {
+                settings.view.update(&new);
+                settings.sent = new;
+            }
+        }
         let Some(screens) = &mut self.screens else {
             return;
         };
@@ -2282,6 +2311,7 @@ fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
         redo: new.redo.clone(),
         unfinished: new.unfinished.clone(),
         has_projects: new.has_projects,
+        agents: new.agents.clone(),
         session: new.session.clone(),
         queue: new.queue.clone(),
         approvals: new.approvals.clone(),
@@ -2360,6 +2390,7 @@ mod tests {
     fn chat(rows: &[&str]) -> ChatSnapshot {
         ChatSnapshot {
             has_projects: true,
+            agents: Vec::new(),
             session: None,
             keep: 0,
             rows: rows

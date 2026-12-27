@@ -10,13 +10,15 @@
 mod acp;
 mod antigravity;
 mod claude;
+mod health;
 mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use health::{Answered, Ask, Guide, Health, Standing};
 pub use mcp::{ARGUMENT as MEMORY_ARGUMENT, Memo, hand_over};
-use redshift_core::agent::AgentId;
+pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
 use redshift_core::timeline::ToolKind;
@@ -41,6 +43,18 @@ pub trait Agent: Sync {
 
     /// The models to choose from. `None` if the agent tells them ([`Event::Models`]).
     fn models(&self) -> Option<Vec<Model>>;
+
+    /// Finds out whether the program can be used, with what it says about itself. That begins no
+    /// conversation, uses no model and leaves the sign-in as it is.
+    fn health(&self, ask: &mut Ask<'_>) -> Health;
+
+    /// What it offers to choose, asked in the same way. `None` if it did not say, or has nothing
+    /// that is not known already.
+    fn offers(&self, _ask: &mut Ask<'_>) -> Option<Offers> {
+        None
+    }
+
+    fn guide(&self) -> Guide;
 
     /// How a message names a file, so that the agent reads it.
     fn mention(&self, path: &str) -> String;
@@ -231,10 +245,11 @@ pub struct Output {
     pub send: Vec<String>,
 }
 
-/// A model to choose; `id` is what the agent is given, `name` a proper name.
 /// Why an agent cannot be talked to any more. Its process is of no use then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trouble {
+    /// Its program was not found.
+    Missing,
     TooOld {
         found: Option<String>,
         needed: &'static str,
@@ -242,25 +257,14 @@ pub enum Trouble {
     /// The user has to sign in with the agent's own program.
     SignedOut,
     NoAnswer,
+    /// It does not have the chosen model any more.
+    NoModel(String),
     /// In the agent's words.
     Refused(String),
     /// The bot changed this file of its own without asking.
     EditedBot(String),
     /// In the automatic mode the bot could change its own files, as they are in the same folder.
     AutoWithBot,
-}
-
-/// How much an agent thinks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Effort {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Model {
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
