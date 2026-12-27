@@ -3,8 +3,8 @@
 ## 1. The window
 
 - One window (`app.rs`). One piece of Liquid Glass (`window_glass.rs`) lies behind everything and shows what is behind the
-  window. It reaches 8pt past the window, so that no line of light shows at the edge. The sidebar and the top bars lie on
-  it without a background of their own.
+  window. It reaches 100pt past the window and has a corner radius of 300pt, so that no line of light shows at the edge
+  and no diagonal one in the corners. The sidebar and the top bars lie on it without a background of their own.
 - The chat is a panel on the glass: `.panel()` (`Panel.swift`: a dense layer of the window color), panel radius, 8pt from the window's right and bottom edges, and
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
   divider is clear and only drags.

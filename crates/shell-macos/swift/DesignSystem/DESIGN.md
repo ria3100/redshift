@@ -167,7 +167,9 @@ Use the system's glass (`glassEffect`, `GlassEffectContainer`); do not imitate i
 
 ### The window's glass
 
-- One piece per window, square, at the very back of a clear window. It reaches a little past the window, so that the light on its edge draws no line around it. Never a second piece for a part of the frame, so that no seam shows and glass never lies on glass.
+- One piece per window, at the very back of a clear window. It reaches well past the window (100), so that neither the light on its edge nor its round corners show.
+- Its corner radius is large (300). Active glass spreads the light and dark behind it inward from its nearest edge, about that deep; with small corners that turns at once along each corner's bisector, which shows as a diagonal line in the frame.
+- Never a second piece for a part of the frame, so that no seam shows and glass never lies on glass.
 - The app keeps its style and color in one place (in Redshift at the top of `src/window_glass.rs`). The color is a layer right under the glass, not the glass's `tintColor`, which turns against the theme in an inactive window: lighter in dark, darker in light.
 - The layer has no color in either theme, active or not, so the glass shows as much as it can of what is behind the window. Text keeps its contrast by its own color, not by a denser frame.
 - What covers the frame hides what it covers, since it has no background to cover it with.

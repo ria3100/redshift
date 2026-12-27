@@ -45,9 +45,13 @@ const PANEL_ACTIVE: f64 = 0.9;
 /// The same in an inactive window.
 const PANEL_INACTIVE: f64 = 0.87;
 
-/// How far the glass reaches past the window, in points, so that the light on its edge is not a
-/// line around the window.
-const OVERHANG: f64 = 8.0;
+/// The corner radius of the glass, in points. Active glass spreads what is behind it inward from
+/// its nearest edge, about this deep; with small corners that turns at once where two edges are
+/// equally near, which shows as a diagonal line.
+const RADIUS: f64 = 300.0;
+/// How far the glass reaches past the window, in points, so that neither its round corners nor the
+/// light on its edge show in the window.
+const OVERHANG: f64 = 100.0;
 
 define_class!(
     /// Fills the window behind everything else, and leaves clicks to the window's content.
@@ -84,7 +88,7 @@ impl WindowGlass {
         color.setTitlePosition(NSTitlePosition::NoTitle);
         color.setBorderWidth(0.0);
         let glass = NSGlassEffectView::new(mtm);
-        glass.setCornerRadius(0.0);
+        glass.setCornerRadius(RADIUS);
         glass.setStyle(STYLE);
         let this = Self::alloc(mtm).set_ivars(Parts { color, glass });
         // SAFETY: Calls NSView's `init`.
