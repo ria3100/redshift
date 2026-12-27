@@ -7,12 +7,15 @@
 //! any I/O: a connection only makes the messages to send and turns those that arrive into
 //! [`Event`]s, so it can be tested without a process.
 
+mod acp;
+mod antigravity;
 mod claude;
 mod mcp;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-pub use mcp::Memo;
+pub use mcp::{ARGUMENT as MEMORY_ARGUMENT, Memo, hand_over};
 use redshift_core::agent::AgentId;
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
@@ -23,6 +26,7 @@ use redshift_core::workspace::{Activity, Mode};
 pub fn agent(id: &AgentId) -> Option<&'static dyn Agent> {
     match id {
         AgentId::ClaudeCode => Some(&claude::ClaudeCode),
+        AgentId::Antigravity => Some(&antigravity::Antigravity),
         AgentId::Unknown(_) => None,
     }
 }
@@ -41,7 +45,7 @@ pub trait Agent: Sync {
     /// How a message names a file, so that the agent reads it.
     fn mention(&self, path: &str) -> String;
 
-    fn launch(&self, launch: &Launch) -> Start;
+    fn launch(&self, launch: &Launch, host: &Host) -> Start;
 
     /// Arguments of a process that reads what a session is about from its input and answers with a
     /// name for its branch and a title, a line each. It can do nothing else. `None` if there is no
@@ -52,12 +56,13 @@ pub trait Agent: Sync {
     /// they are not known before a conversation.
     fn listing(&self) -> Option<Start>;
 
-    /// A process that changes nothing and tells whether a conversation can be cut there. `None` if
-    /// that shows only when it is done.
-    fn trial(&self, cut: &Cut) -> Option<Start>;
+    /// A process that tells whether a conversation can be cut there, and leaves it as it is. `None`
+    /// if that shows only when it is done.
+    fn trial(&self, cut: &Cut, host: &Host) -> Option<Start>;
 
-    /// What such a process said: whether the conversation can be cut, or why not.
-    fn can_cut(&self, heard: &[Event]) -> Result<(), String>;
+    /// What such a process said: whether the conversation can be cut, or why not. If the trial made
+    /// the conversation to go on with, it is the ID of that.
+    fn can_cut(&self, heard: &[Event]) -> Result<Option<String>, Trouble>;
 }
 
 /// What is run, and with what around it.
@@ -68,6 +73,18 @@ pub struct Program {
     pub folders: &'static [&'static str],
     /// Variables that it must not get from this app.
     pub unset: &'static [&'static str],
+}
+
+/// What an agent has to know of where it runs.
+#[derive(Clone)]
+pub struct Host {
+    /// The session's folder.
+    pub folder: PathBuf,
+    /// This app's program. With [`MEMORY_ARGUMENT`] it hands over what a bot wants to remember.
+    pub executable: PathBuf,
+    /// The place that a full path leads to, with links and `..` followed, also of a file that is
+    /// not there yet. `None` if that is not certain.
+    pub resolve: fn(&Path) -> Option<PathBuf>,
 }
 
 /// A process to start, and the connection that talks to it.
@@ -94,6 +111,8 @@ pub struct Abilities {
     pub images: bool,
     /// The modes it can work in.
     pub modes: &'static [Mode],
+    /// Accepted edits are those that [`Scope::Edits`] means; others are still asked for.
+    pub edits_stay: bool,
     /// It takes the instructions of a bot.
     pub instructions: bool,
     /// It can add to a bot's memory ([`Event::Remember`]).
@@ -132,6 +151,8 @@ pub struct Launch {
     pub cut: Option<Cut>,
     pub mode: Mode,
     pub model: Option<String>,
+    /// How much it thinks, if the agent lets that be chosen.
+    pub effort: Option<String>,
     pub bot: Option<BotLaunch>,
 }
 
@@ -165,7 +186,7 @@ impl Launch {
 
 /// One conversation with a running agent. What it is told and hears are whole messages; how they
 /// are carried is not its concern.
-pub trait Connection {
+pub trait Connection: Send {
     /// Comes before anything else.
     fn start(&mut self) -> Output;
 
@@ -186,10 +207,20 @@ pub trait Connection {
 
     /// Answers questions, each in their order; without `answers` they stay open. Does nothing when
     /// they were answered or withdrawn before.
-    fn answer_questions(&mut self, id: &str, answers: Option<&[String]>) -> Output;
+    fn answer_questions(&mut self, id: &str, answers: Option<&[Reply]>) -> Output;
 
     /// Tells the agent what came of an [`Event::Remember`], in words for it.
-    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Output;
+    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Option<Output>;
+
+    /// What the agent should answer soon, and how soon. The number tells it from others.
+    fn awaits(&self) -> Option<(u64, Duration)> {
+        None
+    }
+
+    /// That time is over. Does nothing if the answer came.
+    fn give_up(&mut self, _awaited: u64) -> Output {
+        Output::default()
+    }
 }
 
 /// What came of something said or heard.
@@ -201,6 +232,31 @@ pub struct Output {
 }
 
 /// A model to choose; `id` is what the agent is given, `name` a proper name.
+/// Why an agent cannot be talked to any more. Its process is of no use then.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trouble {
+    TooOld {
+        found: Option<String>,
+        needed: &'static str,
+    },
+    /// The user has to sign in with the agent's own program.
+    SignedOut,
+    NoAnswer,
+    /// In the agent's words.
+    Refused(String),
+    /// The bot changed this file of its own without asking.
+    EditedBot(String),
+    /// In the automatic mode the bot could change its own files, as they are in the same folder.
+    AutoWithBot,
+}
+
+/// How much an agent thinks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effort {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Model {
     pub id: String,
@@ -216,6 +272,12 @@ pub enum Event {
     },
     /// The models to choose from, of an agent that has no fixed ones.
     Models(Vec<Model>),
+    /// How much it can think, with the model it has.
+    Efforts(Vec<Effort>),
+    /// The agent's name for the conversation.
+    Titled(String),
+    /// The connection is of no use any more, and the turn is over.
+    Broken(Trouble),
     /// What can be written as `/name`.
     Commands(Vec<Command>),
     /// The agent began to work, on a message or on its own (a background command ended).
@@ -287,7 +349,17 @@ pub struct Approval {
     /// The agent's own words for what the call does.
     pub reason: Option<String>,
     /// What [`Answer::AllowForSession`] would allow; empty when that is not offered.
-    pub session_scope: Vec<String>,
+    pub session_scope: Vec<Scope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// As the agent writes it.
+    Rule(String),
+    /// This command and no other.
+    SameCommand,
+    /// Edits in the session's folder, but not of Git's or the agent's own settings there.
+    Edits,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,17 +394,26 @@ pub struct Choice {
     pub detail: String,
 }
 
+/// How the user answers a question.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reply {
+    /// The choices taken, by index.
+    pub taken: Vec<usize>,
+    /// The user's own words; empty if there are none.
+    pub own: String,
+}
+
 impl Question {
-    /// The answer as the agent reads it: the labels of the choices taken, by index, and the user's
-    /// own words. `None` if that does not answer the question.
-    pub fn answer(&self, taken: &[usize], own: &str) -> Option<String> {
+    /// The answer in words: the labels of the choices taken and the user's own words. `None` if that
+    /// does not answer the question.
+    pub fn answer(&self, reply: &Reply) -> Option<String> {
         let mut parts = Vec::new();
         for (index, choice) in self.choices.iter().enumerate() {
-            if taken.contains(&index) {
+            if reply.taken.contains(&index) {
                 parts.push(choice.label.as_str());
             }
         }
-        let own = own.trim();
+        let own = reply.own.trim();
         if !own.is_empty() {
             parts.push(own);
         }
@@ -372,6 +453,7 @@ mod tests {
     #[test]
     fn only_known_agents_can_be_talked_to() {
         assert!(agent(&AgentId::ClaudeCode).is_some());
+        assert!(agent(&AgentId::Antigravity).is_some());
         assert!(agent(&AgentId::Unknown("Later One".into())).is_none());
     }
 
@@ -389,6 +471,7 @@ mod tests {
             cut: None,
             mode: Mode::Ask,
             model: None,
+            effort: None,
             bot,
         };
         let old = launch(Some(bot("Review", "")));

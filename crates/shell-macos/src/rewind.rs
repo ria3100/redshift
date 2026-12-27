@@ -94,7 +94,8 @@ pub(crate) struct Job {
 /// What came of it.
 pub(crate) enum Outcome {
     /// The files are there. The session is to follow.
-    Done(Box<Rewind>),
+    /// The conversation to go on with may be there already.
+    Done(Box<Rewind>, Option<String>),
     /// It would do something else than what was shown. Nothing was touched.
     Differs(Box<Plan>),
     /// Nothing was touched, or all was put back.
@@ -200,10 +201,11 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
     if !job.operations.iter().all(Run::wait) {
         return Err(refused(tr!("rewind-operation-not-stopped")));
     }
-    if let Some(cut) = &job.trial {
-        work::can_cut(job.talks_to, &folder, cut)
-            .map_err(|reason| refused(tr!("rewind-no-cut", reason = reason)))?;
-    }
+    let copy = match &job.trial {
+        Some(cut) => work::can_cut(job.talks_to, &folder, cut)
+            .map_err(|reason| refused(tr!("rewind-no-cut", reason = reason)))?,
+        None => None,
+    };
     let ready = match &job.files {
         Some(files) => {
             let plan = plan(&folder, &files.wanted, files.around).map_err(refused)?;
@@ -246,7 +248,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         .map_err(|error| refused(failed(error)))?;
 
     let (Some((plan, wanted)), Ok(git)) = (ready, git) else {
-        return Ok(Outcome::Done(Box::new(record)));
+        return Ok(Outcome::Done(Box::new(record), copy));
     };
     let reach = match plan.commits {
         Commits::Same | Commits::Back(_) => Reach::Branch,
@@ -257,7 +259,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
         git.go(&to_git(&plan.now), &to_git(wanted), reach)
     };
     let Err(failure) = went else {
-        return Ok(Outcome::Done(Box::new(record)));
+        return Ok(Outcome::Done(Box::new(record), copy));
     };
     let text = failure.error.to_string();
     if !failure.restored {

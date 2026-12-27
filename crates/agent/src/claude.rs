@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 
 use crate::mcp::{self, REMEMBER_TOOL};
 use crate::{
-    Abilities, Agent, Answer, Approval, Choice, Command, Connection, Denial, Event, Image, Inquiry,
-    Launch, Model, Output, Program, Question, Start, TurnEnd,
+    Abilities, Agent, Answer, Approval, Choice, Command, Connection, Denial, Event, Host, Image,
+    Inquiry, Launch, Model, Output, Program, Question, Reply, Scope, Start, Trouble, TurnEnd,
 };
 
 /// `--model` aliases, which always resolve to the latest version, and their names.
@@ -80,7 +80,8 @@ impl Agent for ClaudeCode {
             steering: true,
             denial: Denial::GoesOn,
             images: true,
-            modes: &[Mode::Ask, Mode::AcceptEdits, Mode::Auto, Mode::Full],
+            modes: &Mode::ALL,
+            edits_stay: false,
             instructions: true,
             memory: true,
         }
@@ -102,7 +103,7 @@ impl Agent for ClaudeCode {
         }
     }
 
-    fn launch(&self, launch: &Launch) -> Start {
+    fn launch(&self, launch: &Launch, _host: &Host) -> Start {
         Start {
             arguments: arguments(launch),
             connection: Box::new(Claude::launched(launch)),
@@ -132,19 +133,19 @@ impl Agent for ClaudeCode {
         })
     }
 
-    fn trial(&self, cut: &Cut) -> Option<Start> {
+    fn trial(&self, cut: &Cut, _host: &Host) -> Option<Start> {
         Some(Start {
             arguments: trial_arguments(cut),
             connection: Box::new(Claude::default()),
         })
     }
 
-    fn can_cut(&self, heard: &[Event]) -> Result<(), String> {
+    fn can_cut(&self, heard: &[Event]) -> Result<Option<String>, Trouble> {
         let mut reason = String::new();
         for event in heard {
             match event {
                 // It answers only when it has the conversation.
-                Event::Commands(_) => return Ok(()),
+                Event::Commands(_) => return Ok(None),
                 Event::TurnEnded {
                     how: TurnEnd::Failed(text),
                     ..
@@ -152,7 +153,7 @@ impl Agent for ClaudeCode {
                 _ => {}
             }
         }
-        Err(reason)
+        Err(Trouble::Refused(reason))
     }
 }
 
@@ -509,7 +510,7 @@ impl Connection for Claude {
         sends(respond(id, &response))
     }
 
-    fn answer_questions(&mut self, id: &str, answers: Option<&[String]>) -> Output {
+    fn answer_questions(&mut self, id: &str, answers: Option<&[Reply]>) -> Output {
         let Some((inquiry, mut input)) = self.inquiries.remove(id) else {
             return Output::default();
         };
@@ -519,7 +520,10 @@ impl Connection for Claude {
                     .questions
                     .into_iter()
                     .zip(answers)
-                    .map(|(question, answer)| (question.text, json!(answer)))
+                    .map(|(question, reply)| {
+                        let answer = question.answer(reply).unwrap_or_default();
+                        (question.text, json!(answer))
+                    })
                     .collect();
                 input["answers"] = Value::Object(answers);
                 json!({ "behavior": "allow", "updatedInput": input })
@@ -529,12 +533,12 @@ impl Connection for Claude {
         sends(respond(id, &response))
     }
 
-    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Output {
+    fn remembered(&mut self, id: &str, done: Result<&str, &str>) -> Option<Output> {
         let Some(call) = self.memos.remove(id) else {
-            return Output::default();
+            return Some(Output::default());
         };
         let message = mcp::called(&call, done);
-        sends(respond(id, &json!({ "mcp_response": message })))
+        Some(sends(respond(id, &json!({ "mcp_response": message }))))
     }
 
     fn handle(&mut self, line: &str) -> Output {
@@ -661,7 +665,7 @@ fn session_rules(suggestions: &Value) -> Vec<Value> {
 }
 
 /// The rules as Claude Code writes them, to show before allowing.
-fn scope(rules: &[Value]) -> Vec<String> {
+fn scope(rules: &[Value]) -> Vec<Scope> {
     let mut scope = Vec::new();
     for update in rules {
         match update["type"].as_str() {
@@ -688,7 +692,7 @@ fn scope(rules: &[Value]) -> Vec<String> {
             _ => {}
         }
     }
-    scope
+    scope.into_iter().map(Scope::Rule).collect()
 }
 
 fn respond(id: &str, response: &Value) -> String {
@@ -728,6 +732,7 @@ mod tests {
             cut: None,
             mode: Mode::Ask,
             model: None,
+            effort: None,
             bot: None,
         }
     }
@@ -830,9 +835,10 @@ mod tests {
     fn a_trial_answers_only_if_it_has_the_conversation() {
         let failed = ended(TurnEnd::Failed("no such message".into()));
         let can_cut = |heard: &[Event]| ClaudeCode.can_cut(heard);
-        assert_eq!(can_cut(&[Event::Commands(Vec::new())]), Ok(()));
-        assert_eq!(can_cut(&[failed]), Err("no such message".into()));
-        assert_eq!(can_cut(&[]), Err(String::new()));
+        assert_eq!(can_cut(&[Event::Commands(Vec::new())]), Ok(None));
+        let refused = |reason: &str| Err(Trouble::Refused(reason.into()));
+        assert_eq!(can_cut(&[failed]), refused("no such message"));
+        assert_eq!(can_cut(&[]), refused(""));
     }
 
     #[test]
@@ -902,12 +908,15 @@ mod tests {
         assert_eq!(output.events, [Event::Remember(memo)]);
         assert_eq!(output.send, Vec::<String>::new(), "not before it is done");
         let line = claude.remembered("r3", Err("full"));
-        let message = &reply(&line)["mcp_response"];
+        let message = &reply(&line.unwrap())["mcp_response"];
         assert_eq!(
             (&message["id"], &message["result"]["isError"]),
             (&json!(3), &json!(true))
         );
-        assert_eq!(claude.remembered("r3", Ok("again")), Output::default());
+        assert_eq!(
+            claude.remembered("r3", Ok("again")),
+            Some(Output::default())
+        );
         let mut other = Claude::default();
         assert!(!other.start().send[0].contains("sdkMcpServers"));
         assert_eq!(other.handle(&call).events, [], "only a bot can");
@@ -981,7 +990,11 @@ mod tests {
         let [Event::ApprovalRequested(approval)] = output.events.as_slice() else {
             panic!("one request: {output:?}");
         };
-        assert_eq!(approval.session_scope, ["Bash(touch a)"], "no mode change");
+        assert_eq!(
+            approval.session_scope,
+            [Scope::Rule("Bash(touch a)".into())],
+            "no mode change"
+        );
         assert_eq!(
             (approval.kind, &*approval.detail),
             (ToolKind::Command, "touch a")
@@ -1056,13 +1069,15 @@ mod tests {
         let [color, sizes] = inquiry.questions.as_slice() else {
             panic!("two questions: {inquiry:?}");
         };
-        assert_eq!(color.answer(&[], " "), None, "nothing chosen");
-        assert_eq!(color.answer(&[0, 1], ""), None, "one choice only");
-        assert_eq!(color.answer(&[7], ""), None, "no such choice");
-        let answers = [
-            color.answer(&[], " Green ").unwrap(),
-            sizes.answer(&[2, 0], "XL").unwrap(),
-        ];
+        let says = |taken: &[usize], own: &str| Reply {
+            taken: taken.to_vec(),
+            own: own.into(),
+        };
+        assert_eq!(color.answer(&says(&[], " ")), None, "nothing chosen");
+        assert_eq!(color.answer(&says(&[0, 1], "")), None, "one choice only");
+        assert_eq!(color.answer(&says(&[7], "")), None, "no such choice");
+        assert_eq!(sizes.answer(&says(&[], "")), None, "several, but not none");
+        let answers = [says(&[], " Green "), says(&[2, 0], "XL")];
         let line = claude.answer_questions("q", Some(&answers));
         let response = reply(&line);
         assert_eq!(response["behavior"], "allow");

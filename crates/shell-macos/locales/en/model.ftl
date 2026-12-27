@@ -4,3 +4,5 @@
 
 model-title = Model
 model-default = Default
+effort-title = Thinking
+effort-default = Default Thinking

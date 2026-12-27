@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::id::new_id;
 
 const CLAUDE_CODE: &str = "claudeCode";
+const ANTIGRAVITY: &str = "antigravity";
 
 /// Data that does not name an agent is of Claude Code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -17,6 +18,7 @@ const CLAUDE_CODE: &str = "claudeCode";
 pub enum AgentId {
     #[default]
     ClaudeCode,
+    Antigravity,
     /// One that this version does not know, as it was saved. Its sessions can be read but not go on.
     Unknown(String),
 }
@@ -25,6 +27,7 @@ impl From<String> for AgentId {
     fn from(name: String) -> Self {
         match &*name {
             CLAUDE_CODE => Self::ClaudeCode,
+            ANTIGRAVITY => Self::Antigravity,
             _ => Self::Unknown(name),
         }
     }
@@ -34,6 +37,7 @@ impl From<AgentId> for String {
     fn from(agent: AgentId) -> Self {
         match agent {
             AgentId::ClaudeCode => CLAUDE_CODE.to_owned(),
+            AgentId::Antigravity => ANTIGRAVITY.to_owned(),
             AgentId::Unknown(name) => name,
         }
     }
@@ -48,7 +52,7 @@ impl AgentId {
     pub fn new_conversation(&self) -> Option<String> {
         match self {
             Self::ClaudeCode => Some(new_id()),
-            Self::Unknown(_) => None,
+            Self::Antigravity | Self::Unknown(_) => None,
         }
     }
 }

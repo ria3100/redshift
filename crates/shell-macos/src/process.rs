@@ -23,6 +23,8 @@ const ERROR_TAIL: usize = 1000;
 pub(crate) enum Report {
     Started(ChildStdin),
     Line(String),
+    /// An answer is due that the connection awaits.
+    Overdue(u64),
     /// It ended, or never started; why, as far as is known.
     Exited(String),
 }

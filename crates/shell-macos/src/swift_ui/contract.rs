@@ -338,6 +338,11 @@ contract! {
         name: String,
     }
 
+    struct EffortItem {
+        id: String,
+        name: String,
+    }
+
     /// How far the session's work has come on its way to GitHub.
     struct PublishItem {
         uncommitted: u32,
@@ -402,9 +407,15 @@ contract! {
         mode: AgentMode,
         /// Those to choose from.
         modes: Vec<AgentMode>,
+        /// Accepting edits is only for the session's folder.
+        edits_stay: bool,
         /// `None` is the agent's default.
         model: Option<String>,
         models: Vec<ModelItem>,
+        /// How much the agent thinks; `None` is its default.
+        effort: Option<String>,
+        /// Empty if that cannot be chosen, or is not known yet.
+        efforts: Vec<EffortItem>,
         /// `None` when there is nothing to publish from.
         publish: Option<PublishItem>,
         watch: Option<WatchItem>,
@@ -873,6 +884,7 @@ contract! {
         /// Without `answers`, closes the questions.
         AnswerQuestions { session: String, inquiry: String, answers: Option<Vec<QuestionAnswer>> },
         SetModel { session: String, model: Option<String> },
+        SetEffort { session: String, effort: Option<String> },
         SetMode { session: String, mode: AgentMode },
         /// Before the session begins.
         SetPlace { session: String, in_folder: bool },

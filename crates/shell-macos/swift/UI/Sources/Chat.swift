@@ -985,7 +985,10 @@ private struct Composer: View {
             if !session.modes.isEmpty { modeMenu }
             Spacer(minLength: 0)
             AgentChip(agent: session.agent, bot: session.bot)
-            if session.cannotGoOn == nil { modelMenu }
+            if session.cannotGoOn == nil {
+                modelMenu
+                if !session.efforts.isEmpty { effortMenu }
+            }
         }
         .textRole(.caption)
         .foregroundStyle(ColorRole.secondaryText)
@@ -1018,7 +1021,7 @@ private struct Composer: View {
             ForEach(session.modes, id: \.self) { mode in
                 Toggle(isOn: Binding(get: { session.mode == mode }, set: { _ in rust.send(.setMode(session: session.id, mode: mode)) })) {
                     Text(mode.title)
-                    Text(mode.detail)
+                    Text(mode.detail(in: session))
                 }
             }
         } label: {
@@ -1045,6 +1048,22 @@ private struct Composer: View {
         .buttonStyle(.plain)
         .fixedSize()
         .help(L10n.modelTitle)
+    }
+
+    private var effortMenu: some View {
+        Menu {
+            Picker(L10n.effortTitle, selection: Binding(get: { session.effort }, set: { rust.send(.setEffort(session: session.id, effort: $0)) })) {
+                Text(L10n.effortDefault).tag(String?.none)
+                ForEach(session.efforts, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(session.efforts.first { $0.id == session.effort }?.name ?? L10n.effortDefault)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L10n.effortTitle)
     }
 
     private func sendLater() {
@@ -1087,11 +1106,11 @@ extension AgentMode {
         }
     }
 
-    fileprivate var detail: String {
+    fileprivate func detail(in session: SessionHeader) -> String {
         switch self {
         case .ask: L10n.modeAskDetail
-        case .acceptEdits: L10n.modeEditsDetail
-        case .auto: L10n.modeAutoDetail
+        case .acceptEdits: session.editsStay ? L10n.modeEditsStayDetail : L10n.modeEditsDetail
+        case .auto: L10n.modeAutoDetail(agent: session.agent)
         case .full: L10n.modeFullDetail
         }
     }

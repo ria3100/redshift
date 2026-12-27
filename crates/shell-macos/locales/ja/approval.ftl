@@ -12,3 +12,5 @@ approval-deny = 拒否
 approval-more = ほかの選択肢
 approval-session = このセッションで許可: { $scope }
 approval-memory = { $agent } がこれを今後のセッションのために覚えようとしています
+approval-same-command = これと同じコマンドのみ
+approval-edits = このセッションのフォルダ内の編集（.git とエージェントの設定を除く）

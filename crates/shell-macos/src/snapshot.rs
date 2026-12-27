@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Agent, Approval, Command, Inquiry, Model};
+use redshift_agent::{Agent, Approval, Command, Effort, Inquiry, Model, Scope};
 use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
 use redshift_core::completion::rank;
@@ -33,9 +33,9 @@ use crate::rewind::saved_name;
 use crate::swift_ui::contract::{
     AgentMode, ApprovalItem, AttachmentItem, BotEntry, BotItem, BotTint, ChangeCounts,
     ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem, Completing,
-    CompletionItem, CompletionList, FileChange, FileItem, HunkItem, InquiryItem, LineChange,
-    LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem, PullItem, PullState,
-    QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader,
+    CompletionItem, CompletionList, EffortItem, FileChange, FileItem, HunkItem, InquiryItem,
+    LineChange, LineItem, LineSide, ModelItem, Panels, ProjectItem, PublishItem, PullItem,
+    PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader,
     SessionItem, SessionPlace, SessionProgress, SessionStatus, SidebarSnapshot, Unfinished,
     WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
@@ -150,13 +150,22 @@ pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activ
     lives.get(session).map_or_default(Live::activity)
 }
 
+/// What agents have told of what can be chosen.
+#[derive(Default)]
+pub(crate) struct Told {
+    /// Of those without fixed models.
+    pub(crate) models: HashMap<AgentId, Vec<Model>>,
+    /// How much a model can think; `None` is the agent's default model.
+    pub(crate) efforts: HashMap<(AgentId, Option<String>), Vec<Effort>>,
+}
+
 /// The chat with all of its rows (`keep` is 0).
 pub(crate) fn chat(
     workspace: &Workspace,
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
-    models: &HashMap<AgentId, Vec<Model>>,
+    told: &Told,
     watching: &Watching,
     panels: Panels,
 ) -> ChatSnapshot {
@@ -173,7 +182,7 @@ pub(crate) fn chat(
     ChatSnapshot {
         has_projects: !workspace.projects.is_empty(),
         session: session.and_then(|session| {
-            let mut header = header(workspace, session, branches, bots, models, live)?;
+            let mut header = header(workspace, session, branches, bots, told, live)?;
             header.watch = watch_item(session, live, watching.views.get(&session.id));
             Some(header)
         }),
@@ -424,7 +433,7 @@ fn header(
     session: &Session,
     branches: &Branches,
     bots: &Bots,
-    models: &HashMap<AgentId, Vec<Model>>,
+    told: &Told,
     live: Option<&Live>,
 ) -> Option<SessionHeader> {
     let agent = redshift_agent::agent(&session.agent);
@@ -457,15 +466,27 @@ fn header(
             let all = agent.abilities().modes.iter();
             all.copied().map(agent_mode).collect()
         }),
+        edits_stay: agent.is_some_and(|agent| agent.abilities().edits_stay),
         model: session.model.clone(),
         models: agent
             .and_then(Agent::models)
-            .or_else(|| models.get(&session.agent).cloned())
+            .or_else(|| told.models.get(&session.agent).cloned())
             .unwrap_or_default()
             .into_iter()
             .map(|model| ModelItem {
                 id: model.id,
                 name: visible(&model.name).into_owned(),
+            })
+            .collect(),
+        effort: session.effort.clone(),
+        efforts: told
+            .efforts
+            .get(&(session.agent.clone(), session.model.clone()))
+            .into_iter()
+            .flatten()
+            .map(|effort| EffortItem {
+                id: effort.id.clone(),
+                name: visible(&effort.name).into_owned(),
             })
             .collect(),
         publish: live
@@ -829,7 +850,11 @@ fn approval_item(approval: &Approval) -> ApprovalItem {
         session_scope: approval
             .session_scope
             .iter()
-            .map(|rule| visible(rule).into_owned())
+            .map(|scope| match scope {
+                Scope::Rule(rule) => visible(rule).into_owned(),
+                Scope::SameCommand => tr!("approval-same-command"),
+                Scope::Edits => tr!("approval-edits"),
+            })
             .collect(),
     }
 }

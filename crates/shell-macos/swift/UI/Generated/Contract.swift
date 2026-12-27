@@ -188,6 +188,16 @@ nonisolated public struct ModelItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct EffortItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
 nonisolated public struct PublishItem: Codable, Hashable, Sendable {
     public var uncommitted: UInt32
     public var unpushed: UInt32
@@ -277,8 +287,11 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var bot: BotItem?
     public var mode: AgentMode
     public var modes: [AgentMode]
+    public var editsStay: Bool
     public var model: String?
     public var models: [ModelItem]
+    public var effort: String?
+    public var efforts: [EffortItem]
     public var publish: PublishItem?
     public var watch: WatchItem?
     public var canWatch: UInt32?
@@ -290,7 +303,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var cannotRun: String?
     public var stops: [String]
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], model: String?, models: [ModelItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String]) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String]) {
         self.id = id
         self.title = title
         self.project = project
@@ -305,8 +318,11 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.bot = bot
         self.mode = mode
         self.modes = modes
+        self.editsStay = editsStay
         self.model = model
         self.models = models
+        self.effort = effort
+        self.efforts = efforts
         self.publish = publish
         self.watch = watch
         self.canWatch = canWatch
@@ -1930,6 +1946,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case removeAttachment(session: String, path: String)
     case answerQuestions(session: String, inquiry: String, answers: [QuestionAnswer]?)
     case setModel(session: String, model: String?)
+    case setEffort(session: String, effort: String?)
     case setMode(session: String, mode: AgentMode)
     case setPlace(session: String, inFolder: Bool)
     case editCommands(project: String)
@@ -1963,7 +1980,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case toggleSidebar
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, answers, approval, body, bot, cleanup, data, decision, draft, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, project, pull, remark, row, run, scope, session, setup, sheet, side, symbol, text, tint, tool, until
+        case type, address, answers, approval, body, bot, cleanup, data, decision, draft, effort, file, first, full, id, inFolder, inquiry, last, mark, mode, model, name, of, on, operation, operations, pages, path, paths, project, pull, remark, row, run, scope, session, setup, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2065,6 +2082,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .answerQuestions(session: try container.decode(String.self, forKey: .session), inquiry: try container.decode(String.self, forKey: .inquiry), answers: try container.decodeIfPresent([QuestionAnswer].self, forKey: .answers))
         case "setModel":
             self = .setModel(session: try container.decode(String.self, forKey: .session), model: try container.decodeIfPresent(String.self, forKey: .model))
+        case "setEffort":
+            self = .setEffort(session: try container.decode(String.self, forKey: .session), effort: try container.decodeIfPresent(String.self, forKey: .effort))
         case "setMode":
             self = .setMode(session: try container.decode(String.self, forKey: .session), mode: try container.decode(AgentMode.self, forKey: .mode))
         case "setPlace":
@@ -2320,6 +2339,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("setModel", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encodeIfPresent(model, forKey: .model)
+        case let .setEffort(session, effort):
+            try container.encode("setEffort", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(effort, forKey: .effort)
         case let .setMode(session, mode):
             try container.encode("setMode", forKey: .type)
             try container.encode(session, forKey: .session)

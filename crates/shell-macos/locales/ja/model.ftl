@@ -4,3 +4,5 @@
 
 model-title = モデル
 model-default = デフォルト
+effort-title = 考える深さ
+effort-default = 深さはデフォルト

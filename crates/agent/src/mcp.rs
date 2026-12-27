@@ -2,14 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The app as an MCP server for its agent, with one tool: a bot's `remember`. It has no process or
-//! port; the messages come over the agent's own connection.
+//! The app as an MCP server for its agent, with one tool: a bot's `remember`. For Claude Code it
+//! has no process or port; the messages come over the agent's own connection. An agent that has to
+//! start its servers gets a process that only hands over ([`hand_over`]): the app sees the call on
+//! its connection with the agent, and keeps what is in it from there.
 
 use redshift_core::memory::RULES;
 use serde_json::{Value, json};
 
 pub(crate) const SERVER: &str = "redshift";
-const REMEMBER: &str = "remember";
+pub(crate) const REMEMBER: &str = "remember";
+/// Makes this app's program such a server, for an agent that starts its servers itself.
+pub const ARGUMENT: &str = "--memory-tool";
+const HANDED_OVER: &str = "Handed to the app. It shows the user whether it was kept; do not say that \
+    it was.";
 const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 
@@ -19,11 +25,24 @@ pub(crate) const REMEMBER_TOOL: &str = "mcp__redshift__remember";
 /// What the agent wants its bot to remember, unchecked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Memo {
-    /// Names the call when it is [answered](crate::claude::Claude::remembered).
+    /// Names the call when it is [answered](crate::Connection::remembered).
     pub id: String,
     pub note: String,
     pub topic: Option<String>,
     pub details: Option<String>,
+}
+
+impl Memo {
+    /// What a call with this input wants to be kept.
+    pub(crate) fn of(id: &str, input: &Value) -> Option<Self> {
+        let field = |key: &str| input[key].as_str().map(str::to_owned);
+        Some(Self {
+            id: id.to_owned(),
+            note: field("note")?,
+            topic: field("topic"),
+            details: field("details"),
+        })
+    }
 }
 
 pub(crate) enum Served {
@@ -44,14 +63,9 @@ pub(crate) fn serve(id: &str, message: &Value) -> Served {
         }),
         "tools/list" => json!({ "tools": [remember_tool()] }),
         "tools/call" => {
-            let field = |key: &str| params["arguments"][key].as_str().map(str::to_owned);
-            return match field("note").filter(|_| params["name"] == REMEMBER) {
-                Some(note) => Served::Remember(Memo {
-                    id: id.to_owned(),
-                    note,
-                    topic: field("topic"),
-                    details: field("details"),
-                }),
+            let memo = Memo::of(id, &params["arguments"]);
+            return match memo.filter(|_| params["name"] == REMEMBER) {
+                Some(memo) => Served::Remember(memo),
                 None => Served::Reply(error(message, INVALID_PARAMS, "no such tool, or no `note`")),
             };
         }
@@ -60,6 +74,18 @@ pub(crate) fn serve(id: &str, message: &Value) -> Served {
         _ => return Served::Reply(error(message, METHOD_NOT_FOUND, "method not found")),
     };
     Served::Reply(answer(&message["id"], &result))
+}
+
+/// Answers a line that the agent wrote to such a process, if it takes an answer. The process keeps
+/// nothing and does not know whether the app will.
+pub fn hand_over(line: &str) -> Option<String> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    let call = message.get("id")?;
+    let answer = match serve("", &message) {
+        Served::Reply(answer) => answer,
+        Served::Remember(_) => called(call, Ok(HANDED_OVER)),
+    };
+    Some(answer.to_string())
 }
 
 /// The answer to a call of the tool. The error is for the agent.
@@ -115,6 +141,6 @@ fn remember_tool() -> Value {
             "required": ["note"],
         },
         // Without this the agent would have to look for the tool first.
-        "_meta": { "anthropic/alwaysLoad": true },
+        "_meta": { "anthropic/alwaysLoad": true, "antigravity/alwaysLoad": true },
     })
 }

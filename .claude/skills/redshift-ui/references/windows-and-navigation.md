@@ -71,10 +71,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
-  menu with Allow for This Session, which shows what it covers. No key equivalents; no input for its first 0.6 s.
+  menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
+  the folder and where not. No key equivalents; no input for its first 0.6 s.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, who
-  works, model. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder.
+  works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder.
 - Comments on changes show in the composer as one chip with their number, which opens the panel; they can be sent
   without text.
 - The end of a turn has a button with what it changed ("2 files changed +5 −1"), which shows it in the panel.

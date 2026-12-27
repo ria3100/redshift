@@ -12,3 +12,5 @@ approval-deny = Deny
 approval-more = More choices
 approval-session = Allow for This Session: { $scope }
 approval-memory = { $agent } wants to remember this in later sessions
+approval-same-command = only this same command
+approval-edits = edits in this session’s folder, except in .git and the agent’s settings

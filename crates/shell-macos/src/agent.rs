@@ -6,12 +6,18 @@
 //! An agent that is reached in another way gets a carrier of its own here; the controller only
 //! knows [`Running`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::thread::JoinHandle;
 
-use redshift_agent::{Agent, Answer, Connection, Event, Image, Launch, Output, Start};
+use redshift_agent::{
+    Agent, Answer, Connection, Event, Host, Image, Launch, Output, Reply, Start, Trouble,
+};
+use redshift_core::text::visible;
 use redshift_core::workspace::Mode;
 
+use crate::cocoa::after;
+use crate::places::resolve;
 use crate::process::{Process, Report, Spawn};
 
 /// What the user says at once.
@@ -32,6 +38,51 @@ pub(crate) struct Running {
     launch: Launch,
     connection: Box<dyn Connection>,
     process: Process,
+    report: Rc<dyn Fn(Report)>,
+    /// The last answer that a timer was set for.
+    timed: Option<u64>,
+}
+
+/// What an agent that works in `folder` has to know.
+pub(crate) fn host(folder: &Path) -> std::io::Result<Host> {
+    Ok(Host {
+        folder: folder.to_path_buf(),
+        executable: std::env::current_exe()?,
+        resolve,
+    })
+}
+
+/// What the user can do about it, if anything.
+pub(crate) fn explain(agent: &dyn Agent, trouble: &Trouble) -> String {
+    let name = agent.name();
+    match trouble {
+        Trouble::TooOld {
+            found: Some(found),
+            needed,
+        } => tr!(
+            "agent-too-old",
+            agent = name,
+            found = visible(found).into_owned(),
+            needed = *needed
+        ),
+        Trouble::TooOld {
+            found: None,
+            needed,
+        } => tr!("agent-of-unknown-version", agent = name, needed = *needed),
+        Trouble::SignedOut => tr!(
+            "agent-signed-out",
+            agent = name,
+            program = agent.program().name
+        ),
+        Trouble::NoAnswer => tr!("agent-no-answer", agent = name),
+        Trouble::Refused(reason) => reason.clone(),
+        Trouble::EditedBot(path) => tr!(
+            "agent-edited-bot",
+            agent = name,
+            path = visible(path).into_owned()
+        ),
+        Trouble::AutoWithBot => tr!("agent-auto-with-bot", agent = name),
+    }
 }
 
 /// Every function that says something returns what came of it already.
@@ -49,7 +100,7 @@ impl Running {
         let Start {
             arguments,
             connection,
-        } = agent.launch(&launch);
+        } = agent.launch(&launch, &host(&folder)?);
         let spawn = Spawn {
             session,
             agent: agent.name(),
@@ -62,7 +113,9 @@ impl Running {
             serial,
             launch,
             connection,
-            process: Process::spawn(spawn, report)?,
+            process: Process::spawn(spawn, report.clone())?,
+            report: Rc::new(report),
+            timed: None,
         };
         let output = running.connection.start();
         let events = running.pass(output);
@@ -82,6 +135,10 @@ impl Running {
             }
             Report::Line(line) => {
                 let output = self.connection.handle(&line);
+                Heard::Events(self.pass(output))
+            }
+            Report::Overdue(awaited) => {
+                let output = self.connection.give_up(awaited);
                 Heard::Events(self.pass(output))
             }
             Report::Exited(reason) => Heard::Gone(reason),
@@ -119,15 +176,20 @@ impl Running {
     pub(crate) fn answer_questions(
         &mut self,
         inquiry: &str,
-        answers: Option<&[String]>,
+        answers: Option<&[Reply]>,
     ) -> Vec<Event> {
         let output = self.connection.answer_questions(inquiry, answers);
         self.pass(output)
     }
 
-    pub(crate) fn remembered(&mut self, memo: &str, done: Result<&str, &str>) -> Vec<Event> {
-        let output = self.connection.remembered(memo, done);
-        self.pass(output)
+    /// `None` if the agent does not hear of it.
+    pub(crate) fn remembered(
+        &mut self,
+        memo: &str,
+        done: Result<&str, &str>,
+    ) -> Option<Vec<Event>> {
+        let output = self.connection.remembered(memo, done)?;
+        Some(self.pass(output))
     }
 
     /// Stops it. The thread ends when it is gone.
@@ -144,6 +206,15 @@ impl Running {
             {
                 self.launch.conversation = Some(id.clone());
             }
+        }
+        if let Some((awaited, limit)) = self.connection.awaits()
+            && self.timed != Some(awaited)
+        {
+            self.timed = Some(awaited);
+            let report = self.report.clone();
+            after(limit.as_secs_f64(), move || {
+                report(Report::Overdue(awaited));
+            });
         }
         output.events
     }

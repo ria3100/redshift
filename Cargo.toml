@@ -22,6 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
+similar = "2.7"
 
 redshift-core = { path = "crates/core" }
 redshift-agent = { path = "crates/agent" }

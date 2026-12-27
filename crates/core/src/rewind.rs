@@ -107,6 +107,16 @@ impl Session {
         }
     }
 
+    /// Goes on in a copy of a conversation up to `at`, which the agent has made already.
+    pub fn talk_copied(&mut self, conversation: String, at: String) {
+        self.set_talk(Talk {
+            conversation: Some(conversation),
+            started: true,
+            cut: None,
+            last: Some(at),
+        });
+    }
+
     /// Goes on in a new conversation that has only what came before `origin`.
     pub fn talk_from(&mut self, origin: Origin) {
         self.set_talk(Talk {

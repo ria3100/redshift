@@ -422,7 +422,7 @@ impl State {
                     entry.stop_halfway(Halfway::Begun);
                 }
             }
-            Outcome::Done(record) => self.follow(session, *record, text),
+            Outcome::Done(record, copy) => self.follow(session, *record, copy, text),
         }
         self.read_branches();
         self.read_publish(session);
@@ -430,7 +430,7 @@ impl State {
     }
 
     /// The files are there; now the conversation.
-    fn follow(&mut self, session: &str, mut record: Rewind, text: &str) {
+    fn follow(&mut self, session: &str, mut record: Rewind, copy: Option<String>, text: &str) {
         let (Some(live), Some(entry)) = (
             self.lives.get_mut(session),
             self.workspace.session_mut(session),
@@ -451,7 +451,10 @@ impl State {
         let again = match redo.purpose {
             Purpose::Again { item, kept, .. } => {
                 let origin = live.timeline.point(item).map(|point| point.origin.clone());
-                entry.talk_from(origin.unwrap_or(Origin::Start));
+                match (origin.unwrap_or(Origin::Start), copy) {
+                    (Origin::After(cut), Some(copy)) => entry.talk_copied(copy, cut.at),
+                    (origin, _) => entry.talk_from(origin),
+                }
                 let mark = vec![Item::Notice(Notice::Redone)];
                 live.timeline.replace_from(record.at, mark);
                 Some(std::mem::replace(&mut live.attachments, kept))

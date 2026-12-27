@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,7 +15,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use redshift_agent::{Agent, Event, Start};
+use redshift_agent::{Agent, Connection, Event, Output, Start};
 use redshift_core::completion::with_folders;
 use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
@@ -23,6 +23,7 @@ use redshift_core::timeline::TurnChanges;
 use redshift_core::workspace::{Place, Worktree, title_of};
 use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name};
 
+use crate::agent::{explain, host};
 use crate::cocoa::on_main;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program, login_path};
@@ -395,47 +396,64 @@ fn ask_for_commands(agent: &dyn Agent, folder: &Path) -> Option<Vec<redshift_age
 }
 
 /// Whether the agent can cut the conversation there, as far as that can be tried; if not, why.
-pub(crate) fn can_cut(agent: &dyn Agent, folder: &Path, cut: &Cut) -> Result<(), String> {
-    let Some(trial) = agent.trial(cut) else {
-        return Ok(());
+/// Returns the conversation to go on with if there is one already.
+pub(crate) fn can_cut(
+    agent: &dyn Agent,
+    folder: &Path,
+    cut: &Cut,
+) -> Result<Option<String>, String> {
+    let host = host(folder).map_err(|error| error.to_string())?;
+    let Some(trial) = agent.trial(cut, &host) else {
+        return Ok(None);
     };
-    agent.can_cut(&hear_out(agent, folder, trial).unwrap_or_default())
+    let heard = hear_out(agent, folder, trial).unwrap_or_default();
+    agent
+        .can_cut(&heard)
+        .map_err(|trouble| explain(agent, &trouble))
 }
 
-/// All that a process says when it is started and told nothing more.
+/// All that a process says when it is started and told nothing by the user. Its input is closed when
+/// no answer is awaited, which ends it.
 fn hear_out(agent: &dyn Agent, folder: &Path, start: Start) -> Option<Vec<Event>> {
     let mut command = agent_command(agent, folder)?;
     command.args(start.arguments);
     let mut connection = start.connection;
     let first = connection.start();
-    let (send, answer) = channel();
+    let (send, heard) = channel();
     wait(
         &mut command,
         &Mutex::default(),
         Some(LISTING_LIMIT),
         |child| {
-            if let Some(mut stdin) = child.stdin.take() {
-                for message in &first.send {
-                    let _ = writeln!(stdin, "{message}");
-                }
-            }
+            let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+                return;
+            };
             // Read while it runs: the answer does not fit in a pipe's buffer.
-            if let Some(mut stdout) = child.stdout.take() {
-                spawn(move || {
-                    let mut text = String::new();
-                    let _ = stdout.read_to_string(&mut text);
-                    let _ = send.send(text);
-                });
-            }
+            spawn(move || {
+                let mut stdin = Some(stdin);
+                let mut events = Vec::new();
+                let mut hear = |connection: &dyn Connection, output: Output| {
+                    if let Some(stdin) = &mut stdin {
+                        for message in &output.send {
+                            let _ = writeln!(stdin, "{message}");
+                        }
+                    }
+                    events.extend(output.events);
+                    if connection.awaits().is_none() {
+                        stdin = None;
+                    }
+                };
+                hear(&*connection, first);
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let output = connection.handle(&line);
+                    hear(&*connection, output);
+                }
+                let _ = send.send(events);
+            });
         },
     )
     .ok()?;
-    let text = answer.recv_timeout(LISTING_LIMIT).ok()?;
-    Some(
-        text.lines()
-            .flat_map(|line| connection.handle(line).events)
-            .collect(),
-    )
+    heard.recv_timeout(LISTING_LIMIT).ok()
 }
 
 /// The agent's program in `folder`, for a short question.

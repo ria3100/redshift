@@ -33,6 +33,9 @@ use crate::swift_ui::contract::{
 };
 use crate::work::spawn;
 
+/// Characters of a note that was not kept.
+const NOTE_SHOWN: usize = 200;
+
 #[derive(Default)]
 pub(crate) struct Bots {
     /// The user's own.
@@ -645,7 +648,10 @@ impl State {
         let (memory, note) = match memory.and_then(|memory| Ok((memory, note?))) {
             Ok(both) => both,
             Err(reason) => {
-                self.answer_memo(session, serial, &memo.id, Err(&reason));
+                if !self.answer_memo(session, serial, &memo.id, Err(&reason)) {
+                    let note = visible(&memo.note).chars().take(NOTE_SHOWN).collect();
+                    self.show_memo(session, Notice::NotRemembered { note, reason });
+                }
                 return;
             }
         };
@@ -689,20 +695,34 @@ impl State {
                 }
             }
         };
+        self.show_memo(session, notice);
+    }
+
+    fn show_memo(&mut self, session: &str, notice: Notice) {
         if let Some(live) = self.lives.get_mut(session) {
             live.timeline.push(Item::Notice(notice));
             self.save_items(session);
         }
     }
 
-    fn answer_memo(&mut self, session: &str, serial: u64, memo: &str, done: Result<&str, &str>) {
+    /// Returns whether it is the agent's to know. If not, only the user can be told.
+    fn answer_memo(
+        &mut self,
+        session: &str,
+        serial: u64,
+        memo: &str,
+        done: Result<&str, &str>,
+    ) -> bool {
+        let mut hears = true;
         self.tell_agent(session, |agent| {
-            if agent.serial == serial {
-                agent.remembered(memo, done)
-            } else {
-                Vec::new()
+            if agent.serial != serial {
+                return Vec::new();
             }
+            let events = agent.remembered(memo, done);
+            hears = events.is_some();
+            events.unwrap_or_default()
         });
+        hears
     }
 
     fn show_memory(&self, project: Option<&str>, folder: &str) {

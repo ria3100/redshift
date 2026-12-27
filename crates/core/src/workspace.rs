@@ -107,6 +107,10 @@ pub enum Mode {
     Full,
 }
 
+impl Mode {
+    pub const ALL: [Self; 4] = [Self::Ask, Self::AcceptEdits, Self::Auto, Self::Full];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tint {
@@ -177,6 +181,9 @@ pub struct Session {
     pub project_bot: Option<Bot>,
     /// `None` is the agent's default.
     pub model: Option<String>,
+    /// How much the agent thinks. `None` is its default.
+    #[serde(default)]
+    pub effort: Option<String>,
     pub mode: Mode,
     #[serde(default)]
     pub place: Place,
@@ -462,6 +469,7 @@ impl Workspace {
                 bot,
                 project_bot,
                 model: latest.and_then(|session| session.model.clone()),
+                effort: latest.and_then(|session| session.effort.clone()),
                 mode: latest.map_or_default(|session| session.mode),
                 place,
                 conversation: agent.new_conversation(),

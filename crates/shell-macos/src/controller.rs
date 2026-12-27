@@ -27,7 +27,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use redshift_agent::{
-    Agent, Answer, Approval, Command, Event, Image, Inquiry, Launch, Model, Question, TurnEnd,
+    Agent, Answer, Approval, Command, Event, Image, Inquiry, Launch, Question, Reply, Trouble,
+    TurnEnd,
 };
 use redshift_core::agent::AgentId;
 use redshift_core::attention::Alert;
@@ -51,7 +52,7 @@ use self::operation::Operations;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::watch::Watching;
-use crate::agent::{Heard, Prompt, Running};
+use crate::agent::{Heard, Prompt, Running, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Changes, Compare, Loaded};
@@ -60,7 +61,7 @@ use crate::leftovers;
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
-use crate::snapshot::{self, Branches};
+use crate::snapshot::{self, Branches, Told};
 use crate::swift_ui::contract::{
     AgentMode, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
     CompletionList, Decision, LineSide, Panels, QuestionAnswer, SessionProgress, SidebarSnapshot,
@@ -229,7 +230,7 @@ struct State {
     /// The commands of an agent in a project; empty while they are asked for.
     commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
     /// What agents without fixed models have told.
-    models: HashMap<AgentId, Vec<Model>>,
+    told: Told,
     next_serial: u64,
     sidebar_shown: bool,
     bots: Bots,
@@ -317,7 +318,7 @@ pub(crate) fn load() {
         lives: HashMap::new(),
         branches: Branches::new(),
         commands: HashMap::new(),
-        models: HashMap::new(),
+        told: Told::default(),
         next_serial: 0,
         sidebar_shown: true,
         bots: Bots::new(read_all(&home)),
@@ -581,6 +582,12 @@ pub(crate) fn others_wait() -> bool {
     with(|state| state.next_waiting().is_some()).unwrap_or_default()
 }
 
+/// Gives a session that has not begun another agent. Only [`crate::debug`] can ask for it.
+pub(crate) fn set_agent(session: &str, agent: AgentId) {
+    with(|state| state.set_agent(session, agent));
+    refresh_soon();
+}
+
 /// Runs an action from a screen or a menu.
 pub(crate) fn perform(action: Action) {
     match action {
@@ -715,6 +722,32 @@ fn refresh_soon() {
 }
 
 impl State {
+    /// How the session's agent is to work.
+    fn set_up(&mut self, action: Action) {
+        match action {
+            Action::SetModel { session, model } => {
+                if let Some(session) = self.workspace.session_mut(&session) {
+                    session.model = model;
+                }
+            }
+            Action::SetEffort { session, effort } => {
+                if let Some(session) = self.workspace.session_mut(&session) {
+                    session.effort = effort;
+                }
+            }
+            Action::SetMode { session, mode } => {
+                let mode = match mode {
+                    AgentMode::Ask => Mode::Ask,
+                    AgentMode::AcceptEdits => Mode::AcceptEdits,
+                    AgentMode::Auto => Mode::Auto,
+                    AgentMode::Full => Mode::Full,
+                };
+                self.set_mode(&session, mode);
+            }
+            _ => {}
+        }
+    }
+
     fn perform(&mut self, action: Action) {
         match action {
             Action::SetExpanded { project, on } => {
@@ -781,20 +814,9 @@ impl State {
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
             | Action::ResumeQueue { .. }) => self.compose(action),
-            Action::SetModel { session, model } => {
-                if let Some(session) = self.workspace.session_mut(&session) {
-                    session.model = model;
-                }
-            }
-            Action::SetMode { session, mode } => {
-                let mode = match mode {
-                    AgentMode::Ask => Mode::Ask,
-                    AgentMode::AcceptEdits => Mode::AcceptEdits,
-                    AgentMode::Auto => Mode::Auto,
-                    AgentMode::Full => Mode::Full,
-                };
-                self.set_mode(&session, mode);
-            }
+            action @ (Action::SetModel { .. }
+            | Action::SetEffort { .. }
+            | Action::SetMode { .. }) => self.set_up(action),
             Action::NextWaiting => {
                 if let Some(next) = self.next_waiting() {
                     self.select(&next);
@@ -1485,6 +1507,27 @@ impl State {
         Some((entry.agent.clone(), project.path.clone()))
     }
 
+    fn set_agent(&mut self, session: &str, agent: AgentId) {
+        if self
+            .lives
+            .get(session)
+            .is_some_and(|live| !live.timeline.is_empty())
+        {
+            return;
+        }
+        if let Some(entry) = self
+            .workspace
+            .session_mut(session)
+            .filter(|entry| !entry.started)
+        {
+            entry.conversation = agent.new_conversation();
+            entry.agent = agent;
+            entry.model = None;
+            entry.effort = None;
+            self.save_workspace();
+        }
+    }
+
     /// The agent takes it into account at once when it works. What waits for approval is denied, and
     /// questions are closed.
     fn say_as_user(&mut self, session: &str, text: String, attachments: Vec<Attachment>) {
@@ -1501,10 +1544,7 @@ impl State {
             return;
         };
         if entry.title.is_empty() {
-            entry.title = title_of(match attachments.first() {
-                Some(file) if text.is_empty() => &file.name,
-                _ => &text,
-            });
+            entry.title = title_for(&text, &attachments);
         }
         entry.updated_at = now();
         entry.settle();
@@ -1698,6 +1738,7 @@ impl State {
             cut: entry.cut.clone(),
             mode: entry.mode,
             model: entry.model.clone(),
+            effort: entry.effort.clone(),
             bot: self.bot_launch(agent, entry)?,
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
@@ -1758,10 +1799,10 @@ impl State {
             },
             None => None,
         };
-        if let Some(answers) = &answers {
+        if let Some((_, words)) = &answers {
             let text = questions
                 .iter()
-                .zip(answers)
+                .zip(words)
                 .map(|(question, answer)| format!("{}\n{answer}", visible(&question.text)))
                 .collect::<Vec<_>>()
                 .join("\n\n");
@@ -1769,7 +1810,8 @@ impl State {
         }
         live.inquiries.remove(index);
         self.tell_agent(session, |agent| {
-            agent.answer_questions(inquiry, answers.as_deref())
+            let replies = answers.as_ref().map(|(replies, _)| &**replies);
+            agent.answer_questions(inquiry, replies)
         });
         self.save_items(session);
     }
@@ -1804,13 +1846,53 @@ impl State {
                     self.happened(session, event);
                 }
             }
-            Heard::Gone(reason) => {
-                live.agent = None;
-                if live.activity() != Activity::Idle {
-                    let notice = Notice::Failed { text: reason };
-                    self.end_turn(session, Some(notice), Some(Outcome::Failed));
-                }
-            }
+            Heard::Gone(reason) => self.lose_agent(session, reason),
+        }
+    }
+
+    fn lose_agent(&mut self, session: &str, reason: String) {
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        live.agent = None;
+        if live.activity() != Activity::Idle {
+            let notice = Notice::Failed { text: reason };
+            self.end_turn(session, Some(notice), Some(Outcome::Failed));
+        }
+    }
+
+    fn broke(&mut self, session: &str, trouble: &Trouble) {
+        let Some(agent) = self.agent_of(session) else {
+            return;
+        };
+        let text = explain(agent, trouble);
+        if let Some(live) = self.lives.get_mut(session)
+            && live.activity() == Activity::Idle
+        {
+            let notice = Notice::Failed { text: text.clone() };
+            live.timeline.push(Item::Notice(notice));
+            self.save_items(session);
+        }
+        self.lose_agent(session, text);
+    }
+
+    /// The agent's title takes the place of the first message's, and of no other.
+    fn titled(&mut self, session: &str, title: &str) {
+        let title = title_of(&visible(title));
+        let (Some(live), Some(entry)) =
+            (self.lives.get(session), self.workspace.session_mut(session))
+        else {
+            return;
+        };
+        let first = live.timeline.items().iter().find_map(|item| match item {
+            Item::User {
+                text, attachments, ..
+            } => Some(title_for(text, attachments)),
+            _ => None,
+        });
+        if !title.is_empty() && first.as_ref() == Some(&entry.title) {
+            entry.title = title;
+            self.save_workspace();
         }
     }
 
@@ -1832,9 +1914,17 @@ impl State {
             }
             Event::Models(models) => {
                 if let Some(entry) = self.workspace.session(session) {
-                    self.models.insert(entry.agent.clone(), models);
+                    self.told.models.insert(entry.agent.clone(), models);
                 }
             }
+            Event::Efforts(efforts) => {
+                if let Some(entry) = self.workspace.session(session) {
+                    let key = (entry.agent.clone(), entry.model.clone());
+                    self.told.efforts.insert(key, efforts);
+                }
+            }
+            Event::Titled(title) => self.titled(session, &title),
+            Event::Broken(trouble) => self.broke(session, &trouble),
             Event::TurnStarted => {
                 live.working_since.get_or_insert_with(now);
                 if let Some(entry) = self.workspace.session_mut(session) {
@@ -2126,7 +2216,7 @@ impl State {
             &self.lives,
             &self.branches,
             &self.bots,
-            &self.models,
+            &self.told,
             &self.watching,
             Panels {
                 sidebar: self.sidebar_shown,
@@ -2222,8 +2312,16 @@ fn place(in_folder: bool) -> Place {
     }
 }
 
-/// The answers in words, if there is one that fits for each question.
-fn worded(questions: &[Question], answers: &[QuestionAnswer]) -> Option<Vec<String>> {
+/// What a session is called after its first message.
+fn title_for(text: &str, attachments: &[Attachment]) -> String {
+    title_of(match attachments.first() {
+        Some(file) if text.is_empty() => &file.name,
+        _ => text,
+    })
+}
+
+/// The answers, and what they are in words, if there is one that fits for each question.
+fn worded(questions: &[Question], answers: &[QuestionAnswer]) -> Option<(Vec<Reply>, Vec<String>)> {
     if questions.len() != answers.len() {
         return None;
     }
@@ -2236,7 +2334,10 @@ fn worded(questions: &[Question], answers: &[QuestionAnswer]) -> Option<Vec<Stri
                 .iter()
                 .filter_map(|index| usize::try_from(*index).ok())
                 .collect();
-            question.answer(&taken, &answer.own)
+            let own = answer.own.clone();
+            let reply = Reply { taken, own };
+            let words = question.answer(&reply)?;
+            Some((reply, words))
         })
         .collect()
 }
