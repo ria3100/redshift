@@ -471,7 +471,7 @@ impl State {
         };
         live.epoch += 1;
         live.unheard.clear();
-        live.before = None;
+        (live.began, live.ended, live.before) = (None, None, None);
         live.exchange.opened.rows.retain(|row| *row < record.at);
         entry.queue.hold();
         if let Some(watch) = &mut entry.watch {

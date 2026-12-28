@@ -12,6 +12,7 @@ pub(crate) mod agents;
 pub(crate) mod attention;
 pub(crate) mod bots;
 mod clearing;
+mod delegation;
 pub(crate) mod errand;
 pub(crate) mod limit;
 pub(crate) mod lost;
@@ -60,6 +61,7 @@ use redshift_git::{Destination, Known};
 
 use self::agents::Agents;
 use self::bots::Bots;
+use self::delegation::Ended;
 use self::errand::Errands;
 use self::mention::Then;
 use self::operation::Operations;
@@ -108,6 +110,10 @@ pub(crate) struct Live {
     pub(crate) working_since: Option<i64>,
     /// What goes on for the last thing that was asked for.
     request: Request,
+    /// When the first turn for it began, in seconds since 1970; from the end of that turn on.
+    began: Option<i64>,
+    /// The last turn for it that ended.
+    ended: Option<Ended>,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// Messages for the agent once that is done.
@@ -127,7 +133,7 @@ pub(crate) struct Live {
     completing: Option<Completing>,
     /// The files that can be named, read each time the user begins to name one.
     files: Vec<String>,
-    /// The tree of the session's folder before the turn.
+    /// The tree of the session's folder before the request.
     before: Option<String>,
     pub(crate) publish: Publish,
     /// The turn that runs was begun by the watch.
@@ -1915,7 +1921,7 @@ impl State {
         live.preparing = None;
         entry.setup_owed = false;
         live.note = prepared.note;
-        live.before = prepared.before;
+        live.before = live.before.take().or(prepared.before);
         let mut waiting = std::mem::take(&mut live.waiting);
         if prepared.problem.is_some() {
             live.unheard.clone_from(&waiting);
@@ -2301,22 +2307,16 @@ impl State {
         };
         let seconds = u64::try_from(now() - since).unwrap_or_default();
         let index = live.exchange.timeline.end_turn(seconds, notice);
-        let before = live.before.take();
-        match before.and_then(|before| live.errands.hold_turn(index, before)) {
-            Some(before) => self.capture(session, index, before),
-            None => go_on_soon(session),
-        }
+        live.began.get_or_insert(since);
+        live.ended = Some(Ended {
+            turn: index,
+            outcome,
+        });
         self.end_errands_of_turn(session, outcome);
-        self.settle_limit(session, outcome);
-        self.end_run(session, outcome, since);
-        let is_told = self.end_watch_turn(session, outcome);
-        let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();
-            if !is_told && let Some(alert) = entry.end_turn(outcome, seen) {
-                self.notify(session, alert);
-            }
         }
+        self.settle_request(session);
         self.read_branches();
         if self.workspace.selected.as_deref() == Some(session) {
             self.read_changes();
@@ -2329,7 +2329,7 @@ impl State {
         self.save_workspace();
     }
 
-    /// Finds out what the turn that ended at `turn` changed, and goes on after that.
+    /// Finds out what the request whose last turn ended at `turn` changed, and goes on after that.
     fn capture(&mut self, session: &str, turn: usize, before: String) {
         let (Some(folder), Some(live)) = (self.folder(session), self.lives.get(session)) else {
             return;
