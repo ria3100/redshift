@@ -15,7 +15,6 @@ pub struct Queued {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
-    #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
 

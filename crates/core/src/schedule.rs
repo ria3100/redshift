@@ -192,12 +192,7 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// How often in a row it was skipped.
-    #[serde(default = "one")]
     pub times: u32,
-}
-
-fn one() -> u32 {
-    1
 }
 
 /// Leaves out those of a later version, which are only history.
@@ -219,9 +214,7 @@ pub struct Plan {
     pub trigger: Trigger,
     pub agent: AgentId,
     /// `None` is the agent's default.
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub effort: Option<String>,
     pub mode: Mode,
 }
@@ -236,16 +229,13 @@ pub struct Schedule {
     /// The times until here were looked at, in seconds since 1970.
     pub checked_through: i64,
     /// A time has come, and nothing was begun for it yet. Several count as one.
-    #[serde(default)]
     pub owed: bool,
     /// In a row.
-    #[serde(default)]
     pub failures: u32,
     /// The user was told that something is in its way.
-    #[serde(default)]
     pub told: bool,
     /// Newest first.
-    #[serde(default, deserialize_with = "known_runs")]
+    #[serde(deserialize_with = "known_runs")]
     pub runs: Vec<Run>,
 }
 
@@ -406,7 +396,6 @@ pub struct Held {
 #[serde(rename_all = "camelCase")]
 pub struct Schedules {
     /// The time zone that times were last looked at in, by its name.
-    #[serde(default)]
     pub zone: String,
     pub all: Vec<Schedule>,
     /// Agents that reached their limit, whichever session it was in. Nothing begins by the clock

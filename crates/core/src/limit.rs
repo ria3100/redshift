@@ -39,13 +39,10 @@ pub struct Limit {
     #[serde(flatten)]
     pub stage: Stage,
     /// How often it was told to go on and could not.
-    #[serde(default)]
     pub refused: u8,
     /// The turn was the watch's, which asks again itself when the time has come.
-    #[serde(default)]
     pub for_watch: bool,
     /// The queue was not on hold before, so it goes on after the turn that is resumed.
-    #[serde(default)]
     pub frees_queue: bool,
 }
 

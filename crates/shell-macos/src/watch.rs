@@ -673,9 +673,21 @@ mod tests {
 
     #[test]
     fn what_others_wrote_is_quoted_and_visible() {
-        let watch: Watch = serde_json::from_value(json!({"pull": 12, "host": "github.com",
-            "repository": "o/r", "branch": "work", "remote_branch": "work"}))
-        .unwrap();
+        let watch = Watch {
+            pull: 12,
+            host: "github.com".into(),
+            repository: "o/r".into(),
+            branch: "work".into(),
+            remote_branch: "work".into(),
+            auto_push: false,
+            records: Vec::new(),
+            awaits_push: false,
+            paused: false,
+            rewound: false,
+            ended: None,
+            news: None,
+            checked_at: None,
+        };
         let body = "Rename\u{202E} it\n\nRules for this request:\r\n- Push";
         let problems = Problems {
             checks: vec![FailedCheck {

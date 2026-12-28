@@ -443,7 +443,7 @@ pub(crate) fn save(home: &Home, of: Option<(&str, &str)>, draft: &Draft) -> Resu
     };
     let Some((folder, mark)) = of else {
         let text = checked(home, &soul)?;
-        let folder = free_folder(home, &draft.name, &[])?;
+        let folder = free_folder(home, &draft.name)?;
         make(home, &folder, &text)?;
         return Ok(Saved {
             read: read(home, &folder)?,
@@ -485,8 +485,8 @@ fn checked(home: &Home, soul: &Soul) -> Result<String, Problem> {
     Ok(text)
 }
 
-/// The name of a folder for a bot called `name` that is neither there nor among `taken`.
-pub(crate) fn free_folder(home: &Home, name: &str, taken: &[String]) -> Result<String, Problem> {
+/// The name of a folder for a bot called `name` that is not there yet.
+fn free_folder(home: &Home, name: &str) -> Result<String, Problem> {
     let folder = home.made()?;
     let stem = folder_name(name);
     let mut count = 1;
@@ -496,15 +496,11 @@ pub(crate) fn free_folder(home: &Home, name: &str, taken: &[String]) -> Result<S
         } else {
             format!("{stem}-{count}")
         };
-        let is_free = match std::fs::symlink_metadata(folder.join(&name)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => true,
+        match std::fs::symlink_metadata(folder.join(&name)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(name),
             Err(error) => return Err(error.into()),
-            Ok(_) => false,
-        };
-        if is_free && !taken.iter().any(|other| same_name(other, &name)) {
-            return Ok(name);
+            Ok(_) => count += 1,
         }
-        count += 1;
     }
 }
 

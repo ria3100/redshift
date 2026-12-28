@@ -12,7 +12,6 @@ use crate::id::new_id;
 const CLAUDE_CODE: &str = "claudeCode";
 const ANTIGRAVITY: &str = "antigravity";
 
-/// Data that does not name an agent is of Claude Code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum AgentId {

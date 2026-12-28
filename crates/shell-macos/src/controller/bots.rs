@@ -14,11 +14,11 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
 use redshift_agent::{Agent, BotLaunch, Memo, meets};
-use redshift_core::bot::{SKILLS, Soul, with_skills};
+use redshift_core::bot::{SKILLS, Soul, folder_name, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
 use redshift_core::schedule::{BotRef, Schedule};
-use redshift_core::store::{Store, Whose};
+use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
@@ -207,50 +207,84 @@ pub(super) fn tint_of(tint: &BotTint) -> Tint {
     }
 }
 
-/// Gives the bots of an earlier version, and the first ones, a folder each. A folder's name is
-/// saved before it is made, and a bot leaves the workspace only after its folder is written, so
-/// this can end anywhere and goes on the next time.
-pub(super) fn move_bots(
-    store: &Store,
-    workspace: &mut Workspace,
-    home: &Home,
-) -> Result<(), Problem> {
-    if workspace.unmoved_bots.is_empty() {
-        return Ok(());
+/// What an agent gets to work as `bot`. `None` if the user removed it.
+pub(super) fn launch_as(agent: &dyn Agent, bot: &At<'_>) -> io::Result<Option<BotLaunch>> {
+    let abilities = agent.abilities();
+    if !abilities.instructions {
+        let reason = tr!("agent-no-bots", agent = agent.name());
+        return Err(io::Error::other(reason));
     }
-    let known = workspace.own_bots.iter().map(|bot| bot.folder.clone());
-    let chosen = workspace
-        .unmoved_bots
-        .iter()
-        .filter_map(|b| b.folder.clone());
-    let mut taken: Vec<String> = known.chain(chosen).collect();
-    for unmoved in &mut workspace.unmoved_bots {
-        if unmoved.folder.is_none() {
-            let folder = bots::free_folder(home, &unmoved.bot.name, &taken)?;
-            taken.push(folder.clone());
-            unmoved.folder = Some(folder);
+    let root = real(profile::bots());
+    let mut launch = BotLaunch {
+        instructions: String::new(),
+        memory: String::new(),
+        reads: Vec::new(),
+        locked: vec![root.clone()],
+    };
+    match bot {
+        At::Project { bot, copy, .. } => {
+            launch.instructions = with_skills(&bot.instructions, &bot.skills, &copy.join(SKILLS));
+            if !bot.skills.is_empty() {
+                launch.reads.push(copy.clone());
+                launch.locked.push(copy.clone());
+            }
         }
-    }
-    store.save_workspace(workspace)?;
-    let mut failed = None;
-    let mut index = 0;
-    while let Some(unmoved) = workspace.unmoved_bots.get(index) {
-        let name = unmoved.bot.name.split_whitespace().collect::<Vec<_>>();
-        let soul = Soul {
-            name: Some(name.join(" ")),
-            body: unmoved.bot.instructions.clone(),
-        };
-        let folder = unmoved.folder.as_deref().unwrap_or_default();
-        match bots::make(home, folder, &soul.write()) {
-            Ok(()) => workspace.bot_moved(index),
-            Err(problem) => {
-                failed = Some(problem);
-                index += 1;
+        At::Own(folder) => {
+            let bot = match bots::read(&Home::Own(root.clone()), folder) {
+                Err(problem) if problem.is_missing() => return Ok(None),
+                read => read.map_err(|problem| io::Error::other(problem.text()))?,
+            };
+            let skills = root.join(folder).join(SKILLS);
+            launch.instructions = with_skills(bot.text(), &bot.skills, &skills);
+            if !bot.skills.is_empty() {
+                launch.reads.push(skills);
             }
         }
     }
-    store.save_workspace(workspace)?;
+    if let Some(memory) = memory_at(bot).filter(|_| abilities.tools) {
+        let folder = root.join(memory.path());
+        launch.memory = match memory.index() {
+            Ok(index) => brief(&index, &folder),
+            Err(problem) => format!("Your memory cannot be read: {}", problem.text()),
+        };
+        launch.reads.push(folder);
+    }
+    Ok(Some(launch))
+}
+
+fn memory_at(bot: &At<'_>) -> Option<Memory> {
+    let root = profile::bots();
+    match bot {
+        At::Project { bot, project, .. } => Memory::of_project(&root, project, &bot.id),
+        At::Own(folder) => Memory::of_own(&root, folder),
+    }
+}
+
+/// Makes the bots of a new installation. A folder that has a bot stays as it is.
+pub(super) fn make_first_bots(
+    workspace: &mut Workspace,
+    home: &Home,
+    first: Vec<(Soul, Look)>,
+) -> Result<(), Problem> {
+    let mut failed = None;
+    for (soul, look) in first {
+        let folder = first_folder(&soul);
+        match bots::make(home, &folder, &soul.write()) {
+            Ok(()) => workspace.keep_bot(&folder, look),
+            Err(problem) => failed = Some(problem),
+        }
+    }
     failed.map_or(Ok(()), Err)
+}
+
+/// Nothing but the first bots is there, as when the app ended while it made them.
+pub(super) fn has_first_only(found: &[Found], first: &[(Soul, Look)]) -> bool {
+    let folders: Vec<String> = first.iter().map(|(soul, _)| first_folder(soul)).collect();
+    found.iter().all(|bot| folders.contains(&bot.folder))
+}
+
+fn first_folder(soul: &Soul) -> String {
+    folder_name(soul.name.as_deref().unwrap_or_default())
 }
 
 fn home_of(project: Option<&str>) -> Option<Home> {
@@ -652,76 +686,8 @@ impl State {
         session: &Session,
     ) -> io::Result<Option<BotLaunch>> {
         match self.bot_at(session)? {
-            Some(bot) => self.launch_as(agent, &bot),
+            Some(bot) => launch_as(agent, &bot),
             None => Ok(None),
-        }
-    }
-
-    /// What an agent gets to work as `bot`. `None` if the user removed it.
-    pub(super) fn launch_as(
-        &self,
-        agent: &dyn Agent,
-        bot: &At<'_>,
-    ) -> io::Result<Option<BotLaunch>> {
-        let abilities = agent.abilities();
-        if !abilities.instructions {
-            let reason = tr!("agent-no-bots", agent = agent.name());
-            return Err(io::Error::other(reason));
-        }
-        let root = real(profile::bots());
-        let mut launch = BotLaunch {
-            instructions: String::new(),
-            memory: String::new(),
-            reads: Vec::new(),
-            locked: vec![root.clone()],
-        };
-        match bot {
-            At::Project { bot, copy, .. } => {
-                launch.instructions =
-                    with_skills(&bot.instructions, &bot.skills, &copy.join(SKILLS));
-                if !bot.skills.is_empty() {
-                    launch.reads.push(copy.clone());
-                    launch.locked.push(copy.clone());
-                }
-            }
-            At::Own(folder) => {
-                if let Some(unmoved) = self.unmoved(folder) {
-                    launch.instructions.clone_from(&unmoved.instructions);
-                    return Ok(Some(launch));
-                }
-                let bot = match bots::read(&Home::Own(root.clone()), folder) {
-                    Err(problem) if problem.is_missing() => return Ok(None),
-                    read => read.map_err(|problem| io::Error::other(problem.text()))?,
-                };
-                let skills = root.join(folder).join(SKILLS);
-                launch.instructions = with_skills(bot.text(), &bot.skills, &skills);
-                if !bot.skills.is_empty() {
-                    launch.reads.push(skills);
-                }
-            }
-        }
-        if let Some(memory) = self.memory_at(bot).filter(|_| abilities.tools) {
-            let folder = root.join(memory.path());
-            launch.memory = match memory.index() {
-                Ok(index) => brief(&index, &folder),
-                Err(problem) => format!("Your memory cannot be read: {}", problem.text()),
-            };
-            launch.reads.push(folder);
-        }
-        Ok(Some(launch))
-    }
-
-    fn unmoved(&self, bot: &str) -> Option<&Bot> {
-        let mut unmoved = self.workspace.unmoved_bots.iter();
-        unmoved.find_map(|unmoved| (unmoved.bot.id == bot).then_some(&unmoved.bot))
-    }
-
-    fn memory_at(&self, bot: &At<'_>) -> Option<Memory> {
-        let root = profile::bots();
-        match bot {
-            At::Project { bot, project, .. } => Memory::of_project(&root, project, &bot.id),
-            At::Own(folder) if self.unmoved(folder).is_some() => None,
-            At::Own(folder) => Memory::of_own(&root, folder),
         }
     }
 
@@ -729,7 +695,7 @@ impl State {
     fn memory_in(&self, session: &str, errand: Option<&str>) -> Option<Memory> {
         let entry = self.workspace.session(session)?;
         let Some(errand) = errand else {
-            return self.memory_at(&self.bot_at(entry).ok()??);
+            return memory_at(&self.bot_at(entry).ok()??);
         };
         let root = profile::bots();
         match &self.errand(session, errand)?.helper.bot {
@@ -928,10 +894,7 @@ fn show(memory: Memory, bot: BotItem) {
 
 #[cfg(test)]
 mod tests {
-    use redshift_core::workspace::UnmovedBot;
     use std::fs;
-
-    use redshift_core::agent::AgentId;
 
     use super::*;
 
@@ -939,28 +902,15 @@ mod tests {
 
     impl Data {
         fn new() -> Self {
-            Self(std::env::temp_dir().join(format!("redshift-move-{}", new_id())))
-        }
-
-        fn store(&self) -> Store {
-            Store::new(&self.0)
-        }
-
-        fn bots(&self) -> PathBuf {
-            self.0.join("bots")
+            Self(std::env::temp_dir().join(format!("redshift-first-{}", new_id())))
         }
 
         fn home(&self) -> Home {
-            Home::Own(self.bots())
+            Home::Own(self.0.clone())
         }
 
         fn soul(&self, folder: &str) -> String {
-            fs::read_to_string(self.bots().join(folder).join("SOUL.md")).unwrap()
-        }
-
-        fn folders(&self) -> Vec<String> {
-            let found = bots::read_all(&self.home());
-            found.into_iter().map(|bot| bot.folder).collect()
+            fs::read_to_string(self.0.join(folder).join("SOUL.md")).unwrap()
         }
     }
 
@@ -970,106 +920,65 @@ mod tests {
         }
     }
 
-    /// Two bots with the same name, each with a session.
-    fn old() -> Workspace {
-        let mut workspace = Workspace::default();
-        let project = workspace.add_project(Path::new("/shop"));
-        for (id, instructions) in [("1", "One"), ("2", "Two")] {
-            workspace.unmoved_bots.push(UnmovedBot {
-                bot: Bot {
-                    id: id.into(),
-                    name: "Code review".into(),
-                    instructions: instructions.into(),
-                    symbol: "hammer".into(),
-                    tint: Tint::Purple,
-                    skills: Vec::new(),
-                },
-                folder: None,
-            });
-            let session = workspace
-                .new_session(
-                    &project,
-                    Some(Worker::Bot(id.into())),
-                    Place::Folder,
-                    &AgentId::ClaudeCode,
-                    0,
-                )
-                .unwrap();
-            workspace.session_mut(&session).unwrap().title = id.into();
+    fn look() -> Look {
+        Look {
+            symbol: "hammer".into(),
+            tint: Tint::Purple,
         }
-        workspace
     }
 
-    /// The instructions that each session's bot has now, by title.
+    fn first() -> Vec<(Soul, Look)> {
+        let bot = |name: &str, body: &str| {
+            let soul = Soul {
+                name: Some(name.into()),
+                body: body.into(),
+            };
+            (soul, look())
+        };
+        vec![bot("Code review", "One"), bot("On call", "Two")]
+    }
+
     fn check(data: &Data, workspace: &Workspace) {
-        assert_eq!(data.folders(), ["Code-review", "Code-review-2"]);
-        assert_eq!(workspace.unmoved_bots, []);
-        assert_eq!(workspace.own_bots.len(), 2);
-        assert!(
-            workspace
-                .own_bots
-                .iter()
-                .all(|bot| bot.look.symbol == "hammer")
-        );
-        for (title, soul) in [
-            ("1", "# Code review\n\nOne\n"),
-            ("2", "# Code review\n\nTwo\n"),
-        ] {
-            let mut sessions = workspace.sessions.iter();
-            let session = sessions.find(|session| session.title == title).unwrap();
-            assert_eq!(data.soul(session.bot.as_deref().unwrap()), soul);
-        }
+        let folders = workspace.own_bots.iter().map(|bot| &*bot.folder);
+        assert_eq!(folders.collect::<Vec<_>>(), ["Code-review", "On-call"]);
+        assert!(workspace.own_bots.iter().all(|bot| bot.look == look()));
+        assert_eq!(data.soul("Code-review"), "# Code review\n\nOne\n");
+        assert_eq!(data.soul("On-call"), "# On call\n\nTwo\n");
     }
 
     #[test]
-    fn bots_move_to_folders_once() {
+    fn the_first_bots_are_made() {
         let data = Data::new();
-        let mut workspace = old();
-        move_bots(&data.store(), &mut workspace, &data.home()).unwrap();
-        check(&data, &workspace);
-        let mut saved = data.store().load_workspace().unwrap().unwrap();
-        assert_eq!(saved, workspace);
-        move_bots(&data.store(), &mut saved, &data.home()).unwrap();
-        check(&data, &saved);
-    }
-
-    #[test]
-    fn a_move_that_was_cut_off_goes_on() {
-        let data = Data::new();
-        let mut workspace = old();
-        fs::create_dir_all(data.bots()).unwrap();
-        // The names were saved, one folder is there, and the next has no file yet.
-        for (unmoved, folder) in workspace
-            .unmoved_bots
-            .iter_mut()
-            .zip(["Code-review", "Code-review-2"])
-        {
-            unmoved.folder = Some(folder.into());
-        }
-        bots::make(&data.home(), "Code-review", "# Code review\n\nOne\n").unwrap();
-        fs::create_dir(data.bots().join("Code-review-2")).unwrap();
-        move_bots(&data.store(), &mut workspace, &data.home()).unwrap();
+        let mut workspace = Workspace::default();
+        assert!(has_first_only(&bots::read_all(&data.home()), &first()));
+        make_first_bots(&mut workspace, &data.home(), first()).unwrap();
         check(&data, &workspace);
     }
 
     #[test]
-    fn a_bot_that_cannot_be_written_stays() {
+    fn the_first_bots_are_finished_if_the_app_ended_meanwhile() {
         let data = Data::new();
-        let mut workspace = old();
-        fs::create_dir_all(data.bots()).unwrap();
-        workspace.unmoved_bots[0].folder = Some("Code-review".into());
-        // Something else took its place.
-        fs::write(data.bots().join("Code-review"), "").unwrap();
-        assert!(move_bots(&data.store(), &mut workspace, &data.home()).is_err());
-        let saved = data.store().load_workspace().unwrap().unwrap();
-        assert_eq!(saved.unmoved_bots.len(), 1);
-        assert_eq!(saved.unmoved_bots[0].bot.instructions, "One");
-        fs::remove_file(data.bots().join("Code-review")).unwrap();
-        move_bots(&data.store(), &mut workspace, &data.home()).unwrap();
-        check(&data, &{
-            let mut sorted = workspace;
-            sorted.own_bots.sort_by(|a, b| a.folder.cmp(&b.folder));
-            sorted
-        });
+        let mut one = first();
+        one.truncate(1);
+        make_first_bots(&mut Workspace::default(), &data.home(), one).unwrap();
+        fs::create_dir(data.0.join("On-call")).unwrap();
+        assert!(has_first_only(&bots::read_all(&data.home()), &first()));
+        let mut workspace = Workspace::default();
+        make_first_bots(&mut workspace, &data.home(), first()).unwrap();
+        check(&data, &workspace);
+
+        bots::make(&data.home(), "Mine", "# Mine\n").unwrap();
+        assert!(!has_first_only(&bots::read_all(&data.home()), &first()));
+    }
+
+    #[test]
+    fn a_first_bot_that_cannot_be_made_does_not_keep_the_others() {
+        let data = Data::new();
+        fs::create_dir_all(&data.0).unwrap();
+        fs::write(data.0.join("Code-review"), "").unwrap();
+        let mut workspace = Workspace::default();
+        assert!(make_first_bots(&mut workspace, &data.home(), first()).is_err());
+        assert_eq!(workspace.own_bots.len(), 1);
+        assert_eq!(data.soul("On-call"), "# On call\n\nTwo\n");
     }
 }

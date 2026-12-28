@@ -36,6 +36,7 @@ use redshift_agent::{
     Agent, Answer, Call, Command, Event, Image, Launch, Question, Reply, Trouble, TurnEnd, Wanted,
 };
 use redshift_core::agent::AgentId;
+use redshift_core::bot::Soul;
 use redshift_core::detail::Detail;
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
@@ -48,8 +49,8 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, Bot, Comment, Mode, Outcome, Place, Session, Side, Tint, UnmovedBot, Worker,
-    Workspace, Worktree, message_with, title_of,
+    Activity, Comment, Look, Mode, Outcome, Place, Session, Side, Tint, Worker, Workspace,
+    Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
 
@@ -311,19 +312,22 @@ pub(crate) fn load() {
     let store = crate::profile::store();
     leftovers::begin(store.clone(), |unclear| operation::tell_unclear(&unclear));
     let home = Home::Own(crate::profile::bots());
-    let mut workspace = report_error("read the workspace", store.load_workspace())
-        .flatten()
-        .unwrap_or_else(|| Workspace {
-            unmoved_bots: if read_all(&home).is_empty() {
-                first_bots()
-            } else {
-                Vec::new()
-            },
-            ..Workspace::default()
-        });
-    if let Err(problem) = bots::move_bots(&store, &mut workspace, &home) {
-        tell_later(tr!("bots-move-failed-title"), problem.text());
-    }
+    let saved = report_error("read the workspace", store.load_workspace());
+    let nothing_saved = matches!(saved, Some(None));
+    let mut workspace = saved.flatten().unwrap_or_else(|| {
+        let mut workspace = Workspace::default();
+        let (found, first) = (read_all(&home), first_bots());
+        if found.is_empty() || (nothing_saved && bots::has_first_only(&found, &first)) {
+            match bots::make_first_bots(&mut workspace, &home, first) {
+                Ok(()) => drop(report_error(
+                    "save the workspace",
+                    store.save_workspace(&workspace),
+                )),
+                Err(problem) => tell_later(tr!("bots-first-failed-title"), problem.text()),
+            }
+        }
+        workspace
+    });
     for session in &mut workspace.sessions {
         // Saved by a version that did not know the session's agent.
         if session.conversation.is_none() && !session.started {
@@ -405,17 +409,17 @@ fn watch_pull() {
 }
 
 /// The bots of a new installation.
-fn first_bots() -> Vec<UnmovedBot> {
-    let bot = |name: String, symbol: &str, tint: Tint, instructions: &str| UnmovedBot {
-        bot: Bot {
-            id: new_id(),
-            name,
-            instructions: instructions.to_owned(),
+fn first_bots() -> Vec<(Soul, Look)> {
+    let bot = |name: String, symbol: &str, tint: Tint, instructions: &str| {
+        let soul = Soul {
+            name: Some(name),
+            body: instructions.to_owned(),
+        };
+        let look = Look {
             symbol: symbol.to_owned(),
             tint,
-            skills: Vec::new(),
-        },
-        folder: None,
+        };
+        (soul, look)
     };
     vec![
         bot(

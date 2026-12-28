@@ -29,7 +29,6 @@ pub struct Project {
     pub path: PathBuf,
     pub expanded: bool,
     /// A shell command that prepares a new worktree; empty for none.
-    #[serde(default)]
     pub setup: String,
     /// A shell command that runs before a worktree is removed; empty for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -41,7 +40,6 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub bots: HashMap<String, KnownBot>,
     /// The list of its archived sessions is open.
-    #[serde(default)]
     pub archive_expanded: bool,
 }
 
@@ -70,11 +68,10 @@ impl Default for Look {
 }
 
 /// Where a session works.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Place {
     /// The project's folder, shared with other sessions.
-    #[default]
     Folder,
     /// A worktree of its own, made at the first message if the project is in a repository.
     NewWorktree,
@@ -129,17 +126,6 @@ pub struct OwnBot {
     pub look: Look,
 }
 
-/// A bot that an earlier version kept in the workspace and that has no folder yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnmovedBot {
-    #[serde(flatten)]
-    pub bot: Bot,
-    /// The folder it is going to have, saved before that is made: if there is one with this name
-    /// afterwards, it is the bot's.
-    #[serde(default)]
-    pub folder: Option<String>,
-}
-
 /// An agent with standing instructions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bot {
@@ -173,7 +159,6 @@ pub struct Session {
     pub project: String,
     /// Empty until the first message.
     pub title: String,
-    #[serde(default)]
     pub agent: AgentId,
     /// One of the user's own bots, by its folder.
     pub bot: Option<String>,
@@ -183,13 +168,11 @@ pub struct Session {
     /// `None` is the agent's default.
     pub model: Option<String>,
     /// How much the agent thinks. `None` is its default.
-    #[serde(default)]
     pub effort: Option<String>,
     pub mode: Mode,
-    #[serde(default)]
     pub place: Place,
     /// The agent's ID of the conversation. `None` until an agent that chooses it has told it.
-    #[serde(default, with = "crate::agent::maybe_id")]
+    #[serde(with = "crate::agent::maybe_id")]
     pub conversation: Option<String>,
     /// The agent has saved the conversation, so it is resumed rather than started.
     pub started: bool,
@@ -205,21 +188,17 @@ pub struct Session {
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
     /// The app ended while a schedule's run went on there, and the user has not looked since.
-    #[serde(default)]
     pub cut_off: bool,
-    #[serde(default)]
     pub archived: bool,
     /// Seconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<i64>,
     /// A snooze is over and the user has not looked since.
-    #[serde(default)]
     pub returned: bool,
     /// The merged pull request after which the user chose to keep the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_after: Option<u32>,
     /// Written on the changes and not sent yet.
-    #[serde(default)]
     pub comments: Vec<Comment>,
     /// Sent one by one, each when the turn before it is done.
     #[serde(default, skip_serializing_if = "Queue::is_empty")]
@@ -400,13 +379,8 @@ impl Session {
 pub struct Workspace {
     pub projects: Vec<Project>,
     /// Newest first.
-    // Data saved by earlier versions has the other name.
-    #[serde(alias = "tasks")]
     pub sessions: Vec<Session>,
-    #[serde(default, rename = "bots", skip_serializing_if = "Vec::is_empty")]
-    pub unmoved_bots: Vec<UnmovedBot>,
     /// In the order they are shown. A folder that is not here is shown after them.
-    #[serde(default)]
     pub own_bots: Vec<OwnBot>,
     pub selected: Option<String>,
 }
@@ -583,22 +557,6 @@ impl Workspace {
                 session.bot = None;
             }
         }
-    }
-
-    /// The bot at `index` of the unmoved ones is in its folder now.
-    pub fn bot_moved(&mut self, index: usize) {
-        let UnmovedBot { bot, folder } = self.unmoved_bots.remove(index);
-        let folder = folder.expect("a folder is chosen before a bot is moved to it");
-        for session in &mut self.sessions {
-            if session.bot.as_deref() == Some(&bot.id) {
-                session.bot = Some(folder.clone());
-            }
-        }
-        let look = Look {
-            symbol: bot.symbol,
-            tint: bot.tint,
-        };
-        self.keep_bot(&folder, look);
     }
 }
 
@@ -813,15 +771,6 @@ mod tests {
     }
 
     #[test]
-    fn sessions_saved_without_a_place_stay_in_the_folder() {
-        let json = r#"{"id":"a","project":"p","title":"T","bot":null,"model":null,"mode":"ask","conversation":"c","started":true,"updated_at":1,"unseen":null}"#;
-        let session: Session = serde_json::from_str(json).unwrap();
-        assert_eq!(session.place, Place::Folder);
-        assert!(!session.archived && !session.returned);
-        assert_eq!(session.snoozed_until, None);
-    }
-
-    #[test]
     fn a_blank_session_takes_another_bot() {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/shop"));
@@ -856,39 +805,21 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_bot_keeps_its_sessions_and_its_look() {
-        let mut old = serde_json::to_value(Workspace::default()).unwrap();
-        old["bots"] = serde_json::json!([
-            {"id":"a","name":"A","instructions":"Do","symbol":"hammer","tint":"purple"},
-        ]);
-        old.as_object_mut().unwrap().remove("own_bots");
-        let mut workspace: Workspace = serde_json::from_value(old).unwrap();
+    fn sessions_go_on_without_a_bot_that_is_removed() {
+        let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/shop"));
+        workspace.keep_bot("A", Look::default());
         let id = workspace
             .new_session(
                 &project,
-                Some(Worker::Bot("a".into())),
+                Some(Worker::Bot("A".into())),
                 Place::Folder,
                 &AgentId::ClaudeCode,
                 0,
             )
             .unwrap();
-        workspace.unmoved_bots[0].folder = Some("A-2".into());
-        workspace.bot_moved(0);
-        assert_eq!(workspace.session(&id).unwrap().bot.as_deref(), Some("A-2"));
-        let look = Look {
-            symbol: "hammer".into(),
-            tint: Tint::Purple,
-        };
-        assert_eq!(
-            workspace.own_bots,
-            [OwnBot {
-                folder: "A-2".into(),
-                look
-            }]
-        );
-        assert!(serde_json::to_value(&workspace).unwrap()["bots"].is_null());
-        workspace.remove_bot("A-2");
+        workspace.remove_bot("A");
         assert_eq!(workspace.session(&id).unwrap().bot, None);
+        assert_eq!(workspace.own_bots, []);
     }
 }

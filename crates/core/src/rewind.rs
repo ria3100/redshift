@@ -39,7 +39,6 @@ pub struct Moment {
     /// The tree of the files.
     pub tree: String,
     /// A tree with what said which files Git ignores.
-    #[serde(default)]
     pub rules: String,
 }
 
@@ -55,12 +54,10 @@ pub struct Point {
 /// Which conversation of the agent's a session has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Talk {
-    #[serde(default, with = "crate::agent::maybe_id")]
+    #[serde(with = "crate::agent::maybe_id")]
     pub conversation: Option<String>,
     pub started: bool,
-    #[serde(default)]
     pub cut: Option<Cut>,
-    #[serde(default)]
     pub last: Option<String>,
 }
 

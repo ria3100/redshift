@@ -23,7 +23,7 @@ use redshift_core::store::Whose;
 use redshift_core::timeline::{Item, Notice, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
 
-use super::bots::{Asked, At, copy_of, refuses_auto};
+use super::bots::{Asked, At, copy_of, launch_as, refuses_auto};
 use super::{
     Exchange, Live, Prompt, Running, State, go_on_soon, now, refresh_soon, report_error, with,
 };
@@ -459,7 +459,7 @@ impl State {
                 }
             }
         };
-        let Some(bot) = self.launch_as(agent, &bot)? else {
+        let Some(bot) = launch_as(agent, &bot)? else {
             let reason = tr!("errand-no-bot", bot = helper.name.clone());
             return Err(std::io::Error::other(reason));
         };

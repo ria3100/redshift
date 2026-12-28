@@ -93,25 +93,17 @@ pub struct Watch {
     /// Its name on GitHub.
     pub remote_branch: String,
     /// The app pushes what the agent committed for the watch.
-    #[serde(default)]
     pub auto_push: bool,
-    #[serde(default)]
     pub records: Vec<Record>,
     /// There are commits made for the watch that the user has to push.
-    #[serde(default)]
     pub awaits_push: bool,
     /// The user stopped the agent while it worked for the watch.
-    #[serde(default)]
     pub paused: bool,
     /// It is paused because the session started over, and the user has not resumed it.
-    #[serde(default)]
     pub rewound: bool,
-    #[serde(default)]
     pub ended: Option<Ended>,
-    #[serde(default)]
     pub news: Option<News>,
     /// Seconds since 1970.
-    #[serde(default)]
     pub checked_at: Option<i64>,
 }
 
@@ -616,10 +608,21 @@ mod tests {
     use crate::workspace::{Outcome, Place, Status, Workspace};
 
     fn watch() -> Watch {
-        serde_json::from_str(
-            r#"{"pull":12,"host":"github.com","repository":"o/r","branch":"work","remote_branch":"work"}"#,
-        )
-        .unwrap()
+        Watch {
+            pull: 12,
+            host: "github.com".into(),
+            repository: "o/r".into(),
+            branch: "work".into(),
+            remote_branch: "work".into(),
+            auto_push: false,
+            records: Vec::new(),
+            awaits_push: false,
+            paused: false,
+            rewound: false,
+            ended: None,
+            news: None,
+            checked_at: None,
+        }
     }
 
     fn seen(head: &str, failed: &[&str]) -> Seen {

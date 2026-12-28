@@ -36,8 +36,6 @@ const SETTINGS_FILE: &str = "settings.json";
 const OFFERS_FILE: &str = "offers.json";
 const SCHEDULES_FILE: &str = "schedules.json";
 const SESSIONS_DIR: &str = "sessions";
-/// What earlier versions called [`SESSIONS_DIR`].
-const OLD_SESSIONS_DIR: &str = "tasks";
 
 /// The extension of the folder with the errands of a session.
 const ERRANDS: &str = "errands";
@@ -90,15 +88,6 @@ impl Store {
     /// `None` when nothing was saved. A file that cannot be read is renamed, so that saving does
     /// not overwrite it.
     pub fn load_workspace(&self) -> io::Result<Option<Workspace>> {
-        let (old, new) = (
-            self.root.join(OLD_SESSIONS_DIR),
-            self.root.join(SESSIONS_DIR),
-        );
-        if old.is_dir() && !new.exists() {
-            // The list of sessions is still good without their conversations, and an error here
-            // would have the caller start with an empty one.
-            let _ = std::fs::rename(old, new);
-        }
         read(&self.root.join(WORKSPACE_FILE))
     }
 
@@ -571,28 +560,15 @@ mod tests {
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
-    /// As a version saved it that knew one agent only.
-    const BEFORE_AGENTS: &str = r#"{"version":1,"data":{
-        "projects":[{"id":"p","name":"shop","path":"/tmp/shop","expanded":true}],
-        "sessions":[{"id":"s","project":"p","title":"Work","bot":null,"model":"haiku",
-            "mode":"acceptEdits","place":{"type":"folder"},"conversation":"c","started":true,
-            "last":"m","updated_at":1,"unseen":null}],
+    const SAVED: &str = r#"{"version":1,"data":{
+        "projects":[{"id":"p","name":"shop","path":"/tmp/shop","expanded":true,"setup":"",
+            "archive_expanded":false}],
+        "sessions":[{"id":"s","project":"p","title":"Work","bot":null,"model":"haiku","effort":null,
+            "mode":"acceptEdits","place":{"type":"folder"},
+            "agent":"claudeCode","conversation":"c","started":true,
+            "last":"m","updated_at":1,"unseen":null,"cut_off":false,"archived":false,
+            "returned":false,"comments":[]}],
         "own_bots":[],"selected":"s"}}"#;
-
-    #[test]
-    fn sessions_from_before_there_were_agents_go_on_with_claude_code() {
-        let store = store();
-        std::fs::create_dir_all(&store.root).unwrap();
-        std::fs::write(store.root.join(WORKSPACE_FILE), BEFORE_AGENTS).unwrap();
-        let workspace = store.load_workspace().unwrap().unwrap();
-        let session = &workspace.sessions[0];
-        assert_eq!(session.agent, AgentId::ClaudeCode);
-        assert_eq!(session.conversation.as_deref(), Some("c"));
-        assert!(session.started && session.origin().is_some());
-        store.save_workspace(&workspace).unwrap();
-        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
-        std::fs::remove_dir_all(&store.root).unwrap();
-    }
 
     #[test]
     fn a_conversation_without_an_id_is_saved_as_an_empty_one() {
@@ -602,7 +578,10 @@ mod tests {
         for unknown in ["null", r#""""#] {
             let named =
                 format!(r#""agent":"antigravity","conversation":{unknown},"started":false"#);
-            let json = BEFORE_AGENTS.replace(r#""conversation":"c","started":true"#, &named);
+            let json = SAVED.replace(
+                r#""agent":"claudeCode","conversation":"c","started":true"#,
+                &named,
+            );
             std::fs::write(&file, json).unwrap();
             let workspace = store.load_workspace().unwrap().unwrap();
             assert_eq!(workspace.sessions[0].conversation, None, "{unknown}");
@@ -611,7 +590,7 @@ mod tests {
             assert!(saved.contains(r#""conversation":"""#), "{saved}");
             assert_eq!(store.load_workspace().unwrap(), Some(workspace));
         }
-        for unknown in [r#""conversation":null,"#, r#""conversation":"","#, ""] {
+        for unknown in [r#""conversation":null,"#, r#""conversation":"","#] {
             let undo = format!(
                 r#"{{"version":2,"data":{{"stage":"done","at":0,"items":[],"moment":null,
                 "talk":{{{unknown}"started":false}},"files":false,"kept":null}}}}"#
@@ -653,7 +632,10 @@ mod tests {
         std::fs::create_dir_all(&store.root).unwrap();
         let file = store.root.join(WORKSPACE_FILE);
         let named = r#""agent":"Later One","conversation":null,"started":false"#;
-        let json = BEFORE_AGENTS.replace(r#""conversation":"c","started":true"#, named);
+        let json = SAVED.replace(
+            r#""agent":"claudeCode","conversation":"c","started":true"#,
+            named,
+        );
         std::fs::write(&file, &json).unwrap();
         let mut workspace = store.load_workspace().unwrap().unwrap();
         let kept = workspace.sessions[0].clone();
@@ -785,39 +767,6 @@ mod tests {
         let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
         let kept = files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap());
         assert!(kept.collect::<Vec<_>>().contains(&first.to_owned()));
-        std::fs::remove_dir_all(&store.root).unwrap();
-    }
-
-    #[test]
-    fn data_with_the_old_name_is_read() {
-        let store = store();
-        let mut workspace = Workspace::default();
-        workspace.add_project(Path::new("/tmp/shop"));
-        let project = workspace.projects[0].id.clone();
-        let id = workspace
-            .new_session(
-                &project,
-                None,
-                crate::workspace::Place::Folder,
-                &AgentId::ClaudeCode,
-                1,
-            )
-            .unwrap();
-        store.save_workspace(&workspace).unwrap();
-        let items = [Item::user("hi")];
-        store.save_items(&id, &items).unwrap();
-        let file = store.root.join(WORKSPACE_FILE);
-        let json = std::fs::read_to_string(&file).unwrap();
-        assert!(json.contains("\"sessions\""), "the name to replace");
-        std::fs::write(&file, json.replace("\"sessions\"", "\"tasks\"")).unwrap();
-        std::fs::rename(
-            store.root.join(SESSIONS_DIR),
-            store.root.join(OLD_SESSIONS_DIR),
-        )
-        .unwrap();
-
-        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
-        assert_eq!(store.load_items(&id).unwrap().as_deref(), Some(&items[..]));
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
