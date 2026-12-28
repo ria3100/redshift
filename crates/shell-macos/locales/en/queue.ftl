@@ -10,3 +10,4 @@ queue-options = When to send
 queue-edit = Edit
 queue-remove = Remove
 queue-waiting = Sent when the agent is done
+queue-lost = Sent when you continue in a new conversation

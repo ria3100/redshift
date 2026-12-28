@@ -16,6 +16,7 @@ pub mod git;
 pub mod id;
 pub mod launched;
 pub mod limit;
+pub mod lost;
 pub mod memory;
 pub mod operation;
 pub mod output;

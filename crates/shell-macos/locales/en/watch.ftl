@@ -26,6 +26,7 @@ watch-state-closed = Closed. The watch is over.
 watch-wait-archived = Begins nothing while the session is archived
 watch-wait-leftover = Begins nothing, since an agent or a command of the last launch may still run
 watch-wait-halfway = Begins nothing, since starting over was not finished in this folder
+watch-wait-lost = Begins nothing, since the agent has no record of this conversation any more
 watch-wait-snoozed = Begins nothing while the session is snoozed
 watch-wait-busy = Waits until the agents here are done
 watch-wait-limit = Waits until the usage limit is reset

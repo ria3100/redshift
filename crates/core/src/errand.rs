@@ -430,14 +430,14 @@ fn counts(file: &Changed) -> String {
     format!("> {path} (+{} -{})", file.added, file.removed)
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     visible(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let text = visible(text);
     let lines: Vec<String> = text.lines().map(|line| format!("> {line}")).collect();
     lines.join("\n")

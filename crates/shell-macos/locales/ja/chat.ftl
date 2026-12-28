@@ -21,6 +21,7 @@ chat-working = 作業中 { $time }
 chat-worked = 作業時間 { $time }
 chat-interrupted = エージェントを停止しました。
 chat-failed = エージェントがエラーで停止しました
+chat-unprepared = 作業を始められませんでした
 chat-unreadable = 会話のこの部分は読み込めない
 chat-copy = コピー
 chat-work-commands = コマンド { $count } 件

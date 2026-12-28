@@ -59,6 +59,12 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         at_limit: bool,
     },
+    /// The agent did not begin, as its folder or something else it needs was not ready.
+    Unprepared { text: String },
+    /// The agent has no record of the conversation any more.
+    Lost,
+    /// A new conversation goes on, and was told this of the one before.
+    Renewed { text: String, turns: usize },
     /// The bot will know this in later sessions.
     Remembered { note: String, file: Option<String> },
     /// It wanted to, but this is why it does not.
@@ -336,6 +342,26 @@ impl Timeline {
         }
     }
 
+    /// None of the messages can be started over from any more.
+    pub fn forget_points(&mut self) {
+        for item in &mut self.items {
+            if let Item::User { point, .. } = item {
+                *point = None;
+            }
+        }
+    }
+
+    /// The position of the first of the last `count` things that the agent was told.
+    pub fn told_last(&self, count: usize) -> usize {
+        let is_told = |item: &Item| matches!(item, Item::User { .. } | Item::App { .. });
+        let items = self.items.iter().enumerate();
+        let mut told = items.filter(|(_, item)| is_told(item));
+        let first = count
+            .checked_sub(1)
+            .and_then(|before| told.nth_back(before));
+        first.map_or(self.items.len(), |(index, _)| index)
+    }
+
     /// Where the conversation is cut to start over from the message at `index`.
     pub fn cut_for(&self, index: usize) -> usize {
         match index
@@ -600,6 +626,20 @@ mod tests {
                 changes: None
             })
         );
+    }
+
+    #[test]
+    fn what_was_told_last_is_found() {
+        let mut timeline = Timeline::default();
+        timeline.push(Item::user("a"));
+        timeline.end_turn(1, Some(Notice::failed("no".into())));
+        timeline.push(Item::App {
+            text: "b".into(),
+            reason: Reason::Watch,
+        });
+        timeline.push(Item::user("c"));
+        let last = |count| timeline.told_last(count);
+        assert_eq!([last(0), last(1), last(2), last(3)], [5, 4, 3, 0]);
     }
 
     #[test]

@@ -26,6 +26,7 @@ watch-state-closed = クローズ済み。見守りは終了。
 watch-wait-archived = 片付け済みの間は対応を始めない
 watch-wait-leftover = 前回のエージェントかコマンドの終了を確認できないため、対応を始めない
 watch-wait-halfway = このフォルダでやり直しが途中のため、対応を始めない
+watch-wait-lost = エージェントに会話の記録が残っていないため、対応を始めない
 watch-wait-snoozed = スヌーズ中は対応を始めない
 watch-wait-busy = ここで作業中のエージェントが終わるまで待機
 watch-wait-limit = 利用上限のリセットまで待機

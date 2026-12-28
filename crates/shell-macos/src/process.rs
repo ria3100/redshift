@@ -34,8 +34,10 @@ pub(crate) enum Report {
     Overdue(u64),
     /// Its program was not found.
     Missing,
-    /// It ended, or never started; why, as far as is known.
+    /// It ended; why, as far as is known.
     Exited(String),
+    /// It could not be started, for this reason.
+    Unstarted(String),
 }
 
 pub(crate) struct Spawn {
@@ -172,7 +174,7 @@ fn run(
 ) -> Report {
     crate::leftovers::wait();
     if !spawn.folder.is_dir() {
-        return Report::Exited(tr!(
+        return Report::Unstarted(tr!(
             "agent-no-folder",
             folder = spawn.folder.display().to_string()
         ));
@@ -189,7 +191,7 @@ fn run(
         .stderr(stderr);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => return Report::Exited(error.to_string()),
+        Err(error) => return Report::Unstarted(error.to_string()),
     };
     let kept = crate::leftovers::keep(&spawn.session, child.id());
     let agent = child.id();

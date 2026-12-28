@@ -33,6 +33,8 @@ pub(crate) enum Heard {
     Events(Vec<Event>),
     /// The agent is gone; why, as far as is known.
     Gone(String),
+    /// It never ran, for this reason.
+    Unstarted(String),
 }
 
 pub(crate) struct Running {
@@ -65,6 +67,7 @@ pub(crate) fn explain(agent: &dyn Agent, trouble: &Trouble) -> String {
             program = agent.program().name,
             agent = name
         ),
+        Trouble::NoConversation => tr!("lost-row"),
         Trouble::NoModel(model) => tr!(
             "agent-no-model",
             agent = name,
@@ -168,6 +171,7 @@ impl Running {
             }
             Report::Missing => Heard::Events(vec![Event::Broken(Trouble::Missing)]),
             Report::Exited(reason) => Heard::Gone(reason),
+            Report::Unstarted(reason) => Heard::Unstarted(reason),
         }
     }
 

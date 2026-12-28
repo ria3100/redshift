@@ -14,6 +14,7 @@ pub(crate) mod bots;
 mod clearing;
 pub(crate) mod errand;
 pub(crate) mod limit;
+pub(crate) mod lost;
 mod mention;
 pub(crate) mod operation;
 mod removal;
@@ -109,6 +110,8 @@ pub(crate) struct Live {
     waiting: Vec<Message>,
     /// Messages of a turn that ended before the agent heard them; they go with the next one.
     unheard: Vec<Message>,
+    /// The position of the first thing that the agent was told in the turn.
+    said_from: usize,
     /// Go with the next message.
     pub(crate) attachments: Vec<Attachment>,
     /// Times that files are being read to attach.
@@ -635,7 +638,7 @@ pub(crate) fn is_working(session: &str) -> bool {
 pub(crate) fn has_queue_on_hold(session: &str) -> bool {
     with(|state| {
         let session = state.workspace.session(session);
-        session.is_some_and(|session| session.queue.is_on_hold())
+        session.is_some_and(Session::is_queue_on_hold)
     })
     .unwrap_or_default()
 }
@@ -947,6 +950,7 @@ impl State {
             | Action::CancelResume { .. }
             | Action::SetAutoResume { .. }
             | Action::ReadUsage) => self.perform_limit(action),
+            Action::RenewConversation { session } => self.renew_talk(&session),
             Action::NextWaiting => {
                 if let Some(next) = self.next_waiting() {
                     self.select(&next);
@@ -996,7 +1000,7 @@ impl State {
             Action::Push { session } => self.push(&session),
             Action::SetPlace { session, in_folder } => {
                 if let Some(session) = self.workspace.session_mut(&session)
-                    && !session.started
+                    && !session.has_begun()
                     && session.place.is_open()
                 {
                     session.place = place(in_folder);
@@ -1787,7 +1791,12 @@ impl State {
         match said {
             Ok(()) => {}
             Err(error) => {
-                let notice = Notice::failed(error.to_string());
+                let text = error.to_string();
+                let notice = if works {
+                    Notice::failed(text)
+                } else {
+                    Notice::Unprepared { text }
+                };
                 self.end_turn(session, Some(notice), Some(Outcome::Failed));
             }
         }
@@ -1815,7 +1824,9 @@ impl State {
                 }));
             }
             Err(error) => {
-                let notice = Notice::failed(error.to_string());
+                let notice = Notice::Unprepared {
+                    text: error.to_string(),
+                };
                 self.end_turn(session, Some(notice), Some(Outcome::Failed));
             }
         }
@@ -1896,7 +1907,7 @@ impl State {
         entry.setup_owed = false;
         live.note = prepared.note;
         live.before = prepared.before;
-        let waiting = std::mem::take(&mut live.waiting);
+        let mut waiting = std::mem::take(&mut live.waiting);
         if prepared.problem.is_some() {
             live.unheard.clone_from(&waiting);
         }
@@ -1911,8 +1922,13 @@ impl State {
             self.save_workspace();
         }
         if let Some(text) = prepared.problem {
-            self.end_turn(session, Some(Notice::failed(text)), Some(Outcome::Failed));
+            self.end_turn(
+                session,
+                Some(Notice::Unprepared { text }),
+                Some(Outcome::Failed),
+            );
         } else {
+            self.recall(session, &mut waiting);
             self.mark(session, prepared.moment);
             self.turn_begins(session);
             self.save_items(session);
@@ -2080,6 +2096,7 @@ impl State {
                 }
             }
             Heard::Gone(reason) => self.lose_agent(session, Notice::failed(reason)),
+            Heard::Unstarted(text) => self.lose_agent(session, Notice::Unprepared { text }),
         }
     }
 
@@ -2097,13 +2114,18 @@ impl State {
         let Some(agent) = self.agent_of(session) else {
             return;
         };
-        let notice = Notice::Failed {
-            text: explain(agent, trouble),
-            needs_setup: matches!(
-                trouble,
-                Trouble::Missing | Trouble::TooOld { .. } | Trouble::SignedOut
-            ),
-            at_limit: false,
+        let notice = if *trouble == Trouble::NoConversation {
+            self.lose_talk(session);
+            Notice::Lost
+        } else {
+            Notice::Failed {
+                text: explain(agent, trouble),
+                needs_setup: matches!(
+                    trouble,
+                    Trouble::Missing | Trouble::TooOld { .. } | Trouble::SignedOut
+                ),
+                at_limit: false,
+            }
         };
         if let Notice::Failed {
             needs_setup: true, ..

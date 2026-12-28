@@ -273,6 +273,80 @@ fn a_conversation_goes_on_or_is_copied() {
     );
 }
 
+/// One that was told to go on with "s" and could not resume it.
+fn unresumed() -> (Acp, Output) {
+    let resumed = Launch {
+        conversation: Some("s".into()),
+        resume: true,
+        ..launch(Mode::Ask)
+    };
+    let mut acp = Acp::talk(&Antigravity, &resumed, &host("/w"));
+    acp.start();
+    hear(&mut acp, &hello("1.6.4"));
+    acp.prompt(None, "hi", &[]);
+    let output = hear(&mut acp, &refusal(2, -32603, "Failed to read session"));
+    (acp, output)
+}
+
+fn refusal(id: u64, code: i32, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+#[test]
+fn only_loading_tells_that_a_conversation_is_gone() {
+    let (mut acp, output) = unresumed();
+    assert_eq!(output.events, []);
+    let load = &sent(&output)[0];
+    assert_eq!(load["method"], "session/load");
+    assert_eq!(load["params"]["sessionId"], "s");
+    assert_eq!(load["params"]["mcpServers"], json!([]), "it only looks");
+    assert!(acp.awaits().is_some());
+    let gone = hear(&mut acp, &refusal(3, -32002, "Session not found"));
+    assert_eq!(gone.events, [Event::Broken(Trouble::NoConversation)]);
+
+    let unread = Trouble::Refused("Failed to read session".into());
+    for (code, trouble) in [(-32603, unread.clone()), (-32000, Trouble::SignedOut)] {
+        let (mut acp, _) = unresumed();
+        let output = hear(&mut acp, &refusal(3, code, "Disk"));
+        assert_eq!(output.events, [Event::Broken(trouble)]);
+    }
+
+    let mut new = Acp::talk(&Antigravity, &launch(Mode::Ask), &host("/w"));
+    new.start();
+    hear(&mut new, &hello("1.6.4"));
+    let output = hear(&mut new, &refusal(2, -32603, "Disk"));
+    let refused = Trouble::Refused("Disk".into());
+    assert_eq!(output.events, [Event::Broken(refused)], "nothing to load");
+}
+
+#[test]
+fn what_a_loaded_conversation_repeats_is_not_new() {
+    let (mut acp, _) = unresumed();
+    for repeated in [
+        json!({ "sessionUpdate": "user_message_chunk", "messageId": "m1",
+                "content": { "type": "text", "text": "before" } }),
+        json!({ "sessionUpdate": "agent_message_chunk", "messageId": "m2",
+                "content": { "type": "text", "text": "old" } }),
+        json!({ "sessionUpdate": "agent_thought_chunk", "messageId": "m3",
+                "content": { "type": "text", "text": "hm" } }),
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t1", "kind": "edit",
+                "title": "Edit", "status": "pending" }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+                "status": "completed" }),
+    ] {
+        let heard = hear(&mut acp, &update(&repeated));
+        assert_eq!(heard, Output::default(), "{repeated}");
+    }
+    let output = hear(&mut acp, &answer(3, &json!({ "sessionId": "s" })));
+    let unread = Trouble::Refused("Failed to read session".into());
+    assert_eq!(
+        output.events,
+        [Event::Broken(unread)],
+        "it can be tried again"
+    );
+    assert_eq!(output.send, Vec::<String>::new());
+}
+
 #[test]
 fn what_keeps_it_from_starting_is_told() {
     let broken = |messages: &[Value]| {

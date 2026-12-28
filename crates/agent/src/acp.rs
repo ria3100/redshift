@@ -34,6 +34,8 @@ use crate::{
 const PROTOCOL: u64 = 1;
 const METHOD_NOT_FOUND: i32 = -32601;
 const SIGNED_OUT: i64 = -32000;
+const NOT_FOUND: i64 = -32002;
+const INTERNAL_ERROR: i64 = -32603;
 
 /// For each step until a conversation is open. The agent starts its MCP servers in one of them.
 const STEP_LIMIT: Duration = Duration::from_secs(60);
@@ -100,6 +102,8 @@ enum Stage {
 enum Sent {
     Hello,
     Open,
+    /// Finds out whether there is a record of the conversation, which could not be resumed.
+    Look,
     Set(&'static str),
     Prompt,
 }
@@ -177,6 +181,8 @@ pub(crate) struct Acp {
     speaking: Option<String>,
     /// The last message of the turn.
     last: Option<String>,
+    /// Why the conversation could not be resumed.
+    unresumed: Option<String>,
     /// Why a message of the turn was not taken.
     failure: Option<String>,
     pendings: HashMap<String, Pending>,
@@ -232,6 +238,7 @@ impl Acp {
             begun: false,
             speaking: None,
             last: None,
+            unresumed: None,
             failure: None,
             pendings: HashMap::new(),
             forms: HashMap::new(),
@@ -276,10 +283,21 @@ impl Acp {
             return;
         }
         if let Some(error) = error {
-            let trouble = if error["code"].as_i64() == Some(SIGNED_OUT) {
-                Trouble::SignedOut
-            } else {
-                Trouble::Refused(reason(error))
+            let trouble = match (error["code"].as_i64(), sent) {
+                // That can have any reason. Only loading tells whether there is a record.
+                (Some(INTERNAL_ERROR), Sent::Open) if self.launch.resume => {
+                    self.unresumed = Some(reason(error));
+                    let params = json!({
+                        "sessionId": self.launch.conversation,
+                        "cwd": self.host.folder,
+                        "mcpServers": [],
+                    });
+                    self.request(Sent::Look, "session/load", &params, output);
+                    return;
+                }
+                (Some(NOT_FOUND), Sent::Look) => Trouble::NoConversation,
+                (Some(SIGNED_OUT), _) => Trouble::SignedOut,
+                _ => Trouble::Refused(self.unresumed.take().unwrap_or_else(|| reason(error))),
             };
             self.breaks(trouble, output);
             return;
@@ -293,6 +311,12 @@ impl Acp {
                 }
                 None => self.open(output),
             },
+            // It has the record. It does not go on here, since the relay for the app's tools has been
+            // used up by the first try; the next process tries again.
+            Sent::Look => {
+                let reason = self.unresumed.take().unwrap_or_default();
+                self.breaks(Trouble::Refused(reason), output);
+            }
             Sent::Open => {
                 let resumed = self.launch.conversation.clone();
                 let id = result["sessionId"].as_str().map(str::to_owned);

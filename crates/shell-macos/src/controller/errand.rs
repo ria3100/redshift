@@ -514,7 +514,7 @@ impl State {
                     self.happened_on_errand(session, id, event);
                 }
             }
-            Heard::Gone(reason) => {
+            Heard::Gone(reason) | Heard::Unstarted(reason) => {
                 self.end_errand(session, errand::State::Failed, Some(Notice::failed(reason)));
             }
         }

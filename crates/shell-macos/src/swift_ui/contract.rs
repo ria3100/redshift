@@ -496,6 +496,8 @@ contract! {
         /// `None` if that is not known.
         usage: Option<UsageItem>,
         limit: Option<LimitItem>,
+        /// The agent has no record of the conversation, so only a new one can go on.
+        is_lost: bool,
     }
 
     /// How much of the agent's allowance is used.
@@ -1087,13 +1089,25 @@ contract! {
         Errand { id: u32, errand: ErrandItem },
         Interrupted { id: u32 },
         /// `agent` is the one to set up before it can go on.
-        Failed { id: u32, text: String, agent: Option<String>, at_limit: bool },
+        Failed { id: u32, text: String, agent: Option<String>, failure: Failure },
+        /// A new conversation goes on from here, and was told `text` of the one before.
+        Renewed { id: u32, text: String, turns: u32 },
         /// `file` is the page of the bot's memory that has more, if there is more.
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
         TurnEnd { id: u32, seconds: u32, changes: Option<ChangeCounts> },
         /// Something was here that this version cannot read.
         Unreadable { id: u32 },
+    }
+
+    /// What a turn failed for.
+    enum Failure {
+        Error,
+        Limit,
+        /// The agent did not begin, as its folder or something else it needs was not ready.
+        Unprepared,
+        /// The agent has no record of the conversation.
+        Lost,
     }
 
     /// What can be open at the right of the chat, one at a time.
@@ -1214,6 +1228,8 @@ contract! {
         /// Prepares to undo that.
         BeginUndo { session: String },
         Undo { session: String },
+        /// Goes on in a new conversation, as the agent has no record of the one before.
+        RenewConversation { session: String },
         /// Leaves the files that were left in between as they are.
         KeepUnfinished { session: String },
         /// Shows or hides the tool calls of a row. With `errand`, this and the next ones are about

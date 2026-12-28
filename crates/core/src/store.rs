@@ -505,6 +505,7 @@ mod tests {
                 started: true,
                 cut: None,
                 last: Some("m".into()),
+                lost: None,
             },
             moment: None,
             files: false,

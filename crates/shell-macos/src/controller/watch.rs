@@ -436,15 +436,11 @@ impl State {
         if is_done {
             return true;
         }
-        let entry = self.workspace.session(session);
-        let result = match outcome {
-            _ if entry.is_some_and(|entry| entry.limit.is_some()) => TurnResult::Limited,
-            Some(_) => TurnResult::Failed,
-            None => TurnResult::Stopped,
-        };
-        let stuck = self
-            .watch_mut(session)
-            .is_some_and(|watch| watch.finish(result));
+        let entry = self.workspace.session_mut(session);
+        let stuck = entry.is_some_and(|entry| {
+            let result = entry.undone_result(outcome);
+            (entry.watch.as_mut()).is_some_and(|watch| watch.finish(result))
+        });
         if stuck {
             if let Some(entry) = self.workspace.session_mut(session) {
                 entry.queue.hold();

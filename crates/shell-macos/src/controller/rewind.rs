@@ -13,7 +13,7 @@ use redshift_core::errand::{self, Said};
 use redshift_core::id::new_id;
 use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
 use redshift_core::timeline::{Attachment, Item, Notice};
-use redshift_core::workspace::{Activity, Place};
+use redshift_core::workspace::{Activity, Place, Session};
 
 use super::mention::Then;
 use super::{ChangesScope, State, discard, now, refresh_soon, report_error, with, worktree_of};
@@ -150,9 +150,13 @@ impl State {
         self.is_rewinding(session) || self.is_unfinished(session) || self.is_removing(session)
     }
 
-    /// The agent can be told something: nothing keeps it from hearing, and this version knows it.
+    /// The agent can be told something: nothing keeps it from hearing, this version knows it, and it
+    /// has the conversation.
     pub(super) fn can_hear(&self, session: &str) -> bool {
-        !self.is_closed(session) && self.agent_of(session).is_some()
+        let entry = self.workspace.session(session);
+        !self.is_closed(session)
+            && !entry.is_some_and(Session::is_lost)
+            && self.agent_of(session).is_some()
     }
 
     fn begin_redo(&mut self, session: &str, item: usize) {
@@ -166,10 +170,13 @@ impl State {
         }
         self.leave_redo(session);
         let has_worktree = self.has_worktree(session);
-        let Some(live) = self.lives.get_mut(session) else {
+        let (Some(live), Some(entry)) =
+            (self.lives.get_mut(session), self.workspace.session(session))
+        else {
             return;
         };
-        let Some(point) = live.exchange.timeline.point(item) else {
+        let point = live.exchange.timeline.point(item);
+        let Some(point) = point.filter(|point| entry.can_start_over(point)) else {
             return;
         };
         let wanted = point.moment.clone().filter(|_| has_worktree);
@@ -212,7 +219,7 @@ impl State {
     }
 
     /// The composer goes back to the message there was.
-    fn leave_redo(&mut self, session: &str) {
+    pub(super) fn leave_redo(&mut self, session: &str) {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -489,7 +496,8 @@ impl State {
                 live.exchange
                     .timeline
                     .replace_from(record.at, std::mem::take(&mut record.items));
-                entry.set_talk(record.talk.clone());
+                let end = live.exchange.timeline.items().len();
+                entry.return_to(record.talk.clone(), end);
                 None
             }
         };

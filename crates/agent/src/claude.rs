@@ -33,6 +33,9 @@ use crate::{
     Standing, Start, Trouble, TurnEnd,
 };
 
+/// Comes before the ID.
+const NO_CONVERSATION: &str = "No conversation found with session ID: ";
+
 /// `--model` aliases, which always resolve to the latest version, and their names.
 const MODELS: [(&str, &str); 4] = [
     ("opus", "Opus"),
@@ -334,6 +337,8 @@ fn mode_name(mode: Mode) -> &'static str {
 /// One running Claude Code process.
 #[derive(Debug, Default)]
 struct Claude {
+    /// The conversation that it was started to go on with.
+    resumes: Option<String>,
     ready: bool,
     interrupting: bool,
     next_request: u64,
@@ -359,9 +364,24 @@ impl Claude {
     /// For a process with these arguments.
     fn launched(launch: &Launch) -> Self {
         Self {
+            resumes: launch.conversation.clone().filter(|_| launch.resume),
             server: Server::of(launch, None),
             ..Self::default()
         }
+    }
+
+    /// Whether the result says that there is no such conversation. Only the words tell that from
+    /// other failures, so all else has to fit as well, and in doubt it is a failure like any other.
+    fn is_unknown(&self, result: &Value) -> bool {
+        let Some(id) = self.resumes.as_ref().filter(|_| !self.ready) else {
+            return false;
+        };
+        let words = format!("{NO_CONVERSATION}{id}");
+        let mut errors = result["errors"].as_array().into_iter().flatten();
+        result["subtype"] == "error_during_execution"
+            && result["num_turns"] == 0
+            && result["session_id"] == **id
+            && errors.any(|error| error.as_str().is_some_and(|text| text.starts_with(&words)))
     }
 
     /// Which of the app's tools it is.
@@ -701,6 +721,10 @@ impl Connection for Claude {
                 output.events.extend(quota::claude(info).map(Event::Usage));
             }
             "result" => {
+                if self.is_unknown(&message) {
+                    output.events.push(Event::Broken(Trouble::NoConversation));
+                    return output;
+                }
                 let refusal = self.refusal.take();
                 let interrupted = std::mem::take(&mut self.interrupting);
                 self.streamed.clear();
@@ -846,6 +870,9 @@ fn failure(message: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::{process, slice};
+
     use super::*;
     use crate::Answered;
     use crate::health::tests::program;
@@ -1027,6 +1054,111 @@ mod tests {
         let args = trial_arguments(&cut);
         assert_eq!(after(&args, "--resume"), Some("old"));
         assert!(args.iter().any(|arg| arg == "--no-session-persistence"));
+    }
+
+    fn no_conversation(id: &str) -> Value {
+        json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "num_turns": 0,
+            "session_id": id,
+            "errors": [format!("No conversation found with session ID: {id}")],
+        })
+    }
+
+    #[test]
+    fn a_conversation_without_a_record_is_told_from_other_failures() {
+        let resumed = Launch {
+            resume: true,
+            ..launch()
+        };
+        let heard = |launch: &Launch, lines: &[Value]| {
+            let mut claude = Claude::launched(launch);
+            let events = lines
+                .iter()
+                .map(|line| claude.handle(&line.to_string()).events);
+            events.flatten().collect::<Vec<_>>()
+        };
+        let gone = no_conversation("abc");
+        assert_eq!(
+            heard(&resumed, slice::from_ref(&gone)),
+            [Event::Broken(Trouble::NoConversation)]
+        );
+
+        let init = json!({ "type": "system", "subtype": "init" });
+        let with = |key: &str, value: Value| {
+            let mut other = gone.clone();
+            other[key] = value;
+            vec![other]
+        };
+        for (launch, lines) in [
+            (&launch(), vec![gone.clone()]),
+            (&resumed, vec![init, gone.clone()]),
+            (&resumed, vec![no_conversation("another")]),
+            (&resumed, with("num_turns", json!(1))),
+            (&resumed, with("subtype", json!("error_max_turns"))),
+            (&resumed, with("errors", json!(["No network"]))),
+            (&resumed, with("errors", Value::Null)),
+        ] {
+            let heard = heard(launch, &lines);
+            let last = heard.last();
+            let failed = |event: &Event| {
+                matches!(
+                    event,
+                    Event::TurnEnded {
+                        how: TurnEnd::Failed(_),
+                        ..
+                    }
+                )
+            };
+            assert!(last.is_some_and(failed), "{lines:?}: {heard:?}");
+        }
+    }
+
+    /// Uses no model and leaves no conversation.
+    #[test]
+    #[ignore = "asks the installed Claude Code"]
+    fn the_installed_one_words_a_missing_conversation_as_expected() {
+        let launch = Launch {
+            conversation: Some(redshift_core::id::new_id()),
+            resume: true,
+            ..launch()
+        };
+        let mut claude = Claude::launched(&launch);
+        let folder = std::env::temp_dir();
+        let program = ClaudeCode.program();
+        let mut process = process::Command::new(program.name);
+        for name in program.unset {
+            process.env_remove(name);
+        }
+        let mut process = process
+            .args(arguments(&launch, claude.server.as_ref()))
+            .current_dir(folder)
+            .stdin(process::Stdio::piped())
+            .stdout(process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = process.stdin.take().unwrap();
+        for line in claude
+            .start()
+            .send
+            .iter()
+            .chain(&claude.prompt(None, "Say OK", &[]).send)
+        {
+            writeln!(input, "{line}").unwrap();
+        }
+        drop(input);
+        let output = process.wait_with_output().unwrap();
+        let output = String::from_utf8(output.stdout).unwrap();
+        let events: Vec<Event> = output
+            .lines()
+            .flat_map(|line| claude.handle(line).events)
+            .collect();
+        assert!(
+            events.contains(&Event::Broken(Trouble::NoConversation)),
+            "{output}"
+        );
     }
 
     #[test]

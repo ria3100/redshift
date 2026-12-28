@@ -112,6 +112,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **A usage limit** (`LimitNote` in `Limit.swift`) has a line over the composer with the reset and "Resume After Reset", then with
   the time it resumes and "Don't Resume". After a restart it asks, with both. The turn's card is titled "Usage limit
   reached" with a gauge, not in red. The Session menu has the same action.
+- **A lost conversation** (`Lost.swift`): when the agent has no record of it, the turn's card says so, and a line over the
+  composer has "Continue in a New Conversation", also in the Session menu, and that part of what was said is given to
+  it. Messages wait in the queue until then, whose title says so, without Send Now; only messages that do not need the
+  lost conversation, as the first, have the arrow to start over. The row "Continued in a new conversation, …" opens to all that was given,
+  like what the app asked.
+- The title of a failed turn's card says what failed: the agent, the start of the work (its folder), the usage limit or a
+  lost conversation.
 - A turn that failed because its agent is missing, too old or signed out has a button that opens the settings with the
   commands for that agent showing.
 - **No projects yet**: the page has the button that adds one, and under it the agents as in the settings. The commands show at once

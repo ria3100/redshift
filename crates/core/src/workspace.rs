@@ -15,6 +15,7 @@ use crate::bot::Skill;
 use crate::clearing::{Cleared, Hindered};
 use crate::id::new_id;
 use crate::limit::{Limit, Stage};
+use crate::lost::Lost;
 use crate::operation::Operation;
 use crate::queue::Queue;
 use crate::rewind::{Cut, Halfway};
@@ -232,6 +233,9 @@ pub struct Session {
     /// The agent reached its usage limit, and nothing was said since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
+    /// The agent has no record of the conversation any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Lost>,
     /// Found out at each launch by what is kept to undo that the session started over.
     #[serde(skip)]
     pub halfway: Option<Halfway>,
@@ -369,6 +373,7 @@ impl Session {
             queue: Queue::default(),
             watch: None,
             limit: None,
+            lost: None,
             halfway: None,
             port: None,
             operation_failed: false,

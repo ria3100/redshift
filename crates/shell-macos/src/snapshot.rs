@@ -42,12 +42,12 @@ use crate::swift_ui::contract::{
     AgentItem, AgentMode, AgentState, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry,
     BotItem, BotMention, BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot,
     ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionList, EffortItem,
-    ErrandItem, ErrandState, FileChange, FileItem, GivenFile, GivenItem, HunkItem, InquiryItem,
-    LineChange, LineItem, LineSide, ModelItem, Panels, PointedBot, ProjectItem, PublishItem,
-    PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem,
-    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
-    SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem, WatchMark,
-    WorkEntry, WorkKind, WorkResult, WorkStatus,
+    ErrandItem, ErrandState, Failure, FileChange, FileItem, GivenFile, GivenItem, HunkItem,
+    InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, PointedBot, ProjectItem,
+    PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState,
+    RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
+    SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem,
+    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -289,7 +289,7 @@ pub(crate) fn chat(
         queue: session.map_or_else(Vec::new, |session| {
             session.queue.items().iter().map(queued).collect()
         }),
-        queue_on_hold: session.is_some_and(|session| session.queue.is_on_hold()),
+        queue_on_hold: session.is_some_and(Session::is_queue_on_hold),
         progress: if live
             .and_then(|live| live.redo.as_ref())
             .is_some_and(|redo| redo.runs)
@@ -345,7 +345,15 @@ fn offer_redo(rows: &mut [ChatRow], session: Option<&Session>, live: &Live) {
     });
     for row in rows {
         match row {
-            ChatRow::User { can_redo, .. } => *can_redo &= is_free,
+            ChatRow::User { id, can_redo, .. } => {
+                let point = usize::try_from(*id)
+                    .ok()
+                    .and_then(|id| live.exchange.timeline.point(id));
+                let can_start_over = session
+                    .zip(point)
+                    .is_some_and(|(session, point)| session.can_start_over(point));
+                *can_redo = is_free && can_start_over;
+            }
             ChatRow::Redone { id, can_undo } => *can_undo = last.map(count) == Some(*id),
             _ => {}
         }
@@ -547,7 +555,7 @@ fn header(
             Place::NewWorktree => SessionPlace::NewWorktree,
             Place::Worktree(_) | Place::Cleared(_) => SessionPlace::Worktree,
         },
-        can_choose_place: !session.started
+        can_choose_place: !session.has_begun()
             && !works
             && session.place.is_open()
             && branches.contains_key(&project.path),
@@ -610,6 +618,7 @@ fn header(
         stops: Vec::new(),
         usage: None,
         limit: None,
+        is_lost: session.is_lost(),
     })
 }
 
@@ -696,6 +705,7 @@ fn watch_state(
         Some(Wait::Archived) => tr!("watch-wait-archived"),
         Some(Wait::Leftover) => tr!("watch-wait-leftover"),
         Some(Wait::Halfway) => tr!("watch-wait-halfway"),
+        Some(Wait::Lost) => tr!("watch-wait-lost"),
         Some(Wait::Snoozed) => tr!("watch-wait-snoozed"),
         Some(Wait::Limit) => tr!("watch-wait-limit"),
         Some(Wait::Busy) => tr!("watch-wait-busy"),
@@ -874,33 +884,7 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
                 .map(|tool| entry(tool, folder, opened))
                 .collect(),
         },
-        Row::Notice { id, notice } => match notice {
-            Notice::Interrupted => ChatRow::Interrupted { id: count(*id) },
-            Notice::Failed {
-                text,
-                needs_setup,
-                at_limit,
-            } => ChatRow::Failed {
-                id: count(*id),
-                at_limit: *at_limit,
-                text: text.clone(),
-                agent: agent.filter(|_| *needs_setup).cloned().map(String::from),
-            },
-            Notice::Remembered { note, file } => ChatRow::Remembered {
-                id: count(*id),
-                note: note.clone(),
-                file: file.clone(),
-            },
-            Notice::NotRemembered { note, reason } => ChatRow::NotRemembered {
-                id: count(*id),
-                note: note.clone(),
-                reason: reason.clone(),
-            },
-            Notice::Redone => ChatRow::Redone {
-                id: count(*id),
-                can_undo: false,
-            },
-        },
+        Row::Notice { id, notice } => notice_row(count(*id), notice, agent),
         Row::TurnEnd {
             id,
             seconds,
@@ -913,6 +897,57 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
                 added: count(changes.added),
                 removed: count(changes.removed),
             }),
+        },
+    }
+}
+
+fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
+    match notice {
+        Notice::Interrupted => ChatRow::Interrupted { id },
+        Notice::Failed {
+            text,
+            needs_setup,
+            at_limit,
+        } => ChatRow::Failed {
+            id,
+            failure: if *at_limit {
+                Failure::Limit
+            } else {
+                Failure::Error
+            },
+            text: text.clone(),
+            agent: agent.filter(|_| *needs_setup).cloned().map(String::from),
+        },
+        Notice::Unprepared { text } => ChatRow::Failed {
+            id,
+            failure: Failure::Unprepared,
+            text: text.clone(),
+            agent: None,
+        },
+        Notice::Lost => ChatRow::Failed {
+            id,
+            failure: Failure::Lost,
+            text: String::new(),
+            agent: None,
+        },
+        Notice::Renewed { text, turns } => ChatRow::Renewed {
+            id,
+            text: visible(text).into_owned(),
+            turns: count(*turns),
+        },
+        Notice::Remembered { note, file } => ChatRow::Remembered {
+            id,
+            note: note.clone(),
+            file: file.clone(),
+        },
+        Notice::NotRemembered { note, reason } => ChatRow::NotRemembered {
+            id,
+            note: note.clone(),
+            reason: reason.clone(),
+        },
+        Notice::Redone => ChatRow::Redone {
+            id,
+            can_undo: false,
         },
     }
 }

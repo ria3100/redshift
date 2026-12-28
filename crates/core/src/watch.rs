@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::workspace::{Activity, Session};
+use crate::workspace::{Activity, Outcome, Session};
 
 /// How often the agent works on the same problem.
 const MOST_TRIES: u32 = 2;
@@ -172,8 +172,9 @@ pub enum TurnResult {
     Failed,
     /// By the user.
     Stopped,
-    /// The agent reached its usage limit, which says nothing of the problem.
-    Limited,
+    /// The agent reached its usage limit or lost the conversation, which says nothing of the
+    /// problem.
+    Hindered,
 }
 
 /// Why the agent does not begin although there may be something to do.
@@ -186,6 +187,8 @@ pub enum Wait {
     Leftover,
     /// A session here was started over and that was not finished.
     Halfway,
+    /// The agent has no record of the conversation any more.
+    Lost,
     /// The agent works on something else or waits for the user.
     Busy,
     /// The agent reached its usage limit.
@@ -429,7 +432,7 @@ impl Watch {
                 // The same question about the same commit has the same answer.
                 TurnResult::NoCommit => Progress::GivenUp,
                 TurnResult::Failed => after_failure(record.tries),
-                TurnResult::Stopped | TurnResult::Limited => {
+                TurnResult::Stopped | TurnResult::Hindered => {
                     record.tries = record.tries.saturating_sub(1);
                     Progress::Failed
                 }
@@ -482,6 +485,17 @@ fn after_failure(tries: u32) -> Progress {
 }
 
 impl Session {
+    /// What the end of a turn for the watch that was not done says of the problem.
+    pub fn undone_result(&self, outcome: Option<Outcome>) -> TurnResult {
+        if self.limit.is_some() || self.is_lost() {
+            TurnResult::Hindered
+        } else if outcome.is_some() {
+            TurnResult::Failed
+        } else {
+            TurnResult::Stopped
+        }
+    }
+
     /// The pull request was merged and the user has not said to keep the session. `known` is what
     /// is known without a watch.
     pub fn merged(&self, known: Option<u32>) -> Option<u32> {
@@ -513,6 +527,8 @@ impl Session {
             Some(Wait::Leftover)
         } else if input.halfway {
             Some(Wait::Halfway)
+        } else if self.is_lost() {
+            Some(Wait::Lost)
         } else if activity != Activity::Idle || input.busy {
             Some(Wait::Busy)
         } else if input.limited {
@@ -605,7 +621,7 @@ mod tests {
     use crate::agent::AgentId;
     use crate::attention::Alert;
     use crate::queue::Queued;
-    use crate::workspace::{Outcome, Place, Status, Workspace};
+    use crate::workspace::{Place, Status, Workspace};
 
     fn watch() -> Watch {
         Watch {
@@ -659,6 +675,28 @@ mod tests {
         watch.begin(&problems, seen);
         assert!(watch.problems(seen, 10).is_empty(), "it is worked on");
         watch.finish(result)
+    }
+
+    #[test]
+    fn a_lost_conversation_uses_up_no_try() {
+        let mut session = Session::new("p", &AgentId::ClaudeCode, 0);
+        assert_eq!(session.undone_result(None), TurnResult::Stopped);
+        let failed = Some(Outcome::Failed);
+        assert_eq!(session.undone_result(failed), TurnResult::Failed);
+        session.lose_talk(0);
+        let result = session.undone_result(failed);
+        let (mut watch, seen) = (watch(), seen("c1", &["test"]));
+        for _ in 0..=MOST_TRIES {
+            assert!(!work(&mut watch, &seen, result));
+        }
+        assert!(!watch.paused);
+        assert_eq!(
+            watch.problems(&seen, 10).checks.len(),
+            1,
+            "it is still to do"
+        );
+        session.renew_talk();
+        assert_eq!(session.undone_result(failed), TurnResult::Failed);
     }
 
     #[test]
@@ -1005,6 +1043,8 @@ mod tests {
         });
         session.queue.hold();
         assert_eq!(wait(session, idle, &here, None), Some(Wait::Queue));
+        session.lose_talk(0);
+        assert_eq!(wait(session, idle, &here, None), Some(Wait::Lost));
         let halfway = Input {
             halfway: true,
             ..idle

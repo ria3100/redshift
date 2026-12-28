@@ -292,6 +292,8 @@ pub enum Trouble {
     /// The user has to sign in with the agent's own program.
     SignedOut,
     NoAnswer,
+    /// It has no record of the conversation that it was to go on with.
+    NoConversation,
     /// It does not have the chosen model any more.
     NoModel(String),
     /// In the agent's words.

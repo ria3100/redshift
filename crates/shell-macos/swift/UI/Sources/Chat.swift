@@ -96,7 +96,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
-             let .failed(id, _, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
+             let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
         }
     }
 }
@@ -452,11 +452,13 @@ struct RowView: View {
             ErrandRow(errand: errand) { rust.send(.showErrand(session: session, errand: errand.id)) }
         case .interrupted:
             note(errand == nil ? L10n.chatInterrupted : L10n.errandStateStopped, symbol: "stop.circle")
-        case let .failed(_, text, agent, atLimit):
+        case let .renewed(_, text, turns):
+            RenewedRow(turns: turns, text: text, stay: stay)
+        case let .failed(_, text, agent, failure):
             VStack(alignment: .leading, spacing: Spacing.standard) {
-                Label(atLimit ? L10n.limitRow : L10n.chatFailed, systemImage: atLimit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
+                Label(failure.title, systemImage: failure == .limit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
                     .textRole(.body, weight: .semibold)
-                    .foregroundStyle(atLimit ? ColorRole.text : ColorRole.danger)
+                    .foregroundStyle(failure == .limit ? ColorRole.text : ColorRole.danger)
                 if !text.isEmpty {
                     Text(text)
                         .codeText()
@@ -881,6 +883,7 @@ private struct Composer: View {
             }
             PutAwayNote(session: session) { rust.send($0) }
             if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }
+            if session.isLost, snapshot.redo == nil { LostNote(session: session.id) { rust.send($0) } }
             if let unfinished = snapshot.unfinished, snapshot.redo == nil {
                 UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
             }
@@ -1032,7 +1035,7 @@ private struct Composer: View {
     }
 
     private var queue: some View {
-        QueueList(items: model.snapshot.queue, isOnHold: model.snapshot.queueOnHold) {
+        QueueList(items: model.snapshot.queue, isOnHold: model.snapshot.queueOnHold, isLost: session.isLost) {
             rust.send(.sendQueued(session: session.id, id: $0.id))
         } edit: {
             model.draft = model.draft.adding(Draft(text: $0.text, mentions: $0.mentions))

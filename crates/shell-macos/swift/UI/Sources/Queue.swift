@@ -12,6 +12,8 @@ private let maxRows = 4
 struct QueueList: View {
     let items: [QueuedItem]
     let isOnHold: Bool
+    /// Nothing can be sent before the user goes on in a new conversation.
+    let isLost: Bool
     let sendNow: (QueuedItem) -> Void
     let edit: (QueuedItem) -> Void
     let remove: (QueuedItem) -> Void
@@ -23,7 +25,7 @@ struct QueueList: View {
                 Image(systemName: isOnHold ? "pause.circle" : "clock")
                     .frame(width: Sizing.icon)
                     .accessibilityHidden(true)
-                Text(isOnHold ? L10n.queueOnHold : L10n.queueWaiting)
+                Text(isLost ? L10n.queueLost : isOnHold ? L10n.queueOnHold : L10n.queueWaiting)
                 Spacer(minLength: 0)
                 if isOnHold {
                     Button(L10n.queueResume, action: resume).buttonStyle(.normal)
@@ -56,7 +58,7 @@ struct QueueList: View {
                     .accessibilityLabel(item.files.joined(separator: ", "))
             }
             Spacer(minLength: Spacing.standard)
-            IconButton(L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) }
+            if !isLost { IconButton(L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) } }
             IconButton(L10n.queueEdit, symbol: "pencil") { edit(item) }
             IconButton(L10n.queueRemove, symbol: "xmark") { remove(item) }
         }

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lost::Lost;
 use crate::timeline::Item;
 use crate::workspace::{Place, Session, Workspace};
 
@@ -59,12 +60,17 @@ pub struct Talk {
     pub started: bool,
     pub cut: Option<Cut>,
     pub last: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Lost>,
 }
 
 impl Session {
     /// What the next message comes after. `None` if that is not known for certain, as after a turn
     /// that a crash cut off.
     pub fn origin(&self) -> Option<Origin> {
+        if self.lost.is_some() {
+            return None;
+        }
         if self.started {
             let at = self.last.clone()?;
             Some(Origin::After(Cut {
@@ -82,6 +88,7 @@ impl Session {
             started: self.started,
             cut: self.cut.clone(),
             last: self.last.clone(),
+            lost: self.lost,
         }
     }
 
@@ -90,6 +97,7 @@ impl Session {
         self.started = talk.started;
         self.cut = talk.cut;
         self.last = talk.last;
+        self.lost = talk.lost;
     }
 
     /// The agent has the conversation from now on. `chosen` is its ID if the agent chose it. Without
@@ -101,6 +109,7 @@ impl Session {
         self.started = self.conversation.is_some();
         if self.started {
             self.cut = None;
+            self.lost = None;
         }
     }
 
@@ -111,6 +120,7 @@ impl Session {
             started: true,
             cut: None,
             last: Some(at),
+            lost: None,
         });
     }
 
@@ -124,6 +134,7 @@ impl Session {
                 Origin::After(cut) => Some(cut),
             },
             last: None,
+            lost: None,
         });
     }
 }
