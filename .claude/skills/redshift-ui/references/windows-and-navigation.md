@@ -148,6 +148,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   session started over, a gray merge mark that the pull request is merged or closed.
 - **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
+  While it is closed, Tab goes to the next part. Shift-Tab always goes to the one before, and Option-Tab types a tab.
   No key acts and nothing is offered while an input method is composing.
 - **Attachments**: the paperclip, "Attach Files…" in the Session menu, paste, or a drop anywhere on the chat, which gets
   an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.

@@ -7,7 +7,12 @@
 - **Menus and shortcuts**: every action can be invoked from the menu bar, and frequent ones have shortcuts (`menu.rs`).
   Don't change the meaning of standard shortcuts.
 - **Input fields**: Return commits, Esc cancels or closes.
-- **Focus movement**: Tab moves through controls in order. A part that takes the focus shows the focus ring around its own shape.
+- **Focus movement**: Tab moves through controls in order, and Shift-Tab back, out of fields for several lines too;
+  Option-Tab types a tab there. A part that takes the focus shows the focus ring around its own shape.
+- **Keyboard navigation**, a system setting, is off by default: Tab then moves only between text fields, and stays in one that
+  is alone. Check with it on as well.
+- The main window recalculates its key view loop by itself (`autorecalculatesKeyViewLoop`), since its screens are several
+  hosting views with parts that come and go. Without it, Tab leaves out panels and Shift-Tab what was added.
 
 ## 2. VoiceOver
 

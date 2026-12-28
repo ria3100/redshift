@@ -12,8 +12,8 @@ private let maxLines: CGFloat = 10
 enum CompletionKey { case up, down, accept, submit, close }
 
 /// The chat's input: Return sends, Shift-Return or Option-Return starts a line. It grows with its
-/// text and then scrolls. Keys never act on text an input method is still composing, and nothing
-/// is offered for it.
+/// text and then scrolls. Tab and Shift-Tab move the focus, and Option-Tab types a tab. Keys never
+/// act on text an input method is still composing, and nothing is offered for it.
 struct MessageInput: NSViewRepresentable {
     @Binding var text: String
     /// The bots marked in it.
@@ -142,11 +142,15 @@ struct MessageInput: NSViewRepresentable {
 
         func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
             if let key = Self.keys[selector], !view.hasMarkedText(), !hasShift, parent.onKey(key) { return true }
-            guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-            if hasShift {
-                view.insertNewlineIgnoringFieldEditor(nil)
-            } else {
-                parent.onSubmit()
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)):
+                if hasShift { view.insertNewlineIgnoringFieldEditor(nil) } else { parent.onSubmit() }
+            case #selector(NSResponder.insertTab(_:)):
+                if !view.hasMarkedText() { view.window?.selectKeyView(following: view) }
+            case #selector(NSResponder.insertBacktab(_:)):
+                if !view.hasMarkedText() { view.window?.selectKeyView(preceding: view) }
+            default:
+                return false
             }
             return true
         }

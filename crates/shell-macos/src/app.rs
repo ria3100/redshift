@@ -593,6 +593,8 @@ fn open_window(delegate: &AppDelegate) {
     let glass = WindowGlass::install(&window, &root.view(), mtm);
     fill(&root.view(), &split.view());
     window.setContentViewController(Some(&root));
+    // Panels and parts that come later join the loop of Tab.
+    window.setAutorecalculatesKeyViewLoop(true);
     window.setContentMinSize(WINDOW_MIN_SIZE);
     window.setContentSize(WINDOW_SIZE);
     window.center();
