@@ -18,9 +18,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use acp::meets;
+pub use antigravity::GATE_ARGUMENT;
 pub use health::{Answered, Ask, Guide, Health, Standing};
 pub use mcp::{Call, Memo, RELAY_ARGUMENT, Wanted};
 pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
+use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
 use redshift_core::timeline::ToolKind;
@@ -112,6 +114,10 @@ pub struct Host {
     pub executable: PathBuf,
     /// Where that leads.
     pub socket: PathBuf,
+    /// Where a [`Gate`] is, for one start only. With [`GATE_ARGUMENT`] the program asks there.
+    pub gate: PathBuf,
+    /// The folder with the file of the gate and nothing else.
+    pub gate_files: PathBuf,
     /// The place that a full path leads to, with links and `..` followed, also of a file that is
     /// not there yet. `None` if that is not certain.
     pub resolve: fn(&Path) -> Option<PathBuf>,
@@ -124,6 +130,27 @@ pub struct Start {
     /// The agent starts a relay to [`Host::socket`]; what arrives there goes to
     /// [`Connection::relayed`].
     pub relays: bool,
+    pub gate: Option<Gate>,
+}
+
+/// What an agent needs that asks a program before each edit whether it can. The app answers that,
+/// so edits can be refused while the agent works.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gate {
+    /// The file in [`Host::gate_files`] that has the agent run the program, from there on.
+    pub file: &'static str,
+    pub text: String,
+    /// What the program says for each answer.
+    pub allows: String,
+    pub refuses: String,
+}
+
+/// Whether the agent can use its tools for edits now. Commands are not held back.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Edits {
+    #[default]
+    Allowed,
+    Refused,
 }
 
 /// What decides how the app works with an agent. What an agent may offer with a single request is
@@ -192,9 +219,19 @@ pub struct Launch {
     /// How much it thinks, if the agent lets that be chosen.
     pub effort: Option<String>,
     pub bot: Option<BotLaunch>,
-    /// It does one thing for another agent. It cannot ask bots itself, and as nobody goes back to
-    /// the conversation, an agent that can leaves it out of its records.
-    pub is_errand: bool,
+    pub role: Role,
+}
+
+/// Whom the agent works for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The user, and it can have bots and, depending on this, workers do something.
+    Session(Delegation),
+    /// Another agent, which asked it for one thing. As nobody goes back to the conversation, an
+    /// agent that can leaves it out of its records.
+    Errand,
+    /// Another agent, which may have more for it later. It leaves commits to that one.
+    Worker,
 }
 
 /// What an agent gets to work as a bot.
@@ -210,6 +247,30 @@ pub struct BotLaunch {
 }
 
 impl Launch {
+    pub(crate) fn delegation(&self) -> Delegation {
+        match self.role {
+            Role::Session(delegation) => delegation,
+            Role::Errand | Role::Worker => Delegation::Off,
+        }
+    }
+
+    /// What it is told besides its own instructions and the user's.
+    pub(crate) fn instructions(&self, server: Option<&mcp::Server>) -> Option<String> {
+        let bot = self.bot.as_ref();
+        let parts = [
+            bot.map(|bot| bot.instructions.clone()),
+            bot.map(|bot| bot.memory.clone()),
+            self.delegation().rules(),
+            server.and_then(mcp::Server::introduction),
+        ];
+        let parts: Vec<String> = parts
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
     /// Whether a process started with `other` serves for this too. What a bot remembered since is
     /// no reason for a new one: it is in the conversation.
     pub fn is_served_by(&self, other: &Self) -> bool {
@@ -239,6 +300,9 @@ pub trait Connection: Send {
 
     /// Changes the mode of the running agent. `None` if it has to be started with it.
     fn set_mode(&mut self, mode: Mode) -> Option<Output>;
+
+    /// Holds from the next edit on. An agent with a [`Gate`] hears it there.
+    fn set_edits(&mut self, _edits: Edits) {}
 
     /// Stops the turn. What waits for an answer is denied.
     fn interrupt(&mut self) -> Output;
@@ -525,7 +589,7 @@ mod tests {
             model: None,
             effort: None,
             bot,
-            is_errand: false,
+            role: Role::Session(Delegation::Off),
         };
         let old = launch(Some(bot("Review", "")));
         let resumed = Launch {

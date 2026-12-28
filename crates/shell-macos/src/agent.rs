@@ -11,12 +11,13 @@ use std::rc::Rc;
 use std::thread::JoinHandle;
 
 use redshift_agent::{
-    Agent, Answer, Connection, Event, Host, Image, Launch, Output, Reply, Start, Trouble,
+    Agent, Answer, Connection, Edits, Event, Host, Image, Launch, Output, Reply, Start, Trouble,
 };
 use redshift_core::text::visible;
 use redshift_core::workspace::Mode;
 
 use crate::cocoa::after;
+use crate::gate;
 use crate::places::resolve;
 use crate::process::{Process, Report, Spawn};
 use crate::relay::{self, Door};
@@ -43,6 +44,7 @@ pub(crate) struct Running {
     launch: Launch,
     connection: Box<dyn Connection>,
     process: Process,
+    gate: Option<gate::Attended>,
     report: Rc<dyn Fn(Report)>,
     /// The last answer that a timer was set for.
     timed: Option<u64>,
@@ -50,10 +52,13 @@ pub(crate) struct Running {
 
 /// What an agent that works in `folder` has to know.
 pub(crate) fn host(folder: &Path) -> std::io::Result<Host> {
+    let (gate, gate_files) = gate::place();
     Ok(Host {
         folder: folder.to_path_buf(),
         executable: std::env::current_exe()?,
         socket: relay::place(),
+        gate,
+        gate_files,
         resolve,
     })
 }
@@ -119,8 +124,12 @@ impl Running {
             arguments,
             connection,
             relays,
+            gate,
         } = agent.launch(&launch, &host);
         let door = relays.then(|| Door::open(host.socket)).transpose()?;
+        let gate = gate
+            .map(|gate| gate::Attended::open(host.gate, host.gate_files, gate))
+            .transpose()?;
         let spawn = Spawn {
             session,
             program: agent.program(),
@@ -128,12 +137,14 @@ impl Running {
             folder,
             log,
             door,
+            guard: gate.as_ref().map(gate::Attended::guard),
         };
         let mut running = Self {
             serial,
             launch,
             connection,
             process: Process::spawn(spawn, report.clone())?,
+            gate,
             report: Rc::new(report),
             timed: None,
         };
@@ -193,6 +204,14 @@ impl Running {
         };
         self.launch.mode = mode;
         self.pass(output)
+    }
+
+    /// Holds from the next edit on, also in a turn that goes on.
+    pub(crate) fn set_edits(&mut self, edits: Edits) {
+        self.connection.set_edits(edits);
+        if let Some(gate) = &self.gate {
+            gate.set(edits);
+        }
     }
 
     pub(crate) fn interrupt(&mut self) -> Vec<Event> {

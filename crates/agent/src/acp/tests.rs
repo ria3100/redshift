@@ -40,6 +40,8 @@ fn host(folder: &str) -> Host {
         folder: folder.into(),
         executable: "/app/redshift".into(),
         socket: "/run/tools".into(),
+        gate: "/run/gate/edits".into(),
+        gate_files: "/run/gate/hooks".into(),
         resolve,
     }
 }
@@ -53,7 +55,7 @@ fn launch(mode: Mode) -> Launch {
         model: Some("small".into()),
         effort: Some("low".into()),
         bot: None,
-        is_errand: false,
+        role: crate::Role::Session(redshift_core::delegation::Delegation::Off),
     }
 }
 

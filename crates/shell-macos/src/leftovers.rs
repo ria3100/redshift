@@ -26,6 +26,8 @@ const POLL: Duration = Duration::from_millis(50);
 const ENDING: Duration = Duration::from_millis(500);
 /// Processes looked at below one agent.
 const MAX_CHILDREN: usize = 1000;
+/// Processes that can be between an agent and a program that it runs.
+const MOST_BETWEEN: usize = 2;
 
 struct State {
     store: Option<Store>,
@@ -473,8 +475,19 @@ fn identity(pid: i32) -> Option<Identity> {
 
 /// Whether `pid` runs the program `own` and was started by `parent`.
 pub(crate) fn is_child_running(pid: i32, parent: u32, own: &Path) -> bool {
-    info(pid).is_some_and(|info| info.pbi_ppid == parent)
-        && program(pid).is_some_and(|program| program == own)
+    info(pid).is_some_and(|info| info.pbi_ppid == parent) && is_program(pid, own)
+}
+
+/// The same if there is another process between the two, such as a shell.
+pub(crate) fn is_running_below(pid: i32, agent: u32, own: &Path) -> bool {
+    let parent = |pid: u32| Some(info(i32::try_from(pid).ok()?)?.pbi_ppid);
+    let first = info(pid).map(|info| info.pbi_ppid);
+    let above = std::iter::successors(first, |pid| parent(*pid));
+    agent > 0 && above.take(MOST_BETWEEN + 1).any(|pid| pid == agent) && is_program(pid, own)
+}
+
+pub(crate) fn is_program(pid: i32, own: &Path) -> bool {
+    program(pid).is_some_and(|program| program == own)
 }
 
 fn started(info: &libc::proc_bsdinfo) -> u64 {

@@ -35,11 +35,12 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use redshift_agent::{
-    Agent, Answer, Call, Command, Event, Image, Launch, Question, Reply, Trouble, TurnEnd, Wanted,
+    Agent, Answer, Call, Command, Edits, Event, Image, Launch, Question, Reply, Role, Trouble,
+    TurnEnd, Wanted,
 };
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
-use redshift_core::delegation::Delegation;
+use redshift_core::delegation::{Delegation, Request};
 use redshift_core::detail::Detail;
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
@@ -105,6 +106,8 @@ pub(crate) struct Live {
     pub(crate) exchange: Exchange,
     /// Seconds since 1970.
     pub(crate) working_since: Option<i64>,
+    /// What goes on for the last thing that was asked for.
+    request: Request,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// Messages for the agent once that is done.
@@ -235,6 +238,14 @@ impl Live {
             Activity::Idle if self.errands.is_running() => Activity::Working,
             own => own,
         }
+    }
+}
+
+fn edits(request: &Request) -> Edits {
+    if request.refuses_edits() {
+        Edits::Refused
+    } else {
+        Edits::Allowed
     }
 }
 
@@ -1953,7 +1964,7 @@ impl State {
             model: entry.model.clone(),
             effort: entry.effort.clone(),
             bot: self.bot_launch(agent, entry)?,
-            is_errand: false,
+            role: Role::Session(Delegation::Off),
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
         let keep = live
@@ -1969,7 +1980,7 @@ impl State {
         self.next_serial += 1;
         let serial = self.next_serial;
         let owner = session.to_owned();
-        let (running, events) = Running::start(
+        let (mut running, events) = Running::start(
             agent,
             serial,
             launch,
@@ -1978,6 +1989,7 @@ impl State {
             self.store.log_file(Whose::Session(session))?,
             move |report| reported(&owner, serial, report),
         )?;
+        running.set_edits(edits(&live.request));
         live.exchange.agent = Some(running);
         for event in events {
             self.happened(session, event);
@@ -2221,6 +2233,9 @@ impl State {
                 Wanted::Remember(memo) => self.remember(session, None, id, &memo),
                 Wanted::AskBot { bot, request } => self.ask_bot(session, id, &bot, request),
                 Wanted::WaitForBot => self.wait_for_bot(session, id),
+                Wanted::StartWorker { .. }
+                | Wanted::TellWorker { .. }
+                | Wanted::StopWorker { .. } => {}
             },
             Event::Withdrawn { id } => self.withdraw_errand_call(session, &id),
             Event::TurnEnded { how, last } => {

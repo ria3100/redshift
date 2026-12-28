@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use redshift_agent::Program;
 
 use crate::cocoa::on_main;
+use crate::gate::Guard;
 use crate::login_path::login_path;
 use crate::relay::Door;
 
@@ -48,6 +49,8 @@ pub(crate) struct Spawn {
     pub(crate) log: PathBuf,
     /// Where the agent finds the app's tools, if it does not over its connection.
     pub(crate) door: Option<Door>,
+    /// Hears which process may ask about edits.
+    pub(crate) guard: Option<Guard>,
 }
 
 #[derive(Default)]
@@ -195,6 +198,9 @@ fn run(
     };
     let kept = crate::leftovers::keep(&spawn.session, child.id());
     let agent = child.id();
+    if let Some(guard) = &spawn.guard {
+        guard.admit(agent);
+    }
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
     {
         let mut shared = lock(shared);

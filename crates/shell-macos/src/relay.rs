@@ -23,11 +23,16 @@ use crate::process::Report;
 /// Characters of an ID in the folder's name: a socket's path has room for about 100.
 const NAME_LENGTH: usize = 12;
 
-/// Where a socket can be, in a folder of its own that does not exist yet.
-pub(crate) fn place() -> PathBuf {
+/// A temporary folder that does not exist yet.
+pub(crate) fn new_folder() -> PathBuf {
     let id: String = new_id().chars().filter(|c| *c != '-').collect();
     let name = format!("redshift-{}", &id[..NAME_LENGTH.min(id.len())]);
-    std::env::temp_dir().join(name).join("tools")
+    std::env::temp_dir().join(name)
+}
+
+/// Where a socket can be, in a folder of its own that does not exist yet.
+pub(crate) fn place() -> PathBuf {
+    new_folder().join("tools")
 }
 
 /// A socket that waits for the relay of one agent. It is gone once that has come.
@@ -119,7 +124,7 @@ fn carry_in(stream: UnixStream, report: &(impl Fn(Report) + Clone + Send + 'stat
 }
 
 /// The process at the other end.
-fn peer(stream: &UnixStream) -> Option<i32> {
+pub(crate) fn peer(stream: &UnixStream) -> Option<i32> {
     let mut pid: libc::pid_t = 0;
     let mut size = libc::socklen_t::try_from(size_of_val(&pid)).ok()?;
     // SAFETY: The buffer has the size that is passed, and the socket is open.

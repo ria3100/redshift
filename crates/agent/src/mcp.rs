@@ -10,11 +10,12 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use redshift_core::delegation::Delegation;
 use redshift_core::id::new_id;
 use redshift_core::memory::RULES;
 use serde_json::{Value, json};
 
-use crate::Launch;
+use crate::{Launch, Role};
 
 /// Makes this app's program such a relay; the path of the socket follows.
 pub const RELAY_ARGUMENT: &str = "--relay-tools";
@@ -22,6 +23,9 @@ pub const RELAY_ARGUMENT: &str = "--relay-tools";
 pub(crate) const REMEMBER: &str = "remember";
 pub(crate) const ASK_BOT: &str = "ask_bot";
 pub(crate) const WAIT_FOR_BOT: &str = "wait_for_bot";
+const START_WORKER: &str = "start_worker";
+const TELL_WORKER: &str = "tell_worker";
+const STOP_WORKER: &str = "stop_worker";
 
 const NAME: &str = "redshift";
 /// Characters that tell the server of one start from any other.
@@ -41,9 +45,26 @@ pub enum Wanted {
     /// The bot wants to keep something in its memory.
     Remember(Memo),
     /// Another bot is to do something and answer.
-    AskBot { bot: String, request: String },
+    AskBot {
+        bot: String,
+        request: String,
+    },
     /// The agent still wants the answer of the bot it asked.
     WaitForBot,
+    /// A new worker is to do `work`, as the bot if one is named.
+    StartWorker {
+        title: String,
+        work: String,
+        bot: Option<String>,
+    },
+    /// The worker, named by its title, has more to do.
+    TellWorker {
+        worker: String,
+        work: String,
+    },
+    StopWorker {
+        worker: String,
+    },
 }
 
 /// What the agent wants its bot to remember, unchecked.
@@ -71,10 +92,8 @@ pub(crate) struct Server {
     /// Another one each time, so that a server in the user's or the project's settings is never
     /// taken for the app's.
     pub(crate) name: String,
-    remembers: bool,
-    asks: bool,
-    /// The agent does not wait long for a tool, so it has to wait again.
-    waits_again: bool,
+    /// The names of the tools it has.
+    tools: Vec<&'static str>,
     /// Calls that wait, with their ID in the protocol.
     calls: HashMap<String, Value>,
 }
@@ -84,38 +103,57 @@ impl Server {
     pub(crate) fn of(launch: &Launch, patience: Option<Duration>) -> Option<Self> {
         let bot = launch.bot.as_ref();
         let remembers = bot.is_some_and(|bot| !bot.memory.is_empty());
-        let asks = !launch.is_errand;
+        let asks = matches!(launch.role, Role::Session(_));
+        let delegates = launch.delegation() != Delegation::Off;
+        let tools = [
+            (REMEMBER, remembers),
+            (ASK_BOT, asks),
+            // It does not wait long for a tool, so it has to wait again.
+            (WAIT_FOR_BOT, asks && patience.is_some()),
+            (START_WORKER, delegates),
+            (TELL_WORKER, delegates),
+            (STOP_WORKER, delegates),
+        ];
+        let tools = tools.into_iter().filter(|(_, has)| *has);
+        let tools: Vec<_> = tools.map(|(tool, _)| tool).collect();
         let mark: String = new_id().replace('-', "");
-        (remembers || asks).then(|| Self {
+        (!tools.is_empty()).then(|| Self {
             name: format!("{NAME}_{}", &mark[..MARK_LENGTH.min(mark.len())]),
-            remembers,
-            asks,
-            waits_again: asks && patience.is_some(),
+            tools,
             calls: HashMap::new(),
         })
     }
 
-    /// Follows what a bot is told about its memory: another server may have a tool of that name.
+    /// Follows what an agent is told about its memory and its workers: another server may have tools
+    /// of those names.
     pub(crate) fn introduction(&self) -> Option<String> {
-        self.remembers.then(|| {
-            format!(
-                "The `{REMEMBER}` tool is the one of the server `{}`.",
-                self.name
-            )
-        })
+        let told = |tool: &&str| ![ASK_BOT, WAIT_FOR_BOT].contains(tool);
+        let tools: Vec<String> = self
+            .tools()
+            .filter(told)
+            .map(|tool| format!("`{tool}`"))
+            .collect();
+        let name = &self.name;
+        match &tools[..] {
+            [] => None,
+            [tool] => Some(format!(
+                "The {tool} tool is the one of the server `{name}`."
+            )),
+            tools => Some(format!(
+                "The tools {} are those of the server `{name}`.",
+                tools.join(", ")
+            )),
+        }
     }
 
-    /// The names of the tools it has.
+    /// Those that it can use without asking: the user pointed at the bots, and chose that there are
+    /// workers.
+    pub(crate) fn free_tools(&self) -> impl Iterator<Item = &'static str> {
+        self.tools().filter(|tool| *tool != REMEMBER)
+    }
+
     pub(crate) fn tools(&self) -> impl Iterator<Item = &'static str> {
-        let tools = [
-            (REMEMBER, self.remembers),
-            (ASK_BOT, self.asks),
-            (WAIT_FOR_BOT, self.waits_again),
-        ];
-        tools
-            .into_iter()
-            .filter(|(_, has)| *has)
-            .map(|(tool, _)| tool)
+        self.tools.iter().copied()
     }
 
     pub(crate) fn serve(&mut self, message: &Value) -> Served {
@@ -178,6 +216,18 @@ impl Server {
                 request: field("request")?,
             }),
             WAIT_FOR_BOT => Some(Wanted::WaitForBot),
+            START_WORKER => Some(Wanted::StartWorker {
+                title: field("title")?,
+                work: field("work")?,
+                bot: field("bot"),
+            }),
+            TELL_WORKER => Some(Wanted::TellWorker {
+                worker: field("worker")?,
+                work: field("work")?,
+            }),
+            STOP_WORKER => Some(Wanted::StopWorker {
+                worker: field("worker")?,
+            }),
             _ => None,
         }
     }
@@ -198,6 +248,59 @@ fn error(message: &Value, code: i32, text: &str) -> Value {
         "id": message["id"],
         "error": { "code": code, "message": text },
     })
+}
+
+/// What a tool for workers does, what it takes, and what of that it needs.
+fn for_workers(tool: &str) -> (String, Value, Value) {
+    match tool {
+        START_WORKER => (
+            "Starts a worker, another agent, on work in this folder and returns at once. It goes \
+             on after your turn; end yours, and the app begins your next one with its report. One \
+             worker works at a time."
+                .to_owned(),
+            json!({
+                "title": {
+                    "type": "string",
+                    "description": "What the work is about, in two to five words. The user sees \
+                        it, and you name the worker by it.",
+                },
+                "work": {
+                    "type": "string",
+                    "description": "All that the worker has to know: what to do and why, where, \
+                        what is settled, what not to touch, and how to check it. It knows nothing \
+                        of this conversation; it gets this and the changes in the folder.",
+                },
+                "bot": {
+                    "type": "string",
+                    "description": "Only when the user wants it from a bot that they pointed at \
+                        with @ in this conversation: the bot's name, as their message has it.",
+                },
+            }),
+            json!(["title", "work"]),
+        ),
+        TELL_WORKER => (
+            "Gives a worker that is done, or was cut off, more to do in the same conversation and \
+             returns at once, as `start_worker` does. For corrections and what follows from its \
+             work."
+                .to_owned(),
+            json!({
+                "worker": { "type": "string", "description": "Its title." },
+                "work": {
+                    "type": "string",
+                    "description": "What to do now. It knows what it did before, and nothing of \
+                        what you found since.",
+                },
+            }),
+            json!(["worker", "work"]),
+        ),
+        _ => (
+            "Stops a worker at once, when what it does is not wanted any more. What it changed \
+             stays."
+                .to_owned(),
+            json!({ "worker": { "type": "string", "description": "Its title." } }),
+            json!(["worker"]),
+        ),
+    }
 }
 
 fn described(tool: &str) -> Value {
@@ -231,6 +334,7 @@ fn described(tool: &str) -> Value {
             json!({}),
             json!([]),
         ),
+        START_WORKER | TELL_WORKER | STOP_WORKER => for_workers(tool),
         _ => (
             "Has one of the user's bots do something in this folder and returns its answer. Only \
              for bots that the user pointed at with @ in this conversation, and only when the user \
@@ -266,7 +370,9 @@ mod tests {
 
     use super::*;
 
-    fn launch(is_errand: bool) -> Launch {
+    const NONE: Role = Role::Session(Delegation::Off);
+
+    fn launch(role: Role) -> Launch {
         Launch {
             conversation: None,
             resume: false,
@@ -275,16 +381,18 @@ mod tests {
             model: None,
             effort: None,
             bot: None,
-            is_errand,
+            role,
         }
     }
 
     #[test]
     fn a_bot_on_an_errand_cannot_ask_bots() {
         let short = Some(Duration::from_secs(1));
-        assert!(Server::of(&launch(true), short).is_none());
+        assert!(Server::of(&launch(Role::Errand), short).is_none());
+        assert!(Server::of(&launch(Role::Worker), short).is_none());
         let tools = |patience| {
-            let server = Server::of(&launch(false), patience).unwrap();
+            let server = Server::of(&launch(NONE), patience).unwrap();
+            assert_eq!(server.introduction(), None);
             server.tools().collect::<Vec<_>>()
         };
         assert_eq!(tools(None), [ASK_BOT]);
@@ -292,8 +400,45 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_delegates_has_tools_for_workers() {
+        let mut server = Server::of(&launch(Role::Session(Delegation::Auto)), None).unwrap();
+        assert_eq!(
+            server.tools().collect::<Vec<_>>(),
+            [ASK_BOT, START_WORKER, TELL_WORKER, STOP_WORKER]
+        );
+        assert!(server.introduction().unwrap().contains("`start_worker`"));
+        let mut call = |name: &str, arguments: Value| {
+            let params = json!({ "name": name, "arguments": arguments });
+            match server.serve(&json!({ "id": 1, "method": "tools/call", "params": params })) {
+                Served::Call(call) => Some(call.wanted),
+                _ => None,
+            }
+        };
+        assert_eq!(call(START_WORKER, json!({ "title": "a" })), None);
+        let start = Wanted::StartWorker {
+            title: "a".into(),
+            work: "b".into(),
+            bot: None,
+        };
+        assert_eq!(
+            call(START_WORKER, json!({ "title": "a", "work": "b" })),
+            Some(start)
+        );
+        let tell = Wanted::TellWorker {
+            worker: "a".into(),
+            work: "c".into(),
+        };
+        assert_eq!(
+            call(TELL_WORKER, json!({ "worker": "a", "work": "c" })),
+            Some(tell)
+        );
+        let stop = Wanted::StopWorker { worker: "a".into() };
+        assert_eq!(call(STOP_WORKER, json!({ "worker": "a" })), Some(stop));
+    }
+
+    #[test]
     fn a_call_without_its_request_is_refused() {
-        let mut server = Server::of(&launch(false), None).unwrap();
+        let mut server = Server::of(&launch(NONE), None).unwrap();
         let mut call = |arguments: Value| {
             let params = json!({ "name": ASK_BOT, "arguments": arguments });
             server.serve(&json!({ "id": 1, "method": "tools/call", "params": params }))

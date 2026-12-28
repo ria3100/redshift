@@ -12,7 +12,9 @@
 //!   agent's questions, in every mode; the answers go back in the tool's input.
 //! - The app's tools are an MCP server in this app ([`crate::mcp`]), whose messages arrive as control
 //!   requests too. `remember` asks for permission like any other tool; asking a bot does not, as the
-//!   user pointed at it. It waits as long as that takes.
+//!   user pointed at it, and neither do those for workers. It waits as long as that takes.
+//! - A session that may leave work to workers asks the app before each edit, through a hook of this
+//!   connection. An edit whose question gets no answer is not made.
 
 mod tool;
 
@@ -20,17 +22,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use redshift_core::bot::is_plain;
+use redshift_core::delegation::{Delegation, REFUSED};
 use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::health::version;
-use crate::mcp::{self, ASK_BOT, Served, Server};
+use crate::mcp::{self, Served, Server};
 use crate::quota;
 use crate::{
-    Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Event,
-    Guide, Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply, Scope,
-    Standing, Start, Trouble, TurnEnd,
+    Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Edits,
+    Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply,
+    Role, Scope, Standing, Start, Trouble, TurnEnd,
 };
 
 /// Comes before the ID.
@@ -68,6 +71,18 @@ const UNANSWERED: &str = "The user did not fill in the answers. If they sent a m
 /// Told to the agent when the user denies without a word.
 const DENIED: &str =
     "The user denied this. If they said what to do instead, it is in their next message.";
+
+/// The tools that edit files, as a hook matches them.
+const EDITORS: &str = "Edit|Write|NotebookEdit";
+/// What a session does without that edits nothing itself. Others would edit for it.
+const WITHOUT_EDITS: [&str; 5] = ["Edit", "Write", "NotebookEdit", "Agent", "Workflow"];
+/// What a worker leaves to the agent it works for. Written in other ways the same commands are not
+/// covered.
+const LEFT_TO_OTHERS: [&str; 2] = ["Bash(git commit:*)", "Bash(git push:*)"];
+/// The hook that asks before an edit.
+const EDITS: &str = "edits";
+/// Seconds until an edit without an answer is refused.
+const EDITS_PATIENCE: u64 = 60;
 
 pub(crate) struct ClaudeCode;
 
@@ -156,6 +171,7 @@ impl Agent for ClaudeCode {
             arguments: arguments(launch, claude.server.as_ref()),
             connection: Box::new(claude),
             relays: false,
+            gate: None,
         }
     }
 
@@ -180,6 +196,7 @@ impl Agent for ClaudeCode {
             arguments: listing_arguments(),
             connection: Box::new(Claude::default()),
             relays: false,
+            gate: None,
         })
     }
 
@@ -188,6 +205,7 @@ impl Agent for ClaudeCode {
             arguments: trial_arguments(cut),
             connection: Box::new(Claude::default()),
             relays: false,
+            gate: None,
         })
     }
 
@@ -234,13 +252,10 @@ fn arguments(launch: &Launch, server: Option<&Server>) -> Vec<String> {
     if launch.mode == Mode::Full {
         args.push("--allow-dangerously-skip-permissions".to_owned());
     }
-    if launch.is_errand {
+    if launch.role == Role::Errand {
         args.push("--no-session-persistence".to_owned());
     }
-    if let Some(bot) = &launch.bot {
-        let own = server.and_then(Server::introduction);
-        let parts = [Some(&*bot.instructions), Some(&*bot.memory), own.as_deref()];
-        let prompt = parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    if let Some(prompt) = launch.instructions(server) {
         args.extend(["--append-system-prompt".to_owned(), prompt]);
     }
     if let Some(Server { name, .. }) = server {
@@ -251,11 +266,19 @@ fn arguments(launch: &Launch, server: Option<&Server>) -> Vec<String> {
         let folders = launch.bot.iter().flat_map(folders);
         folders.filter_map(move |folder| rule(tool, folder))
     };
-    let asks = server.filter(|server| server.tools().any(|tool| tool == ASK_BOT));
-    let asks = asks.map(|server| tool_name(&server.name, ASK_BOT));
-    let allowed: Vec<String> = rules("Read", |bot| &bot.reads).chain(asks).collect();
-    let locked: Vec<String> = rules("Edit", |bot| &bot.locked).collect();
-    for (flag, rules) in [("--allowedTools", allowed), ("--disallowedTools", locked)] {
+    let free = server.into_iter().flat_map(|server| {
+        let tools = server.free_tools();
+        tools.map(|tool| tool_name(&server.name, tool))
+    });
+    let allowed: Vec<String> = rules("Read", |bot| &bot.reads).chain(free).collect();
+    let without: &[&str] = match launch.role {
+        Role::Session(Delegation::Always) => &WITHOUT_EDITS,
+        Role::Session(_) | Role::Errand => &[],
+        Role::Worker => &LEFT_TO_OTHERS,
+    };
+    let without = without.iter().map(|rule| (*rule).to_owned());
+    let denied: Vec<String> = rules("Edit", |bot| &bot.locked).chain(without).collect();
+    for (flag, rules) in [("--allowedTools", allowed), ("--disallowedTools", denied)] {
         if !rules.is_empty() {
             args.push(flag.to_owned());
             args.extend(rules);
@@ -358,6 +381,9 @@ struct Claude {
     server: Option<Server>,
     /// The requests that the calls of them came in.
     calls: HashMap<String, String>,
+    /// It asks before edits.
+    asks_to_edit: bool,
+    edits: Edits,
 }
 
 impl Claude {
@@ -366,6 +392,7 @@ impl Claude {
         Self {
             resumes: launch.conversation.clone().filter(|_| launch.resume),
             server: Server::of(launch, None),
+            asks_to_edit: launch.delegation() == Delegation::Auto,
             ..Self::default()
         }
     }
@@ -487,6 +514,10 @@ impl Claude {
             self.serve(id, &request["message"], output);
             return;
         }
+        if request["subtype"] == "hook_callback" && request["callback_id"] == EDITS {
+            output.send.push(respond(id, &may_edit(self.edits)));
+            return;
+        }
         if request["subtype"] != "can_use_tool" {
             output.send.push(
                 json!({
@@ -540,6 +571,21 @@ impl Claude {
     }
 }
 
+/// The answer to the hook.
+fn may_edit(edits: Edits) -> Value {
+    match edits {
+        // Asks for permission as without the hook.
+        Edits::Allowed => json!({ "continue": true }),
+        Edits::Refused => json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": REFUSED,
+            },
+        }),
+    }
+}
+
 fn sends(message: String) -> Output {
     Output {
         send: vec![message],
@@ -552,6 +598,14 @@ impl Connection for Claude {
         let mut request = json!({ "subtype": "initialize" });
         if let Some(server) = &self.server {
             request["sdkMcpServers"] = json!([server.name]);
+        }
+        if self.asks_to_edit {
+            let hook = json!({
+                "matcher": EDITORS,
+                "hookCallbackIds": [EDITS],
+                "timeout": EDITS_PATIENCE,
+            });
+            request["hooks"] = json!({ "PreToolUse": [hook] });
         }
         sends(self.request(&request))
     }
@@ -589,6 +643,10 @@ impl Connection for Claude {
         };
         let request = json!({ "subtype": "set_permission_mode", "mode": name });
         Some(sends(self.request(&request)))
+    }
+
+    fn set_edits(&mut self, edits: Edits) {
+        self.edits = edits;
     }
 
     fn interrupt(&mut self) -> Output {
@@ -889,7 +947,7 @@ mod tests {
             model: None,
             effort: None,
             bot: None,
-            is_errand: false,
+            role: Role::Session(Delegation::Off),
         }
     }
 
@@ -930,6 +988,51 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_always_delegates_has_no_tools_for_edits() {
+        let args = |role| {
+            let launch = Launch { role, ..launch() };
+            arguments(&launch, Server::of(&launch, None).as_ref())
+        };
+        let has = |args: &[String], text: &str| args.iter().any(|arg| arg.contains(text));
+        let auto = args(Role::Session(Delegation::Auto));
+        assert!(has(&auto, "__start_worker") && has(&auto, "# Workers"));
+        assert!(!has(&auto, "--disallowedTools"));
+        let always = args(Role::Session(Delegation::Always));
+        assert_eq!(after(&always, "--disallowedTools"), Some("Edit"));
+        let worker = args(Role::Worker);
+        assert_eq!(
+            after(&worker, "--disallowedTools"),
+            Some("Bash(git commit:*)")
+        );
+        assert!(!has(&worker, "worker") && !has(&worker, "--no-session-persistence"));
+        assert!(has(&args(Role::Errand), "--no-session-persistence"));
+    }
+
+    #[test]
+    fn edits_are_refused_while_a_worker_makes_them() {
+        let mut claude = Claude::launched(&Launch {
+            role: Role::Session(Delegation::Auto),
+            ..launch()
+        });
+        assert!(claude.start().send[0].contains(EDITORS));
+        let asks = json!({
+            "type": "control_request",
+            "request_id": "h",
+            "request": { "subtype": "hook_callback", "callback_id": EDITS, "input": {} },
+        })
+        .to_string();
+        assert_eq!(reply(&claude.handle(&asks)), json!({ "continue": true }));
+        claude.set_edits(Edits::Refused);
+        let refusal = reply(&claude.handle(&asks));
+        let refusal = &refusal["hookSpecificOutput"];
+        assert_eq!(refusal["permissionDecision"], "deny");
+        assert_eq!(refusal["permissionDecisionReason"], REFUSED);
+        claude.set_edits(Edits::Allowed);
+        assert_eq!(reply(&claude.handle(&asks)), json!({ "continue": true }));
+        assert!(!Claude::launched(&launch()).start().send[0].contains("hooks"));
+    }
+
+    #[test]
     fn arguments_follow_the_session() {
         let args = arguments(&launch(), None);
         assert_eq!(after(&args, "--session-id"), Some("abc"));
@@ -965,7 +1068,7 @@ mod tests {
         let is_kept = |args: &[String]| !args.iter().any(|a| a == "--no-session-persistence");
         assert!(is_kept(&args));
         let errand = Launch {
-            is_errand: true,
+            role: Role::Errand,
             ..launch()
         };
         assert!(!is_kept(&arguments(&errand, None)));

@@ -10,10 +10,14 @@
 //!   own mode for edits does not ask outside the session's folder either.
 //! - A copy of a conversation is made at once, by a process that hears nothing else, and is there
 //!   for the next one.
-//! - A conversation that is resumed has its instructions, but not its model, effort and mode.
+//! - A conversation that is resumed has its instructions, but not its model, effort and mode. New ones
+//!   come after those.
+//! - It runs a hook before an edit, which it finds in a folder that it is given. An edit is made when
+//!   the hook fails or takes too long, so the hook itself refuses in all these cases.
 
 use std::time::Duration;
 
+use redshift_core::delegation::{Delegation, REFUSED};
 use redshift_core::rewind::Cut;
 use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
@@ -23,8 +27,8 @@ use crate::acp::{Acp, Call, Dialect};
 use crate::health::{listed, numbers, version};
 use crate::quota;
 use crate::{
-    Abilities, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers, Program,
-    Standing, Start, Trouble,
+    Abilities, Agent, Ask, Denial, Event, Gate, Guide, Health, Host, Launch, Model, Offers,
+    Program, Standing, Start, Trouble,
 };
 
 /// Earlier ones have not been tried.
@@ -37,6 +41,14 @@ const SIGNED_OUT: &str = "Error: not signed in";
 
 /// It gives up on a tool after 180 seconds, and nothing that a server says changes that.
 const TOOL_PATIENCE: Duration = Duration::from_secs(150);
+
+/// Makes this app's program ask the app whether an edit can be made; the path of the socket follows.
+pub const GATE_ARGUMENT: &str = "--ask-to-edit";
+const HOOKS: &str = ".agents/hooks.json";
+/// The tools that edit files.
+const EDITORS: &str = "^(write_file|edit_file)$";
+/// Seconds for the hook. The program gives up much earlier.
+const HOOK_PATIENCE: u64 = 60;
 
 pub(crate) struct Antigravity;
 
@@ -131,7 +143,13 @@ impl Agent for Antigravity {
     }
 
     fn launch(&self, launch: &Launch, host: &Host) -> Start {
-        start(Acp::talk(&Antigravity, launch, host))
+        let mut start = start(Acp::talk(&Antigravity, launch, host));
+        if launch.delegation() != Delegation::Off {
+            let folder = host.gate_files.to_string_lossy().into_owned();
+            start.arguments.extend(["--add-dir".to_owned(), folder]);
+            start.gate = Some(gate(host));
+        }
+        start
     }
 
     /// Each would be a conversation in the user's list.
@@ -166,7 +184,34 @@ fn start(connection: Acp) -> Start {
         arguments: vec!["acp".to_owned()],
         connection: Box::new(connection),
         relays: true,
+        gate: None,
     }
+}
+
+fn gate(host: &Host) -> Gate {
+    let refuses = json!({ "decision": "deny", "reason": REFUSED }).to_string();
+    // The shell refuses if the program is not there any more or got no answer.
+    let command = format!(
+        "{} {GATE_ARGUMENT} {} || echo {}",
+        quoted(&host.executable.to_string_lossy()),
+        quoted(&host.gate.to_string_lossy()),
+        quoted(&refuses)
+    );
+    let hook = json!({ "type": "command", "command": command, "timeout": HOOK_PATIENCE });
+    let hooks = json!({
+        "redshift": { "PreToolUse": [{ "matcher": EDITORS, "hooks": [hook] }] },
+    });
+    Gate {
+        file: HOOKS,
+        text: hooks.to_string(),
+        allows: json!({ "decision": "allow" }).to_string(),
+        refuses,
+    }
+}
+
+/// For the shell.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 impl Dialect for Antigravity {

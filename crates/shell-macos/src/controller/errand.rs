@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use redshift_agent::{Agent, Call, Event, Launch, TurnEnd, Wanted};
+use redshift_agent::{Agent, Call, Event, Launch, Role, TurnEnd, Wanted};
 use redshift_core::errand::{
     self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, PROMPT, Record, pointed_at,
 };
@@ -475,7 +475,7 @@ impl State {
             model: entry.model.clone(),
             effort: entry.effort.clone(),
             bot: Some(bot),
-            is_errand: true,
+            role: Role::Errand,
         };
         let prompt = Prompt {
             material: Some(talk.record().briefing()),

@@ -28,7 +28,7 @@ use self::places::{Places, Verdict};
 use crate::mcp::{RELAY_ARGUMENT, Served, Server};
 use crate::{
     Answer, Approval, Choice, Command, Connection, Effort, Event, Host, Image, Inquiry, Launch,
-    Model, Output, Question, Reply, Scope, Trouble, TurnEnd,
+    Model, Output, Question, Reply, Role, Scope, Trouble, TurnEnd,
 };
 
 const PROTOCOL: u64 = 1;
@@ -209,7 +209,7 @@ impl Acp {
             model: None,
             effort: None,
             bot: None,
-            is_errand: true,
+            role: Role::Errand,
         };
         Self::new(dialect, Purpose::Copy, launch, host)
     }
@@ -356,17 +356,7 @@ impl Acp {
                 "env": [],
             }]);
         }
-        let bot = self.launch.bot.as_ref();
-        let instructions = bot.map(|bot| {
-            let own = self.server.as_ref().and_then(Server::introduction);
-            let parts = [
-                &*bot.instructions,
-                &*bot.memory,
-                own.as_deref().unwrap_or(""),
-            ];
-            let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-            parts.join("\n\n")
-        });
+        let instructions = self.launch.instructions(self.server.as_ref());
         let up_to = cut.as_ref().map(|cut| &*cut.at);
         if let Some(meta) = self.dialect.opening(instructions.as_deref(), up_to) {
             params["_meta"] = meta;

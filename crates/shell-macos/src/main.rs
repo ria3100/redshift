@@ -17,6 +17,7 @@ mod cocoa;
 mod controller;
 mod debug;
 mod exchange;
+mod gate;
 mod leftovers;
 mod login_path;
 mod memory;
@@ -39,18 +40,22 @@ mod work;
 use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use redshift_agent::RELAY_ARGUMENT;
+use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments
-        .next()
-        .is_some_and(|first| first == RELAY_ARGUMENT)
-    {
+    let first = arguments.next();
+    if first.as_ref().is_some_and(|first| first == RELAY_ARGUMENT) {
         if let Some(socket) = arguments.next() {
             relay::carry(socket.as_ref());
         }
         return;
+    }
+    if first.is_some_and(|first| first == GATE_ARGUMENT) {
+        let is_answered = arguments
+            .next()
+            .is_some_and(|socket| gate::ask(socket.as_ref()));
+        std::process::exit(i32::from(!is_answered));
     }
     let mtm = MainThreadMarker::new().expect("must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
