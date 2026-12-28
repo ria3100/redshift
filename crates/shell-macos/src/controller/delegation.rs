@@ -366,6 +366,11 @@ impl State {
         self.run_errand(session, &of);
         self.save_items(session);
         self.save_errand(session, &of);
+        let live = self.lives.get(session);
+        if live.is_some_and(|live| !live.errands.is_running()) {
+            // It could not begin, and no turn runs whose end would tell.
+            self.settle_request(session);
+        }
     }
 
     /// Begins a turn in which the agent hears of its workers.

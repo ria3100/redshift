@@ -44,9 +44,10 @@ pub const WORK: &str = "Do the task above by yourself. Do not commit or push. En
                         what you say before that.";
 
 /// What the agent is asked in the turn in which it hears of its workers.
-pub const REPORTED: &str = "Your workers have reported. Look at the changes yourself. Then have \
-                            what is wrong or missing done with `tell_worker`, or report to the \
-                            user.";
+pub const REPORTED: &str = "Your workers have reported. Look at the changes yourself: run \
+                            `git status` and `git diff` without `-C`, which the user would have \
+                            to approve; you are in the folder already. Then have what is wrong or \
+                            missing done with `tell_worker`, or report to the user.";
 /// The same after the user stopped a worker.
 pub const STOPPED: &str = "The user stopped a worker. Do not go on with its task, neither yourself \
                            nor with a worker. Say briefly what is done and what is not, and let the \
