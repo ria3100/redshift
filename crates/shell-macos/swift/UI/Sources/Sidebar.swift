@@ -495,6 +495,7 @@ private struct SessionRow: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let operation = session.operation { OperationStateMark(mark: operation) }
+                    if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
                     StatusMark(status: session.status)
                 }
                 HStack(spacing: Spacing.small) {
@@ -566,6 +567,25 @@ private struct SessionRow: View {
                 .truncationMode(.middle)
             Text(verbatim: "·")
         }
+    }
+}
+
+/// How many workers work for the agent.
+private struct WorkersMark: View {
+    let count: Int
+
+    var body: some View {
+        let label = L10n.delegationWorking(count: count)
+        HStack(spacing: Spacing.tight) {
+            Image(systemName: workerSymbol)
+            Text(count, format: .number).monospacedDigit()
+        }
+        .textRole(.caption)
+        .foregroundStyle(ColorRole.secondaryTextOnGlass)
+        .fixedSize()
+        .help(label)
+        .accessibilityElement()
+        .accessibilityLabel(label)
     }
 }
 

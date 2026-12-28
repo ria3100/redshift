@@ -9,7 +9,7 @@ import DesignSystem
 import SwiftUI
 
 /// Of a worker that is no bot.
-private let workerSymbol = "person.crop.circle"
+let workerSymbol = "person.crop.circle"
 
 extension ErrandItem {
     fileprivate var symbol: String { bot?.symbol ?? workerSymbol }

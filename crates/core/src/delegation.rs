@@ -34,7 +34,9 @@ const ROLE: &str = "`start_worker` has a worker, another agent, do work in this 
      it in the meantime. It knows nothing of this conversation, so tell it all it has to know. When \
      it reports, look at the changes yourself. Have what is wrong or missing done with \
      `tell_worker`, which goes on in the worker's conversation, and then report to the user. Workers \
-     commit and push nothing; do that yourself when the user asks for it.";
+     commit and push nothing; do that yourself when the user asks for it.\n\n\
+     The user knows them as \"Worker\". Write it that way to the user, in every language. When the \
+     user wants something from a Worker, use these tools.";
 
 const ALWAYS: &str = "In this session you plan, divide the work, check what comes of it and report \
      to the user. You change no files, not even for a small fix, and not with a command either, such \
