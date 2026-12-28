@@ -103,6 +103,8 @@ set_key CFBundleVersion "${build_number:-$version}"
 set_key CFBundleDevelopmentRegion en
 set_key LSMinimumSystemVersion 26.0
 set_key NSPrincipalClass NSApplication
+set_key CFBundleIconFile AppIcon
+set_key CFBundleIconName AppIcon
 plutil -replace NSHighResolutionCapable -bool true "$plist"
 plutil -lint -s "$plist"
 
@@ -113,6 +115,30 @@ for dir in "$root"/crates/shell-macos/locales/*/; do
     mkdir -p "$strings"
     cp "$dir/InfoPlist.strings" "$strings/"
 done
+
+# The icon, an Icon Composer document, takes a while to compile, so only when it changed.
+icon="$root/crates/shell-macos/AppIcon.icon"
+icon_out="$root/target/app-icon"
+icon_args=(--platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon
+    --output-format human-readable-text --errors --warnings)
+icon_hash="$({
+    echo "${icon_args[*]}"
+    cat "$icon/icon.json" "$icon"/Assets/*
+} | shasum -a 256 | cut -d ' ' -f 1)"
+if [[ "$(cat "$icon_out/hash" 2>/dev/null)" != "$icon_hash" ]]; then
+    rm -rf "$icon_out"
+    mkdir -p "$icon_out"
+    # The nix shell points these at its own SDK, which has no actool. It can fail with status 0.
+    if ! env -u SDKROOT -u DEVELOPER_DIR /usr/bin/xcrun actool "$icon" --compile "$icon_out" \
+        --output-partial-info-plist "$icon_out/partial.plist" "${icon_args[@]}" >"$icon_out/log" 2>&1 ||
+        [[ ! -s "$icon_out/Assets.car" || ! -s "$icon_out/AppIcon.icns" ]]; then
+        cat "$icon_out/log" >&2
+        echo "error: the icon could not be compiled (Xcode is required)" >&2
+        exit 1
+    fi
+    echo "$icon_hash" >"$icon_out/hash"
+fi
+cp "$icon_out/Assets.car" "$icon_out/AppIcon.icns" "$contents/Resources/"
 
 # The app's menu opens the licenses.
 cp LICENSE licenses/ThirdPartyLicenses.html licenses/RustStandardLibrary.html "$contents/Resources/"
