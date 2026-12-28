@@ -55,7 +55,6 @@ pub struct Point {
 /// Which conversation of the agent's a session has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Talk {
-    #[serde(deserialize_with = "crate::agent::maybe_id")]
     pub conversation: Option<String>,
     pub started: bool,
     pub cut: Option<Cut>,

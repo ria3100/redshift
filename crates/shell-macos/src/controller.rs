@@ -338,10 +338,6 @@ pub(crate) fn load() {
         workspace
     });
     for session in &mut workspace.sessions {
-        // Saved by a version that did not know the session's agent.
-        if session.conversation.is_none() && !session.started {
-            session.conversation = session.agent.new_conversation();
-        }
         let rewind = store.load_rewind(&session.id);
         if let Err(error) = &rewind {
             eprintln!("redshift: could not read an undo: {error}");

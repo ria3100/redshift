@@ -427,6 +427,32 @@ mod tests {
     }
 
     #[test]
+    fn claude_code_gets_an_id_for_each_conversation_that_begins() {
+        let mut ids = Vec::new();
+        let mut begins = |session: &Session| {
+            assert!(!session.started);
+            let id = session.conversation.clone().expect("it is given an ID");
+            assert!(!id.is_empty() && !ids.contains(&id), "a new one: {id}");
+            ids.push(id);
+        };
+        let mut session = Session::new("p", &AgentId::ClaudeCode, 0);
+        begins(&session);
+        session.talk_from(Origin::Start);
+        begins(&session);
+        session.talk_from(after("a"));
+        begins(&session);
+        session.talk_began(None);
+        session.lose_talk(0);
+        let old = session.talk();
+        session.renew_talk();
+        begins(&session);
+        session.talk_from(Origin::Start);
+        session.return_to(old, 0);
+        session.renew_talk();
+        begins(&session);
+    }
+
+    #[test]
     fn only_what_needs_the_lost_conversation_cannot_be_started_over_from() {
         let can = |session: &Session, origin| {
             session.can_start_over(&Point {

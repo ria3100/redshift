@@ -5,7 +5,7 @@
 //! Which agent a session talks to. How that is done is up to the agent's own code; this is only
 //! what is saved.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::id::new_id;
 
@@ -70,13 +70,6 @@ impl Offers {
             }
         }
     }
-}
-
-/// Reads an empty ID as none.
-// To be removed before the first release, once the user's data was saved without empty ones.
-pub(crate) fn maybe_id<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-    let id = Option::<String>::deserialize(input)?;
-    Ok(id.filter(|id| !id.is_empty()))
 }
 
 impl From<String> for AgentId {

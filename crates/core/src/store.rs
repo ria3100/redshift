@@ -576,34 +576,27 @@ mod tests {
         let store = store();
         std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
         let file = store.root.join(WORKSPACE_FILE);
-        for unknown in ["null", r#""""#] {
-            let named =
-                format!(r#""agent":"antigravity","conversation":{unknown},"started":false"#);
-            let json = SAVED.replace(
-                r#""agent":"claudeCode","conversation":"c","started":true"#,
-                &named,
-            );
-            std::fs::write(&file, json).unwrap();
-            let workspace = store.load_workspace().unwrap().unwrap();
-            assert_eq!(workspace.sessions[0].conversation, None, "{unknown}");
-            store.save_workspace(&workspace).unwrap();
-            let saved = std::fs::read_to_string(&file).unwrap();
-            assert!(saved.contains(r#""conversation":null"#), "{saved}");
-            assert_eq!(store.load_workspace().unwrap(), Some(workspace));
-        }
-        for unknown in [r#""conversation":null,"#, r#""conversation":"","#] {
-            let undo = format!(
-                r#"{{"version":2,"data":{{"stage":"done","at":0,"items":[],"moment":null,
-                "talk":{{{unknown}"started":false}},"files":false,"kept":null}}}}"#
-            );
-            let path = store.root.join(SESSIONS_DIR).join("s.rewind");
-            std::fs::write(&path, undo).unwrap();
-            let rewind = store.load_rewind("s").unwrap().unwrap();
-            assert_eq!(rewind.talk.conversation, None);
-            store.save_rewind("s", &rewind).unwrap();
-            let saved = std::fs::read_to_string(&path).unwrap();
-            assert!(saved.contains(r#""conversation":null"#), "{saved}");
-        }
+        let json = SAVED.replace(
+            r#""agent":"claudeCode","conversation":"c","started":true"#,
+            r#""agent":"antigravity","conversation":null,"started":false"#,
+        );
+        std::fs::write(&file, json).unwrap();
+        let workspace = store.load_workspace().unwrap().unwrap();
+        assert_eq!(workspace.sessions[0].conversation, None);
+        store.save_workspace(&workspace).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(r#""conversation":null"#), "{saved}");
+        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+
+        let undo = r#"{"version":2,"data":{"stage":"done","at":0,"items":[],"moment":null,
+            "talk":{"conversation":null,"started":false},"files":false,"kept":null}}"#;
+        let path = store.root.join(SESSIONS_DIR).join("s.rewind");
+        std::fs::write(&path, undo).unwrap();
+        let rewind = store.load_rewind("s").unwrap().unwrap();
+        assert_eq!(rewind.talk.conversation, None);
+        store.save_rewind("s", &rewind).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains(r#""conversation":null"#), "{saved}");
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
