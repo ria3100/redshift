@@ -93,7 +93,7 @@ Each role is a system semantic color, so it follows the theme, the accent color 
 | `text` | label | body, titles, primary symbols, the selected row's text |
 | `secondaryText` | secondary label | descriptions, details, subdued symbols |
 | `tertiaryText` | tertiary label | marks that can go unread: a field's clear button (instructions and hints use `secondaryText`) |
-| `secondaryTextOnGlass` | black at 0.55 in light, secondary label otherwise | secondary text and symbols on the window's glass, drawn with `.materialInk()` |
+| `secondaryTextOnGlass` | black at 0.55 in light, 0.62 there with Increase Contrast, secondary label in dark | secondary text and symbols on the window's glass, drawn with `.materialInk()` |
 | `placeholder(increasedContrast:)` | label at 0.6, 0.66 with Increase Contrast | a field's placeholder: at least 4.5:1 on a field in both themes, lighter than typed text |
 | `window` | window background | the window's frame; the layer under reading glass |
 | `page` | text background | content surfaces; the title of a primary button |

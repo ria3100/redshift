@@ -13,12 +13,8 @@ public enum ColorRole {
     public static let text = Color(nsColor: .labelColor)
     /// Descriptions, details, subdued symbols.
     public static let secondaryText = Color(nsColor: .secondaryLabelColor)
-    /// `secondaryText` on the window's glass (the sidebar), drawn with `.materialInk()`: a little
-    /// darker than the system color in light.
-    public static let secondaryTextOnGlass = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) == .aqua
-            ? .black.withAlphaComponent(0.55) : .secondaryLabelColor
-    })
+    /// `secondaryText` on the window's glass (the sidebar), drawn with `.materialInk()`.
+    public static let secondaryTextOnGlass = SecondaryTextOnGlass()
     /// Marks that can go unread (a field's clear button). Instructions use `secondaryText`,
     /// placeholders `placeholder(increasedContrast:)`.
     public static let tertiaryText = Color(nsColor: .tertiaryLabelColor)
@@ -55,6 +51,15 @@ public enum ColorRole {
 
     public nonisolated static func placeholderAlpha(increasedContrast: Bool) -> Double {
         increasedContrast ? 0.66 : 0.6
+    }
+}
+
+/// In light darker than the system color, and darker still with Increase Contrast. A `Color` made of
+/// an `NSColor` would not know of the contrast.
+public struct SecondaryTextOnGlass: ShapeStyle {
+    public nonisolated func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+        if environment.colorScheme == .dark { return Color(nsColor: .secondaryLabelColor).resolve(in: environment) }
+        return Color.black.opacity(environment.colorSchemeContrast == .increased ? 0.62 : 0.55).resolve(in: environment)
     }
 }
 

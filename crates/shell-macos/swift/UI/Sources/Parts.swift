@@ -53,6 +53,12 @@ extension View {
         if applies { materialInk() } else { self }
     }
 
+    /// For symbols on the window's glass: `color` if it means something, else the secondary color.
+    @ViewBuilder
+    func symbolOnGlass(_ color: Color?) -> some View {
+        if let color { foregroundStyle(color) } else { foregroundStyle(ColorRole.secondaryTextOnGlass).materialInk() }
+    }
+
     /// Makes a row the top bar of a column.
     func topBar() -> some View {
         frame(height: windowButtonsCenter * 2)
@@ -83,10 +89,10 @@ struct AgentChip: View {
     var onGlass = false
 
     var body: some View {
-        let secondary = onGlass ? ColorRole.secondaryTextOnGlass : ColorRole.secondaryText
+        let secondary = onGlass ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.secondaryText)
         HStack(spacing: Spacing.small) {
             Image(systemName: bot?.symbol ?? "sparkle")
-                .foregroundStyle(bot?.tint.color ?? secondary)
+                .foregroundStyle(bot.map { AnyShapeStyle($0.tint.color) } ?? secondary)
                 .materialInk(if: onGlass && bot == nil)
                 .accessibilityHidden(true)
             Text(bot?.name ?? agent)

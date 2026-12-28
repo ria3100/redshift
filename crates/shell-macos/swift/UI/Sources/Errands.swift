@@ -177,8 +177,7 @@ struct ErrandsScreen: View {
     private func title(_ errand: ErrandItem) -> some View {
         HStack(spacing: Spacing.standard) {
             Image(systemName: errand.symbol)
-                .foregroundStyle(errand.bot?.tint.color ?? ColorRole.secondaryTextOnGlass)
-                .materialInk(if: errand.bot == nil)
+                .symbolOnGlass(errand.bot?.tint.color)
                 .accessibilityHidden(true)
             Text(verbatim: errand.name).textRole(.body, weight: .semibold).materialInk().lineLimit(1).help(errand.name)
         }

@@ -248,8 +248,7 @@ private struct BotCell: View {
             VStack(spacing: Spacing.small) {
                 Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
                     .font(.system(size: botSymbolSize, weight: .medium))
-                    .foregroundStyle(isUsable ? bot.tint.color : ColorRole.secondaryTextOnGlass)
-                    .materialInk(if: !isUsable)
+                    .symbolOnGlass(isUsable ? bot.tint.color : nil)
                     .frame(height: Sizing.control)
                 Text(bot.name)
                     .textRole(.caption)
@@ -406,7 +405,7 @@ private struct NewSessionRow: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryTextOnGlass)
+            .foregroundStyle(hovered ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
             .materialInk()
             .padding(.horizontal, rowLeading)
             .frame(height: newSessionRowHeight)
@@ -442,7 +441,7 @@ private struct ArchiveHeader: View {
                 Text(count, format: .number)
                     .textRole(.caption)
             }
-            .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryTextOnGlass)
+            .foregroundStyle(hovered ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
             .materialInk()
             .padding(.horizontal, rowLeading)
             .frame(height: newSessionRowHeight)
@@ -502,7 +501,7 @@ private struct SessionRow: View {
                     Monogram(text: monogram)
                     Text(title)
                         .textRole(.listRow, weight: stands ? .semibold : .regular)
-                        .foregroundStyle(session.title.isEmpty ? ColorRole.secondaryTextOnGlass : ColorRole.text)
+                        .foregroundStyle(session.title.isEmpty ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.text))
                         .materialInk()
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -663,11 +662,11 @@ private struct StatusMark: View {
             case .rewound:
                 symbol("eye.slash.fill", ColorRole.accent, L10n.watchStatusRewound)
             case .pullEnded:
-                symbol("arrow.triangle.merge", ColorRole.secondaryTextOnGlass, L10n.watchStatusEnded).materialInk()
+                symbol("arrow.triangle.merge", nil, L10n.watchStatusEnded)
             case .returned:
                 symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
             case .booked:
-                symbol("clock.arrow.circlepath", ColorRole.secondaryTextOnGlass, L10n.limitStatusBooked).materialInk()
+                symbol("clock.arrow.circlepath", nil, L10n.limitStatusBooked)
             case .asksToResume:
                 symbol("questionmark.circle.fill", ColorRole.accent, L10n.limitStatusAsks)
             case .snoozed, .idle:
@@ -677,10 +676,10 @@ private struct StatusMark: View {
         .frame(width: status == .idle || status == .snoozed ? 0 : statusSize, height: statusSize)
     }
 
-    private func symbol(_ name: String, _ color: Color, _ label: String) -> some View {
+    private func symbol(_ name: String, _ color: Color?, _ label: String) -> some View {
         Image(systemName: name)
             .font(TextRole.body.font())
-            .foregroundStyle(color)
+            .symbolOnGlass(color)
             .help(label)
             .accessibilityLabel(label)
     }

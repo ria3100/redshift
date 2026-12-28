@@ -21,7 +21,8 @@ The parts, the values and the rules for glass are in
   window becomes or stops being key or main, and when an accessibility setting changes; its colors follow the theme by
   themselves.
 - Text and symbols on it use `.materialInk()`, also on the faint fills there (a selected row, a bot's cell), and
-  `secondaryTextOnGlass` for the secondary color. Symbols in a color of their own (a status, a bot) are plain. Parts that
+  `secondaryTextOnGlass` for the secondary color. Symbols in a color of their own (a status, a bot) are plain;
+  `.symbolOnGlass(_:)` is for those that have one only at times. Parts that
   are on glass in one place and on a panel in another take `onGlass`.
 - The panels of content (the conversation, the changes) are `.panel()`: the window color at 0.75, or 0.667 in an inactive
   window, and opaque with "Reduce transparency". The values are in `window_glass.rs`; Rust sends the one that applies.
