@@ -24,6 +24,8 @@ QUIT_SECONDS=180
 # For the app to quit once its question is gone.
 ANSWERED_SECONDS=5
 LAUNCH_SECONDS=20
+# macOS refuses to open the app for as long as it lists the one that has ended, half a minute and more.
+REFUSED_SECONDS=90
 # It has to run this long to count as opened.
 STEADY_SECONDS=3
 KEPT_LOGS=5
@@ -141,13 +143,28 @@ quit() {
 
 # launch <app>: opens it and waits until it runs steadily.
 launch() {
-    local pid="" since=0 end=$((SECONDS + LAUNCH_SECONDS))
+    local pid="" since=0 start=$SECONDS end=$((SECONDS + LAUNCH_SECONDS)) ended error accepted=false waiting=false
+    # Those that macOS still lists, so that a new one that ends at once is told from them.
+    ended="$(listed | cut -f 1 | paste -sd ' ' -)"
     while ((SECONDS < end)); do
         if [[ -z "$pid" ]]; then
-            # Refused for a moment after the other one quit.
-            open ${open_args[@]+"${open_args[@]}"} "$1" || true
+            if error="$(open ${open_args[@]+"${open_args[@]}"} "$1" 2>&1)"; then
+                [[ -z "$error" ]] || say "$error"
+                accepted=true
+            elif [[ "$error" == *"error -600"* ]]; then
+                # Refused after it was opened: it is this one that has ended.
+                ! $accepted || return 1
+                ((SECONDS - start < REFUSED_SECONDS)) || return 1
+                $waiting || say "macOS still lists the $name that has ended. Waiting to open $1 (up to ${REFUSED_SECONDS} s)…"
+                waiting=true
+                end=$((SECONDS + LAUNCH_SECONDS))
+            else
+                say "$error"
+            fi
             sleep 1
-            pid="$(running | awk -F '\t' -v app="$1" '$2 == app { print $1; exit }')"
+            pid="$(listed | awk -F '\t' -v app="$1" -v ended="$ended" '
+                BEGIN { split(ended, pids, " "); for (i in pids) old[pids[i]] }
+                $2 == app && !($1 in old) { print $1; exit }')"
             since=$SECONDS
         elif ! is_running "$pid"; then
             return 1
@@ -285,11 +302,13 @@ $apps"
     if ! launch "$installed"; then
         [[ -z "$(running)" ]] || fail "$installed was replaced and is running, but not steadily. The one from before is at $outgoing until the next update."
         if [[ -e "$outgoing" ]]; then
+            say "The new app did not start. Putting back the one from before…"
             put_back
         else
             rm -rf "$installed"
         fi
-        [[ -z "$pid" ]] || launch "$installed" || true
+        [[ -z "$pid" ]] || launch "$installed" ||
+            fail "the new app did not start; the one from before is in its place, but did not open either. Open it by hand: $installed"
         fail "the new app did not start; the one from before is in its place."
     fi
 
