@@ -509,17 +509,19 @@ private struct SessionRow: View {
                         place
                         TimelineView(.everyMinute) { context in
                             if let until = session.snoozedUntil {
-                                Text(shortTime(until)).lineLimit(1)
+                                Text(shortTime(until))
                             } else {
-                                Text(age(since: session.updatedAt, now: context.date)).fixedSize()
+                                Text(age(since: session.updatedAt, now: context.date))
                             }
                         }
+                        .fixedSize()
                     }
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .windowGlassInk()
                     Spacer(minLength: Spacing.standard)
                     AgentChip(agent: session.agent, bot: session.bot, onGlass: true)
-                        .fixedSize()
+                        // The names of agents are short; those of bots give way as the branch does.
+                        .layoutPriority(session.bot == nil ? 1 : 0)
                 }
                 .textRole(.caption)
             }
@@ -527,9 +529,15 @@ private struct SessionRow: View {
             .padding(.vertical, Spacing.standard - Spacing.tight)
         }
         .buttonStyle(.row(selected: isSelected))
-        .help(title)
+        .help(tooltip(title))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// All that may be cut short in the row.
+    private func tooltip(_ title: String) -> String {
+        let place = session.waitingFor ?? session.question ?? (session.snoozedUntil == nil ? session.branch : nil)
+        return [title, place, session.bot?.name ?? session.agent].compactMap(\.self).joined(separator: "\n")
     }
 
     /// The user has something to look at here.

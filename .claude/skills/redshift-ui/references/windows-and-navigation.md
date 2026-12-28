@@ -58,6 +58,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   number of sessions shows only while collapsed. Full path as the tooltip.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
   age and who works in it. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.
+  Names that do not fit end in "…"; the times and the marks always show, and the tooltip has the whole of each name. No text
+  in a row has a fixed size that it could outgrow: one row that is too wide moves the whole sidebar out of view.
   It is the start of the first message until the agent that names the branch gives a better one; a session without a
   worktree of its own keeps it.
 - State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
