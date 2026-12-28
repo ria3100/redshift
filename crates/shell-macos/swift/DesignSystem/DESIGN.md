@@ -93,7 +93,7 @@ Each role is a system semantic color, so it follows the theme, the accent color 
 | `text` | label | body, titles, primary symbols, the selected row's text |
 | `secondaryText` | secondary label | descriptions, details, subdued symbols |
 | `tertiaryText` | tertiary label | marks that can go unread: a field's clear button (instructions and hints use `secondaryText`) |
-| `secondaryTextOnGlass` | black at 0.65 in light, white at 0.78 in dark | secondary text and symbols on the window's glass |
+| `secondaryTextOnGlass` | black at 0.55 in light, secondary label otherwise | secondary text and symbols on the window's glass, drawn with `.materialInk()` |
 | `placeholder(increasedContrast:)` | label at 0.6, 0.66 with Increase Contrast | a field's placeholder: at least 4.5:1 on a field in both themes, lighter than typed text |
 | `window` | window background | the window's frame; the layer under reading glass |
 | `page` | text background | content surfaces; the title of a primary button |
@@ -173,17 +173,28 @@ Floating parts use Liquid Glass (`glassEffect`, `GlassEffectContainer`); do not 
 
 ### The window's glass
 
-- One piece per window, at the very back of a clear window: an `NSVisualEffectView` with the material `.sidebar`, blending behind the window. Not Liquid Glass: in an active window that spreads the colors outside it about 240 pt inward, so the menu bar would tint the toolbar and the sidebar.
+- One piece per window, at the very back of a clear window: an `NSVisualEffectView` with the material `.fullScreenUI`, which keeps the colors behind the window through the blur, blending behind the window. Not Liquid Glass: in an active window that spreads the colors outside it about 240 pt inward, so the menu bar would tint the toolbar and the sidebar.
 - Never a second piece for a part of the frame, so that no seam shows and glass never lies on glass.
 - Its state is always `.active`. By itself it turns opaque in an inactive window, in light almost as white as the content.
-- A layer of the window color on the glass, not under it, where it has no effect, sets how much shows through: 0.25 in light and 0.5 in dark in an active window, 0 and 0.35 in an inactive one, which is thus a little clearer. In dark, 0.35 is the least that keeps secondary text on a selected row at 4.5:1 over a bright background.
+- A layer of the window color on the glass, not under it, where it has no effect, sets how much shows through: 0.4 in an active window and 0.25 in an inactive one, which is thus a little clearer, in both themes.
 - The app keeps these values in one place (in Redshift at the top of `src/window_glass.rs`).
 - What covers the frame hides what it covers, since it has no background to cover it with.
-- A large panel of content on the frame can let a little of the glass through: one layer of the window color, 0.9 in an active window and 0.87 in an inactive one, clearer as the frame is, without blur or glass of its own. Nothing in it lays the same layer again. A header that rows scroll under has no background; the rows are cut off where it is.
+- A large panel of content on the frame can let a little of the glass through: one layer of the window color, 0.75 in an active window and 0.667 in an inactive one, without blur or glass of its own. With the frame's layer, 15% and 25% of what is behind the window shows through. Nothing in it lays the same layer again. A header that rows scroll under has no background; the rows are cut off where it is.
 - **Reduce Transparency**: the glass goes and the frame is an opaque gray (white 0.92 in light, 0.19 in dark), so the panels on it, opaque too, keep their edges.
-- **Increase Contrast**: the layer is 0.55 in light and 0.75 in dark while the window is active, 0.4 and 0.6 while it is not.
+- **Increase Contrast**: the layer is 0.7 in light and 0.85 in dark while the window is active, 0.55 and 0.75 while it is not.
 
-Secondary text there is `secondaryTextOnGlass`; the system's secondary color is under 4.5:1 on the glass in both themes.
+Text and symbols there use `.materialInk()`, which blends them with the glass and keeps them readable where plain colors would not be; secondary text is `secondaryTextOnGlass`. Colors that mean something (a status, a bot) are plain.
+
+The lowest WCAG ratios over white, black and a saturated picture behind the window, from window captures without content and the colors drawn on them:
+
+| Theme | Window | Text | Text on a selected row | Secondary text | Symbol buttons | Text on a panel | Secondary text on a panel |
+|---|---|---|---|---|---|---|---|
+| Light | active | 9.4 | 7.6 | 4.9 | 4.1 | 13.0 | 3.8 |
+| Light | inactive | 7.3 | 6.0 | 5.0 | 4.1 | 11.7 | 3.7 |
+| Dark | active | 5.8 | 3.9 | 5.2 | 5.2 | 10.0 | 5.2 |
+| Dark | inactive | 4.5 | 3.2 | 4.5 | 4.5 | 8.5 | 4.6 |
+
+What falls under 4.5:1 on the frame does so at the extremes, in dark over white. The look takes precedence there; Increase Contrast is for those who need more.
 
 ### Roles
 

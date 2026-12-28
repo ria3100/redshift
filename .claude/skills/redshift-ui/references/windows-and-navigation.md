@@ -68,7 +68,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   never takes the place of the agent's mark.
 - **Workers**: a small person in a circle and their number in the same place, only while they work.
 - Each project ends with a quiet New Session row (24pt).
-- Text on the glass in the secondary color uses `secondaryTextOnGlass`.
+- Text on the glass uses `.materialInk()`, in the secondary color `secondaryTextOnGlass`.
 
 ## 3. Chat (`Chat.swift`)
 

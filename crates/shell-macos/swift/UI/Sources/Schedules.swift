@@ -24,13 +24,13 @@ struct ScheduleRows: View {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 HStack(spacing: Spacing.small) {
                     SidebarHeading(L10n.schedulesTitle)
-                    HelpButton(Help(label: L10n.schedulesHelpLabel, text: L10n.schedulesHelp))
+                    HelpButton(Help(label: L10n.schedulesHelpLabel, text: L10n.schedulesHelp)).materialInk()
                     Spacer()
-                    IconButton(L10n.schedulesAdd, symbol: "plus", action: add).disabled(!hasProjects)
+                    IconButton(L10n.schedulesAdd, symbol: "plus", action: add).disabled(!hasProjects).materialInk()
                 }
                 if let bot = list.onlyBot { filter(bot) }
                 if list.isLost {
-                    Problem(L10n.schedulesLostTitle + "\n" + L10n.schedulesLost).padding(.horizontal, rowLeading)
+                    Problem(L10n.schedulesLostTitle + "\n" + L10n.schedulesLost, onGlass: true).padding(.horizontal, rowLeading)
                 }
                 if list.items.isEmpty {
                     empty
@@ -52,9 +52,10 @@ struct ScheduleRows: View {
             Text(L10n.schedulesOnly(bot: bot))
                 .textRole(.caption)
                 .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                .materialInk()
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(L10n.schedulesAll) { send(.showPlace(place: .schedules)) }
+            Button { send(.showPlace(place: .schedules)) } label: { Text(L10n.schedulesAll).materialInk() }
                 .buttonStyle(.normal)
                 .fixedSize()
         }
@@ -66,7 +67,7 @@ struct ScheduleRows: View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             SidebarNote(hasProjects ? L10n.schedulesEmptyMessage : L10n.sidebarNoProjects)
             if hasProjects {
-                Button(L10n.schedulesAdd, systemImage: "plus", action: add)
+                Button(action: add) { Label(L10n.schedulesAdd, systemImage: "plus").materialInk() }
                     .buttonStyle(.normal)
                     .padding(.leading, rowLeading)
             }
@@ -92,6 +93,7 @@ private struct ScheduleRow: View {
                         Text(verbatim: item.bot.name)
                             .textRole(.listRow)
                             .foregroundStyle(ColorRole.text)
+                            .materialInk()
                             .lineLimit(1)
                     }
                     .frame(height: Sizing.switchHeight)
@@ -107,7 +109,8 @@ private struct ScheduleRow: View {
                     }
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    if let problem = item.problem { Problem(problem) }
+                    .materialInk()
+                    if let problem = item.problem { Problem(problem, onGlass: true) }
                 }
                 .padding(.horizontal, rowLeading)
                 .padding(.vertical, Spacing.standard - Spacing.tight)
@@ -142,7 +145,7 @@ private struct ScheduleRow: View {
     private func edit() { send(.editSchedule(schedule: item.id)) }
 
     private func remedy(_ title: String, _ action: Action) -> some View {
-        Button(title) { send(action) }
+        Button { send(action) } label: { Text(title).materialInk() }
             .buttonStyle(.normal)
             .padding(.leading, rowLeading)
             .padding(.bottom, Spacing.small)
@@ -566,12 +569,16 @@ private struct Note: View {
 
 private struct Problem: View {
     let text: String
+    let onGlass: Bool
 
-    init(_ text: String) { self.text = text }
+    init(_ text: String, onGlass: Bool = false) {
+        self.text = text
+        self.onGlass = onGlass
+    }
 
     var body: some View {
         Label {
-            Text(text).fixedSize(horizontal: false, vertical: true)
+            Text(text).materialInk(if: onGlass).fixedSize(horizontal: false, vertical: true)
         } icon: {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ColorRole.warning)
         }

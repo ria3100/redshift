@@ -18,6 +18,7 @@ struct WatchControls: View {
     var body: some View {
         if let pull {
             IconButton(label, symbol: symbol, isOn: isOn, size: .toolbar) { isShown.toggle() }
+                .materialInk()
                 .popover(isPresented: $isShown, arrowEdge: .bottom) {
                     WatchPanel(pull: pull, watch: current, session: session.id, isOperated: !session.stops.isEmpty, send: send)
                 }

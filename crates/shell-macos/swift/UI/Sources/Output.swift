@@ -182,24 +182,27 @@ struct OutputScreen: View {
                     IconButton(L10n.operationAgain, symbol: "arrow.clockwise", size: .toolbar) {
                         rust.send(.runAgain(session: session, run: run.id))
                     }
+                    .materialInk()
                 }
                 if run.state.isActive {
                     IconButton(L10n.operationStop, symbol: "stop.fill", size: .toolbar) {
                         rust.send(.stopRun(session: session, run: run.id))
                     }
                     .disabled(run.state == .stops)
+                    .materialInk()
                 }
             }
             IconButton(L10n.operationOutputClose, symbol: "xmark", size: .toolbar, tooltip: L10n.operationOutputClose + " (⇧⌘D)") {
                 rust.send(.toggleOutput)
             }
+            .materialInk()
         }
         .padding(.horizontal, Spacing.standard)
         .topBar()
     }
 
     private func title(_ text: String) -> some View {
-        Text(verbatim: text).textRole(.body, weight: .semibold).lineLimit(1).help(text)
+        Text(verbatim: text).textRole(.body, weight: .semibold).materialInk().lineLimit(1).help(text)
     }
 
     private var runMenu: some View {
@@ -213,7 +216,7 @@ struct OutputScreen: View {
         } label: {
             HStack(spacing: Spacing.small) {
                 title(model.shown?.name ?? "")
-                Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
+                Image(systemName: "chevron.down").textRole(.caption).materialInk().accessibilityHidden(true)
             }
         }
         .menuStyle(.bare())

@@ -166,8 +166,9 @@ struct ErrandsScreen: View {
                 IconButton(L10n.delegationStopWorker(worker: errand.name), symbol: "stop.circle", size: .toolbar) {
                     rust.send(.stopWorker(session: session, errand: errand.id))
                 }
+                .materialInk()
             }
-            IconButton(L10n.errandClose, symbol: "xmark", size: .toolbar) { rust.send(.closeErrand) }
+            IconButton(L10n.errandClose, symbol: "xmark", size: .toolbar) { rust.send(.closeErrand) }.materialInk()
         }
         .padding(.horizontal, Spacing.standard)
         .topBar()
@@ -176,9 +177,10 @@ struct ErrandsScreen: View {
     private func title(_ errand: ErrandItem) -> some View {
         HStack(spacing: Spacing.standard) {
             Image(systemName: errand.symbol)
-                .foregroundStyle(errand.tint)
+                .foregroundStyle(errand.bot?.tint.color ?? ColorRole.secondaryTextOnGlass)
+                .materialInk(if: errand.bot == nil)
                 .accessibilityHidden(true)
-            Text(verbatim: errand.name).textRole(.body, weight: .semibold).lineLimit(1).help(errand.name)
+            Text(verbatim: errand.name).textRole(.body, weight: .semibold).materialInk().lineLimit(1).help(errand.name)
         }
     }
 
@@ -193,7 +195,7 @@ struct ErrandsScreen: View {
         } label: {
             HStack(spacing: Spacing.small) {
                 title(shown)
-                Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
+                Image(systemName: "chevron.down").textRole(.caption).materialInk().accessibilityHidden(true)
             }
         }
         .menuStyle(.bare())

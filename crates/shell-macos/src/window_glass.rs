@@ -27,22 +27,21 @@ use crate::swift_ui::set_panel_opacity;
 
 /// How much of the window color lies on the glass, as (light, dark) alpha. An inactive window shows
 /// more of what is behind it.
-const ACTIVE: (f64, f64) = (0.25, 0.5);
-
-/// The least in dark that keeps secondary text on a selected row at 4.5:1 over a bright background.
-const INACTIVE: (f64, f64) = (0.0, 0.35);
+const ACTIVE: (f64, f64) = (0.4, 0.4);
+const INACTIVE: (f64, f64) = (0.25, 0.25);
 
 /// The same with Increase Contrast.
-const ACTIVE_STRONG: (f64, f64) = (0.55, 0.75);
-const INACTIVE_STRONG: (f64, f64) = (0.4, 0.6);
+const ACTIVE_STRONG: (f64, f64) = (0.7, 0.85);
+const INACTIVE_STRONG: (f64, f64) = (0.55, 0.75);
 
 /// Shown instead of the glass with Reduce Transparency, as white: apart from the panels on it.
 const OPAQUE_WHITE: (f64, f64) = (0.92, 0.19);
 
 /// How much of the window color a panel of content (the conversation, the changes) lays on the
-/// glass, in an active window and in an inactive one.
-const PANEL_ACTIVE: f64 = 0.9;
-const PANEL_INACTIVE: f64 = 0.87;
+/// glass, in an active window and in an inactive one. With the layer on the glass, 15% and 25% of
+/// what is behind the window shows through.
+const PANEL_ACTIVE: f64 = 0.75;
+const PANEL_INACTIVE: f64 = 0.667;
 
 define_class!(
     /// Fills the window behind everything else, and leaves clicks to the window's content.
@@ -76,7 +75,8 @@ impl WindowGlass {
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
         let glass = NSVisualEffectView::new(mtm);
-        glass.setMaterial(NSVisualEffectMaterial::Sidebar);
+        // Keeps the colors behind the window through the blur.
+        glass.setMaterial(NSVisualEffectMaterial::FullScreenUI);
         glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
         // By itself it turns opaque in an inactive window, in light almost the color of the panels.
         glass.setState(NSVisualEffectState::Active);

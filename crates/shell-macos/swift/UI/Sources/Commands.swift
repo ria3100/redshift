@@ -50,6 +50,7 @@ struct RunControls: View {
             .fixedSize()
         } else {
             IconButton(L10n.operationEdit, symbol: "play", size: .toolbar, tooltip: L10n.operationAdd, action: edit)
+                .materialInk()
         }
     }
 
@@ -63,9 +64,10 @@ struct RunControls: View {
                 } else {
                     Image(systemName: operation.hasFailed ? "exclamationmark.circle.fill" : "play.fill")
                         .foregroundStyle(operation.hasFailed ? ColorRole.danger : ColorRole.text)
+                        .materialInk(if: !operation.hasFailed)
                 }
                 if size == .full {
-                    AtMost(width: nameWidth) { Text(verbatim: operation.name).lineLimit(1) }
+                    AtMost(width: nameWidth) { Text(verbatim: operation.name).materialInk().lineLimit(1) }
                 }
             }
         }
@@ -106,6 +108,7 @@ struct RunControls: View {
         .menuStyle(.bare(ring: .around))
         .menuIndicator(.hidden)
         .fixedSize()
+        .materialInk()
         .accessibilityLabel(menuLabel)
         .help(menuLabel)
     }

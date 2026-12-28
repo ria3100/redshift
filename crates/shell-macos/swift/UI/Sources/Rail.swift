@@ -65,6 +65,7 @@ struct Rail: View {
         ) {
             send(item.action)
         }
+        .materialInk()
         .overlay(alignment: .topTrailing) {
             if item.notice != nil {
                 Circle()

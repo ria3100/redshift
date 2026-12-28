@@ -47,6 +47,12 @@ extension BotTint {
 }
 
 extension View {
+    /// `materialInk` for what is on the window's glass, in the color of text, only at times.
+    @ViewBuilder
+    func materialInk(if applies: Bool) -> some View {
+        if applies { materialInk() } else { self }
+    }
+
     /// Makes a row the top bar of a column.
     func topBar() -> some View {
         frame(height: windowButtonsCenter * 2)
@@ -62,6 +68,7 @@ struct Monogram: View {
         Text(text)
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .materialInk()
             .frame(width: monogramSide, height: monogramSide)
             .background(Fill.selected, in: RoundedRectangle.rounded(monogramRadius))
             .accessibilityHidden(true)
@@ -80,9 +87,11 @@ struct AgentChip: View {
         HStack(spacing: Spacing.small) {
             Image(systemName: bot?.symbol ?? "sparkle")
                 .foregroundStyle(bot?.tint.color ?? secondary)
+                .materialInk(if: onGlass && bot == nil)
                 .accessibilityHidden(true)
             Text(bot?.name ?? agent)
                 .foregroundStyle(secondary)
+                .materialInk(if: onGlass)
                 .lineLimit(1)
         }
         .textRole(.caption)
@@ -102,6 +111,7 @@ struct LineCounts: View {
             if removed > 0 { Text(verbatim: "−\(removed)").foregroundStyle(onGlass ? ColorRole.text : ColorRole.danger) }
         }
         .monospacedDigit()
+        .materialInk(if: onGlass)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.changesLines(added: Int(added), removed: Int(removed)))
     }

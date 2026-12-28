@@ -23,7 +23,9 @@ struct PublishControls: View {
             if publish.pushing {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.publishPushing).help(L10n.publishPushing)
             } else if let next = steps.first {
-                Button(next == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next)) { perform(next) }
+                Button { perform(next) } label: {
+                    Text(next == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next)).materialInk()
+                }
                     .monospacedDigit()
                     .buttonStyle(.normal)
                     .disabled(!isAvailable(next))
@@ -40,6 +42,7 @@ struct PublishControls: View {
                 .menuStyle(.bare(ring: .around))
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .materialInk()
                 .accessibilityLabel(L10n.publishMore)
                 .help(L10n.publishMore)
             }
@@ -103,8 +106,9 @@ struct PublishControls: View {
             HStack(spacing: Spacing.small) {
                 Image(systemName: state.symbol)
                     .foregroundStyle(state.color)
+                    .materialInk(if: state.color == ColorRole.secondaryTextOnGlass)
                     .accessibilityHidden(true)
-                Text(verbatim: "#\(pull.number)").monospacedDigit()
+                Text(verbatim: "#\(pull.number)").monospacedDigit().materialInk()
             }
         }
         .buttonStyle(.normal)

@@ -284,6 +284,7 @@ struct ChangesScreen: View {
             IconButton(L10n.changesClose, symbol: "xmark", size: .toolbar, tooltip: L10n.changesClose + " (⌘D)") {
                 rust.send(.toggleChanges)
             }
+            .materialInk()
         }
         .padding(.horizontal, Spacing.standard)
         .topBar()
@@ -302,6 +303,7 @@ struct ChangesScreen: View {
         }
         .menuStyle(.bare())
         .menuIndicator(.hidden)
+        .materialInk()
         .help(L10n.changesScope)
     }
 

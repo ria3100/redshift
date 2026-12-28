@@ -211,6 +211,7 @@ struct ChatScreen: View {
                 IconButton(L10n.sidebarToggle, symbol: "sidebar.left", size: .toolbar, tooltip: L10n.sidebarToggle + " (⌃⌘S)") {
                     rust.send(.toggleSidebar)
                 }
+                .materialInk()
             }
             if let session = model.snapshot.session {
                 if !isTight { Monogram(text: session.monogram) }
@@ -227,11 +228,13 @@ struct ChatScreen: View {
                     IconButton(L10n.operationOutputToggle, symbol: "terminal", isOn: model.snapshot.panels.beside == .output, size: .toolbar, tooltip: L10n.operationOutputToggle + " (⇧⌘D)") {
                         rust.send(.toggleOutput)
                     }
+                    .materialInk()
                 }
                 if !isTight {
                     IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.beside == .changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
                         rust.send(.toggleChanges)
                     }
+                    .materialInk()
                 }
             }
         }
@@ -248,11 +251,13 @@ struct ChatScreen: View {
     private func title(of session: SessionHeader) -> some View {
         let title = Text(session.title.isEmpty ? L10n.sidebarUntitled : session.title)
             .textRole(.body, weight: .semibold)
+            .materialInk()
             .lineLimit(1)
             .help(session.title)
         let path = Text(session.path)
             .textRole(.caption)
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .materialInk()
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(minWidth: titleMinWidth, idealWidth: titleMinWidth, alignment: .leading)
