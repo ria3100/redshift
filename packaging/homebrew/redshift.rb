@@ -13,6 +13,8 @@ cask "redshift" do
   desc "Agentic Development Environment"
   homepage "https://github.com/ria3100/redshift"
 
+  # Redshift updates itself.
+  auto_updates true
   depends_on arch: :arm64
   depends_on macos: :tahoe
 
@@ -21,6 +23,7 @@ cask "redshift" do
   # ~/.redshift stays: it holds the user's bots and worktrees with work in them.
   zap trash: [
     "~/Library/Application Support/redshift",
+    "~/Library/Caches/io.github.ria3100.redshift",
     "~/Library/Preferences/io.github.ria3100.redshift.plist",
   ]
 end

@@ -122,6 +122,11 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - A turn that ends is not told if the user stopped it, sees the session (it is selected, the app is in front and its window is open), or if the queue goes on.
 - `notify.rs` posts to macOS, one notification per session, and asks for permission at the first. It says the session's title, the project and what kind it is, never a command or the conversation. It is taken back when the session wants no attention any more. A build run by actions writes notifications to standard error instead.
 
+## Updates
+
+- `updates.rs` loads Sparkle when the app starts, if the app has it, and leaves windows, checks and installing to it. Only `scripts/release.sh` puts it in, so other builds are neither linked with it nor show its command. Where it looks and what it accepts are in `Info.plist` ([RELEASING.md](RELEASING.md#updates-in-the-app)).
+- To install, Sparkle quits the app like the user does, so `applicationShouldTerminate` asks about agents that are working. After a cancel it installs at the next quit.
+
 ## Changes
 
 - Every state is a Git tree: the files as they are, including new ones, are written to a tree through a temporary index, so the user's own index is not touched. A difference is always one between two trees.

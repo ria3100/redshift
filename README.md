@@ -9,6 +9,8 @@ An Agentic Development Environment for macOS. Projects hold sessions, and each s
 - Disk image: download `Redshift-<version>.dmg` from the [releases](https://github.com/ria3100/redshift/releases), open it and drag Redshift to Applications.
 - Homebrew: `brew install --cask ria3100/tap/redshift`
 
+Either way Redshift then updates itself. At its second launch it asks whether to look for updates by itself; Redshift > Check for Updates… does it at any time.
+
 Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI, or the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
 ## Build

@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 menu-about = { $app } について
+menu-updates = アップデートを確認…
 menu-licenses = サードパーティのライセンス
 menu-settings = 設定…
 menu-hide = { $app } を隠す

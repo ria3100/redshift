@@ -86,6 +86,7 @@ define_class!(
             }
             crate::swift_ui::show_debug_gallery();
             crate::debug::start();
+            crate::updates::start(self.mtm());
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]

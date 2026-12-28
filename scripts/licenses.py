@@ -74,6 +74,9 @@ def main():
         f"<p>{APP} is under the Mozilla Public License 2.0 (<a href='LICENSE'>LICENSE</a>). "
         f"Its source code is at <a href='{SOURCE}'>{SOURCE}</a>.</p>",
         "<p>It includes the software below, and <a href='RustStandardLibrary.html'>the Rust standard library</a>.</p>",
+        "<h2>Sparkle</h2>",
+        "<p class='crates'><a href='https://sparkle-project.org'>https://sparkle-project.org</a></p>",
+        f"<pre>{escape((Path(output).parent / 'Sparkle.txt').read_text().strip())}</pre>",
         "<h2>Rust crates</h2>",
         *body,
         "</body></html>",

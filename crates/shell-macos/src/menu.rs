@@ -13,6 +13,7 @@ use objc2_foundation::NSString;
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;
+use crate::updates;
 
 const COMMAND_SHIFT: NSEventModifierFlags =
     NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Shift.0);
@@ -56,6 +57,9 @@ pub(crate) fn build(
             item(&tr!("menu-quit", app = APP_NAME), sel!(terminate:), "q"),
         ],
     );
+    if let (Some(menu), Some(updates)) = (app.submenu(), updates::command(mtm)) {
+        menu.insertItem_atIndex(&updates, 1);
+    }
     let file = submenu(
         mtm,
         &tr!("menu-file"),

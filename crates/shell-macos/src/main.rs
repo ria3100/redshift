@@ -31,6 +31,7 @@ mod relay;
 mod rewind;
 mod snapshot;
 mod swift_ui;
+mod updates;
 mod watch;
 mod window_glass;
 mod work;
