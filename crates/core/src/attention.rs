@@ -81,9 +81,14 @@ impl Session {
         self.settle();
     }
 
+    pub fn unarchive(&mut self) {
+        self.unarchived |= self.archived;
+        self.archived = false;
+    }
+
     /// Takes it out of the archive and ends its snooze.
     pub fn bring_back(&mut self) {
-        self.archived = false;
+        self.unarchive();
         self.snoozed_until = None;
     }
 
@@ -400,8 +405,9 @@ mod tests {
         assert_eq!(session.status(Activity::Idle), Status::Idle);
         assert_eq!(session.snoozed_until, None);
         assert!(!session.can_be_snoozed(Activity::Idle), "archived");
+        assert!(!session.unarchived);
         session.bring_back();
-        assert!(!session.archived);
+        assert!(!session.archived && session.unarchived);
         session.title.clear();
         assert!(!session.can_be_archived(Activity::Idle), "blank");
     }

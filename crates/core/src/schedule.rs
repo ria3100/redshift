@@ -11,10 +11,12 @@ use std::collections::HashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::agent::AgentId;
+use crate::errand;
 use crate::id::new_id;
 use crate::limit::{Limit, Stage, can_go_on_at};
+use crate::timeline::Item;
 use crate::watch::Watch;
-use crate::workspace::{Activity, Bot, Mode, Place, Session, Worker, Workspace};
+use crate::workspace::{Activity, Bot, Mode, Place, Session, Status, Worker, Workspace};
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 3600;
@@ -509,6 +511,21 @@ impl Beginning {
     }
 }
 
+/// Whether a conversation is only what a schedule asked for and what came of it: the user said
+/// nothing in it, and the agent knows what its bots found.
+pub fn is_only_a_run(items: &[Item]) -> bool {
+    !items.is_empty()
+        && items.iter().all(|item| match item {
+            Item::User { .. } | Item::Unreadable { .. } => false,
+            Item::Errand(errand) => !errand.is_owed && errand.state != errand::State::Running,
+            Item::App { .. }
+            | Item::Assistant { .. }
+            | Item::Tool(_)
+            | Item::Notice(_)
+            | Item::TurnEnd { .. } => true,
+        })
+}
+
 impl Workspace {
     /// The sessions of a schedule that have a worktree.
     pub fn worktrees_of(&self, schedule: &str) -> impl Iterator<Item = &Session> {
@@ -540,6 +557,15 @@ impl Workspace {
             && session.halfway.is_none()
             && session.limit.is_none()
             && !session.watch.as_ref().is_some_and(Watch::is_on)
+    }
+
+    /// Whether a session of a schedule may be archived when a later run begins, as far as it itself
+    /// tells. Its conversation and its worktree have to be looked at too.
+    pub fn can_be_put_away(&self, session: &Session, activity: Activity) -> bool {
+        self.can_be_tidied(session, activity)
+            && session.can_be_archived(activity)
+            && session.status(activity) == Status::Idle
+            && !session.unarchived
     }
 
     /// Adds a session for a run of `schedule`, in a worktree of its own. What is selected stays, and
@@ -578,7 +604,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::workspace::Outcome;
+    use crate::errand::{Errand, Helper, State};
+    use crate::timeline::Reason;
+    use crate::workspace::{Look, Outcome};
 
     /// Monday, 2027-03-01 00:00 UTC.
     const MONDAY: i64 = 20_878 * DAY;
@@ -964,6 +992,78 @@ mod tests {
         workspace.session_mut(&id).unwrap().limit = None;
         assert!(!can(&workspace, Activity::Working));
         assert!(!can(&workspace, Activity::NeedsApproval));
+    }
+
+    #[test]
+    fn a_session_is_put_away_once_after_the_user_saw_it() {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/shop"));
+        let mut schedule = daily(MONDAY);
+        schedule.plan.project = project;
+        let beginning = Beginning::own("review", "Review".into());
+        let id = workspace
+            .add_scheduled(&schedule, beginning, MONDAY)
+            .unwrap();
+        let can = |workspace: &Workspace| {
+            workspace.can_be_put_away(workspace.session(&id).unwrap(), Activity::Idle)
+        };
+        workspace.session_mut(&id).unwrap().unseen = Some(Outcome::Done);
+        assert!(!can(&workspace), "not seen");
+        workspace.session_mut(&id).unwrap().settle();
+        assert!(can(&workspace));
+        workspace.session_mut(&id).unwrap().snoozed_until = Some(MONDAY);
+        assert!(!can(&workspace), "snoozed");
+        workspace.wake(MONDAY, None);
+        assert!(!can(&workspace), "back from the snooze, not seen");
+        workspace.session_mut(&id).unwrap().settle();
+        workspace.session_mut(&id).unwrap().archive();
+        assert!(!can(&workspace), "it is there already");
+        workspace.session_mut(&id).unwrap().bring_back();
+        assert!(!can(&workspace), "taken out");
+        let saved = serde_json::to_string(&workspace).unwrap();
+        workspace = serde_json::from_str(&saved).unwrap();
+        assert!(!can(&workspace), "taken out before a restart");
+    }
+
+    #[test]
+    fn what_the_user_said_or_the_agent_was_not_told_keeps_a_session() {
+        let asked = || Item::App {
+            text: "Look".into(),
+            reason: Reason::Schedule,
+        };
+        let said = Item::User {
+            text: "And this?".into(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            point: None,
+        };
+        let errand = |state, is_owed| {
+            Item::Errand(Errand {
+                id: "e".into(),
+                helper: Helper {
+                    bot: BotRef::Own("review".into()),
+                    name: "Review".into(),
+                    look: Look::default(),
+                },
+                state,
+                began: 0,
+                seconds: 0,
+                remembered: 0,
+                is_owed,
+            })
+        };
+        let unreadable = Item::Unreadable { json: "{}".into() };
+        assert!(is_only_a_run(&[asked()]));
+        assert!(is_only_a_run(&[asked(), errand(State::Done, false)]));
+        assert!(!is_only_a_run(&[]), "nothing is known of it");
+        for item in [
+            said,
+            unreadable,
+            errand(State::Done, true),
+            errand(State::Running, false),
+        ] {
+            assert!(!is_only_a_run(&[asked(), item.clone()]), "{item:?}");
+        }
     }
 
     #[test]

@@ -550,6 +550,12 @@ pub(crate) fn inspect(worktree: Worktree) -> Kept {
     }
 }
 
+/// Whether nothing was done in a worktree. Not if that cannot be told.
+pub(crate) fn is_unused(worktree: Worktree) -> bool {
+    repository(&worktree.folder)
+        .is_some_and(|there| there.is_unused(&made(worktree)).unwrap_or(false))
+}
+
 /// Removes a worktree of the repository `project` is in. Unless `discard`, one with changes that
 /// are not committed stays, and `kept` hears why on the main thread.
 pub(crate) fn remove(

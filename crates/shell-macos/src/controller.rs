@@ -2163,7 +2163,7 @@ impl State {
                 live.working_since.get_or_insert_with(now);
                 self.reports_arrived(session);
                 if let Some(entry) = self.workspace.session_mut(session) {
-                    entry.archived = false;
+                    entry.unarchive();
                 }
                 self.turn_begins(session);
             }

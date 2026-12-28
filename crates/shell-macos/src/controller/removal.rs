@@ -75,19 +75,22 @@ impl State {
 
     /// Whether a session of a schedule may be deleted with the others.
     fn can_tidy(&self, session: &Session) -> bool {
-        let id = &session.id;
         self.workspace
-            .can_be_tidied(session, activity_of(&self.lives, id))
-            && self.lives.get(id).is_none_or(|live| {
-                live.preparing.is_none()
-                    && live.redo.is_none()
-                    && !live.judges
-                    && !live.drafting
-                    && live.attachments.is_empty()
-                    && live.attaching == 0
-                    && live.unheard.is_empty()
-            })
-            && !self.operations.of(id).any(|entry| entry.run.is_active())
+            .can_be_tidied(session, activity_of(&self.lives, &session.id))
+            && self.is_at_rest(&session.id)
+    }
+
+    /// Whether nothing goes on in a session, and the user prepares nothing there.
+    pub(super) fn is_at_rest(&self, id: &str) -> bool {
+        self.lives.get(id).is_none_or(|live| {
+            live.preparing.is_none()
+                && live.redo.is_none()
+                && !live.judges
+                && !live.drafting
+                && live.attachments.is_empty()
+                && live.attaching == 0
+                && live.unheard.is_empty()
+        }) && !self.operations.of(id).any(|entry| entry.run.is_active())
             && !self.is_removing(id)
     }
 

@@ -15,18 +15,18 @@ use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
 use redshift_core::schedule::{
     Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
-    Trigger,
+    Trigger, is_only_a_run,
 };
 use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
-use redshift_core::timeline::{Item, Reason};
+use redshift_core::timeline::{Item, Reason, Timeline};
 use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
 
 use objc2::MainThreadMarker;
 
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
-use super::{From, Message, State, now, refresh_soon, report_error, tell_later, with};
+use super::{From, Message, State, now, refresh_soon, report_error, tell_later, with, worktree_of};
 use crate::bots::{self, Found, Home, Read};
 use crate::cocoa::{after, confirm, on_main, short_time, time_offset, time_offset_in, time_zone};
 use crate::profile;
@@ -240,6 +240,13 @@ fn ending_of(outcome: Option<Outcome>) -> Ending {
 fn is_booked(session: &Session) -> bool {
     let stage = session.limit.map(|limit| limit.stage);
     matches!(stage, Some(Stage::Booked { .. }))
+}
+
+/// Whether what is saved of a session is only a schedule's run. Not if that cannot be told.
+fn is_untouched(store: &Store, session: &str) -> bool {
+    let is_known = matches!(store.load_rewind(session), Ok(None));
+    let items = store.load_items(session).ok().flatten();
+    is_known && items.is_some_and(|items| is_only_a_run(Timeline::restore(items).items()))
 }
 
 impl State {
@@ -590,7 +597,57 @@ impl State {
         }
         self.save_workspace();
         self.say_for_schedule(&session, text);
+        self.put_away_read(id);
         Ok(())
+    }
+
+    /// Archives the sessions of earlier runs that the user has read and that left nothing to do.
+    fn put_away_read(&self, schedule: &str) {
+        let sessions = self.workspace.sessions.iter();
+        let found: Vec<_> = sessions
+            .filter(|session| session.schedule.as_deref() == Some(schedule))
+            .filter(|session| self.can_put_away(session))
+            .map(|session| (session.id.clone(), worktree_of(&session.place)))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let store = self.store.clone();
+        spawn(move || {
+            let goes: Vec<String> = found
+                .into_iter()
+                .filter(|(session, worktree)| {
+                    is_untouched(&store, session) && worktree.clone().is_none_or(work::is_unused)
+                })
+                .map(|(session, _)| session)
+                .collect();
+            on_main(move || {
+                with(|state| state.put_away_looked_at(&goes));
+                refresh_soon();
+            });
+        });
+    }
+
+    /// They may have changed since they were looked at.
+    fn put_away_looked_at(&mut self, sessions: &[String]) {
+        for id in sessions {
+            let session = self.workspace.session(id);
+            if session.is_some_and(|session| self.can_put_away(session))
+                && let Some(session) = self.workspace.session_mut(id)
+            {
+                session.archive();
+            }
+        }
+        self.save_workspace();
+    }
+
+    fn can_put_away(&self, session: &Session) -> bool {
+        self.workspace
+            .can_be_put_away(session, activity_of(&self.lives, &session.id))
+            && self.is_at_rest(&session.id)
+            && self.lives.get(&session.id).is_none_or(|live| {
+                live.rewind.is_none() && is_only_a_run(live.exchange.timeline.items())
+            })
     }
 
     /// Asks the agent of a new session to begin. It is shown as the app's request.

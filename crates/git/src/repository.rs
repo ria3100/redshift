@@ -293,6 +293,14 @@ impl Repository {
         })
     }
 
+    /// Whether the worktree this is in is as it was made: on its branch, with no commit and no
+    /// change that is not committed.
+    pub fn is_unused(&self, made: &Made) -> io::Result<bool> {
+        Ok(self.branch().as_ref() == Some(&made.branch)
+            && self.commit("HEAD")? == made.base
+            && self.uncommitted()? == 0)
+    }
+
     fn uncommitted(&self) -> io::Result<usize> {
         let status = self.bytes(&["status", "--porcelain", "-z", "--no-renames"], None)?;
         Ok(status
@@ -1053,6 +1061,23 @@ pub(crate) mod tests {
             .unwrap();
         assert!(repository.commit("refs/heads/fix").is_ok(), "it stays");
         assert!(repository.commit("refs/heads/work").is_err(), "unused");
+    }
+
+    #[test]
+    fn a_worktree_with_work_in_it_is_used() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let worktree = repository.add_worktree(parent, "work").unwrap();
+        let there = repository.at(&worktree.folder);
+        let is_unused = || there.is_unused(&made(&worktree)).unwrap();
+        assert!(is_unused());
+        std::fs::write(worktree.folder.join("new.txt"), "mine\n").unwrap();
+        assert!(!is_unused(), "a new file");
+        there.runs(&[&["add", "-A"], &["commit", "-q", "-m", "mine"]]);
+        assert!(!is_unused(), "a commit on the branch");
+        there.runs(&[&["switch", "-q", "--detach", &worktree.base]]);
+        assert!(!is_unused(), "the commit is on the branch it left");
     }
 
     #[test]

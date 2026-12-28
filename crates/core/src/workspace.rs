@@ -190,6 +190,9 @@ pub struct Session {
     /// The app ended while a schedule's run went on there, and the user has not looked since.
     pub cut_off: bool,
     pub archived: bool,
+    /// It was taken out of the archive, so it does not go there by itself again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unarchived: bool,
     /// Seconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snoozed_until: Option<i64>,
@@ -335,6 +338,7 @@ impl Session {
             unseen: None,
             cut_off: false,
             archived: false,
+            unarchived: false,
             snoozed_until: None,
             returned: false,
             kept_after: None,

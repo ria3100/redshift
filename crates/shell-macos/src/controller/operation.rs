@@ -305,7 +305,7 @@ impl State {
             return false;
         }
         if let Some(entry) = self.workspace.session_mut(session) {
-            entry.archived = false;
+            entry.unarchive();
         }
         self.start_run(session, operation, false).is_some()
     }
