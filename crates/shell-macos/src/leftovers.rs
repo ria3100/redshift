@@ -347,10 +347,9 @@ fn left_of(saved: &LaunchedGroup) -> Pack {
 
 /// Ends the operations that are left and returns those that may still run.
 fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
-    let mut packs: Vec<Pack> = (groups.iter())
-        .filter(|group| group_verdict(group) == Verdict::Left)
-        .map(left_of)
-        .collect();
+    let left = (groups.iter()).filter(|group| group_verdict(group) == Verdict::Left);
+    let (told, mut packs): (Vec<i32>, Vec<Pack>) =
+        left.map(|group| (group.group, left_of(group))).unzip();
     let mut stop = Stop::default();
     let began = Instant::now();
     loop {
@@ -365,14 +364,21 @@ fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
             Step::Ended | Step::GiveUp => break,
         }
     }
-    groups.retain(|group| group_verdict(group) != Verdict::Gone);
+    let rest = (GRACE + LAST_WAIT).saturating_sub(began.elapsed());
+    let was_told = |group: &LaunchedGroup| told.contains(&group.group);
+    wait_for(&mut groups, was_told, group_verdict, rest.min(ENDING));
     groups
 }
 
 /// Ends the agents that are left and returns those that may still run.
 fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
     let told = signal(&agents, libc::SIGTERM);
-    wait_for(&mut agents, &told, GRACE);
+    wait_for(
+        &mut agents,
+        |agent| told.contains(&agent.pid),
+        verdict,
+        GRACE,
+    );
     // One that is killed cannot end what it runs.
     let children: Vec<(i32, Identity)> = agents
         .iter()
@@ -380,7 +386,12 @@ fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
         .flat_map(|agent| below(agent.pid))
         .collect();
     let told = signal(&agents, libc::SIGKILL);
-    wait_for(&mut agents, &told, LAST_WAIT);
+    wait_for(
+        &mut agents,
+        |agent| told.contains(&agent.pid),
+        verdict,
+        LAST_WAIT,
+    );
     for (pid, known) in children {
         if identity(pid).as_ref() == Some(&known) {
             kill(pid, libc::SIGTERM);
@@ -399,22 +410,25 @@ fn signal(agents: &[Launched], signal: i32) -> Vec<i32> {
         .collect()
 }
 
-/// Waits for those that were `told` to end, and keeps the ones that are not gone.
-fn wait_for(agents: &mut Vec<Launched>, told: &[i32], limit: Duration) {
+/// Waits for those that were told to end, and keeps the ones that are not gone.
+fn wait_for<T>(
+    all: &mut Vec<T>,
+    was_told: impl Fn(&T) -> bool,
+    judge: impl Fn(&T) -> Verdict,
+    limit: Duration,
+) {
     let began = Instant::now();
     let mut last_left = began;
     loop {
         let mut waits = false;
-        agents.retain(|agent| {
-            match verdict(agent) {
+        all.retain(|one| {
+            match judge(one) {
                 Verdict::Gone => return false,
                 Verdict::Left => {
                     last_left = Instant::now();
                     waits = true;
                 }
-                Verdict::Unclear => {
-                    waits |= told.contains(&agent.pid) && last_left.elapsed() < ENDING;
-                }
+                Verdict::Unclear => waits |= was_told(one) && last_left.elapsed() < ENDING,
             }
             true
         });
@@ -537,6 +551,7 @@ fn list(fill: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader};
+    use std::os::unix::process::CommandExt as _;
     use std::process::{Child, Command, Stdio};
 
     use super::*;
@@ -586,6 +601,40 @@ mod tests {
         assert_eq!(verdict(&agent), Verdict::Left);
         assert_eq!(end_all(vec![agent.clone()]), []);
         assert_eq!(verdict(&agent), Verdict::Gone);
+    }
+
+    /// A command that an app left behind, whose shell has ended.
+    fn left_group() -> LaunchedGroup {
+        let mut shell = Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 60 >/dev/null & echo $!"])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        shell.wait().unwrap();
+        let pid = line.trim().parse().unwrap();
+        let identity = sleeping(pid);
+        let mut app = known(i32::try_from(std::process::id()).unwrap()).unwrap();
+        app.identity.started -= 1;
+        LaunchedGroup {
+            session: "s".into(),
+            name: "Dev".into(),
+            app,
+            group: i32::try_from(shell.id()).unwrap(),
+            members: vec![Known { pid, identity }],
+        }
+    }
+
+    #[test]
+    fn a_command_whose_app_is_gone_is_ended() {
+        let group = left_group();
+        assert_eq!(group_verdict(&group), Verdict::Left);
+        assert_eq!(end_groups(vec![group.clone()]), []);
+        assert_eq!(group_verdict(&group), Verdict::Gone);
     }
 
     #[test]
