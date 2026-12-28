@@ -123,11 +123,13 @@ pub struct Doing {
     pub workers: usize,
     /// Reports that the agent has to hear.
     pub reports: usize,
+    /// The agent goes on by itself: subagents of its own work, or a turn is about to begin.
+    pub onward: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
-    /// The agent or a worker goes on.
+    /// The agent, a subagent or a worker goes on.
     Waits,
     /// The agent gets the reports in a turn that the app begins.
     Report,
@@ -198,7 +200,7 @@ impl Request {
         match () {
             () if doing.turn => Next::Waits,
             () if reports && self.turns < MOST_TURNS => Next::Report,
-            () if doing.workers > 0 => Next::Waits,
+            () if doing.workers > 0 || doing.onward => Next::Waits,
             () if reports => Next::Asks,
             () => Next::Over,
         }
@@ -230,16 +232,19 @@ mod tests {
         turn: true,
         workers: 0,
         reports: 0,
+        onward: false,
     };
     const WORKER: Doing = Doing {
         turn: false,
         workers: 1,
         reports: 0,
+        onward: false,
     };
     const REPORT: Doing = Doing {
         turn: false,
         workers: 0,
         reports: 1,
+        onward: false,
     };
 
     #[test]
@@ -255,6 +260,20 @@ mod tests {
         assert_eq!(request.next(during), Next::Waits, "after the turn");
         assert_eq!(request.next(REPORT), Next::Report);
         request.begin_turn();
+        assert_eq!(request.next(Doing::default()), Next::Over);
+    }
+
+    #[test]
+    fn a_request_waits_for_what_the_agent_goes_on_with() {
+        let onward = |doing| Doing {
+            onward: true,
+            ..doing
+        };
+        let mut request = Request::default();
+        assert_eq!(request.next(onward(Doing::default())), Next::Waits);
+        assert_eq!(request.next(onward(REPORT)), Next::Report);
+        request.halt();
+        assert_eq!(request.next(onward(REPORT)), Next::Waits);
         assert_eq!(request.next(Doing::default()), Next::Over);
     }
 

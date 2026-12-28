@@ -24,6 +24,7 @@ chat-next-tooltip =
        *[other] { $count } other sessions need your attention
     }
 chat-working = Working for { $time }
+chat-subagents = Waiting for subagents for { $time }
 chat-worked = Worked for { $time }
 chat-interrupted = You stopped the agent.
 chat-failed = The agent stopped with an error

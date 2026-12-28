@@ -16,7 +16,9 @@ use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use redshift_agent::{Agent, BotLaunch, Call, Event, Launch, Role, Trouble, TurnEnd, Wanted};
+use redshift_agent::{
+    Agent, BotLaunch, Call, Event, Launch, Onward, Role, Trouble, TurnEnd, Wanted,
+};
 use redshift_core::errand::{
     self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, PROMPT, Record, WORK,
     Worker, pointed_at,
@@ -758,6 +760,13 @@ impl State {
                     Some(Notice::failed(text)),
                 );
             }
+            // It answers once more to what its subagents found.
+            Event::TurnEnded {
+                how: TurnEnd::Done, ..
+            } if self.goes_on(session, id) => {}
+            Event::Settled => {
+                self.end_errand(session, id, errand::State::Done, None);
+            }
             Event::TurnEnded { how, .. } => {
                 let (state, notice) = match how {
                     TurnEnd::Done => (errand::State::Done, None),
@@ -782,6 +791,12 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    fn goes_on(&self, session: &str, id: &str) -> bool {
+        let live = self.lives.get(session);
+        let talk = live.and_then(|live| live.errands.talks.get(id));
+        talk.is_some_and(|talk| talk.exchange.onward() != Onward::Nothing)
     }
 
     /// Ends what the bot does, if one works.
@@ -1159,11 +1174,12 @@ impl Live {
         std::iter::once((None, &self.exchange)).chain(others)
     }
 
-    /// Seconds since 1970, if the agent or a bot works.
+    /// Seconds since 1970, if the agent, one of its subagents or a bot works.
     pub(crate) fn busy_since(&self) -> Option<i64> {
         let mut errands = self.exchange.timeline.errands().rev();
         let bot = errands.find(|errand| errand.state == errand::State::Running);
-        self.working_since.or(bot.map(|errand| errand.began))
+        let bot = bot.map(|errand| errand.began);
+        self.working_since.or(bot).or_else(|| self.goes_on_since())
     }
 
     pub(crate) fn workers(&self) -> usize {

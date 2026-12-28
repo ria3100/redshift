@@ -15,11 +15,14 @@
 //!   user pointed at it, and neither do those for workers. It waits as long as that takes.
 //! - A session that may leave work to workers asks the app before each edit, through a hook of this
 //!   connection. An edit whose question gets no answer is not made.
+//! - When work that it left in the background ends, it begins a turn by itself ([`background`]).
 
+mod background;
 mod tool;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use redshift_core::bot::is_plain;
 use redshift_core::delegation::{Delegation, REFUSED};
@@ -27,13 +30,14 @@ use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
+use self::background::Background;
 use crate::health::version;
 use crate::mcp::{self, Served, Server};
 use crate::quota;
 use crate::{
     Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Edits,
-    Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Output, Program, Question, Reply,
-    Role, Scope, Standing, Start, Trouble, TurnEnd,
+    Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Onward, Output, Program, Question,
+    Reply, Role, Scope, Standing, Start, Trouble, TurnEnd,
 };
 
 /// Comes before the ID.
@@ -97,6 +101,7 @@ impl Agent for ClaudeCode {
             folders: &[".claude/local"],
             // This app may have been started from a Claude Code.
             unset: &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"],
+            set: &[background::TELLS_STATE],
         }
     }
 
@@ -358,12 +363,19 @@ fn mode_name(mode: Mode) -> &'static str {
 }
 
 /// One running Claude Code process.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a condition of its own"
+)]
 #[derive(Debug, Default)]
 struct Claude {
     /// The conversation that it was started to go on with.
     resumes: Option<String>,
     ready: bool,
     interrupting: bool,
+    /// It has said that the turn began.
+    began: bool,
+    background: Background,
     next_request: u64,
     /// Messages whose text was streamed; the complete message then repeats it.
     streamed: HashSet<String>,
@@ -452,13 +464,71 @@ impl Claude {
         .to_string()
     }
 
+    fn settle(&mut self, output: &mut Output) {
+        if self.background.has_settled() {
+            output.events.push(Event::Settled);
+        }
+    }
+
+    /// A turn ended with `message`, or what had ended was taken in without one.
+    fn end_turn(&mut self, message: &Value, output: &mut Output) {
+        if self.is_unknown(message) {
+            output.events.push(Event::Broken(Trouble::NoConversation));
+            return;
+        }
+        let by_itself = message["origin"]["kind"] == "task-notification";
+        let failed = message["is_error"] == true || message["subtype"] != "success";
+        if by_itself && !failed && message["num_turns"] == 0 {
+            // Another turn takes in what ended.
+            self.background.turn_skipped();
+            return;
+        }
+        if !std::mem::take(&mut self.began) && by_itself {
+            // It failed before the first word.
+            output.events.push(Event::TurnStarted);
+        }
+        self.background.turn_ended(by_itself);
+        let refusal = self.refusal.take();
+        let interrupted = std::mem::take(&mut self.interrupting);
+        self.streamed.clear();
+        let how = if interrupted {
+            TurnEnd::Interrupted
+        } else if failed
+            && refusal.is_some()
+            && let Some(resets_at) = self.resets_at
+        {
+            TurnEnd::Limited {
+                resets_at,
+                text: failure(message),
+            }
+        } else if failed {
+            TurnEnd::Failed(failure(message))
+        } else {
+            TurnEnd::Done
+        };
+        // The end of a turn at the limit says the same.
+        if !matches!(how, TurnEnd::Limited { .. })
+            && let Some(refusal) = refusal
+        {
+            self.assistant(&refusal, output);
+        }
+        let last = self.last.take();
+        output.events.push(Event::TurnEnded { how, last });
+    }
+
+    fn begin_turn(&mut self, output: &mut Output) {
+        self.background.turn_began();
+        self.began = true;
+        output.events.push(Event::TurnStarted);
+    }
+
     fn stream(&mut self, event: &Value, output: &mut Output) {
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => {
                 if let Some(id) = event["message"]["id"].as_str() {
                     self.streamed.insert(id.to_owned());
                 }
-                output.events.push(Event::TurnStarted);
+                self.begin_turn(output);
             }
             "content_block_delta" if event["delta"]["type"] == "text_delta" => {
                 if let Some(text) = event["delta"]["text"].as_str() {
@@ -630,6 +700,7 @@ impl Connection for Claude {
                 .chain(text)
                 .collect()
         };
+        self.background.prompted();
         let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
         sends(message.to_string())
     }
@@ -650,7 +721,9 @@ impl Connection for Claude {
     }
 
     fn interrupt(&mut self) -> Output {
-        self.interrupting = true;
+        // Without a turn no end comes that this would be about.
+        self.interrupting = self.background.has_turn();
+        self.background.interrupted();
         let mut output = sends(self.request(&json!({ "subtype": "interrupt" })));
         let approvals = self.approvals.drain().map(|(id, _)| id);
         let inquiries = self.inquiries.drain().map(|(id, _)| id);
@@ -660,6 +733,7 @@ impl Connection for Claude {
                 &json!({ "behavior": "deny", "message": DENIED, "interrupt": true }),
             )
         }));
+        self.settle(&mut output);
         output
     }
 
@@ -728,9 +802,17 @@ impl Connection for Claude {
             self.last = Some(id.to_owned());
         }
         match message["type"].as_str().unwrap_or_default() {
-            "system" if message["subtype"] == "init" && !self.ready => {
-                self.ready = true;
-                output.events.push(Event::Ready { conversation: None });
+            "system" if message["subtype"] == "init" => {
+                if !std::mem::replace(&mut self.ready, true) {
+                    output.events.push(Event::Ready { conversation: None });
+                }
+                self.background.turn_began();
+            }
+            "system" if message["subtype"] == "background_tasks_changed" => {
+                self.background.listed(&message["tasks"]);
+            }
+            "system" if message["subtype"] == "session_state_changed" => {
+                self.background.heard_state(&message["state"]);
             }
             "system" if message["subtype"] == "commands_changed" => {
                 output.events.extend(commands(&message["commands"]));
@@ -778,41 +860,25 @@ impl Connection for Claude {
                 self.resets_at = quota::claude_reset(info);
                 output.events.extend(quota::claude(info).map(Event::Usage));
             }
-            "result" => {
-                if self.is_unknown(&message) {
-                    output.events.push(Event::Broken(Trouble::NoConversation));
-                    return output;
-                }
-                let refusal = self.refusal.take();
-                let interrupted = std::mem::take(&mut self.interrupting);
-                self.streamed.clear();
-                let failed = message["is_error"] == true || message["subtype"] != "success";
-                let how = if interrupted {
-                    TurnEnd::Interrupted
-                } else if failed
-                    && refusal.is_some()
-                    && let Some(resets_at) = self.resets_at
-                {
-                    TurnEnd::Limited {
-                        resets_at,
-                        text: failure(&message),
-                    }
-                } else if failed {
-                    TurnEnd::Failed(failure(&message))
-                } else {
-                    TurnEnd::Done
-                };
-                // The end of a turn at the limit says the same.
-                if !matches!(how, TurnEnd::Limited { .. })
-                    && let Some(refusal) = refusal
-                {
-                    self.assistant(&refusal, &mut output);
-                }
-                let last = self.last.take();
-                output.events.push(Event::TurnEnded { how, last });
-            }
+            "result" => self.end_turn(&message, &mut output),
             _ => {}
         }
+        self.settle(&mut output);
+        output
+    }
+
+    fn onward(&self) -> Onward {
+        self.background.onward()
+    }
+
+    fn awaits(&self) -> Option<(u64, Duration)> {
+        self.background.awaits()
+    }
+
+    fn give_up(&mut self, awaited: u64) -> Output {
+        self.background.give_up(awaited);
+        let mut output = Output::default();
+        self.settle(&mut output);
         output
     }
 }
@@ -1236,6 +1302,7 @@ mod tests {
             process.env_remove(name);
         }
         let mut process = process
+            .envs(program.set.iter().copied())
             .args(arguments(&launch, claude.server.as_ref()))
             .current_dir(folder)
             .stdin(process::Stdio::piped())
@@ -1503,6 +1570,7 @@ mod tests {
     #[test]
     fn stopping_denies_what_waits_and_is_no_failure() {
         let mut claude = Claude::default();
+        claude.prompt(None, "a", &[]);
         claude.handle(&approval_line());
         let lines = claude.interrupt().send;
         assert_eq!(lines.len(), 2, "the interrupt and the denial");
@@ -1513,6 +1581,156 @@ mod tests {
             claude.handle(result).events,
             [ended(TurnEnd::Failed("error_during_execution".into()))],
             "the next failure is one"
+        );
+    }
+
+    fn hear(claude: &mut Claude, lines: &[Value]) -> Vec<Event> {
+        let events = lines
+            .iter()
+            .map(|line| claude.handle(&line.to_string()).events);
+        events.flatten().collect()
+    }
+
+    fn listed(tasks: &[(&str, &str)]) -> Value {
+        let tasks = tasks
+            .iter()
+            .map(|(kind, id)| json!({ "task_type": kind, "task_id": id }));
+        json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": tasks.collect::<Vec<_>>(),
+        })
+    }
+
+    fn state(state: &str) -> Value {
+        json!({ "type": "system", "subtype": "session_state_changed", "state": state })
+    }
+
+    fn began() -> [Value; 2] {
+        [
+            json!({ "type": "system", "subtype": "init" }),
+            json!({ "type": "stream_event", "event": { "type": "message_start" } }),
+        ]
+    }
+
+    fn result(origin: Option<&str>, turns: u32) -> Value {
+        json!({
+            "type": "result",
+            "subtype": "success",
+            "num_turns": turns,
+            "origin": origin.map(|kind| json!({ "kind": kind })),
+        })
+    }
+
+    const OF_TASK: Option<&str> = Some("task-notification");
+    const DONE: Event = Event::TurnEnded {
+        how: TurnEnd::Done,
+        last: None,
+    };
+
+    fn asked() -> Claude {
+        let mut claude = Claude {
+            ready: true,
+            ..Claude::default()
+        };
+        claude.prompt(None, "a", &[]);
+        assert_eq!(hear(&mut claude, &began()), [Event::TurnStarted]);
+        claude
+    }
+
+    #[test]
+    fn a_turn_after_a_subagent_is_waited_for() {
+        let mut claude = asked();
+        let agent = ("local_agent", "x");
+        assert_eq!(hear(&mut claude, &[listed(&[agent])]), []);
+        assert_eq!(hear(&mut claude, &[result(None, 1)]), [DONE]);
+        assert_eq!(claude.onward(), Onward::Subagents);
+        assert_eq!(claude.awaits(), None, "it takes as long as it takes");
+        assert_eq!(hear(&mut claude, &[listed(&[])]), []);
+        assert_eq!(claude.onward(), Onward::Turn);
+        assert_eq!(hear(&mut claude, &began()), [Event::TurnStarted]);
+        assert_eq!(hear(&mut claude, &[result(OF_TASK, 1)]), [DONE]);
+        assert_eq!(claude.onward(), Onward::Nothing);
+    }
+
+    #[test]
+    fn the_app_hears_once_that_nothing_comes() {
+        let mut claude = asked();
+        let works = listed(&[("local_workflow", "x"), ("local_agent", "y")]);
+        hear(&mut claude, &[state("running"), works, result(None, 1)]);
+        let one = listed(&[("local_agent", "y")]);
+        assert_eq!(hear(&mut claude, &[one, listed(&[])]), []);
+        assert_eq!(claude.awaits(), None, "it says so itself");
+        assert_eq!(hear(&mut claude, &began()), [Event::TurnStarted]);
+        assert_eq!(hear(&mut claude, &[result(OF_TASK, 1)]), [DONE]);
+        assert_eq!(claude.onward(), Onward::Turn, "until it is idle");
+        assert_eq!(hear(&mut claude, &[result(OF_TASK, 0)]), []);
+        assert_eq!(hear(&mut claude, &[state("idle")]), [Event::Settled]);
+        assert_eq!(hear(&mut claude, &[state("idle")]), []);
+    }
+
+    #[test]
+    fn a_turn_that_does_not_come_is_given_up() {
+        let mut claude = asked();
+        let works = listed(&[("local_agent", "x")]);
+        hear(&mut claude, &[works, listed(&[]), result(None, 1)]);
+        let (awaited, _) = claude.awaits().unwrap();
+        assert_eq!(claude.give_up(awaited + 1), Output::default());
+        assert_eq!(claude.give_up(awaited).events, [Event::Settled]);
+        assert_eq!(claude.onward(), Onward::Nothing);
+    }
+
+    #[test]
+    fn commands_and_unknown_work_are_not_waited_for() {
+        let mut claude = asked();
+        let works = listed(&[("local_bash", "x"), ("new_kind", "y")]);
+        assert_eq!(hear(&mut claude, &[works, result(None, 1)]), [DONE]);
+        assert_eq!(claude.onward(), Onward::Nothing);
+        hear(&mut claude, &[listed(&[])]);
+        assert_eq!(claude.onward(), Onward::Nothing);
+    }
+
+    #[test]
+    fn a_message_in_the_middle_of_a_turn_may_get_its_own() {
+        let mut claude = asked();
+        hear(&mut claude, &[state("running")]);
+        claude.prompt(None, "b", &[]);
+        assert_eq!(hear(&mut claude, &[result(None, 1)]), [DONE]);
+        assert_eq!(claude.onward(), Onward::Turn);
+        hear(&mut claude, &began());
+        assert_eq!(
+            hear(&mut claude, &[result(None, 1), state("idle")]),
+            [DONE, Event::Settled]
+        );
+    }
+
+    #[test]
+    fn ends_from_before_a_resume_come_before_the_answer() {
+        let mut claude = Claude::default();
+        claude.prompt(None, "a", &[]);
+        assert_eq!(hear(&mut claude, &[result(OF_TASK, 0)]), []);
+        assert!(claude.background.has_turn(), "the answer is to come");
+        hear(&mut claude, &began());
+        assert_eq!(hear(&mut claude, &[result(None, 1)]), [DONE]);
+        assert_eq!(claude.onward(), Onward::Nothing);
+    }
+
+    #[test]
+    fn stopping_ends_what_is_waited_for() {
+        let mut claude = asked();
+        let works = listed(&[("local_agent", "x"), ("local_bash", "y")]);
+        hear(&mut claude, &[works.clone(), result(None, 1)]);
+        assert_eq!(claude.interrupt().send.len(), 1);
+        assert_eq!(claude.onward(), Onward::Nothing);
+        hear(&mut claude, &[works, listed(&[("local_bash", "y")])]);
+        assert_eq!(claude.onward(), Onward::Nothing);
+
+        claude.prompt(None, "b", &[]);
+        let failed = json!({ "type": "result", "subtype": "error_during_execution" });
+        assert_eq!(
+            hear(&mut claude, &[failed]),
+            [ended(TurnEnd::Failed("error_during_execution".into()))],
+            "no turn ran that the stop was for"
         );
     }
 

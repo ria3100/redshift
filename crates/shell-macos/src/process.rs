@@ -254,6 +254,7 @@ pub(crate) fn command_of(program: &Program) -> Option<Command> {
     for name in program.unset {
         command.env_remove(name);
     }
+    command.envs(program.set.iter().copied());
     command.env("PATH", login_path());
     Some(command)
 }

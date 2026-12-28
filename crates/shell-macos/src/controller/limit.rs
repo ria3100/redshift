@@ -96,6 +96,9 @@ impl State {
         };
         // One that goes on by itself needs nobody.
         let outcome = (!goes_on).then_some(Outcome::Failed);
+        if let Some(live) = self.lives.get_mut(session) {
+            live.met_limit = at_limit;
+        }
         self.end_turn(session, Some(notice), outcome);
         self.await_times();
     }

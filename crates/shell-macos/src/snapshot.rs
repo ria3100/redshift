@@ -342,6 +342,9 @@ pub(crate) fn chat(
             SessionProgress::Preparing
         } else if live.is_some_and(|live| live.working_since.is_none() && live.workers() > 0) {
             SessionProgress::Workers
+        } else if live.is_some_and(|live| live.waits_for_subagents() && !live.errands.is_running())
+        {
+            SessionProgress::Subagents
         } else {
             SessionProgress::Agent
         },

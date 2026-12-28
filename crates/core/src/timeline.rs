@@ -125,6 +125,9 @@ pub enum Item {
         /// How long what was asked for took, with all its turns and workers. Only its last turn has it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<u64>,
+        /// The agent was to go on by itself.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        onward: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changes: Option<TurnChanges>,
     },
@@ -245,6 +248,16 @@ impl Timeline {
                 _ => {}
             }
         }
+        if let Some(Item::TurnEnd {
+            request: None,
+            onward: onward @ true,
+            ..
+        }) = items.last_mut()
+        {
+            // The subagents that it waited for ended with the app.
+            *onward = false;
+            items.insert(items.len() - 1, Item::Notice(Notice::Interrupted));
+        }
         Self {
             items,
             streaming: None,
@@ -319,9 +332,17 @@ impl Timeline {
         self.items.push(Item::TurnEnd {
             seconds,
             request: None,
+            onward: false,
             changes: None,
         });
         self.items.len() - 1
+    }
+
+    /// The agent goes on by itself after the turn that ended at `index`.
+    pub fn go_on(&mut self, index: usize) {
+        if let Some(Item::TurnEnd { onward, .. }) = self.items.get_mut(index) {
+            *onward = true;
+        }
     }
 
     pub fn errands(&self) -> impl DoubleEndedIterator<Item = &Errand> {
@@ -343,16 +364,22 @@ impl Timeline {
         }
     }
 
-    /// Whether the agent heard of its workers after the turn that ended at `index`, as part of the
-    /// same request.
+    /// Whether the same request went on after the turn that ended at `index`: the agent heard of its
+    /// workers, or it went on by itself.
     pub fn goes_on_after(&self, index: usize) -> bool {
-        if !matches!(
-            self.items.get(index),
-            Some(Item::TurnEnd { request: None, .. })
-        ) {
+        let Some(&Item::TurnEnd {
+            request: None,
+            onward,
+            ..
+        }) = self.items.get(index)
+        else {
             return false;
+        };
+        let mut later = self.items[index + 1..].iter();
+        if onward {
+            return later.any(|item| matches!(item, Item::TurnEnd { .. }));
         }
-        let next = self.items[index + 1..].iter().find_map(|item| match item {
+        let next = later.find_map(|item| match item {
             Item::App { reason, .. } => Some(*reason == Reason::Workers),
             Item::User { .. } => Some(false),
             _ => None,
@@ -519,6 +546,7 @@ impl Timeline {
                     seconds,
                     request,
                     changes,
+                    ..
                 } => rows.push(Row::TurnEnd {
                     id,
                     seconds: request.unwrap_or(*seconds),
@@ -679,6 +707,7 @@ mod tests {
             Some(&Item::TurnEnd {
                 seconds: 3,
                 request: None,
+                onward: false,
                 changes: None
             })
         );
@@ -722,6 +751,42 @@ mod tests {
             reason: Reason::Watch,
         });
         assert_eq!(ends(&timeline), [(3, 60), (6, 4), (8, 5)]);
+    }
+
+    #[test]
+    fn a_request_that_waited_for_subagents_shows_one_end() {
+        let ends = |timeline: &Timeline| {
+            let rows = timeline.rows().into_iter();
+            rows.filter_map(|row| match row {
+                Row::TurnEnd { seconds, .. } => Some(seconds),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let mut timeline = Timeline::default();
+        timeline.push(Item::user("a"));
+        let first = timeline.end_turn(1, None);
+        timeline.go_on(first);
+        assert_eq!(ends(&timeline), [1], "nothing came yet");
+        let waits = timeline.items().to_vec();
+        timeline.push(Item::user("b"));
+        timeline.text("Found it");
+        let last = timeline.end_turn(2, None);
+        timeline.end_request(last, 30);
+        assert_eq!(ends(&timeline), [30]);
+
+        let cut = Timeline::restore(waits);
+        let [
+            _,
+            Item::Notice(Notice::Interrupted),
+            Item::TurnEnd { onward: false, .. },
+        ] = cut.items()
+        else {
+            panic!("the app ended meanwhile: {:?}", cut.items());
+        };
+        assert_eq!(Timeline::restore(cut.items().to_vec()).items(), cut.items());
+        let whole = timeline.items().to_vec();
+        assert_eq!(Timeline::restore(whole.clone()).items(), whole);
     }
 
     #[test]
@@ -804,6 +869,7 @@ mod tests {
             Item::TurnEnd {
                 seconds: 1,
                 request: Some(9),
+                onward: false,
                 changes: None,
             },
         ];

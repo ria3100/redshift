@@ -103,6 +103,8 @@ pub struct Program {
     pub folders: &'static [&'static str],
     /// Variables that it must not get from this app.
     pub unset: &'static [&'static str],
+    /// Variables that it gets besides, with their values.
+    pub set: &'static [(&'static str, &'static str)],
 }
 
 /// What an agent has to know of where it runs.
@@ -301,6 +303,12 @@ pub trait Connection: Send {
     /// Changes the mode of the running agent. `None` if it has to be started with it.
     fn set_mode(&mut self, mode: Mode) -> Option<Output>;
 
+    /// What it goes on with by itself once its turn is over. When that comes to nothing without
+    /// another turn, [`Event::Settled`] says so.
+    fn onward(&self) -> Onward {
+        Onward::Nothing
+    }
+
     /// Holds from the next edit on. An agent with a [`Gate`] hears it there.
     fn set_edits(&mut self, _edits: Edits) {}
 
@@ -332,6 +340,17 @@ pub trait Connection: Send {
     fn give_up(&mut self, _awaited: u64) -> Output {
         Output::default()
     }
+}
+
+/// What an agent goes on with by itself after a turn, for the same request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Onward {
+    #[default]
+    Nothing,
+    /// A turn that is about to begin.
+    Turn,
+    /// Subagents that work in the background; it begins a turn when one is done.
+    Subagents,
 }
 
 /// What came of something said or heard.
@@ -421,6 +440,8 @@ pub enum Event {
         /// The agent's ID of the last message of the turn, to cut the conversation there.
         last: Option<String>,
     },
+    /// After a turn that ended with something to come ([`Onward`]), nothing comes any more.
+    Settled,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

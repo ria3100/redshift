@@ -265,6 +265,7 @@ mod tests {
         Item::TurnEnd {
             seconds: 1,
             request: None,
+            onward: false,
             changes: None,
         }
     }

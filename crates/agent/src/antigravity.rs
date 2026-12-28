@@ -62,6 +62,7 @@ impl Agent for Antigravity {
             name: "agy",
             folders: &[],
             unset: &[],
+            set: &[],
         }
     }
 

@@ -11,7 +11,8 @@ use std::rc::Rc;
 use std::thread::JoinHandle;
 
 use redshift_agent::{
-    Agent, Answer, Connection, Edits, Event, Host, Image, Launch, Output, Reply, Start, Trouble,
+    Agent, Answer, Connection, Edits, Event, Host, Image, Launch, Onward, Output, Reply, Start,
+    Trouble,
 };
 use redshift_core::text::visible;
 use redshift_core::workspace::Mode;
@@ -212,6 +213,10 @@ impl Running {
         if let Some(gate) = &self.gate {
             gate.set(edits);
         }
+    }
+
+    pub(crate) fn onward(&self) -> Onward {
+        self.connection.onward()
     }
 
     pub(crate) fn interrupt(&mut self) -> Vec<Event> {

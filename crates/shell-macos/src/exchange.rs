@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use redshift_agent::{Answer, Approval, Event, Inquiry, Reply};
+use redshift_agent::{Answer, Approval, Event, Inquiry, Onward, Reply};
 use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::text::visible;
@@ -59,6 +59,11 @@ impl Exchange {
     /// The agent waits for the user.
     pub(crate) fn needs_user(&self) -> bool {
         !self.approvals.is_empty() || !self.inquiries.is_empty()
+    }
+
+    /// What the agent goes on with by itself.
+    pub(crate) fn onward(&self) -> Onward {
+        self.agent.as_ref().map_or_default(Running::onward)
     }
 
     /// Nothing waits for the user any more.

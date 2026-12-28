@@ -891,6 +891,7 @@ extension WorkingRow {
         case .rewinding: L10n.rewindRuns
         case .removing: L10n.removalRuns
         case .workers: L10n.delegationWaits(time: time)
+        case .subagents: L10n.chatSubagents(time: time)
         }
     }
 }

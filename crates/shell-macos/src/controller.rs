@@ -36,8 +36,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use redshift_agent::{
-    Agent, Answer, Call, Command, Edits, Event, Image, Launch, Question, Reply, Role, Trouble,
-    TurnEnd, Wanted,
+    Agent, Answer, Call, Command, Edits, Event, Image, Launch, Onward, Question, Reply, Role,
+    Trouble, TurnEnd, Wanted,
 };
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
@@ -103,6 +103,10 @@ const PULL_INTERVAL: f64 = 30.0;
 const MAX_CHECKS: usize = 20;
 
 /// What a session has while the app runs.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a condition of its own"
+)]
 #[derive(Default)]
 pub(crate) struct Live {
     pub(crate) exchange: Exchange,
@@ -114,6 +118,8 @@ pub(crate) struct Live {
     began: Option<i64>,
     /// The last turn for it that ended.
     ended: Option<Ended>,
+    /// A turn for it reached the usage limit, and the session can go on after that.
+    met_limit: bool,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// A worker goes on once that is done, rather than the agent.
@@ -633,10 +639,13 @@ pub(crate) fn shut_down() {
                     live.working_since = None;
                 }
             }
+            if let Some(live) = state.lives.get_mut(&id) {
+                live.take_up();
+                live.exchange.agent = None;
+            }
             state.end_errands(&id, ErrandState::CutOff);
             state.end_turn(&id, Some(Notice::Interrupted), None);
             if let Some(live) = state.lives.get_mut(&id) {
-                live.exchange.agent = None;
                 live.preparing = None;
             }
         }
@@ -2008,11 +2017,13 @@ impl State {
             role: Role::Session(delegation_of(agent, entry)),
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
+        // Its subagents would end with it.
+        let goes_on = live.exchange.onward() != Onward::Nothing;
         let keep = live
             .exchange
             .agent
             .as_ref()
-            .is_some_and(|agent| works || agent.serves(&launch));
+            .is_some_and(|agent| works || goes_on || agent.serves(&launch));
         if keep {
             return Ok(());
         }
@@ -2112,11 +2123,16 @@ impl State {
         if live.preparing.take().is_some() {
             let waiting = std::mem::take(&mut live.waiting);
             live.keep_unheard(waiting);
+            if live.exchange.onward() != Onward::Nothing {
+                self.tell_agent(session, None, Running::interrupt);
+            }
             self.end_errands(session, ErrandState::Stopped);
             self.end_turn(session, Some(Notice::Interrupted), None);
             return;
         }
         live.exchange.settle();
+        let goes_on = live.goes_on_since().is_some();
+        live.take_up();
         // An idle agent would take the stop for one of its next turn.
         let is_working = live.own_activity() != Activity::Idle;
         if live.leaves_errand()
@@ -2127,6 +2143,10 @@ impl State {
         self.end_errands(session, ErrandState::Stopped);
         if is_working {
             self.tell_agent(session, None, Running::interrupt);
+            if goes_on {
+                // No turn runs whose end would tell.
+                self.end_turn(session, Some(Notice::Interrupted), None);
+            }
         } else {
             // It may have waited for the user to let it go on.
             self.settle_request(session);
@@ -2160,6 +2180,7 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
+        live.take_up();
         live.exchange.agent = None;
         if live.own_activity() != Activity::Idle {
             self.end_turn(session, Some(notice), Some(Outcome::Failed));
@@ -2290,6 +2311,15 @@ impl State {
                 }
                 self.turn_ended(session, how);
             }
+            Event::Settled => {
+                if self
+                    .lives
+                    .get(session)
+                    .is_some_and(|live| live.ended.is_some())
+                {
+                    self.settle_request(session);
+                }
+            }
             // Taken already.
             Event::Text(_)
             | Event::TextEnd
@@ -2339,7 +2369,10 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        live.exchange.settle();
+        let onward = live.exchange.onward();
+        if onward != Onward::Subagents {
+            live.exchange.settle();
+        }
         live.waiting.clear();
         live.resumes_worker = false;
         live.asked = None;
@@ -2351,8 +2384,12 @@ impl State {
         live.began.get_or_insert(since);
         live.ended = Some(Ended {
             turn: index,
+            at: now(),
             outcome,
         });
+        if onward != Onward::Nothing {
+            live.exchange.timeline.go_on(index);
+        }
         if outcome != Some(Outcome::Done) {
             live.request.halt();
         }

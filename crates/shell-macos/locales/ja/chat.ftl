@@ -20,6 +20,7 @@ chat-jump = 最新へ移動
 chat-next = 次へ
 chat-next-tooltip = ほかに { $count } 件のセッションが対応待ち
 chat-working = 作業中 { $time }
+chat-subagents = サブエージェントの作業を待機中 · { $time }
 chat-worked = 作業時間 { $time }
 chat-interrupted = エージェントを停止しました。
 chat-failed = エージェントがエラーで停止しました

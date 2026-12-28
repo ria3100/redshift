@@ -1186,6 +1186,8 @@ contract! {
         Removing,
         /// Only workers work; the agent hears of them when they are done.
         Workers,
+        /// Only subagents of the agent work; it goes on when they are done.
+        Subagents,
     }
 
     enum RedoState {

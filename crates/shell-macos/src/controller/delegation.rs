@@ -6,7 +6,7 @@
 //! workers are at it. What follows from its end, such as the next message of the queue, waits for
 //! that.
 
-use redshift_agent::{Agent, Wanted};
+use redshift_agent::{Agent, Onward, Wanted};
 use redshift_core::attention::Alert;
 use redshift_core::delegation::{
     Delegation, Doing, EDITS_AGAIN, MOST_WORKERS, Next, limited, reports,
@@ -44,6 +44,8 @@ const STARTED: &str = "It is at work. End your turn now; you get its report when
 pub(super) struct Ended {
     /// Its position in the conversation.
     pub(super) turn: usize,
+    /// When that was, in seconds since 1970.
+    pub(super) at: i64,
     /// `None` if the user stopped it.
     pub(super) outcome: Option<Outcome>,
 }
@@ -69,6 +71,25 @@ impl Live {
         goes_on.then_some(turn)
     }
 
+    /// Seconds since 1970, if the agent goes on by itself after a turn that ended then.
+    pub(crate) fn goes_on_since(&self) -> Option<i64> {
+        let ended = self.ended.as_ref().filter(|_| self.working_since.is_none());
+        let onward = self.exchange.onward() != Onward::Nothing;
+        ended.filter(|_| onward).map(|ended| ended.at)
+    }
+
+    /// Only the agent's subagents work.
+    pub(crate) fn waits_for_subagents(&self) -> bool {
+        self.goes_on_since().is_some() && self.exchange.onward() == Onward::Subagents
+    }
+
+    /// What the agent would go on with ends as a turn does.
+    pub(super) fn take_up(&mut self) {
+        if self.goes_on_since().is_some() {
+            self.working_since = Some(now());
+        }
+    }
+
     /// Nothing works that began with the choice there is.
     pub(crate) fn can_choose_delegation(&self) -> bool {
         self.next() == Next::Over && !self.errands.is_running()
@@ -82,6 +103,7 @@ impl Live {
             turn: self.working_since.is_some(),
             workers: timeline.errands().filter(works).count(),
             reports: reports(timeline.items()).count(),
+            onward: self.exchange.onward() != Onward::Nothing,
         }
     }
 }
@@ -399,6 +421,7 @@ impl State {
         live.before = before.or(live.before.take());
         live.ended = Some(Ended {
             turn: turn.unwrap_or_default(),
+            at: now(),
             outcome: None,
         });
         if let Some(errand) = live.exchange.timeline.errand_mut(&id) {
@@ -484,15 +507,17 @@ impl State {
         };
         let began = live.began.take();
         let before = live.before.take();
-        let Some(Ended { turn, outcome }) = live.ended.take() else {
+        let Some(Ended { turn, outcome, .. }) = live.ended.take() else {
             return;
         };
         let began = began.unwrap_or_else(now);
         let seconds = u64::try_from(now() - began).unwrap_or_default();
         live.exchange.timeline.end_request(turn, seconds);
-        let limit = limit.filter(|_| limited(live.exchange.timeline.items()).is_some());
+        let was_stopped = std::mem::take(&mut live.met_limit);
+        let limit =
+            limit.filter(|_| was_stopped || limited(live.exchange.timeline.items()).is_some());
         let outcome = match limit.map(|limit| limit.stage) {
-            // No worker waits for the reset.
+            // Nothing waits for the reset.
             None => outcome,
             // One that goes on by itself needs nobody.
             Some(Stage::Booked { .. }) => None,
@@ -605,11 +630,25 @@ mod tests {
         live.working_since = None;
         live.ended = Some(Ended {
             turn: 0,
+            at: 0,
             outcome: Some(Outcome::Done),
         });
         assert_eq!(live.next(), Next::Report);
         live.request.halt();
         assert_eq!(live.next(), Next::Over);
+    }
+
+    #[test]
+    fn a_turn_that_ended_with_nothing_to_come_is_not_gone_on_with() {
+        let mut live = live(Vec::new());
+        live.ended = Some(Ended {
+            turn: 0,
+            at: 5,
+            outcome: Some(Outcome::Done),
+        });
+        assert_eq!(live.goes_on_since(), None);
+        live.take_up();
+        assert_eq!(live.working_since, None);
     }
 
     #[test]
@@ -624,6 +663,7 @@ mod tests {
         let end = || Item::TurnEnd {
             seconds: 0,
             request: None,
+            onward: false,
             changes: None,
         };
         assert!(was_at_limit(&[

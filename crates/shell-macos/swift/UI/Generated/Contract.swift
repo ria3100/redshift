@@ -2603,6 +2603,7 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case rewinding
     case removing
     case workers
+    case subagents
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2621,6 +2622,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             self = .removing
         case "workers":
             self = .workers
+        case "subagents":
+            self = .subagents
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2639,6 +2642,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             try container.encode("removing", forKey: .type)
         case .workers:
             try container.encode("workers", forKey: .type)
+        case .subagents:
+            try container.encode("subagents", forKey: .type)
         }
     }
 }
