@@ -654,19 +654,83 @@ private struct StatusMark: View {
 
 private struct BlinkingDot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dim = false
 
     var body: some View {
-        Circle()
-            .fill(Color(nsColor: .systemYellow))
+        BlinkingLayer(blinks: !reduceMotion)
             .frame(width: dotSize, height: dotSize)
-            .opacity(dim ? blinkMinOpacity : 1)
-            .onChange(of: reduceMotion, initial: true) { _, still in
-                // Stopping needs an animation of its own to replace the repeating one.
-                withAnimation(still ? .linear(duration: 0) : .easeInOut(duration: blinkDuration).repeatForever(autoreverses: true)) {
-                    dim = !still
-                }
-            }
+            .accessibilityElement()
+    }
+}
+
+/// Blinks in Core Animation: one that SwiftUI repeats takes the app's time for every frame.
+private struct BlinkingLayer: NSViewRepresentable {
+    let blinks: Bool
+
+    func makeNSView(context: Context) -> BlinkingDotView { BlinkingDotView() }
+
+    func updateNSView(_ view: BlinkingDotView, context: Context) { view.blinks = blinks }
+}
+
+private final class BlinkingDotView: NSView {
+    private static let blink = "blink"
+    private let dot = CALayer()
+
+    var blinks = false {
+        didSet { if blinks != oldValue { animate() } }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.addSublayer(dot)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("made in code only") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// Called again when the appearance changes, which the color follows.
+    override func updateLayer() {
+        withoutActions { dot.backgroundColor = NSColor.systemYellow.cgColor }
+    }
+
+    override func layout() {
+        super.layout()
+        withoutActions {
+            dot.frame = bounds
+            dot.cornerRadius = bounds.height / 2
+        }
+    }
+
+    /// A layer outside a window loses its animations.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        animate()
+    }
+
+    /// The row takes the clicks.
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    private func animate() {
+        dot.removeAnimation(forKey: Self.blink)
+        guard blinks, window != nil else { return }
+        let animation = CABasicAnimation(keyPath: #keyPath(CALayer.opacity))
+        animation.fromValue = 1
+        animation.toValue = blinkMinOpacity
+        animation.duration = blinkDuration
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        animation.isRemovedOnCompletion = false
+        dot.add(animation, forKey: Self.blink)
+    }
+
+    private func withoutActions(_ change: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
     }
 }
 
