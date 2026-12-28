@@ -22,7 +22,6 @@ use crate::rewind::Rewind;
 use crate::schedule::Schedules;
 use crate::settings::Settings;
 use crate::timeline::Item;
-use crate::upgrade;
 use crate::workspace::Workspace;
 
 /// Raised when older data can no longer be read as it is.
@@ -191,7 +190,6 @@ impl Store {
 
     pub fn remove_rewind(&self, session: &str) -> io::Result<()> {
         let path = self.session_file(session, "rewind")?;
-        remove_file(&upgrade::kept(&path))?;
         remove_file(&path)
     }
 
@@ -293,9 +291,7 @@ impl Store {
 
     pub fn remove_session(&self, session: &str) -> io::Result<()> {
         for extension in ["json", "log", "details", "rewind"] {
-            let path = self.session_file(session, extension)?;
-            remove_file(&upgrade::kept(&path))?;
-            remove_file(&path)?;
+            remove_file(&self.session_file(session, extension)?)?;
         }
         for extension in ["files", "bot", ERRANDS] {
             remove_dir(&self.session_file(session, extension)?)?;
@@ -401,34 +397,19 @@ fn remove_dir(path: &Path) -> io::Result<()> {
 }
 
 /// `None` when there is no such file, and an error inside when it is not what was saved.
-fn parsed<T: DeserializeOwned>(path: &Path) -> io::Result<Option<Result<Versioned<T>, String>>> {
+fn read_as<T: DeserializeOwned>(
+    version: u32,
+    path: &Path,
+) -> io::Result<Option<Result<T, String>>> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    Ok(Some(
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string()),
-    ))
-}
-
-fn unknown(version: u32) -> String {
-    format!("unknown version {version}")
-}
-
-/// A file with a conversation, or part of one.
-fn conversation(path: &Path) -> io::Result<Option<Result<Value, String>>> {
-    let Some(parsed) = parsed::<Value>(path)? else {
-        return Ok(None);
-    };
-    Ok(Some(match parsed {
-        Ok(file) if file.version == CONVERSATION_VERSION => Ok(file.data),
-        // Not read if it cannot be kept, as the next save would take its place.
-        Ok(file) if file.version == upgrade::VERSION => upgrade::keep(path)
-            .map(|()| upgrade::from_first(file.data))
-            .map_err(text),
-        Ok(file) => Err(unknown(file.version)),
-        Err(reason) => Err(reason),
+    Ok(Some(match serde_json::from_slice::<Versioned<T>>(&bytes) {
+        Ok(file) if file.version == version => Ok(file.data),
+        Ok(file) => Err(format!("unknown version {}", file.version)),
+        Err(error) => Err(error.to_string()),
     }))
 }
 
@@ -447,13 +428,12 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    let parsed = parsed::<T>(path)?.map(|file| {
-        let file = file?;
-        (file.version == VERSION)
-            .then_some(file.data)
-            .ok_or_else(|| unknown(file.version))
-    });
-    or_aside(path, parsed)
+    or_aside(path, read_as(VERSION, path)?)
+}
+
+/// A file with a conversation, or part of one.
+fn conversation(path: &Path) -> io::Result<Option<Result<Value, String>>> {
+    read_as(CONVERSATION_VERSION, path)
 }
 
 fn set_aside(path: &Path) -> io::Result<PathBuf> {
@@ -557,12 +537,15 @@ mod tests {
         std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
         assert_eq!(Halfway::found(&store.load_rewind("a")), None);
         let path = store.root.join(SESSIONS_DIR).join("a.rewind");
-        for text in ["", "{", r#"{"version":9,"data":{}}"#] {
+        let first = r#"{"version":1,"data":{"stage":"done","at":0,"items":[],"moment":null,
+            "talk":{"conversation":"c","started":true},"files":false,"kept":null}}"#;
+        for text in ["", "{", r#"{"version":9,"data":{}}"#, first] {
             std::fs::write(&path, text).unwrap();
             for _ in 0..2 {
                 let found = Halfway::found(&store.load_rewind("a"));
                 assert_eq!(found, Some(Halfway::Unreadable), "{text}");
             }
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
         store.set_rewind_aside("a").unwrap();
         assert_eq!(Halfway::found(&store.load_rewind("a")), None);
@@ -599,7 +582,7 @@ mod tests {
     #[test]
     fn sessions_from_before_there_were_agents_go_on_with_claude_code() {
         let store = store();
-        std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
+        std::fs::create_dir_all(&store.root).unwrap();
         std::fs::write(store.root.join(WORKSPACE_FILE), BEFORE_AGENTS).unwrap();
         let workspace = store.load_workspace().unwrap().unwrap();
         let session = &workspace.sessions[0];
@@ -608,12 +591,6 @@ mod tests {
         assert!(session.started && session.origin().is_some());
         store.save_workspace(&workspace).unwrap();
         assert_eq!(store.load_workspace().unwrap(), Some(workspace));
-
-        let undo = r#"{"version":1,"data":{"stage":"done","at":0,"items":[],"moment":null,
-            "talk":{"conversation":"c","started":true},"files":false,"kept":null}}"#;
-        std::fs::write(store.root.join(SESSIONS_DIR).join("s.rewind"), undo).unwrap();
-        let rewind = store.load_rewind("s").unwrap().unwrap();
-        assert_eq!(rewind.talk.conversation.as_deref(), Some("c"));
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
@@ -636,7 +613,7 @@ mod tests {
         }
         for unknown in [r#""conversation":null,"#, r#""conversation":"","#, ""] {
             let undo = format!(
-                r#"{{"version":1,"data":{{"stage":"done","at":0,"items":[],"moment":null,
+                r#"{{"version":2,"data":{{"stage":"done","at":0,"items":[],"moment":null,
                 "talk":{{{unknown}"started":false}},"files":false,"kept":null}}}}"#
             );
             let path = store.root.join(SESSIONS_DIR).join("s.rewind");
@@ -704,8 +681,8 @@ mod tests {
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
-    /// As the first form had it: all kinds of items.
-    const FIRST_ITEMS: &str = r#"[
+    /// All kinds of items, and one that is not known.
+    const ITEMS: &str = r#"[
         {"type":"user","text":"Look at @a.txt","attachments":[{"name":"b.png","path":"/f/b.png","isImage":true}],
          "point":{"origin":"start","moment":{"head":"h","branch":"main","index":"i","tree":"t","rules":"r"}}},
         {"type":"assistant","text":"I see."},
@@ -713,12 +690,12 @@ mod tests {
         {"type":"notice","notice":"remembered","note":"figs","file":"fruit.md"},
         {"type":"notice","notice":"notRemembered","note":"x","reason":"full"},
         {"type":"turnEnd","seconds":3,"changes":{"before":"a","after":"b","files":1,"added":2,"removed":0}},
-        {"type":"watch","text":"CI failed"},
+        {"type":"app","text":"CI failed","reason":"watch"},
         {"type":"notice","notice":"failed","text":"limit","at_limit":true},
         {"type":"turnEnd","seconds":1},
-        {"type":"watch","text":"Go on","resumes":true},
+        {"type":"app","text":"Go on","reason":"limit"},
         {"type":"notice","notice":"redone"},
-        {"type":"watch","text":"Every day","scheduled":true},
+        {"type":"app","text":"Every day","reason":"schedule"},
         {"type":"hologram","text":"?"},
         {"type":"user","text":"thanks","point":{"origin":{"after":{"conversation":"c","at":"m"}}}}
     ]"#;
@@ -730,7 +707,7 @@ mod tests {
         folder.join(name)
     }
 
-    fn assert_first_items(items: &[Item]) {
+    fn assert_items(items: &[Item]) {
         let app = |text: &str, reason| Item::App {
             text: text.into(),
             reason,
@@ -748,60 +725,66 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_in_the_first_form_is_read_and_kept() {
+    fn an_item_that_is_not_known_leaves_the_others_as_they_are() {
         let store = store();
-        let first = format!(r#"{{"version":1,"data":{FIRST_ITEMS}}}"#);
-        let path = put(&store, "a.json", &first);
-        let items = store.load_items("a").unwrap().unwrap();
-        assert_first_items(&items);
-        store.save_items("a", &items).unwrap();
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .starts_with(r#"{"version":2,"#)
+        put(
+            &store,
+            "a.json",
+            &format!(r#"{{"version":2,"data":{ITEMS}}}"#),
         );
+        let items = store.load_items("a").unwrap().unwrap();
+        assert_items(&items);
+        store.save_items("a", &items).unwrap();
         assert_eq!(store.load_items("a").unwrap(), Some(items));
-        let kept = upgrade::kept(&path);
-        assert_eq!(std::fs::read_to_string(&kept).unwrap(), first);
-        store.remove_session("a").unwrap();
-        assert!(!kept.exists());
-        std::fs::remove_dir_all(&store.root).unwrap();
-    }
 
-    #[test]
-    fn an_undo_in_the_first_form_is_read_and_kept() {
-        let store = store();
-        let first = format!(
-            r#"{{"version":1,"data":{{"stage":"done","at":4,"items":{FIRST_ITEMS},
+        let undo = format!(
+            r#"{{"version":2,"data":{{"stage":"done","at":4,"items":{ITEMS},
                 "talk":{{"conversation":"c","started":true}},"moment":null,"files":false,"kept":null}}}}"#
         );
-        let path = put(&store, "a.rewind", &first);
+        put(&store, "a.rewind", &undo);
         let rewind = store.load_rewind("a").unwrap().unwrap();
-        assert_first_items(&rewind.items);
+        assert_items(&rewind.items);
         assert_eq!((rewind.at, rewind.stage), (4, Stage::Done));
         store.save_rewind("a", &rewind).unwrap();
         assert_eq!(store.load_rewind("a").unwrap(), Some(rewind));
-        assert_eq!(
-            std::fs::read_to_string(upgrade::kept(&path)).unwrap(),
-            first
-        );
-        store.remove_rewind("a").unwrap();
-        assert!(!path.exists() && !upgrade::kept(&path).exists());
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
     #[test]
-    fn a_conversation_that_was_cut_off_or_is_of_a_later_version_is_set_aside() {
-        let store = store();
-        let cut = r#"{"version":1,"data":[{"type":"user","te"#;
-        for text in [cut, r#"{"version":3,"data":[]}"#] {
+    fn a_conversation_that_was_cut_off_or_is_of_another_version_is_set_aside() {
+        let cut = r#"{"version":2,"data":[{"type":"user","te"#;
+        let first = r#"{"version":1,"data":[{"type":"user","text":"hi"},{"type":"watch","text":"CI failed"}]}"#;
+        for text in [cut, first, r#"{"version":3,"data":[]}"#] {
+            let store = store();
             let path = put(&store, "a.json", text);
-            assert!(store.load_items("a").is_err());
-            assert!(!path.exists() && !upgrade::kept(&path).exists());
+            assert!(store.load_items("a").is_err(), "{text}");
+            assert_eq!(store.load_items("a").unwrap(), None);
+            let items = [Item::user("new")];
+            store.save_items("a", &items).unwrap();
+            assert_eq!(store.load_items("a").unwrap().as_deref(), Some(&items[..]));
             let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
             let kept = files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap());
             assert!(kept.collect::<Vec<_>>().contains(&text.to_owned()));
+            std::fs::remove_dir_all(&store.root).unwrap();
         }
+    }
+
+    #[test]
+    fn an_errand_of_another_version_is_set_aside() {
+        let store = store();
+        let errand = Whose::Errand {
+            session: "s",
+            id: "a",
+        };
+        let path = store.made_for(errand, "json").unwrap();
+        let first = r#"{"version":1,"data":{"request":"look","given":{},"items":[]}}"#;
+        std::fs::write(&path, first).unwrap();
+        let error = store.load_errand("s", "a").unwrap_err().to_string();
+        assert!(error.starts_with("unknown version 1;"), "{error}");
+        store.save_errand("s", "a", &Record::default()).unwrap();
+        let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
+        let kept = files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap());
+        assert!(kept.collect::<Vec<_>>().contains(&first.to_owned()));
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
