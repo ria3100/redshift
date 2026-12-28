@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import AppKit
 import SwiftUI
 
 /// The states every part shows, each visible without color.
@@ -26,6 +27,54 @@ extension EnvironmentValues {
     /// Whether rows fill under the pointer. Off where a second fill would hide which row Return
     /// acts on.
     @Entry public var rowHover = true
+    /// The button or menu around has the keyboard focus. SwiftUI tells that only outside of it.
+    @Entry var hasFocus = false
+    /// Called when a part was scrolled to because it got the focus; tells whether the end shows still.
+    @Entry public var onReveal: (_ atEnd: Bool) -> Void = { _ in }
+}
+
+/// Tells the look of a button or menu whether it has the focus, in place of the system's ring.
+struct FocusReader: ViewModifier {
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .focusEffectDisabled()
+            .environment(\.hasFocus, focused)
+    }
+}
+
+/// Draws the focus ring of a button or menu from outside.
+struct OwnFocusRing: ViewModifier {
+    let radius: CGFloat
+    let place: FocusRingPlace
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .focusEffectDisabled()
+            .focusRing(focused, in: RoundedRectangle.rounded(radius), place)
+    }
+}
+
+/// Where a focus ring is drawn.
+public enum FocusRingPlace: Sendable {
+    /// Around the part.
+    case around
+    /// Apart from it: for text or a symbol without a shape of its own.
+    case apart
+    /// On its inside: for parts that reach the edge of what cuts them off.
+    case inside
+
+    var inset: CGFloat {
+        switch self {
+        case .around: -Sizing.focusRing / 2
+        case .apart: -Spacing.small
+        case .inside: Sizing.focusRing / 2
+        }
+    }
 }
 
 /// What a part looks like right now: the real pointer, press and focus, or the forced state.
@@ -47,26 +96,92 @@ struct InteractionState {
     }
 }
 
-/// The keyboard focus ring around a shape: the system's focus color, outside the shape.
+/// The keyboard focus ring of a part. A key that moves the focus to it scrolls it into view.
 struct FocusRing<S: Shape>: ViewModifier {
     let shape: S
     let visible: Bool
+    let place: FocusRingPlace
+    let below: CGFloat
+    @Environment(\.appearsActive) private var isActive
 
     func body(content: Content) -> some View {
         content.overlay {
             if visible {
                 shape
                     .stroke(ColorRole.focusRing, lineWidth: Sizing.focusRing)
-                    .padding(-Sizing.focusRing / 2)
+                    .padding(place.inset)
+                    // A sheet or another app takes the keys meanwhile.
+                    .opacity(isActive ? 1 : 0)
+                    .background { RevealedByKey(below: below) }
                     .allowsHitTesting(false)
             }
         }
     }
 }
 
+extension NSApplication {
+    /// The user's last input was a key. The focus shows only after the key is up.
+    public var isUsedByKey: Bool {
+        switch currentEvent?.type {
+        case .keyDown, .keyUp, .flagsChanged: true
+        default: false
+        }
+    }
+}
+
+/// Scrolls to where it is when it appears because of a key.
+private struct RevealedByKey: NSViewRepresentable {
+    let below: CGFloat
+    @Environment(\.onReveal) private var onReveal
+
+    func makeNSView(context: Context) -> NSView {
+        let view = RevealView()
+        view.below = below
+        view.onReveal = onReveal
+        return view
+    }
+
+    func updateNSView(_: NSView, context: Context) {}
+}
+
+private final class RevealView: NSView {
+    var below: CGFloat = 0
+    var onReveal: (Bool) -> Void = { _ in }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, NSApp.isUsedByKey else { return }
+        // It has its place only after the layout.
+        DispatchQueue.main.async { [weak self] in self?.reveal() }
+    }
+
+    private func reveal() {
+        var area = bounds.insetBy(dx: 0, dy: -Spacing.standard)
+        area.origin.y -= below
+        area.size.height += below
+        guard scrollToVisible(area), let scroll = enclosingScrollView, let content = scroll.documentView else { return }
+        onReveal(scroll.documentVisibleRect.maxY >= content.bounds.maxY - Spacing.standard)
+    }
+}
+
+/// Scrolls a system control into view when a key moves the focus to it. Those with a ring of their own do so already.
+private struct RevealedFocus: ViewModifier {
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content.focused($focused).background { if focused { RevealedByKey(below: 0) } }
+    }
+}
+
 extension View {
-    func focusRing(_ visible: Bool, in shape: some Shape) -> some View {
-        modifier(FocusRing(shape: shape, visible: visible))
+    public func revealsFocus() -> some View { modifier(RevealedFocus()) }
+
+    /// - Parameter below: The height of what covers the top of the scroll view, a pinned header.
+    public func focusRing(_ visible: Bool, in shape: some Shape, _ place: FocusRingPlace = .around, below: CGFloat = 0) -> some View {
+        modifier(FocusRing(shape: shape, visible: visible, place: place, below: below))
     }
 
     /// The disabled look: the whole part at 40% opacity.

@@ -216,8 +216,7 @@ struct OutputScreen: View {
                 Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
             }
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .menuIndicator(.hidden)
         .help(L10n.operationOutputChoose)
     }

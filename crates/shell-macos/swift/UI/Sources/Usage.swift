@@ -32,7 +32,7 @@ struct UsageButton: View {
             .fixedSize()
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare())
         .help(label)
         .accessibilityLabel(label)
         .popover(isPresented: $isShown, arrowEdge: .top) { UsagePanel(usage: usage, agent: agent) }

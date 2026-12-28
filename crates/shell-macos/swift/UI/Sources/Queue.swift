@@ -36,6 +36,7 @@ struct QueueList: View {
                     ForEach(items, id: \.id) { row($0) }
                 }
             }
+            .focusSection()
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: CGFloat(min(items.count, maxRows)) * Sizing.row)
         }

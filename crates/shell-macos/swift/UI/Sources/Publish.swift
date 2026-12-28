@@ -37,8 +37,7 @@ struct PublishControls: View {
                 } label: {
                     Image(systemName: "chevron.down").textRole(.caption).padding(Spacing.small)
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
+                .menuStyle(.bare(ring: .around))
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel(L10n.publishMore)

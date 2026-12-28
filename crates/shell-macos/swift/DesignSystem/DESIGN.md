@@ -118,13 +118,15 @@ Selection, toggles that are on, progress and highlights use the text color and t
 
 ## Parts
 
-Every part has these states, each visible without color: normal; hover; pressed; focused (a ring in the focus color around the part's shape); disabled (the whole part at 40% and it does not react). Rows also have selected. The gallery shows every part in every state.
+Every part has these states, each visible without color: normal; hover; pressed; focused (a ring in the system's focus color that fits the part's shape, only while its window takes the keys); disabled (the whole part at 40% and it does not react). Rows also have selected. The gallery shows every part in every state.
 
 | Part | Use it for | Notes |
 |---|---|---|
 | `Button("…").buttonStyle(.primary)` | the one action a screen leads to | at most one per screen; filled with the text color |
 | `.buttonStyle(.normal)` | every other action | the hover fill; the selected fill under the pointer |
 | `.buttonStyle(.destructive)` | deleting or removing | red title on the normal fill; an irreversible action still asks first |
+| `.buttonStyle(.bare(radius:ring:))`, `.menuStyle(.bare(ring:))` | buttons and menus that are only their label | instead of `.plain`, whose ring does not fit. The ring is `.apart` from text or a symbol, `.around` a shape, `.inside` a row that reaches the edge of its list |
+| `.menuStyle(.normal)` | a menu that looks like a `.normal` button | |
 | `.controlSize(.large)` | large buttons | 32 tall instead of 24 |
 | `IconButton` | an action shown as a symbol | always has a label (VoiceOver and tooltip; `tooltip` replaces the latter when it says more, such as a shortcut); `isOn` shows the selected fill and the filled symbol; `.toolbar` size in toolbars, `.rail` with a larger, lighter symbol (14, regular) in a column of symbols at a window's edge |
 | `InputField` | a line of text | `error:` turns the border red and shows the reason below with a symbol |

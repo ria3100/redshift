@@ -36,6 +36,7 @@ public struct SettingsRow<Control: View>: View {
         LabeledContent {
             control
                 .focused($focused)
+                .revealsFocus()
                 .opacity(controlShown ? 1 : 0)
                 .animation(.hover, value: controlShown)
         } label: {
@@ -221,7 +222,7 @@ private struct FormSwitch: View {
                 .contentShape(.capsule)
                 .animation(.slide, value: isOn)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Sizing.switchHeight / 2, ring: .around))
         .opacity(isEnabled ? 1 : Sizing.disabledOpacity)
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }

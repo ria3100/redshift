@@ -8,11 +8,20 @@
   Don't change the meaning of standard shortcuts.
 - **Input fields**: Return commits, Esc cancels or closes.
 - **Focus movement**: Tab moves through controls in order, and Shift-Tab back, out of fields for several lines too;
-  Option-Tab types a tab there. A part that takes the focus shows the focus ring around its own shape.
+  Option-Tab types a tab there. Whatever the mouse can press takes the focus and shows the focus ring that fits its
+  shape. A long list whose rows are all alike, such as a diff, is one stop: arrows go through it.
+- **Scrolling**: a key that moves the focus scrolls the part into view; a click never does. System controls need
+  `.revealsFocus()` for it (`SettingsRow` has it), the design system's parts do it with their ring. Moving away from the end
+  of a conversation stops following it, moving within what shows there does not.
+- **Order**: a scroll view next to other parts gets `.focusSection()`. Without it, Tab mixes the rows that are scrolled
+  away with the parts above and below.
+- **Going back**: after a sheet, the part that had the focus has it again. AppKit does this as long as the part is
+  there; when it went away behind the sheet, the message field takes the focus (`takesLostFocus`).
 - **Keyboard navigation**, a system setting, is off by default: Tab then moves only between text fields, and stays in one that
   is alone. Check with it on as well.
-- The main window recalculates its key view loop by itself (`autorecalculatesKeyViewLoop`), since its screens are several
-  hosting views with parts that come and go. Without it, Tab leaves out panels and Shift-Tab what was added.
+- Both windows recalculate their key view loop by themselves (`autorecalculatesKeyViewLoop`), since their parts come and go,
+  the main window's in several hosting views. Without it, Tab leaves out panels, Shift-Tab what was added, and the settings
+  let nothing out of a pop-up button.
 
 ## 2. VoiceOver
 
@@ -23,7 +32,8 @@
 - A row with a menu offers Show Menu, and buttons that appear only under the pointer are named actions of the row.
 - Each row of a list conveys its name and whether it is selected. Don't put the role in the name.
 - Hide decorative images (`.accessibilityHidden(true)`). A fully transparent control leaves the accessibility tree, so show
-  controls revealed on hover whenever VoiceOver or Full Keyboard Access is on.
+  controls revealed on hover whenever VoiceOver or Full Keyboard Access is on. A copy button on each code block would be
+  too much; Tab reaches it and shows it.
 - SwiftUI builds a hosting view's accessibility tree only once an assistive app asks for it, so check with one on.
 
 ## 3. Display settings

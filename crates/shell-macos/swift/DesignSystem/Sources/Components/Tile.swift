@@ -61,7 +61,13 @@ public struct Tile: View {
     }
 }
 
-private struct TileButtonStyle: ButtonStyle {
+private struct TileButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(TileLook()).modifier(FocusReader())
+    }
+}
+
+private struct TileLook: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         TileBody(configuration: configuration)
     }
@@ -71,7 +77,7 @@ private struct TileBody: View {
     let configuration: ButtonStyleConfiguration
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.isFocused) private var focused
+    @Environment(\.hasFocus) private var focused
     @Environment(\.forcedInteraction) private var forced
 
     var body: some View {
@@ -89,6 +95,5 @@ private struct TileBody: View {
             .disabledLook(state.enabled)
             .onHover { hovered = $0 }
             .animation(.hover, value: state.hovered)
-            .focusEffectDisabled()
     }
 }

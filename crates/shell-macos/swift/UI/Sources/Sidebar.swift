@@ -89,6 +89,7 @@ struct SidebarScreen: View {
             }
             .sidebarContent()
         }
+        .focusSection()
         .opacity(isShown ? 1 : 0)
         .disabled(!isShown)
         .accessibilityHidden(!isShown)
@@ -267,7 +268,7 @@ private struct BotCell: View {
             }
             .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.panel, ring: .around))
         .disabled(!isUsable)
         .onHover { hovered = $0 }
         .animation(.hover, value: hovered)
@@ -355,7 +356,7 @@ private struct ProjectGroup: View {
             .rowFill(hovered: hovered)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
         .help(project.path)
         .accessibilityValue(Text(project.sessions.count, format: .number))
@@ -407,7 +408,7 @@ private struct NewSessionRow: View {
             .rowFill(hovered: hovered)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
         .help(L10n.sidebarNewSessionIn(project: project))
         .accessibilityLabel(L10n.sidebarNewSessionIn(project: project))
@@ -443,7 +444,7 @@ private struct ArchiveHeader: View {
             .rowFill(hovered: hovered)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
         .accessibilityValue(Text(count, format: .number))
     }

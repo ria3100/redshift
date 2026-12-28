@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import AppKit
 import DesignSystem
 import SwiftUI
 
@@ -18,6 +19,8 @@ struct CommentDraft: Equatable {
     var first: UInt32
     var last: UInt32
     var text = ""
+    /// Tells one begun again on the same line apart.
+    var attempt = 0
 
     func covers(_ line: LineItem) -> Bool {
         guard line.side == side, let number = line.number else { return false }
@@ -28,7 +31,25 @@ struct CommentDraft: Equatable {
 extension LineItem {
     var side: LineSide { kind == .removed ? .old : .new }
     var number: UInt32? { kind == .removed ? old : new }
+
+    fileprivate func spot(in path: String) -> DiffSpot? {
+        number.map { .line(path: path, side: side, number: $0) }
+    }
 }
+
+/// What the arrow keys go through: the files and their lines.
+enum DiffSpot: Hashable {
+    case file(String)
+    case line(path: String, side: LineSide, number: UInt32)
+
+    var path: String {
+        switch self {
+        case let .file(path), let .line(path, _, _): path
+        }
+    }
+}
+
+private let editorID = "comment-editor"
 
 private enum DiffRow {
     case gap(String)
@@ -42,6 +63,13 @@ final class ChangesModel {
     private(set) var snapshot: ChangesSnapshot
     /// Rows by file, without those of folded files.
     fileprivate private(set) var rows: [String: [DiffRow]] = [:]
+    private var spots: [DiffSpot] = []
+    /// Where the keyboard is among the changes.
+    private(set) var spot: DiffSpot?
+    /// How often a comment was begun.
+    private var attempts = 0
+    /// Goes up when the keyboard goes back to the changes.
+    private(set) var returns = 0
     private var folded: Set<String> = []
     private var drafts: [String: CommentDraft] = [:]
 
@@ -51,7 +79,10 @@ final class ChangesModel {
     }
 
     func apply(_ new: ChangesSnapshot) {
-        if new.session != snapshot.session { folded = [] }
+        if new.session != snapshot.session {
+            folded = []
+            spot = nil
+        }
         snapshot = new
         arrange()
     }
@@ -70,6 +101,32 @@ final class ChangesModel {
 
     func isFolded(_ path: String) -> Bool { folded.contains(path) }
 
+    /// Folds or unfolds the file the keyboard is at. From a line, folding goes to its file first.
+    func setFolded(_ on: Bool) {
+        guard let spot else { return }
+        if case let .file(path) = spot {
+            if isFolded(path) != on { fold(path) }
+        } else if on {
+            self.spot = .file(spot.path)
+        }
+    }
+
+    /// Does what the spot of the keyboard is for.
+    func act() {
+        switch spot {
+        case let .file(path): fold(path)
+        case let .some(line): comment(on: line)
+        case nil: break
+        }
+    }
+
+    /// What VoiceOver says for a spot.
+    func spoken(_ spot: DiffSpot) -> String {
+        guard case let .line(path, _, number) = spot else { return spot.path }
+        let line = rows[path]?.lazy.compactMap { if case let .line(line) = $0 { line } else { nil } }.first { $0.spot(in: path) == spot }
+        return [L10n.changesLine(line: Int(number)), line?.text].compactMap(\.self).joined(separator: ", ")
+    }
+
     func fold(_ path: String) {
         if folded.remove(path) == nil { folded.insert(path) }
         arrange()
@@ -81,11 +138,85 @@ final class ChangesModel {
         return snapshot.comments.filter { !paths.contains($0.path) }
     }
 
+    /// Goes to the spot `distance` away, or to the first.
+    func move(by distance: Int) {
+        guard !spots.isEmpty else { return }
+        let next = spot.flatMap(spots.firstIndex).map { $0 + distance } ?? 0
+        spot = spots[min(max(next, 0), spots.count - 1)]
+    }
+
+    /// Goes to the file before or after, from a line to its own file first.
+    func moveToFile(forward: Bool) {
+        guard let current = spot.flatMap(spots.firstIndex) else { return move(by: 0) }
+        let isFile = { (index: Int) in if case .file = self.spots[index] { true } else { false } }
+        let next = forward ? spots.indices.dropFirst(current + 1).first(where: isFile) : spots.indices.prefix(current).last(where: isFile)
+        if let next { spot = spots[next] }
+    }
+
+    /// Starts a comment on a line, or extends the one being written to it.
+    func comment(on line: DiffSpot, extends: Bool = false) {
+        guard case let .line(path, side, number) = line else { return }
+        if extends, var draft, draft.comment == nil, draft.path == path, draft.side == side {
+            draft.first = min(draft.anchor, number)
+            draft.last = max(draft.anchor, number)
+            self.draft = draft
+        } else {
+            attempts += 1
+            // What was typed moves along instead of being lost.
+            let text = draft.flatMap { $0.comment == nil ? $0.text : nil } ?? ""
+            draft = CommentDraft(path: path, side: side, anchor: number, first: number, last: number, text: text, attempt: attempts)
+        }
+    }
+
+    /// Ends the comment being written. A key that does so goes back to its line.
+    func endDraft() {
+        guard let ended = draft else { return }
+        draft = nil
+        goBack(to: .line(path: ended.path, side: ended.side, number: ended.anchor))
+    }
+
+    /// Takes the keyboard to `line` when a key did what the user is done with.
+    func goBack(to line: DiffSpot) {
+        guard NSApp.isUsedByKey else { return }
+        spot = line
+        settle(from: [])
+        returns += 1
+    }
+
     private func arrange() {
+        let before = spots
         rows = [:]
         for file in snapshot.files where !folded.contains(file.path) {
             rows[file.path] = arrange(file)
         }
+        spots = snapshot.files.flatMap { file in
+            [.file(file.path)] + (rows[file.path] ?? []).compactMap { row in
+                guard case let .line(line) = row else { return nil }
+                return line.spot(in: file.path)
+            }
+        }
+        settle(from: before)
+    }
+
+    /// Takes a spot that is gone to the nearest there is: a line, the file, then what is in its place.
+    private func settle(from before: [DiffSpot]) {
+        guard let gone = spot, !spots.contains(gone) else { return }
+        if case let .line(path, side, number) = gone {
+            let away = { (spot: DiffSpot) -> UInt32? in
+                guard case .line(path, side, let other) = spot else { return nil }
+                return max(other, number) - min(other, number)
+            }
+            if let nearest = spots.filter({ away($0) != nil }).min(by: { away($0)! < away($1)! }) {
+                spot = nearest
+                return
+            }
+            if spots.contains(.file(path)) {
+                spot = .file(path)
+                return
+            }
+        }
+        let place = before.firstIndex(of: gone) ?? 0
+        spot = spots.isEmpty ? nil : spots[min(place, spots.count - 1)]
     }
 
     private func arrange(_ file: FileItem) -> [DiffRow] {
@@ -157,8 +288,7 @@ struct ChangesScreen: View {
                 Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
             }
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .menuIndicator(.hidden)
         .help(L10n.changesScope)
     }
@@ -202,7 +332,7 @@ struct ChangesScreen: View {
     }
 
     private var files: some View {
-        ScrollView {
+        ChangesList(model: model) { current in
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
                 ForEach(model.strayComments, id: \.id) { comment in
                     VStack(alignment: .leading, spacing: Spacing.small) {
@@ -213,9 +343,9 @@ struct ChangesScreen: View {
                 }
                 ForEach(model.snapshot.files, id: \.path) { file in
                     Section {
-                        FileRows(file: file, rows: model.rows[file.path] ?? [], model: model, rust: rust)
+                        FileRows(file: file, rows: model.rows[file.path] ?? [], current: current, model: model, rust: rust)
                     } header: {
-                        FileHeader(file: file, isFolded: model.isFolded(file.path)) { model.fold(file.path) }
+                        FileHeader(file: file, isFolded: model.isFolded(file.path), isCurrent: current == .file(file.path)) { model.fold(file.path) }
                     }
                 }
             }
@@ -223,9 +353,90 @@ struct ChangesScreen: View {
     }
 }
 
+/// Scrolls the changes and is one stop for Tab, however long they are: ↑ ↓ go through lines and
+/// files, ⌥↑ ⌥↓ through files, ← → fold and unfold, Return and Space comment on a line or fold a file.
+/// `content` gets the spot the keyboard is at.
+private struct ChangesList<Content: View>: View {
+    let model: ChangesModel
+    @ViewBuilder let content: (DiffSpot?) -> Content
+    @FocusState private var focused: Bool
+    @State private var position = ScrollPosition()
+    @State private var page = Page()
+
+    /// What of the changes shows. Not observed: a scroll by mouse draws nothing again.
+    private final class Page {
+        var top: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView { content(focused ? model.spot : nil) }
+                .focusSection()
+                .scrollPosition($position)
+                .onScrollGeometryChange(for: CGRect.self, of: { CGRect(origin: $0.contentOffset, size: $0.containerSize) }) { _, area in
+                    page.top = area.minY
+                    page.height = area.height
+                }
+                // Beside the rows, so that each of them stays an element of its own.
+                .background {
+                    Color.clear
+                        .focusable(interactions: .activate)
+                        .focused($focused)
+                        .focusEffectDisabled()
+                        .onKeyPress(phases: [.down, .repeat], action: press)
+                        .accessibilityElement()
+                        .accessibilityLabel(L10n.changesList)
+                        .accessibilityValue(model.spot.map(model.spoken) ?? "")
+                        .accessibilityHint(L10n.changesListHint)
+                }
+                .onChange(of: focused) { if focused, model.spot == nil { model.move(by: 0) } }
+                .onChange(of: model.returns) { focused = true }
+                .onChange(of: model.draft?.attempt) { _, begun in
+                    guard focused, begun != nil else { return }
+                    // Out of sight there is no field yet that could take the focus.
+                    DispatchQueue.main.async { reader.scrollTo(editorID) }
+                }
+                .onChange(of: model.spot) { _, spot in
+                    guard focused, let spot else { return }
+                    // A row that is not made yet has nothing that could scroll to itself.
+                    reader.scrollTo(spot)
+                    AccessibilityNotification.Announcement(model.spoken(spot)).post()
+                }
+        }
+    }
+
+    private func press(_ press: KeyPress) -> KeyPress.Result {
+        let modifiers = press.modifiers.intersection([.command, .control, .option, .shift])
+        if modifiers == .option {
+            switch press.key {
+            case .upArrow: model.moveToFile(forward: false)
+            case .downArrow: model.moveToFile(forward: true)
+            default: return .ignored
+            }
+            return .handled
+        }
+        guard modifiers.isEmpty else { return .ignored }
+        switch press.key {
+        case .upArrow: model.move(by: -1)
+        case .downArrow: model.move(by: 1)
+        case .leftArrow: model.setFolded(true)
+        case .rightArrow: model.setFolded(false)
+        case .return, .space: model.act()
+        case .home: position.scrollTo(edge: .top)
+        case .end: position.scrollTo(edge: .bottom)
+        case .pageUp: position.scrollTo(y: max(page.top - page.height + headerHeight, 0))
+        case .pageDown: position.scrollTo(y: page.top + page.height - headerHeight)
+        default: return .ignored
+        }
+        return .handled
+    }
+}
+
 private struct FileHeader: View {
     let file: FileItem
     let isFolded: Bool
+    let isCurrent: Bool
     let fold: () -> Void
 
     var body: some View {
@@ -251,6 +462,9 @@ private struct FileHeader: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusable(false)
+        .focusRing(isCurrent, in: Rectangle(), .inside)
+        .id(DiffSpot.file(file.path))
         .overlay(alignment: .bottom) { Rectangle().fill(Fill.border).frame(height: 1) }
         .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
     }
@@ -268,6 +482,7 @@ private struct FileHeader: View {
 private struct FileRows: View {
     let file: FileItem
     let rows: [DiffRow]
+    let current: DiffSpot?
     let model: ChangesModel
     let rust: RustBridge
 
@@ -285,13 +500,18 @@ private struct FileRows: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Fill.hover)
                 case let .line(line):
-                    LineRow(line: line, isCovered: covers(line)) { extends in comment(on: line, extends: extends) }
+                    let spot = line.spot(in: file.path)
+                    LineRow(line: line, isCovered: covers(line), isCurrent: spot != nil && spot == current) { extends in
+                        if let spot { model.comment(on: spot, extends: extends) }
+                    }
+                    .id(spot)
                 case let .comment(comment):
                     CommentCard(comment: comment, model: model, rust: rust)
                         .padding(Spacing.standard)
                 case .editor:
                     CommentEditor(model: model, rust: rust)
                         .padding(Spacing.standard)
+                        .id(editorID)
                 }
             }
             if !model.isFolded(file.path) {
@@ -313,24 +533,12 @@ private struct FileRows: View {
         guard let draft = model.draft, draft.path == file.path else { return false }
         return draft.covers(line)
     }
-
-    private func comment(on line: LineItem, extends: Bool) {
-        guard let number = line.number else { return }
-        if extends, var draft = model.draft, draft.comment == nil, draft.path == file.path, draft.side == line.side {
-            draft.first = min(draft.anchor, number)
-            draft.last = max(draft.anchor, number)
-            model.draft = draft
-        } else {
-            // What was typed moves along instead of being lost.
-            let text = model.draft.flatMap { $0.comment == nil ? $0.text : nil } ?? ""
-            model.draft = CommentDraft(path: file.path, side: line.side, anchor: number, first: number, last: number, text: text)
-        }
-    }
 }
 
 private struct LineRow: View {
     let line: LineItem
     let isCovered: Bool
+    let isCurrent: Bool
     /// Starts a comment, or extends the one being written to this line.
     let comment: (Bool) -> Void
     @State private var hovered = false
@@ -347,10 +555,12 @@ private struct LineRow: View {
                         .background(ColorRole.text, in: RoundedRectangle.rounded(Radius.button))
                 }
                 .buttonStyle(.plain)
+                .focusable(false)
                 .padding(.leading, Spacing.small)
                 .help(L10n.changesCommentHelp)
             }
         }
+        .focusRing(isCurrent, in: Rectangle(), .inside, below: headerHeight)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .accessibilityElement(children: .combine)
@@ -382,6 +592,7 @@ private struct CommentCard: View {
                 }
                 IconButton(L10n.changesCommentDelete, symbol: "trash") {
                     if let session = model.snapshot.session { rust.send(.deleteComment(session: session, id: comment.id)) }
+                    model.goBack(to: .line(path: comment.path, side: comment.side, number: comment.last))
                 }
             }
             Text(comment.text)
@@ -408,12 +619,12 @@ private struct CommentEditor: View {
                 MessageInput(
                     text: Binding(get: { model.draft?.text ?? "" }, set: { model.draft?.text = $0 }),
                     label: L10n.changesCommentPlaceholder,
-                    focus: "\(draft.path)/\(draft.anchor)/\(draft.comment ?? "")",
+                    focus: "\(draft.path)/\(draft.anchor)/\(draft.comment ?? "")/\(draft.attempt)",
                     onSubmit: save
                 )
                 HStack(spacing: Spacing.standard) {
                     Spacer(minLength: 0)
-                    Button(L10n.dialogCancel) { model.draft = nil }
+                    Button(L10n.dialogCancel) { model.endDraft() }
                         .buttonStyle(.normal)
                         .keyboardShortcut(.cancelAction)
                     Button(draft.comment == nil ? L10n.changesCommentAdd : L10n.botsEditorSave, action: save)
@@ -436,7 +647,7 @@ private struct CommentEditor: View {
             session: session, id: draft.comment, path: draft.path, side: draft.side,
             first: draft.first, last: draft.last, text: draft.text
         ))
-        model.draft = nil
+        model.endDraft()
     }
 }
 

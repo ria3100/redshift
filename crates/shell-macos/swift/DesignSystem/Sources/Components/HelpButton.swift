@@ -32,7 +32,7 @@ public struct HelpButton: View {
                 .foregroundStyle(ColorRole.secondaryText)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.bare())
         .help(help.text)
         .accessibilityLabel(help.label)
         .popover(isPresented: $shown, arrowEdge: .bottom) {

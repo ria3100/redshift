@@ -198,6 +198,7 @@ struct BotAgreement: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
         }
+        .focusSection()
         .frame(height: min(listHeight, fileListHeight))
         .accessibilityLabel(L10n.botsAgreeFiles)
     }
@@ -236,7 +237,7 @@ private struct FileRow: View {
                 .background { if isShown { RoundedRectangle.rounded(Radius.row).fill(Fill.selected) } }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .help(path)
         .accessibilityAddTraits(isShown ? .isSelected : [])
     }

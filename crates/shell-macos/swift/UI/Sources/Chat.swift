@@ -305,7 +305,8 @@ private struct Shortened: Layout {
 }
 
 /// Is kept at its end while it grows, until the user scrolls away from there or opens something,
-/// which `content` tells with the function it gets. Goes to the end again when `restart` changes.
+/// which `content` tells with the function it gets, or the keyboard focus goes to a part away from
+/// there. Goes to the end again when `restart` changes.
 struct GrowingScroll<Content: View, Restart: Equatable>: View {
     let restart: Restart
     @ViewBuilder let content: (@escaping () -> Void) -> Content
@@ -315,6 +316,9 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
 
     var body: some View {
         ScrollView { content { follows = false } }
+            .environment(\.onReveal) { atEnd in if !atEnd { follows = false } }
+            // Tab goes through all of it before it leaves, wherever it is scrolled to.
+            .focusSection()
             .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .onScrollPhaseChange { _, phase in
@@ -540,7 +544,7 @@ private struct WorkRow: View {
                 .foregroundStyle(ColorRole.secondaryText)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bare())
             ForEach(entries.filter { isOpen || $0.status == .running }, id: \.id) { entry in
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     WorkEntryRow(entry: entry, isFull: isOpen)
@@ -664,7 +668,7 @@ struct WorkResultView: View {
 
     private func button(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { note(title).frame(maxWidth: .infinity, alignment: .leading).background(Fill.hover).contentShape(Rectangle()) }
-            .buttonStyle(.plain)
+            .buttonStyle(.bare(radius: Radius.row, ring: .inside))
     }
 }
 
@@ -756,7 +760,7 @@ private struct ApprovalCard: View {
                         Image(systemName: "ellipsis")
                     }
                     .menuIndicator(.hidden)
-                    .buttonStyle(.normal)
+                    .menuStyle(.normal)
                     .fixedSize()
                     .help(L10n.approvalMore)
                     .accessibilityLabel(L10n.approvalMore)
@@ -1011,7 +1015,7 @@ private struct Composer: View {
             Button { if model.snapshot.panels.beside != .changes { rust.send(.toggleChanges) } } label: {
                 Label(L10n.changesComments(count: Int(model.snapshot.comments)), systemImage: "text.bubble")
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bare())
             IconButton(L10n.changesCommentsRemove, symbol: "xmark") { rust.send(.deleteComments(session: session.id)) }
         }
         .textRole(.caption)
@@ -1048,8 +1052,7 @@ private struct Composer: View {
                 .frame(width: Sizing.iconButton, height: sendSide)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare(ring: .around))
         .menuIndicator(.hidden)
         .fixedSize()
         .help(L10n.queueOptions)
@@ -1074,7 +1077,7 @@ private struct Composer: View {
                 .frame(width: sendSide, height: sendSide)
                 .background(ColorRole.text, in: RoundedRectangle.rounded(Radius.row))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.row, ring: .around))
         .disabled(!stops && !canSend)
         .opacity(!stops && !canSend ? Sizing.disabledOpacity : 1)
         .help(stops ? label + " (⌘.)" : label)
@@ -1153,8 +1156,7 @@ private struct Composer: View {
                 .labelStyle(OptionalTitle(isShown: named))
                 .foregroundStyle(ColorRole.secondaryText)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .fixedSize()
         .help(L10n.placeTitle)
     }
@@ -1172,8 +1174,7 @@ private struct Composer: View {
                 .labelStyle(OptionalTitle(isShown: named))
                 .foregroundStyle(session.mode == .full ? ColorRole.warning : ColorRole.secondaryText)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .fixedSize()
         .help(L10n.modeTitle)
     }
@@ -1198,8 +1199,7 @@ private struct Composer: View {
             Label(session.agent, systemImage: needsSetup ? "exclamationmark.triangle" : "sparkle")
                 .foregroundStyle(needsSetup ? ColorRole.warning : ColorRole.secondaryText)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .fixedSize()
         .help(needsSetup ? L10n.agentStateNamed(agent: session.agent, state: current?.stateText ?? "") : L10n.agentTitle)
         .accessibilityLabel(L10n.agentTitle)
@@ -1222,8 +1222,7 @@ private struct Composer: View {
         } label: {
             Text(modelName)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .fixedSize()
         .help(L10n.modelTitle)
     }
@@ -1238,8 +1237,7 @@ private struct Composer: View {
         } label: {
             Text(session.efforts.first { $0.id == session.effort }?.name ?? L10n.effortDefault)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .fixedSize()
         .help(L10n.effortTitle)
     }

@@ -732,6 +732,7 @@ fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     window.setTitle(&NSString::from_str(&tr!("settings-title")));
     let root = NSView::new(mtm);
     content.setTranslatesAutoresizingMaskIntoConstraints(true);
+    window.setAutorecalculatesKeyViewLoop(true);
     window.setContentView(Some(&root));
     fill(&root, &content);
     window.setContentMinSize(SETTINGS_MIN_SIZE);

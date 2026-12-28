@@ -42,6 +42,7 @@ struct ScheduleRows: View {
             }
             .sidebarContent()
         }
+        .focusSection()
     }
 
     private func add() { send(.editSchedule(schedule: nil)) }
@@ -290,6 +291,7 @@ struct ScheduleEditor: View {
                 .padding(.horizontal, Spacing.section)
                 .padding(.vertical, Spacing.small)
             }
+            .focusSection()
             .frame(height: contentHeight)
             if let problem { Problem(problem).padding(.horizontal, Spacing.section) }
             buttons

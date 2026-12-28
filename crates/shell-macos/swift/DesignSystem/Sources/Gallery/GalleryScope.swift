@@ -45,6 +45,7 @@ extension View {
             .environment(\._accessibilityReduceMotion, settings.reduceMotion)
             // Parts look as in the key window, even when the gallery is behind other windows.
             .environment(\.controlActiveState, .key)
+            .environment(\.appearsActive, true)
             .environment(\.galleryWraps, settings.wraps)
     }
 }

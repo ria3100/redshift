@@ -8,7 +8,7 @@ import SwiftUI
 /// `.controlSize(.large)` (32 tall) or the standard 24. Built on the system button, so Return
 /// presses the default button, Esc the cancel button, Space the focused one, and VoiceOver reads
 /// the title.
-public struct TextButtonStyle: ButtonStyle {
+public struct TextButtonStyle: PrimitiveButtonStyle {
     public enum Kind: CaseIterable, Sendable {
         /// The one action a screen leads to; at most one per screen.
         case primary
@@ -23,11 +23,19 @@ public struct TextButtonStyle: ButtonStyle {
     public init(_ kind: Kind) { self.kind = kind }
 
     public func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(TextButtonLook(kind: kind)).modifier(FocusReader())
+    }
+}
+
+private struct TextButtonLook: ButtonStyle {
+    let kind: TextButtonStyle.Kind
+
+    func makeBody(configuration: Configuration) -> some View {
         TextButtonBody(kind: kind, configuration: configuration)
     }
 }
 
-extension ButtonStyle where Self == TextButtonStyle {
+extension PrimitiveButtonStyle where Self == TextButtonStyle {
     public static var primary: TextButtonStyle { TextButtonStyle(.primary) }
     public static var normal: TextButtonStyle { TextButtonStyle(.normal) }
     public static var destructive: TextButtonStyle { TextButtonStyle(.destructive) }
@@ -38,7 +46,7 @@ private struct TextButtonBody: View {
     let configuration: ButtonStyleConfiguration
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.isFocused) private var focused
+    @Environment(\.hasFocus) private var focused
     @Environment(\.controlSize) private var size
     @Environment(\.forcedInteraction) private var forced
 
@@ -60,7 +68,6 @@ private struct TextButtonBody: View {
             .onHover { hovered = $0 }
             .animation(.hover, value: state.hovered)
             .animation(.press, value: state.pressed)
-            .focusEffectDisabled()
     }
 
     private var foreground: Color {
@@ -88,7 +95,17 @@ private struct TextButtonBody: View {
 
 /// Image-only buttons: a symbol without a border, the hover fill under the pointer, the selected
 /// fill while pressed or while on.
-struct IconButtonStyle: ButtonStyle {
+struct IconButtonStyle: PrimitiveButtonStyle {
+    let isOn: Bool
+    let side: CGFloat
+    let area: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(IconButtonLook(isOn: isOn, side: side, area: area)).modifier(FocusReader())
+    }
+}
+
+private struct IconButtonLook: ButtonStyle {
     let isOn: Bool
     let side: CGFloat
     let area: CGFloat
@@ -105,7 +122,7 @@ private struct IconButtonBody: View {
     let configuration: ButtonStyleConfiguration
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.isFocused) private var focused
+    @Environment(\.hasFocus) private var focused
     @Environment(\.forcedInteraction) private var forced
 
     var body: some View {
@@ -122,31 +139,38 @@ private struct IconButtonBody: View {
                     shape.fill(Fill.hover)
                 }
             }
-            .focusRing(state.focused, in: shape)
+            .focusRing(state.focused, in: shape, .inside)
             .frame(width: area, height: area)
             .contentShape(area > side ? AnyShape(Rectangle()) : AnyShape(shape))
             .disabledLook(state.enabled)
             .onHover { hovered = $0 }
             .animation(.hover, value: state.hovered)
             .animation(.press, value: state.pressed)
-            .focusEffectDisabled()
     }
 }
 
 /// Clickable rows: clear at rest, the hover fill under the pointer, the selected fill when
 /// selected or pressed, both together for a selected row under the pointer. The text keeps the
 /// text color in every state.
-public struct RowButtonStyle: ButtonStyle {
+public struct RowButtonStyle: PrimitiveButtonStyle {
     let isSelected: Bool
 
     public init(isSelected: Bool = false) { self.isSelected = isSelected }
 
     public func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(RowButtonLook(isSelected: isSelected)).modifier(FocusReader())
+    }
+}
+
+private struct RowButtonLook: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
         RowButtonBody(isSelected: isSelected, configuration: configuration)
     }
 }
 
-extension ButtonStyle where Self == RowButtonStyle {
+extension PrimitiveButtonStyle where Self == RowButtonStyle {
     public static func row(selected: Bool = false) -> RowButtonStyle { RowButtonStyle(isSelected: selected) }
 }
 
@@ -155,7 +179,7 @@ private struct RowButtonBody: View {
     let configuration: ButtonStyleConfiguration
     @State private var hovered = false
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.isFocused) private var focused
+    @Environment(\.hasFocus) private var focused
     @Environment(\.forcedInteraction) private var forced
     @Environment(\.rowHover) private var rowHover
 
@@ -173,10 +197,56 @@ private struct RowButtonBody: View {
                 }
             }
             .contentShape(shape)
-            .focusRing(state.focused, in: shape)
+            .focusRing(state.focused, in: shape, .inside)
             .disabledLook(state.enabled)
             .onHover { hovered = $0 }
             .animation(.hover, value: state.hovered)
-            .focusEffectDisabled()
     }
+}
+
+/// Buttons that draw themselves: like `.plain`, with a focus ring that fits the label.
+public struct BareButtonStyle: PrimitiveButtonStyle {
+    let radius: CGFloat
+    let ring: FocusRingPlace
+
+    public func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(.plain).modifier(OwnFocusRing(radius: radius, place: ring))
+    }
+}
+
+extension PrimitiveButtonStyle where Self == BareButtonStyle {
+    /// - Parameter radius: Of the label's corners.
+    public static func bare(radius: CGFloat = Radius.button, ring: FocusRingPlace = .apart) -> BareButtonStyle {
+        BareButtonStyle(radius: radius, ring: ring)
+    }
+}
+
+/// Menus whose button is only its label, with a focus ring that fits it.
+public struct BareMenuStyle: MenuStyle {
+    let ring: FocusRingPlace
+
+    public func makeBody(configuration: Configuration) -> some View {
+        Menu(configuration)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .modifier(OwnFocusRing(radius: Radius.button, place: ring))
+    }
+}
+
+extension MenuStyle where Self == BareMenuStyle {
+    public static func bare(ring: FocusRingPlace = .apart) -> BareMenuStyle { BareMenuStyle(ring: ring) }
+}
+
+/// Menus whose button looks like one of `.buttonStyle(.normal)`.
+public struct TextMenuStyle: MenuStyle {
+    public func makeBody(configuration: Configuration) -> some View {
+        Menu(configuration)
+            .menuStyle(.button)
+            .buttonStyle(TextButtonLook(kind: .normal))
+            .modifier(FocusReader())
+    }
+}
+
+extension MenuStyle where Self == TextMenuStyle {
+    public static var normal: TextMenuStyle { TextMenuStyle() }
 }

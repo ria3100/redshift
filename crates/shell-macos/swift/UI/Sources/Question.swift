@@ -160,7 +160,7 @@ private struct ChoiceRow: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
         .accessibilityAddTraits(isTaken ? .isSelected : [])
     }

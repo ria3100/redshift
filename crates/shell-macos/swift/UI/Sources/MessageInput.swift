@@ -41,6 +41,7 @@ struct MessageInput: NSViewRepresentable {
         scroll.autohidesScrollers = true
         guard let view = scroll.documentView as? MessageTextView else { return scroll }
         editor?.view = view
+        view.takesLostFocus = editor != nil
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
         if onSubmitLater != nil { view.onSubmitLater = { context.coordinator.parent.onSubmitLater?() } }
@@ -226,9 +227,42 @@ final class MessageTextView: NSTextView {
     var onFiles: (([String]) -> Void)?
     var onImage: ((Data) -> Void)?
     var onSubmitLater: (() -> Void)?
+    /// Takes the focus when the part that has it goes away and nobody or, behind a sheet, just the next part gets it.
+    /// A text that goes away without a sheet leaves it to nobody.
+    var takesLostFocus = false
+    private var focusChange: NSKeyValueObservation?
+    private weak var focused: NSView?
+    private var losesText = false
 
     private static let returns: Set<String> = ["\r", "\u{3}"]
     private static let images: [NSPasteboard.PasteboardType] = [.png, .tiff]
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusChange = takesLostFocus ? window?.observe(\.firstResponder) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.followFocus() }
+        } : nil
+    }
+
+    private func followFocus() {
+        guard let window else { return }
+        let before = focused
+        let hasSheet = window.attachedSheet != nil
+        if let view = window.firstResponder as? NSView {
+            focused = view
+            losesText = view is NSText
+            // AppKit gives it to the next part when one goes away. Behind a sheet nobody chose that.
+            guard hasSheet, view !== self else { return }
+        } else if losesText, !hasSheet {
+            return
+        }
+        // SwiftUI may give it to a part that takes the place of the one before.
+        DispatchQueue.main.async { [weak self, weak before] in
+            guard let self, let window = self.window, hasSheet || window.firstResponder === window else { return }
+            let isThere = before.map { $0.window === window && !$0.isHiddenOrHasHiddenAncestor } ?? false
+            if !isThere { window.makeFirstResponder(self) }
+        }
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])

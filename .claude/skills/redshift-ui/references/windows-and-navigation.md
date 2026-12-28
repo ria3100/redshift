@@ -185,6 +185,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Comments**: a plus appears on the line under the pointer; ⇧-click on another line makes it a range. The field and
   the finished comment stand under the last line. Return saves. One whose lines are not shown stands at the top of its
   file.
+- **Keyboard**: the files and lines are one stop for Tab. ↑ ↓ go through them, ⌥↑ ⌥↓ from file to file, ← folds (from a line it
+  goes to the file first), → unfolds, Return or Space comments on the line or folds the file. Home, End, Page Up and Page
+  Down scroll. Esc or saving goes back to the line. When the line goes away, the nearest one of its file takes its place.
+  VoiceOver hears each line on the way and still finds every line as an element of its own.
 - Every state without files says why: no changes, no repository, no base branch, or the error.
 
 ## 5. Output (`Output.swift`)

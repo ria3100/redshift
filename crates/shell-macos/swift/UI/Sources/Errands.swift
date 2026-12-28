@@ -78,7 +78,7 @@ struct ErrandRow: View {
                 .foregroundStyle(ColorRole.secondaryText)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bare())
             .help(L10n.errandShow(bot: errand.bot.name))
             if errand.isOwed, errand.state != .running {
                 Label(L10n.errandOwed, systemImage: "tray")
@@ -166,8 +166,7 @@ struct ErrandsScreen: View {
                 Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
             }
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare())
         .menuIndicator(.hidden)
         .help(L10n.errandChoose)
     }
@@ -252,7 +251,7 @@ private struct GivenChanges: View {
                     .foregroundStyle(ColorRole.secondaryText)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bare())
                 .help(given.note)
                 if given.isOpen {
                     note(given.note)

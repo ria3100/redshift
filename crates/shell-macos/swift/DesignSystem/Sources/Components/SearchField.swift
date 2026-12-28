@@ -84,7 +84,7 @@ public struct SearchField: View {
                         .font(large ? TextRole.heading.font() : TextRole.body.font())
                         .foregroundStyle(ColorRole.tertiaryText)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bare(ring: .around))
                 .help(clearLabel)
                 .accessibilityLabel(clearLabel)
             }

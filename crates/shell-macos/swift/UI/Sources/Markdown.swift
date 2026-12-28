@@ -192,6 +192,7 @@ private struct MarkdownBlockView: View {
 struct CodeBlock: View {
     let text: String
     @State private var hovered = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -204,14 +205,15 @@ struct CodeBlock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
         .overlay(alignment: .topTrailing) {
-            if hovered {
-                IconButton(L10n.chatCopy, symbol: "doc.on.doc") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-                .background(ColorRole.page, in: RoundedRectangle.rounded(Radius.button))
-                .padding(Spacing.standard)
+            IconButton(L10n.chatCopy, symbol: "doc.on.doc") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
             }
+            .focused($focused)
+            .background(ColorRole.page, in: RoundedRectangle.rounded(Radius.button))
+            .padding(Spacing.standard)
+            // There for Tab before it shows.
+            .opacity(hovered || focused ? 1 : 0)
         }
         .onHover { hovered = $0 }
     }

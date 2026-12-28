@@ -128,6 +128,7 @@ private struct WatchPanel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .focusSection()
             .frame(maxHeight: remarksHeight)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -188,7 +189,7 @@ struct RequestRow: View {
                 .foregroundStyle(ColorRole.secondaryText)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bare())
             .help(L10n.watchRowShow)
             if isOpen {
                 Text(verbatim: text)

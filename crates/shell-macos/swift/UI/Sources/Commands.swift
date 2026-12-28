@@ -103,8 +103,7 @@ struct RunControls: View {
                 Image(systemName: "chevron.down").textRole(.caption).padding(Spacing.small)
             }
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
+        .menuStyle(.bare(ring: .around))
         .menuIndicator(.hidden)
         .fixedSize()
         .accessibilityLabel(menuLabel)
@@ -172,6 +171,7 @@ struct CommandEditor: View {
                 .padding(.horizontal, Spacing.section)
                 .padding(.vertical, Spacing.small)
             }
+            .focusSection()
             .frame(height: editorHeight)
             HStack(spacing: Spacing.standard) {
                 Spacer()
@@ -218,6 +218,7 @@ struct CommandEditor: View {
                 }
                 .labelsHidden()
                 .fixedSize()
+                .revealsFocus()
                 HStack(spacing: Spacing.tight) {
                     IconButton(L10n.operationEditUp, symbol: "arrow.up") { operations.swapAt(index, index - 1) }
                         .disabled(index == 0)
