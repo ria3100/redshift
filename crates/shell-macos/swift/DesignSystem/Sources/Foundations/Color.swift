@@ -13,14 +13,11 @@ public enum ColorRole {
     public static let text = Color(nsColor: .labelColor)
     /// Descriptions, details, subdued symbols.
     public static let secondaryText = Color(nsColor: .secondaryLabelColor)
-    /// `secondaryText` on the window's glass (the sidebar), drawn with `.windowGlassInk()`. The
-    /// system color stays under 4.5:1 there: in light even over white, in dark over strong colors.
+    /// `secondaryText` on the window's glass (the sidebar), where the system color is under 4.5:1
+    /// in both themes.
     public static let secondaryTextOnGlass = Color(nsColor: NSColor(name: nil) { appearance in
-        switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
-        case .aqua: .black.withAlphaComponent(0.55)
-        case .darkAqua: .white.withAlphaComponent(0.78)
-        default: .secondaryLabelColor
-        }
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? .white.withAlphaComponent(0.78) : .black.withAlphaComponent(0.65)
     })
     /// Marks that can go unread (a field's clear button). Instructions use `secondaryText`,
     /// placeholders `placeholder(increasedContrast:)`.
@@ -44,13 +41,10 @@ public enum ColorRole {
 
     /// A field's placeholder: the text color, light enough to tell from typed text yet readable,
     /// since it can say what the field does (which search engine searches). At least 4.5:1 on a
-    /// field in both themes; darker with Increase Contrast, whose fields are lighter, and stronger
-    /// on the window's glass, which takes on the color of what is behind the window.
-    public static func placeholder(increasedContrast: Bool, onWindowGlass: Bool = false) -> NSColor {
-        let base = placeholderAlpha(increasedContrast: increasedContrast)
+    /// field in both themes; darker with Increase Contrast, whose fields are lighter.
+    public static func placeholder(increasedContrast: Bool) -> NSColor {
+        let alpha = placeholderAlpha(increasedContrast: increasedContrast)
         return NSColor(name: nil) { appearance in
-            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let alpha = onWindowGlass ? max(base, dark ? 0.8 : 0.66) : base
             var color = NSColor.labelColor
             appearance.performAsCurrentDrawingAppearance {
                 color = NSColor.labelColor.usingColorSpace(.sRGB) ?? .labelColor
@@ -61,18 +55,6 @@ public enum ColorRole {
 
     public nonisolated static func placeholderAlpha(increasedContrast: Bool) -> Double {
         increasedContrast ? 0.66 : 0.6
-    }
-}
-
-nonisolated extension EnvironmentValues {
-    /// Whether the view is on the window's glass.
-    @Entry var onWindowGlass = false
-}
-
-extension View {
-    /// For parts on the window's glass: their placeholders keep their contrast there.
-    public func onWindowGlass() -> some View {
-        environment(\.onWindowGlass, true)
     }
 }
 

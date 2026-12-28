@@ -2,9 +2,8 @@
 
 ## 1. The window
 
-- One window (`app.rs`). One piece of Liquid Glass (`window_glass.rs`) lies behind everything and shows what is behind the
-  window. It reaches 100pt past the window and has a corner radius of 300pt, so that no line of light shows at the edge
-  and no diagonal one in the corners. The sidebar and the top bars lie on it without a background of their own.
+- One window (`app.rs`). One piece of frosted glass (`window_glass.rs`) lies behind everything and shows what is behind the
+  window, a little more of it while the window is inactive. The sidebar and the top bars lie on it without a background of their own.
 - The chat is a panel on the glass: `.panel()` (`Panel.swift`: a dense layer of the window color), panel radius, 8pt from the window's right and bottom edges, and
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
   divider is clear and only drags.
@@ -68,7 +67,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
   never takes the place of the agent's mark.
 - Each project ends with a quiet New Session row (24pt).
-- Text on the glass in the secondary color uses `secondaryTextOnGlass` with `.windowGlassInk()`.
+- Text on the glass in the secondary color uses `secondaryTextOnGlass`.
 
 ## 3. Chat (`Chat.swift`)
 

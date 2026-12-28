@@ -52,7 +52,6 @@ struct ScheduleRows: View {
             Text(L10n.schedulesOnly(bot: bot))
                 .textRole(.caption)
                 .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                .windowGlassInk()
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button(L10n.schedulesAll) { send(.showPlace(place: .schedules)) }
@@ -108,7 +107,6 @@ private struct ScheduleRow: View {
                     }
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .windowGlassInk()
                     if let problem = item.problem { Problem(problem) }
                 }
                 .padding(.horizontal, rowLeading)

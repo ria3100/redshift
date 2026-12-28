@@ -47,12 +47,6 @@ extension BotTint {
 }
 
 extension View {
-    /// `windowGlassInk` for what is in the secondary color only at times.
-    @ViewBuilder
-    func windowGlassInk(unless plain: Bool) -> some View {
-        if plain { self } else { windowGlassInk() }
-    }
-
     /// Makes a row the top bar of a column.
     func topBar() -> some View {
         frame(height: windowButtonsCenter * 2)
@@ -68,7 +62,6 @@ struct Monogram: View {
         Text(text)
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .frame(width: monogramSide, height: monogramSide)
             .background(Fill.selected, in: RoundedRectangle.rounded(monogramRadius))
             .accessibilityHidden(true)
@@ -87,11 +80,9 @@ struct AgentChip: View {
         HStack(spacing: Spacing.small) {
             Image(systemName: bot?.symbol ?? "sparkle")
                 .foregroundStyle(bot?.tint.color ?? secondary)
-                .windowGlassInk(unless: !onGlass || bot != nil)
                 .accessibilityHidden(true)
             Text(bot?.name ?? agent)
                 .foregroundStyle(secondary)
-                .windowGlassInk(unless: !onGlass)
                 .lineLimit(1)
         }
         .textRole(.caption)

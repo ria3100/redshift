@@ -14,14 +14,14 @@ The parts, the values and the rules for glass are in
 
 ## 3. Materials
 
-- The window's background is one `NSGlassEffectView` over a layer of color (`window_glass.rs`, which has its style and
-  its values). The layer is clear, except with "Increase contrast". Do not add a second material or glass on top of it
-  for the sidebar or the top bars.
-- It stays translucent when the window is inactive. `refresh_window_glass` matches it when the window becomes or stops
-  being key or main, and when an accessibility setting changes; its colors follow the theme by themselves.
-- Text and symbols on it in the secondary color use `secondaryTextOnGlass` with `.windowGlassInk()`, also on the faint
-  fills there (a selected row, a bot's cell); primary text and colored symbols are plain. A field on it gets
-  `.onWindowGlass()`. Parts that are on glass in one place and on a panel in another take `onGlass`.
+- The window's background is one `NSVisualEffectView` under a layer of the window color (`window_glass.rs`, which has
+  the values). Liquid Glass is only for what floats: under a whole window it would carry the colors around the window
+  far into the sidebar. Do not add a second material or glass on top of it for the sidebar or the top bars.
+- It stays translucent when the window is inactive, and a little more so. `refresh_window_glass` matches it when the
+  window becomes or stops being key or main, and when an accessibility setting changes; its colors follow the theme by
+  themselves.
+- Text and symbols on it in the secondary color use `secondaryTextOnGlass`, also on the faint fills there (a selected
+  row, a bot's cell). Parts that are on glass in one place and on a panel in another take `onGlass`.
 - The panels of content (the conversation, the changes) are `.panel()`: the window color at 0.9, or 0.87 in an inactive
   window, and opaque with "Reduce transparency". The values are in `window_glass.rs`; Rust sends the one that applies.
   A panel has this layer once, and neither blur nor glass of its own.

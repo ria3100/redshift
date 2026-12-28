@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The one piece of glass under everything in the window, and its color. The sidebar, the top bars
-//! and the margins rest on it and draw no background of their own; the panels of content lay a denser
-//! layer of the window color on it, which the screens draw (`panel()` in Swift).
+//! The one piece of frosted glass under everything in the window, and its color. The sidebar, the
+//! top bars and the margins rest on it and draw no background of their own; the panels of content
+//! lay a denser layer of the window color on it, which the screens draw (`panel()` in Swift).
 
 use std::cell::Cell;
 use std::ptr::NonNull;
@@ -15,43 +15,34 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAccessibilityHighContrastAqua,
     NSAppearanceNameAccessibilityHighContrastDarkAqua, NSAppearanceNameAqua,
-    NSAppearanceNameDarkAqua, NSBox, NSBoxType, NSColor, NSGlassEffectView, NSGlassEffectViewStyle,
-    NSResponder, NSTitlePosition, NSView, NSWindow, NSWorkspace,
+    NSAppearanceNameDarkAqua, NSBox, NSBoxType, NSColor, NSResponder, NSTitlePosition, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSObject, NSPoint};
 
 use crate::cocoa::fill;
 use crate::debug::previews;
 use crate::swift_ui::set_panel_opacity;
 
-const STYLE: NSGlassEffectViewStyle = NSGlassEffectViewStyle::Regular;
+/// How much of the window color lies on the glass, as (light, dark) alpha. An inactive window shows
+/// more of what is behind it.
+const ACTIVE: (f64, f64) = (0.25, 0.5);
 
-/// How much of the window color is under the glass, as (light, dark) alpha: none, so that it shows
-/// as much as it can of what is behind the window.
-const ACTIVE: (f64, f64) = (0.0, 0.0);
-/// The same in an inactive window.
-const INACTIVE: (f64, f64) = (0.0, 0.0);
-/// `ACTIVE` with Increase Contrast.
-const ACTIVE_STRONG: (f64, f64) = (0.4, 0.6);
-/// `INACTIVE` with Increase Contrast.
-const INACTIVE_STRONG: (f64, f64) = (0.55, 0.75);
+/// The least in dark that keeps secondary text on a selected row at 4.5:1 over a bright background.
+const INACTIVE: (f64, f64) = (0.0, 0.35);
+
+/// The same with Increase Contrast.
+const ACTIVE_STRONG: (f64, f64) = (0.55, 0.75);
+const INACTIVE_STRONG: (f64, f64) = (0.4, 0.6);
 
 /// Shown instead of the glass with Reduce Transparency, as white: apart from the panels on it.
 const OPAQUE_WHITE: (f64, f64) = (0.92, 0.19);
 
 /// How much of the window color a panel of content (the conversation, the changes) lays on the
-/// glass.
+/// glass, in an active window and in an inactive one.
 const PANEL_ACTIVE: f64 = 0.9;
-/// The same in an inactive window.
 const PANEL_INACTIVE: f64 = 0.87;
-
-/// The corner radius of the glass, in points. Active glass spreads what is behind it inward from
-/// its nearest edge, about this deep; with small corners that turns at once where two edges are
-/// equally near, which shows as a diagonal line.
-const RADIUS: f64 = 300.0;
-/// How far the glass reaches past the window, in points, so that neither its round corners nor the
-/// light on its edge show in the window.
-const OVERHANG: f64 = 100.0;
 
 define_class!(
     /// Fills the window behind everything else, and leaves clicks to the window's content.
@@ -70,10 +61,11 @@ define_class!(
 );
 
 pub(crate) struct Parts {
-    /// Under the glass, which keeps its strength whether or not the window is active. The glass's
-    /// own `tintColor` turns against the theme in an inactive window.
+    /// Not Liquid Glass, which in an active window spreads the colors around the window far inward:
+    /// those of the menu bar, over the top bars and the sidebar.
+    glass: Retained<NSVisualEffectView>,
+    /// On the glass, which hides what is under it.
     color: Retained<NSBox>,
-    glass: Retained<NSGlassEffectView>,
 }
 
 impl WindowGlass {
@@ -83,25 +75,22 @@ impl WindowGlass {
         root: &NSView,
         mtm: MainThreadMarker,
     ) -> Retained<Self> {
+        let glass = NSVisualEffectView::new(mtm);
+        glass.setMaterial(NSVisualEffectMaterial::Sidebar);
+        glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        // By itself it turns opaque in an inactive window, in light almost the color of the panels.
+        glass.setState(NSVisualEffectState::Active);
         let color = NSBox::new(mtm);
         color.setBoxType(NSBoxType::Custom);
         color.setTitlePosition(NSTitlePosition::NoTitle);
         color.setBorderWidth(0.0);
-        let glass = NSGlassEffectView::new(mtm);
-        glass.setCornerRadius(RADIUS);
-        glass.setStyle(STYLE);
-        let this = Self::alloc(mtm).set_ivars(Parts { color, glass });
+        let this = Self::alloc(mtm).set_ivars(Parts { glass, color });
         // SAFETY: Calls NSView's `init`.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
-        let Parts { color, glass } = this.ivars();
+        let Parts { glass, color } = this.ivars();
         fill(root, &this);
-        fill(&this, color);
         fill(&this, glass);
-        let size = this.bounds().size;
-        glass.setFrame(NSRect::new(
-            NSPoint::new(-OVERHANG, -OVERHANG),
-            NSSize::new(size.width + 2.0 * OVERHANG, size.height + 2.0 * OVERHANG),
-        ));
+        fill(&this, color);
         this.refresh(window);
         // The glass shows what is behind the window only through a clear one.
         window.setOpaque(false);
@@ -109,37 +98,31 @@ impl WindowGlass {
         this
     }
 
-    /// Matches the glass and the panels on it to whether `window` is active and to the
+    /// Matches the glass and the panels on it to whether the window is active and to the
     /// accessibility settings. The colors follow the theme by themselves.
     pub(crate) fn refresh(&self, window: &NSWindow) {
+        let active = window.isKeyWindow() || window.isMainWindow();
         let opaque = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency()
             || previews("opaque");
-        let active = window.isKeyWindow() || window.isMainWindow();
         set_panel_opacity(match (opaque, active) {
             (true, _) => 1.0,
             (false, true) => PANEL_ACTIVE,
             (false, false) => PANEL_INACTIVE,
         });
-        let Parts { color, glass } = self.ivars();
+        let Parts { glass, color } = self.ivars();
         glass.setHidden(opaque);
-        let fill = if opaque {
-            by_theme(|dark, _| {
-                let white = of_theme(OPAQUE_WHITE, dark);
-                NSColor::colorWithWhite_alpha(white, 1.0)
-            })
-        } else {
-            let (normal, strong) = if active {
-                (ACTIVE, ACTIVE_STRONG)
-            } else {
-                (INACTIVE, INACTIVE_STRONG)
+        color.setFillColor(&by_theme(move |dark, contrast| {
+            if opaque {
+                return NSColor::colorWithWhite_alpha(of_theme(OPAQUE_WHITE, dark), 1.0);
+            }
+            let alpha = match (active, contrast || previews("contrast")) {
+                (true, false) => ACTIVE,
+                (false, false) => INACTIVE,
+                (true, true) => ACTIVE_STRONG,
+                (false, true) => INACTIVE_STRONG,
             };
-            by_theme(|dark, contrast| {
-                let contrast = contrast || previews("contrast");
-                let alpha = of_theme(if contrast { strong } else { normal }, dark);
-                NSColor::windowBackgroundColor().colorWithAlphaComponent(alpha)
-            })
-        };
-        color.setFillColor(&fill);
+            NSColor::windowBackgroundColor().colorWithAlphaComponent(of_theme(alpha, dark))
+        }));
     }
 }
 

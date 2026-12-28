@@ -20,7 +20,6 @@ public struct TextInput: NSViewRepresentable {
     let onMake: (NSTextField) -> Void
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.onWindowGlass) private var onWindowGlass
 
     /// - Parameters:
     ///   - label: What VoiceOver reads for the field.
@@ -101,7 +100,7 @@ public struct TextInput: NSViewRepresentable {
             || coordinator.appearance?.increasedContrast != increased {
             field.placeholderAttributedString = NSAttributedString(
                 string: placeholder,
-                attributes: [.foregroundColor: ColorRole.placeholder(increasedContrast: increased, onWindowGlass: onWindowGlass), .font: role.nsFont()]
+                attributes: [.foregroundColor: ColorRole.placeholder(increasedContrast: increased), .font: role.nsFont()]
             )
         }
         if coordinator.appearance?.label != label {

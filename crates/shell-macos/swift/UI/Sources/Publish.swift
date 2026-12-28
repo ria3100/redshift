@@ -103,7 +103,6 @@ struct PublishControls: View {
             HStack(spacing: Spacing.small) {
                 Image(systemName: state.symbol)
                     .foregroundStyle(state.color)
-                    .windowGlassInk(unless: state.color != ColorRole.secondaryTextOnGlass)
                     .accessibilityHidden(true)
                 Text(verbatim: "#\(pull.number)").monospacedDigit()
             }

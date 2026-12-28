@@ -249,7 +249,6 @@ struct ChatScreen: View {
         let path = Text(session.path)
             .textRole(.caption)
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(minWidth: titleMinWidth, idealWidth: titleMinWidth, alignment: .leading)

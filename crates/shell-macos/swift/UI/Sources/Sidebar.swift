@@ -201,7 +201,6 @@ struct SidebarHeading: View {
         Text(text)
             .textRole(.body)
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .padding(.leading, rowLeading)
             .accessibilityAddTraits(.isHeader)
     }
@@ -216,7 +215,6 @@ struct SidebarNote: View {
         Text(text)
             .textRole(.body)
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, rowLeading)
     }
@@ -246,7 +244,6 @@ private struct BotCell: View {
                 Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
                     .font(.system(size: botSymbolSize, weight: .medium))
                     .foregroundStyle(isUsable ? bot.tint.color : ColorRole.secondaryTextOnGlass)
-                    .windowGlassInk(unless: isUsable)
                     .frame(height: Sizing.control)
                 Text(bot.name)
                     .textRole(.caption)
@@ -262,7 +259,6 @@ private struct BotCell: View {
                     Image(systemName: "folder")
                         .font(.system(size: originSize))
                         .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                        .windowGlassInk()
                         .padding(Spacing.small)
                 }
             }
@@ -350,7 +346,6 @@ private struct ProjectGroup: View {
                 }
             }
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .padding(.horizontal, rowLeading)
             .frame(height: headerHeight)
             .rowFill(hovered: hovered)
@@ -402,7 +397,6 @@ private struct NewSessionRow: View {
                 Spacer(minLength: 0)
             }
             .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .padding(.horizontal, rowLeading)
             .frame(height: newSessionRowHeight)
             .rowFill(hovered: hovered)
@@ -438,7 +432,6 @@ private struct ArchiveHeader: View {
                     .textRole(.caption)
             }
             .foregroundStyle(hovered ? ColorRole.text : ColorRole.secondaryTextOnGlass)
-            .windowGlassInk()
             .padding(.horizontal, rowLeading)
             .frame(height: newSessionRowHeight)
             .rowFill(hovered: hovered)
@@ -498,7 +491,6 @@ private struct SessionRow: View {
                     Text(title)
                         .textRole(.listRow, weight: stands ? .semibold : .regular)
                         .foregroundStyle(session.title.isEmpty ? ColorRole.secondaryTextOnGlass : ColorRole.text)
-                        .windowGlassInk(unless: !session.title.isEmpty)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let operation = session.operation { OperationStateMark(mark: operation) }
@@ -517,7 +509,6 @@ private struct SessionRow: View {
                         .fixedSize()
                     }
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .windowGlassInk()
                     Spacer(minLength: Spacing.standard)
                     AgentChip(agent: session.agent, bot: session.bot, onGlass: true)
                         // The names of agents are short; those of bots give way as the branch does.
@@ -587,7 +578,6 @@ private struct OperationStateMark: View {
             case .runs:
                 Image(systemName: "terminal")
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
-                    .windowGlassInk()
             case .failed:
                 Image(systemName: "terminal.fill").foregroundStyle(ColorRole.danger)
             case .removing:
@@ -637,11 +627,11 @@ private struct StatusMark: View {
             case .rewound:
                 symbol("eye.slash.fill", ColorRole.accent, L10n.watchStatusRewound)
             case .pullEnded:
-                symbol("arrow.triangle.merge", ColorRole.secondaryTextOnGlass, L10n.watchStatusEnded).windowGlassInk()
+                symbol("arrow.triangle.merge", ColorRole.secondaryTextOnGlass, L10n.watchStatusEnded)
             case .returned:
                 symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
             case .booked:
-                symbol("clock.arrow.circlepath", ColorRole.secondaryTextOnGlass, L10n.limitStatusBooked).windowGlassInk()
+                symbol("clock.arrow.circlepath", ColorRole.secondaryTextOnGlass, L10n.limitStatusBooked)
             case .asksToResume:
                 symbol("questionmark.circle.fill", ColorRole.accent, L10n.limitStatusAsks)
             case .snoozed, .idle:
