@@ -12,6 +12,7 @@ use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
 use redshift_core::clearing::Hindrance;
 use redshift_core::completion::rank;
+use redshift_core::delegation::Delegation;
 use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::Queued;
@@ -41,13 +42,13 @@ use crate::rewind::saved_name;
 use crate::swift_ui::contract::{
     AgentItem, AgentMode, AgentState, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry,
     BotItem, BotMention, BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot,
-    ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionList, EffortItem,
-    ErrandItem, ErrandState, Failure, FileChange, FileItem, GivenFile, GivenItem, HunkItem,
-    InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels, PointedBot, ProjectItem,
-    PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile, RedoItem, RedoState,
-    RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
-    SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Unfinished, WatchItem,
-    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionList,
+    DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem,
+    GivenFile, GivenItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels,
+    PointedBot, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile,
+    RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
+    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
+    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -517,6 +518,16 @@ impl From<AgentMode> for Mode {
             AgentMode::AcceptEdits => Self::AcceptEdits,
             AgentMode::Auto => Self::Auto,
             AgentMode::Full => Self::Full,
+        }
+    }
+}
+
+impl From<DelegationChoice> for Delegation {
+    fn from(choice: DelegationChoice) -> Self {
+        match choice {
+            DelegationChoice::Off => Self::Off,
+            DelegationChoice::Auto => Self::Auto,
+            DelegationChoice::Always => Self::Always,
         }
     }
 }
@@ -1097,7 +1108,7 @@ fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
 
 fn asker(errand: &Errand) -> Asker {
     Asker {
-        errand: errand.id.clone(),
+        errand: errand.talk().to_owned(),
         bot: shown(errand.name()),
     }
 }

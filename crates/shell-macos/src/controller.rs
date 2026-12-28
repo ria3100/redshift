@@ -41,7 +41,7 @@ use redshift_agent::{
 };
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
-use redshift_core::delegation::{Delegation, Request};
+use redshift_core::delegation::{Delegation, Next, Request};
 use redshift_core::detail::Detail;
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
@@ -61,7 +61,7 @@ use redshift_git::{Destination, Known};
 
 use self::agents::Agents;
 use self::bots::Bots;
-use self::delegation::Ended;
+use self::delegation::{Ended, delegation_of};
 use self::errand::Errands;
 use self::mention::Then;
 use self::operation::Operations;
@@ -116,6 +116,8 @@ pub(crate) struct Live {
     ended: Option<Ended>,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
+    /// A worker goes on once that is done, rather than the agent.
+    resumes_worker: bool,
     /// Messages for the agent once that is done.
     waiting: Vec<Message>,
     /// Messages of a turn that ended before the agent heard them; they go with the next one.
@@ -174,6 +176,10 @@ enum When {
 enum From {
     User,
     App,
+    /// The app, so that the agent goes on with what it did for the user.
+    Resume,
+    /// The app, with what workers reported.
+    Workers,
 }
 
 /// What the agent is told at once.
@@ -241,9 +247,19 @@ impl Live {
     pub(crate) fn activity(&self) -> Activity {
         match self.own_activity() {
             _ if self.errands.needs_user() => Activity::NeedsApproval,
-            Activity::Idle if self.errands.is_running() => Activity::Working,
+            Activity::Idle => match self.next() {
+                Next::Asks => Activity::NeedsApproval,
+                Next::Over if !self.errands.is_running() => Activity::Idle,
+                _ => Activity::Working,
+            },
             own => own,
         }
+    }
+
+    /// Keeps `messages`, which the agent did not hear. Reports are kept with their errands.
+    fn keep_unheard(&mut self, messages: Vec<Message>) {
+        self.unheard = messages;
+        self.unheard.retain(|message| message.from != From::Workers);
     }
 }
 
@@ -617,7 +633,7 @@ pub(crate) fn shut_down() {
                     live.working_since = None;
                 }
             }
-            state.end_errand(&id, ErrandState::Stopped, Some(Notice::Interrupted));
+            state.end_errands(&id, ErrandState::CutOff);
             state.end_turn(&id, Some(Notice::Interrupted), None);
             if let Some(live) = state.lives.get_mut(&id) {
                 live.exchange.agent = None;
@@ -876,7 +892,8 @@ impl State {
                 on,
             } => {
                 let row = usize::try_from(row).unwrap_or_default();
-                self.open_work(&session, errand.as_deref(), row, on);
+                let talk = self.talk_of(&session, errand);
+                self.open_work(&session, talk.as_deref(), row, on);
             }
             action @ Action::ShowGiven { .. } => self.perform_errand(action),
             Action::ShowResult {
@@ -885,7 +902,8 @@ impl State {
                 tool,
                 full,
             } => {
-                if let Some(exchange) = self.exchange_mut(&session, errand.as_deref()) {
+                let talk = self.talk_of(&session, errand);
+                if let Some(exchange) = self.exchange_mut(&session, talk.as_deref()) {
                     if full {
                         exchange.opened.full.insert(tool);
                     } else {
@@ -904,7 +922,8 @@ impl State {
                     Decision::AllowForSession => Answer::AllowForSession,
                     Decision::Deny => Answer::Deny,
                 };
-                self.answer(&session, errand.as_deref(), &approval, &answer);
+                let talk = self.talk_of(&session, errand);
+                self.answer(&session, talk.as_deref(), &approval, &answer);
             }
             _ => {}
         }
@@ -965,6 +984,9 @@ impl State {
             | Action::SetAutoResume { .. }
             | Action::ReadUsage) => self.perform_limit(action),
             Action::RenewConversation { session } => self.renew_talk(&session),
+            action @ (Action::SetDelegation { .. }
+            | Action::StopWorker { .. }
+            | Action::ContinueRequest { .. }) => self.perform_delegation(action),
             Action::NextWaiting => {
                 if let Some(next) = self.next_waiting() {
                     self.select(&next);
@@ -1484,7 +1506,8 @@ impl State {
                 inquiry,
                 answers,
             } => {
-                self.answer_questions(&session, errand.as_deref(), &inquiry, answers.as_deref());
+                let talk = self.talk_of(&session, errand);
+                self.answer_questions(&session, talk.as_deref(), &inquiry, answers.as_deref());
             }
             Action::Send {
                 session,
@@ -1739,7 +1762,12 @@ impl State {
             attachments,
             point: None,
         });
-        message.material = self.introduce(session, &mentions);
+        let material = [
+            self.renew_request(session),
+            self.introduce(session, &mentions),
+        ];
+        let material: Vec<String> = material.into_iter().flatten().collect();
+        message.material = (!material.is_empty()).then(|| material.join("\n\n"));
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -1785,12 +1813,12 @@ impl State {
 
     fn say(&mut self, session: &str, works: bool, messages: &[Message]) {
         let prompts: std::io::Result<Vec<Prompt>> = messages.iter().map(Message::prompt).collect();
-        let user = messages
+        let takes_reports = messages
             .iter()
-            .position(|message| message.from == From::User);
+            .position(|message| matches!(message.from, From::User | From::Resume));
         let said = prompts.and_then(|mut prompts| {
             self.ensure_agent(session, works)?;
-            if let Some(first) = user
+            if let Some(first) = takes_reports
                 && let Some(reports) = self.bring_reports(session)
             {
                 let material = &mut prompts[first].material;
@@ -1923,8 +1951,9 @@ impl State {
         live.note = prepared.note;
         live.before = live.before.take().or(prepared.before);
         let mut waiting = std::mem::take(&mut live.waiting);
+        let resumes_worker = std::mem::take(&mut live.resumes_worker);
         if prepared.problem.is_some() {
-            live.unheard.clone_from(&waiting);
+            live.keep_unheard(waiting.clone());
         }
         // A name given meanwhile stays.
         if let Some(better) = prepared.title.filter(|_| entry.title == title) {
@@ -1943,6 +1972,10 @@ impl State {
                 Some(Outcome::Failed),
             );
         } else {
+            // The user may have said something meanwhile, which comes first.
+            if resumes_worker && waiting.is_empty() {
+                return self.resume_worker(session);
+            }
             self.recall(session, &mut waiting);
             self.mark(session, prepared.moment);
             self.turn_begins(session);
@@ -1970,7 +2003,7 @@ impl State {
             model: entry.model.clone(),
             effort: entry.effort.clone(),
             bot: self.bot_launch(agent, entry)?,
-            role: Role::Session(Delegation::Off),
+            role: Role::Session(delegation_of(agent, entry)),
         };
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
         let keep = live
@@ -2075,7 +2108,9 @@ impl State {
             return;
         }
         if live.preparing.take().is_some() {
-            live.unheard = std::mem::take(&mut live.waiting);
+            let waiting = std::mem::take(&mut live.waiting);
+            live.keep_unheard(waiting);
+            self.end_errands(session, ErrandState::Stopped);
             self.end_turn(session, Some(Notice::Interrupted), None);
             return;
         }
@@ -2087,9 +2122,12 @@ impl State {
         {
             entry.queue.hold();
         }
-        self.end_errand(session, ErrandState::Stopped, Some(Notice::Interrupted));
+        self.end_errands(session, ErrandState::Stopped);
         if is_working {
             self.tell_agent(session, None, Running::interrupt);
+        } else {
+            // It may have waited for the user to let it go on.
+            self.settle_request(session);
         }
     }
 
@@ -2239,9 +2277,9 @@ impl State {
                 Wanted::Remember(memo) => self.remember(session, None, id, &memo),
                 Wanted::AskBot { bot, request } => self.ask_bot(session, id, &bot, request),
                 Wanted::WaitForBot => self.wait_for_bot(session, id),
-                Wanted::StartWorker { .. }
+                wanted @ (Wanted::StartWorker { .. }
                 | Wanted::TellWorker { .. }
-                | Wanted::StopWorker { .. } => {}
+                | Wanted::StopWorker { .. }) => self.wants_worker(session, id, wanted),
             },
             Event::Withdrawn { id } => self.withdraw_errand_call(session, &id),
             Event::TurnEnded { how, last } => {
@@ -2294,13 +2332,14 @@ impl State {
     /// Ends the turn, if one runs. `outcome` is what the session's row says until the user looks.
     fn end_turn(&mut self, session: &str, notice: Option<Notice>, outcome: Option<Outcome>) {
         if notice == Some(Notice::Interrupted) {
-            self.end_errand(session, ErrandState::Stopped, notice.clone());
+            self.end_bot(session, ErrandState::Stopped, notice.clone());
         }
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
         live.exchange.settle();
         live.waiting.clear();
+        live.resumes_worker = false;
         live.asked = None;
         let Some(since) = live.working_since.take() else {
             return;
@@ -2312,6 +2351,9 @@ impl State {
             turn: index,
             outcome,
         });
+        if outcome != Some(Outcome::Done) {
+            live.request.halt();
+        }
         self.end_errands_of_turn(session, outcome);
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.updated_at = now();

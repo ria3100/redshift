@@ -352,6 +352,7 @@ impl State {
         let text = watch::message(watch, &seen.base_name, &problems);
         let operated = self.is_operated(session);
         self.open(session);
+        let material = self.renew_request(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -368,7 +369,10 @@ impl State {
         });
         live.stirs += 1;
         live.working_since = Some(now());
-        live.waiting = vec![Message::new(From::App, agent, &text, &[])];
+        live.waiting = vec![Message {
+            material,
+            ..Message::new(From::App, agent, &text, &[])
+        }];
         live.exchange.timeline.push(Item::App {
             text,
             reason: Reason::Watch,

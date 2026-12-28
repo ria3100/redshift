@@ -550,7 +550,7 @@ pub fn reported(reports: &[String]) -> String {
 /// Puts `reports` before a message, as the agent did not wait for them.
 pub fn late(reports: &[String]) -> String {
     format!(
-        "Since you last heard of them, this came of what you asked others to do. The user's message \
+        "Since you last heard of them, this came of what you asked others to do. The message \
          comes after it.\n\n{}",
         reports.join("\n\n")
     )

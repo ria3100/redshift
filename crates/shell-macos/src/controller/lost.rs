@@ -5,7 +5,7 @@
 //! When the agent has no record of a conversation any more, and going on in a new one.
 
 use redshift_core::lost::past;
-use redshift_core::timeline::{Item, Notice};
+use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Session};
 
 use super::rewind::Purpose;
@@ -88,6 +88,11 @@ impl State {
                     material: self.introduce(session, mentions),
                     ..Message::new(From::User, agent, text, attachments)
                 }),
+                // Reports go with the user's next message.
+                Item::App {
+                    reason: Reason::Workers,
+                    ..
+                } => None,
                 Item::App { text, .. } => Some(Message::new(From::App, agent, text, &[])),
                 _ => None,
             })

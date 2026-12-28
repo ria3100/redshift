@@ -2025,6 +2025,42 @@ nonisolated public enum AgentMode: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum DelegationChoice: Codable, Hashable, Sendable {
+    case off
+    case auto
+    case always
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "off":
+            self = .off
+        case "auto":
+            self = .auto
+        case "always":
+            self = .always
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .off:
+            try container.encode("off", forKey: .type)
+        case .auto:
+            try container.encode("auto", forKey: .type)
+        case .always:
+            try container.encode("always", forKey: .type)
+        }
+    }
+}
+
 nonisolated public enum WorkKind: Codable, Hashable, Sendable {
     case command
     case edit
@@ -2915,6 +2951,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case showErrand(session: String, errand: String)
     case showGiven(session: String, errand: String, on: Bool)
     case closeErrand
+    case setDelegation(session: String, delegation: DelegationChoice)
+    case stopWorker(session: String, errand: String)
+    case continueRequest(session: String)
     case commit(session: String)
     case createPull(session: String)
     case fixChecks(session: String)
@@ -2946,7 +2985,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3102,6 +3141,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .showGiven(session: try container.decode(String.self, forKey: .session), errand: try container.decode(String.self, forKey: .errand), on: try container.decode(Bool.self, forKey: .on))
         case "closeErrand":
             self = .closeErrand
+        case "setDelegation":
+            self = .setDelegation(session: try container.decode(String.self, forKey: .session), delegation: try container.decode(DelegationChoice.self, forKey: .delegation))
+        case "stopWorker":
+            self = .stopWorker(session: try container.decode(String.self, forKey: .session), errand: try container.decode(String.self, forKey: .errand))
+        case "continueRequest":
+            self = .continueRequest(session: try container.decode(String.self, forKey: .session))
         case "commit":
             self = .commit(session: try container.decode(String.self, forKey: .session))
         case "createPull":
@@ -3459,6 +3504,17 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case .closeErrand:
             try container.encode("closeErrand", forKey: .type)
+        case let .setDelegation(session, delegation):
+            try container.encode("setDelegation", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(delegation, forKey: .delegation)
+        case let .stopWorker(session, errand):
+            try container.encode("stopWorker", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(errand, forKey: .errand)
+        case let .continueRequest(session):
+            try container.encode("continueRequest", forKey: .type)
+            try container.encode(session, forKey: .session)
         case let .commit(session):
             try container.encode("commit", forKey: .type)
             try container.encode(session, forKey: .session)

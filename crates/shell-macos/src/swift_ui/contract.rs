@@ -1074,6 +1074,9 @@ contract! {
 
     enum AgentMode { Ask, AcceptEdits, Auto, Full }
 
+    /// Whether a session's agent leaves work to workers.
+    enum DelegationChoice { Off, Auto, Always }
+
     enum WorkKind { Command, Edit, Read, Search, Memory, Other }
 
     enum WorkStatus { Running, Done, Failed }
@@ -1289,6 +1292,11 @@ contract! {
         /// Shows or hides the changes that the bot was given.
         ShowGiven { session: String, errand: String, on: bool },
         CloseErrand,
+        SetDelegation { session: String, delegation: DelegationChoice },
+        /// Stops the worker on this errand and nothing else.
+        StopWorker { session: String, errand: String },
+        /// Lets the agent hear of its workers again after it did many times.
+        ContinueRequest { session: String },
         /// Asks the agent to commit, and so on.
         Commit { session: String },
         CreatePull { session: String },

@@ -351,21 +351,22 @@ impl State {
         });
     }
 
-    /// Stops the agent and the bot that works for it, for good. Returns the threads that wait for
+    /// Stops the agent and those that work for it, for good. Returns the threads that wait for
     /// their ends.
     pub(super) fn halt(&mut self, session: &str) -> Vec<JoinHandle<()>> {
         self.stir(session);
-        let bot = self.end_errand(session, errand::State::Stopped, Some(Notice::Interrupted));
+        let others = self.end_errands(session, errand::State::Stopped);
         let Some(live) = self.lives.get_mut(session) else {
             return Vec::new();
         };
         if live.preparing.take().is_some() {
-            live.unheard = std::mem::take(&mut live.waiting);
+            let waiting = std::mem::take(&mut live.waiting);
+            live.keep_unheard(waiting);
         }
         let agent = live.exchange.agent.take();
         self.end_turn(session, Some(Notice::Interrupted), None);
         let agent = agent.and_then(Running::end);
-        bot.into_iter().chain(agent).collect()
+        others.into_iter().chain(agent).collect()
     }
 
     fn job(&self, session: &str, agents: Vec<JoinHandle<()>>, operations: Vec<Run>) -> Option<Job> {

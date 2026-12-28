@@ -660,13 +660,17 @@ impl State {
     /// Asks the agent of a new session to begin. It is shown as the app's request.
     fn say_for_schedule(&mut self, session: &str, text: String) {
         self.open(session);
+        let material = self.renew_request(session);
         let (Some(agent), Some(live)) = (self.agent_of(session), self.lives.get_mut(session))
         else {
             return;
         };
         live.stirs += 1;
         live.working_since = Some(now());
-        live.waiting = vec![Message::new(From::App, agent, &text, &[])];
+        live.waiting = vec![Message {
+            material,
+            ..Message::new(From::App, agent, &text, &[])
+        }];
         live.exchange.timeline.push(Item::App {
             text,
             reason: Reason::Schedule,

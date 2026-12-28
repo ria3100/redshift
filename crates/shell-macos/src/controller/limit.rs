@@ -16,7 +16,7 @@ use crate::swift_ui::Action;
 use crate::swift_ui::contract::{LimitItem, LimitState};
 
 /// Told to the agent, in the name of the user.
-const RESUME: &str = "The usage limit has been reset. Continue where you left off. Files may have \
+pub(super) const RESUME: &str = "The usage limit has been reset. Continue where you left off. Files may have \
                       changed in the meantime.";
 /// Seconds between looks at the clock: it may be set, and the Mac may sleep.
 const LONGEST_WAIT: i64 = 60;
@@ -84,33 +84,52 @@ impl State {
 
     /// Ends the turn that a limit stopped.
     pub(super) fn reached_limit(&mut self, session: &str, resets_at: i64, text: String) {
+        let Some(live) = self.lives.get(session) else {
+            return;
+        };
+        let worked = worked(live.exchange.timeline.items());
+        let (at_limit, goes_on) = self.note_limit(session, resets_at, worked);
+        let notice = Notice::Failed {
+            text,
+            needs_setup: false,
+            at_limit,
+        };
+        // One that goes on by itself needs nobody.
+        let outcome = (!goes_on).then_some(Outcome::Failed);
+        self.end_turn(session, Some(notice), outcome);
+        self.await_times();
+    }
+
+    /// A worker reached the limit. Returns whether it can go on after it.
+    pub(super) fn worker_at_limit(&mut self, session: &str, talk: &str, resets_at: i64) -> bool {
+        let live = self.lives.get(session);
+        let Some(talk) = live.and_then(|live| live.errands.talks.get(talk)) else {
+            return false;
+        };
+        let worked = worked(talk.exchange.timeline.items());
+        let (at_limit, _) = self.note_limit(session, resets_at, worked);
+        self.await_times();
+        at_limit
+    }
+
+    /// Returns whether something can go on after the limit, and whether it does so by itself.
+    fn note_limit(&mut self, session: &str, resets_at: i64, worked: bool) -> (bool, bool) {
         let books = self.agents.settings.auto_resume;
         let (Some(live), Some(entry)) =
             (self.lives.get(session), self.workspace.session_mut(session))
         else {
-            return;
+            return (false, false);
         };
         let hit = Hit {
             resets_at,
-            worked: worked(live.exchange.timeline.items()),
+            worked,
             for_watch: live.watch_turn.as_ref().is_some_and(|turn| !turn.mixed),
             frees_queue: !entry.queue.is_on_hold(),
         };
         entry.limit = Limit::after(entry.limit.as_ref(), hit, books, now());
-        let goes_on = matches!(
-            entry.limit.map(|limit| limit.stage),
-            Some(Stage::Booked { .. })
-        );
-        let notice = Notice::Failed {
-            text,
-            needs_setup: false,
-            at_limit: entry.limit.is_some(),
-        };
-        // One that goes on by itself needs nobody.
-        let outcome = (!goes_on).then_some(Outcome::Failed);
+        let stage = entry.limit.map(|limit| limit.stage);
         self.limit_run(session, resets_at);
-        self.end_turn(session, Some(notice), outcome);
-        self.await_times();
+        (stage.is_some(), matches!(stage, Some(Stage::Booked { .. })))
     }
 
     /// Another turn than one at the limit ended, so what was told to go on did or never will.
@@ -211,11 +230,18 @@ impl State {
             return false;
         }
         self.mix(session);
-        if let Some(live) = self.lives.get_mut(session) {
+        let resumes_worker = self.has_limited_worker(session);
+        if let Some(live) = self.lives.get_mut(session)
+            && resumes_worker
+        {
+            live.resumes_worker = true;
+            live.working_since = Some(now());
+        } else if let Some(live) = self.lives.get_mut(session) {
+            live.request.resume();
             live.working_since = Some(now());
             live.waiting = std::mem::take(&mut live.unheard);
             live.waiting
-                .push(Message::new(From::App, agent, RESUME, &[]));
+                .push(Message::new(From::Resume, agent, RESUME, &[]));
             live.exchange.timeline.push(Item::App {
                 text: RESUME.to_owned(),
                 reason: Reason::Limit,
