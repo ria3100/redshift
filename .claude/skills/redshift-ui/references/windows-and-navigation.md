@@ -66,6 +66,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   gray clock with an arrow (resumes after a usage limit), accent question mark (asks whether to resume). Each has a label.
 - **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
   never takes the place of the agent's mark.
+- **Workers**: a small person in a circle and their number in the same place, only while they work.
 - Each project ends with a quiet New Session row (24pt).
 - Text on the glass in the secondary color uses `secondaryTextOnGlass`.
 
@@ -77,7 +78,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
 - **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked for the watch",
-  with a clock, "Asked by a schedule", or with a play symbol, "Resumed after the usage limit".
+  with a clock, "Asked by a schedule", with a tray, "Workers reported", or with a play symbol, "Resumed after the usage limit".
   It is the app's and not the user's, so it is no bubble.
 - **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
   with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light fill in
@@ -86,9 +87,16 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Asked Critic, working for 2m", then
   "Asked Critic · 2m" or how it ended, and small what was remembered. An answer that the agent does not have yet is
   a second, small line. It is no session in the sidebar and has no notification of its own.
+- **A Worker** has the same row with a person in a circle, or the symbol of the bot that it is: its title and
+  "Working for 2m", with a stop button after it while it works; then how it ended. A report that the agent does not have yet
+  is the second line. While only the Worker works, the last row says "Waiting for the Worker for 2m".
+- "Worker" and "Coordinator" are names: with a capital, and in Latin letters in Japanese. The session's agent is the
+  Coordinator only where it is about its Workers, and "the agent" everywhere else.
+- The time a request took is one row at its end, with its changes; the turns in between have none.
 - The row opens **the errand's panel** (`ErrandsScreen`), whose bar has the bot's name, a menu of all errands if there are more,
   and a close button. Under it come the state, the request, the changes it was given in one row that opens, and the bot's
-  work with the same rows as the chat. It is only for reading: approvals show in the chat. It closes with a session that has none.
+  work with the same rows as the chat. That of a Worker has its title, a stop button while it works, and all that it was
+  told, one after the other; the menu has each Worker once. The panel is only for reading: approvals show in the chat. It closes with a session that has none.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
 - The view follows new text until the user scrolls away, opens something or goes up by key; a round button goes back to
@@ -112,13 +120,18 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
   the folder and where not. No key equivalents; no input for its first 0.6 s. That of a bot on an errand has the bot's
-  name, and the menu covers only the errand.
+  name, that of a Worker "Worker" and its title, and the menu covers only the errand. The texts for Workers are keys of
+  their own, since Japanese has no space after the title.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
-  is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, who
+  is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, whether to use Workers, who
   works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,
   and who works is a menu of the agents. One that needs setup is off in it, with the reason under its name; the last item opens the settings.
   If the chosen agent needs setup, its name has the orange warning triangle. A model the agent no longer lists shows its ID.
-- When the row below does not fit, the names of the place and the approval mode go (VoiceOver still reads them) and a branch is cut in
+- **Whether to use Workers** is a menu of three with a line under each: "No Workers", "Workers when useful", "Always
+  Workers". It is off while anything works, and says why. Agents that cannot have Workers have no such menu.
+- When the agent and its Workers went back and forth many times, a line over the composer asks whether to go on, with "Stop
+  Here" and "Continue". The Session menu has "Stop Worker" and "Continue with Workers".
+- When the row below does not fit, the names of the place, the approval mode and the choice about Workers go (VoiceOver still reads them) and a branch is cut in
   its middle; if that is not enough, agent, model and thinking get a line of their own.
 - **Usage** (`UsageButton` in `Usage.swift`) is a small ring and the highest percentage, last in the row; orange from 90%. Its
   tooltip and VoiceOver name every window. Pressing it opens a popover with each window's percentage, bar and reset, the
@@ -226,8 +239,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 
-- A window of its own (⌘,), 560pt wide and high at first, with one page of five `FormSection`s: the agents, the agent of
-  new projects, whether sessions resume after a usage limit, whether new watches push by themselves, and whether old worktrees are deleted. Every change applies at once.
+- A window of its own (⌘,), 560pt wide and high at first, with one page of six `FormSection`s: the agents, the agent of
+  new projects, whether new sessions use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, and whether old worktrees are deleted. Every change applies at once.
 - **An agent** (`AgentRow`) has a symbol and a word for its state (never the color alone), its version, and a button that checks
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.

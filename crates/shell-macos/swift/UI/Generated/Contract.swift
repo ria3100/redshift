@@ -837,10 +837,12 @@ nonisolated public struct ApprovalItem: Codable, Hashable, Sendable {
 nonisolated public struct Asker: Codable, Hashable, Sendable {
     public var errand: String
     public var name: String
+    public var isWorker: Bool
 
-    public init(errand: String, name: String) {
+    public init(errand: String, name: String, isWorker: Bool) {
         self.errand = errand
         self.name = name
+        self.isWorker = isWorker
     }
 }
 

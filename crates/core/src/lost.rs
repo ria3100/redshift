@@ -264,6 +264,7 @@ mod tests {
     fn end() -> Item {
         Item::TurnEnd {
             seconds: 1,
+            request: None,
             changes: None,
         }
     }

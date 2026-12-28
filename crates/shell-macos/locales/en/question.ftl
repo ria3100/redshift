@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 question-title = { $agent } has a question for you
+question-title-worker = Worker “{ $worker }” has a question for you
 question-several = Choose any that apply
 question-own = Another answer
 question-skip = Skip

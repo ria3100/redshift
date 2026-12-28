@@ -62,6 +62,13 @@ impl Live {
         self.next() == Next::Asks
     }
 
+    /// Where the last turn ended, while what was asked for goes on after it.
+    pub(crate) fn turn_before_more(&self) -> Option<usize> {
+        let turn = self.ended.as_ref()?.turn;
+        let goes_on = self.next() != Next::Over && !self.exchange.timeline.ends_request(turn);
+        goes_on.then_some(turn)
+    }
+
     /// Nothing works that began with the choice there is.
     pub(crate) fn can_choose_delegation(&self) -> bool {
         self.next() == Next::Over && !self.errands.is_running()
@@ -480,6 +487,9 @@ impl State {
         let Some(Ended { turn, outcome }) = live.ended.take() else {
             return;
         };
+        let began = began.unwrap_or_else(now);
+        let seconds = u64::try_from(now() - began).unwrap_or_default();
+        live.exchange.timeline.end_request(turn, seconds);
         let limit = limit.filter(|_| limited(live.exchange.timeline.items()).is_some());
         let outcome = match limit.map(|limit| limit.stage) {
             // No worker waits for the reset.
@@ -492,8 +502,9 @@ impl State {
             Some(before) => self.capture(session, turn, before),
             None => go_on_soon(session),
         }
+        self.save_items(session);
         self.settle_limit(session, outcome);
-        self.end_run(session, outcome, began.unwrap_or_else(now));
+        self.end_run(session, outcome, began);
         let is_told = self.end_watch_turn(session, outcome);
         let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session)
@@ -612,6 +623,7 @@ mod tests {
         };
         let end = || Item::TurnEnd {
             seconds: 0,
+            request: None,
             changes: None,
         };
         assert!(was_at_limit(&[

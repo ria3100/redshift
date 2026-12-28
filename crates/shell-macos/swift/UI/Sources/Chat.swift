@@ -955,6 +955,7 @@ private struct ApprovalCard: View {
     }
 
     private var title: String {
+        if let asker = approval.asker, asker.isWorker { return title(of: asker.name) }
         let agent = approval.asker?.name ?? agent
         return switch approval.kind {
         case .command: L10n.approvalCommand(agent: agent)
@@ -963,6 +964,17 @@ private struct ApprovalCard: View {
         case .search: L10n.approvalSearch(agent: agent)
         case .memory: L10n.approvalMemory(agent: agent)
         case .other: L10n.approvalOther(agent: agent, tool: approval.tool)
+        }
+    }
+
+    private func title(of worker: String) -> String {
+        switch approval.kind {
+        case .command: L10n.approvalWorkerCommand(worker: worker)
+        case .edit: L10n.approvalWorkerEdit(worker: worker)
+        case .read: L10n.approvalWorkerRead(worker: worker)
+        case .search: L10n.approvalWorkerSearch(worker: worker)
+        case .memory: L10n.approvalWorkerMemory(worker: worker)
+        case .other: L10n.approvalWorkerOther(worker: worker, tool: approval.tool)
         }
     }
 }

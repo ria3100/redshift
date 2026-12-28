@@ -38,7 +38,7 @@ struct QuestionCard: View {
                 Image(systemName: "questionmark.bubble")
                     .foregroundStyle(ColorRole.accent)
                     .accessibilityHidden(true)
-                Text(L10n.questionTitle(agent: agent))
+                Text(title)
                     .textRole(.listRow, weight: .semibold)
             }
             ForEach(inquiry.questions.indices, id: \.self) { index in
@@ -57,6 +57,11 @@ struct QuestionCard: View {
         .padding(Spacing.large)
         .surface(.card, in: RoundedRectangle.rounded(Radius.floating))
         .accessibilityElement(children: .contain)
+    }
+
+    private var title: String {
+        if let asker = inquiry.asker, asker.isWorker { return L10n.questionTitleWorker(worker: asker.name) }
+        return L10n.questionTitle(agent: agent)
     }
 
     private var isComplete: Bool { drafts.allSatisfy(\.isAnswer) }

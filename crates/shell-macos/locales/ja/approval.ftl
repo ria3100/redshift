@@ -3,15 +3,21 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 approval-command = { $agent } がこのコマンドの実行を求めています
+approval-worker-command = Worker「{ $worker }」がこのコマンドの実行を求めています
 approval-edit = { $agent } がこのファイルの変更を求めています
+approval-worker-edit = Worker「{ $worker }」がこのファイルの変更を求めています
 approval-read = { $agent } がこの読み取りを求めています
+approval-worker-read = Worker「{ $worker }」がこの読み取りを求めています
 approval-search = { $agent } がこの検索を求めています
+approval-worker-search = Worker「{ $worker }」がこの検索を求めています
 approval-other = { $agent } が { $tool } の使用を求めています
+approval-worker-other = Worker「{ $worker }」が { $tool } の使用を求めています
 approval-allow = 許可
 approval-deny = 拒否
 approval-more = ほかの選択肢
 approval-session = このセッションで許可: { $scope }
 approval-errand = この依頼の間は許可: { $scope }
 approval-memory = { $agent } がこれを今後のセッションのために覚えようとしています
+approval-worker-memory = Worker「{ $worker }」がこれを今後のセッションのために覚えようとしています
 approval-same-command = これと同じコマンドのみ
 approval-edits = このセッションのフォルダ内の編集（.git とエージェントの設定を除く）

@@ -14,7 +14,6 @@ delegation-named-auto = 分担はおまかせ
 delegation-named-always = 分担する
 delegation-fixed = 作業が終わると変更可能
 delegation-row = { $worker } · { $state }
-delegation-asker = Worker「{ $worker }」
 delegation-waits = Worker の作業を待機中 · { $time }
 delegation-reported = Worker からの報告
 delegation-more = Coordinator からの追加の指示

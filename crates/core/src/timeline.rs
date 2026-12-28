@@ -122,6 +122,9 @@ pub enum Item {
     Notice(Notice),
     TurnEnd {
         seconds: u64,
+        /// How long what was asked for took, with all its turns and workers. Only its last turn has it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changes: Option<TurnChanges>,
     },
@@ -315,6 +318,7 @@ impl Timeline {
         }
         self.items.push(Item::TurnEnd {
             seconds,
+            request: None,
             changes: None,
         });
         self.items.len() - 1
@@ -329,6 +333,42 @@ impl Timeline {
             Item::Errand(errand) if errand.id == id => Some(errand),
             _ => None,
         })
+    }
+
+    /// What was asked for is over with the turn that ended at `index`. It may have been over there
+    /// before and gone on after a usage limit.
+    pub fn end_request(&mut self, index: usize, seconds: u64) {
+        if let Some(Item::TurnEnd { request, .. }) = self.items.get_mut(index) {
+            *request = Some(request.unwrap_or_default() + seconds);
+        }
+    }
+
+    /// Whether the agent heard of its workers after the turn that ended at `index`, as part of the
+    /// same request.
+    pub fn goes_on_after(&self, index: usize) -> bool {
+        if !matches!(
+            self.items.get(index),
+            Some(Item::TurnEnd { request: None, .. })
+        ) {
+            return false;
+        }
+        let next = self.items[index + 1..].iter().find_map(|item| match item {
+            Item::App { reason, .. } => Some(*reason == Reason::Workers),
+            Item::User { .. } => Some(false),
+            _ => None,
+        });
+        next == Some(true)
+    }
+
+    /// Whether what was asked for ended with the turn that ended at `index`.
+    pub fn ends_request(&self, index: usize) -> bool {
+        matches!(
+            self.items.get(index),
+            Some(Item::TurnEnd {
+                request: Some(_),
+                ..
+            })
+        )
     }
 
     /// Adds what the turn that ended at `index` changed.
@@ -474,9 +514,14 @@ impl Timeline {
                 }
                 Item::Errand(errand) => rows.push(Row::Errand { id, errand }),
                 Item::Notice(notice) => rows.push(Row::Notice { id, notice }),
-                Item::TurnEnd { seconds, changes } => rows.push(Row::TurnEnd {
+                Item::TurnEnd { .. } if self.goes_on_after(id) => {}
+                Item::TurnEnd {
+                    seconds,
+                    request,
+                    changes,
+                } => rows.push(Row::TurnEnd {
                     id,
-                    seconds: *seconds,
+                    seconds: request.unwrap_or(*seconds),
                     changes: changes.as_ref(),
                 }),
                 Item::Unreadable { .. } => rows.push(Row::Unreadable { id }),
@@ -633,9 +678,60 @@ mod tests {
             timeline.items().last(),
             Some(&Item::TurnEnd {
                 seconds: 3,
+                request: None,
                 changes: None
             })
         );
+    }
+
+    #[test]
+    fn a_request_shows_only_its_last_end() {
+        let mut timeline = Timeline::default();
+        let report = || Item::App {
+            text: "Done.".into(),
+            reason: Reason::Workers,
+        };
+        let ends = |timeline: &Timeline| -> Vec<(usize, u64)> {
+            let rows = timeline.rows().into_iter();
+            rows.filter_map(|row| match row {
+                Row::TurnEnd { id, seconds, .. } => Some((id, seconds)),
+                _ => None,
+            })
+            .collect()
+        };
+        timeline.push(Item::user("a"));
+        timeline.end_turn(1, None);
+        timeline.push(report());
+        let end = timeline.end_turn(2, None);
+        assert_eq!(
+            ends(&timeline),
+            [(3, 2)],
+            "saved before requests had a time"
+        );
+        timeline.end_request(end, 60);
+        assert_eq!(ends(&timeline), [(3, 60)]);
+
+        // After a usage limit a worker went on, and the agent heard of it.
+        timeline.push(report());
+        timeline.end_turn(4, Some(Notice::Interrupted));
+        assert_eq!(ends(&timeline), [(3, 60), (6, 4)]);
+        timeline.push(Item::user("b"));
+        timeline.end_turn(5, None);
+        timeline.push(Item::App {
+            text: "Look.".into(),
+            reason: Reason::Watch,
+        });
+        assert_eq!(ends(&timeline), [(3, 60), (6, 4), (8, 5)]);
+    }
+
+    #[test]
+    fn an_end_of_a_turn_from_before_can_be_read() {
+        let read: Item = serde_json::from_str(r#"{"type":"turnEnd","seconds":7}"#).unwrap();
+        let timeline = Timeline::restore(vec![read]);
+        assert!(matches!(
+            timeline.rows()[..],
+            [Row::TurnEnd { seconds: 7, .. }]
+        ));
     }
 
     #[test]
@@ -707,6 +803,7 @@ mod tests {
             Item::Notice(Notice::failed("no".into())),
             Item::TurnEnd {
                 seconds: 1,
+                request: Some(9),
                 changes: None,
             },
         ];

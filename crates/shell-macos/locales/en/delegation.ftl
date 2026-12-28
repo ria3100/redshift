@@ -14,7 +14,6 @@ delegation-named-auto = Workers when useful
 delegation-named-always = Always Workers
 delegation-fixed = Can be changed once the work is done
 delegation-row = { $worker } · { $state }
-delegation-asker = Worker “{ $worker }”
 delegation-waits = Waiting for the Worker for { $time }
 delegation-reported = Workers reported
 delegation-more = More work from the Coordinator

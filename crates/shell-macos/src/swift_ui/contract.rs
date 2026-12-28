@@ -772,6 +772,7 @@ contract! {
     struct Asker {
         errand: String,
         name: String,
+        is_worker: bool,
     }
 
     struct InquiryItem {

@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 question-title = { $agent } からの質問
+question-title-worker = Worker「{ $worker }」からの質問
 question-several = 複数選択可
 question-own = ほかの回答
 question-skip = スキップ

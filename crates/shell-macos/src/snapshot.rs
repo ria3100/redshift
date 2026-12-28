@@ -299,6 +299,9 @@ pub(crate) fn chat(
             let folder = session.and_then(|session| workspace.path_of(session));
             let agent = session.map(|session| &session.agent);
             let mut rows = rows(&live.exchange, folder, agent);
+            if let Some(turn) = live.turn_before_more().map(count) {
+                rows.retain(|row| !matches!(row, ChatRow::TurnEnd { id, .. } if *id == turn));
+            }
             offer_redo(&mut rows, session, live);
             rows
         }),
@@ -1159,10 +1162,8 @@ fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
 fn asker(errand: &Errand) -> Asker {
     Asker {
         errand: errand.talk().to_owned(),
-        name: match &errand.worker {
-            Some(_) => tr!("delegation-asker", worker = errand_name(errand)),
-            None => errand_name(errand),
-        },
+        name: errand_name(errand),
+        is_worker: errand.worker.is_some(),
     }
 }
 
