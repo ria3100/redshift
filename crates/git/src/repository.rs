@@ -4,7 +4,8 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -12,7 +13,7 @@ use crate::diff::{FileDiff, parse};
 use crate::folder_name;
 
 /// How many names are tried when the wanted one is taken.
-const MAX_ATTEMPTS: usize = 100;
+const MAX_ATTEMPTS: usize = 10_000;
 
 /// A folder in a repository, and the Git to run there.
 #[derive(Debug, Clone)]
@@ -125,6 +126,53 @@ pub struct Left {
     pub loose: usize,
 }
 
+/// The branch of a worktree that was removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone<'a> {
+    pub name: &'a str,
+    /// The commit to make it at again if it is not there, for one that nothing came of.
+    pub head: Option<&'a str>,
+    /// It was deleted, so one with its name at another commit is not it.
+    pub is_deleted: bool,
+}
+
+/// Why a worktree was not made again.
+#[derive(Debug)]
+pub enum Unrestored {
+    /// Something else is at its path.
+    FolderTaken,
+    /// The branch, or the commit to make it at, is not there any more.
+    NoBranch,
+    /// Another branch has the name now.
+    OtherBranch,
+    Git(io::Error),
+}
+
+impl From<io::Error> for Unrestored {
+    fn from(error: io::Error) -> Self {
+        Self::Git(error)
+    }
+}
+
+/// Runs `command` with `input`, and returns what it wrote.
+pub(crate) fn feed(mut command: Command, input: &[u8]) -> io::Result<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // Git may end before it has read all; it then says why.
+        let _ = stdin.write_all(input);
+    }
+    outcome(child.wait_with_output()?)
+}
+
+fn text_of(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .ok_or_else(|| io::Error::from(ErrorKind::InvalidFilename))
+}
+
 impl Repository {
     pub fn new(git: PathBuf, path: Option<String>, folder: PathBuf) -> Self {
         Self { git, path, folder }
@@ -221,14 +269,20 @@ impl Repository {
         ])
     }
 
-    pub(crate) fn branch(&self) -> Option<String> {
+    pub fn branch(&self) -> Option<String> {
         self.run(&["symbolic-ref", "--quiet", "--short", "HEAD"])
             .ok()
     }
 
     /// Makes a worktree in `parent` with a new branch from the current commit. Folder and branch
-    /// are called `name`, or `name-2` and so on when that is taken.
-    pub fn add_worktree(&self, parent: &Path, name: &str) -> io::Result<NewWorktree> {
+    /// are called `name`, or `name-2` and so on when that is taken. A folder in `reserved` is taken
+    /// though it is not there.
+    pub fn add_worktree(
+        &self,
+        parent: &Path,
+        name: &str,
+        reserved: &[PathBuf],
+    ) -> io::Result<NewWorktree> {
         let base = self.commit("HEAD")?;
         let base_branch = self.branch();
         let prefix = self.run(&["rev-parse", "--show-prefix"])?;
@@ -240,7 +294,8 @@ impl Repository {
             };
             let root = parent.join(folder_name(&branch));
             let reference = format!("refs/heads/{branch}");
-            let taken = root.symlink_metadata().is_ok()
+            let taken = reserved.contains(&root)
+                || root.symlink_metadata().is_ok()
                 || self
                     .run(&["show-ref", "--verify", "--quiet", &reference])
                     .is_ok();
@@ -287,7 +342,7 @@ impl Repository {
         // Only the branch made with the worktree goes with it, and only while it is unused.
         let goes = branch.as_ref() == Some(&made.branch) && self.commit("HEAD")? == made.base;
         Ok(Left {
-            files: self.uncommitted()?,
+            files: self.at_stake()?,
             branch: branch.filter(|_| !goes),
             loose,
         })
@@ -298,11 +353,67 @@ impl Repository {
     pub fn is_unused(&self, made: &Made) -> io::Result<bool> {
         Ok(self.branch().as_ref() == Some(&made.branch)
             && self.commit("HEAD")? == made.base
-            && self.uncommitted()? == 0)
+            && self.at_stake()? == 0)
     }
 
     fn uncommitted(&self) -> io::Result<usize> {
-        let status = self.bytes(&["status", "--porcelain", "-z", "--no-renames"], None)?;
+        self.count_changes(None)
+    }
+
+    /// The files with changes that would be lost with the folder. As [`Self::uncommitted`], and also
+    /// those that Git was told to overlook.
+    fn at_stake(&self) -> io::Result<usize> {
+        let root = self.root()?;
+        let overlooked = root.overlooked()?;
+        if overlooked.is_empty() {
+            return self.uncommitted();
+        }
+        let scratch = Scratch::new()?;
+        let index = scratch.0.join("index");
+        self.copy_index(&index)?;
+        // Git takes only one of the two at a time.
+        for flag in ["--no-assume-unchanged", "--no-skip-worktree"] {
+            let mut command = root.command();
+            command
+                .args(["update-index", "-z", flag, "--stdin"])
+                .env("GIT_INDEX_FILE", &index);
+            feed(command, &overlooked)?;
+        }
+        self.count_changes(Some(&index))
+    }
+
+    /// The files whose changes Git was told not to see, each with a zero byte after it. Without those
+    /// that are left out of a sparse checkout. `self` is at the top folder.
+    fn overlooked(&self) -> io::Result<Vec<u8>> {
+        let list = self.bytes(&["ls-files", "-v", "-z"], None)?;
+        let mut found = Vec::new();
+        for entry in list.split(|byte| *byte == 0) {
+            let [tag, b' ', name @ ..] = entry else {
+                continue;
+            };
+            let is_skipped = tag.eq_ignore_ascii_case(&b'S');
+            let is_there = || {
+                let path = self.folder.join(OsStr::from_bytes(name));
+                path.symlink_metadata().is_ok()
+            };
+            if tag.is_ascii_lowercase() && !is_skipped || is_skipped && is_there() {
+                found.extend_from_slice(name);
+                found.push(0);
+            }
+        }
+        Ok(found)
+    }
+
+    fn count_changes(&self, index: Option<&Path>) -> io::Result<usize> {
+        // The user may have set that new files are not listed.
+        let args = [
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+        ];
+        let status = self.bytes(&args, index)?;
         Ok(status
             .split(|byte| *byte == 0)
             .filter(|entry| !entry.is_empty())
@@ -553,7 +664,7 @@ impl Repository {
         })
     }
 
-    /// Removes the worktree at `root`, and its branch if nothing was committed to it. Without
+    /// Removes the worktree at `root`, and its branch if nothing came of that. Without
     /// `discard`, fails when there are changes that are not committed.
     pub fn remove_worktree(
         &self,
@@ -562,25 +673,122 @@ impl Repository {
         base: &str,
         discard: bool,
     ) -> io::Result<()> {
-        let path = root
-            .to_str()
-            .ok_or_else(|| io::Error::from(ErrorKind::InvalidFilename))?;
-        if root.exists() {
-            let mut args = vec!["worktree", "remove"];
-            if discard {
-                args.push("--force");
-            }
-            args.extend(["--", path]);
-            self.run(&args)?;
-        } else {
-            self.run(&["worktree", "prune"])?;
-        }
-        let reference = format!("refs/heads/{branch}");
-        if self.commit(&reference).is_ok_and(|commit| commit == base) {
-            // Only if it is still at that commit.
-            self.run(&["update-ref", "-d", &reference, base])?;
+        self.clear_worktree(root, discard)?;
+        if self.commit(&format!("refs/heads/{branch}")).is_ok() {
+            self.delete_unused_branch(branch, base)?;
         }
         Ok(())
+    }
+
+    /// Removes the worktree at `root` and leaves its branch. Without `discard`, fails when there are
+    /// changes that are not committed.
+    pub fn clear_worktree(&self, root: &Path, discard: bool) -> io::Result<()> {
+        if !root.exists() {
+            return self.run(&["worktree", "prune"]).map(drop);
+        }
+        let there = self.at(root);
+        if !discard && !there.root()?.overlooked()?.is_empty() && there.at_stake()? > 0 {
+            return Err(io::Error::other(
+                "it has changes in files that Git was told to overlook",
+            ));
+        }
+        // Git itself looks for changes, and does not see new files if the user set so.
+        let mut args = vec![
+            "-c",
+            "status.showUntrackedFiles=normal",
+            "worktree",
+            "remove",
+        ];
+        if discard {
+            args.push("--force");
+        }
+        args.extend(["--", text_of(root)?]);
+        self.run(&args).map(drop)
+    }
+
+    /// Makes the worktree at `root` again, with `branch` checked out. One whose removal was cut off
+    /// gets back what is missing. Returns the commit it is at.
+    pub fn restore_worktree(&self, root: &Path, branch: &Gone<'_>) -> Result<String, Unrestored> {
+        if root.symlink_metadata().is_ok() {
+            return self.mend_worktree(root, branch.name);
+        }
+        let path = text_of(root)?;
+        let tip = self.commit(&format!("refs/heads/{}", branch.name)).ok();
+        let new = match (&tip, branch.head) {
+            (Some(tip), Some(head)) if branch.is_deleted && tip != head => {
+                return Err(Unrestored::OtherBranch);
+            }
+            (Some(_), _) => None,
+            (None, Some(head)) if self.commit(head).is_ok() => Some(head),
+            (None, _) => return Err(Unrestored::NoBranch),
+        };
+        if self.has_worktree(root)? {
+            self.run(&["worktree", "prune"])?;
+        }
+        let mut args = vec!["worktree", "add", "--quiet"];
+        match new {
+            Some(head) => args.extend(["--no-track", "-b", branch.name, "--", path, head]),
+            None => args.extend(["--", path, branch.name]),
+        }
+        self.run(&args)?;
+        Ok(self.at(root).commit("HEAD")?)
+    }
+
+    /// Puts a worktree right whose removal was cut off, if this is one with `branch`.
+    fn mend_worktree(&self, root: &Path, branch: &str) -> Result<String, Unrestored> {
+        if !self.has_worktree(root)? {
+            return Err(Unrestored::FolderTaken);
+        }
+        self.run(&["worktree", "repair"])?;
+        let there = self.at(root);
+        if there.branch().as_deref() != Some(branch) {
+            return Err(Unrestored::FolderTaken);
+        }
+        // Leaves alone what is there, and says so as a failure.
+        let _ = there.run(&["checkout-index", "--all", "--quiet"]);
+        Ok(there.commit("HEAD")?)
+    }
+
+    /// Deletes a branch that was made with a worktree, if nothing came of it: it is still at `base`,
+    /// it was not pushed, and it is not checked out. Returns whether it is gone.
+    pub fn delete_unused_branch(&self, branch: &str, base: &str) -> io::Result<bool> {
+        let reference = format!("refs/heads/{branch}");
+        if self.commit(&reference).is_ok_and(|commit| commit != base)
+            || self.is_published(branch)?
+            || (self.worktrees()?.iter()).any(|line| *line == format!("branch {reference}"))
+        {
+            return Ok(false);
+        }
+        // Only if it is still at that commit.
+        Ok(self.run(&["update-ref", "-d", &reference, base]).is_ok())
+    }
+
+    /// Whether the branch belongs to one of a remote, or a remote has one of that name.
+    fn is_published(&self, branch: &str) -> io::Result<bool> {
+        let follows = format!("branch.{branch}.merge");
+        if self.run(&["config", "--get", &follows]).is_ok() {
+            return Ok(true);
+        }
+        let known = self.run(&["for-each-ref", "--format=%(refname)", "refs/remotes"])?;
+        let end = format!("/{branch}");
+        Ok(known.lines().any(|name| name.ends_with(&end)))
+    }
+
+    /// Whether Git knows a worktree at `root`, be it there or not.
+    fn has_worktree(&self, root: &Path) -> io::Result<bool> {
+        let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let is_it = |path: &Path| path == root || path == real;
+        let list = self.worktrees()?;
+        let mut paths = list
+            .iter()
+            .filter_map(|line| line.strip_prefix("worktree "));
+        Ok(paths.any(|path| is_it(Path::new(path))))
+    }
+
+    /// What Git lists of all worktrees, one thing in each text.
+    fn worktrees(&self) -> io::Result<Vec<String>> {
+        let list = self.run(&["worktree", "list", "--porcelain", "-z"])?;
+        Ok(list.split('\0').map(str::to_owned).collect())
     }
 
     /// Records the files as they are, including new ones that are not ignored, and returns the
@@ -799,12 +1007,12 @@ pub(crate) mod tests {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let made = repository.add_worktree(parent, "add-zip").unwrap();
+        let made = repository.add_worktree(parent, "add-zip", &[]).unwrap();
         assert_eq!(made.branch, "add-zip");
         assert_eq!(made.folder, parent.join("add-zip/sub"), "same subfolder");
         assert!(made.folder.join("a.txt").is_file(), "checked out");
         assert_eq!(made.base_branch.as_deref(), Some("main"));
-        let second = repository.add_worktree(parent, "add-zip").unwrap();
+        let second = repository.add_worktree(parent, "add-zip", &[]).unwrap();
         assert_eq!(second.branch, "add-zip-2");
         assert_eq!(repository.branch().as_deref(), Some("main"));
     }
@@ -882,7 +1090,7 @@ pub(crate) mod tests {
         let (fixture, _) = Fixture::with_origin();
         let made = fixture
             .repository
-            .add_worktree(&fixture.parent, "work")
+            .add_worktree(&fixture.parent, "work", &[])
             .unwrap();
         let there = fixture.repository.at(&made.folder);
         std::fs::write(made.folder.join("new.txt"), "x").unwrap();
@@ -932,7 +1140,7 @@ pub(crate) mod tests {
         let fork = fixture.bare("alice/shop.git");
         let made = fixture
             .repository
-            .add_worktree(&fixture.parent, "work")
+            .add_worktree(&fixture.parent, "work", &[])
             .unwrap();
         let there = fixture.repository.at(&made.folder);
         there.runs(&[
@@ -1032,7 +1240,9 @@ pub(crate) mod tests {
             &["branch", "-q", "-D", "fix", "next"],
         ]);
 
-        let worktree = repository.add_worktree(&fixture.parent, "work").unwrap();
+        let worktree = repository
+            .add_worktree(&fixture.parent, "work", &[])
+            .unwrap();
         let there = repository.at(&worktree.folder);
         there
             .run(&["switch", "-q", "-c", "fix", "--track", "origin/fix"])
@@ -1068,7 +1278,7 @@ pub(crate) mod tests {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let worktree = repository.add_worktree(parent, "work").unwrap();
+        let worktree = repository.add_worktree(parent, "work", &[]).unwrap();
         let there = repository.at(&worktree.folder);
         let is_unused = || there.is_unused(&made(&worktree)).unwrap();
         assert!(is_unused());
@@ -1081,11 +1291,191 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_worktree_is_made_again_as_it_was() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
+        let there = repository.at(&made.folder);
+        let new = made.folder.join("new.txt");
+        std::fs::write(&new, "mine\n").unwrap();
+        there.runs(&[&["config", "status.showUntrackedFiles", "no"]]);
+        assert!(repository.clear_worktree(&made.root, false).is_err());
+        assert!(new.exists(), "a new file keeps it");
+        there.runs(&[&["add", "-A"], &["commit", "-q", "-m", "mine"]]);
+        let head = there.commit("HEAD").unwrap();
+        let again = || {
+            let branch = Gone {
+                name: "work",
+                head: None,
+                is_deleted: false,
+            };
+            repository.restore_worktree(&made.root, &branch)
+        };
+        for _ in 0..2 {
+            repository.clear_worktree(&made.root, false).unwrap();
+            assert!(!made.root.exists());
+            assert_eq!(repository.commit("refs/heads/work").unwrap(), head);
+            assert_eq!(again().unwrap(), head);
+            assert_eq!(std::fs::read_to_string(&new).unwrap(), "mine\n");
+        }
+        assert_eq!(there.branch().as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn changes_that_git_overlooks_keep_a_worktree() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
+        let there = repository.at(&made.folder);
+        let file = made.folder.join("a.txt");
+        let known = Made {
+            branch: made.branch.clone(),
+            base: made.base.clone(),
+            base_branch: None,
+        };
+        let count = || there.left(&known).unwrap().files;
+        let clear = || repository.clear_worktree(&made.root, false);
+        for (flag, back) in [
+            ("--assume-unchanged", "--no-assume-unchanged"),
+            ("--skip-worktree", "--no-skip-worktree"),
+        ] {
+            there.runs(&[&["update-index", flag, "a.txt"]]);
+            assert_eq!(count(), 0, "{flag} alone is no change");
+            std::fs::write(&file, "mine\n").unwrap();
+            assert_eq!(there.uncommitted().unwrap(), 0, "{flag}: Git is silent");
+            assert_eq!(count(), 1, "{flag}");
+            assert!(!there.is_unused(&known).unwrap(), "{flag}");
+            assert!(clear().is_err(), "{flag}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+            assert_eq!(there.uncommitted().unwrap(), 0, "{flag}: the index stays");
+            there.runs(&[
+                &["update-index", back, "a.txt"],
+                &["checkout", "--", "a.txt"],
+            ]);
+        }
+        there.runs(&[&["update-index", "--assume-unchanged", "a.txt"]]);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(count(), 1, "it was deleted");
+        there.runs(&[
+            &["update-index", "--no-assume-unchanged", "a.txt"],
+            &["update-index", "--skip-worktree", "a.txt"],
+        ]);
+        assert_eq!(count(), 0, "a sparse checkout leaves it out");
+        clear().unwrap();
+        assert!(!made.root.exists());
+    }
+
+    #[test]
+    fn a_removal_that_was_cut_off_is_put_right() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
+        let there = repository.at(&made.folder);
+        for name in ["one.txt", "two.txt"] {
+            std::fs::write(made.folder.join(name), "mine\n").unwrap();
+        }
+        there.runs(&[&["add", "-A"], &["commit", "-q", "-m", "mine"]]);
+        let again = || {
+            let branch = Gone {
+                name: "work",
+                head: None,
+                is_deleted: false,
+            };
+            repository.restore_worktree(&made.root, &branch)
+        };
+        std::fs::remove_file(made.folder.join("one.txt")).unwrap();
+        std::fs::remove_file(made.root.join(".git")).unwrap();
+        std::fs::write(made.folder.join("two.txt"), "later\n").unwrap();
+        again().unwrap();
+        let text = |name| std::fs::read_to_string(made.folder.join(name)).unwrap();
+        assert_eq!(
+            (&*text("one.txt"), &*text("two.txt")),
+            ("mine\n", "later\n")
+        );
+        std::fs::remove_dir_all(&made.root).unwrap();
+        again().unwrap();
+        assert_eq!(text("two.txt"), "mine\n", "only Git still knew of it");
+    }
+
+    #[test]
+    fn a_worktree_that_cannot_be_made_again_is_not() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
+        let again = || {
+            let branch = Gone {
+                name: "work",
+                head: None,
+                is_deleted: false,
+            };
+            repository.restore_worktree(&made.root, &branch)
+        };
+        repository.clear_worktree(&made.root, false).unwrap();
+        std::fs::create_dir_all(&made.root).unwrap();
+        assert!(matches!(again(), Err(Unrestored::FolderTaken)));
+        std::fs::remove_dir(&made.root).unwrap();
+        let elsewhere = parent.join("elsewhere");
+        let path = elsewhere.to_str().unwrap();
+        repository.runs(&[&["worktree", "add", "-q", "--", path, "work"]]);
+        assert!(matches!(again(), Err(Unrestored::Git(_))), "elsewhere");
+        repository.clear_worktree(&elsewhere, false).unwrap();
+        repository.runs(&[&["branch", "-D", "work"]]);
+        assert!(matches!(again(), Err(Unrestored::NoBranch)));
+        assert!(!made.root.exists());
+    }
+
+    #[test]
+    fn a_branch_that_nothing_came_of_goes_and_is_made_again() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
+        let there = repository.at(&made.folder);
+        let unused = || repository.delete_unused_branch("work", &made.base).unwrap();
+        let again = || {
+            let branch = Gone {
+                name: "work",
+                head: Some(&made.base),
+                is_deleted: true,
+            };
+            repository.restore_worktree(&made.root, &branch)
+        };
+        assert!(!unused(), "it is checked out");
+        repository.clear_worktree(&made.root, false).unwrap();
+        repository.runs(&[&["update-ref", "refs/remotes/fork/work", &made.base]]);
+        assert!(!unused(), "it was pushed");
+        repository.runs(&[&["update-ref", "-d", "refs/remotes/fork/work"]]);
+        assert!(unused());
+        let reserved = [made.root.clone()];
+        let other = repository.add_worktree(parent, "work", &reserved).unwrap();
+        assert_eq!(other.branch, "work-2", "the name is still its own");
+        assert_eq!(again().unwrap(), made.base);
+        assert_eq!(there.branch().as_deref(), Some("work"));
+        there.runs(&[&["commit", "-q", "--allow-empty", "-m", "mine"]]);
+        repository.clear_worktree(&made.root, false).unwrap();
+        assert!(!unused(), "it has a commit");
+        assert!(matches!(again(), Err(Unrestored::OtherBranch)));
+        repository.runs(&[&["branch", "-q", "-D", "work"]]);
+        let lost = Gone {
+            name: "work",
+            head: Some("0123456789012345678901234567890123456789"),
+            is_deleted: true,
+        };
+        let lost = repository.restore_worktree(&made.root, &lost);
+        assert!(matches!(lost, Err(Unrestored::NoBranch)));
+        assert!(!made.root.exists());
+    }
+
+    #[test]
     fn commits_on_no_branch_are_told() {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let worktree = repository.add_worktree(parent, "work").unwrap();
+        let worktree = repository.add_worktree(parent, "work", &[]).unwrap();
         let there = repository.at(&worktree.folder);
         there.runs(&[
             &["switch", "-q", "--detach"],
@@ -1100,7 +1490,7 @@ pub(crate) mod tests {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let made = repository.add_worktree(parent, "work").unwrap();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
         let there = repository.at(&made.folder);
         let left = || there.left(&self::made(&made)).unwrap();
         assert_eq!(left(), Left::default());
@@ -1123,7 +1513,7 @@ pub(crate) mod tests {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let made = repository.add_worktree(parent, "work").unwrap();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
         let there = repository.at(&made.folder);
         std::fs::write(made.folder.join("a.txt"), "changed").unwrap();
         there.run(&["commit", "-q", "-a", "-m", "second"]).unwrap();
@@ -1178,7 +1568,7 @@ pub(crate) mod tests {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let made = repository.add_worktree(parent, "work").unwrap();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
         let there = repository.at(&made.folder);
         std::fs::write(repository.folder.join("main.txt"), "m").unwrap();
         repository.run(&["add", "--all"]).unwrap();

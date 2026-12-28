@@ -20,7 +20,7 @@ use redshift_core::workspace::Session;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
-use super::{State, now, removal, tell_later, with};
+use super::{State, clearing, now, removal, tell_later, with};
 use crate::operation::{Order, Run, is_free};
 use crate::snapshot::seconds;
 use crate::swift_ui::Action;
@@ -189,6 +189,7 @@ fn changed(id: &str) {
     with(|state| state.run_changed(id));
     super::refresh_soon();
     removal::run_changed(id);
+    clearing::run_changed(id);
 }
 
 impl State {
@@ -256,6 +257,9 @@ impl State {
     /// Why no operation can run in the session now.
     fn cannot_run(&self, session: &str) -> Option<String> {
         let entry = self.workspace.session(session)?;
+        if self.is_clearing(session) {
+            return Some(tr!("clearing-runs"));
+        }
         if self.is_removing(session) {
             return Some(tr!("operation-not-removing"));
         }
@@ -263,6 +267,8 @@ impl State {
             let live = self.lives.get(session);
             return Some(if live.is_some_and(super::Live::prepares) {
                 tr!("operation-not-prepared")
+            } else if self.is_cleared(session) {
+                tr!("clearing-no-commands")
             } else {
                 tr!("operation-no-worktree")
             });
@@ -517,7 +523,7 @@ impl State {
     }
 
     pub(super) fn operation_mark(&self, session: &str) -> Option<OperationMark> {
-        let (state, names) = if self.is_removing(session) {
+        let (state, names) = if self.is_removing(session) && !self.is_clearing(session) {
             (OperationMarkState::Removing, String::new())
         } else {
             let names = |entries: Vec<&Entry>| -> String {

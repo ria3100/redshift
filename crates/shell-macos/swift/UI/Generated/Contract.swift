@@ -243,13 +243,15 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var defaultAgent: String
     public var autoPush: Bool
     public var autoResume: Bool
+    public var clearsWorktrees: Bool
     public var guides: String?
 
-    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, guides: String?) {
+    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, guides: String?) {
         self.agents = agents
         self.defaultAgent = defaultAgent
         self.autoPush = autoPush
         self.autoResume = autoResume
+        self.clearsWorktrees = clearsWorktrees
         self.guides = guides
     }
 }
@@ -375,6 +377,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var canWatch: UInt32?
     public var offersWatch: Bool
     public var archived: Bool
+    public var worktreeNote: String?
     public var snoozedUntil: Double?
     public var merged: UInt32?
     public var operations: [OperationItem]
@@ -383,7 +386,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var usage: UsageItem?
     public var limit: LimitItem?
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?) {
         self.id = id
         self.title = title
         self.project = project
@@ -410,6 +413,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.canWatch = canWatch
         self.offersWatch = offersWatch
         self.archived = archived
+        self.worktreeNote = worktreeNote
         self.snoozedUntil = snoozedUntil
         self.merged = merged
         self.operations = operations
@@ -2697,6 +2701,7 @@ nonisolated public enum ChangesState: Codable, Hashable, Sendable {
     case ready
     case noRepository
     case noBase
+    case cleared
     case failed(text: String)
 
     private enum CodingKeys: String, CodingKey {
@@ -2716,6 +2721,8 @@ nonisolated public enum ChangesState: Codable, Hashable, Sendable {
             self = .noRepository
         case "noBase":
             self = .noBase
+        case "cleared":
+            self = .cleared
         case "failed":
             self = .failed(text: try container.decode(String.self, forKey: .text))
         case let other:
@@ -2736,6 +2743,8 @@ nonisolated public enum ChangesState: Codable, Hashable, Sendable {
             try container.encode("noRepository", forKey: .type)
         case .noBase:
             try container.encode("noBase", forKey: .type)
+        case .cleared:
+            try container.encode("cleared", forKey: .type)
         case let .failed(text):
             try container.encode("failed", forKey: .type)
             try container.encode(text, forKey: .text)
@@ -2879,6 +2888,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setDefaultAgent(agent: String)
     case setAutoPushByDefault(on: Bool)
     case setAutoResume(on: Bool)
+    case setClearsWorktrees(on: Bool)
     case resumeAfterLimit(session: String)
     case cancelResume(session: String)
     case readUsage
@@ -3088,6 +3098,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setAutoPushByDefault(on: try container.decode(Bool.self, forKey: .on))
         case "setAutoResume":
             self = .setAutoResume(on: try container.decode(Bool.self, forKey: .on))
+        case "setClearsWorktrees":
+            self = .setClearsWorktrees(on: try container.decode(Bool.self, forKey: .on))
         case "resumeAfterLimit":
             self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
         case "cancelResume":
@@ -3472,6 +3484,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case let .setAutoResume(on):
             try container.encode("setAutoResume", forKey: .type)
+            try container.encode(on, forKey: .on)
+        case let .setClearsWorktrees(on):
+            try container.encode("setClearsWorktrees", forKey: .type)
             try container.encode(on, forKey: .on)
         case let .resumeAfterLimit(session):
             try container.encode("resumeAfterLimit", forKey: .type)

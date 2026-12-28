@@ -293,7 +293,7 @@ impl Workspace {
     /// All of the folder that the session may change, if there is one already.
     pub fn ground_of<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
         match &session.place {
-            Place::NewWorktree => None,
+            Place::NewWorktree | Place::Cleared(_) => None,
             Place::Worktree(worktree) => Some(&worktree.root),
             Place::Folder => self.folder_of(session),
         }
@@ -485,7 +485,7 @@ mod tests {
             mentions: Vec::new(),
             attachments: Vec::new(),
         });
-        session.archive();
+        session.archive(0);
         session.stop_halfway(Halfway::Begun);
         assert!(!session.archived && session.queue.is_on_hold());
         assert!(!session.can_be_archived(Activity::Idle));

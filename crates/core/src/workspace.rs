@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentId;
 use crate::bot::Skill;
+use crate::clearing::{Cleared, Hindered};
 use crate::id::new_id;
 use crate::limit::{Limit, Stage};
 use crate::operation::Operation;
@@ -76,6 +77,15 @@ pub enum Place {
     /// A worktree of its own, made at the first message if the project is in a repository.
     NewWorktree,
     Worktree(Worktree),
+    /// It had a worktree, and gets that back when it goes on.
+    Cleared(Cleared),
+}
+
+impl Place {
+    /// The user can still choose another.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Folder | Self::NewWorktree)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +200,16 @@ pub struct Session {
     /// The app ended while a schedule's run went on there, and the user has not looked since.
     pub cut_off: bool,
     pub archived: bool,
+    /// Seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<i64>,
+    /// The project's setup command has to run in its worktree before the agent goes on, as that was
+    /// cleaned up and then stayed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup_owed: bool,
+    /// What kept its worktree the last time that was to be deleted by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hindered: Option<Hindered>,
     /// It was taken out of the archive, so it does not go there by itself again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unarchived: bool,
@@ -338,6 +358,9 @@ impl Session {
             unseen: None,
             cut_off: false,
             archived: false,
+            archived_at: None,
+            setup_owed: false,
+            hindered: None,
             unarchived: false,
             snoozed_until: None,
             returned: false,
@@ -406,11 +429,20 @@ impl Workspace {
         self.sessions.iter_mut().find(|session| session.id == id)
     }
 
-    /// The folder a session works in.
+    /// Where the session's folder is, or was and will be again.
+    pub fn path_of<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
+        match &session.place {
+            Place::Cleared(cleared) => Some(&cleared.worktree.folder),
+            _ => self.folder_of(session),
+        }
+    }
+
+    /// The folder a session works in, unless that was deleted.
     pub fn folder_of<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
         match &session.place {
             Place::Worktree(worktree) => Some(&worktree.folder),
             Place::Folder | Place::NewWorktree => Some(&self.project(&session.project)?.path),
+            Place::Cleared(_) => None,
         }
     }
 

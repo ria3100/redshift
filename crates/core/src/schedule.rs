@@ -1016,7 +1016,7 @@ mod tests {
         workspace.wake(MONDAY, None);
         assert!(!can(&workspace), "back from the snooze, not seen");
         workspace.session_mut(&id).unwrap().settle();
-        workspace.session_mut(&id).unwrap().archive();
+        workspace.session_mut(&id).unwrap().archive(MONDAY);
         assert!(!can(&workspace), "it is there already");
         workspace.session_mut(&id).unwrap().bring_back();
         assert!(!can(&workspace), "taken out");

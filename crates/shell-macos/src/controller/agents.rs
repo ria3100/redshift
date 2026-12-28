@@ -119,6 +119,10 @@ impl State {
                     self.save_settings();
                 }
             }
+            Action::SetClearsWorktrees { on } => {
+                self.agents.settings.keep_worktrees = !on;
+                self.save_settings();
+            }
             Action::SetAutoPushByDefault { on } => {
                 self.agents.settings.auto_push = on;
                 self.save_settings();

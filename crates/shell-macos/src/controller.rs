@@ -11,6 +11,7 @@
 pub(crate) mod agents;
 pub(crate) mod attention;
 pub(crate) mod bots;
+mod clearing;
 pub(crate) mod errand;
 pub(crate) mod limit;
 mod mention;
@@ -140,6 +141,8 @@ pub(crate) struct Live {
     pub(crate) rewind: Option<Rewind>,
     /// A pull request was created that could be watched.
     pub(crate) offers_watch: Option<u32>,
+    /// What is different in the worktree that was made again.
+    pub(crate) note: Option<String>,
     /// The model that the agent says it works with.
     using: Option<String>,
     /// What bots do for the agent.
@@ -261,6 +264,9 @@ struct State {
     clock: u64,
     operations: Operations,
     removals: Vec<Removal>,
+    clearing: Option<clearing::Clearing>,
+    /// When worktrees were last looked for that can be deleted, in seconds since 1970.
+    cleared_at: Option<i64>,
     scheduling: Scheduling,
     screens: Option<Screens>,
     settings: Option<SettingsScreen>,
@@ -346,6 +352,9 @@ pub(crate) fn load() {
         session.limit = session.limit.and_then(Limit::restored);
     }
     let agents = Agents::load(&store);
+    if workspace.date_archived(now()) {
+        report_error("save the workspace", store.save_workspace(&workspace));
+    }
     let scheduling = Scheduling::load(&store, &mut workspace);
     let mut state = State {
         store,
@@ -369,6 +378,8 @@ pub(crate) fn load() {
         clock: 0,
         operations: Operations::default(),
         removals: Vec::new(),
+        clearing: None,
+        cleared_at: None,
         scheduling,
         screens: None,
         settings: None,
@@ -386,6 +397,7 @@ pub(crate) fn load() {
     watch::start();
     schedule::start();
     schedule::tell_if_lost();
+    clearing::start();
 }
 
 /// Keeps looking at the selected session's pull request while it is open and the app is in front.
@@ -633,7 +645,7 @@ pub(crate) fn can_take(session: &str, step: Step) -> bool {
         let has_folder = state
             .workspace
             .session(session)
-            .is_some_and(|entry| entry.place != Place::NewWorktree);
+            .is_some_and(|entry| !matches!(entry.place, Place::NewWorktree | Place::Cleared(_)));
         state.lives.get(session).is_some_and(|live| {
             has_folder
                 && live
@@ -785,7 +797,7 @@ fn choose_folder() -> Option<PathBuf> {
 fn worktree_of(place: &Place) -> Option<Worktree> {
     match place {
         Place::Worktree(worktree) => Some(worktree.clone()),
-        Place::Folder | Place::NewWorktree => None,
+        Place::Folder | Place::NewWorktree | Place::Cleared(_) => None,
     }
 }
 
@@ -926,7 +938,8 @@ impl State {
             action @ (Action::SetAgent { .. }
             | Action::CheckAgent { .. }
             | Action::SetDefaultAgent { .. }
-            | Action::SetAutoPushByDefault { .. }) => self.perform_agents(action),
+            | Action::SetAutoPushByDefault { .. }
+            | Action::SetClearsWorktrees { .. }) => self.perform_agents(action),
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),
@@ -984,7 +997,7 @@ impl State {
             Action::SetPlace { session, in_folder } => {
                 if let Some(session) = self.workspace.session_mut(&session)
                     && !session.started
-                    && !matches!(session.place, Place::Worktree(_))
+                    && session.place.is_open()
                 {
                     session.place = place(in_folder);
                 }
@@ -1810,8 +1823,10 @@ impl State {
 
     fn preparation(&mut self, session: &str) -> std::io::Result<Preparation> {
         let gone = || std::io::Error::other("the session is gone");
-        let is_new = |entry: &Session| entry.place == Place::NewWorktree;
-        let port = if self.workspace.session(session).is_some_and(is_new) {
+        let sets_up = |entry: &Session| {
+            entry.setup_owed || matches!(entry.place, Place::NewWorktree | Place::Cleared(_))
+        };
+        let port = if self.workspace.session(session).is_some_and(sets_up) {
             self.port(session)
         } else {
             None
@@ -1830,13 +1845,19 @@ impl State {
             owns_folder: matches!(entry.place, Place::Worktree(_)),
             project: project.path.clone(),
             project_name: project.name.clone(),
-            folder: self
-                .workspace
-                .folder_of(entry)
-                .ok_or_else(gone)?
+            folder: (self.workspace.folder_of(entry))
+                .unwrap_or(&project.path)
                 .to_path_buf(),
             is_scheduled: entry.schedule.is_some(),
             worktree_for: first.filter(|_| entry.place == Place::NewWorktree),
+            setup_owed: entry.setup_owed,
+            reserved: (self.workspace.cleared())
+                .map(|cleared| cleared.worktree.root.clone())
+                .collect(),
+            again: match &entry.place {
+                Place::Cleared(cleared) => Some(cleared.clone()),
+                _ => None,
+            },
             setup: project.setup.clone(),
             port,
             log: self.store.log_file(Whose::Session(session))?,
@@ -1859,12 +1880,21 @@ impl State {
         });
         let (Some(live), Some(entry)) = (live, self.workspace.session_mut(session)) else {
             // Stopped or deleted meanwhile; no agent has been in the new worktree.
-            if let Some(worktree) = prepared.place.as_ref().and_then(worktree_of) {
+            if let Some(entry) = self.workspace.session_mut(session)
+                && matches!(entry.place, Place::Cleared(_))
+            {
+                if let Some(place) = prepared.place {
+                    entry.place = place;
+                    self.save_workspace();
+                }
+            } else if let Some(worktree) = prepared.place.as_ref().and_then(worktree_of) {
                 work::remove(project, worktree, true, |_, _| {});
             }
             return;
         };
         live.preparing = None;
+        entry.setup_owed = false;
+        live.note = prepared.note;
         live.before = prepared.before;
         let waiting = std::mem::take(&mut live.waiting);
         if prepared.problem.is_some() {
@@ -2344,6 +2374,11 @@ impl State {
             self.changes.stale = true;
             return;
         }
+        if self.is_cleared(&session) && !matches!(self.changes.scope, ChangesScope::Turn { .. }) {
+            self.changes.clear(Some(session), ChangesState::Cleared);
+            self.changes_differ = true;
+            return;
+        }
         let Some((folder, compare)) = self.compare(&session) else {
             self.changes.clear(Some(session), ChangesState::Loading);
             return;
@@ -2380,7 +2415,12 @@ impl State {
                 Compare::Turn { before, after }
             }
         };
-        Some((self.workspace.folder_of(entry)?.to_path_buf(), compare))
+        // Git keeps what a turn changed without the worktree too.
+        let folder = match entry.place {
+            Place::Cleared(_) => &self.workspace.project(&entry.project)?.path,
+            _ => self.workspace.folder_of(entry)?,
+        };
+        Some((folder.to_path_buf(), compare))
     }
 
     fn changes_read(&mut self, read: &(String, ChangesScope), loaded: Loaded) {

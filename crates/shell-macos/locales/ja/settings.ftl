@@ -13,3 +13,6 @@ settings-auto-push-detail = これから始める見守りで、エージェン�
 settings-limit = 利用上限
 settings-auto-resume = 上限のリセット後に自動で再開する
 settings-auto-resume-detail = これから上限に達したセッションの続きを、リセット後に始めます。Mac がスリープしておらず、Redshift が開いている必要があります。
+settings-worktrees = Worktree
+settings-clears-worktrees = 古い worktree を自動で削除
+settings-clears-worktrees-detail = 片付けてから 14 日後（予定のセッションで変更がなければ 1 日後）に、Git が無視するファイルごと削除します。会話とコミットは残り、続きを送ると作り直します。コミットしていない変更があるものは削除しません。

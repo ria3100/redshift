@@ -1012,7 +1012,7 @@ mod tests {
         assert_eq!(wait(session, halfway, &here, None), Some(Wait::Halfway));
         session.snoozed_until = Some(9);
         assert_eq!(wait(session, idle, &here, None), Some(Wait::Snoozed));
-        session.archive();
+        session.archive(0);
         assert_eq!(wait(session, idle, &here, None), Some(Wait::Archived));
     }
 
@@ -1030,7 +1030,7 @@ mod tests {
             session.end_turn(Some(Outcome::Done), false),
             Some(Alert::Done)
         );
-        session.archive();
+        session.archive(0);
         assert_eq!(session.status(Activity::Idle), Status::Idle);
     }
 

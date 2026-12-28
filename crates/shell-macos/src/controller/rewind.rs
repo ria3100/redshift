@@ -74,6 +74,7 @@ pub(crate) fn can_undo(session: &str) -> bool {
     with(|state| {
         let live = state.lives.get(session);
         live.is_some_and(|live| live.rewind.is_some() && live.redo.is_none())
+            && !state.is_cleared(session)
     })
     .unwrap_or_default()
 }
@@ -157,7 +158,10 @@ impl State {
     fn begin_redo(&mut self, session: &str, item: usize) {
         self.open(session);
         let starts_over = |agent: &dyn Agent| agent.abilities().starts_over;
-        if self.is_closed(session) || !self.agent_of(session).is_some_and(starts_over) {
+        if self.is_closed(session)
+            || self.is_cleared(session)
+            || !self.agent_of(session).is_some_and(starts_over)
+        {
             return;
         }
         self.leave_redo(session);
@@ -191,7 +195,7 @@ impl State {
 
     fn begin_undo(&mut self, session: &str) {
         self.open(session);
-        if self.is_rewinding(session) || self.is_removing(session) {
+        if self.is_rewinding(session) || self.is_removing(session) || self.is_cleared(session) {
             return;
         }
         self.leave_redo(session);
@@ -230,7 +234,7 @@ impl State {
             .is_some_and(|entry| matches!(entry.place, Place::Worktree(_)))
     }
 
-    fn around(&self, session: &str) -> Around {
+    pub(super) fn around(&self, session: &str) -> Around {
         let root = self
             .workspace
             .session(session)

@@ -797,6 +797,14 @@ private struct PutAwayNote: View {
     let send: (Action) -> Void
 
     var body: some View {
+        state
+        if let text = session.worktreeNote {
+            note("arrow.triangle.branch", text) {}
+        }
+    }
+
+    @ViewBuilder
+    private var state: some View {
         if session.archived {
             note("archivebox", L10n.attentionArchivedNote) {
                 Button(L10n.attentionUnarchive) { send(.setArchived(session: session.id, on: false)) }

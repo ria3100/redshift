@@ -74,8 +74,9 @@ impl Session {
             && self.halfway.is_none()
     }
 
-    pub fn archive(&mut self) {
+    pub fn archive(&mut self, now: i64) {
         self.archived = true;
+        self.archived_at = Some(now);
         self.limit = None;
         self.snoozed_until = None;
         self.settle();
@@ -84,6 +85,8 @@ impl Session {
     pub fn unarchive(&mut self) {
         self.unarchived |= self.archived;
         self.archived = false;
+        self.archived_at = None;
+        self.hindered = None;
     }
 
     /// Takes it out of the archive and ends its snooze.
@@ -366,7 +369,7 @@ mod tests {
         let session = workspace.session_mut("a").unwrap();
         let failed = session.end_turn(Some(Outcome::Failed), false);
         assert_eq!(failed, Some(Alert::Limit));
-        session.archive();
+        session.archive(0);
         assert_eq!(session.limit, None, "nothing goes on in there");
     }
 
@@ -401,7 +404,7 @@ mod tests {
         assert!(session.can_be_archived(Activity::Idle), "on hold");
         session.unseen = Some(Outcome::Done);
         session.snoozed_until = Some(9);
-        session.archive();
+        session.archive(0);
         assert_eq!(session.status(Activity::Idle), Status::Idle);
         assert_eq!(session.snoozed_until, None);
         assert!(!session.can_be_snoozed(Activity::Idle), "archived");

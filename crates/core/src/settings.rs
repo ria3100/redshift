@@ -19,6 +19,8 @@ pub struct Settings {
     pub auto_push: bool,
     /// Sessions go on by themselves after a usage limit was reset.
     pub auto_resume: bool,
+    /// Worktrees of archived sessions are not deleted by themselves.
+    pub keep_worktrees: bool,
 }
 
 impl Settings {

@@ -82,7 +82,7 @@ impl State {
                     if !on {
                         session.bring_back();
                     } else if session.can_be_archived(activity) {
-                        session.archive();
+                        session.archive(now());
                         stops = true;
                     }
                 }

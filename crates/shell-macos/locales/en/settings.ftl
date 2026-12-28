@@ -13,3 +13,6 @@ settings-auto-push-detail = For watches you begin from now on: what the agent co
 settings-limit = Usage Limits
 settings-auto-resume = Resume automatically after a usage limit
 settings-auto-resume-detail = Sessions that reach the limit from now on continue once it is reset. The Mac has to be awake and Redshift open.
+settings-worktrees = Worktrees
+settings-clears-worktrees = Delete old worktrees automatically
+settings-clears-worktrees-detail = Deletes them 14 days after the session was archived (1 day for a scheduled one without changes), with the files Git ignores. The conversation and commits stay, and a new message makes the worktree again. One with uncommitted changes is kept.

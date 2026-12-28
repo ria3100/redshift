@@ -16,12 +16,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use redshift_agent::{Agent, Connection, Event, Output, Start};
+use redshift_core::clearing::Cleared;
 use redshift_core::completion::with_folders;
 use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
 use redshift_core::workspace::{Place, Worktree, title_of};
-use redshift_git::{Left, Made, Repository, branch_name, chance_name, folder_name};
+use redshift_git::{
+    Gone, Left, Made, Repository, Unrestored, branch_name, chance_name, folder_name,
+};
 
 use crate::agent::{explain, host};
 use crate::cocoa::on_main;
@@ -41,7 +44,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// Bytes of the first message that a branch is named by.
 const NAMING_INPUT: usize = 4000;
 
-/// Held while a worktree is added: two sessions that begin together would choose the same name.
+/// Held while a worktree is added: two sessions that begin together would choose the same name, and
+/// one worktree may be made again from two sides.
 static ADDING: Mutex<()> = Mutex::new(());
 
 /// Git for `folder`, if Git is installed. Asks the login shell for its PATH the first time.
@@ -72,6 +76,12 @@ pub(crate) struct Preparation {
     pub(crate) folder: PathBuf,
     /// Make a worktree for a session that begins with this message.
     pub(crate) worktree_for: Option<String>,
+    /// The worktree is there and has to be set up again.
+    pub(crate) setup_owed: bool,
+    /// Folders of worktrees that may be made again.
+    pub(crate) reserved: Vec<PathBuf>,
+    /// Make this worktree again.
+    pub(crate) again: Option<Cleared>,
     /// It works in a worktree or not at all, and no model is asked for names.
     pub(crate) is_scheduled: bool,
     /// The folder is a worktree of the session's own.
@@ -91,6 +101,8 @@ pub(crate) struct Prepared {
     pub(crate) moment: Option<Moment>,
     /// What to call the session.
     pub(crate) title: Option<String>,
+    /// What is different in a worktree that was made again.
+    pub(crate) note: Option<String>,
     /// Why the turn cannot begin.
     pub(crate) problem: Option<String>,
 }
@@ -148,6 +160,13 @@ pub(crate) fn prepare(
 fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
     crate::leftovers::wait();
     let Some(repository) = repository(&preparation.folder) else {
+        if let Some(cleared) = &preparation.again {
+            let reason = tr!("clearing-no-branch", branch = cleared.branch.clone());
+            return Prepared {
+                problem: Some(tr!("clearing-not-made", reason = reason)),
+                ..Prepared::default()
+            };
+        }
         if preparation.is_scheduled {
             return Prepared {
                 problem: Some(tr!("schedules-no-repository")),
@@ -160,8 +179,14 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             ..Prepared::default()
         };
     };
+    if let Some(cleared) = &preparation.again {
+        return make_again(preparation, &repository, cleared, running);
+    }
     let session = &preparation.session;
     let Some(message) = &preparation.worktree_for else {
+        let problem = (preparation.setup_owed)
+            .then(|| set_up(preparation, &preparation.folder, running).err())
+            .flatten();
         let moment = (preparation.owns_folder)
             .then(|| moment(&repository, session))
             .flatten();
@@ -169,6 +194,7 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
         return Prepared {
             before: tree.or_else(|| before(&repository, session)),
             moment,
+            problem,
             ..Prepared::default()
         };
     };
@@ -194,7 +220,7 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
     let parent = crate::profile::worktrees().join(folder_name(&preparation.project_name));
     let made = {
         let _alone = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
-        repository.add_worktree(&parent, &name)
+        repository.add_worktree(&parent, &name, &preparation.reserved)
     };
     let made = match made {
         Ok(made) => made,
@@ -206,20 +232,118 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             };
         }
     };
-    let problem = set_up(preparation, &made.folder, running).err();
-    let moment = moment(&repository.at(&made.folder), session);
+    let worktree = Worktree {
+        root: made.root,
+        folder: made.folder,
+        branch: made.branch,
+        base: made.base,
+        base_branch: made.base_branch,
+    };
+    Prepared {
+        title,
+        ..begin_in(preparation, &repository, worktree, running)
+    }
+}
+
+/// Gets a worktree ready that was just made.
+fn begin_in(
+    preparation: &Preparation,
+    repository: &Repository,
+    worktree: Worktree,
+    running: &Mutex<Running>,
+) -> Prepared {
+    let problem = set_up(preparation, &worktree.folder, running).err();
+    let moment = moment(&repository.at(&worktree.folder), &preparation.session);
     Prepared {
         before: moment.as_ref().map(|moment| moment.tree.clone()),
         moment,
-        place: Some(Place::Worktree(Worktree {
-            root: made.root,
-            folder: made.folder,
-            branch: made.branch,
-            base: made.base,
-            base_branch: made.base_branch,
-        })),
-        title,
+        place: Some(Place::Worktree(worktree)),
         problem,
+        ..Prepared::default()
+    }
+}
+
+fn make_again(
+    preparation: &Preparation,
+    repository: &Repository,
+    cleared: &Cleared,
+    running: &Mutex<Running>,
+) -> Prepared {
+    match bring_back(repository, cleared) {
+        Ok(head) => Prepared {
+            note: (head != cleared.head)
+                .then(|| tr!("clearing-moved", branch = cleared.branch.clone())),
+            ..begin_in(preparation, repository, cleared.worktree.clone(), running)
+        },
+        Err(reason) => Prepared {
+            problem: Some(tr!("clearing-not-made", reason = reason)),
+            ..Prepared::default()
+        },
+    }
+}
+
+/// Makes a worktree again that was deleted by itself, or puts it right if its deletion was cut
+/// off. Returns the commit it is at, or why it is not there.
+pub(crate) fn bring_back(repository: &Repository, cleared: &Cleared) -> Result<String, String> {
+    let worktree = &cleared.worktree;
+    let branch = Gone {
+        name: &cleared.branch,
+        head: cleared.is_unused().then_some(&*cleared.head),
+        is_deleted: cleared.without_branch,
+    };
+    let _alone = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
+    let restored = repository.restore_worktree(&worktree.root, &branch);
+    let folder = |path: &Path| visible(&path.display().to_string()).into_owned();
+    let name = || cleared.branch.clone();
+    let head = restored.map_err(|problem| match problem {
+        Unrestored::FolderTaken => tr!("clearing-folder-taken", folder = folder(&worktree.root)),
+        Unrestored::NoBranch => tr!("clearing-no-branch", branch = name()),
+        Unrestored::OtherBranch => tr!("clearing-other-branch", branch = name()),
+        Unrestored::Git(error) => visible(&error.to_string()).into_owned(),
+    })?;
+    if worktree.folder.is_dir() {
+        return Ok(head);
+    }
+    if let Err(error) = repository.clear_worktree(&worktree.root, false) {
+        eprintln!("redshift: could not remove a worktree: {error}");
+    }
+    Err(tr!("clearing-no-folder", folder = folder(&worktree.folder)))
+}
+
+/// Deletes the worktree, and its branch if nothing came of that and `drops_branch`. Fails with the
+/// worktree still there. Returns whether the branch is gone.
+pub(crate) fn clear(
+    repository: &Repository,
+    cleared: &Cleared,
+    drops_branch: bool,
+) -> std::io::Result<bool> {
+    let root = &cleared.worktree.root;
+    if let Err(error) = repository.clear_worktree(root, false)
+        && root.exists()
+    {
+        return Err(error);
+    }
+    leave_parent(root);
+    if !drops_branch || !cleared.is_unused() {
+        return Ok(false);
+    }
+    let gone = repository.delete_unused_branch(&cleared.branch, &cleared.head);
+    Ok(gone.unwrap_or_else(|error| {
+        eprintln!("redshift: could not delete a branch: {error}");
+        false
+    }))
+}
+
+/// Whether the worktree is still one with `branch`.
+pub(crate) fn is_worktree(worktree: &Worktree, branch: &str) -> bool {
+    repository(&worktree.root).is_some_and(|there| there.branch().as_deref() == Some(branch))
+        && worktree.root.join(".git").exists()
+}
+
+/// Removes the folder of the project's worktrees once nothing is left in it.
+fn leave_parent(root: &Path) {
+    if let Some(parent) = root.parent() {
+        let _ = std::fs::remove_dir(parent);
     }
 }
 
@@ -537,7 +661,7 @@ pub(crate) struct Kept {
     /// `None` if that cannot be told, as when it is gone.
     pub(crate) left: Option<Left>,
     /// All of it, to tell whether something changed.
-    moment: Option<Moment>,
+    pub(crate) moment: Option<Moment>,
 }
 
 pub(crate) fn inspect(worktree: Worktree) -> Kept {
@@ -571,12 +695,7 @@ pub(crate) fn remove(
         let removed =
             repository.remove_worktree(&worktree.root, &worktree.branch, &worktree.base, discard);
         match removed {
-            // Nothing else of the project's worktrees is left in it.
-            Ok(()) => {
-                if let Some(parent) = worktree.root.parent() {
-                    let _ = std::fs::remove_dir(parent);
-                }
-            }
+            Ok(()) => leave_parent(&worktree.root),
             Err(error) => on_main(move || kept(worktree.root, error.to_string())),
         }
     });

@@ -13,6 +13,7 @@ mod rewind;
 pub use diff::{Change, DiffLine, FileDiff, Hunk, LineKind};
 pub use name::{branch_name, chance_name, folder_name};
 pub use repository::{
-    Destination, Known, Left, Made, NewWorktree, Publication, PullBranch, Repository, Start, Stats,
+    Destination, Gone, Known, Left, Made, NewWorktree, Publication, PullBranch, Repository, Start,
+    Stats, Unrestored,
 };
 pub use rewind::{Altered, Failure, Look, Moment, Moved, Pushed, Reach};

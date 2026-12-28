@@ -61,7 +61,11 @@ impl State {
         self.removing_since(session).is_some()
     }
 
+    /// Since when the session, or only its worktree, is being deleted.
     pub(super) fn removing_since(&self, session: &str) -> Option<i64> {
+        if let Some(since) = self.clearing_since(session) {
+            return Some(since);
+        }
         let project = self.workspace.session(session).map(|entry| &entry.project);
         let removal = self
             .removals

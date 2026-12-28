@@ -320,6 +320,8 @@ struct ChangesScreen: View {
             EmptyState(L10n.changesNoRepositoryTitle, symbol: "plus.forwardslash.minus", message: L10n.changesNoRepositoryMessage)
         case .noBase:
             EmptyState(L10n.changesNoBaseTitle, symbol: "arrow.triangle.branch", message: L10n.changesNoBaseMessage)
+        case .cleared:
+            EmptyState(L10n.clearingChangesTitle, symbol: "archivebox", message: L10n.clearingChangesMessage)
         case let .failed(text):
             EmptyState(L10n.changesFailed, symbol: "exclamationmark.triangle", message: text)
         case .ready:

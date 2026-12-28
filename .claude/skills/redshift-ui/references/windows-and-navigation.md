@@ -171,7 +171,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - "Next → ⌘J" over the composer appears while other sessions need attention.
 - One line over the composer says that the session is archived or snoozed, with a button that ends it, or that its pull
   request is merged, with Archive and a cross that keeps it in the list for good, or that one was just created,
-  with Watch and a cross that declines.
+  with Watch and a cross that declines. A second line with the branch symbol says that the session's old worktree was deleted
+  and comes back with a message, why one was kept, or that its branch has changed since. No button is needed for any of them.
 
 ## 4. Changes (`Changes.swift`)
 
@@ -203,8 +204,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 
-- A window of its own (⌘,), 560pt wide and high at first, with one page of four `FormSection`s: the agents, the agent of
-  new projects, whether sessions resume after a usage limit, and whether new watches push by themselves. Every change applies at once.
+- A window of its own (⌘,), 560pt wide and high at first, with one page of five `FormSection`s: the agents, the agent of
+  new projects, whether sessions resume after a usage limit, whether new watches push by themselves, and whether old worktrees are deleted. Every change applies at once.
 - **An agent** (`AgentRow`) has a symbol and a word for its state (never the color alone), its version, and a button that checks
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.

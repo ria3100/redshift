@@ -105,6 +105,8 @@ struct Examined {
     has_folder: bool,
     has_commit: bool,
     bot: Result<Read, String>,
+    /// How many worktrees of the schedule are there.
+    worktrees: usize,
 }
 
 /// What can be chosen in a project.
@@ -426,9 +428,15 @@ impl State {
         if cause.is_some() {
             self.scheduling.begins.insert(id.to_owned());
         }
+        let worktrees = self.workspace.worktrees_of(id);
+        let worktrees: Vec<_> = worktrees
+            .filter_map(|session| worktree_of(&session.place))
+            .collect();
         let id = id.to_owned();
         spawn(move || {
+            let there = worktrees.iter().filter(|worktree| worktree.root.is_dir());
             let examined = Examined {
+                worktrees: there.count(),
                 has_folder: folder.is_dir(),
                 has_commit: work::repository(&folder)
                     .is_some_and(|repository| repository.has_commit()),
@@ -510,8 +518,7 @@ impl State {
             }
             Mode::Ask | Mode::AcceptEdits | Mode::Auto => {}
         }
-        let worktrees = self.workspace.worktrees_of(&schedule.id).count();
-        (worktrees >= MOST_WORKTREES).then_some(Obstacle::TooManyWorktrees)
+        (examined.worktrees >= MOST_WORKTREES).then_some(Obstacle::TooManyWorktrees)
     }
 
     /// What the user has to do before the agent can be used.
@@ -635,7 +642,7 @@ impl State {
             if session.is_some_and(|session| self.can_put_away(session))
                 && let Some(session) = self.workspace.session_mut(id)
             {
-                session.archive();
+                session.archive(now());
             }
         }
         self.save_workspace();

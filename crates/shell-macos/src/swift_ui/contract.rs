@@ -381,6 +381,8 @@ contract! {
         auto_push: bool,
         /// Sessions go on by themselves after a usage limit.
         auto_resume: bool,
+        /// Worktrees of archived sessions are deleted after a while.
+        clears_worktrees: bool,
         /// The agent whose steps are shown at once.
         guides: Option<String>,
     }
@@ -479,6 +481,8 @@ contract! {
         /// It was just created.
         offers_watch: bool,
         archived: bool,
+        /// That its worktree was deleted, or why it was not.
+        worktree_note: Option<String>,
         /// Seconds since 1970.
         snoozed_until: Option<f64>,
         /// The merged pull request that is a reason to archive the session.
@@ -1140,7 +1144,16 @@ contract! {
         Turn { id: u32 },
     }
 
-    enum ChangesState { NoSession, Loading, Ready, NoRepository, NoBase, Failed { text: String } }
+    enum ChangesState {
+        NoSession,
+        Loading,
+        Ready,
+        NoRepository,
+        NoBase,
+        /// The session's worktree was deleted.
+        Cleared,
+        Failed { text: String },
+    }
 
     enum Decision { Allow, AllowForSession, Deny }
 
@@ -1293,6 +1306,7 @@ contract! {
         SetDefaultAgent { agent: String },
         SetAutoPushByDefault { on: bool },
         SetAutoResume { on: bool },
+        SetClearsWorktrees { on: bool },
         /// Lets the session go on once its usage limit is reset, or now if it was.
         ResumeAfterLimit { session: String },
         CancelResume { session: String },

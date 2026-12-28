@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use redshift_agent::{Agent, Approval, Command, Inquiry, Offers, Scope, Standing};
 use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
+use redshift_core::clearing::Hindrance;
 use redshift_core::completion::rank;
 use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::errand::{self, Errand, Given, Helper, Mention};
@@ -28,6 +29,7 @@ use redshift_git::{Change, FileDiff, LineKind};
 
 use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
+use crate::cocoa::short_time;
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
@@ -171,6 +173,7 @@ pub(crate) fn settings(agents: &Agents) -> SettingsSnapshot {
         default_agent: agents.first().into(),
         auto_push: agents.settings.auto_push,
         auto_resume: agents.settings.auto_resume,
+        clears_worktrees: !agents.settings.keep_worktrees,
         guides: agents.guides.clone().map(String::from),
     }
 }
@@ -256,7 +259,7 @@ pub(crate) fn chat(
         }),
         keep: 0,
         rows: live.map_or_else(Vec::new, |live| {
-            let folder = session.and_then(|session| workspace.folder_of(session));
+            let folder = session.and_then(|session| workspace.path_of(session));
             let agent = session.map(|session| &session.agent);
             let mut rows = rows(&live.exchange, folder, agent);
             offer_redo(&mut rows, session, live);
@@ -292,7 +295,8 @@ pub(crate) fn chat(
             .is_some_and(|redo| redo.runs)
         {
             SessionProgress::Rewinding
-        } else if session.is_some_and(|session| session.place == Place::NewWorktree)
+        } else if session
+            .is_some_and(|session| matches!(session.place, Place::NewWorktree | Place::Cleared(_)))
             && live.is_some_and(Live::prepares)
         {
             SessionProgress::Preparing
@@ -412,7 +416,10 @@ fn change(change: Change) -> FileChange {
 }
 
 fn branch_of(workspace: &Workspace, session: &Session, branches: &Branches) -> Option<String> {
-    branches.get(workspace.folder_of(session)?).cloned()
+    match &session.place {
+        Place::Cleared(cleared) => Some(cleared.branch.clone()),
+        _ => branches.get(workspace.folder_of(session)?).cloned(),
+    }
 }
 
 pub(crate) fn changes(
@@ -533,16 +540,16 @@ fn header(
         project: project.name.clone(),
         project_id: project.id.clone(),
         monogram: monogram(&project.name),
-        path: with_tilde(workspace.folder_of(session)?),
+        path: with_tilde(workspace.path_of(session)?),
         branch: branch_of(workspace, session, branches),
         place: match session.place {
             Place::Folder => SessionPlace::Folder,
             Place::NewWorktree => SessionPlace::NewWorktree,
-            Place::Worktree(_) => SessionPlace::Worktree,
+            Place::Worktree(_) | Place::Cleared(_) => SessionPlace::Worktree,
         },
         can_choose_place: !session.started
             && !works
-            && !matches!(session.place, Place::Worktree(_))
+            && session.place.is_open()
             && branches.contains_key(&project.path),
         agent: agent_name(&session.agent),
         agent_id: session.agent.clone().into(),
@@ -580,7 +587,7 @@ fn header(
             })
             .collect(),
         publish: live
-            .filter(|_| session.place != Place::NewWorktree)
+            .filter(|_| !matches!(session.place, Place::NewWorktree | Place::Cleared(_)))
             .and_then(|live| publish_item(&live.publish)),
         watch: None,
         can_watch: live
@@ -589,6 +596,7 @@ fn header(
         offers_watch: live.is_some_and(|live| live.offers_watch.is_some())
             && !session.watch.as_ref().is_some_and(Watch::is_on),
         archived: session.archived,
+        worktree_note: worktree_note(session, live),
         snoozed_until: session.snoozed_until.map(seconds),
         merged: live
             .filter(|live| session.can_be_archived(live.activity()))
@@ -602,6 +610,23 @@ fn header(
         stops: Vec::new(),
         usage: None,
         limit: None,
+    })
+}
+
+/// What the user should know about the session's worktree.
+fn worktree_note(session: &Session, live: Option<&Live>) -> Option<String> {
+    if let Place::Cleared(cleared) = &session.place {
+        let is_made = live.is_some_and(Live::prepares);
+        return (!is_made).then(|| tr!("clearing-done", time = short_time(cleared.at)));
+    }
+    if let Some(note) = live.and_then(|live| live.note.clone()) {
+        return Some(note);
+    }
+    Some(match session.hindered.as_ref()?.why {
+        Hindrance::CleanupFailed => tr!("clearing-cleanup-failed"),
+        Hindrance::CleanupTookLong => tr!("clearing-cleanup-long"),
+        Hindrance::CleanupChanged => tr!("clearing-cleanup-changed"),
+        Hindrance::Refused => tr!("clearing-refused"),
     })
 }
 

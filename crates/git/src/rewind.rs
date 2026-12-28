@@ -12,10 +12,10 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 
 use crate::Change;
-use crate::repository::{Destination, Repository, Scratch, outcome};
+use crate::repository::{Destination, Repository, Scratch, feed, outcome};
 
 /// Has the files that say what Git ignores in a folder.
 const IGNORE_FILE: &str = ".gitignore";
@@ -555,19 +555,9 @@ impl Repository {
     }
 
     fn fed(&self, args: &[&str], input: &str) -> io::Result<String> {
-        let mut child = self
-            .command()
-            .args(ALONE)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            // Git may end before it has read all; it then says why.
-            let _ = stdin.write_all(input.as_bytes());
-        }
-        let output = outcome(child.wait_with_output()?)?;
+        let mut command = self.command();
+        command.args(ALONE).args(args);
+        let output = feed(command, input.as_bytes())?;
         Ok(String::from_utf8_lossy(&output).trim().to_owned())
     }
 
@@ -1177,7 +1167,7 @@ mod tests {
         let Fixture {
             repository, parent, ..
         } = &fixture();
-        let made = repository.add_worktree(parent, "work").unwrap();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
         let work = repository.at(&made.folder);
         work.write("b.txt", "then\n");
         let before = work.moment().unwrap();
