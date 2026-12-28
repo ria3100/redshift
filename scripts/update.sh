@@ -14,7 +14,7 @@
 # an agent in Redshift.
 #
 # REDSHIFT_UPDATE_TEST=<folder> tries it with a test build (<ID>.test), and with the app, the one kept
-# and the data in that folder.
+# and the data in that folder. Other test builds that run are left alone.
 set -euo pipefail
 
 # Build output beyond this is deleted, the largest part first.
@@ -70,8 +70,18 @@ check_ours() {
     [[ ! -L "$1" && "$(id_of "$1")" == "$bundle_id" ]] || fail "$1 is not $name ($bundle_id); nothing was changed."
 }
 
-# The process ID and the path of each running Redshift.
+# The process ID and the path of each running Redshift; in a trial, only of its own app. macOS lists an
+# app for up to half a minute after it has ended.
 running() {
+    local pid path
+    while IFS=$'\t' read -r pid path; do
+        [[ -n "$pid" ]] && is_running "$pid" || continue
+        [[ -z "${REDSHIFT_UPDATE_TEST:-}" || "$path" == "$installed" ]] || continue
+        printf '%s\t%s\n' "$pid" "$path"
+    done < <(listed)
+}
+
+listed() {
     osascript -l JavaScript - "$bundle_id" <<'JS'
 ObjC.import("AppKit");
 function run([id]) {
@@ -256,18 +266,20 @@ work() {
     apps="$(running)"
     [[ "$(grep -c . <<<"$apps" || true)" -le 1 ]] || fail "more than one $name is running; quit all but one:
 $apps"
+    if [[ -n "$apps" ]]; then
+        IFS=$'\t' read -r pid path <<<"$apps"
+        # It uses the same data, so the two must not run at once.
+        [[ "$path" == "$installed" ]] || fail "$name is running from $path; quit it first."
+    fi
     # Building takes a while, so look again.
     check_ours "$installed"
     is_running "$caller" || fail "what started the update has ended; the app was not replaced."
     trap '' TERM INT HUP
-    if [[ -n "$apps" ]]; then
-        IFS=$'\t' read -r pid path <<<"$apps"
-        quit "$pid" "$path"
-    fi
+    [[ -z "$pid" ]] || quit "$pid" "$installed"
 
     say "Replacing $installed…"
     if ! swap; then
-        [[ -z "$pid" ]] || launch "$path" || true
+        [[ -z "$pid" ]] || launch "$installed" || true
         fail "the app could not be replaced; the one from before is in its place."
     fi
     if ! launch "$installed"; then
@@ -277,7 +289,7 @@ $apps"
         else
             rm -rf "$installed"
         fi
-        [[ -z "$pid" ]] || launch "$path" || true
+        [[ -z "$pid" ]] || launch "$installed" || true
         fail "the new app did not start; the one from before is in its place."
     fi
 
