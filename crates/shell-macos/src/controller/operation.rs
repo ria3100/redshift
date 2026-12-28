@@ -341,8 +341,8 @@ impl State {
     }
 
     pub(super) fn start_cleanup(&mut self, session: &str) -> Option<String> {
-        let project = &self.workspace.session(session)?.project;
-        let command = self.workspace.project(project)?.cleanup.clone();
+        let command = self.workspace.begin_cleanup(session)?;
+        self.save_workspace();
         let operation = Operation {
             id: String::new(),
             name: tr!("operation-cleanup"),

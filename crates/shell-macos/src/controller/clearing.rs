@@ -162,9 +162,6 @@ fn clean_up() {
         if state.workspace.project(project)?.cleanup.is_empty() {
             return Some(None);
         }
-        // Whatever comes of it: a worktree that stays is not ready any more.
-        state.workspace.session_mut(&session)?.setup_owed = true;
-        state.save_workspace();
         let run = state.start_cleanup(&session)?;
         state.clearing.as_mut()?.cleanup = Some(run.clone());
         Some(Some(run))

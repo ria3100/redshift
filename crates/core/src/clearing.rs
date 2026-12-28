@@ -98,6 +98,18 @@ impl Session {
 }
 
 impl Workspace {
+    /// The command that cleans up the session's worktree, to be run now. Whatever comes of it, a
+    /// worktree that stays has to be set up again. `None` if the project has no such command.
+    pub fn begin_cleanup(&mut self, session: &str) -> Option<String> {
+        let project = &self.session(session)?.project;
+        let command = self.project(project)?.cleanup.clone();
+        if command.is_empty() {
+            return None;
+        }
+        self.session_mut(session)?.setup_owed = true;
+        Some(command)
+    }
+
     /// The worktrees that were deleted and may be made again.
     pub fn cleared(&self) -> impl Iterator<Item = &Cleared> {
         self.sessions
@@ -242,6 +254,19 @@ mod tests {
         );
         workspace.sessions[0].bring_back();
         assert_eq!(workspace.sessions[0].hindered, None);
+    }
+
+    #[test]
+    fn a_worktree_that_was_cleaned_up_is_set_up_again() {
+        let mut workspace = workspace();
+        let id = workspace.sessions[0].id.clone();
+        assert_eq!(workspace.begin_cleanup(&id), None);
+        assert!(!workspace.sessions[0].setup_owed, "nothing was run");
+        "make clean".clone_into(&mut workspace.projects[0].cleanup);
+        assert_eq!(workspace.begin_cleanup(&id).as_deref(), Some("make clean"));
+        let saved = serde_json::to_string(&workspace).unwrap();
+        let read: Workspace = serde_json::from_str(&saved).unwrap();
+        assert!(read.sessions[0].setup_owed, "also after a restart");
     }
 
     #[test]
