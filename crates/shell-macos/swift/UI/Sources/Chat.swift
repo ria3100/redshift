@@ -124,6 +124,8 @@ extension AppReason {
         case .watch: L10n.watchRow
         case .limit: L10n.limitRowResumed
         case .schedule: L10n.schedulesRow
+        case .workers: L10n.delegationReported
+        case .errand: L10n.delegationMore
         }
     }
 
@@ -132,6 +134,8 @@ extension AppReason {
         case .watch: "eye"
         case .limit: "play.circle"
         case .schedule: "clock"
+        case .workers: "tray.and.arrow.down"
+        case .errand: "arrow.turn.down.right"
         }
     }
 }
@@ -539,7 +543,7 @@ private struct Conversation: View {
                         }
                     }
                     ForEach(snapshot.inquiries, id: \.key) { inquiry in
-                        QuestionCard(inquiry: inquiry, agent: inquiry.asker?.bot ?? session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
+                        QuestionCard(inquiry: inquiry, agent: inquiry.asker?.name ?? session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
                             rust.send(.answerQuestions(session: session.id, errand: inquiry.asker?.errand, inquiry: inquiry.id, answers: $0))
                         }
                     }
@@ -608,7 +612,7 @@ struct RowView: View, Equatable {
         case let .work(_, summary, isOpen, entries):
             WorkRow(summary: summary, entries: entries, isOpen: isOpen, model: model, press: press)
         case let .errand(_, errand):
-            ErrandRow(errand: errand, stop: model.stop(.main)) { press(.main) }
+            ErrandRow(errand: errand, model: model, press: press)
         case .interrupted:
             note(actions.errand == nil ? L10n.chatInterrupted : L10n.errandStateStopped, symbol: "stop.circle")
         case let .renewed(_, text, turns):
@@ -881,6 +885,7 @@ extension WorkingRow {
         case .preparing: L10n.chatPreparing(time: time)
         case .rewinding: L10n.rewindRuns
         case .removing: L10n.removalRuns
+        case .workers: L10n.delegationWaits(time: time)
         }
     }
 }
@@ -950,7 +955,7 @@ private struct ApprovalCard: View {
     }
 
     private var title: String {
-        let agent = approval.asker?.bot ?? agent
+        let agent = approval.asker?.name ?? agent
         return switch approval.kind {
         case .command: L10n.approvalCommand(agent: agent)
         case .edit: L10n.approvalEdit(agent: agent)
@@ -1052,6 +1057,12 @@ private struct Composer: View {
             }
             PutAwayNote(session: session) { rust.send($0) }
             if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }
+            if snapshot.asksToGoOn {
+                NoteLine(symbol: "person.2", text: L10n.delegationAsks) {
+                    Button(L10n.delegationEnd) { rust.send(.stop(session: session.id)) }
+                    Button(L10n.delegationContinue) { rust.send(.continueRequest(session: session.id)) }
+                }
+            }
             if session.isLost, snapshot.redo == nil { LostNote(session: session.id) { rust.send($0) } }
             if let unfinished = snapshot.unfinished, snapshot.redo == nil {
                 UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
@@ -1302,6 +1313,7 @@ private struct Composer: View {
             .help(branch)
         }
         if !session.modes.isEmpty { modeMenu(named: named) }
+        if let delegation = session.delegation { delegationMenu(delegation, named: named) }
     }
 
     @ViewBuilder
@@ -1357,6 +1369,30 @@ private struct Composer: View {
         .menuStyle(.bare())
         .fixedSize()
         .help(L10n.modeTitle)
+    }
+
+    private func delegationMenu(_ current: DelegationChoice, named: Bool) -> some View {
+        Menu {
+            Section(L10n.delegationTitle) {
+                ForEach(DelegationChoice.all, id: \.self) { choice in
+                    Toggle(isOn: Binding(get: { current == choice }, set: { _ in rust.send(.setDelegation(session: session.id, delegation: choice)) })) {
+                        Text(choice.title)
+                        Text(choice.detail)
+                    }
+                }
+            }
+            .disabled(!session.canChooseDelegation)
+            if !session.canChooseDelegation { Text(L10n.delegationFixed) }
+        } label: {
+            Label(current.named, systemImage: "person.2")
+                .labelStyle(OptionalTitle(isShown: named))
+                .foregroundStyle(ColorRole.secondaryText)
+        }
+        .menuStyle(.bare())
+        .fixedSize()
+        .help(L10n.delegationTitle)
+        .accessibilityLabel(L10n.delegationTitle)
+        .accessibilityValue(current.title)
     }
 
     /// It is settled with the first message.
@@ -1450,6 +1486,35 @@ private struct Completion: Identifiable {
         if let bot = item.bot?.bot { return bot.symbol }
         if item.insert.hasPrefix("/") { return "command" }
         return item.isFolder ? "folder" : "doc"
+    }
+}
+
+extension DelegationChoice {
+    static let all: [Self] = [.off, .auto, .always]
+
+    var title: String {
+        switch self {
+        case .off: L10n.delegationOff
+        case .auto: L10n.delegationAuto
+        case .always: L10n.delegationAlways
+        }
+    }
+
+    /// Says by itself what it is about.
+    fileprivate var named: String {
+        switch self {
+        case .off: L10n.delegationNamedOff
+        case .auto: L10n.delegationNamedAuto
+        case .always: L10n.delegationNamedAlways
+        }
+    }
+
+    fileprivate var detail: String {
+        switch self {
+        case .off: L10n.delegationOffDetail
+        case .auto: L10n.delegationAutoDetail
+        case .always: L10n.delegationAlwaysDetail
+        }
     }
 }
 

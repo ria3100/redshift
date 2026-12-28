@@ -22,7 +22,7 @@ use redshift_core::workspace::{Outcome, Session};
 use super::bots::Asked;
 use super::errand::{Commission, Talk};
 use super::limit::RESUME;
-use super::{From, Live, Message, State, edits, go_on_soon, now};
+use super::{From, Live, Message, State, edits, go_on_soon, now, with};
 use crate::swift_ui::Action;
 
 /// For the agent.
@@ -58,6 +58,15 @@ impl Live {
         self.request.next(self.doing())
     }
 
+    pub(crate) fn asks_to_go_on(&self) -> bool {
+        self.next() == Next::Asks
+    }
+
+    /// Nothing works that began with the choice there is.
+    pub(crate) fn can_choose_delegation(&self) -> bool {
+        self.next() == Next::Over && !self.errands.is_running()
+    }
+
     fn doing(&self) -> Doing {
         let timeline = &self.exchange.timeline;
         let works =
@@ -72,12 +81,32 @@ impl Live {
 
 /// Whether the session's agent can leave work to workers, and does.
 pub(super) fn delegation_of(agent: &dyn Agent, entry: &Session) -> Delegation {
-    let abilities = agent.abilities();
-    if abilities.tools && abilities.instructions {
+    if can_have_workers(agent) {
         entry.delegation
     } else {
         Delegation::Off
     }
+}
+
+/// The errand of the last worker that works in the session.
+pub(crate) fn last_worker(session: &str) -> Option<String> {
+    let found = with(|state| {
+        let errands = state.lives.get(session)?.exchange.timeline.errands();
+        let mut works = errands
+            .filter(|errand| errand.worker.is_some() && errand.state == errand::State::Running);
+        works.next_back().map(|errand| errand.id.clone())
+    });
+    found.flatten()
+}
+
+pub(crate) fn asks_to_go_on(session: &str) -> bool {
+    let asks = with(|state| state.lives.get(session).is_some_and(Live::asks_to_go_on));
+    asks.unwrap_or_default()
+}
+
+pub(crate) fn can_have_workers(agent: &dyn Agent) -> bool {
+    let abilities = agent.abilities();
+    abilities.tools && abilities.instructions
 }
 
 impl State {
@@ -87,7 +116,10 @@ impl State {
                 session,
                 delegation,
             } => {
-                if let Some(entry) = self.workspace.session_mut(&session) {
+                let live = self.lives.get(&session);
+                if live.is_none_or(Live::can_choose_delegation)
+                    && let Some(entry) = self.workspace.session_mut(&session)
+                {
                     let delegation = delegation.into();
                     entry.delegation_news |= entry.started && entry.delegation != delegation;
                     entry.delegation = delegation;
@@ -97,7 +129,9 @@ impl State {
                 let live = self.lives.get_mut(&session);
                 let found = live.and_then(|live| {
                     let mut errands = live.exchange.timeline.errands();
-                    let errand = errands.find(|known| known.id == errand)?;
+                    let errand = errands
+                        .find(|known| known.id == errand)
+                        .filter(|known| known.state == errand::State::Running)?;
                     let worker = errand.worker.as_ref()?.id.clone();
                     live.request.bar();
                     Some(worker)
@@ -108,7 +142,9 @@ impl State {
                 }
             }
             Action::ContinueRequest { session } => {
-                if let Some(live) = self.lives.get_mut(&session) {
+                if let Some(live) = self.lives.get_mut(&session)
+                    && live.next() == Next::Asks
+                {
                     live.request.go_on();
                     self.settle_request(&session);
                 }

@@ -23,7 +23,7 @@ use objc2_foundation::{
 };
 
 use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
-use crate::controller::{self, attention, limit, lost, operation, rewind, watch};
+use crate::controller::{self, attention, delegation, limit, lost, operation, rewind, watch};
 use crate::publish::Step;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::{SidePanel, SidebarPlace, SnoozeUntil};
@@ -240,6 +240,20 @@ define_class!(
             });
         }
 
+        #[unsafe(method(stopWorker:))]
+        fn stop_worker(&self, _sender: Option<&AnyObject>) {
+            if let Some(session) = controller::selected_session()
+                && let Some(errand) = delegation::last_worker(&session)
+            {
+                controller::perform(Action::StopWorker { session, errand });
+            }
+        }
+
+        #[unsafe(method(continueRequest:))]
+        fn continue_request(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::ContinueRequest { session });
+        }
+
         #[unsafe(method(renewConversation:))]
         fn renew_conversation(&self, _sender: Option<&AnyObject>) {
             on_selected(|session| Action::RenewConversation { session });
@@ -431,6 +445,11 @@ define_class!(
                     tr!("limit-menu")
                 }));
                 booked.is_some()
+            } else if action == Some(sel!(stopWorker:)) {
+                let worker = selected.as_deref().and_then(delegation::last_worker);
+                worker.is_some()
+            } else if action == Some(sel!(continueRequest:)) {
+                selected.as_deref().is_some_and(delegation::asks_to_go_on)
             } else if action == Some(sel!(renewConversation:)) {
                 selected.as_deref().is_some_and(lost::is_lost)
             } else if action == Some(sel!(undoStartingOver:)) {

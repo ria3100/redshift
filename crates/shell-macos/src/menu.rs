@@ -178,6 +178,8 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
         &[
             item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
             item(&tr!("menu-stop"), sel!(stopSession:), "."),
+            item(&tr!("delegation-stop-menu"), sel!(stopWorker:), ""),
+            item(&tr!("delegation-continue-menu"), sel!(continueRequest:), ""),
             item(&tr!("menu-resume-queue"), sel!(resumeQueue:), ""),
             item(&tr!("limit-menu"), sel!(resumeAfterLimit:), ""),
             item(&tr!("lost-renew"), sel!(renewConversation:), ""),

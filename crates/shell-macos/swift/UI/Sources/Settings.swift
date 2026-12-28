@@ -34,6 +34,27 @@ struct SettingsScreen: View {
                         .fixedSize()
                     }
                 }
+                FormSection(L10n.delegationTitle) {
+                    SettingsRow(L10n.settingsDelegation, description: L10n.settingsDelegationDetail) {
+                        Picker(L10n.settingsDelegation, selection: delegation) {
+                            ForEach(DelegationChoice.all, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .fixedSize()
+                    }
+                    ForEach(snapshot.workerModels, id: \.agent) { worker in
+                        let title = L10n.settingsWorkerModel(agent: worker.name)
+                        SettingsRow(title, description: L10n.settingsWorkerModelDetail) {
+                            Picker(title, selection: model(of: worker)) {
+                                Text(L10n.settingsWorkerModelSame).tag(String?.none)
+                                ForEach(worker.models, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+                                if let chosen = worker.model, !worker.models.contains(where: { $0.id == chosen }) {
+                                    Text(verbatim: chosen).tag(String?.some(chosen))
+                                }
+                            }
+                            .fixedSize()
+                        }
+                    }
+                }
                 FormSection(L10n.settingsLimit) {
                     SettingsRow(L10n.settingsAutoResume, description: L10n.settingsAutoResumeDetail) {
                         Toggle(L10n.settingsAutoResume, isOn: autoResume).formSwitch()
@@ -59,6 +80,14 @@ struct SettingsScreen: View {
 
     private var defaultAgent: Binding<String> {
         Binding { model.snapshot.defaultAgent } set: { rust.send(.setDefaultAgent(agent: $0)) }
+    }
+
+    private var delegation: Binding<DelegationChoice> {
+        Binding { model.snapshot.delegation } set: { rust.send(.setDefaultDelegation(delegation: $0)) }
+    }
+
+    private func model(of worker: WorkerModel) -> Binding<String?> {
+        Binding { worker.model } set: { rust.send(.setWorkerModel(agent: worker.agent, model: $0)) }
     }
 
     private var autoResume: Binding<Bool> {

@@ -12,6 +12,7 @@ errand-stopped = Asked { $bot } · stopped
 errand-failed = Asked { $bot } · failed
 errand-limited = Asked { $bot } · usage limit reached
 errand-timed-out-short = Asked { $bot } · ran out of time
+errand-cut-off = Asked { $bot } · cut off as the app ended
 errand-remembered =
     { $count ->
         [one] { $count } thing remembered
@@ -30,6 +31,7 @@ errand-state-stopped = Stopped
 errand-state-failed = Failed
 errand-state-limited = Usage limit reached
 errand-state-timed-out = Ran out of time
+errand-state-cut-off = Cut off as the app ended
 errand-request = Request
 errand-given-files =
     { $count ->

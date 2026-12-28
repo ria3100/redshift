@@ -119,6 +119,21 @@ impl State {
                     self.save_settings();
                 }
             }
+            Action::SetDefaultDelegation { delegation } => {
+                self.agents.settings.delegation = delegation.into();
+                self.save_settings();
+            }
+            Action::SetWorkerModel { agent, model } => {
+                let agent = AgentId::from(agent);
+                if agent.is_known() {
+                    let models = &mut self.agents.settings.worker_models;
+                    match model {
+                        Some(model) => models.insert(agent, model),
+                        None => models.remove(&agent),
+                    };
+                    self.save_settings();
+                }
+            }
             Action::SetClearsWorktrees { on } => {
                 self.agents.settings.keep_worktrees = !on;
                 self.save_settings();

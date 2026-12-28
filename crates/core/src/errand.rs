@@ -41,7 +41,8 @@ pub const PROMPT: &str = "Do what the request above asks, by yourself, and end w
 /// The last thing a worker is told.
 pub const WORK: &str = "Do the task above by yourself. Do not commit or push. End with a report: \
                         what you changed, how you checked it, and what is still open. Nobody reads \
-                        what you say before that.";
+                        what you say before that. Run `git` without `-C`, which the user would \
+                        have to approve; you are in the folder already.";
 
 /// What the agent is asked in the turn in which it hears of its workers.
 pub const REPORTED: &str = "Your workers have reported. Look at the changes yourself: run \

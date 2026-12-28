@@ -1114,7 +1114,8 @@ impl State {
             session: session.map(str::to_owned),
             errands: live.map_or_else(Vec::new, |live| {
                 let errands = live.exchange.timeline.errands();
-                errands.map(snapshot::errand).collect()
+                let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
+                last.map(snapshot::errand).collect()
             }),
             shown: shown.map(|errand| errand.id.clone()),
             needs_user: talk.is_some_and(|talk| talk.exchange.needs_user()),
@@ -1137,7 +1138,15 @@ impl Live {
         let mut errands = self.exchange.timeline.errands();
         let last = self.exchange.timeline.errands().next_back();
         let chosen = self.errands.chosen.as_ref();
-        errands.find(|errand| Some(&errand.id) == chosen).or(last)
+        let found = errands.find(|errand| Some(&errand.id) == chosen);
+        found.map(|errand| self.last_of(errand)).or(last)
+    }
+
+    /// The last one in the conversation that `errand` is in: a worker goes on in its own.
+    fn last_of<'a>(&'a self, errand: &'a Errand) -> &'a Errand {
+        let mut errands = self.exchange.timeline.errands().rev();
+        let last = errands.find(|other| other.talk() == errand.talk());
+        last.unwrap_or(errand)
     }
 
     /// The conversations that can wait for the user: the agent's, and those of the bot and the workers
@@ -1155,6 +1164,10 @@ impl Live {
         let mut errands = self.exchange.timeline.errands().rev();
         let bot = errands.find(|errand| errand.state == errand::State::Running);
         self.working_since.or(bot.map(|errand| errand.began))
+    }
+
+    pub(crate) fn workers(&self) -> usize {
+        self.errands.runs.iter().filter(|run| run.is_worker).count()
     }
 
     /// The agent's turn is over, but a bot still works for it.

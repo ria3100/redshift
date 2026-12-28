@@ -13,6 +13,8 @@ enum RowPart: Hashable {
     case result(String)
     /// Copies a code block, counted from the top.
     case copy(Int)
+    /// Stops a worker.
+    case stop
 }
 
 /// Where the keyboard is in a conversation.
@@ -63,7 +65,8 @@ final class RowModel {
     /// What the keyboard goes through, from the top. A message of the user is one also when nothing can be done with it.
     var stops: [RowPart] {
         switch row {
-        case .user, .app, .errand, .remembered, .renewed: [.main]
+        case .user, .app, .remembered, .renewed: [.main]
+        case let .errand(_, errand): errand.canStop ? [.main, .stop] : [.main]
         case .assistant: codes.indices.map(RowPart.copy)
         case let .work(_, _, isOpen, entries):
             [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
@@ -80,6 +83,7 @@ final class RowModel {
         case let (.user(_, text, _, _, canRedo), _): canRedo ? L10n.rewindBegin + ", " + text : text
         case let (.app(_, _, reason), _): reason.title
         case let (.renewed(_, _, turns), _): L10n.lostRenewed(turns: Int(turns))
+        case let (.errand(_, errand), .stop): L10n.delegationStopWorker(worker: errand.name)
         case let (.errand(_, errand), _): errand.line(at: .now)
         case (.remembered, _): L10n.chatMemory
         case (.redone, _): L10n.rewindUndoBegin
@@ -457,6 +461,7 @@ struct RowActions {
             rust.send(.openWork(session: session, errand: errand, row: id, on: !isOpen))
         case let (.assistant, .copy(index)):
             if model.codes.indices.contains(index) { copy(model.codes[index]) }
+        case let (.errand(_, errand), .stop): rust.send(.stopWorker(session: session, errand: errand.id))
         case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
         case let (.failed(_, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
         case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))

@@ -2,26 +2,38 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// What bots do for a session's agent: a line of the chat for each errand, and the panel with what
-// the agent asked, what the bot did, and its answer.
+// What bots and workers do for a session's agent: a line of the chat for each errand, and the panel
+// with what the agent asked, what was done, and the answer.
 
 import DesignSystem
 import SwiftUI
 
+/// Of a worker that is no bot.
+private let workerSymbol = "person.crop.circle"
+
 extension ErrandItem {
+    fileprivate var symbol: String { bot?.symbol ?? workerSymbol }
+
+    fileprivate var tint: Color { bot?.tint.color ?? ColorRole.secondaryText }
+
+    /// A bot is stopped with the agent that waits for it.
+    var canStop: Bool { isWorker && state == .running }
+
     /// The time since it began, or how long it took.
     fileprivate func time(at now: Date) -> String {
         spokenDuration(state == .running ? max(Int(now.timeIntervalSince1970 - began), 0) : Int(seconds))
     }
 
     func line(at now: Date) -> String {
-        switch state {
-        case .running: L10n.errandRunning(bot: bot.name, time: time(at: now))
-        case .done: L10n.errandDone(bot: bot.name, time: time(at: now))
-        case .stopped: L10n.errandStopped(bot: bot.name)
-        case .failed: L10n.errandFailed(bot: bot.name)
-        case .limited: L10n.errandLimited(bot: bot.name)
-        case .timedOut: L10n.errandTimedOutShort(bot: bot.name)
+        if isWorker { return L10n.delegationRow(worker: name, state: status(at: now, needsUser: false)) }
+        return switch state {
+        case .running: L10n.errandRunning(bot: name, time: time(at: now))
+        case .done: L10n.errandDone(bot: name, time: time(at: now))
+        case .stopped: L10n.errandStopped(bot: name)
+        case .failed: L10n.errandFailed(bot: name)
+        case .limited: L10n.errandLimited(bot: name)
+        case .timedOut: L10n.errandTimedOutShort(bot: name)
+        case .cutOff: L10n.errandCutOff(bot: name)
         }
     }
 
@@ -33,11 +45,12 @@ extension ErrandItem {
         case .failed: L10n.errandStateFailed
         case .limited: L10n.errandStateLimited
         case .timedOut: L10n.errandStateTimedOut
+        case .cutOff: L10n.errandStateCutOff
         }
     }
 }
 
-/// Text that counts the time while the bot works.
+/// Text that counts the time while the errand goes on.
 private struct ErrandText: View {
     let errand: ErrandItem
     let text: (Date) -> String
@@ -54,36 +67,42 @@ private struct ErrandText: View {
 /// An errand in the chat. It opens the panel with it.
 struct ErrandRow: View {
     let errand: ErrandItem
-    let stop: ListStop
-    let show: () -> Void
+    let model: RowModel
+    let press: (RowPart) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            Button(action: show) {
-                HStack(spacing: Spacing.standard) {
-                    Image(systemName: errand.bot.symbol)
-                        .foregroundStyle(errand.bot.tint.color)
-                        .frame(width: Sizing.icon)
-                        .accessibilityHidden(true)
-                    ErrandText(errand: errand) { errand.line(at: $0) }.lineLimit(1)
-                    if errand.remembered > 0 {
-                        Text(L10n.errandRemembered(count: Int(errand.remembered)))
-                            .textRole(.caption)
-                            .fixedSize()
+            HStack(spacing: Spacing.standard) {
+                Button { press(.main) } label: {
+                    HStack(spacing: Spacing.standard) {
+                        Image(systemName: errand.symbol)
+                            .foregroundStyle(errand.tint)
+                            .frame(width: Sizing.icon)
+                            .accessibilityHidden(true)
+                        ErrandText(errand: errand) { errand.line(at: $0) }.lineLimit(1)
+                        if errand.remembered > 0 {
+                            Text(L10n.errandRemembered(count: Int(errand.remembered)))
+                                .textRole(.caption)
+                                .fixedSize()
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(TextRole.caption.font(.semibold))
+                            .accessibilityHidden(true)
                     }
-                    Image(systemName: "chevron.right")
-                        .font(TextRole.caption.font(.semibold))
-                        .accessibilityHidden(true)
+                    .textRole(.body)
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .contentShape(Rectangle())
                 }
-                .textRole(.body)
-                .foregroundStyle(ColorRole.secondaryText)
-                .contentShape(Rectangle())
+                .buttonStyle(.bare())
+                .listStop(model.stop(.main))
+                .help(L10n.errandShow(bot: errand.name))
+                if errand.canStop {
+                    IconButton(L10n.delegationStopWorker(worker: errand.name), symbol: "stop.circle") { press(.stop) }
+                        .listStop(model.stop(.stop))
+                }
             }
-            .buttonStyle(.bare())
-            .listStop(stop)
-            .help(L10n.errandShow(bot: errand.bot.name))
             if errand.isOwed, errand.state != .running {
-                Label(L10n.errandOwed, systemImage: "tray")
+                Label(errand.isWorker ? L10n.delegationOwed : L10n.errandOwed, systemImage: "tray")
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
                     .help(L10n.errandOwedTooltip)
@@ -115,7 +134,7 @@ final class ErrandsModel {
     var shown: ErrandItem? { snapshot.errands.first { $0.id == snapshot.shown } }
 }
 
-/// One errand, only to read: the bot is answered in the chat.
+/// One errand, only to read: questions are answered in the chat.
 struct ErrandsScreen: View {
     let model: ErrandsModel
     let rust: RustBridge
@@ -140,21 +159,26 @@ struct ErrandsScreen: View {
     private var topBar: some View {
         HStack(spacing: Spacing.standard) {
             if let errand = model.shown {
-                if model.snapshot.errands.count > 1 { menu(errand) } else { title(errand.bot) }
+                if model.snapshot.errands.count > 1 { menu(errand) } else { title(errand) }
             }
             Spacer(minLength: 0)
+            if let errand = model.shown, errand.canStop, let session = model.snapshot.session {
+                IconButton(L10n.delegationStopWorker(worker: errand.name), symbol: "stop.circle", size: .toolbar) {
+                    rust.send(.stopWorker(session: session, errand: errand.id))
+                }
+            }
             IconButton(L10n.errandClose, symbol: "xmark", size: .toolbar) { rust.send(.closeErrand) }
         }
         .padding(.horizontal, Spacing.standard)
         .topBar()
     }
 
-    private func title(_ bot: BotItem) -> some View {
+    private func title(_ errand: ErrandItem) -> some View {
         HStack(spacing: Spacing.standard) {
-            Image(systemName: bot.symbol)
-                .foregroundStyle(bot.tint.color)
+            Image(systemName: errand.symbol)
+                .foregroundStyle(errand.tint)
                 .accessibilityHidden(true)
-            Text(verbatim: bot.name).textRole(.body, weight: .semibold).lineLimit(1).help(bot.name)
+            Text(verbatim: errand.name).textRole(.body, weight: .semibold).lineLimit(1).help(errand.name)
         }
     }
 
@@ -162,13 +186,13 @@ struct ErrandsScreen: View {
         Menu {
             ForEach(model.snapshot.errands.reversed(), id: \.id) { errand in
                 Toggle(isOn: Binding(get: { errand.id == shown.id }, set: { _ in show(errand) })) {
-                    Label(L10n.errandChoice(bot: errand.bot.name, time: shortTime(errand.began)), systemImage: errand.bot.symbol)
+                    Label(L10n.errandChoice(bot: errand.name, time: shortTime(errand.began)), systemImage: errand.symbol)
                     Text(errand.status(at: .now, needsUser: false))
                 }
             }
         } label: {
             HStack(spacing: Spacing.small) {
-                title(shown.bot)
+                title(shown)
                 Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
             }
         }
@@ -189,7 +213,7 @@ struct ErrandsScreen: View {
                 case .running where !needsUser: ProgressView().controlSize(.mini)
                 case .running: Image(systemName: "exclamationmark.shield").foregroundStyle(ColorRole.warning)
                 case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(ColorRole.success)
-                case .stopped: Image(systemName: "stop.circle").foregroundStyle(ColorRole.secondaryText)
+                case .stopped, .cutOff: Image(systemName: "stop.circle").foregroundStyle(ColorRole.secondaryText)
                 case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(ColorRole.danger)
                 case .limited, .timedOut: Image(systemName: "clock.badge.exclamationmark").foregroundStyle(ColorRole.warning)
                 }

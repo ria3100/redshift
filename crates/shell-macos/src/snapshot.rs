@@ -34,6 +34,7 @@ use crate::cocoa::short_time;
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
+use crate::controller::delegation::can_have_workers;
 use crate::controller::rewind::{Purpose, Redo};
 use crate::controller::watch::{View, Watching};
 use crate::exchange::{Exchange, Opened};
@@ -48,7 +49,7 @@ use crate::swift_ui::contract::{
     PointedBot, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile,
     RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
     SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
-    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -120,13 +121,18 @@ pub(crate) fn sidebar(
                         .find_map(|(_, talk)| talk.inquiries.first())
                 })
                 .and_then(|inquiry| inquiry.questions.first())
-                .map(|question| visible(first_line(&question.text)).into_owned()),
+                .map(|question| visible(first_line(&question.text)).into_owned())
+                .or_else(|| {
+                    let asks = live.is_some_and(Live::asks_to_go_on);
+                    asks.then(|| tr!("delegation-asks"))
+                }),
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
             snoozed_until: session.snoozed_until.map(seconds),
             agent: agent_name(&session.agent),
             bot: bot_of(workspace, bots, session),
             operation: None,
+            workers: count(live.map_or(0, Live::workers)),
         }
     };
     let sessions = |project: &Project, archived: bool| -> Vec<SessionItem> {
@@ -176,7 +182,37 @@ pub(crate) fn settings(agents: &Agents) -> SettingsSnapshot {
         auto_resume: agents.settings.auto_resume,
         clears_worktrees: !agents.settings.keep_worktrees,
         guides: agents.guides.clone().map(String::from),
+        delegation: delegation(agents.settings.delegation),
+        worker_models: worker_models(agents),
     }
+}
+
+fn worker_models(agents: &Agents) -> Vec<WorkerModel> {
+    let known = AgentId::KNOWN.into_iter();
+    known
+        .filter_map(|id| {
+            let agent = redshift_agent::agent(&id).filter(|agent| can_have_workers(*agent))?;
+            Some(WorkerModel {
+                name: agent.name().to_owned(),
+                model: agents.settings.worker_models.get(&id).cloned(),
+                models: models(Some(agent), agents.offers.get(&id)),
+                agent: id.into(),
+            })
+        })
+        .collect()
+}
+
+fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<ModelItem> {
+    agent
+        .and_then(Agent::models)
+        .or_else(|| offers.map(|offers| offers.models.clone()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|model| ModelItem {
+            id: model.id,
+            name: visible(&model.name).into_owned(),
+        })
+        .collect()
 }
 
 /// The agents that this version works with.
@@ -301,6 +337,8 @@ pub(crate) fn chat(
             && live.is_some_and(Live::prepares)
         {
             SessionProgress::Preparing
+        } else if live.is_some_and(|live| live.working_since.is_none() && live.workers() > 0) {
+            SessionProgress::Workers
         } else {
             SessionProgress::Agent
         },
@@ -312,6 +350,7 @@ pub(crate) fn chat(
         unfinished: session
             .zip(live)
             .and_then(|(session, live)| unfinished(session, live)),
+        asks_to_go_on: live.is_some_and(Live::asks_to_go_on),
     }
 }
 
@@ -522,6 +561,14 @@ impl From<AgentMode> for Mode {
     }
 }
 
+fn delegation(delegation: Delegation) -> DelegationChoice {
+    match delegation {
+        Delegation::Off => DelegationChoice::Off,
+        Delegation::Auto => DelegationChoice::Auto,
+        Delegation::Always => DelegationChoice::Always,
+    }
+}
+
 impl From<DelegationChoice> for Delegation {
     fn from(choice: DelegationChoice) -> Self {
         match choice {
@@ -583,17 +630,12 @@ fn header(
             all.copied().map(agent_mode).collect()
         }),
         edits_stay: agent.is_some_and(|agent| agent.abilities().edits_stay),
+        delegation: agent
+            .filter(|agent| can_have_workers(*agent))
+            .map(|_| delegation(session.delegation)),
+        can_choose_delegation: live.is_none_or(Live::can_choose_delegation),
         model: session.model.clone(),
-        models: agent
-            .and_then(Agent::models)
-            .or_else(|| offers.map(|offers| offers.models.clone()))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|model| ModelItem {
-                id: model.id,
-                name: visible(&model.name).into_owned(),
-            })
-            .collect(),
+        models: models(agent, offers),
         effort: session.effort.clone(),
         efforts: offers
             .map_or(&[][..], |offers| {
@@ -779,14 +821,14 @@ pub(crate) fn rows(
 pub(crate) fn errand(errand: &Errand) -> ErrandItem {
     ErrandItem {
         id: errand.id.clone(),
-        bot: errand
-            .helper
-            .as_ref()
-            .map_or_else(|| bot("", errand.name(), &Look::default()), helper),
+        name: errand_name(errand),
+        bot: errand.helper.as_ref().map(helper),
+        is_worker: errand.worker.is_some(),
         state: match errand.state {
             errand::State::Running => ErrandState::Running,
             errand::State::Done => ErrandState::Done,
-            errand::State::Stopped | errand::State::CutOff => ErrandState::Stopped,
+            errand::State::Stopped => ErrandState::Stopped,
+            errand::State::CutOff => ErrandState::CutOff,
             errand::State::Failed => ErrandState::Failed,
             errand::State::Limited => ErrandState::Limited,
             errand::State::TimedOut => ErrandState::TimedOut,
@@ -796,6 +838,12 @@ pub(crate) fn errand(errand: &Errand) -> ErrandItem {
         remembered: count(errand.remembered),
         is_owed: errand.is_owed,
     }
+}
+
+/// A worker goes by what it is there for, also when it is a bot.
+fn errand_name(errand: &Errand) -> String {
+    let title = errand.worker.as_ref().map(|worker| &*worker.title);
+    shown(title.unwrap_or_else(|| errand.name()))
 }
 
 pub(crate) fn helper(helper: &Helper) -> BotItem {
@@ -872,7 +920,9 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             reason: match reason {
                 Reason::Watch => AppReason::Watch,
                 Reason::Limit => AppReason::Limit,
-                Reason::Schedule | Reason::Workers | Reason::Errand => AppReason::Schedule,
+                Reason::Schedule => AppReason::Schedule,
+                Reason::Workers => AppReason::Workers,
+                Reason::Errand => AppReason::Errand,
             },
         },
         Row::Errand { id, errand: of } => ChatRow::Errand {
@@ -1109,7 +1159,10 @@ fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
 fn asker(errand: &Errand) -> Asker {
     Asker {
         errand: errand.talk().to_owned(),
-        bot: shown(errand.name()),
+        name: match &errand.worker {
+            Some(_) => tr!("delegation-asker", worker = errand_name(errand)),
+            None => errand_name(errand),
+        },
     }
 }
 

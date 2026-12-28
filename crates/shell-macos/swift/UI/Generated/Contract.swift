@@ -130,8 +130,9 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var agent: String
     public var bot: BotItem?
     public var operation: OperationMark?
+    public var workers: UInt32
 
-    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String, bot: BotItem?, operation: OperationMark?) {
+    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String, bot: BotItem?, operation: OperationMark?, workers: UInt32) {
         self.id = id
         self.title = title
         self.status = status
@@ -143,6 +144,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.agent = agent
         self.bot = bot
         self.operation = operation
+        self.workers = workers
     }
 }
 
@@ -245,14 +247,32 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var autoResume: Bool
     public var clearsWorktrees: Bool
     public var guides: String?
+    public var delegation: DelegationChoice
+    public var workerModels: [WorkerModel]
 
-    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, guides: String?) {
+    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel]) {
         self.agents = agents
         self.defaultAgent = defaultAgent
         self.autoPush = autoPush
         self.autoResume = autoResume
         self.clearsWorktrees = clearsWorktrees
         self.guides = guides
+        self.delegation = delegation
+        self.workerModels = workerModels
+    }
+}
+
+nonisolated public struct WorkerModel: Codable, Hashable, Sendable {
+    public var agent: String
+    public var name: String
+    public var model: String?
+    public var models: [ModelItem]
+
+    public init(agent: String, name: String, model: String?, models: [ModelItem]) {
+        self.agent = agent
+        self.name = name
+        self.model = model
+        self.models = models
     }
 }
 
@@ -368,6 +388,8 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var mode: AgentMode
     public var modes: [AgentMode]
     public var editsStay: Bool
+    public var delegation: DelegationChoice?
+    public var canChooseDelegation: Bool
     public var model: String?
     public var models: [ModelItem]
     public var effort: String?
@@ -387,7 +409,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: Bool, archived: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
@@ -405,6 +427,8 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.mode = mode
         self.modes = modes
         self.editsStay = editsStay
+        self.delegation = delegation
+        self.canChooseDelegation = canChooseDelegation
         self.model = model
         self.models = models
         self.effort = effort
@@ -812,11 +836,11 @@ nonisolated public struct ApprovalItem: Codable, Hashable, Sendable {
 
 nonisolated public struct Asker: Codable, Hashable, Sendable {
     public var errand: String
-    public var bot: String
+    public var name: String
 
-    public init(errand: String, bot: String) {
+    public init(errand: String, name: String) {
         self.errand = errand
-        self.bot = bot
+        self.name = name
     }
 }
 
@@ -940,8 +964,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var insertion: Insertion?
     public var redo: RedoItem?
     public var unfinished: Unfinished?
+    public var asksToGoOn: Bool
 
-    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?) {
+    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -963,6 +988,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.insertion = insertion
         self.redo = redo
         self.unfinished = unfinished
+        self.asksToGoOn = asksToGoOn
     }
 }
 
@@ -1000,16 +1026,20 @@ nonisolated public struct RedoItem: Codable, Hashable, Sendable {
 
 nonisolated public struct ErrandItem: Codable, Hashable, Sendable {
     public var id: String
-    public var bot: BotItem
+    public var name: String
+    public var bot: BotItem?
+    public var isWorker: Bool
     public var state: ErrandState
     public var began: Double
     public var seconds: UInt32
     public var remembered: UInt32
     public var isOwed: Bool
 
-    public init(id: String, bot: BotItem, state: ErrandState, began: Double, seconds: UInt32, remembered: UInt32, isOwed: Bool) {
+    public init(id: String, name: String, bot: BotItem?, isWorker: Bool, state: ErrandState, began: Double, seconds: UInt32, remembered: UInt32, isOwed: Bool) {
         self.id = id
+        self.name = name
         self.bot = bot
+        self.isWorker = isWorker
         self.state = state
         self.began = began
         self.seconds = seconds
@@ -2355,6 +2385,7 @@ nonisolated public enum ErrandState: Codable, Hashable, Sendable {
     case failed
     case limited
     case timedOut
+    case cutOff
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2375,6 +2406,8 @@ nonisolated public enum ErrandState: Codable, Hashable, Sendable {
             self = .limited
         case "timedOut":
             self = .timedOut
+        case "cutOff":
+            self = .cutOff
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2395,6 +2428,8 @@ nonisolated public enum ErrandState: Codable, Hashable, Sendable {
             try container.encode("limited", forKey: .type)
         case .timedOut:
             try container.encode("timedOut", forKey: .type)
+        case .cutOff:
+            try container.encode("cutOff", forKey: .type)
         }
     }
 }
@@ -2403,6 +2438,8 @@ nonisolated public enum AppReason: Codable, Hashable, Sendable {
     case watch
     case limit
     case schedule
+    case workers
+    case errand
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2417,6 +2454,10 @@ nonisolated public enum AppReason: Codable, Hashable, Sendable {
             self = .limit
         case "schedule":
             self = .schedule
+        case "workers":
+            self = .workers
+        case "errand":
+            self = .errand
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2431,6 +2472,10 @@ nonisolated public enum AppReason: Codable, Hashable, Sendable {
             try container.encode("limit", forKey: .type)
         case .schedule:
             try container.encode("schedule", forKey: .type)
+        case .workers:
+            try container.encode("workers", forKey: .type)
+        case .errand:
+            try container.encode("errand", forKey: .type)
         }
     }
 }
@@ -2555,6 +2600,7 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case preparing
     case rewinding
     case removing
+    case workers
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2571,6 +2617,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             self = .rewinding
         case "removing":
             self = .removing
+        case "workers":
+            self = .workers
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2587,6 +2635,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             try container.encode("rewinding", forKey: .type)
         case .removing:
             try container.encode("removing", forKey: .type)
+        case .workers:
+            try container.encode("workers", forKey: .type)
         }
     }
 }
@@ -2977,6 +3027,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case openSettings(agent: String?)
     case checkAgent(agent: String)
     case setDefaultAgent(agent: String)
+    case setDefaultDelegation(delegation: DelegationChoice)
+    case setWorkerModel(agent: String, model: String?)
     case setAutoPushByDefault(on: Bool)
     case setAutoResume(on: Bool)
     case setClearsWorktrees(on: Bool)
@@ -3193,6 +3245,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .checkAgent(agent: try container.decode(String.self, forKey: .agent))
         case "setDefaultAgent":
             self = .setDefaultAgent(agent: try container.decode(String.self, forKey: .agent))
+        case "setDefaultDelegation":
+            self = .setDefaultDelegation(delegation: try container.decode(DelegationChoice.self, forKey: .delegation))
+        case "setWorkerModel":
+            self = .setWorkerModel(agent: try container.decode(String.self, forKey: .agent), model: try container.decodeIfPresent(String.self, forKey: .model))
         case "setAutoPushByDefault":
             self = .setAutoPushByDefault(on: try container.decode(Bool.self, forKey: .on))
         case "setAutoResume":
@@ -3592,6 +3648,13 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setDefaultAgent(agent):
             try container.encode("setDefaultAgent", forKey: .type)
             try container.encode(agent, forKey: .agent)
+        case let .setDefaultDelegation(delegation):
+            try container.encode("setDefaultDelegation", forKey: .type)
+            try container.encode(delegation, forKey: .delegation)
+        case let .setWorkerModel(agent, model):
+            try container.encode("setWorkerModel", forKey: .type)
+            try container.encode(agent, forKey: .agent)
+            try container.encodeIfPresent(model, forKey: .model)
         case let .setAutoPushByDefault(on):
             try container.encode("setAutoPushByDefault", forKey: .type)
             try container.encode(on, forKey: .on)

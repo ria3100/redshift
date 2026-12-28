@@ -12,7 +12,7 @@ pub(crate) mod agents;
 pub(crate) mod attention;
 pub(crate) mod bots;
 mod clearing;
-mod delegation;
+pub(crate) mod delegation;
 pub(crate) mod errand;
 pub(crate) mod limit;
 pub(crate) mod lost;
@@ -41,7 +41,7 @@ use redshift_agent::{
 };
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
-use redshift_core::delegation::{Delegation, Next, Request};
+use redshift_core::delegation::{Next, Request};
 use redshift_core::detail::Detail;
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
@@ -974,6 +974,8 @@ impl State {
             action @ (Action::SetAgent { .. }
             | Action::CheckAgent { .. }
             | Action::SetDefaultAgent { .. }
+            | Action::SetDefaultDelegation { .. }
+            | Action::SetWorkerModel { .. }
             | Action::SetAutoPushByDefault { .. }
             | Action::SetClearsWorktrees { .. }) => self.perform_agents(action),
             action @ (Action::SetModel { .. }
@@ -1202,7 +1204,7 @@ impl State {
             .or_else(|| self.workspace.current_project().map(|p| p.id.clone()));
         if let Some(project) = project {
             let agent = self.agents.first();
-            let delegation = Delegation::Off;
+            let delegation = self.agents.settings.delegation;
             self.workspace
                 .new_session(&project, worker, place, &agent, delegation, now());
             self.show_sessions();
@@ -2762,6 +2764,7 @@ mod tests {
             completion: None,
             queue: Vec::new(),
             queue_on_hold: false,
+            asks_to_go_on: false,
             working_since: None,
             others_waiting: 0,
             comments: 0,

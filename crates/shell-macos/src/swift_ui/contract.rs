@@ -314,6 +314,8 @@ contract! {
         agent: String,
         bot: Option<BotItem>,
         operation: Option<OperationMark>,
+        /// How many workers work.
+        workers: u32,
     }
 
     /// What goes on in a session besides its agent.
@@ -385,6 +387,20 @@ contract! {
         clears_worktrees: bool,
         /// The agent whose steps are shown at once.
         guides: Option<String>,
+        /// What new sessions begin with.
+        delegation: DelegationChoice,
+        /// Those that can have workers.
+        worker_models: Vec<WorkerModel>,
+    }
+
+    /// The model of an agent's workers.
+    struct WorkerModel {
+        agent: String,
+        name: String,
+        /// `None` is that of their session.
+        model: Option<String>,
+        /// Empty until they are known.
+        models: Vec<ModelItem>,
     }
 
     struct ModelItem {
@@ -466,6 +482,10 @@ contract! {
         modes: Vec<AgentMode>,
         /// Accepting edits is only for the session's folder.
         edits_stay: bool,
+        /// `None` if the agent cannot have workers.
+        delegation: Option<DelegationChoice>,
+        /// Nothing works, so the user can change that.
+        can_choose_delegation: bool,
         /// `None` is the agent's default.
         model: Option<String>,
         models: Vec<ModelItem>,
@@ -748,10 +768,10 @@ contract! {
         asker: Option<Asker>,
     }
 
-    /// A bot on an errand that waits for the user.
+    /// A bot or a worker on an errand that waits for the user.
     struct Asker {
         errand: String,
-        bot: String,
+        name: String,
     }
 
     struct InquiryItem {
@@ -842,6 +862,9 @@ contract! {
         redo: Option<RedoItem>,
         /// Files were left in between when the session started over.
         unfinished: Option<Unfinished>,
+        /// The agent and its workers went back and forth many times, and go on only when the user
+        /// says so.
+        asks_to_go_on: bool,
     }
 
     /// Starting over from a message, or undoing that, before it is done.
@@ -869,10 +892,14 @@ contract! {
         problem: Option<String>,
     }
 
-    /// Something that the agent has a bot do.
+    /// Something that the agent has a bot or a worker do.
     struct ErrandItem {
         id: String,
-        bot: BotItem,
+        /// The bot's, or what the worker is there for.
+        name: String,
+        /// `None` for a worker that is no bot.
+        bot: Option<BotItem>,
+        is_worker: bool,
         state: ErrandState,
         /// Seconds since 1970.
         began: f64,
@@ -884,13 +911,13 @@ contract! {
         is_owed: bool,
     }
 
-    /// The errands of the selected session, and one of them closer. `keep` and `rows` are as in
+    /// The errands of the selected session, the last one of each worker, and one of them closer. `keep` and `rows` are as in
     /// [`ChatSnapshot`], for the errand that is shown.
     struct ErrandsSnapshot {
         session: Option<String>,
         errands: Vec<ErrandItem>,
         shown: Option<String>,
-        /// The bot waits for the user, who answers in the chat.
+        /// It waits for the user, who answers in the chat.
         needs_user: bool,
         /// In the agent's words.
         request: String,
@@ -900,7 +927,7 @@ contract! {
         rows: Vec<ChatRow>,
     }
 
-    /// The changes that a bot was given.
+    /// The changes that a bot or a worker was given.
     struct GivenItem {
         /// Which they are.
         note: String,
@@ -1116,10 +1143,27 @@ contract! {
     /// What can be open at the right of the chat, one at a time.
     enum SidePanel { Changes, Output, Errand }
 
-    enum ErrandState { Running, Done, Stopped, Failed, Limited, TimedOut }
+    enum ErrandState {
+        Running,
+        Done,
+        Stopped,
+        Failed,
+        Limited,
+        TimedOut,
+        /// The app ended.
+        CutOff,
+    }
 
     /// Why the app asks something of the agent.
-    enum AppReason { Watch, Limit, Schedule }
+    enum AppReason {
+        Watch,
+        Limit,
+        Schedule,
+        /// Workers reported to the agent.
+        Workers,
+        /// The agent has a worker do more.
+        Errand,
+    }
 
     /// `hidden` lines are shown on request; `omitted` ones were not kept.
     enum WorkResult {
@@ -1134,7 +1178,14 @@ contract! {
     enum SessionPlace { Folder, NewWorktree, Worktree }
 
     /// What a session that works is at.
-    enum SessionProgress { Agent, Preparing, Rewinding, Removing }
+    enum SessionProgress {
+        Agent,
+        Preparing,
+        Rewinding,
+        Removing,
+        /// Only workers work; the agent hears of them when they are done.
+        Workers,
+    }
 
     enum RedoState {
         /// What it does to the files is being found out.
@@ -1328,6 +1379,9 @@ contract! {
         OpenSettings { agent: Option<String> },
         CheckAgent { agent: String },
         SetDefaultAgent { agent: String },
+        SetDefaultDelegation { delegation: DelegationChoice },
+        /// Without a model workers have that of their session.
+        SetWorkerModel { agent: String, model: Option<String> },
         SetAutoPushByDefault { on: bool },
         SetAutoResume { on: bool },
         SetClearsWorktrees { on: bool },
