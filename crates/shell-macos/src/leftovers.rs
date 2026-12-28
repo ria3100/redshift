@@ -22,6 +22,8 @@ use crate::cocoa::on_main;
 const GRACE: Duration = Duration::from_secs(5);
 const LAST_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
+/// A process that ends cannot be read for a few milliseconds before it is gone.
+const ENDING: Duration = Duration::from_millis(500);
 /// Processes looked at below one agent.
 const MAX_CHILDREN: usize = 1000;
 
@@ -369,16 +371,16 @@ fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
 
 /// Ends the agents that are left and returns those that may still run.
 fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
-    signal(&agents, libc::SIGTERM);
-    wait_for(&mut agents, GRACE);
+    let told = signal(&agents, libc::SIGTERM);
+    wait_for(&mut agents, &told, GRACE);
     // One that is killed cannot end what it runs.
     let children: Vec<(i32, Identity)> = agents
         .iter()
         .filter(|agent| verdict(agent) == Verdict::Left)
         .flat_map(|agent| below(agent.pid))
         .collect();
-    signal(&agents, libc::SIGKILL);
-    wait_for(&mut agents, LAST_WAIT);
+    let told = signal(&agents, libc::SIGKILL);
+    wait_for(&mut agents, &told, LAST_WAIT);
     for (pid, known) in children {
         if identity(pid).as_ref() == Some(&known) {
             kill(pid, libc::SIGTERM);
@@ -387,20 +389,35 @@ fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
     agents
 }
 
-fn signal(agents: &[Launched], signal: i32) {
-    for agent in agents {
-        if verdict(agent) == Verdict::Left {
-            kill(agent.pid, signal);
-        }
-    }
+/// Returns the processes that were told.
+fn signal(agents: &[Launched], signal: i32) -> Vec<i32> {
+    let left = agents
+        .iter()
+        .filter(|agent| verdict(agent) == Verdict::Left);
+    left.map(|agent| agent.pid)
+        .filter(|pid| kill(*pid, signal))
+        .collect()
 }
 
-/// Waits for those that were told to end, and keeps the ones that are not gone.
-fn wait_for(agents: &mut Vec<Launched>, limit: Duration) {
+/// Waits for those that were `told` to end, and keeps the ones that are not gone.
+fn wait_for(agents: &mut Vec<Launched>, told: &[i32], limit: Duration) {
     let began = Instant::now();
+    let mut last_left = began;
     loop {
-        agents.retain(|agent| verdict(agent) != Verdict::Gone);
-        let waits = agents.iter().any(|agent| verdict(agent) == Verdict::Left);
+        let mut waits = false;
+        agents.retain(|agent| {
+            match verdict(agent) {
+                Verdict::Gone => return false,
+                Verdict::Left => {
+                    last_left = Instant::now();
+                    waits = true;
+                }
+                Verdict::Unclear => {
+                    waits |= told.contains(&agent.pid) && last_left.elapsed() < ENDING;
+                }
+            }
+            true
+        });
         if !waits || began.elapsed() > limit {
             return;
         }
