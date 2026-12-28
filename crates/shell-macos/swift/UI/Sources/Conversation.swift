@@ -1,0 +1,523 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import AppKit
+import DesignSystem
+import SwiftUI
+
+/// Something in a row that can be pressed.
+enum RowPart: Hashable {
+    case main
+    /// Shows all or less of what came of a tool call.
+    case result(String)
+    /// Copies a code block, counted from the top.
+    case copy(Int)
+}
+
+/// Where the keyboard is in a conversation.
+struct RowSpot: Hashable {
+    let row: UInt32
+    let part: RowPart
+}
+
+/// One row, which draws only itself when it changes.
+@Observable
+final class RowModel {
+    let id: UInt32
+    fileprivate(set) var row: ChatRow
+    /// What the app asked is shown. Kept here, since a row out of sight is taken down.
+    var showsRequest = false
+    /// Where the keyboard is in it.
+    fileprivate(set) var current: RowPart?
+    /// A key brought the keyboard here, and it does not show yet.
+    @ObservationIgnored fileprivate var reveals = false
+    /// How high it was drawn.
+    @ObservationIgnored fileprivate var height: CGFloat?
+    /// Where it is among the rows, while it is placed.
+    @ObservationIgnored fileprivate var top: CGFloat?
+    @ObservationIgnored fileprivate private(set) lazy var guess = guessedHeight(of: row)
+    /// The code blocks of `text`, found when the keyboard comes by.
+    @ObservationIgnored private var found: (text: String, codes: [String])?
+
+    init(_ row: ChatRow) {
+        id = row.id
+        self.row = row
+    }
+
+    /// For the part of the row that is `part`.
+    func stop(_ part: RowPart) -> ListStop {
+        ListStop(isCurrent: current == part, reveals: reveals) { [weak self] in self?.reveals = false }
+    }
+
+    fileprivate var isUser: Bool { if case .user = row { true } else { false } }
+
+    var codes: [String] {
+        guard case let .assistant(_, text, _) = row else { return [] }
+        if let found, found.text == text { return found.codes }
+        let codes = markdownBlocks(text).compactMap(\.code)
+        found = (text, codes)
+        return codes
+    }
+
+    /// What the keyboard goes through, from the top. A message of the user is one also when nothing can be done with it.
+    var stops: [RowPart] {
+        switch row {
+        case .user, .app, .errand, .remembered, .renewed: [.main]
+        case .assistant: codes.indices.map(RowPart.copy)
+        case let .work(_, _, isOpen, entries):
+            [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
+        case let .redone(_, canUndo): canUndo ? [.main] : []
+        case let .failed(_, _, agent, _): agent == nil ? [] : [.main]
+        case let .turnEnd(_, _, changes): changes == nil ? [] : [.main]
+        case .unreadable, .interrupted, .notRemembered: []
+        }
+    }
+
+    /// What VoiceOver says for a part.
+    func spoken(_ part: RowPart) -> String {
+        switch (row, part) {
+        case let (.user(_, text, _, _, canRedo), _): canRedo ? L10n.rewindBegin + ", " + text : text
+        case let (.app(_, _, reason), _): reason.title
+        case let (.renewed(_, _, turns), _): L10n.lostRenewed(turns: Int(turns))
+        case let (.errand(_, errand), _): errand.line(at: .now)
+        case (.remembered, _): L10n.chatMemory
+        case (.redone, _): L10n.rewindUndoBegin
+        case (.failed, _): L10n.agentSettings
+        case let (.turnEnd(_, _, changes), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
+        case let (.assistant, .copy(index)):
+            [L10n.chatCopy, codes.indices.contains(index) ? codes[index] : ""].joined(separator: ", ")
+        case let (.work(_, _, _, entries), .result(id)):
+            entries.first { $0.id == id }.map { ($0.canShowMore ?? "") + ", " + $0.detail } ?? ""
+        case let (.work(_, summary, _, _), _): summary
+        default: ""
+        }
+    }
+}
+
+extension WorkEntry {
+    /// What the button under its result says, if there is one.
+    fileprivate var canShowMore: String? {
+        switch result {
+        case let .text(_, hidden, _, _), let .patch(_, hidden, _):
+            hidden > 0 ? L10n.chatResultMore(count: Int(hidden)) : full ? L10n.chatResultLess : nil
+        case .read, nil: nil
+        }
+    }
+}
+
+/// How many rows are placed to begin with, and how many more at a time.
+private let firstRows = 30
+private let moreRows = 10
+/// How far rows are placed beyond what shows, in heights of the view: more are placed when it gets
+/// less than `near`, and those beyond `kept` are taken away when it gets more than `far`.
+private let near: CGFloat = 1.5
+private let kept: CGFloat = 3
+private let far: CGFloat = 6
+
+private let guessedLine: CGFloat = 20
+private let guessedLineLength = 90
+
+/// About how high a row is that was not drawn yet.
+private func guessedHeight(of row: ChatRow) -> CGFloat {
+    let text = switch row {
+    case let .user(_, text, _, _, _): text
+    case let .assistant(_, text, _): text
+    default: ""
+    }
+    let lines = text.utf8.split(separator: 10).reduce(0) { $0 + 1 + $1.count / guessedLineLength }
+    return CGFloat(max(lines, 1)) * guessedLine
+}
+
+/// Where the placed rows are: everything else follows from the place of one of them, so rows can
+/// come and go around it while what shows stays where it is, also in the middle of a scroll.
+private nonisolated struct Anchor: Equatable {
+    var row: UInt32
+    var top: CGFloat
+    /// The height of the whole conversation, `nil` when it ends with the last placed row.
+    var whole: CGFloat?
+}
+
+/// The rows of one conversation, and where the keyboard is in them. Its views are told only of rows
+/// that come and go; a row tells of itself.
+///
+/// Only the rows around what shows are placed, so that a long conversation costs no more than a short
+/// one. The others leave room, as high as they were drawn or are guessed to be. No `LazyVStack`: it
+/// can lay itself out without end when rows come while it is scrolled.
+@Observable
+final class RowList {
+    private(set) var rows: [RowModel]
+    private(set) var lastUser: UInt32?
+    private(set) var spot: RowSpot?
+    private var lower = 0
+    /// `nil` through the last row, also as more come.
+    private var upper: Int?
+    fileprivate private(set) var anchor = Anchor(row: 0, top: 0)
+    /// Looks again at which rows have to be placed.
+    @ObservationIgnored var check: () -> Void = {}
+    @ObservationIgnored private var checks = false
+    /// How high the rows were drawn that had been guessed, and what the guesses were.
+    @ObservationIgnored private var drawn: CGFloat = 0
+    @ObservationIgnored private var guessed: CGFloat = 0
+    /// Where the rows begin in what is scrolled.
+    @ObservationIgnored var origin: CGFloat = 0
+    /// The keys go to the conversation.
+    @ObservationIgnored var isFocused = false { didSet { if isFocused != oldValue { mark() } } }
+    /// The rows that show.
+    @ObservationIgnored private var seen: Set<UInt32> = []
+
+    init(_ rows: [ChatRow]) {
+        self.rows = rows.map(RowModel.init)
+        lastUser = self.rows.last(where: \.isUser)?.id
+        put(max(rows.count - firstRows, 0) ..< rows.count)
+    }
+
+    var placed: ArraySlice<RowModel> { rows[lower ..< (upper ?? rows.count)] }
+    var hasEnd: Bool { upper == nil }
+
+    func placeStart() { put(0 ..< min(firstRows, rows.count)) }
+
+    /// Returns whether it had to.
+    func placeEnd() -> Bool {
+        guard upper != nil else { return false }
+        put(max(rows.count - firstRows, 0) ..< rows.count)
+        return true
+    }
+
+    /// Places the rows around one that is not. Returns where it is then, if it had to.
+    func place(_ spot: RowSpot) -> CGFloat? {
+        guard let row = index(of: spot.row), !(lower ..< (upper ?? rows.count)).contains(row) else { return nil }
+        let start = max(row - firstRows / 2, 0)
+        put(start ..< min(start + firstRows, rows.count))
+        anchor.row = spot.row
+        anchor.top = room(0 ..< row)
+        return anchor.top
+    }
+
+    /// Places these rows and no others, where they are guessed to be.
+    private func put(_ range: Range<Int>) {
+        setPlaced(range)
+        let whole = upper.map { _ in room(0 ..< rows.count) }
+        anchor = Anchor(row: placed.first?.id ?? 0, top: room(0 ..< lower), whole: whole)
+    }
+
+    private func setPlaced(_ range: Range<Int>) {
+        // Rows may have gone since.
+        let before = lower ..< max(upper ?? rows.count, lower)
+        for index in range where !before.contains(index) { rows[index].top = nil }
+        lower = range.lowerBound
+        upper = range.upperBound < rows.count ? range.upperBound : nil
+    }
+
+    /// How much of the conversation a row takes. The guesses are off about as much as they were before.
+    private func room(_ model: RowModel) -> CGFloat {
+        (model.height ?? model.guess * (guessed > 0 ? drawn / guessed : 1)) + Spacing.large
+    }
+
+    private func room(_ range: Range<Int>) -> CGFloat { rows[range].reduce(0) { $0 + room($1) } }
+
+    /// Places more rows or takes some away, as what shows needs it. That moves nothing.
+    /// `top` is where what shows begins, among the rows.
+    func place(top: CGFloat, box: CGFloat) {
+        guard box > 0, let first = placed.first?.top, let last = placed.last, let end = last.top.map({ $0 + room(last) }) else { return }
+        let count = rows.count
+        if top + box < first || top > end, lower > 0 || upper != nil {
+            return jump(to: top, box: box)
+        }
+        var range = lower ..< (upper ?? count)
+        if top - first < box * near, lower > 0 {
+            range = max(lower - moreRows, 0) ..< range.upperBound
+        } else if top - first > box * far {
+            range = lower + gone(top - first - box * kept, from: placed) ..< range.upperBound
+        }
+        let below = end - top - box
+        if below < box * near, upper != nil {
+            range = range.lowerBound ..< min(range.upperBound + moreRows, count)
+        } else if below > box * far {
+            range = range.lowerBound ..< range.upperBound - gone(below - box * kept, from: placed.reversed())
+        }
+        guard range != lower ..< (upper ?? count) else { return }
+        // The row that shows at the top is among them before and after.
+        guard let fixed = placed.last(where: { $0.top.map { $0 <= top } ?? false }) ?? placed.first, let fixedTop = fixed.top else { return }
+        let whole = anchor.whole ?? end
+        setPlaced(range)
+        anchor = Anchor(row: fixed.id, top: fixedTop, whole: upper == nil ? nil : whole)
+    }
+
+    /// Places the rows that should be about there, only as many as show, so that they do soon.
+    private func jump(to top: CGFloat, box: CGFloat) {
+        let whole = anchor.whole ?? placed.last.map { ($0.top ?? 0) + room($0) } ?? 0
+        guard whole > 0 else { return }
+        var left = min(max(top / whole, 0), 1) * room(0 ..< rows.count)
+        let row = rows.firstIndex { left -= room($0); return left < 0 } ?? rows.count - 1
+        let shown = gone(box, from: rows[row...]) + 1
+        // The rows that were placed and are again go elsewhere.
+        for model in placed { model.top = nil }
+        setPlaced(row ..< min(row + shown, rows.count))
+        anchor = Anchor(row: rows[row].id, top: max(top, 0), whole: upper == nil ? nil : whole)
+    }
+
+    /// Makes the room around the placed rows fit when it does not. Returns how far that moves them.
+    func fit(box: CGFloat) -> CGFloat {
+        guard let first = placed.first?.top, let last = placed.last, let end = last.top.map({ $0 + room(last) }) else { return 0 }
+        if let whole = anchor.whole, let upper {
+            let fitting = end + room(upper ..< rows.count)
+            if abs(fitting - whole) > box / 2 { anchor.whole = fitting }
+        }
+        let by = room(0 ..< lower) - first
+        guard abs(by) > (lower == 0 ? 0.5 : box / 2) else { return 0 }
+        for model in placed { model.top? += by }
+        anchor.top += by
+        if let whole = anchor.whole { anchor.whole = whole + by }
+        return by
+    }
+
+    /// How many rows from there fit in `height`.
+    private func gone(_ height: CGFloat, from rows: some Collection<RowModel>) -> Int {
+        var left = height
+        return rows.prefix { left -= room($0); return left > 0 }.count
+    }
+
+    fileprivate func drew(_ model: RowModel, _ frame: CGRect) {
+        model.top = frame.minY
+        if model.height == nil {
+            drawn += frame.height
+            guessed += model.guess
+        }
+        model.height = frame.height
+        guard !checks else { return }
+        checks = true
+        DispatchQueue.main.async { self.checks = false; self.check() }
+    }
+
+    /// Takes the rows after the first `keep`, which are as before.
+    func apply(_ new: [ChatRow], keep: Int) {
+        let keep = min(keep, rows.count)
+        var shared = 0
+        for (model, row) in zip(rows[keep...], new) {
+            guard model.id == row.id else { break }
+            if model.row != row { model.row = row }
+            shared += 1
+        }
+        if rows.count != keep + shared || new.count != shared {
+            rows = Array(rows.prefix(keep + shared)) + new.dropFirst(shared).map(RowModel.init)
+            let user = rows.last(where: \.isUser)?.id
+            if user != lastUser { lastUser = user }
+            if let end = upper, end >= rows.count { upper = nil; anchor.whole = nil }
+            if lower >= rows.count {
+                put(max(rows.count - firstRows, 0) ..< rows.count)
+            } else if index(of: anchor.row).map({ $0 < lower }) ?? true, let first = placed.first {
+                anchor.row = first.id
+                anchor.top = first.top ?? room(0 ..< lower)
+            }
+        }
+        if let spot, index(of: spot.row).map({ $0 >= keep }) ?? true { settle() }
+    }
+
+    func show(_ row: UInt32, _ shows: Bool) { if shows { seen.insert(row) } else { seen.remove(row) } }
+
+    func shows(_ spot: RowSpot) -> Bool { seen.contains(spot.row) }
+
+    func spoken(_ spot: RowSpot) -> String { model(of: spot)?.spoken(spot.part) ?? "" }
+
+    func model(of spot: RowSpot) -> RowModel? { index(of: spot.row).map { rows[$0] } }
+
+    /// Finds the last thing that shows, unless the keyboard was here before.
+    func enter() {
+        guard spot == nil else { return }
+        let from = rows.lastIndex { seen.contains($0.id) } ?? rows.count - 1
+        guard from >= 0 else { return }
+        go(to: last(upTo: from) ?? first(from: from))
+    }
+
+    /// Goes to the next thing that can be pressed. Returns whether there is one.
+    func move(forward: Bool) -> Bool {
+        guard let spot, let row = index(of: spot.row) else { enter(); return spot != nil }
+        let stops = rows[row].stops
+        if let at = stops.firstIndex(of: spot.part), stops.indices.contains(forward ? at + 1 : at - 1) {
+            go(to: RowSpot(row: spot.row, part: stops[forward ? at + 1 : at - 1]))
+            return true
+        }
+        guard let next = forward ? first(from: row + 1) : last(upTo: row - 1) else { return false }
+        go(to: next)
+        return true
+    }
+
+    /// Goes to the user's message before or after, from what follows a message to that one first.
+    func moveToUser(forward: Bool) {
+        guard let spot, let row = index(of: spot.row) else { return enter() }
+        let next = forward ? rows[(row + 1)...].first(where: \.isUser) : rows[..<row].last(where: \.isUser)
+        if let next { go(to: RowSpot(row: next.id, part: .main)) }
+    }
+
+    func go(to spot: RowSpot?) {
+        guard let spot else { return }
+        model(of: spot)?.reveals = true
+        self.spot = spot
+        mark()
+    }
+
+    private func index(of row: UInt32) -> Int? {
+        // They are in the order of their IDs.
+        var low = 0
+        var high = rows.count
+        while low < high {
+            let middle = (low + high) / 2
+            if rows[middle].id < row { low = middle + 1 } else { high = middle }
+        }
+        return low < rows.count && rows[low].id == row ? low : nil
+    }
+
+    private func first(from index: Int) -> RowSpot? {
+        guard index < rows.count else { return nil }
+        for row in rows[index...] { if let part = row.stops.first { return RowSpot(row: row.id, part: part) } }
+        return nil
+    }
+
+    private func last(upTo index: Int) -> RowSpot? {
+        guard index >= 0 else { return nil }
+        for row in rows[...index].reversed() { if let part = row.stops.last { return RowSpot(row: row.id, part: part) } }
+        return nil
+    }
+
+    /// Takes a spot that is gone to what is left of its row, else to what came before it. Nothing scrolls for it.
+    private func settle() {
+        guard let gone = spot else { return }
+        if let row = model(of: gone) {
+            let stops = row.stops
+            if stops.contains(gone.part) { return mark() }
+            if let part = stops.last { spot = RowSpot(row: row.id, part: part); return mark() }
+        }
+        let before = rows.lastIndex { $0.id < gone.row } ?? -1
+        spot = last(upTo: before) ?? first(from: 0)
+        mark()
+    }
+
+    /// Tells the row the keyboard is at, and only that one.
+    private func mark() {
+        let shown = isFocused ? spot : nil
+        if let marked, marked.id != shown?.row { marked.current = nil }
+        marked = shown.flatMap(model)
+        if let marked, marked.current != shown?.part { marked.current = shown?.part }
+    }
+
+    @ObservationIgnored private weak var marked: RowModel?
+}
+
+/// What can be done with the rows of a conversation, or of a bot's on an errand, by mouse and by key.
+struct RowActions {
+    let session: String
+    let errand: String?
+    let rust: RustBridge
+    /// What the user opens or closes stays in place, also at the end of the conversation.
+    let stay: () -> Void
+
+    func press(_ part: RowPart, of model: RowModel) {
+        switch (model.row, part) {
+        case let (.user(id, _, _, _, canRedo), _): if canRedo { rust.send(.beginRedo(session: session, row: id)) }
+        case (.redone, _): rust.send(.beginUndo(session: session))
+        case (.app, _), (.renewed, _):
+            stay()
+            model.showsRequest.toggle()
+        case let (.work(_, _, _, entries), .result(id)):
+            guard let entry = entries.first(where: { $0.id == id }) else { return }
+            stay()
+            rust.send(.showResult(session: session, errand: errand, tool: id, full: !entry.full))
+        case let (.work(id, _, isOpen, _), _):
+            stay()
+            rust.send(.openWork(session: session, errand: errand, row: id, on: !isOpen))
+        case let (.assistant, .copy(index)):
+            if model.codes.indices.contains(index) { copy(model.codes[index]) }
+        case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
+        case let (.failed(_, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
+        case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))
+        case let (.turnEnd(id, _, _), _): rust.send(.showChanges(scope: .turn(id: id)))
+        default: break
+        }
+    }
+
+    /// Opens or closes the row the keyboard is at. From inside, closing goes to the row's own button first.
+    func setOpen(_ on: Bool, in list: RowList) {
+        guard let spot = list.spot, let model = list.model(of: spot) else { return }
+        let isOpen: Bool
+        switch model.row {
+        case let .work(_, _, open, _): isOpen = open
+        case .app, .renewed: isOpen = model.showsRequest
+        default: return
+        }
+        if spot.part != .main {
+            if !on { list.go(to: RowSpot(row: spot.row, part: .main)) }
+        } else if isOpen != on {
+            press(.main, of: model)
+        }
+    }
+}
+
+func copy(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}
+
+/// The placed rows of a conversation.
+struct RowsView: View, Equatable {
+    let list: RowList
+    let actions: RowActions
+
+    /// The functions do the same as long as it is the same conversation.
+    nonisolated static func == (a: RowsView, b: RowsView) -> Bool { a.list === b.list }
+
+    var body: some View {
+        RowsLayout(anchor: list.anchor, spacing: Spacing.large) {
+            ForEach(list.placed, id: \.id) { model in
+                RowView(model: model, actions: actions).equatable()
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(rowsSpace)) }) { list.drew(model, $0) }
+                    .onScrollVisibilityChange(threshold: 0.01) { list.show(model.id, $0) }
+                    .onDisappear { list.show(model.id, false) }
+                    .layoutValue(key: RowKey.self, value: model.id)
+            }
+        }
+        .coordinateSpace(.named(rowsSpace))
+        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(conversationSpace)).minY }) { list.origin = $0 }
+    }
+}
+
+/// What is scrolled, in which the rows are only a part.
+let conversationSpace = "conversation"
+private let rowsSpace = "rows"
+
+private nonisolated struct RowKey: LayoutValueKey {
+    static let defaultValue: UInt32 = 0
+}
+
+/// Puts rows one under another, all from where one of them is.
+private nonisolated struct RowsLayout: Layout {
+    let anchor: Anchor
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        let end = tops(subviews, width: width).last ?? 0
+        return CGSize(width: width, height: anchor.whole.map { max($0, end) } ?? end)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let size = ProposedViewSize(width: bounds.width, height: nil)
+        for (row, top) in zip(subviews, tops(subviews, width: bounds.width)) {
+            row.place(at: CGPoint(x: bounds.minX, y: bounds.minY + top), proposal: size)
+        }
+    }
+
+    /// Where each row begins, and where the last one ends.
+    private func tops(_ rows: Subviews, width: CGFloat) -> [CGFloat] {
+        var tops: [CGFloat] = []
+        var top: CGFloat = 0
+        var shift = anchor.top
+        for row in rows {
+            if row[RowKey.self] == anchor.row { shift = anchor.top - top }
+            tops.append(top)
+            top += row.sizeThatFits(ProposedViewSize(width: width, height: nil)).height + spacing
+        }
+        tops.append(max(top - spacing, 0))
+        return tops.map { $0 + shift }
+    }
+}

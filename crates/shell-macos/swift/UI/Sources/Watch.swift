@@ -168,15 +168,13 @@ struct RequestRow: View {
     let title: String
     let symbol: String
     let text: String
-    let stay: () -> Void
-    @State private var isOpen = false
+    let isOpen: Bool
+    let stop: ListStop
+    let toggle: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
-            Button {
-                stay()
-                isOpen.toggle()
-            } label: {
+            Button(action: toggle) {
                 HStack(spacing: Spacing.standard) {
                     Image(systemName: symbol).accessibilityHidden(true)
                     Text(title)
@@ -190,6 +188,7 @@ struct RequestRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.bare())
+            .listStop(stop)
             .help(L10n.watchRowShow)
             if isOpen {
                 Text(verbatim: text)

@@ -26,6 +26,9 @@ struct MarkdownBlock: Equatable {
 
     var kind: Kind
     var text = AttributedString()
+
+    /// What a code block says.
+    var code: String? { kind == .code ? String(text.characters).trimmingCharacters(in: .newlines) : nil }
 }
 
 func markdownBlocks(_ source: String) -> [MarkdownBlock] {
@@ -96,16 +99,19 @@ func markdownBlocks(_ source: String) -> [MarkdownBlock] {
     return blocks
 }
 
-/// Drawn again only when its text changes.
+/// Drawn again only when its text changes, or the keyboard comes to or leaves it.
 struct Markdown: View, Equatable {
     let source: String
+    /// The row it is, if the conversation's keys go through its code blocks. Otherwise Tab does.
+    var row: RowModel?
 
-    nonisolated static func == (a: Markdown, b: Markdown) -> Bool { a.source == b.source }
+    nonisolated static func == (a: Markdown, b: Markdown) -> Bool { a.source == b.source && a.row === b.row }
 
     var body: some View {
+        let blocks = markdownBlocks(source)
         VStack(alignment: .leading, spacing: Spacing.medium) {
-            ForEach(Array(markdownBlocks(source).enumerated()), id: \.offset) { _, block in
-                MarkdownBlockView(block: block)
+            ForEach(blocks.indices, id: \.self) { index in
+                MarkdownBlockView(block: blocks[index], stop: row?.stop(.copy(blocks[..<index].count { $0.kind == .code })))
             }
         }
         .textSelection(.enabled)
@@ -115,6 +121,7 @@ struct Markdown: View, Equatable {
 
 private struct MarkdownBlockView: View {
     let block: MarkdownBlock
+    let stop: ListStop?
 
     var body: some View {
         switch block.kind {
@@ -126,7 +133,7 @@ private struct MarkdownBlockView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         case .code:
-            CodeBlock(text: String(block.text.characters).trimmingCharacters(in: .newlines))
+            CodeBlock(text: block.code ?? "", stop: stop)
         case let .item(marker, depth, first):
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(first ? marker : "")
@@ -188,9 +195,11 @@ private struct MarkdownBlockView: View {
     }
 }
 
-/// Code or a command, with a button to copy it.
+/// Code or a command, with a button to copy it under the pointer and where the keyboard is.
 struct CodeBlock: View {
     let text: String
+    /// The keyboard is at it by the keys of the conversation. Without it, Tab goes there.
+    let stop: ListStop?
     @State private var hovered = false
     @FocusState private var focused: Bool
 
@@ -201,20 +210,24 @@ struct CodeBlock: View {
                 .textSelection(.enabled)
                 .fixedSize()
                 .padding(Spacing.medium)
+                .accessibilityAction(named: L10n.chatCopy) { copy(text) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
         .overlay(alignment: .topTrailing) {
-            IconButton(L10n.chatCopy, symbol: "doc.on.doc") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
+            if let stop {
+                if hovered || stop.isCurrent { button.listStop(stop) }
+            } else {
+                // There for Tab before it shows.
+                button.focused($focused).opacity(hovered || focused ? 1 : 0)
             }
-            .focused($focused)
-            .background(ColorRole.page, in: RoundedRectangle.rounded(Radius.button))
-            .padding(Spacing.standard)
-            // There for Tab before it shows.
-            .opacity(hovered || focused ? 1 : 0)
         }
         .onHover { hovered = $0 }
+    }
+
+    private var button: some View {
+        IconButton(L10n.chatCopy, symbol: "doc.on.doc") { copy(text) }
+            .background(ColorRole.page, in: RoundedRectangle.rounded(Radius.button))
+            .padding(Spacing.standard)
     }
 }

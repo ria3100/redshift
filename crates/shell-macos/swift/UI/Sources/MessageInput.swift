@@ -41,6 +41,7 @@ struct MessageInput: NSViewRepresentable {
         scroll.autohidesScrollers = true
         guard let view = scroll.documentView as? MessageTextView else { return scroll }
         editor?.view = view
+        if editor != nil { MessageEditor.chat = view }
         view.takesLostFocus = editor != nil
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
@@ -172,6 +173,13 @@ struct MessageInput: NSViewRepresentable {
 /// Reaches the text view of a `MessageInput` to change its text as if typed, so it can be undone.
 final class MessageEditor {
     fileprivate(set) weak var view: NSTextView?
+    /// That of the chat.
+    fileprivate static weak var chat: NSTextView?
+
+    /// Takes the keys to the chat's message field, from anywhere in its window.
+    static func focusChat() {
+        if let chat { chat.window?.makeFirstResponder(chat) }
+    }
 
     /// Puts `text` in the place of what is typed. With a `bot`, that is its name, and means it.
     func complete(with text: String, bot: PointedBot? = nil) {

@@ -9,7 +9,8 @@
 - **Input fields**: Return commits, Esc cancels or closes.
 - **Focus movement**: Tab moves through controls in order, and Shift-Tab back, out of fields for several lines too;
   Option-Tab types a tab there. Whatever the mouse can press takes the focus and shows the focus ring that fits its
-  shape. A long list whose rows are all alike, such as a diff, is one stop: arrows go through it.
+  shape. A list that can get long, such as a diff or a conversation, is one stop: arrows go through it. `ListKeys` has the
+  keys, and `.listStop` makes a part show the ring without having the focus.
 - **Scrolling**: a key that moves the focus scrolls the part into view; a click never does. System controls need
   `.revealsFocus()` for it (`SettingsRow` has it), the design system's parts do it with their ring. Moving away from the end
   of a conversation stops following it, moving within what shows there does not.
@@ -33,7 +34,7 @@
 - Each row of a list conveys its name and whether it is selected. Don't put the role in the name.
 - Hide decorative images (`.accessibilityHidden(true)`). A fully transparent control leaves the accessibility tree, so show
   controls revealed on hover whenever VoiceOver or Full Keyboard Access is on. A copy button on each code block would be
-  too much; Tab reaches it and shows it.
+  too much: it shows where the keyboard is, and Copy is a named action of the code.
 - SwiftUI builds a hosting view's accessibility tree only once an assistive app asks for it, so check with one on.
 
 ## 3. Display settings

@@ -118,7 +118,7 @@ Selection, toggles that are on, progress and highlights use the text color and t
 
 ## Parts
 
-Every part has these states, each visible without color: normal; hover; pressed; focused (a ring in the system's focus color that fits the part's shape, only while its window takes the keys); disabled (the whole part at 40% and it does not react). Rows also have selected. The gallery shows every part in every state.
+Every part has these states, each visible without color: normal; hover; pressed; focused (a ring in the system's focus color that fits the part's shape, only while its window takes the keys); disabled (the whole part at 40% and it does not react). Rows also have selected. In a list that is one stop for Tab, `.listStop(_:)` gives a part the ring while the list has the focus. The gallery shows every part in every state.
 
 | Part | Use it for | Notes |
 |---|---|---|

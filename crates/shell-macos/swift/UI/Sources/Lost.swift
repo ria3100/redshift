@@ -21,10 +21,12 @@ struct LostNote: View {
 struct RenewedRow: View {
     let turns: UInt32
     let text: String
-    let stay: () -> Void
+    let isOpen: Bool
+    let stop: ListStop
+    let toggle: () -> Void
 
     var body: some View {
-        RequestRow(title: L10n.lostRenewed(turns: Int(turns)), symbol: "bubble.left.and.bubble.right", text: text, stay: stay)
+        RequestRow(title: L10n.lostRenewed(turns: Int(turns)), symbol: "bubble.left.and.bubble.right", text: text, isOpen: isOpen, stop: stop, toggle: toggle)
     }
 }
 

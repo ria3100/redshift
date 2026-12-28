@@ -90,7 +90,20 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   work with the same rows as the chat. It is only for reading: approvals show in the chat. It closes with a session that has none.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
-- The view follows new text until the user scrolls away; a round button goes back to the end.
+- The view follows new text until the user scrolls away, opens something or goes up by key; a round button goes back to
+  the end.
+- **Only the rows around what shows are placed** (`RowList` in `Conversation.swift`), so a long conversation costs no more
+  than a short one. `RowsLayout` puts them around one row whose place is given, and leaves room for the others: as high as they
+  were drawn, or a guess. So rows come and go without moving what shows or changing the whole height, which the momentum of
+  a scroll and the scroll bar would not bear; the room is corrected only while nothing scrolls. After a leap by the scroll bar
+  nothing shows for a moment. Text that was selected is no longer when its row is more than three heights of the view away.
+  What a row has to remember belongs in its `RowModel`, not in its view. No `LazyVStack` here: it can lay itself out without
+  end when rows come while it is scrolled.
+- **Keyboard**: the conversation is one stop for Tab (`ListKeys`). ↑ ↓ go through everything in it that can be pressed, a code
+  block's Copy too, ⌥↑ ⌥↓ through the user's messages, → opens, ← closes (from inside the row's own button first), Return or Space
+  press, Esc goes to the message field. Home, End, Page Up and Page Down scroll. The first time, it begins at the lowest thing
+  that shows. Going up stops following the end, ↓ after the last thing goes there. Approvals and questions are not part of
+  it: each of their buttons is a stop for Tab. The errand's panel is the same.
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too.

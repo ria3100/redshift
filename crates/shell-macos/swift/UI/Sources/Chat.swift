@@ -15,6 +15,8 @@ private let endSlack: CGFloat = 24
 /// answer it.
 private let approvalDelay: Duration = .milliseconds(600)
 private let sendSide: CGFloat = 28
+/// The end of a conversation.
+private let end = "end"
 /// A top bar narrower than this shows the operation without its name, and its output in the menu.
 private let compactBar: CGFloat = 640
 /// Without the window's own buttons.
@@ -26,8 +28,8 @@ private let resultInset: CGFloat = Spacing.small + (Sizing.icon + Spacing.standa
 @Observable
 final class ChatModel {
     private(set) var snapshot: ChatSnapshot
-    /// All rows; the snapshot has only those that changed.
-    private(set) var rows: [ChatRow]
+    /// The rows, which the snapshot is without.
+    private(set) var list: RowList
     /// Unsent text by session.
     private var drafts: [String: Draft] = [:]
     /// Answers not yet given, by session and inquiry.
@@ -37,16 +39,22 @@ final class ChatModel {
     private var inserted: String?
 
     init(_ snapshot: ChatSnapshot) {
-        self.snapshot = snapshot
-        rows = snapshot.rows
+        list = RowList(snapshot.rows)
+        self.snapshot = snapshot.withoutRows
     }
 
     func apply(_ new: ChatSnapshot) {
-        rows = Array(rows.prefix(Int(new.keep))) + new.rows
+        if new.session?.id == snapshot.session?.id {
+            list.apply(new.rows, keep: Int(new.keep))
+        } else {
+            list = RowList(new.rows)
+        }
+        let new = new.withoutRows
         if let session = snapshot.session, session.id == new.session?.id, let redo = snapshot.redo, redo.id != new.redo?.id {
             drafts[redo.id] = nil
         }
-        snapshot = new
+        // While text streams, only rows change.
+        if new != snapshot { snapshot = new }
         if let insertion = new.insertion, insertion.id != inserted {
             inserted = insertion.id
             insert(insertion)
@@ -68,6 +76,15 @@ final class ChatModel {
             return snapshot.session.flatMap { drafts[$0.id] } ?? Draft()
         }
         set { if let key = snapshot.redo?.id ?? snapshot.session?.id { drafts[key] = newValue } }
+    }
+}
+
+extension ChatSnapshot {
+    fileprivate var withoutRows: ChatSnapshot {
+        var rest = self
+        rest.rows = []
+        rest.keep = 0
+        return rest
     }
 }
 
@@ -101,7 +118,7 @@ extension ChatRow {
     }
 }
 
-private extension AppReason {
+extension AppReason {
     var title: String {
         switch self {
         case .watch: L10n.watchRow
@@ -304,46 +321,190 @@ private struct Shortened: Layout {
     }
 }
 
-/// Is kept at its end while it grows, until the user scrolls away from there or opens something,
-/// which `content` tells with the function it gets, or the keyboard focus goes to a part away from
-/// there. Goes to the end again when `restart` changes.
+/// Whether a conversation is kept at its end. Its functions stay the same: a new one in the
+/// environment would make everything inside look again.
+@Observable
+private final class Following {
+    var follows = true
+    fileprivate(set) var isAtEnd = true
+    @ObservationIgnored var userScrolls = false
+    /// How far what shows is about to move, and has to be scrolled to stay where it is.
+    @ObservationIgnored var shift: CGFloat = 0
+    @ObservationIgnored var place: Place?
+    @ObservationIgnored var fitting: Task<Void, Never>?
+    /// Where it is being scrolled to, and only the rows there are placed.
+    @ObservationIgnored var goal: CGFloat?
+    @ObservationIgnored private(set) var stay: () -> Void = {}
+    @ObservationIgnored private(set) var revealed: (Bool) -> Void = { _ in }
+
+    init() {
+        stay = { [weak self] in self?.follows = false }
+        revealed = { [weak self] atEnd in if !atEnd { self?.follows = false } }
+    }
+}
+
+/// How long nothing has to move to count as not being scrolled.
+private let stillTime = Duration.seconds(0.2)
+
+/// Where a conversation is scrolled to.
+private struct Place: Equatable {
+    let top: CGFloat
+    let box: CGFloat
+    let content: CGFloat
+    var isAtEnd: Bool { top + box >= content - endSlack }
+
+    init(_ geometry: ScrollGeometry) {
+        top = geometry.contentOffset.y
+        box = geometry.containerSize.height
+        content = geometry.contentSize.height
+    }
+}
+
+/// Is kept at its end while it grows, until the user scrolls away from there, opens something, or
+/// goes up in it by key. Goes to the end again when `restart` changes.
+///
+/// The rows of `list` are one stop for Tab: ↑ ↓ go through what can be pressed, ⌥↑ ⌥↓ through the
+/// user's messages, ← → close and open, Return and Space press, Esc goes to the message field.
+/// What else `content` has takes the focus itself.
 struct GrowingScroll<Content: View, Restart: Equatable>: View {
     let restart: Restart
-    @ViewBuilder let content: (@escaping () -> Void) -> Content
-    @State private var position = ScrollPosition(edge: .bottom)
-    @State private var follows = true
-    @State private var userScrolls = false
+    let list: RowList
+    let session: String
+    let errand: String?
+    let rust: RustBridge
+    @ViewBuilder let content: (RowActions) -> Content
+    @State private var position = ScrollPosition()
+    @State private var state = Following()
+    @FocusState private var focused: Bool
 
     var body: some View {
-        ScrollView { content { follows = false } }
-            .environment(\.onReveal) { atEnd in if !atEnd { follows = false } }
-            // Tab goes through all of it before it leaves, wherever it is scrolled to.
-            .focusSection()
-            .scrollPosition($position)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .onScrollPhaseChange { _, phase in
-                userScrolls = phase == .interacting || phase == .decelerating || phase == .tracking
+        ScrollViewReader { reader in
+            let toEnd = {
+                if list.placeEnd() { state.goal = .infinity } else if state.goal != .infinity { state.goal = nil }
+                reader.scrollTo(end, anchor: .bottom)
             }
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - endSlack
-            } action: { _, atEnd in
-                // Growing content moves the end away too; only the user's own scrolling lets go.
-                if atEnd { follows = true } else if userScrolls { follows = false }
+            ScrollView {
+                content(actions)
+                    .overlay(alignment: .bottom) { Color.clear.frame(height: 1).id(end).accessibilityHidden(true) }
+                    .coordinateSpace(.named(conversationSpace))
             }
-            .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentSize.height + $0.containerSize.height }) { _, _ in
-                if follows { position.scrollTo(edge: .bottom) }
-            }
-            .onChange(of: restart) { follows = true; position.scrollTo(edge: .bottom) }
-            .overlay(alignment: .bottomTrailing) {
-                if !follows {
-                    IconButton(L10n.chatJump, symbol: "arrow.down", size: .toolbar) {
-                        follows = true
-                        position.scrollTo(edge: .bottom)
-                    }
-                    .floatingGlass(.control, in: Circle())
-                    .padding(Spacing.large)
+                .environment(\.onReveal, state.revealed)
+                .modifier(ListKeys(
+                    label: L10n.chatList, hint: L10n.chatListHint, value: list.spot.map(list.spoken) ?? "",
+                    focused: $focused, position: $position, act: { act($0, toEnd: toEnd) }
+                ))
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollPhaseChange { _, phase in
+                    state.userScrolls = phase == .interacting || phase == .decelerating || phase == .tracking
+                    if state.userScrolls { state.shift = 0; state.goal = nil } else { DispatchQueue.main.async(execute: check) }
                 }
-            }
+                .onScrollGeometryChange(for: Place.self, of: Place.init) { before, now in
+                    let isAtEnd = now.isAtEnd && list.hasEnd
+                    let wasAtEnd = state.isAtEnd
+                    if isAtEnd != wasAtEnd { state.isAtEnd = isAtEnd }
+                    state.place = now
+                    if state.shift != 0, now.content != before.content {
+                        let shift = state.shift
+                        state.shift = 0
+                        if !state.follows { return position.scrollTo(y: now.top + shift) }
+                    }
+                    // Growing content moves the end away too; only scrolling lets go. That of a scroll bar
+                    // or of VoiceOver has no phase, but moves up in content that stays as it is.
+                    let movedUp = now.content == before.content && now.box == before.box && now.top < before.top
+                    if isAtEnd {
+                        if !wasAtEnd { state.follows = true }
+                    } else if state.userScrolls || movedUp {
+                        state.follows = false
+                    }
+                    if state.follows, now.content != before.content || now.box != before.box {
+                        // What shows is known only after that.
+                        return toEnd()
+                    }
+                    if let goal = state.goal, abs(now.top - min(goal, now.content - now.box)) < 1 { state.goal = nil }
+                    DispatchQueue.main.async(execute: check)
+                }
+                .onAppear { list.check = check }
+                .onChange(of: restart) { state.follows = true; toEnd() }
+                .onChange(of: focused) {
+                    list.isFocused = focused
+                    if focused { list.enter() }
+                }
+                .onChange(of: list.spot) { _, spot in
+                    guard focused, let spot else { return }
+                    if !list.shows(spot) { state.follows = false }
+                    if let top = list.place(spot) {
+                        let goal = max(list.origin + top - (state.place?.box ?? 0) / 2, 0)
+                        state.shift = 0
+                        state.goal = goal
+                        position.scrollTo(y: goal)
+                    }
+                    AccessibilityNotification.Announcement(list.spoken(spot)).post()
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !state.follows, !state.isAtEnd {
+                        IconButton(L10n.chatJump, symbol: "arrow.down", size: .toolbar) {
+                            state.follows = true
+                            toEnd()
+                        }
+                        .floatingGlass(.control, in: Circle())
+                        .padding(Spacing.large)
+                    }
+                }
+        }
+    }
+
+    /// Places the rows that what shows needs.
+    private func check() {
+        guard let place = state.place, state.shift == 0, state.goal == nil else { return }
+        list.place(top: place.top - list.origin, box: place.box)
+        if state.follows { return fit() }
+        // A wheel has no phase that tells when it is over, and would lose what it turned meanwhile.
+        state.fitting?.cancel()
+        state.fitting = Task {
+            try? await Task.sleep(for: stillTime)
+            if !Task.isCancelled { fit() }
+        }
+    }
+
+    /// Makes the room for the rows that are not placed fit. Only when nothing scrolls, since that moves everything.
+    private func fit() {
+        guard let place = state.place, state.shift == 0, state.goal == nil, !state.userScrolls else { return }
+        state.shift = list.fit(box: place.box)
+    }
+
+    private var actions: RowActions {
+        RowActions(session: session, errand: errand, rust: rust, stay: state.stay)
+    }
+
+    private func act(_ key: ListKey, toEnd: () -> Void) -> Bool {
+        switch key {
+        case .previous:
+            state.follows = false
+            _ = list.move(forward: false)
+        case .next:
+            // Below the last there is only text.
+            if !list.move(forward: true) { state.follows = true; toEnd() }
+        case .previousGroup:
+            state.follows = false
+            list.moveToUser(forward: false)
+        case .nextGroup: list.moveToUser(forward: true)
+        case .open: actions.setOpen(true, in: list)
+        case .close: actions.setOpen(false, in: list)
+        case .press: if let spot = list.spot, let model = list.model(of: spot) { actions.press(spot.part, of: model) }
+        case .leave: MessageEditor.focusChat()
+        case .toEnd: state.follows = true; toEnd()
+        case .toStart:
+            state.follows = false
+            state.shift = 0
+            if let top = state.place?.top, top > 0 { state.goal = 0 }
+            list.placeStart()
+            return false
+        case .pageUp:
+            state.follows = false
+            return false
+        case .pageDown: return false
+        }
+        return true
     }
 }
 
@@ -354,18 +515,16 @@ private struct Conversation: View {
 
     var body: some View {
         let snapshot = model.snapshot
-        if model.rows.isEmpty, snapshot.workingSince == nil {
+        if model.list.rows.isEmpty, snapshot.workingSince == nil {
             EmptyState(
                 session.bot.map { L10n.chatEmptyBotTitle(bot: $0.name, project: session.project) } ?? L10n.chatEmptyTitle(project: session.project),
                 symbol: session.bot?.symbol ?? "sparkle"
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GrowingScroll(restart: lastUserRow) { stay in
+            GrowingScroll(restart: model.list.lastUser, list: model.list, session: session.id, errand: nil, rust: rust) { actions in
                 VStack(alignment: .leading, spacing: Spacing.large) {
-                    ForEach(model.rows, id: \.id) { row in
-                        RowView(row: row, session: session.id, errand: nil, rust: rust, stay: stay)
-                    }
+                    if !model.list.rows.isEmpty { RowsView(list: model.list, actions: actions).equatable() }
                     ForEach(snapshot.approvals, id: \.key) { approval in
                         ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent) {
                             rust.send(.decide(session: session.id, errand: approval.asker?.errand, approval: approval.id, decision: $0))
@@ -387,29 +546,25 @@ private struct Conversation: View {
             }
         }
     }
-
-    private var lastUserRow: UInt32? {
-        model.rows.last { if case .user = $0 { true } else { false } }?.id
-    }
 }
 
 /// A row of the session's conversation, or of a bot's on an errand.
-struct RowView: View {
-    let row: ChatRow
-    let session: String
-    let errand: String?
-    let rust: RustBridge
-    /// What the user opens or closes stays in place, also at the end of the conversation.
-    let stay: () -> Void
+struct RowView: View, Equatable {
+    let model: RowModel
+    let actions: RowActions
+
+    /// The functions do the same for a row as long as it is there.
+    nonisolated static func == (a: RowView, b: RowView) -> Bool { a.model === b.model }
 
     var body: some View {
-        switch row {
-        case let .user(id, text, mentions, files, canRedo):
+        switch model.row {
+        case let .user(_, text, mentions, files, canRedo):
             HStack(alignment: .top, spacing: Spacing.small) {
                 if canRedo {
                     IconButton(L10n.rewindBegin, symbol: "arrow.uturn.backward") {
-                        rust.send(.beginRedo(session: session, row: id))
+                        press(.main)
                     }
+                    .listStop(model.stop(.main))
                 }
                 VStack(alignment: .leading, spacing: Spacing.standard) {
                     if !files.isEmpty { AttachmentList(files: files) }
@@ -424,6 +579,8 @@ struct RowView: View {
                 .padding(.horizontal, Spacing.medium)
                 .padding(.vertical, Spacing.standard)
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
+                .focusRing(!canRedo && model.current != nil, in: RoundedRectangle.rounded(Radius.floating))
+                .listStop(model.stop(.main))
             }
             .padding(.leading, canRedo ? userInset - Sizing.iconButton - Spacing.small : userInset)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -431,29 +588,23 @@ struct RowView: View {
             HStack(spacing: Spacing.medium) {
                 note(L10n.rewindRedone, symbol: "arrow.uturn.backward")
                 if canUndo {
-                    Button(L10n.rewindUndoBegin) { rust.send(.beginUndo(session: session)) }.buttonStyle(.normal)
+                    Button(L10n.rewindUndoBegin) { press(.main) }.buttonStyle(.normal).listStop(model.stop(.main))
                 }
             }
         case let .app(_, text, reason):
-            RequestRow(title: reason.title, symbol: reason.symbol, text: text, stay: stay)
+            RequestRow(title: reason.title, symbol: reason.symbol, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
         case .unreadable:
             note(L10n.chatUnreadable, symbol: "questionmark.circle")
         case let .assistant(_, text, _):
-            Markdown(source: text).equatable()
-        case let .work(id, summary, isOpen, entries):
-            WorkRow(summary: summary, entries: entries, isOpen: isOpen) {
-                stay()
-                rust.send(.openWork(session: session, errand: errand, row: id, on: !isOpen))
-            } show: { entry, full in
-                stay()
-                rust.send(.showResult(session: session, errand: errand, tool: entry, full: full))
-            }
+            Markdown(source: text, row: model).equatable()
+        case let .work(_, summary, isOpen, entries):
+            WorkRow(summary: summary, entries: entries, isOpen: isOpen, model: model, press: press)
         case let .errand(_, errand):
-            ErrandRow(errand: errand) { rust.send(.showErrand(session: session, errand: errand.id)) }
+            ErrandRow(errand: errand, stop: model.stop(.main)) { press(.main) }
         case .interrupted:
-            note(errand == nil ? L10n.chatInterrupted : L10n.errandStateStopped, symbol: "stop.circle")
+            note(actions.errand == nil ? L10n.chatInterrupted : L10n.errandStateStopped, symbol: "stop.circle")
         case let .renewed(_, text, turns):
-            RenewedRow(turns: turns, text: text, stay: stay)
+            RenewedRow(turns: turns, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
         case let .failed(_, text, agent, failure):
             VStack(alignment: .leading, spacing: Spacing.standard) {
                 Label(failure.title, systemImage: failure == .limit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
@@ -465,8 +616,8 @@ struct RowView: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if let agent {
-                    Button(L10n.agentSettings) { rust.send(.openSettings(agent: agent)) }.buttonStyle(.normal)
+                if agent != nil {
+                    Button(L10n.agentSettings) { press(.main) }.buttonStyle(.normal).listStop(model.stop(.main))
                 }
             }
             .padding(Spacing.medium)
@@ -475,27 +626,31 @@ struct RowView: View {
         case let .remembered(_, text, file):
             HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
                 memory(L10n.chatRemembered, text: text, detail: file)
-                Button(L10n.chatMemory) { rust.send(.showSessionMemory(session: session, errand: errand)) }
+                Button(L10n.chatMemory) { press(.main) }
                     .buttonStyle(.normal)
+                    .listStop(model.stop(.main))
             }
         case let .notRemembered(_, text, reason):
             memory(L10n.chatNotRemembered, text: text, detail: reason)
-        case let .turnEnd(id, seconds, changes):
+        case let .turnEnd(_, seconds, changes):
             HStack(spacing: Spacing.medium) {
                 note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
                 if let changes {
-                    Button { rust.send(.showChanges(scope: .turn(id: id))) } label: {
+                    Button { press(.main) } label: {
                         HStack(spacing: Spacing.standard) {
                             Text(L10n.changesFiles(count: Int(changes.files)))
                             LineCounts(added: changes.added, removed: changes.removed)
                         }
                     }
                     .buttonStyle(.normal)
+                    .listStop(model.stop(.main))
                     .help(L10n.changesOfTurn)
                 }
             }
         }
     }
+
+    private func press(_ part: RowPart) { actions.press(part, of: model) }
 
     private func memory(_ title: String, text: String, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -526,13 +681,12 @@ private struct WorkRow: View {
     let summary: String
     let entries: [WorkEntry]
     let isOpen: Bool
-    let toggle: () -> Void
-    /// Shows all or less of what came of a call.
-    let show: (String, Bool) -> Void
+    let model: RowModel
+    let press: (RowPart) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
-            Button(action: toggle) {
+            Button { press(.main) } label: {
                 HStack(spacing: Spacing.standard) {
                     Image(systemName: "checklist")
                         .accessibilityHidden(true)
@@ -547,11 +701,12 @@ private struct WorkRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.bare())
+            .listStop(model.stop(.main))
             ForEach(entries.filter { isOpen || $0.status == .running }, id: \.id) { entry in
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     WorkEntryRow(entry: entry, isFull: isOpen)
                     if let result = entry.result {
-                        WorkResultView(result: result, isFull: entry.full) { show(entry.id, $0) }
+                        WorkResultView(result: result, isFull: entry.full, stop: model.stop(.result(entry.id))) { press(.result(entry.id)) }
                             .padding(.leading, resultInset)
                     }
                 }
@@ -604,7 +759,9 @@ private struct WorkEntryRow: View {
 struct WorkResultView: View {
     let result: WorkResult
     let isFull: Bool
-    let show: (Bool) -> Void
+    /// Of the button for more or less; without it there is none.
+    var stop: ListStop?
+    let toggle: () -> Void
 
     var body: some View {
         switch result {
@@ -632,7 +789,7 @@ struct WorkResultView: View {
     private func framed(@ViewBuilder _ content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             content()
-            if isFull { button(L10n.chatResultLess) { show(false) } }
+            if isFull { button(L10n.chatResultLess) }
         }
         .padding(.vertical, Spacing.small)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -654,7 +811,7 @@ struct WorkResultView: View {
     @ViewBuilder
     private func rest(hidden: UInt32, omitted: UInt32) -> some View {
         if hidden > 0 {
-            button(L10n.chatResultMore(count: Int(hidden))) { show(true) }
+            button(L10n.chatResultMore(count: Int(hidden)))
         } else if omitted > 0 {
             note(L10n.chatResultOmitted(count: Int(omitted)))
         }
@@ -668,9 +825,13 @@ struct WorkResultView: View {
             .padding(.vertical, Spacing.small)
     }
 
-    private func button(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { note(title).frame(maxWidth: .infinity, alignment: .leading).background(Fill.hover).contentShape(Rectangle()) }
-            .buttonStyle(.bare(radius: Radius.row, ring: .inside))
+    @ViewBuilder
+    private func button(_ title: String) -> some View {
+        if let stop {
+            Button(action: toggle) { note(title).frame(maxWidth: .infinity, alignment: .leading).background(Fill.hover).contentShape(Rectangle()) }
+                .buttonStyle(.bare(radius: Radius.row, ring: .inside))
+                .listStop(stop)
+        }
     }
 }
 

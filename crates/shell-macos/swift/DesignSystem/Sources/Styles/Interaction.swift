@@ -31,17 +31,36 @@ extension EnvironmentValues {
     @Entry var hasFocus = false
     /// Called when a part was scrolled to because it got the focus; tells whether the end shows still.
     @Entry public var onReveal: (_ atEnd: Bool) -> Void = { _ in }
+    /// The part is in a list that is one stop for Tab.
+    @Entry var listStop: ListStop?
+}
+
+/// How the keyboard is at a part of a list that is one stop for Tab: the list has the focus, and its
+/// keys go from part to part.
+public struct ListStop {
+    public let isCurrent: Bool
+    let reveals: Bool
+    let revealed: () -> Void
+
+    /// - Parameters:
+    ///   - reveals: It is to be scrolled into view; `revealed` is called once that is done.
+    public init(isCurrent: Bool, reveals: Bool, revealed: @escaping () -> Void) {
+        self.isCurrent = isCurrent
+        self.reveals = reveals
+        self.revealed = revealed
+    }
 }
 
 /// Tells the look of a button or menu whether it has the focus, in place of the system's ring.
 struct FocusReader: ViewModifier {
     @FocusState private var focused: Bool
+    @Environment(\.listStop) private var stop
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
             .focusEffectDisabled()
-            .environment(\.hasFocus, focused)
+            .environment(\.hasFocus, stop?.isCurrent ?? focused)
     }
 }
 
@@ -50,12 +69,13 @@ struct OwnFocusRing: ViewModifier {
     let radius: CGFloat
     let place: FocusRingPlace
     @FocusState private var focused: Bool
+    @Environment(\.listStop) private var stop
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
             .focusEffectDisabled()
-            .focusRing(focused, in: RoundedRectangle.rounded(radius), place)
+            .focusRing(stop?.isCurrent ?? focused, in: RoundedRectangle.rounded(radius), place)
     }
 }
 
@@ -133,11 +153,13 @@ extension NSApplication {
 private struct RevealedByKey: NSViewRepresentable {
     let below: CGFloat
     @Environment(\.onReveal) private var onReveal
+    @Environment(\.listStop) private var stop
 
     func makeNSView(context: Context) -> NSView {
         let view = RevealView()
         view.below = below
         view.onReveal = onReveal
+        view.stop = stop
         return view
     }
 
@@ -147,18 +169,20 @@ private struct RevealedByKey: NSViewRepresentable {
 private final class RevealView: NSView {
     var below: CGFloat = 0
     var onReveal: (Bool) -> Void = { _ in }
+    var stop: ListStop?
 
     override var isFlipped: Bool { true }
     override func hitTest(_: NSPoint) -> NSView? { nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard window != nil, NSApp.isUsedByKey else { return }
+        guard window != nil, stop?.reveals ?? NSApp.isUsedByKey else { return }
         // It has its place only after the layout.
         DispatchQueue.main.async { [weak self] in self?.reveal() }
     }
 
     private func reveal() {
+        stop?.revealed()
         var area = bounds.insetBy(dx: 0, dy: -Spacing.standard)
         area.origin.y -= below
         area.size.height += below
@@ -182,6 +206,11 @@ extension View {
     /// - Parameter below: The height of what covers the top of the scroll view, a pinned header.
     public func focusRing(_ visible: Bool, in shape: some Shape, _ place: FocusRingPlace = .around, below: CGFloat = 0) -> some View {
         modifier(FocusRing(shape: shape, visible: visible, place: place, below: below))
+    }
+
+    /// Makes a part one of those that the arrow keys go through in a list that is one stop for Tab.
+    public func listStop(_ stop: ListStop) -> some View {
+        focusable(false).environment(\.listStop, stop)
     }
 
     /// The disabled look: the whole part at 40% opacity.

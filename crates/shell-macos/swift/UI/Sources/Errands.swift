@@ -14,7 +14,7 @@ extension ErrandItem {
         spokenDuration(state == .running ? max(Int(now.timeIntervalSince1970 - began), 0) : Int(seconds))
     }
 
-    fileprivate func line(at now: Date) -> String {
+    func line(at now: Date) -> String {
         switch state {
         case .running: L10n.errandRunning(bot: bot.name, time: time(at: now))
         case .done: L10n.errandDone(bot: bot.name, time: time(at: now))
@@ -54,6 +54,7 @@ private struct ErrandText: View {
 /// An errand in the chat. It opens the panel with it.
 struct ErrandRow: View {
     let errand: ErrandItem
+    let stop: ListStop
     let show: () -> Void
 
     var body: some View {
@@ -79,6 +80,7 @@ struct ErrandRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.bare())
+            .listStop(stop)
             .help(L10n.errandShow(bot: errand.bot.name))
             if errand.isOwed, errand.state != .running {
                 Label(L10n.errandOwed, systemImage: "tray")
@@ -93,16 +95,20 @@ struct ErrandRow: View {
 @Observable
 final class ErrandsModel {
     private(set) var snapshot: ErrandsSnapshot
-    /// All rows; the snapshot has only those that changed.
-    private(set) var rows: [ChatRow]
+    /// The rows of the errand that shows.
+    private(set) var list: RowList
 
     init(_ snapshot: ErrandsSnapshot) {
         self.snapshot = snapshot
-        rows = snapshot.rows
+        list = RowList(snapshot.rows)
     }
 
     func apply(_ new: ErrandsSnapshot) {
-        rows = Array(rows.prefix(Int(new.keep))) + new.rows
+        if new.shown == snapshot.shown, new.session == snapshot.session {
+            list.apply(new.rows, keep: Int(new.keep))
+        } else {
+            list = RowList(new.rows)
+        }
         snapshot = new
     }
 
@@ -198,7 +204,7 @@ struct ErrandsScreen: View {
     }
 
     private func talk(on errand: ErrandItem, in session: String) -> some View {
-        GrowingScroll(restart: errand.id) { stay in
+        GrowingScroll(restart: errand.id, list: model.list, session: session, errand: errand.id, rust: rust) { actions in
             VStack(alignment: .leading, spacing: Spacing.large) {
                 VStack(alignment: .leading, spacing: Spacing.standard) {
                     Text(L10n.errandRequest)
@@ -211,13 +217,11 @@ struct ErrandsScreen: View {
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
                 if let given = model.snapshot.given {
                     GivenChanges(given: given) {
-                        stay()
+                        actions.stay()
                         rust.send(.showGiven(session: session, errand: errand.id, on: !given.isOpen))
                     }
                 }
-                ForEach(model.rows, id: \.id) { row in
-                    RowView(row: row, session: session, errand: errand.id, rust: rust, stay: stay)
-                }
+                RowsView(list: model.list, actions: actions).equatable()
             }
             .padding(Spacing.large)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -271,7 +275,7 @@ private struct GivenChanges: View {
             if file.hunks.isEmpty {
                 note(L10n.errandGivenNamed)
             } else {
-                WorkResultView(result: .patch(hunks: file.hunks, hidden: 0, omitted: 0), isFull: false) { _ in }
+                WorkResultView(result: .patch(hunks: file.hunks, hidden: 0, omitted: 0), isFull: false) {}
                 if file.cut { note(L10n.errandGivenCut) }
             }
         }
