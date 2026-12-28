@@ -66,6 +66,8 @@ final class ChangesModel {
     private var spots: [DiffSpot] = []
     /// Where the keyboard is among the changes.
     private(set) var spot: DiffSpot?
+    /// The rows in sight. While rows move, there can be two of a spot for a moment.
+    @ObservationIgnored private var inSight: [DiffSpot: UUID] = [:]
     /// How often a comment was begun.
     private var attempts = 0
     /// Goes up when the keyboard goes back to the changes.
@@ -100,6 +102,16 @@ final class ChangesModel {
     }
 
     func isFolded(_ path: String) -> Bool { folded.contains(path) }
+
+    fileprivate func isInSight(_ spot: DiffSpot) -> Bool { inSight[spot] != nil }
+
+    fileprivate func set(_ spot: DiffSpot, inSight isInSight: Bool, row: UUID) {
+        if isInSight {
+            inSight[spot] = row
+        } else if inSight[spot] == row {
+            inSight[spot] = nil
+        }
+    }
 
     /// Folds or unfolds the file the keyboard is at. From a line, folding goes to its file first.
     func setFolded(_ on: Bool) {
@@ -348,6 +360,8 @@ struct ChangesScreen: View {
                         FileRows(file: file, rows: model.rows[file.path] ?? [], current: current, model: model, rust: rust)
                     } header: {
                         FileHeader(file: file, isFolded: model.isFolded(file.path), isCurrent: current == .file(file.path)) { model.fold(file.path) }
+                            .modifier(InSight(spot: .file(file.path), below: 0, model: model))
+                            .id(DiffSpot.file(file.path))
                     }
                 }
             }
@@ -401,8 +415,9 @@ private struct ChangesList<Content: View>: View {
                 }
                 .onChange(of: model.spot) { _, spot in
                     guard focused, let spot else { return }
-                    // A row that is not made yet has nothing that could scroll to itself.
-                    reader.scrollTo(spot)
+                    // A row out of sight has nothing yet that could scroll to itself. In the middle no
+                    // header covers it, also when the rows before it are not as high as was assumed.
+                    reader.scrollTo(spot, anchor: model.isInSight(spot) ? nil : .center)
                     AccessibilityNotification.Announcement(model.spoken(spot)).post()
                 }
         }
@@ -432,6 +447,38 @@ private struct ChangesList<Content: View>: View {
         default: return .ignored
         }
         return .handled
+    }
+}
+
+/// Tells the model whether some of a row shows, below what covers the top.
+private struct InSight: ViewModifier {
+    let spot: DiffSpot?
+    let below: CGFloat
+    let model: ChangesModel
+    @State private var row = Row()
+
+    /// Not observed: a scroll draws nothing again.
+    private final class Row {
+        let id = UUID()
+        /// Kept while the row is away, as only a change is told.
+        var shows = false
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool.self) { row in
+                guard let seen = row.bounds(of: .scrollView) else { return false }
+                return seen.minY + below < row.size.height && seen.maxY > 0
+            } action: { shows in
+                row.shows = shows
+                tell(shows)
+            }
+            .onAppear { tell(row.shows) }
+            .onDisappear { tell(false) }
+    }
+
+    private func tell(_ shows: Bool) {
+        if let spot { model.set(spot, inSight: shows, row: row.id) }
     }
 }
 
@@ -466,7 +513,6 @@ private struct FileHeader: View {
         .buttonStyle(.plain)
         .focusable(false)
         .focusRing(isCurrent, in: Rectangle(), .inside)
-        .id(DiffSpot.file(file.path))
         .overlay(alignment: .bottom) { Rectangle().fill(Fill.border).frame(height: 1) }
         .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
     }
@@ -506,6 +552,7 @@ private struct FileRows: View {
                     LineRow(line: line, isCovered: covers(line), isCurrent: spot != nil && spot == current) { extends in
                         if let spot { model.comment(on: spot, extends: extends) }
                     }
+                    .modifier(InSight(spot: spot, below: headerHeight, model: model))
                     .id(spot)
                 case let .comment(comment):
                     CommentCard(comment: comment, model: model, rust: rust)
