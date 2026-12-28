@@ -328,10 +328,9 @@ private final class Following {
     var follows = true
     fileprivate(set) var isAtEnd = true
     @ObservationIgnored var userScrolls = false
-    /// How far what shows is about to move, and has to be scrolled to stay where it is.
-    @ObservationIgnored var shift: CGFloat = 0
     @ObservationIgnored var place: Place?
     @ObservationIgnored var fitting: Task<Void, Never>?
+    @ObservationIgnored var restsAt: CGFloat = 0
     /// Where it is being scrolled to, and only the rows there are placed.
     @ObservationIgnored var goal: CGFloat?
     @ObservationIgnored private(set) var stay: () -> Void = {}
@@ -396,18 +395,20 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollPhaseChange { _, phase in
                     state.userScrolls = phase == .interacting || phase == .decelerating || phase == .tracking
-                    if state.userScrolls { state.shift = 0; state.goal = nil } else { DispatchQueue.main.async(execute: check) }
+                    if state.userScrolls { state.goal = nil } else { DispatchQueue.main.async(execute: check) }
                 }
                 .onScrollGeometryChange(for: Place.self, of: Place.init) { before, now in
+                    if let goal = state.goal {
+                        let arrived = abs(now.top - min(goal, now.content - now.box)) < 1
+                        let scrolled = now.top != before.top && now.content == before.content
+                        if arrived || scrolled && goal != .infinity { state.goal = nil }
+                    }
+                    state.place = now
+                    // Until then, where it is says nothing.
+                    if state.goal != nil, !state.follows { return }
                     let isAtEnd = now.isAtEnd && list.hasEnd
                     let wasAtEnd = state.isAtEnd
                     if isAtEnd != wasAtEnd { state.isAtEnd = isAtEnd }
-                    state.place = now
-                    if state.shift != 0, now.content != before.content {
-                        let shift = state.shift
-                        state.shift = 0
-                        if !state.follows { return position.scrollTo(y: now.top + shift) }
-                    }
                     // Growing content moves the end away too; only scrolling lets go. That of a scroll bar
                     // or of VoiceOver has no phase, but moves up in content that stays as it is.
                     let movedUp = now.content == before.content && now.box == before.box && now.top < before.top
@@ -420,10 +421,14 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                         // What shows is known only after that.
                         return toEnd()
                     }
-                    if let goal = state.goal, abs(now.top - min(goal, now.content - now.box)) < 1 { state.goal = nil }
                     DispatchQueue.main.async(execute: check)
                 }
-                .onAppear { list.check = check }
+                .onAppear {
+                    list.check = check
+                    list.moved = {
+                        if state.follows { toEnd() } else if let goal = state.goal { position.scrollTo(y: goal) }
+                    }
+                }
                 .onChange(of: restart) { state.follows = true; toEnd() }
                 .onChange(of: focused) {
                     list.isFocused = focused
@@ -434,7 +439,6 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     if !list.shows(spot) { state.follows = false }
                     if let top = list.place(spot) {
                         let goal = max(list.origin + top - (state.place?.box ?? 0) / 2, 0)
-                        state.shift = 0
                         state.goal = goal
                         position.scrollTo(y: goal)
                     }
@@ -455,21 +459,27 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
 
     /// Places the rows that what shows needs.
     private func check() {
-        guard let place = state.place, state.shift == 0, state.goal == nil else { return }
+        guard let place = state.place, !list.isMoving, state.goal == nil else { return }
         list.place(top: place.top - list.origin, box: place.box)
         if state.follows { return fit() }
         // A wheel has no phase that tells when it is over, and would lose what it turned meanwhile.
+        // What comes in below does not count as scrolling.
+        if state.fitting != nil, state.restsAt == place.top { return }
+        state.restsAt = place.top
         state.fitting?.cancel()
         state.fitting = Task {
             try? await Task.sleep(for: stillTime)
-            if !Task.isCancelled { fit() }
+            guard !Task.isCancelled else { return }
+            state.fitting = nil
+            fit()
         }
     }
 
     /// Makes the room for the rows that are not placed fit. Only when nothing scrolls, since that moves everything.
     private func fit() {
-        guard let place = state.place, state.shift == 0, state.goal == nil, !state.userScrolls else { return }
-        state.shift = list.fit(box: place.box)
+        guard let place = state.place, state.goal == nil, !state.userScrolls else { return }
+        if let by = list.fit(box: place.box), !state.follows { state.goal = place.top + by }
+        if !state.follows { list.hold(top: place.top - list.origin) }
     }
 
     private var actions: RowActions {
@@ -495,7 +505,6 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
         case .toEnd: state.follows = true; toEnd()
         case .toStart:
             state.follows = false
-            state.shift = 0
             if let top = state.place?.top, top > 0 { state.goal = 0 }
             list.placeStart()
             return false

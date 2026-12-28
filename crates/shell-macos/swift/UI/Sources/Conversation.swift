@@ -134,6 +134,11 @@ private func guessedHeight(of row: ChatRow) -> CGFloat {
 private nonisolated struct Anchor: Equatable {
     var row: UInt32
     var top: CGFloat
+    /// What of it was above what shows, how high it was and how wide the rows were. With another width
+    /// that part of it stays where it is, since all heights change.
+    var above: CGFloat = 0
+    var height: CGFloat = 0
+    var width: CGFloat = 0
     /// The height of the whole conversation, `nil` when it ends with the last placed row.
     var whole: CGFloat?
 }
@@ -159,8 +164,13 @@ final class RowList {
     /// How high the rows were drawn that had been guessed, and what the guesses were.
     @ObservationIgnored private var drawn: CGFloat = 0
     @ObservationIgnored private var guessed: CGFloat = 0
-    /// Where the rows begin in what is scrolled.
-    @ObservationIgnored var origin: CGFloat = 0
+    /// Where the rows begin in what is scrolled, and how wide they are.
+    @ObservationIgnored fileprivate(set) var origin: CGFloat = 0
+    @ObservationIgnored fileprivate var width: CGFloat = 0
+    /// The rows are about to move, all of them.
+    @ObservationIgnored private(set) var isMoving = false
+    /// They have, so that what shows has to be scrolled to stay where it is.
+    @ObservationIgnored var moved: () -> Void = {}
     /// The keys go to the conversation.
     @ObservationIgnored var isFocused = false { didSet { if isFocused != oldValue { mark() } } }
     /// The rows that show.
@@ -238,10 +248,24 @@ final class RowList {
         }
         guard range != lower ..< (upper ?? count) else { return }
         // The row that shows at the top is among them before and after.
-        guard let fixed = placed.last(where: { $0.top.map { $0 <= top } ?? false }) ?? placed.first, let fixedTop = fixed.top else { return }
+        guard var fixed = anchor(at: top) else { return }
         let whole = anchor.whole ?? end
         setPlaced(range)
-        anchor = Anchor(row: fixed.id, top: fixedTop, whole: upper == nil ? nil : whole)
+        fixed.whole = upper == nil ? nil : whole
+        anchor = fixed
+    }
+
+    /// Makes the row that shows at the top the one that stays.
+    func hold(top: CGFloat) {
+        guard !isMoving, let fixed = anchor(at: top), fixed != anchor else { return }
+        anchor = fixed
+    }
+
+    private func anchor(at top: CGFloat) -> Anchor? {
+        guard let row = placed.last(where: { $0.top.map { $0 <= top } ?? false }) ?? placed.first,
+              let rowTop = row.top, let height = row.height else { return nil }
+        let above = min(max(top - rowTop, 0), height)
+        return Anchor(row: row.id, top: rowTop, above: above, height: height, width: width, whole: anchor.whole)
     }
 
     /// Places the rows that should be about there, only as many as show, so that they do soon.
@@ -257,18 +281,19 @@ final class RowList {
         anchor = Anchor(row: rows[row].id, top: max(top, 0), whole: upper == nil ? nil : whole)
     }
 
-    /// Makes the room around the placed rows fit when it does not. Returns how far that moves them.
-    func fit(box: CGFloat) -> CGFloat {
-        guard let first = placed.first?.top, let last = placed.last, let end = last.top.map({ $0 + room(last) }) else { return 0 }
+    /// Makes the room around the placed rows fit when it does not. Returns how far that moves them, if it does.
+    func fit(box: CGFloat) -> CGFloat? {
+        guard !isMoving, let first = placed.first?.top, let last = placed.last, let end = last.top.map({ $0 + room(last) }) else { return nil }
         if let whole = anchor.whole, let upper {
             let fitting = end + room(upper ..< rows.count)
             if abs(fitting - whole) > box / 2 { anchor.whole = fitting }
         }
         let by = room(0 ..< lower) - first
-        guard abs(by) > (lower == 0 ? 0.5 : box / 2) else { return 0 }
+        guard abs(by) > (lower == 0 ? 0.5 : box / 2) else { return nil }
         for model in placed { model.top? += by }
         anchor.top += by
         if let whole = anchor.whole { anchor.whole = whole + by }
+        isMoving = true
         return by
     }
 
@@ -285,6 +310,10 @@ final class RowList {
             guessed += model.guess
         }
         model.height = frame.height
+        if isMoving {
+            isMoving = false
+            moved()
+        }
         guard !checks else { return }
         checks = true
         DispatchQueue.main.async { self.checks = false; self.check() }
@@ -477,7 +506,10 @@ struct RowsView: View, Equatable {
             }
         }
         .coordinateSpace(.named(rowsSpace))
-        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(conversationSpace)).minY }) { list.origin = $0 }
+        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(conversationSpace)) }) {
+            list.origin = $0.minY
+            list.width = $0.width
+        }
     }
 }
 
@@ -513,9 +545,13 @@ private nonisolated struct RowsLayout: Layout {
         var top: CGFloat = 0
         var shift = anchor.top
         for row in rows {
-            if row[RowKey.self] == anchor.row { shift = anchor.top - top }
+            let height = row.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+            if row[RowKey.self] == anchor.row {
+                shift = anchor.top - top
+                if anchor.height > 0, abs(anchor.width - width) > 0.5 { shift += anchor.above * (1 - height / anchor.height) }
+            }
             tops.append(top)
-            top += row.sizeThatFits(ProposedViewSize(width: width, height: nil)).height + spacing
+            top += height + spacing
         }
         tops.append(max(top - spacing, 0))
         return tops.map { $0 + shift }

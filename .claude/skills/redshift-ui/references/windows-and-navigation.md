@@ -95,10 +95,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Only the rows around what shows are placed** (`RowList` in `Conversation.swift`), so a long conversation costs no more
   than a short one. `RowsLayout` puts them around one row whose place is given, and leaves room for the others: as high as they
   were drawn, or a guess. So rows come and go without moving what shows or changing the whole height, which the momentum of
-  a scroll and the scroll bar would not bear; the room is corrected only while nothing scrolls. After a leap by the scroll bar
-  nothing shows for a moment. Text that was selected is no longer when its row is more than three heights of the view away.
-  What a row has to remember belongs in its `RowModel`, not in its view. No `LazyVStack` here: it can lay itself out without
-  end when rows come while it is scrolled.
+  a scroll and the scroll bar would not bear; the room is corrected only while nothing scrolls. When the width changes, the row
+  at the top of what shows stays, at the same part of its height. After a leap by the scroll bar nothing shows for a moment.
+  Text that was selected is no longer when its row is more than three heights of the view away. What a row has to remember
+  belongs in its `RowModel`, not in its view. No `LazyVStack` here: it can lay itself out without end when rows come while it
+  is scrolled.
 - **Keyboard**: the conversation is one stop for Tab (`ListKeys`). ↑ ↓ go through everything in it that can be pressed, a code
   block's Copy too, ⌥↑ ⌥↓ through the user's messages, → opens, ← closes (from inside the row's own button first), Return or Space
   press, Esc goes to the message field. Home, End, Page Up and Page Down scroll. The first time, it begins at the lowest thing
