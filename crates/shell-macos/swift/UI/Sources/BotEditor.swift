@@ -235,6 +235,7 @@ private struct FileRow: View {
                 .padding(.horizontal, Spacing.standard)
                 .frame(maxWidth: .infinity, minHeight: Sizing.control, alignment: .leading)
                 .background { if isShown { RoundedRectangle.rounded(Radius.row).fill(Fill.selected) } }
+                .selectedEdge(in: RoundedRectangle.rounded(Radius.row), isShown: isShown)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.bare(radius: Radius.row, ring: .inside))

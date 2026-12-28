@@ -91,7 +91,7 @@ private struct FoundationsPage: View {
                     }
                 }
             }
-            GallerySection("Fills", note: "The text color at an alpha; twice as strong with Increase Contrast.") {
+            GallerySection("Fills", note: "The text color at an alpha; stronger with Increase Contrast.") {
                 SampleRow(spacing: Spacing.standard) {
                     ForEach(Fill.allCases, id: \.self) { fill in
                         VStack(spacing: Spacing.small) {

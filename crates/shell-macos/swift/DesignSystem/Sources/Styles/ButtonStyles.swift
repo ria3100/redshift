@@ -61,6 +61,7 @@ private struct TextButtonBody: View {
             .padding(.horizontal, Sizing.buttonPadding)
             .frame(minHeight: large ? Sizing.controlLarge : Sizing.control)
             .background { background(state).clipShape(shape) }
+            .selectedEdge(in: shape, isShown: kind != .primary && (state.hovered || state.pressed))
             .contentShape(shape)
             .opacity(state.pressed ? Sizing.pressedOpacity : 1)
             .focusRing(state.focused, in: shape)
@@ -134,7 +135,7 @@ private struct IconButtonBody: View {
             .frame(width: side, height: side)
             .background {
                 if state.pressed || isOn {
-                    shape.fill(Fill.selected)
+                    shape.fill(Fill.selected).selectedEdge(in: shape)
                 } else if state.hovered {
                     shape.fill(Fill.hover)
                 }
@@ -150,8 +151,8 @@ private struct IconButtonBody: View {
 }
 
 /// Clickable rows: clear at rest, the hover fill under the pointer, the selected fill when
-/// selected or pressed, both together for a selected row under the pointer. The text keeps the
-/// text color in every state.
+/// selected or pressed, both together for a selected row under the pointer (not where the selected
+/// fill has an edge). The text keeps the text color in every state.
 public struct RowButtonStyle: PrimitiveButtonStyle {
     let isSelected: Bool
 
@@ -182,18 +183,21 @@ private struct RowButtonBody: View {
     @Environment(\.hasFocus) private var focused
     @Environment(\.forcedInteraction) private var forced
     @Environment(\.rowHover) private var rowHover
+    @Environment(\.selectedFillHasEdge) private var hasEdge
 
     var body: some View {
         let state = InteractionState(hovered: hovered && rowHover, pressed: configuration.isPressed, focused: focused, enabled: enabled, forced: forced)
         // Concentric with the panel the row sits in; the row radius when it sits on no panel.
         let shape = ConcentricRectangle(corners: .concentric(minimum: .fixed(Radius.row)), isUniform: true)
+        let selected = isSelected || state.pressed
         configuration.label
             .foregroundStyle(ColorRole.text)
             .frame(maxWidth: .infinity, minHeight: Sizing.row, alignment: .leading)
             .background {
                 ZStack {
-                    if isSelected || state.pressed { shape.fill(Fill.selected) }
-                    if state.hovered { shape.fill(Fill.hover) }
+                    if selected { shape.fill(Fill.selected).selectedEdge(in: shape) }
+                    // Both together would be too light for the text where the fill is at its strongest.
+                    if state.hovered, !(selected && hasEdge) { shape.fill(Fill.hover) }
                 }
             }
             .contentShape(shape)

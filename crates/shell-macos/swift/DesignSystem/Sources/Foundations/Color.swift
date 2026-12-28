@@ -58,14 +58,14 @@ public enum ColorRole {
     }
 }
 
-/// The fills: the text color at an alpha that depends on the theme, twice as strong with Increase
-/// Contrast. Usable wherever a shape style is, e.g. `.background(Fill.hover, in: shape)`.
+/// The fills: the text color at an alpha that depends on the theme, stronger with Increase Contrast.
+/// Usable wherever a shape style is, e.g. `.background(Fill.hover, in: shape)`.
 public enum Fill: ShapeStyle, CaseIterable, Sendable {
     /// The surface of a card.
     case card
     /// Under the pointer, and the faint fill of fields.
     case hover
-    /// Selected, current or pressed.
+    /// Selected, current or pressed; with `selectedEdge(in:)` around it.
     case selected
     /// Borders and separators.
     case border
@@ -77,6 +77,8 @@ public enum Fill: ShapeStyle, CaseIterable, Sendable {
         if self == .on {
             return increasedContrast ? (dark ? 0.65 : 1) : (dark ? 0.5 : 0.8)
         }
+        // The strongest that keeps secondary text on it at 4.5:1 on the frame of a window.
+        if self == .selected, dark, increasedContrast { return 0.22 }
         let base: Double = switch self {
         case .card: dark ? 0.045 : 0.025
         case .hover: dark ? 0.09 : 0.05

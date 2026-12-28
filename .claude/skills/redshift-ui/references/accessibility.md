@@ -43,7 +43,7 @@
 |---|---|---|---|
 | Reduce transparency | `accessibilityReduceTransparency` | `accessibilityDisplayShouldReduceTransparency` | floating glass and materials turn opaque by themselves; `window_glass` does it for the window's glass and the panels on it; own translucent fills must too |
 | Reduce motion | `accessibilityReduceMotion` | `accessibilityDisplayShouldReduceMotion` | drop movement and scaling, or fade instead; the `Motion` roles do this |
-| Increase contrast | `colorSchemeContrast` | `accessibilityDisplayShouldIncreaseContrast` | stronger separators and light fills; `Fill` does this |
+| Increase contrast | `colorSchemeContrast` | `accessibilityDisplayShouldIncreaseContrast` | stronger separators and light fills; `Fill` does this, with `.selectedEdge(in:)` around `Fill.selected` |
 | Differentiate without color | `accessibilityDifferentiateWithoutColor` | `accessibilityDisplayShouldDifferentiateWithoutColor` | never convey state with color alone, whatever the setting |
 
 `REDSHIFT_DEBUG_ACCESSIBILITY` (`contrast`, `opaque`, `still`) draws screens as with these settings on, and the window's glass for

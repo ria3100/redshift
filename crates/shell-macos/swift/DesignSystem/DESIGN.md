@@ -112,7 +112,10 @@ The fills are the text color at an alpha, used as shape styles (`.background(Fil
 | `border` | 0.14 | 0.14 | borders and separators |
 | `on` | 0.80 | 0.50 | the track of a switch that is on |
 
-With Increase Contrast every fill is twice as strong, except `on`, which goes to 1.0 in light and 0.65 in dark so the white knob stays visible on it.
+With Increase Contrast the fills are twice as strong, with two exceptions:
+
+- `on` goes to 1.0 in light and 0.65 in dark, so the white knob stays visible on it.
+- `selected` goes to 0.22 in dark, the most that keeps secondary text on it at 4.5:1 on the frame of a window. That is close to `hover` (0.18), so what is selected, current or pressed also gets an edge there (`.selectedEdge(in:)`, which draws nothing elsewhere), and a selected row under the pointer does not add the hover fill.
 
 Selection, toggles that are on, progress and highlights use the text color and the fills, not the accent. A selected row keeps the text color on the selected fill. A color with a meaning in one app only (a mode, a kind of item) stays where it is used, not in the roles; the app's own notes list those with the reason.
 
@@ -215,7 +218,7 @@ Shapes in one `GlassEffectContainer` melt together when they come within the con
 ### Settings
 
 - **Reduce Transparency**: glass becomes the opaque window surface with a border (`.identity` glass), keeping its shape and position.
-- **Increase Contrast**: reading glass carries more window color (+0.2), glass shapes get a border, the fills double and placeholders darken.
+- **Increase Contrast**: reading glass carries more window color (+0.2), glass shapes get a border, the fills get stronger (see "Color") and placeholders darken.
 - **Light theme**: glass gets the same border, since against a white page it has no edge of its own.
 - **Dark theme**: reading glass gets it too, since its layer matches a dark page.
 - **Secondary text on reading glass**: `.readableSecondary` (white at 0.78 in dark, black at 0.65 in light), which is `secondaryText` everywhere else. The system color falls below 4.5:1 there.

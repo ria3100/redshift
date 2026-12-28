@@ -254,6 +254,7 @@ private struct BotCell: View {
             .padding(.vertical, Spacing.standard)
             .frame(maxWidth: .infinity)
             .background(hovered && isUsable ? Fill.selected : Fill.hover, in: shape)
+            .selectedEdge(in: shape, isShown: hovered && isUsable)
             .overlay(alignment: .topTrailing) {
                 if entry.project != nil {
                     Image(systemName: "folder")
