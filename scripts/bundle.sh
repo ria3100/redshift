@@ -5,7 +5,8 @@
 #
 # Builds Redshift into target/<profile>/Redshift.app (a test build into Redshift Test.app).
 #
-# Usage: scripts/bundle.sh [--release] [--test]
+# Usage: scripts/bundle.sh [--release] [--test] [--build-number <number>]
+#   --build-number: CFBundleVersion, for a release (scripts/release.sh). The version without it.
 #   --test: a test build, with the bundle ID <ID>.test. It always runs with a temporary profile, so it
 #           keeps apart from the installed app's data.
 # Run: open target/debug/Redshift.app
@@ -23,9 +24,10 @@ BUNDLE_ID="io.github.ria3100.redshift"
 name="Redshift"
 profile="debug"
 cargo_args=()
+build_number=""
 unset REDSHIFT_BUNDLE_ID
-for arg in "$@"; do
-    case "$arg" in
+while (($# > 0)); do
+    case "$1" in
     --release)
         profile="release"
         cargo_args+=(--release)
@@ -35,14 +37,34 @@ for arg in "$@"; do
         name="Redshift Test"
         export REDSHIFT_BUNDLE_ID="$BUNDLE_ID"
         ;;
+    --build-number)
+        build_number="${2:?--build-number needs a number}"
+        shift
+        ;;
     *)
-        echo "error: unknown option $arg" >&2
+        echo "error: unknown option $1" >&2
         exit 1
         ;;
     esac
+    shift
 done
 
 cd "$root"
+scripts/licenses.sh --check
+
+if [[ "$profile" == release ]]; then
+    # Panics name the source file they come from: without the folders of the Mac that built it.
+    # Of prefixes that match, the last one counts.
+    sysroot="$(rustc --print sysroot)"
+    remaps=(
+        "$HOME=/home"
+        "${CARGO_HOME:-$HOME/.cargo}/registry/src=/cargo"
+        "$sysroot=/rust"
+        "$root=/redshift"
+    )
+    printf -v CARGO_ENCODED_RUSTFLAGS -- '--remap-path-prefix=%s\x1f' "${remaps[@]}"
+    export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS%$'\x1f'}"
+fi
 cargo build -q -p redshift-shell-macos ${cargo_args[@]+"${cargo_args[@]}"}
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 
@@ -77,7 +99,7 @@ set_key CFBundleExecutable redshift
 set_key CFBundleDisplayName "$name"
 set_key CFBundlePackageType APPL
 set_key CFBundleShortVersionString "$version"
-set_key CFBundleVersion "$version"
+set_key CFBundleVersion "${build_number:-$version}"
 set_key CFBundleDevelopmentRegion en
 set_key LSMinimumSystemVersion 26.0
 set_key NSPrincipalClass NSApplication
@@ -85,9 +107,21 @@ plutil -replace NSHighResolutionCapable -bool true "$plist"
 plutil -lint -s "$plist"
 
 # One .lproj per UI language, so macOS knows the app's localizations (the UI language follows them).
+rm -rf "$contents/Resources"/*.lproj
 for dir in "$root"/crates/shell-macos/locales/*/; do
-    mkdir -p "$contents/Resources/$(basename "$dir").lproj"
+    strings="$contents/Resources/$(basename "$dir").lproj"
+    mkdir -p "$strings"
+    cp "$dir/InfoPlist.strings" "$strings/"
 done
 
-codesign --force --sign - --identifier "$BUNDLE_ID" "$app" 2>&1 | { grep -v 'replacing existing signature' >&2 || true; }
+# The app's menu opens the licenses.
+cp LICENSE licenses/ThirdPartyLicenses.html licenses/RustStandardLibrary.html "$contents/Resources/"
+
+# Signed as a release is (scripts/release.sh), but ad hoc. A debugger may attach to a debug build.
+entitlements="$root/target/$profile/Redshift.entitlements"
+cp crates/shell-macos/Redshift.entitlements "$entitlements"
+if [[ "$profile" == debug ]]; then
+    /usr/libexec/PlistBuddy -c "Add :com.apple.security.get-task-allow bool true" "$entitlements"
+fi
+codesign --force --sign - --options runtime --entitlements "$entitlements" --identifier "$BUNDLE_ID" "$app" 2>&1 | { grep -v 'replacing existing signature' >&2 || true; }
 echo "$app"

@@ -18,7 +18,8 @@ use objc2_app_kit::{
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSUserDefaults,
+    NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSUserDefaults, ns_string,
 };
 
 use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
@@ -166,6 +167,11 @@ define_class!(
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             controller::perform(Action::OpenSettings { agent: None });
+        }
+
+        #[unsafe(method(openLicenses:))]
+        fn open_licenses(&self, _sender: Option<&AnyObject>) {
+            open_licenses();
         }
 
         #[unsafe(method(newSession:))]
@@ -633,6 +639,17 @@ fn open_window(delegate: &AppDelegate) {
     }
     controller::set_sidebar_shown(!collapsed);
     show_window();
+}
+
+/// Opens the licenses that `scripts/bundle.sh` puts into the app.
+fn open_licenses() {
+    let (name, kind) = (ns_string!("ThirdPartyLicenses"), ns_string!("html"));
+    match NSBundle::mainBundle().URLForResource_withExtension(Some(name), Some(kind)) {
+        Some(url) => {
+            NSWorkspace::sharedWorkspace().openURL(&url);
+        }
+        None => eprintln!("redshift: there are no licenses outside of the .app"),
+    }
 }
 
 /// The width of the sidebar as saved without the rail.

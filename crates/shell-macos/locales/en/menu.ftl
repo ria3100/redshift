@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 menu-about = About { $app }
+menu-licenses = Third-Party Licenses
 menu-settings = Settings…
 menu-hide = Hide { $app }
 menu-hide-others = Hide Others

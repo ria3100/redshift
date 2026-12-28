@@ -2,7 +2,18 @@
 
 An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code or Antigravity working in a Git worktree or in the project's folder. Bots are agents with instructions, skills and a memory of their own.
 
-Requires macOS 26 on Apple Silicon, Xcode, Nix, and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI, or the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
+## Install
+
+**Redshift has not been released yet**, so neither of these works today; [build it](#build) instead.
+
+- Disk image: download `Redshift-<version>.dmg` from the [releases](https://github.com/ria3100/redshift/releases), open it and drag Redshift to Applications.
+- Homebrew: `brew install --cask ria3100/tap/redshift`
+
+Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI, or the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
+
+## Build
+
+Requires Xcode and Nix as well.
 
 ```sh
 scripts/check.sh                   # checks, then builds the .app
@@ -10,7 +21,7 @@ open target/debug/Redshift.app
 scripts/update.sh                  # puts the last commit of main into /Applications and restarts Redshift
 ```
 
-`scripts/update.sh` leaves the working tree alone, keeps the app from before (`--restore` goes back to it), and deletes old build output in `target` once it is over 3 GB.
+`scripts/update.sh` leaves the working tree alone, keeps the app from before (`--restore` goes back to it), and deletes old build output in `target` once it is over 3 GB. How a release is made is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## What works
 

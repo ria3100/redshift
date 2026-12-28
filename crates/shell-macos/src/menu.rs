@@ -42,6 +42,7 @@ pub(crate) fn build(
                 sel!(orderFrontStandardAboutPanel:),
                 "",
             ),
+            item(&tr!("menu-licenses"), sel!(openLicenses:), ""),
             line(),
             item(&tr!("menu-settings"), sel!(openSettings:), ","),
             line(),

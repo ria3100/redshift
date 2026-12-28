@@ -5,5 +5,7 @@
 <dict>
 	<key>CFBundleName</key>
 	<string>Redshift</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>An agent or a command that runs in Redshift wants to control another app.</string>
 </dict>
 </plist>
