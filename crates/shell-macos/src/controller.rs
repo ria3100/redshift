@@ -39,6 +39,7 @@ use redshift_agent::{
 };
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
+use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
@@ -1162,8 +1163,9 @@ impl State {
             .or_else(|| self.workspace.current_project().map(|p| p.id.clone()));
         if let Some(project) = project {
             let agent = self.agents.first();
+            let delegation = Delegation::Off;
             self.workspace
-                .new_session(&project, worker, place, &agent, now());
+                .new_session(&project, worker, place, &agent, delegation, now());
             self.show_sessions();
             self.open_selected();
         }

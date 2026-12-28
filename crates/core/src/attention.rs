@@ -193,6 +193,7 @@ mod tests {
 
     use super::*;
     use crate::agent::AgentId;
+    use crate::delegation::Delegation;
     use crate::queue::Queued;
     use crate::workspace::Place;
 
@@ -206,7 +207,14 @@ mod tests {
         let project = workspace.add_project(Path::new("/shop"));
         for (time, title) in (0..).zip(titles.iter().rev()) {
             let id = workspace
-                .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, time)
+                .new_session(
+                    &project,
+                    None,
+                    Place::Folder,
+                    &AgentId::ClaudeCode,
+                    Delegation::Off,
+                    time,
+                )
                 .unwrap();
             let session = workspace.session_mut(&id).unwrap();
             session.title = (*title).into();

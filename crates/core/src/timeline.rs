@@ -117,7 +117,7 @@ pub enum Item {
         text: String,
     },
     Tool(Tool),
-    /// The agent had a bot do something.
+    /// The agent had a bot or a worker do something.
     Errand(Errand),
     Notice(Notice),
     TurnEnd {
@@ -140,6 +140,10 @@ pub enum Reason {
     /// A usage limit was reset, and the agent goes on with what it did.
     Limit,
     Schedule,
+    /// Workers have reported.
+    Workers,
+    /// In a worker's conversation: the agent it works for has more for it.
+    Errand,
 }
 
 /// What a turn changed in the session's folder, as the Git trees before and after it.
@@ -227,7 +231,13 @@ impl Timeline {
                     tool.status = ToolStatus::Failed;
                 }
                 Item::Errand(errand) if errand.state == errand::State::Running => {
-                    errand.state = errand::State::Stopped;
+                    // The agent does not know that a worker's report never comes.
+                    errand.is_owed = errand.worker.is_some();
+                    errand.state = if errand.is_owed {
+                        errand::State::CutOff
+                    } else {
+                        errand::State::Stopped
+                    };
                 }
                 _ => {}
             }
@@ -659,6 +669,34 @@ mod tests {
             .collect();
         let counts = WorkCounts::of(&tools);
         assert_eq!((counts.commands, counts.files_changed), (2, 1));
+    }
+
+    #[test]
+    fn a_worker_that_the_end_of_the_app_cut_off_is_told() {
+        let running = |worker| {
+            Item::Errand(Errand {
+                id: "e".into(),
+                helper: None,
+                worker,
+                state: errand::State::Running,
+                began: 0,
+                seconds: 0,
+                remembered: 0,
+                is_owed: false,
+                is_sent: false,
+            })
+        };
+        let worker = errand::Worker {
+            id: "w".into(),
+            title: "Fix".into(),
+        };
+        let restored = Timeline::restore(vec![running(None), running(Some(worker))]);
+        let ends: Vec<_> = restored
+            .errands()
+            .map(|errand| (errand.state, errand.is_owed))
+            .collect();
+        let (stopped, cut) = (errand::State::Stopped, errand::State::CutOff);
+        assert_eq!(ends, [(stopped, false), (cut, true)]);
     }
 
     #[test]

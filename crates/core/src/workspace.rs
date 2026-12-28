@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentId;
 use crate::bot::Skill;
 use crate::clearing::{Cleared, Hindered};
+use crate::delegation::Delegation;
 use crate::id::new_id;
 use crate::limit::{Limit, Stage};
 use crate::lost::Lost;
@@ -181,6 +182,11 @@ pub struct Session {
     /// How much the agent thinks. `None` is its default.
     pub effort: Option<String>,
     pub mode: Mode,
+    #[serde(default, skip_serializing_if = "Delegation::is_off")]
+    pub delegation: Delegation,
+    /// The agent was not told yet that it changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegation_news: bool,
     pub place: Place,
     /// The agent's ID of the conversation. `None` until an agent that chooses it has told it.
     pub conversation: Option<String>,
@@ -352,6 +358,8 @@ impl Session {
             model: None,
             effort: None,
             mode: Mode::default(),
+            delegation: Delegation::Off,
+            delegation_news: false,
             place: Place::Folder,
             conversation: agent.new_conversation(),
             started: false,
@@ -511,6 +519,7 @@ impl Workspace {
         worker: Option<Worker>,
         place: Place,
         agent: &AgentId,
+        delegation: Delegation,
         now: i64,
     ) -> Option<String> {
         self.project_mut(project)?.expanded = true;
@@ -538,6 +547,8 @@ impl Workspace {
                 model: latest.and_then(|session| session.model.clone()),
                 effort: latest.and_then(|session| session.effort.clone()),
                 mode: latest.map_or_default(|session| session.mode),
+                delegation,
+                delegation_news: false,
                 place,
                 ..Session::new(project, &agent, now)
             };
@@ -646,7 +657,14 @@ mod tests {
     /// A session that something was said in.
     fn used_session(workspace: &mut Workspace, project: &str, title: &str) -> String {
         let id = workspace
-            .new_session(project, None, Place::Folder, &AgentId::ClaudeCode, 0)
+            .new_session(
+                project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                0,
+            )
             .unwrap();
         workspace.session_mut(&id).unwrap().title = title.into();
         id
@@ -664,16 +682,37 @@ mod tests {
     fn a_blank_session_is_used_again() {
         let (mut workspace, project) = workspace();
         let first = workspace
-            .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, 0)
+            .new_session(
+                &project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                0,
+            )
             .unwrap();
         assert_eq!(
-            workspace.new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, 1),
+            workspace.new_session(
+                &project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                1
+            ),
             Some(first.clone())
         );
         workspace.session_mut(&first).unwrap().title = "x".into();
         workspace.session_mut(&first).unwrap().mode = Mode::AcceptEdits;
         let second = workspace
-            .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, 2)
+            .new_session(
+                &project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                2,
+            )
             .unwrap();
         assert_ne!(first, second);
         assert_eq!(workspace.sessions[0].id, second, "newest first");
@@ -683,7 +722,14 @@ mod tests {
             "keeps the mode"
         );
         assert_eq!(
-            workspace.new_session("gone", None, Place::Folder, &AgentId::ClaudeCode, 3),
+            workspace.new_session(
+                "gone",
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                3
+            ),
             None
         );
     }
@@ -793,7 +839,14 @@ mod tests {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/tmp/shop"));
         let id = workspace
-            .new_session(&project, None, Place::NewWorktree, &AgentId::ClaudeCode, 1)
+            .new_session(
+                &project,
+                None,
+                Place::NewWorktree,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                1,
+            )
             .unwrap();
         let folder = |workspace: &Workspace| {
             let session = workspace.session(&id).unwrap();
@@ -821,6 +874,7 @@ mod tests {
                     Some(worker),
                     Place::Folder,
                     &AgentId::ClaudeCode,
+                    Delegation::Off,
                     0,
                 )
                 .unwrap();
@@ -855,6 +909,7 @@ mod tests {
                 Some(Worker::Bot("A".into())),
                 Place::Folder,
                 &AgentId::ClaudeCode,
+                Delegation::Off,
                 0,
             )
             .unwrap();

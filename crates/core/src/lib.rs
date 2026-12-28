@@ -10,6 +10,7 @@ pub mod attention;
 pub mod bot;
 pub mod clearing;
 pub mod completion;
+pub mod delegation;
 pub mod detail;
 pub mod errand;
 pub mod git;

@@ -116,6 +116,7 @@ impl Talk {
             request: self.request.clone(),
             given: self.given.clone().unwrap_or_default(),
             items: self.exchange.timeline.items().to_vec(),
+            talk: None,
         }
     }
 }
@@ -266,12 +267,14 @@ impl State {
         let id = new_id();
         live.exchange.timeline.push(Item::Errand(Errand {
             id: id.clone(),
-            helper,
+            helper: Some(helper),
+            worker: None,
             state: errand::State::Running,
             began: now(),
             seconds: 0,
             remembered: 0,
             is_owed: false,
+            is_sent: false,
         }));
         live.errands.count += 1;
         live.errands.talks.insert(
@@ -436,7 +439,8 @@ impl State {
         let live = self.lives.get(session).ok_or_else(gone)?;
         let run = live.errands.run.as_ref().ok_or_else(gone)?;
         let talk = live.errands.talks.get(id).ok_or_else(gone)?;
-        let helper = &self.errand(session, id).ok_or_else(gone)?.helper;
+        let errand = self.errand(session, id).ok_or_else(gone)?;
+        let helper = errand.helper.as_ref().ok_or_else(gone)?;
         let whose = Whose::Errand { session, id };
         let copy;
         let bot = match &helper.bot {

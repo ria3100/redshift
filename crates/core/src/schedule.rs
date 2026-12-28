@@ -604,6 +604,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::delegation::Delegation;
     use crate::errand::{Errand, Helper, State};
     use crate::timeline::Reason;
     use crate::workspace::{Look, Outcome};
@@ -1040,11 +1041,13 @@ mod tests {
         let errand = |state, is_owed| {
             Item::Errand(Errand {
                 id: "e".into(),
-                helper: Helper {
+                worker: None,
+                is_sent: false,
+                helper: Some(Helper {
                     bot: BotRef::Own("review".into()),
                     name: "Review".into(),
                     look: Look::default(),
-                },
+                }),
                 state,
                 began: 0,
                 seconds: 0,
@@ -1083,7 +1086,14 @@ mod tests {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/p"));
         let blank = workspace
-            .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, 0)
+            .new_session(
+                &project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                0,
+            )
             .unwrap();
         workspace.session_mut(&blank).unwrap().mode = Mode::Ask;
         let mut schedule = daily(MONDAY);
@@ -1100,7 +1110,14 @@ mod tests {
         assert_eq!(session.mode, Mode::Full);
         workspace.session_mut(&blank).unwrap().title = "Mine".into();
         let next = workspace
-            .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, 9)
+            .new_session(
+                &project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                9,
+            )
             .unwrap();
         let next = workspace.session(&next).unwrap();
         assert_eq!(

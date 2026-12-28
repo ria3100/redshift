@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
-use crate::errand::{Given, Record};
+use crate::errand::{Given, Record, Talk};
 use crate::id::is_valid_id;
 use crate::launched::{Launched, LaunchedGroup};
 use crate::rewind::Rewind;
@@ -47,7 +47,7 @@ const MAX_DETAILS: u64 = 64_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose<'a> {
     Session(&'a str),
-    /// A bot on an errand for the agent of a session.
+    /// A bot on an errand for the agent of a session, or a worker with all its errands.
     Errand {
         session: &'a str,
         id: &'a str,
@@ -56,10 +56,12 @@ pub enum Whose<'a> {
 
 /// A saved [`Record`].
 #[derive(Serialize, Deserialize)]
-struct SavedErrand<R, G, I> {
+struct SavedErrand<R, G, I, T> {
     request: R,
     given: G,
     items: I,
+    #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+    talk: Option<T>,
 }
 
 /// A line of the file with a session's tool results.
@@ -238,6 +240,7 @@ impl Store {
             request: &record.request,
             given: &record.given,
             items: &record.items,
+            talk: record.talk.as_ref(),
         };
         write_as(CONVERSATION_VERSION, &path, &saved)
     }
@@ -245,12 +248,13 @@ impl Store {
     pub fn load_errand(&self, session: &str, id: &str) -> io::Result<Option<Record>> {
         let path = self.file_of(Whose::Errand { session, id }, "json")?;
         let read = conversation(&path)?.map(|data| {
-            let saved: SavedErrand<String, Given, Vec<Value>> =
+            let saved: SavedErrand<String, Given, Vec<Value>, Talk> =
                 serde_json::from_value(data?).map_err(text)?;
             Ok(Record {
                 request: saved.request,
                 given: saved.given,
                 items: items(saved.items),
+                talk: saved.talk,
             })
         });
         or_aside(&path, read)
@@ -476,6 +480,7 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delegation::Delegation;
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Stage, Talk};
@@ -609,6 +614,8 @@ mod tests {
             auto_push: true,
             auto_resume: true,
             keep_worktrees: true,
+            delegation: Delegation::Always,
+            worker_models: HashMap::from([(AgentId::ClaudeCode, "m".to_owned())]),
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.load_settings().unwrap(), Some(settings));
@@ -641,6 +648,7 @@ mod tests {
             None,
             crate::workspace::Place::Folder,
             &AgentId::ClaudeCode,
+            Delegation::Off,
             2,
         );
         assert_ne!(new.as_deref(), Some("s"), "it is not begun with another");
@@ -762,6 +770,24 @@ mod tests {
         let files = std::fs::read_dir(path.parent().unwrap()).unwrap();
         let kept = files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap());
         assert!(kept.collect::<Vec<_>>().contains(&first.to_owned()));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn an_errand_from_before_there_were_workers_is_read() {
+        let store = store();
+        let of = Whose::Errand {
+            session: "s",
+            id: "a",
+        };
+        let path = store.made_for(of, "json").unwrap();
+        let saved = r#"{"version":2,"data":{"request":"look","given":{"scope":{"type":"unknown"},"files":[]},"items":[{"type":"assistant","text":"fine"}]}}"#;
+        std::fs::write(&path, saved).unwrap();
+        let record = store.load_errand("s", "a").unwrap().unwrap();
+        assert_eq!((&*record.request, record.items.len()), ("look", 1));
+        assert_eq!(record.talk, None);
+        store.save_errand("s", "a", &record).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 

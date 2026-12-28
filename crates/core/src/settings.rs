@@ -4,12 +4,15 @@
 
 //! What the user settled for the whole app.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentId;
+use crate::delegation::Delegation;
 
 /// Kept apart from the workspace, so that a version that does not know them leaves them alone.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     /// The agent of a project's first session. `None` until the user chooses one.
@@ -21,6 +24,24 @@ pub struct Settings {
     pub auto_resume: bool,
     /// Worktrees of archived sessions are not deleted by themselves.
     pub keep_worktrees: bool,
+    /// What new sessions begin with.
+    pub delegation: Delegation,
+    /// The model of workers for each agent. Without one they have that of their session.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub worker_models: HashMap<AgentId, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            agent: None,
+            auto_push: false,
+            auto_resume: false,
+            keep_worktrees: false,
+            delegation: Delegation::Auto,
+            worker_models: HashMap::new(),
+        }
+    }
 }
 
 impl Settings {
@@ -58,5 +79,7 @@ mod tests {
         let later = read(r#"{"agent":"antigravity","autoPush":true,"later":1}"#);
         assert_eq!(later.agent, Some(AgentId::Antigravity));
         assert!(later.auto_push);
+        assert_eq!(later.delegation, Delegation::Auto);
+        assert_eq!(read(r#"{"delegation":"off"}"#).delegation, Delegation::Off);
     }
 }

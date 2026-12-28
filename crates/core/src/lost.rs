@@ -204,8 +204,9 @@ fn entry(item: &Item) -> Option<String> {
         Item::Assistant { text } => Some(said("You", text)),
         Item::Tool(tool) => Some(used(tool)),
         Item::Errand(errand) => Some(format!(
-            "[You asked the bot \"{}\" for something]",
-            one_line(&errand.helper.name)
+            "[You asked the {} \"{}\" for something]",
+            errand.worker.as_ref().map_or("bot", |_| "worker"),
+            one_line(errand.name())
         )),
         Item::Notice(Notice::Interrupted) => Some("[The user stopped you]".to_owned()),
         Item::Notice(_) | Item::TurnEnd { .. } | Item::Unreadable { .. } => None,

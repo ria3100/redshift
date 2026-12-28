@@ -768,11 +768,14 @@ pub(crate) fn rows(
 pub(crate) fn errand(errand: &Errand) -> ErrandItem {
     ErrandItem {
         id: errand.id.clone(),
-        bot: helper(&errand.helper),
+        bot: errand
+            .helper
+            .as_ref()
+            .map_or_else(|| bot("", errand.name(), &Look::default()), helper),
         state: match errand.state {
             errand::State::Running => ErrandState::Running,
             errand::State::Done => ErrandState::Done,
-            errand::State::Stopped => ErrandState::Stopped,
+            errand::State::Stopped | errand::State::CutOff => ErrandState::Stopped,
             errand::State::Failed => ErrandState::Failed,
             errand::State::Limited => ErrandState::Limited,
             errand::State::TimedOut => ErrandState::TimedOut,
@@ -858,7 +861,7 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             reason: match reason {
                 Reason::Watch => AppReason::Watch,
                 Reason::Limit => AppReason::Limit,
-                Reason::Schedule => AppReason::Schedule,
+                Reason::Schedule | Reason::Workers | Reason::Errand => AppReason::Schedule,
             },
         },
         Row::Errand { id, errand: of } => ChatRow::Errand {
@@ -1095,7 +1098,7 @@ fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
 fn asker(errand: &Errand) -> Asker {
     Asker {
         errand: errand.id.clone(),
-        bot: shown(&errand.helper.name),
+        bot: shown(errand.name()),
     }
 }
 

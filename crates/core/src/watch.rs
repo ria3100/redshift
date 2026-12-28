@@ -620,6 +620,7 @@ mod tests {
     use super::*;
     use crate::agent::AgentId;
     use crate::attention::Alert;
+    use crate::delegation::Delegation;
     use crate::queue::Queued;
     use crate::workspace::{Place, Status, Workspace};
 
@@ -983,7 +984,14 @@ mod tests {
     fn session(workspace: &mut Workspace) -> &mut Session {
         let project = workspace.add_project(std::path::Path::new("/p"));
         let id = workspace
-            .new_session(&project, None, Place::Folder, &AgentId::ClaudeCode, 0)
+            .new_session(
+                &project,
+                None,
+                Place::Folder,
+                &AgentId::ClaudeCode,
+                Delegation::Off,
+                0,
+            )
             .unwrap();
         let session = workspace.session_mut(&id).unwrap();
         session.title = "Work".to_owned();

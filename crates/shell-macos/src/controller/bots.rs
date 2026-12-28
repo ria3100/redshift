@@ -698,7 +698,7 @@ impl State {
             return memory_at(&self.bot_at(entry).ok()??);
         };
         let root = profile::bots();
-        match &self.errand(session, errand)?.helper.bot {
+        match &self.errand(session, errand)?.helper.as_ref()?.bot {
             BotRef::Own(folder) => Memory::of_own(&root, folder),
             BotRef::Project(folder) => {
                 let project = self.workspace.project(&entry.project)?;
@@ -709,7 +709,8 @@ impl State {
 
     fn bot_in(&self, session: &str, errand: Option<&str>) -> Option<BotItem> {
         if let Some(errand) = errand {
-            return Some(snapshot::helper(&self.errand(session, errand)?.helper));
+            let helper = self.errand(session, errand)?.helper.as_ref()?;
+            return Some(snapshot::helper(helper));
         }
         let entry = self.workspace.session(session)?;
         snapshot::bot_of(&self.workspace, &self.bots, entry)
