@@ -172,7 +172,7 @@ pub struct Session {
     pub mode: Mode,
     pub place: Place,
     /// The agent's ID of the conversation. `None` until an agent that chooses it has told it.
-    #[serde(with = "crate::agent::maybe_id")]
+    #[serde(deserialize_with = "crate::agent::maybe_id")]
     pub conversation: Option<String>,
     /// The agent has saved the conversation, so it is resumed rather than started.
     pub started: bool,

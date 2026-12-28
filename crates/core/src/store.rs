@@ -571,7 +571,7 @@ mod tests {
         "own_bots":[],"selected":"s"}}"#;
 
     #[test]
-    fn a_conversation_without_an_id_is_saved_as_an_empty_one() {
+    fn a_conversation_without_an_id_is_saved_without_one() {
         let store = store();
         std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();
         let file = store.root.join(WORKSPACE_FILE);
@@ -587,7 +587,7 @@ mod tests {
             assert_eq!(workspace.sessions[0].conversation, None, "{unknown}");
             store.save_workspace(&workspace).unwrap();
             let saved = std::fs::read_to_string(&file).unwrap();
-            assert!(saved.contains(r#""conversation":"""#), "{saved}");
+            assert!(saved.contains(r#""conversation":null"#), "{saved}");
             assert_eq!(store.load_workspace().unwrap(), Some(workspace));
         }
         for unknown in [r#""conversation":null,"#, r#""conversation":"","#] {
@@ -601,7 +601,7 @@ mod tests {
             assert_eq!(rewind.talk.conversation, None);
             store.save_rewind("s", &rewind).unwrap();
             let saved = std::fs::read_to_string(&path).unwrap();
-            assert!(saved.contains(r#""conversation":"""#), "{saved}");
+            assert!(saved.contains(r#""conversation":null"#), "{saved}");
         }
         std::fs::remove_dir_all(&store.root).unwrap();
     }

@@ -5,7 +5,7 @@
 //! Which agent a session talks to. How that is done is up to the agent's own code; this is only
 //! what is saved.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::id::new_id;
 
@@ -72,25 +72,11 @@ impl Offers {
     }
 }
 
-/// Saves an ID that is not known yet as an empty one: versions that knew one agent only cannot read
-/// a workspace with none.
-pub(crate) mod maybe_id {
-    use serde::{Deserialize as _, Deserializer, Serializer};
-
-    #[expect(clippy::ref_option, reason = "serde passes the field")]
-    pub(crate) fn serialize<S: Serializer>(
-        id: &Option<String>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(id.as_deref().unwrap_or_default())
-    }
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<String>, D::Error> {
-        let id = Option::<String>::deserialize(deserializer)?;
-        Ok(id.filter(|id| !id.is_empty()))
-    }
+/// Reads an empty ID as none.
+// To be removed before the first release, once the user's data was saved without empty ones.
+pub(crate) fn maybe_id<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let id = Option::<String>::deserialize(input)?;
+    Ok(id.filter(|id| !id.is_empty()))
 }
 
 impl From<String> for AgentId {
