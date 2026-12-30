@@ -361,7 +361,7 @@ name = "redshift-git"
 version = "0.1.0"
 
 [[package]]
-name = "redshift-shell-macos"
+name = "redshift-host"
 version = "0.1.0"
 dependencies = [
  "base64",
@@ -370,14 +370,28 @@ dependencies = [
  "fluent-syntax",
  "libc",
  "objc2",
- "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-image-io",
- "objc2-user-notifications",
  "redshift-agent",
  "redshift-core",
  "redshift-git",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "redshift-shell-macos"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+ "objc2-user-notifications",
+ "redshift-agent",
+ "redshift-host",
  "serde",
  "serde_json",
 ]

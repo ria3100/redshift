@@ -1,0 +1,36 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What Redshift does: its state, the sessions and what works in them. It shows nothing itself and
+//! relies on no screen; the app sends it what the user does, and is told what to show.
+//! What it needs of macOS is in [`macos`].
+
+// Before what uses `tr!`.
+#[macro_use]
+pub mod i18n;
+
+pub mod contract;
+pub mod controller;
+pub mod gate;
+pub mod macos;
+pub mod relay;
+
+mod agent;
+mod attach;
+mod bots;
+mod changes;
+mod check;
+mod exchange;
+mod leftovers;
+mod login_path;
+mod memory;
+mod operation;
+mod places;
+mod process;
+mod profile;
+mod publish;
+mod rewind;
+mod snapshot;
+mod watch;
+mod work;

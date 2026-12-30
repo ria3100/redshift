@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Functions Rust exports to the Swift UI (src/swift_ui/mod.rs). Values cross as JSON in the
-// shapes of src/swift_ui/contract.rs (Swift: Generated/Contract.swift).
+// shapes of crates/host/src/contract.rs (Swift: Generated/Contract.swift).
 
 #include <stddef.h>
 #include <stdint.h>

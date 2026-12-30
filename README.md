@@ -54,7 +54,8 @@ Sessions that work in the project's folder see each other's changes.
 | `crates/core` | Projects, sessions, bots, the timeline of a chat, and saving them |
 | `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI, and the Agent Client Protocol for Antigravity) |
 | `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
-| `crates/shell-macos` | The app: windows, processes, and the SwiftUI screens in `swift/` |
+| `crates/host` | What Redshift does: its state, the running agents and commands, and the UI strings |
+| `crates/shell-macos` | The app: windows, dialogs, and the SwiftUI screens in `swift/` |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`, worktrees are in `~/.redshift/worktrees`, your own bots and the memory of all bots in `~/.redshift/bots`.
 

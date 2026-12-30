@@ -51,12 +51,23 @@ finish() {
     done
 }
 
+# The host runs without a screen, so neither AppKit nor the app may get into it.
+host_alone() {
+    local crates
+    crates="$(cargo tree --locked -e normal -p redshift-host --prefix none --format '{p}')" || return
+    if grep -E '^(redshift-shell-|objc2-(app-kit|user-notifications) )' <<<"$crates"; then
+        echo "error: crates/host relies on these; it must not" >&2
+        return 1
+    fi
+}
+
 run format "${format[@]}"
 run licenses scripts/licenses.sh --check
+run host-alone host_alone
 # Clippy has a target folder of its own, so the two do not wait for each other.
 run tests cargo test -q --workspace &
 run clippy env CARGO_TARGET_DIR=target/clippy cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings &
-finish format licenses tests clippy
+finish format licenses host-alone tests clippy
 
 if $bundle && ((${#failed[@]} == 0)); then
     run bundle scripts/bundle.sh

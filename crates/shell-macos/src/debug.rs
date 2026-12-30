@@ -8,8 +8,8 @@
 
 use std::sync::LazyLock;
 
-use crate::cocoa::on_main;
-use crate::swift_ui::Action;
+use redshift_host::contract::Action;
+use redshift_host::macos::on_main;
 
 pub(crate) fn reads_actions() -> bool {
     static READS: LazyLock<bool> = LazyLock::new(|| {

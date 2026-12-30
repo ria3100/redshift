@@ -5,11 +5,6 @@
 //! Safe wrappers for Apple APIs that objc2 marks unsafe but whose preconditions always hold
 //! given the argument types and AppKit guarantees.
 
-use std::cell::Cell;
-use std::ffi::c_void;
-use std::fmt::Write as _;
-
-use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -18,12 +13,10 @@ use objc2_app_kit::{
     NSDatePickerElementFlags, NSDatePickerStyle, NSFont, NSFontWeightRegular, NSMenuItem,
     NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{
-    NSDate, NSDateFormatter, NSDateFormatterStyle, NSOperationQueue, NSRange, NSSize, NSString,
-    NSTimeZone, NSTimer,
-};
-
-use crate::controller::question::Choice;
+use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
+use redshift_host::controller::question::Choice;
+use redshift_host::macos::after;
+use redshift_host::tr;
 
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
@@ -60,49 +53,6 @@ pub(crate) fn fill(parent: &NSView, view: &NSView) {
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     parent.addSubview(view);
-}
-
-/// Calls `f` once on the main thread after `seconds`, also while a menu or an alert is open.
-pub(crate) fn after(seconds: f64, f: impl FnOnce() + 'static) {
-    let f = Cell::new(Some(f));
-    let block = RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| {
-        if let Some(f) = f.take() {
-            f();
-        }
-    });
-    // SAFETY: The block runs once on the main run loop, which retains the non-repeating timer.
-    unsafe {
-        let timer = NSTimer::timerWithTimeInterval_repeats_block(seconds, false, &block);
-        objc2_foundation::NSRunLoop::mainRunLoop()
-            .addTimer_forMode(&timer, objc2_foundation::NSRunLoopCommonModes);
-    }
-}
-
-/// Runs `work` on the main thread, in the order it was sent.
-pub(crate) fn on_main(work: impl FnOnce() + Send + 'static) {
-    let work = Cell::new(Some(work));
-    let block = RcBlock::new(move || {
-        if let Some(work) = work.take() {
-            work();
-        }
-    });
-    // SAFETY: The main queue runs the block once on the main thread; the closure is Send.
-    unsafe { NSOperationQueue::mainQueue().addOperationWithBlock(&block) };
-}
-
-/// The SHA-256 of `bytes` in hexadecimal.
-pub(crate) fn sha256(bytes: &[u8]) -> String {
-    unsafe extern "C" {
-        fn CC_SHA256(data: *const c_void, length: u32, digest: *mut u8) -> *mut u8;
-    }
-    let mut digest = [0; 32];
-    let length = u32::try_from(bytes.len()).expect("less than 4 GB is hashed");
-    // SAFETY: It reads `length` bytes of `bytes` and writes the 32 bytes of a digest.
-    unsafe { CC_SHA256(bytes.as_ptr().cast(), length, digest.as_mut_ptr()) };
-    digest.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
 }
 
 /// Says something the user has to know. Runs a nested event loop, so hold no borrow.
@@ -154,37 +104,6 @@ pub(crate) fn ask_time(
 )]
 fn date(seconds: i64) -> Retained<NSDate> {
     NSDate::dateWithTimeIntervalSince1970(seconds as f64)
-}
-
-/// Seconds that local time is ahead of UTC at a time.
-pub(crate) fn time_offset(at: i64) -> i64 {
-    let offset = NSTimeZone::localTimeZone().secondsFromGMTForDate(&date(at));
-    i64::try_from(offset).unwrap_or_default()
-}
-
-/// As [`time_offset`], in the time zone with this name; as here if macOS does not know it.
-pub(crate) fn time_offset_in(zone: &str, at: i64) -> i64 {
-    let Some(zone) = NSTimeZone::timeZoneWithName(&NSString::from_str(zone)) else {
-        return time_offset(at);
-    };
-    i64::try_from(zone.secondsFromGMTForDate(&date(at))).unwrap_or_default()
-}
-
-/// The name of the time zone that the Mac is in now.
-pub(crate) fn time_zone() -> String {
-    // Without this, a change while the app runs is not seen.
-    NSTimeZone::resetSystemTimeZone();
-    NSTimeZone::localTimeZone().name().to_string()
-}
-
-/// A day and time in the user's format.
-pub(crate) fn short_time(at: i64) -> String {
-    NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
-        &date(at),
-        NSDateFormatterStyle::ShortStyle,
-        NSDateFormatterStyle::ShortStyle,
-    )
-    .to_string()
 }
 
 /// Asks before something irreversible: Return and Esc cancel, and the button that goes on has no

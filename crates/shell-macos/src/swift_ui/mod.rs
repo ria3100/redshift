@@ -16,8 +16,6 @@
 //! - Entry points catch panics, which would otherwise abort the app when they leave an
 //!   `extern "C"` function. A panicking action is dropped and logged; the app keeps running.
 
-pub(crate) mod contract;
-
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -28,8 +26,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-
-pub(crate) use contract::Action;
+use redshift_host::contract::{self, Action};
 
 /// Identifies one Swift view, so its actions reach its handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -356,7 +353,7 @@ pub unsafe extern "C" fn redshift_ui_text(key: *const c_char, args: *const c_cha
             });
         let text = match args {
             Some(map) => {
-                let mut fluent = fluent_bundle::FluentArgs::new();
+                let mut fluent = redshift_host::i18n::FluentArgs::new();
                 for (name, value) in map {
                     match value {
                         serde_json::Value::Number(n) => {
@@ -366,9 +363,9 @@ pub unsafe extern "C" fn redshift_ui_text(key: *const c_char, args: *const c_cha
                         other => fluent.set(name, other.to_string()),
                     }
                 }
-                crate::i18n::text(&key, Some(&fluent))
+                redshift_host::i18n::text(&key, Some(&fluent))
             }
-            None => crate::i18n::text(&key, None),
+            None => redshift_host::i18n::text(&key, None),
         };
         CString::new(text).unwrap_or_default().into_raw()
     })

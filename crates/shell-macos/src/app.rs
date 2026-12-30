@@ -21,17 +21,18 @@ use objc2_foundation::{
     NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
     NSUserDefaults, ns_string,
 };
+use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil};
+use redshift_host::controller::menus::{Menus, Selected, Step};
+use redshift_host::controller::screen::ScreenId;
+use redshift_host::controller::to_screen::{Sight, ToScreen};
+use redshift_host::controller::{self, attention, question};
+use redshift_host::i18n::language;
+use redshift_host::macos::after;
+use redshift_host::tr;
 
-use crate::cocoa::{after, confirm, fill, keep_when_closed, menu_item};
-use crate::controller::menus::{Menus, Selected};
-use crate::controller::screen::ScreenId;
-use crate::controller::to_screen::{Sight, ToScreen};
-use crate::controller::{self, attention, question};
-use crate::front;
-use crate::publish::Step;
-use crate::swift_ui::Action;
-use crate::swift_ui::contract::{SidePanel, SidebarPlace, SnoozeUntil};
+use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
 use crate::window_glass::WindowGlass;
+use crate::{front, views};
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -83,7 +84,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
-            controller::load(carry_out);
+            controller::load(language(), carry_out);
             crate::notify::start();
             open_window(self);
             if !crate::debug::reads_actions() {
@@ -580,6 +581,7 @@ pub(crate) fn perform(action: Action) {
 /// Does what the controller has for the window, the only screen.
 fn carry_out(at: ScreenId, what: ToScreen) {
     match what {
+        ToScreen::Show(snapshot) => views::update(snapshot),
         ToScreen::Ask { id, question } => front::ask(at, id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::Reveal(path) => front::reveal(&path),
@@ -624,7 +626,7 @@ impl AppDelegate {
 
 fn open_window(delegate: &AppDelegate) {
     let mtm = delegate.mtm();
-    let Some(columns) = controller::make_views(ScreenId::WINDOW, perform) else {
+    let Some(columns) = views::make(ScreenId::WINDOW, perform) else {
         eprintln!("redshift: the window's screens could not be made");
         return;
     };
@@ -797,7 +799,7 @@ fn show_settings() {
 }
 
 fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
-    let content = controller::make_settings(ScreenId::WINDOW, perform)?;
+    let content = views::make_settings(ScreenId::WINDOW, perform)?;
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable

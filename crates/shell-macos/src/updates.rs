@@ -12,6 +12,7 @@ use objc2::runtime::{AnyClass, AnyObject};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::NSMenuItem;
 use objc2_foundation::{NSBundle, ns_string};
+use redshift_host::tr;
 
 use crate::cocoa::menu_item;
 

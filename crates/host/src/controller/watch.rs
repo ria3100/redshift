@@ -1,0 +1,519 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Watching pull requests: looks at them in turn, lets the agent work on what is wrong, and pushes
+//! or leaves that to the user.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use redshift_core::attention::Alert;
+use redshift_core::timeline::{Item, Reason};
+use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
+use redshift_core::workspace::{Activity, Outcome, Place, Session};
+
+use super::screen::ScreenId;
+use super::to_screen::ToScreen;
+use super::{From, Message, State, now, refresh_soon, with};
+use crate::contract::Action;
+use crate::leftovers;
+use crate::macos::{after, on_main};
+use crate::snapshot::activity_of;
+use crate::watch::{self, Left, Look, Looked, Permissions};
+
+/// Seconds between questions whose turn it is. One look runs at a time.
+const TICK: f64 = 10.0;
+/// Checks, and comments, that go into one message to the agent. The rest follow with the next.
+const MOST_PROBLEMS: usize = 20;
+/// Comments that the screen lists without the agent working on them.
+const MOST_SHOWN: usize = 30;
+
+/// What is known of a watched pull request while the app runs.
+#[derive(Default)]
+pub(crate) struct View {
+    pub(crate) wait: Option<Wait>,
+    /// The last look had no answer.
+    pub(crate) failed: bool,
+    /// Comments of people who cannot write to the repository, or of whom that is not known.
+    pub(crate) others: Vec<Remark>,
+    /// There is more than was read.
+    pub(crate) cut: bool,
+    /// Since when checks of this commit have been seen running.
+    checks_run: Option<(String, i64)>,
+}
+
+#[derive(Default)]
+pub(crate) struct Watching {
+    rounds: Rounds,
+    looks: bool,
+    permissions: Permissions,
+    pub(crate) views: HashMap<String, View>,
+}
+
+/// Looks at one pull request after the other as long as the app runs.
+pub(super) fn start() {
+    after(tick(), || {
+        with(State::look_next);
+        start();
+    });
+}
+
+/// `REDSHIFT_DEBUG_WATCH` makes a debug build look all the time.
+fn tick() -> f64 {
+    if hurries() { 2.0 } else { TICK }
+}
+
+fn hurries() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("REDSHIFT_DEBUG_WATCH").is_some()
+}
+
+impl State {
+    /// Shows a comment in the browser.
+    pub(super) fn open_remark(&mut self, at: ScreenId, session: &str, remark: &str) {
+        let url = || {
+            let host = &self.workspace.session(session)?.watch.as_ref()?.host;
+            let others = &self.watching.views.get(session)?.others;
+            let url = &others.iter().find(|other| other.id == remark)?.url;
+            url.starts_with(&format!("https://{host}/"))
+                .then(|| url.clone())
+        };
+        if let Some(url) = url() {
+            self.send_to(at, ToScreen::OpenUrl(url));
+        }
+    }
+
+    /// The session's watch, unless it is over.
+    pub(super) fn watch(&self, session: &str) -> Option<&Watch> {
+        let watch = self.workspace.session(session)?.watch.as_ref();
+        watch.filter(|watch| watch.is_on())
+    }
+
+    fn watch_mut(&mut self, session: &str) -> Option<&mut Watch> {
+        let watch = self.workspace.session_mut(session)?.watch.as_mut();
+        watch.filter(|watch| watch.is_on())
+    }
+
+    pub(super) fn perform_watch(&mut self, at: ScreenId, action: Action) {
+        match action {
+            Action::SetWatch { session, on } => {
+                let new = self
+                    .lives
+                    .get_mut(&session)
+                    .filter(|_| on)
+                    .and_then(|live| {
+                        live.offers_watch = None;
+                        live.publish.watch()
+                    });
+                let Some(entry) = self.workspace.session_mut(&session) else {
+                    return;
+                };
+                if !on {
+                    entry.watch = None;
+                } else if let Some(mut new) = new {
+                    new.auto_push = self.agents.settings.auto_push;
+                    entry.watch = Some(new);
+                } else {
+                    return;
+                }
+                self.watching.views.remove(&session);
+                self.watching.rounds.hurry(&session);
+                self.look_next();
+            }
+            Action::ResumeWatch { session } => {
+                if let Some(watch) = self.watch_mut(&session) {
+                    watch.resume();
+                    self.watching.rounds.hurry(&session);
+                    self.look_next();
+                }
+            }
+            Action::SetAutoPush { session, on } => {
+                if let Some(watch) = self.watch_mut(&session) {
+                    watch.auto_push = on;
+                }
+            }
+            Action::DeclineWatch { session } => {
+                if let Some(live) = self.lives.get_mut(&session) {
+                    live.offers_watch = None;
+                }
+            }
+            Action::SetDrafting { session, on } => {
+                if self.lives.contains_key(&session)
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
+                    screen.visit_mut(&session).drafting = on;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stirs(&self, session: &str) -> u64 {
+        self.lives.get(session).map_or(0, |live| live.stirs)
+    }
+
+    /// Something of the session began or ended, so what was read before may no longer be so.
+    pub(super) fn stir(&mut self, session: &str) {
+        if let Some(live) = self.lives.get_mut(session) {
+            live.stirs += 1;
+        }
+    }
+
+    fn look_next(&mut self) {
+        if self.watching.looks {
+            return;
+        }
+        let watched: Vec<&str> = self
+            .workspace
+            .sessions
+            .iter()
+            .filter(|session| session.watch.as_ref().is_some_and(Watch::is_on))
+            .map(|session| session.id.as_str())
+            .collect();
+        if hurries() {
+            for session in &watched {
+                self.watching.rounds.hurry(session);
+            }
+        }
+        let Some(session) = self.watching.rounds.next(&watched, now()) else {
+            return;
+        };
+        let (Some(folder), Some(watch)) = (self.folder(&session), self.watch(&session).cloned())
+        else {
+            return;
+        };
+        let known = self.known(&session);
+        let stirs = self.stirs(&session);
+        let permissions = std::mem::take(&mut self.watching.permissions);
+        self.watching.looks = true;
+        crate::work::spawn(move || {
+            leftovers::wait();
+            let looked = watch::look(&folder, &watch, known, permissions);
+            on_main(move || {
+                with(|state| state.looked(&session, watch.pull, stirs, looked));
+                refresh_soon();
+            });
+        });
+    }
+
+    fn looked(&mut self, session: &str, pull: u32, stirs: u64, looked: Looked) {
+        self.watching.looks = false;
+        self.watching.permissions = looked.permissions;
+        let unchanged = self.stirs(session) == stirs;
+        // Turned off meanwhile, or turned on for another one.
+        let Some(watch) = self.watch_mut(session).filter(|watch| watch.pull == pull) else {
+            return;
+        };
+        let Look { seen, local } = match looked.result {
+            Ok(look) => look,
+            Err(error) => {
+                eprintln!("redshift: could not look at a pull request: {error}");
+                self.watching.rounds.heard(session, looked.heard, now());
+                let view = self.watching.views.entry(session.to_owned()).or_default();
+                view.failed = true;
+                return;
+            }
+        };
+        let stuck = watch.observe(&seen, now());
+        if local.unpushed == 0 && local.branch == watch.branch && unchanged {
+            watch.awaits_push = false;
+        }
+        self.watching.rounds.heard(session, looked.heard, now());
+        self.view(session, &seen);
+        if seen.ended.is_some() {
+            self.settle_selected();
+            self.read_publish(session);
+        } else if stuck {
+            self.tell(session, Alert::Stuck);
+        }
+        if unchanged {
+            self.begin_for_watch(session, &seen, &local);
+        } else {
+            // What was read is of before; the next look is not long in coming.
+            self.watching.rounds.hurry(session);
+        }
+        self.save_workspace();
+    }
+
+    fn view(&mut self, session: &str, seen: &Seen) {
+        let view = self.watching.views.entry(session.to_owned()).or_default();
+        view.failed = false;
+        view.cut = seen.cut;
+        view.others = seen
+            .remarks
+            .iter()
+            .filter(|remark| !remark.trusted)
+            .take(MOST_SHOWN)
+            .cloned()
+            .collect();
+        view.checks_run = seen.checks_run.then(|| match view.checks_run.take() {
+            Some((commit, since)) if commit == seen.head => (commit, since),
+            _ => (seen.head.clone(), now()),
+        });
+    }
+
+    /// Notifies of what the watch found, unless the user sees the session or snoozed it.
+    fn tell(&mut self, session: &str, alert: Alert) {
+        if self.sees(session) {
+            // It is on the screen; only what waits for a push stays to be done.
+            if let Some(entry) = self.workspace.session_mut(session) {
+                entry.settle();
+            }
+            return;
+        }
+        let is_quiet = self
+            .workspace
+            .session(session)
+            .is_none_or(|entry| entry.archived || entry.snoozed_until.is_some());
+        if !is_quiet {
+            self.notify(session, alert);
+        }
+    }
+
+    /// The other sessions that work in the folder of `session`.
+    fn sharing(&self, session: &str) -> impl Iterator<Item = &Session> {
+        let place = |entry: &Session| match entry.place {
+            Place::NewWorktree => None,
+            _ => self.workspace.folder_of(entry).map(Path::to_path_buf),
+        };
+        let folder = self.workspace.session(session).and_then(place);
+        self.workspace
+            .sessions
+            .iter()
+            .filter(move |other| other.id != session && folder.is_some() && place(other) == folder)
+    }
+
+    fn begin_for_watch(&mut self, session: &str, seen: &Seen, local: &Local) {
+        let is_seen = self.sees(session);
+        let others_work = self
+            .sharing(session)
+            .any(|other| activity_of(&self.lives, &other.id) != Activity::Idle);
+        let leftover = leftovers::may_remain(session)
+            || self
+                .sharing(session)
+                .any(|other| leftovers::may_remain(&other.id));
+        let live = self.lives.get(session);
+        let input = live.map_or_default(|live| Input {
+            busy: live.judges || live.publish.pushing,
+            unsent: !live.unheard.is_empty() || live.attaching > 0 || !live.held.is_empty(),
+            // A text that was left behind does not hold up the watch.
+            drafting: self.screens.is_drafted(session) && is_seen,
+            ..Input::default()
+        });
+        let input = Input {
+            busy: input.busy
+                || others_work
+                || self.is_rewinding(session)
+                || self.is_removing(session),
+            leftover,
+            halfway: self.workspace.is_halfway_at(session),
+            limited: self.is_limited(session),
+            ..input
+        };
+        let activity = activity_of(&self.lives, session);
+        let Some(entry) = self.workspace.session(session) else {
+            return;
+        };
+        let Some(watch) = entry.watch.as_ref().filter(|watch| watch.is_on()) else {
+            return;
+        };
+        let Some(agent) = redshift_agent::agent(&entry.agent) else {
+            return;
+        };
+        let view = self.watching.views.entry(session.to_owned()).or_default();
+        let checks_run_for = view.checks_run.as_ref().map(|(_, since)| now() - since);
+        view.wait = entry.watch_waits(activity, input, local, checks_run_for);
+        let problems = watch.problems(seen, MOST_PROBLEMS);
+        if view.wait.is_some() || problems.is_empty() {
+            return;
+        }
+        let text = watch::message(watch, &seen.base_name, &problems);
+        let operated = self.is_operated(session);
+        self.open(session);
+        let material = self.renew_request(session);
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        if let Some(watch) = self
+            .workspace
+            .session_mut(session)
+            .and_then(|entry| entry.watch.as_mut())
+        {
+            watch.begin(&problems, seen);
+        }
+        live.watch_turn = Some(Turn {
+            operated,
+            ..Turn::new(local, seen)
+        });
+        live.stirs += 1;
+        live.working_since = Some(now());
+        live.waiting = vec![Message {
+            material,
+            ..Message::new(From::App, agent, &text, &[])
+        }];
+        live.exchange.timeline.push(Item::App {
+            text,
+            reason: Reason::Watch,
+        });
+        if let Some(entry) = self.workspace.session_mut(session) {
+            entry.updated_at = now();
+            entry.limit = None;
+        }
+        self.prepare(session);
+        self.save_items(session);
+    }
+
+    /// The user, or another session in the same folder, takes part in what a watch has begun.
+    pub(super) fn mix(&mut self, session: &str) {
+        let mut mixed: Vec<String> = self
+            .sharing(session)
+            .map(|other| other.id.clone())
+            .collect();
+        mixed.push(session.to_owned());
+        for other in mixed {
+            if let Some(live) = self.lives.get_mut(&other) {
+                live.stirs += 1;
+                if let Some(turn) = &mut live.watch_turn {
+                    turn.mixed = true;
+                }
+            }
+        }
+    }
+
+    /// Takes over the end of a turn that the watch began. Returns whether it was one; what the
+    /// user is told of it then follows when the folder was looked at.
+    pub(super) fn end_watch_turn(&mut self, session: &str, outcome: Option<Outcome>) -> bool {
+        self.stir(session);
+        let Some(live) = self.lives.get_mut(session) else {
+            return false;
+        };
+        let Some(turn) = live.watch_turn.take() else {
+            return false;
+        };
+        if !turn.mixed {
+            // Not to go with what the user says next.
+            live.unheard.clear();
+        }
+        let Some(watch) = self.watch(session).cloned() else {
+            return false;
+        };
+        let Some(folder) = self.folder(session) else {
+            return false;
+        };
+        let known = self.known(session);
+        let is_done = outcome == Some(Outcome::Done);
+        if let Some(live) = self.lives.get_mut(session) {
+            live.judges = true;
+        }
+        let stirs = self.stirs(session);
+        let owner = session.to_owned();
+        crate::work::spawn(move || {
+            let asks = is_done && watch.auto_push && turn.clean && !turn.mixed;
+            let left = watch::look_after(&folder, &watch, &turn, &known, asks);
+            on_main(move || {
+                with(|state| state.judge(&owner, &turn, is_done, stirs, left.ok()));
+                refresh_soon();
+            });
+        });
+        if is_done {
+            return true;
+        }
+        let entry = self.workspace.session_mut(session);
+        let stuck = entry.is_some_and(|entry| {
+            let result = entry.undone_result(outcome);
+            (entry.watch.as_mut()).is_some_and(|watch| watch.finish(result))
+        });
+        if stuck {
+            if let Some(entry) = self.workspace.session_mut(session) {
+                entry.queue.hold();
+            }
+            self.tell(session, Alert::Stuck);
+        }
+        stuck
+    }
+
+    /// Decides what comes after a turn of the watch, by what it left.
+    fn judge(&mut self, session: &str, turn: &Turn, is_done: bool, stirs: u64, left: Option<Left>) {
+        let unchanged = self.stirs(session) == stirs;
+        if let Some(live) = self.lives.get_mut(session) {
+            live.judges = false;
+        }
+        let folder = self.folder(session);
+        let is_seen = self.sees(session);
+        let unchanged = unchanged && !self.workspace.is_halfway_at(session);
+        let Some(watch) = self.watch_mut(session) else {
+            // Turned off meanwhile, so it was a turn like any other.
+            if is_done {
+                self.tell_done(session, is_seen);
+            }
+            return;
+        };
+        let committed = left
+            .as_ref()
+            .is_some_and(|left| left.local.head != turn.from);
+        let is_unpushed = left.as_ref().is_some_and(|left| left.local.unpushed > 0);
+        let pushes = left.as_ref().is_some_and(|left| {
+            let target = left.target.as_ref();
+            unchanged && target.is_some_and(|target| watch.may_push(turn, &left.local, target))
+        });
+        let awaits_push = committed && is_unpushed;
+        watch.awaits_push |= awaits_push;
+        let result = if committed {
+            TurnResult::Committed
+        } else {
+            TurnResult::NoCommit
+        };
+        let stuck = is_done && watch.finish(result);
+        if stuck {
+            self.tell(session, Alert::Stuck);
+        } else if let Some((folder, left)) = folder.zip(left).filter(|_| pushes) {
+            self.push_for_watch(session, &folder, left.local);
+        } else if awaits_push {
+            self.tell(session, Alert::Push);
+        } else if is_done && !committed {
+            // The agent has said why it changed nothing.
+            self.tell_done(session, is_seen);
+        }
+        self.save_workspace();
+    }
+
+    fn tell_done(&mut self, session: &str, is_seen: bool) {
+        let alert = self
+            .workspace
+            .session_mut(session)
+            .and_then(|entry| entry.end_turn(Some(Outcome::Done), is_seen));
+        if let Some(alert) = alert {
+            self.notify(session, alert);
+        }
+    }
+
+    fn push_for_watch(&mut self, session: &str, folder: &Path, local: Local) {
+        let (Some(live), Some(to)) = (self.lives.get_mut(session), local.destination) else {
+            return;
+        };
+        live.publish.pushing = true;
+        let owner = session.to_owned();
+        watch::push(folder.to_path_buf(), local.head, to, move |result| {
+            with(|state| {
+                if let Some(live) = state.lives.get_mut(&owner) {
+                    live.publish.pushing = false;
+                }
+                state.stir(&owner);
+                match result {
+                    Ok(()) => {
+                        if let Some(watch) = state.watch_mut(&owner) {
+                            watch.awaits_push = false;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("redshift: could not push for the watch: {error}");
+                        state.tell(&owner, Alert::Push);
+                    }
+                }
+                state.read_publish(&owner);
+                state.save_workspace();
+            });
+            refresh_soon();
+        });
+    }
+}

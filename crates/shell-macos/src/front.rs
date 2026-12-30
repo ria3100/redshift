@@ -12,10 +12,12 @@ use objc2_app_kit::{
     NSApplication, NSModalResponseOK, NSOpenPanel, NSRequestUserAttentionType, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSString, NSURL};
+use redshift_host::controller::question::{Answer, Question, answered, may_open};
+use redshift_host::controller::screen::ScreenId;
+use redshift_host::macos::after;
+use redshift_host::tr;
 
-use crate::cocoa::{after, ask_time, choose, confirm, tell};
-use crate::controller::question::{Answer, Question, answered, may_open};
-use crate::controller::screen::ScreenId;
+use crate::cocoa::{ask_time, choose, confirm, tell};
 
 /// Opens a dialog in a turn of the run loop of its own: what others report still arrives while it
 /// is open.

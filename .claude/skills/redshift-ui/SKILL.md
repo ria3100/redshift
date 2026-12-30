@@ -45,12 +45,12 @@ Structure proposals and implementations as: **what to show and how → which par
 
 ## Making or changing a screen
 
-1. Declare what the screen shows and what it can ask for in `src/swift_ui/contract.rs`. `cargo test` writes
-   `swift/UI/Generated/Contract.swift`; commit it, never edit it.
+1. Declare what the screen shows and what it can ask for in `crates/host/src/contract.rs`. `cargo test`
+   writes `swift/UI/Generated/Contract.swift`; commit it, never edit it.
 2. Write the screen in `swift/UI/Sources/<Screen>.swift`: a model that keeps the snapshot and what only the screen
    knows (typed text, hover), the view, and an `@_cdecl` function that returns the hosting view (`SwiftScreenHost`).
-3. Declare that function in `src/swift_ui/mod.rs`, build the snapshot in `src/snapshot.rs` and run the actions in
-   `src/controller.rs`. Check in Rust that an action still applies: what it names may be gone.
+3. Declare that function in `src/swift_ui/mod.rs` and keep the view in `src/views.rs`. In `crates/host`, build the
+   snapshot in `src/snapshot.rs`, send it from `src/controller.rs` and run the actions there. Check in Rust that an action still applies: what it names may be gone.
 4. Every action is also a menu item (`menu.rs`) unless it only concerns the item under the pointer.
 5. Dimensions, durations and symbol names used once are constants at the top of the Swift file; anything shared comes
    from the design system.
@@ -61,7 +61,7 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 
 ## UI text
 
-- Every user-visible string is in the Fluent catalogs (`crates/shell-macos/locales/<language>/<area>.ftl`; see "UI strings" in CLAUDE.md): `L10n.<name>` in Swift, `tr!` in Rust. English is the source; edit `en`, then every other language.
+- Every user-visible string is in the Fluent catalogs (`crates/host/locales/<language>/<area>.ftl`; see "UI strings" in CLAUDE.md): `L10n.<name>` in Swift, `tr!` in Rust. English is the source; edit `en`, then every other language.
 - English: Title Case for menu items, buttons and window titles; sentence case for descriptions, tooltips and messages. Short verb phrases or nouns ("New Session", "Add Project…").
 - Japanese keeps the established wording: no です・ます form, short verb phrases or nouns (「新しいタスク」「プロジェクトを追加…」).
 - Items that ask for further input or confirmation when clicked end with "…" (a single ellipsis character) in every language.

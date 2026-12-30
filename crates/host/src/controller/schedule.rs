@@ -1,0 +1,1205 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Bots that begin to work at times the user chose: looks at the clock, finds out whether a bot can
+//! work, begins its session and keeps what came of it. Nothing here selects a session or takes the
+//! focus.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use redshift_agent::Standing;
+use redshift_core::agent::AgentId;
+use redshift_core::id::new_id;
+use redshift_core::limit::{Limit, Stage};
+use redshift_core::schedule::{
+    Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
+    Trigger, is_only_a_run,
+};
+use redshift_core::store::{Store, Whose};
+use redshift_core::text::visible;
+use redshift_core::timeline::{Item, Reason, Timeline};
+use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
+
+use super::agents::Found as FoundAgent;
+use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
+use super::question::About;
+use super::screen::{Screen, ScreenId};
+use super::to_screen::{Notification, ToScreen};
+use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
+use crate::bots::{self, Found, Home, Read};
+use crate::contract::Action;
+use crate::contract::{
+    BotItem, BotSheetPurpose, EffortItem, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
+    ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused,
+    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
+};
+use crate::macos::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
+use crate::profile;
+use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
+use crate::work::{self, spawn};
+
+/// Seconds between looks at the clock. It may be set, and the Mac may sleep.
+const TICK: f64 = 30.0;
+/// The clock was not looked at for so long only if the Mac slept.
+const SLEPT: i64 = 90;
+/// Seconds after sleep until something begins; the network takes a moment.
+const WAKING: i64 = 15;
+/// Runs that work at the same time. Those that wait for the user do not count, or one that nobody
+/// answers would hold up all others.
+const MOST_AT_ONCE: usize = 2;
+/// What tells a notification about a schedule from one about a session.
+const NOTIFICATION: &str = "schedule:";
+
+/// Why a schedule cannot run now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Obstacle {
+    NoProject,
+    NoFolder(PathBuf),
+    NoRepository,
+    /// In the words of what reads bots.
+    Bot(String),
+    /// The user has not agreed to the files of the project's bot, or not to these.
+    NotAgreed {
+        again: bool,
+    },
+    UnknownAgent(String),
+    /// The agent needs the user before it can be used.
+    Agent(String),
+    AutoWithBot(AgentId),
+    /// The kind of trigger is of a later version.
+    UnknownTrigger,
+    FullAccess,
+    TooManyWorktrees,
+    Unsaved(String),
+}
+
+impl Obstacle {
+    fn text(&self) -> String {
+        match self {
+            Self::NoProject => tr!("schedules-no-project"),
+            Self::NoFolder(folder) => {
+                tr!("agent-no-folder", folder = snapshot::with_tilde(folder))
+            }
+            Self::NoRepository => tr!("schedules-no-repository"),
+            Self::Bot(reason) => tr!("schedules-no-bot", reason = reason.clone()),
+            Self::NotAgreed { again: false } => tr!("schedules-not-agreed"),
+            Self::NotAgreed { again: true } => tr!("schedules-bot-changed"),
+            Self::UnknownAgent(name) => tr!("schedules-unknown-agent", agent = name.clone()),
+            Self::Agent(state) => state.clone(),
+            Self::AutoWithBot(agent) => auto_with_bot(agent),
+            Self::UnknownTrigger => tr!("schedules-unknown-trigger"),
+            Self::FullAccess => tr!("schedules-no-full"),
+            Self::TooManyWorktrees => tr!("schedules-too-many", count = MOST_WORKTREES),
+            Self::Unsaved(reason) => tr!("schedules-unsaved", reason = reason.clone()),
+        }
+    }
+}
+
+fn auto_with_bot(agent: &AgentId) -> String {
+    tr!("schedules-auto-with-bot", agent = agent_name(agent))
+}
+
+/// What was found where a schedule is to work.
+struct Examined {
+    has_folder: bool,
+    has_commit: bool,
+    bot: Result<Read, String>,
+    /// How many worktrees of the schedule are there.
+    worktrees: usize,
+}
+
+/// What can be chosen in a project.
+#[derive(Default)]
+struct Ground {
+    problem: Option<Obstacle>,
+    bots: Vec<Found>,
+}
+
+/// A bot of the project, or one of the user's own.
+pub(super) type OnlyBot = (Option<String>, String);
+
+/// A schedule while the user edits it, or a new one.
+pub(super) struct Sheet {
+    id: String,
+    schedule: Option<String>,
+    refused: Option<ScheduleRefused>,
+}
+
+#[derive(Default)]
+pub(super) struct Scheduling {
+    pub(super) kept: Schedules,
+    /// What was saved could not be read.
+    is_lost: bool,
+    /// Those that are looked at before they begin.
+    begins: HashSet<String>,
+    obstacles: HashMap<String, Obstacle>,
+    notified: HashSet<String>,
+    /// As last read, by project.
+    grounds: HashMap<String, Ground>,
+    looked_at: i64,
+    not_before: i64,
+}
+
+impl Scheduling {
+    pub(super) fn load(store: &Store, workspace: &mut Workspace) -> Self {
+        let read = store.load_schedules();
+        let is_lost = read.is_err();
+        let mut kept = report_error("read the schedules", read)
+            .flatten()
+            .unwrap_or_default();
+        let ran = kept.all.iter().any(|schedule| schedule.running().is_some());
+        let cut = kept.restore(|session| workspace.session(session)?.limit);
+        if !cut.is_empty() {
+            workspace.cut_off(&cut);
+            report_error("save the workspace", store.save_workspace(workspace));
+        }
+        if ran {
+            report_error("save the schedules", store.save_schedules(&kept));
+        }
+        Self {
+            kept,
+            is_lost,
+            ..Self::default()
+        }
+    }
+}
+
+/// Looks at the clock as long as the app runs.
+pub(super) fn start() {
+    with(|state| {
+        state.look_at_clock();
+        // Sessions become inactive as time passes.
+        state.refresh_sidebars();
+    });
+    after(TICK, start);
+}
+
+/// Whether a notification is about a schedule, and not a session.
+pub(super) fn is_notification(id: &str) -> bool {
+    id.starts_with(NOTIFICATION)
+}
+
+/// The only place that tells how a run ended from how its turn did.
+fn ending_of(outcome: Option<Outcome>) -> Ending {
+    match outcome {
+        Some(Outcome::Done) => Ending::Done,
+        Some(Outcome::Failed) => Ending::Failed,
+        None => Ending::Stopped,
+    }
+}
+
+/// The session goes on by itself when its limit is reset, and so does its run.
+fn is_booked(session: &Session) -> bool {
+    let stage = session.limit.map(|limit| limit.stage);
+    matches!(stage, Some(Stage::Booked { .. }))
+}
+
+/// Whether what is saved of a session is only a schedule's run. Not if that cannot be told.
+fn is_untouched(store: &Store, session: &str) -> bool {
+    let is_known = matches!(store.load_rewind(session), Ok(None));
+    let items = store.load_items(session).ok().flatten();
+    is_known && items.is_some_and(|items| is_only_a_run(Timeline::restore(items).items()))
+}
+
+impl State {
+    /// Shows the sidebar if it is hidden.
+    fn reveal_sidebar(&mut self, at: ScreenId) {
+        if (self.screens.get(at)).is_some_and(|screen| !screen.sidebar_shown) {
+            self.send_to(at, ToScreen::ToggleSidebar);
+        }
+    }
+
+    pub(super) fn perform_schedule(&mut self, at: ScreenId, action: Action) {
+        match action {
+            Action::ShowPlace { place } => {
+                match place {
+                    SidebarPlace::Sessions => self.show_sessions(at),
+                    SidebarPlace::Schedules => self.show_schedules(at, None),
+                }
+                self.reveal_sidebar(at);
+            }
+            Action::ShowSchedules { project, bot } => {
+                self.show_schedules(at, bot.map(|bot| (project, bot)));
+                self.reveal_sidebar(at);
+            }
+            Action::EditSchedule { schedule } => {
+                self.edit_schedule(at, schedule);
+                self.reveal_sidebar(at);
+            }
+            Action::DeleteSchedule { schedule } => {
+                self.ask_user(at, About::DeleteSchedule { schedule });
+            }
+            Action::ReviewScheduledBot { schedule } => {
+                self.review_bot(at, &schedule);
+                self.reveal_sidebar(at);
+            }
+            Action::CloseSchedule { sheet } => {
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.schedule_sheet.take_if(|shown| shown.id == sheet);
+                }
+            }
+            Action::SaveSchedule { draft } => self.save_schedule(at, draft),
+            Action::SetScheduleOn { schedule, on } => {
+                if let Some(entry) = self.scheduling.kept.get_mut(&schedule) {
+                    entry.turn(on, now());
+                    let _ = self.save_schedules();
+                    self.examine(&schedule, None);
+                }
+            }
+            Action::RunSchedule { schedule } if !self.is_busy(&schedule) => {
+                self.examine(&schedule, Some(Cause::Hand));
+            }
+            _ => {}
+        }
+    }
+
+    fn save_schedules(&self) -> std::io::Result<()> {
+        self.store
+            .save_schedules(&self.scheduling.kept)
+            .inspect_err(|error| eprintln!("redshift: could not save the schedules: {error}"))
+    }
+
+    /// Finds out which times have come, and begins what is to be done.
+    fn look_at_clock(&mut self) {
+        let now = now();
+        let scheduling = &mut self.scheduling;
+        if scheduling.looked_at != 0 && now - scheduling.looked_at > SLEPT {
+            scheduling.not_before = now + WAKING;
+        }
+        scheduling.looked_at = now;
+        if scheduling.kept.all.is_empty() {
+            return;
+        }
+        let zone = time_zone();
+        let old = scheduling.kept.zone.clone();
+        let mut differs = old != zone;
+        scheduling
+            .kept
+            .move_to(&zone, now, |at| time_offset_in(&old, at));
+        for schedule in &mut scheduling.kept.all {
+            differs |= schedule.look(now, time_offset);
+        }
+        differs |= self.end_left_runs();
+        differs |= self.begin_what_is_owed(now);
+        if differs {
+            let _ = self.save_schedules();
+            refresh_soon();
+        }
+    }
+
+    /// Ends the runs that no turn will end: the user deleted the session, or does not want it to go
+    /// on after a limit any more. Returns whether there was one.
+    pub(super) fn end_left_runs(&mut self) -> bool {
+        let mut found = false;
+        for schedule in &mut self.scheduling.kept.all {
+            let Some(id) = schedule.running().and_then(|run| run.session.clone()) else {
+                continue;
+            };
+            let ending = match self.workspace.session(&id) {
+                Some(session)
+                    if is_booked(session) || activity_of(&self.lives, &id) != Activity::Idle =>
+                {
+                    continue;
+                }
+                Some(session) if session.limit.is_some() => Ending::Limited,
+                _ => Ending::Stopped,
+            };
+            schedule.finish(&id, ending);
+            found = true;
+        }
+        if found {
+            let _ = self.save_schedules();
+        }
+        found
+    }
+
+    /// Returns whether a time passed without a run.
+    fn begin_what_is_owed(&mut self, now: i64) -> bool {
+        if now < self.scheduling.not_before {
+            return false;
+        }
+        let owed = self.scheduling.kept.all.iter().filter(|s| s.on && s.owed);
+        let owed: Vec<String> = owed.map(|schedule| schedule.id.clone()).collect();
+        let mut skipped = false;
+        for id in owed {
+            if self.scheduling.begins.contains(&id) {
+                continue;
+            }
+            if self.is_busy(&id) {
+                if let Some(schedule) = self.scheduling.kept.get_mut(&id) {
+                    schedule.skip(now);
+                    skipped = true;
+                }
+            } else if !self.is_held(&id, now) && self.working_runs() < MOST_AT_ONCE {
+                self.examine(&id, Some(Cause::Time));
+            }
+        }
+        skipped
+    }
+
+    /// Its last run goes on, or the user went on in that session.
+    fn is_busy(&self, id: &str) -> bool {
+        let Some(schedule) = self.scheduling.kept.get(id) else {
+            return false;
+        };
+        let sessions = schedule.runs.iter().filter_map(|run| run.session.as_ref());
+        self.scheduling.begins.contains(id)
+            || schedule.running().is_some()
+            || sessions
+                .take(1)
+                .any(|session| activity_of(&self.lives, session) != Activity::Idle)
+    }
+
+    /// Its agent reached the usage limit. The time that has come waits for the reset.
+    fn is_held(&self, id: &str, now: i64) -> bool {
+        let kept = &self.scheduling.kept;
+        let agent = kept.get(id).map(|schedule| &schedule.plan.agent);
+        agent.is_some_and(|agent| kept.held_until(agent, now).is_some())
+    }
+
+    /// Those that are about to go on after a limit count too, so that they come first.
+    fn working_runs(&self) -> usize {
+        let now = now();
+        let is_due = |id: &str| {
+            let limit = self.workspace.session(id).and_then(|entry| entry.limit);
+            limit.is_some_and(|limit: Limit| limit.is_due(now))
+        };
+        let runs = self
+            .scheduling
+            .kept
+            .all
+            .iter()
+            .filter_map(Schedule::running);
+        let sessions = runs.filter_map(|run| run.session.as_ref());
+        sessions
+            .filter(|id| activity_of(&self.lives, id) == Activity::Working || is_due(id))
+            .count()
+    }
+
+    /// Looks at the folders of the schedule, then notes what is in its way, or begins a run.
+    fn examine(&mut self, id: &str, cause: Option<Cause>) {
+        let Some(schedule) = self.scheduling.kept.get(id) else {
+            return;
+        };
+        let plan = &schedule.plan;
+        if matches!(plan.trigger, Trigger::Unknown(_)) {
+            self.note(id, Some(Obstacle::UnknownTrigger), None);
+            return;
+        }
+        // The answer is not long in coming.
+        if cause == Some(Cause::Time)
+            && plan.agent.is_known()
+            && self.agents.found(&plan.agent).is_none()
+        {
+            return;
+        }
+        let folder = self
+            .workspace
+            .project(&plan.project)
+            .map(|project| project.path.clone());
+        let Some(folder) = folder else {
+            self.note(id, Some(Obstacle::NoProject), cause);
+            return;
+        };
+        let home = match &plan.bot {
+            BotRef::Own(_) => Home::Own(profile::bots()),
+            BotRef::Project(_) => Home::Project(folder.clone()),
+        };
+        let bot = plan.bot.folder().to_owned();
+        if cause.is_some() {
+            self.scheduling.begins.insert(id.to_owned());
+        }
+        let worktrees = self.workspace.worktrees_of(id);
+        let worktrees: Vec<_> = worktrees
+            .filter_map(|session| worktree_of(&session.place))
+            .collect();
+        let id = id.to_owned();
+        spawn(move || {
+            let there = worktrees.iter().filter(|worktree| worktree.root.is_dir());
+            let examined = Examined {
+                worktrees: there.count(),
+                has_folder: folder.is_dir(),
+                has_commit: work::repository(&folder)
+                    .is_some_and(|repository| repository.has_commit()),
+                bot: bots::read(&home, &bot).map_err(|problem| {
+                    if problem.is_missing() {
+                        tr!("schedules-bot-gone")
+                    } else {
+                        problem.text()
+                    }
+                }),
+            };
+            on_main(move || {
+                with(|state| state.examined(&id, cause, examined));
+                refresh_soon();
+            });
+        });
+    }
+
+    fn examined(&mut self, id: &str, cause: Option<Cause>, examined: Examined) {
+        if cause.is_some() {
+            self.scheduling.begins.remove(id);
+        }
+        let Some(schedule) = self.scheduling.kept.get(id) else {
+            return;
+        };
+        // Turned off meanwhile.
+        let cause = cause.filter(|cause| *cause == Cause::Hand || (schedule.on && schedule.owed));
+        let obstacle = self.obstacle(schedule, &examined);
+        let Some(cause) = cause else {
+            self.note(id, obstacle, None);
+            return;
+        };
+        // Only now, so that one with something in its way does not hold up the others.
+        if obstacle.is_none()
+            && cause == Cause::Time
+            && (self.is_held(id, now()) || self.working_runs() >= MOST_AT_ONCE)
+        {
+            return;
+        }
+        let obstacle = match (obstacle, examined.bot) {
+            (None, Ok(read)) => self.begin_run(id, cause, &read).err(),
+            (obstacle, _) => obstacle,
+        };
+        self.note(id, obstacle, Some(cause));
+    }
+
+    fn obstacle(&self, schedule: &Schedule, examined: &Examined) -> Option<Obstacle> {
+        let plan = &schedule.plan;
+        let Some(project) = self.workspace.project(&plan.project) else {
+            return Some(Obstacle::NoProject);
+        };
+        if !examined.has_folder {
+            return Some(Obstacle::NoFolder(project.path.clone()));
+        }
+        if !examined.has_commit {
+            return Some(Obstacle::NoRepository);
+        }
+        let read = match &examined.bot {
+            Ok(read) => read,
+            Err(reason) => return Some(Obstacle::Bot(reason.clone())),
+        };
+        if let BotRef::Project(folder) = &plan.bot {
+            let agreed = project.bots.get(folder).and_then(|bot| bot.agreed.as_ref());
+            if agreed != Some(&read.mark) {
+                let again = agreed.is_some();
+                return Some(Obstacle::NotAgreed { again });
+            }
+        }
+        if !plan.agent.is_known() {
+            return Some(Obstacle::UnknownAgent(agent_name(&plan.agent)));
+        }
+        if let Some(state) = self.agent_problem(&plan.agent) {
+            return Some(Obstacle::Agent(state));
+        }
+        match plan.mode {
+            Mode::Full => return Some(Obstacle::FullAccess),
+            Mode::Auto if auto_is_refused(&plan.agent, project) => {
+                return Some(Obstacle::AutoWithBot(plan.agent.clone()));
+            }
+            Mode::Ask | Mode::AcceptEdits | Mode::Auto => {}
+        }
+        (examined.worktrees >= MOST_WORKTREES).then_some(Obstacle::TooManyWorktrees)
+    }
+
+    /// What the user has to do before the agent can be used.
+    fn agent_problem(&self, id: &AgentId) -> Option<String> {
+        let agent = agent_name(id);
+        let state = match self.agents.found(id).map(FoundAgent::standing)? {
+            None => tr!("agent-state-missing"),
+            Some(Standing::SignedOut) => tr!("agent-state-signed-out"),
+            Some(Standing::TooOld { needed }) => tr!("agent-state-too-old", needed = needed),
+            Some(Standing::Usable | Standing::Unclear) => return None,
+        };
+        Some(tr!("agent-state-named", agent = agent, state = state))
+    }
+
+    /// Keeps what is in the way. The user is told once if a run did not begin because of it.
+    fn note(&mut self, id: &str, obstacle: Option<Obstacle>, cause: Option<Cause>) {
+        let Some(schedule) = self.scheduling.kept.get_mut(id) else {
+            return;
+        };
+        let told = schedule.told;
+        schedule.told = obstacle.is_some() && (told || cause == Some(Cause::Time));
+        let (is_new, differs) = (schedule.told && !told, schedule.told != told);
+        if let Some(obstacle) = obstacle {
+            if is_new {
+                self.tell_of_schedule(id, || tr!("schedules-notify-blocked"));
+            }
+            self.scheduling.obstacles.insert(id.to_owned(), obstacle);
+        } else {
+            self.scheduling.obstacles.remove(id);
+            let old = format!("{NOTIFICATION}{id}");
+            if self.scheduling.notified.remove(&old) {
+                self.send_to_all(|| ToScreen::Withdraw(vec![old.clone()]));
+            }
+        }
+        if differs {
+            let _ = self.save_schedules();
+        }
+    }
+
+    /// Begins a session for the schedule. That it runs is saved first: after a crash it is not begun
+    /// again.
+    fn begin_run(&mut self, id: &str, cause: Cause, read: &Read) -> Result<(), Obstacle> {
+        let now = now();
+        let schedule = self.scheduling.kept.get(id).ok_or(Obstacle::NoProject)?;
+        let project = self
+            .workspace
+            .project(&schedule.plan.project)
+            .ok_or(Obstacle::NoProject)?;
+        let title = tr!(
+            "schedules-session",
+            bot = read.name.clone(),
+            time = short_time(now)
+        );
+        let beginning = match &schedule.plan.bot {
+            BotRef::Own(folder) => Beginning::own(folder, title),
+            BotRef::Project(folder) => {
+                Beginning::project(copy_of(folder, read, &look_of(project, folder)), title)
+            }
+        };
+        let is_copy = matches!(schedule.plan.bot, BotRef::Project(_));
+        let text = schedule.plan.instruction.clone();
+        let session = self
+            .workspace
+            .add_scheduled(schedule, beginning, now)
+            .ok_or(Obstacle::NoProject)?;
+        let before = schedule.clone();
+        if let Some(schedule) = self.scheduling.kept.get_mut(id) {
+            schedule.begin(cause, &session, now);
+        }
+        let copied = if is_copy {
+            self.store
+                .save_bot_files(Whose::Session(&session), read.skill_files())
+        } else {
+            Ok(())
+        };
+        if let Err(error) = copied.and_then(|()| self.save_schedules()) {
+            if let Some(schedule) = self.scheduling.kept.get_mut(id) {
+                *schedule = before;
+            }
+            self.workspace.remove_session(&session);
+            report_error("remove a session", self.store.remove_session(&session));
+            return Err(Obstacle::Unsaved(error.to_string()));
+        }
+        self.save_workspace();
+        self.say_for_schedule(&session, text);
+        self.put_away_read(id);
+        Ok(())
+    }
+
+    /// Archives the sessions of earlier runs that the user has read and that left nothing to do.
+    fn put_away_read(&self, schedule: &str) {
+        let sessions = self.workspace.sessions.iter();
+        let found: Vec<_> = sessions
+            .filter(|session| session.schedule.as_deref() == Some(schedule))
+            .filter(|session| self.can_put_away(session))
+            .map(|session| (session.id.clone(), worktree_of(&session.place)))
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let store = self.store.clone();
+        spawn(move || {
+            let goes: Vec<String> = found
+                .into_iter()
+                .filter(|(session, worktree)| {
+                    is_untouched(&store, session) && worktree.clone().is_none_or(work::is_unused)
+                })
+                .map(|(session, _)| session)
+                .collect();
+            on_main(move || {
+                with(|state| state.put_away_looked_at(&goes));
+                refresh_soon();
+            });
+        });
+    }
+
+    /// They may have changed since they were looked at.
+    fn put_away_looked_at(&mut self, sessions: &[String]) {
+        for id in sessions {
+            let session = self.workspace.session(id);
+            if session.is_some_and(|session| self.can_put_away(session))
+                && let Some(session) = self.workspace.session_mut(id)
+            {
+                session.archive(now());
+            }
+        }
+        self.save_workspace();
+    }
+
+    fn can_put_away(&self, session: &Session) -> bool {
+        self.workspace
+            .can_be_put_away(session, activity_of(&self.lives, &session.id))
+            && !self.screens.is_shown(&session.id)
+            && self.is_at_rest(&session.id)
+            && self.lives.get(&session.id).is_none_or(|live| {
+                live.rewind.is_none() && is_only_a_run(live.exchange.timeline.items())
+            })
+    }
+
+    /// Asks the agent of a new session to begin. It is shown as the app's request.
+    fn say_for_schedule(&mut self, session: &str, text: String) {
+        self.open(session);
+        let material = self.renew_request(session);
+        let (Some(agent), Some(live)) = (self.agent_of(session), self.lives.get_mut(session))
+        else {
+            return;
+        };
+        live.stirs += 1;
+        live.working_since = Some(now());
+        live.waiting = vec![Message {
+            material,
+            ..Message::new(From::App, agent, &text, &[])
+        }];
+        live.exchange.timeline.push(Item::App {
+            text,
+            reason: Reason::Schedule,
+        });
+        self.prepare(session);
+        self.save_items(session);
+    }
+
+    /// A turn is about to end at the usage limit, and what that means for the session is decided.
+    /// Its run goes on only if the session does so by itself.
+    pub(super) fn limit_run(&mut self, session: &str, resets_at: i64) {
+        let Some(entry) = self.workspace.session(session) else {
+            return;
+        };
+        let kept = &mut self.scheduling.kept;
+        kept.hold(&entry.agent, resets_at, now());
+        if !is_booked(entry)
+            && let Some(schedule) = kept.of_session(session)
+        {
+            schedule.finish(session, Ending::Limited);
+        }
+        if !kept.all.is_empty() {
+            let _ = self.save_schedules();
+        }
+    }
+
+    /// The turn of a session that began at `since` ended, which ends the run it was for.
+    pub(super) fn end_run(&mut self, session: &str, outcome: Option<Outcome>, since: i64) {
+        let Some(entry) = self.workspace.session(session) else {
+            return;
+        };
+        if outcome == Some(Outcome::Done)
+            && self.scheduling.kept.release(&entry.agent, since)
+            && !self.scheduling.kept.all.is_empty()
+        {
+            let _ = self.save_schedules();
+        }
+        if is_booked(entry) {
+            return;
+        }
+        let Some(schedule) = self.scheduling.kept.of_session(session) else {
+            return;
+        };
+        let id = schedule.id.clone();
+        if schedule.finish(session, ending_of(outcome)) {
+            self.tell_of_schedule(&id, || tr!("schedules-notify-gave-up"));
+        }
+        let _ = self.save_schedules();
+    }
+
+    /// The app ends. What runs is not begun again, and it was not the user who stopped it.
+    pub(super) fn interrupt_runs(&mut self) {
+        let workspace = &self.workspace;
+        let limit = |session: &str| workspace.session(session)?.limit;
+        let cut = self.scheduling.kept.restore(limit);
+        self.workspace.cut_off(&cut);
+        self.save_workspace();
+        let _ = self.save_schedules();
+    }
+
+    fn tell_of_schedule(&mut self, id: &str, text: fn() -> String) {
+        let Some(schedule) = self.scheduling.kept.get(id) else {
+            return;
+        };
+        let project = self.workspace.project(&schedule.plan.project);
+        let project = project.map_or_else(String::new, |p| visible(&p.name).into_owned());
+        let title = self.bot_item(schedule).name;
+        let id = format!("{NOTIFICATION}{id}");
+        self.scheduling.notified.insert(id.clone());
+        self.send_to_all(|| {
+            ToScreen::Notify(Notification {
+                id: id.clone(),
+                title: title.clone(),
+                project: project.clone(),
+                text: text(),
+            })
+        });
+    }
+
+    /// Removes schedules that the user deleted, or whose bot or project they did.
+    pub(super) fn drop_schedules(&mut self, goes: impl Fn(&Schedule) -> bool) {
+        if self.scheduling.kept.remove(goes) > 0 {
+            let _ = self.save_schedules();
+        }
+        let kept = &self.scheduling.kept;
+        for screen in self.screens.iter_mut() {
+            screen.schedule_sheet.take_if(|sheet| {
+                let edited = sheet.schedule.as_deref();
+                edited.is_some_and(|id| kept.get(id).is_none())
+            });
+        }
+    }
+
+    pub(super) fn count_schedules(&self, is: impl Fn(&Schedule) -> bool) -> usize {
+        let all = self.scheduling.kept.all.iter();
+        all.filter(|schedule| is(schedule)).count()
+    }
+
+    fn save_schedule(&mut self, at: ScreenId, draft: ScheduleDraft) {
+        let kept = self.keep_schedule(&draft);
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        match kept {
+            Ok(()) => screen.schedule_sheet = None,
+            Err(problem) => {
+                if let Some(sheet) = &mut screen.schedule_sheet {
+                    sheet.refused = Some(ScheduleRefused {
+                        draft: draft.id,
+                        problem,
+                    });
+                }
+            }
+        }
+    }
+
+    fn keep_schedule(&mut self, draft: &ScheduleDraft) -> Result<(), String> {
+        let trigger = trigger_of(&draft.trigger).filter(Trigger::is_valid);
+        let agent = AgentId::from(draft.agent.clone());
+        let project = self.workspace.project(&draft.project);
+        let (Some(trigger), Some(project), Some(known), false) = (
+            trigger,
+            project,
+            redshift_agent::agent(&agent),
+            draft.instruction.trim().is_empty() || draft.bot.is_empty(),
+        ) else {
+            return Err(tr!("schedules-incomplete"));
+        };
+        let mode = Mode::from(draft.mode.clone());
+        if mode == Mode::Full {
+            return Err(tr!("schedules-no-full"));
+        }
+        if !known.abilities().modes.contains(&mode) {
+            return Err(tr!("schedules-incomplete"));
+        }
+        if mode == Mode::Auto && auto_is_refused(&agent, project) {
+            return Err(auto_with_bot(&agent));
+        }
+        let plan = Plan {
+            bot: if draft.is_of_project {
+                BotRef::Project(draft.bot.clone())
+            } else {
+                BotRef::Own(draft.bot.clone())
+            },
+            project: draft.project.clone(),
+            instruction: draft.instruction.trim().to_owned(),
+            trigger,
+            agent,
+            model: draft.model.clone(),
+            effort: draft.effort.clone(),
+            mode,
+        };
+        let before = self.scheduling.kept.clone();
+        let id = if let Some(id) = &draft.schedule {
+            let gone = || tr!("schedules-gone");
+            let schedule = self.scheduling.kept.get_mut(id).ok_or_else(gone)?;
+            schedule.change(plan, now());
+            id.clone()
+        } else {
+            let schedule = Schedule::new(plan, now());
+            let id = schedule.id.clone();
+            self.scheduling.kept.all.push(schedule);
+            id
+        };
+        if let Err(error) = self.save_schedules() {
+            self.scheduling.kept = before;
+            return Err(error.to_string());
+        }
+        self.examine(&id, None);
+        Ok(())
+    }
+
+    /// Shows all schedules beside the rail, or those of a bot.
+    pub(super) fn show_schedules(&mut self, at: ScreenId, only: Option<OnlyBot>) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.place = SidebarPlace::Schedules;
+            screen.only = only;
+        }
+        let old: Vec<String> = self.scheduling.notified.drain().collect();
+        if !old.is_empty() {
+            self.send_to_all(|| ToScreen::Withdraw(old.clone()));
+        }
+        self.look_at_schedules();
+    }
+
+    pub(super) fn show_sessions(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at)
+            && screen.place == SidebarPlace::Schedules
+        {
+            screen.place = SidebarPlace::Sessions;
+            self.scheduling.is_lost = false;
+        }
+    }
+
+    fn edit_schedule(&mut self, at: ScreenId, schedule: Option<String>) {
+        let is_gone = |id: &String| self.scheduling.kept.get(id).is_none();
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        if screen.schedule_sheet.is_some() || schedule.as_ref().is_some_and(is_gone) {
+            return;
+        }
+        screen.schedule_sheet = Some(Sheet {
+            id: new_id(),
+            schedule,
+            refused: None,
+        });
+        if screen.place != SidebarPlace::Schedules {
+            self.show_schedules(at, None);
+        }
+    }
+
+    /// Finds out what can run, and what can be chosen if the user looks at it.
+    pub(super) fn look_at_schedules(&mut self) {
+        self.examine_schedules();
+        let is_looked_at = |screen: &Screen| {
+            screen.place == SidebarPlace::Schedules || screen.schedule_sheet.is_some()
+        };
+        if !self.screens.iter().any(is_looked_at) {
+            return;
+        }
+        let projects = self.workspace.projects.iter();
+        let folders: Vec<(String, PathBuf)> = projects
+            .map(|project| (project.id.clone(), project.path.clone()))
+            .collect();
+        spawn(move || {
+            let grounds = folders
+                .into_iter()
+                .map(|(project, folder)| (project, ground(folder)))
+                .collect();
+            on_main(move || {
+                with(|state| state.scheduling.grounds = grounds);
+                refresh_soon();
+            });
+        });
+    }
+
+    /// Finds out whether those that are on can run.
+    pub(super) fn examine_schedules(&mut self) {
+        let all = self.scheduling.kept.all.iter();
+        let on: Vec<String> = all.filter(|s| s.on).map(|s| s.id.clone()).collect();
+        for id in on {
+            if !self.scheduling.begins.contains(&id) {
+                self.examine(&id, None);
+            }
+        }
+    }
+
+    /// Shows the files of the project's bot, for the user to agree to them.
+    fn review_bot(&mut self, at: ScreenId, id: &str) {
+        let Some(schedule) = self.scheduling.kept.get(id) else {
+            return;
+        };
+        if let BotRef::Project(folder) = &schedule.plan.bot {
+            let (project, folder) = (schedule.plan.project.clone(), folder.clone());
+            self.review(at, project, folder, BotSheetPurpose::AgreeForSchedule);
+        }
+    }
+
+    fn bot_item(&self, schedule: &Schedule) -> BotItem {
+        let project = self.workspace.project(&schedule.plan.project);
+        let folder = schedule.plan.bot.folder();
+        let name = |found: Option<&Found>| {
+            let head = found.and_then(|found| found.bot.as_ref().ok());
+            head.map_or_else(|| visible(folder).into_owned(), |bot| bot.name.clone())
+        };
+        match &schedule.plan.bot {
+            BotRef::Own(_) => {
+                let look = own_look(&self.workspace, folder);
+                snapshot::bot(folder, &name(self.bots.own(folder)), &look)
+            }
+            BotRef::Project(_) => {
+                let look = project.map_or_default(|project| look_of(project, folder));
+                let read = project.and_then(|project| self.scheduling.grounds.get(&project.id));
+                let bots = read.map_or_else(|| self.bots.of(project), |ground| &ground.bots);
+                snapshot::bot(
+                    folder,
+                    &name(bots.iter().find(|bot| bot.folder == folder)),
+                    &look,
+                )
+            }
+        }
+    }
+
+    /// Something keeps a schedule from running.
+    pub(super) fn has_schedule_trouble(&self) -> bool {
+        let scheduling = &self.scheduling;
+        scheduling.is_lost
+            || scheduling.kept.all.iter().any(|schedule| {
+                schedule.gave_up()
+                    || (schedule.on && scheduling.obstacles.contains_key(&schedule.id))
+            })
+    }
+
+    pub(super) fn schedule_list(&self, screen: &Screen) -> Option<ScheduleList> {
+        if screen.place != SidebarPlace::Schedules {
+            return None;
+        }
+        let only = screen.only.as_ref();
+        let is_shown = |schedule: &&Schedule| {
+            only.is_none_or(|(project, bot)| {
+                schedule.plan.bot.folder() == bot
+                    && match (&schedule.plan.bot, project) {
+                        (BotRef::Own(_), None) => true,
+                        (BotRef::Project(_), Some(project)) => schedule.plan.project == *project,
+                        _ => false,
+                    }
+            })
+        };
+        let all = self.scheduling.kept.all.iter().filter(is_shown);
+        Some(ScheduleList {
+            only_bot: only.map(|only| self.name_of(only)),
+            items: all.map(|schedule| self.schedule_item(schedule)).collect(),
+            is_lost: self.scheduling.is_lost,
+        })
+    }
+
+    fn name_of(&self, (project, folder): &OnlyBot) -> String {
+        let found = match project {
+            None => self.bots.own(folder),
+            Some(project) => {
+                let ground = self.scheduling.grounds.get(project);
+                let bots = ground.map_or_else(
+                    || self.bots.of(self.workspace.project(project)),
+                    |ground| &ground.bots,
+                );
+                bots.iter().find(|bot| bot.folder == *folder)
+            }
+        };
+        let bot = found.and_then(|found| found.bot.as_ref().ok());
+        bot.map_or_else(|| visible(folder).into_owned(), |bot| bot.name.clone())
+    }
+
+    pub(super) fn schedule_sheet(&self, screen: &Screen) -> Option<ScheduleSheet> {
+        let sheet = screen.schedule_sheet.as_ref()?;
+        let edited = sheet.schedule.as_deref();
+        let edited = edited.and_then(|id| self.scheduling.kept.get(id));
+        let only = screen.only.as_ref();
+        let selected = screen.selected.as_deref();
+        let current = || Some(self.workspace.current_project(selected)?.id.clone());
+        let of_project = only.and_then(|(project, _)| project.clone());
+        Some(ScheduleSheet {
+            id: sheet.id.clone(),
+            item: edited.map(|schedule| self.schedule_item(schedule)),
+            is_of_project: of_project.is_some(),
+            project: of_project.or_else(current),
+            bot: only.map(|(_, bot)| bot.clone()),
+            projects: self.schedule_projects(),
+            agents: self.schedule_agents(),
+            default_agent: self.agents.first().into(),
+            refused: sheet.refused.clone(),
+        })
+    }
+
+    fn schedule_item(&self, schedule: &Schedule) -> ScheduleItem {
+        let plan = &schedule.plan;
+        let project = self.workspace.project(&plan.project);
+        let obstacle = self.scheduling.obstacles.get(&schedule.id);
+        ScheduleItem {
+            id: schedule.id.clone(),
+            bot: self.bot_item(schedule),
+            is_of_project: matches!(plan.bot, BotRef::Project(_)),
+            project: plan.project.clone(),
+            project_name: project.map(|project| project.name.clone()),
+            instruction: plan.instruction.clone(),
+            trigger: trigger_item(&plan.trigger),
+            agent: plan.agent.clone().into(),
+            agent_name: agent_name(&plan.agent),
+            model: plan.model.clone(),
+            effort: plan.effort.clone(),
+            mode: agent_mode(plan.mode),
+            on: schedule.on,
+            next: schedule.next(now(), time_offset).map(seconds),
+            is_owed: schedule.on && schedule.owed,
+            problem: if schedule.gave_up() {
+                Some(tr!("schedules-gave-up"))
+            } else {
+                obstacle.map(Obstacle::text)
+            },
+            limit_resets_at: (schedule.on && schedule.owed)
+                .then(|| self.scheduling.kept.held_until(&plan.agent, now()))
+                .flatten()
+                .map(seconds),
+            can_review: matches!(obstacle, Some(Obstacle::NotAgreed { .. })),
+            worktrees: snapshot::count(self.workspace.worktrees_of(&schedule.id).count()),
+            can_tidy: obstacle == Some(&Obstacle::TooManyWorktrees),
+            is_busy: self.is_busy(&schedule.id),
+            runs: schedule.runs.iter().map(|run| self.run_of(run)).collect(),
+        }
+    }
+
+    fn run_of(&self, run: &Run) -> ScheduleRun {
+        let session = run.session.clone();
+        let session = session.filter(|session| self.workspace.session(session).is_some());
+        let waits = session
+            .as_ref()
+            .is_some_and(|id| activity_of(&self.lives, id) == Activity::NeedsApproval);
+        let entry = session.as_ref().and_then(|id| self.workspace.session(id));
+        let is_booked = entry.is_some_and(is_booked);
+        ScheduleRun {
+            at: seconds(run.at),
+            by_hand: run.cause == Cause::Hand,
+            session,
+            result: match run.state {
+                RunState::Running if waits => RunResult::Waits,
+                RunState::Running if is_booked => RunResult::Booked,
+                RunState::Running => RunResult::Running,
+                RunState::Done => RunResult::Done,
+                RunState::Failed => RunResult::Failed,
+                RunState::Stopped => RunResult::Stopped,
+                RunState::Interrupted => RunResult::Interrupted,
+                RunState::Limited => RunResult::Limited,
+                RunState::Skipped => RunResult::Skipped,
+            },
+            times: run.times,
+        }
+    }
+
+    fn schedule_projects(&self) -> Vec<ScheduleProject> {
+        let entry = |found: &Found, is_of_project, look| {
+            let bot = found.bot.as_ref().ok()?;
+            Some(ScheduleBot {
+                is_of_project,
+                bot: snapshot::bot(&found.folder, &bot.name, &look),
+            })
+        };
+        let of = |project: &Project| {
+            let ground = self.scheduling.grounds.get(&project.id);
+            let theirs = ground.into_iter().flat_map(|ground| &ground.bots);
+            let theirs = theirs.filter_map(|bot| entry(bot, true, look_of(project, &bot.folder)));
+            let own = self.bots.own.iter();
+            let own =
+                own.filter_map(|bot| entry(bot, false, own_look(&self.workspace, &bot.folder)));
+            ScheduleProject {
+                id: project.id.clone(),
+                name: project.name.clone(),
+                problem: ground
+                    .and_then(|ground| ground.problem.as_ref())
+                    .map(Obstacle::text),
+                bots: theirs.chain(own).collect(),
+                refuses_auto: AgentId::KNOWN
+                    .into_iter()
+                    .filter(|agent| auto_is_refused(agent, project))
+                    .map(String::from)
+                    .collect(),
+            }
+        };
+        self.workspace.projects.iter().map(of).collect()
+    }
+
+    fn schedule_agents(&self) -> Vec<ScheduleAgent> {
+        let known = AgentId::KNOWN.into_iter();
+        known
+            .filter_map(|id| {
+                let agent = redshift_agent::agent(&id)?;
+                let offers = self.agents.offers.get(&id);
+                let models = agent
+                    .models()
+                    .or_else(|| offers.map(|offers| offers.models.clone()))
+                    .unwrap_or_default();
+                let efforts = offers.into_iter().flat_map(|offers| &offers.efforts);
+                Some(ScheduleAgent {
+                    name: agent.name().to_owned(),
+                    problem: self.agent_problem(&id),
+                    modes: agent
+                        .abilities()
+                        .modes
+                        .iter()
+                        .copied()
+                        .filter(|mode| *mode != Mode::Full)
+                        .map(agent_mode)
+                        .collect(),
+                    models: models
+                        .into_iter()
+                        .map(|model| ModelItem {
+                            id: model.id,
+                            name: visible(&model.name).into_owned(),
+                        })
+                        .collect(),
+                    efforts: efforts
+                        .map(|(model, efforts)| ScheduleEfforts {
+                            model: model.clone(),
+                            efforts: efforts
+                                .iter()
+                                .map(|effort| EffortItem {
+                                    id: effort.id.clone(),
+                                    name: visible(&effort.name).into_owned(),
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                    id: id.into(),
+                })
+            })
+            .collect()
+    }
+}
+
+impl State {
+    /// Tells the user, at launch, that their schedules could not be read.
+    pub(super) fn tell_if_lost(&mut self) {
+        if self.scheduling.is_lost {
+            self.tell_user(None, || {
+                (tr!("schedules-lost-title"), tr!("schedules-lost"))
+            });
+        }
+    }
+}
+
+fn ground(folder: PathBuf) -> Ground {
+    let problem = if !folder.is_dir() {
+        Some(Obstacle::NoFolder(folder.clone()))
+    } else if work::repository(&folder).is_some_and(|repository| repository.has_commit()) {
+        None
+    } else {
+        Some(Obstacle::NoRepository)
+    };
+    Ground {
+        problem,
+        bots: bots::read_all(&Home::Project(folder)),
+    }
+}
+
+/// Whether the agent would not work by itself, since the bot's files are where it works.
+fn auto_is_refused(agent: &AgentId, project: &Project) -> bool {
+    let folder = real(profile::worktrees()).join(redshift_git::folder_name(&project.name));
+    redshift_agent::agent(agent).is_some_and(|agent| refuses_auto(agent, &folder))
+}
+
+fn trigger_of(trigger: &ScheduleTrigger) -> Option<Trigger> {
+    Some(match *trigger {
+        ScheduleTrigger::Hourly { minute } => Trigger::Hourly { minute },
+        ScheduleTrigger::Daily { at } => Trigger::Daily { at },
+        ScheduleTrigger::Weekdays { at } => Trigger::Weekdays { at },
+        ScheduleTrigger::Weekly { day, at } => Trigger::Weekly { day, at },
+        ScheduleTrigger::Unknown {} => return None,
+    })
+}
+
+fn trigger_item(trigger: &Trigger) -> ScheduleTrigger {
+    match trigger {
+        Trigger::Hourly { minute } => ScheduleTrigger::Hourly { minute: *minute },
+        Trigger::Daily { at } => ScheduleTrigger::Daily { at: *at },
+        Trigger::Weekdays { at } => ScheduleTrigger::Weekdays { at: *at },
+        Trigger::Weekly { day, at } => ScheduleTrigger::Weekly { day: *day, at: *at },
+        Trigger::Unknown(_) => ScheduleTrigger::Unknown {},
+    }
+}
