@@ -5,31 +5,28 @@
 //! The SwiftUI views of the window and the settings, and what they show.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use redshift_host::contract::{Action, SidePanel};
-use redshift_host::controller::screen::ScreenId;
-use redshift_host::controller::to_screen::Snapshot;
-use redshift_host::controller::{open_screen, open_settings};
+use redshift_host::message::{Part, Shown};
 
-use crate::swift_ui::{
-    SwiftView, make_changes_view, make_chat_view, make_errands_view, make_output_view,
-    make_settings_view, make_sidebar_view,
-};
+use crate::swift_ui::SwiftView;
 
-struct Views {
-    sidebar: SwiftView,
-    chat: SwiftView,
-    changes: SwiftView,
-    output: SwiftView,
-    errands: SwiftView,
-    /// Once they were opened.
-    settings: Option<SwiftView>,
-}
+/// The parts of the window.
+const WINDOW: [Part; 5] = [
+    Part::Sidebar,
+    Part::Chat,
+    Part::Changes,
+    Part::Output,
+    Part::Errands,
+];
 
 thread_local! {
-    static VIEWS: RefCell<Option<Views>> = const { RefCell::new(None) };
+    static VIEWS: RefCell<HashMap<Part, SwiftView>> = RefCell::default();
+    /// What came for parts that have no view yet.
+    static EARLY: RefCell<HashMap<Part, Shown>> = RefCell::default();
 }
 
 /// The views of the window's columns, from the left.
@@ -40,56 +37,46 @@ pub(crate) struct Columns {
     pub(crate) beside: Vec<(SidePanel, Retained<NSView>)>,
 }
 
-/// Makes the views of the window, which send what the user does to `perform`; the caller puts them
-/// into it.
-pub(crate) fn make(at: ScreenId, perform: fn(Action)) -> Option<Columns> {
-    let first = open_screen(at)?;
-    let views = Views {
-        sidebar: make_sidebar_view(&first.sidebar, perform)?,
-        chat: make_chat_view(&first.chat, perform)?,
-        changes: make_changes_view(&first.changes, perform)?,
-        output: make_output_view(&first.output, perform)?,
-        errands: make_errands_view(&first.errands, perform)?,
-        settings: None,
-    };
-    let columns = Columns {
-        sidebar: views.sidebar.view.clone(),
-        chat: views.chat.view.clone(),
+/// Shows something else in a part. If that has no view yet, it is kept for it. Returns whether it
+/// could be read.
+pub(crate) fn show(shown: Shown) -> bool {
+    let view = VIEWS.with_borrow(|views| Some(views.get(&shown.part)?.view.clone()));
+    if let Some(view) = view {
+        crate::swift_ui::update(&view, shown.body.get())
+    } else {
+        EARLY.with_borrow_mut(|early| early.insert(shown.part, shown));
+        true
+    }
+}
+
+/// Makes the views of the window once there is something to show in each, which send what the user
+/// does to `perform`; the caller puts them into it.
+pub(crate) fn make(perform: fn(Action)) -> Option<Columns> {
+    let is_ready = EARLY.with_borrow(|early| WINDOW.iter().all(|part| early.contains_key(part)));
+    if !is_ready {
+        return None;
+    }
+    let [sidebar, chat, changes, output, errands] = WINDOW.map(|part| make_part(part, perform));
+    Some(Columns {
+        sidebar: sidebar?,
+        chat: chat?,
         beside: vec![
-            (SidePanel::Changes, views.changes.view.clone()),
-            (SidePanel::Output, views.output.view.clone()),
-            (SidePanel::Errand, views.errands.view.clone()),
+            (SidePanel::Changes, changes?),
+            (SidePanel::Output, output?),
+            (SidePanel::Errand, errands?),
         ],
-    };
-    VIEWS.set(Some(views));
-    Some(columns)
+    })
 }
 
-/// Makes the content of the settings window.
-pub(crate) fn make_settings(at: ScreenId, perform: fn(Action)) -> Option<Retained<NSView>> {
-    let view = make_settings_view(&open_settings(at)?, perform)?;
+/// Makes the content of the settings window, once there is something to show in it.
+pub(crate) fn make_settings(perform: fn(Action)) -> Option<Retained<NSView>> {
+    make_part(Part::Settings, perform)
+}
+
+fn make_part(part: Part, perform: fn(Action)) -> Option<Retained<NSView>> {
+    let first = EARLY.with_borrow_mut(|early| early.remove(&part))?;
+    let view = SwiftView::new(part, first.body.get(), perform)?;
     let content = view.view.clone();
-    VIEWS.with_borrow_mut(|views| views.as_mut()?.settings.replace(view));
+    VIEWS.with_borrow_mut(|views| views.insert(part, view));
     Some(content)
-}
-
-/// Shows something else in one of the views.
-pub(crate) fn update(snapshot: Snapshot) {
-    VIEWS.with_borrow(|views| {
-        let Some(views) = views else {
-            return;
-        };
-        match snapshot {
-            Snapshot::Sidebar(sidebar) => views.sidebar.update(&*sidebar),
-            Snapshot::Chat(chat) => views.chat.update(&*chat),
-            Snapshot::Changes(changes) => views.changes.update(&changes),
-            Snapshot::Output(output) => views.output.update(&output),
-            Snapshot::Errands(errands) => views.errands.update(&errands),
-            Snapshot::Settings(settings) => {
-                if let Some(view) = &views.settings {
-                    view.update(&settings);
-                }
-            }
-        }
-    });
 }

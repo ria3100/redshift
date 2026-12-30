@@ -306,6 +306,8 @@ pub(crate) fn chat(
             Some(header)
         }),
         keep: 0,
+        grows: None,
+        keep_end: 0,
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.path_of(session));
             let agent = session.map(|session| &session.agent);

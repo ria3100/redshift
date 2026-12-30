@@ -18,7 +18,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
@@ -26,7 +26,8 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_host::contract::{self, Action};
+use redshift_host::contract::Action;
+use redshift_host::message::Part;
 
 /// Identifies one Swift view, so its actions reach its handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -177,7 +178,7 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
-        pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize);
+        pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
     }
 }
 
@@ -195,22 +196,17 @@ pub(crate) fn set_panel_opacity(opacity: f64) {
     defer_to_swift(move || unsafe { ffi::redshift_ui_set_panel_opacity(opacity) });
 }
 
-/// Sends `snapshot` to the Swift screen whose host view is `host`.
-pub(crate) fn update_host(host: Retained<NSView>, snapshot: &impl serde::Serialize) {
-    let Ok(json) = serde_json::to_vec(snapshot) else {
-        return;
-    };
-    defer_to_swift(move || {
-        // SAFETY: `host` is a host view Swift made, kept alive by this closure; `json` outlives
-        // the call.
-        unsafe {
-            ffi::redshift_ui_update(
-                Retained::as_ptr(&host).cast_mut().cast(),
-                json.as_ptr(),
-                json.len(),
-            );
-        }
-    });
+/// Shows a snapshot in the view that Swift made for its part. Only for what [`defer_to_swift`]
+/// runs. Returns whether Swift could read it.
+pub(crate) fn update(view: &NSView, json: &str) -> bool {
+    // SAFETY: `view` is a host view Swift made, and `json` outlives the call.
+    unsafe {
+        ffi::redshift_ui_update(
+            std::ptr::from_ref(view).cast_mut().cast(),
+            json.as_ptr(),
+            json.len(),
+        )
+    }
 }
 
 /// A Swift view placed in an AppKit hierarchy. Dropping it closes the view.
@@ -226,81 +222,29 @@ impl Drop for SwiftView {
 }
 
 impl SwiftView {
-    /// Sends a new snapshot; Swift applies it on a later turn.
-    pub(crate) fn update(&self, snapshot: &impl serde::Serialize) {
-        update_host(self.view.clone(), snapshot);
+    /// Shows the snapshot `json` of `part` first; its actions go to `handler`.
+    pub(crate) fn new(part: Part, json: &str, handler: impl Fn(Action) + 'static) -> Option<Self> {
+        let constructor = match part {
+            Part::Sidebar => ffi::redshift_ui_sidebar_view,
+            Part::Chat => ffi::redshift_ui_chat_view,
+            Part::Changes => ffi::redshift_ui_changes_view,
+            Part::Output => ffi::redshift_ui_output_view,
+            Part::Errands => ffi::redshift_ui_errands_view,
+            Part::Settings => ffi::redshift_ui_settings_view,
+        };
+        let id = register_view(handler);
+        // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or
+        // null.
+        let view = unsafe {
+            Retained::from_raw(constructor(id.0, json.as_ptr(), json.len()).cast::<NSView>())
+        };
+        let Some(view) = view else {
+            eprintln!("swift_ui: no view for {part:?}");
+            close_view(id);
+            return None;
+        };
+        Some(Self { id, view })
     }
-}
-
-/// The window's sidebar; its actions go to `handler`.
-pub(crate) fn make_sidebar_view(
-    snapshot: &contract::SidebarSnapshot,
-    handler: impl Fn(Action) + 'static,
-) -> Option<SwiftView> {
-    make_view(snapshot, handler, ffi::redshift_ui_sidebar_view)
-}
-
-/// The chat beside it; its actions go to `handler`.
-pub(crate) fn make_chat_view(
-    snapshot: &contract::ChatSnapshot,
-    handler: impl Fn(Action) + 'static,
-) -> Option<SwiftView> {
-    make_view(snapshot, handler, ffi::redshift_ui_chat_view)
-}
-
-/// The changes beside the chat; its actions go to `handler`.
-pub(crate) fn make_changes_view(
-    snapshot: &contract::ChangesSnapshot,
-    handler: impl Fn(Action) + 'static,
-) -> Option<SwiftView> {
-    make_view(snapshot, handler, ffi::redshift_ui_changes_view)
-}
-
-/// The output of operations, in the place of the changes; its actions go to `handler`.
-pub(crate) fn make_output_view(
-    snapshot: &contract::OutputSnapshot,
-    handler: impl Fn(Action) + 'static,
-) -> Option<SwiftView> {
-    make_view(snapshot, handler, ffi::redshift_ui_output_view)
-}
-
-/// What bots do for the agent, in the same place; its actions go to `handler`.
-pub(crate) fn make_errands_view(
-    snapshot: &contract::ErrandsSnapshot,
-    handler: impl Fn(Action) + 'static,
-) -> Option<SwiftView> {
-    make_view(snapshot, handler, ffi::redshift_ui_errands_view)
-}
-
-/// The content of the settings window; its actions go to `handler`.
-pub(crate) fn make_settings_view(
-    snapshot: &contract::SettingsSnapshot,
-    handler: impl Fn(Action) + 'static,
-) -> Option<SwiftView> {
-    make_view(snapshot, handler, ffi::redshift_ui_settings_view)
-}
-
-/// `constructor` takes a view ID and a JSON snapshot.
-fn make_view(
-    snapshot: &impl serde::Serialize,
-    handler: impl Fn(Action) + 'static,
-    constructor: unsafe extern "C" fn(u64, *const u8, usize) -> *mut c_void,
-) -> Option<SwiftView> {
-    let id = register_view(handler);
-    let view = serde_json::to_vec(snapshot).ok().and_then(|json| {
-        // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView,
-        // or null.
-        unsafe { Retained::from_raw(constructor(id.0, json.as_ptr(), json.len()).cast::<NSView>()) }
-    });
-    let Some(view) = view else {
-        eprintln!(
-            "swift_ui: no view for {}",
-            std::any::type_name_of_val(snapshot)
-        );
-        close_view(id);
-        return None;
-    };
-    Some(SwiftView { id, view })
 }
 
 // Entry points Swift calls (swift/UI/Bridge/redshift_ui.h).

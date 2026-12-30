@@ -842,8 +842,13 @@ contract! {
         has_projects: bool,
         agents: Vec<AgentItem>,
         session: Option<SessionHeader>,
+        /// The first rows that are as before.
         keep: u32,
+        /// What the row after those has more; the others follow in `rows`.
+        grows: Option<Growth>,
         rows: Vec<ChatRow>,
+        /// The last rows that are as before.
+        keep_end: u32,
         approvals: Vec<ApprovalItem>,
         inquiries: Vec<InquiryItem>,
         /// Seconds since 1970, while the agent works.
@@ -916,6 +921,12 @@ contract! {
         is_owed: bool,
     }
 
+    /// More of a message of the agent.
+    struct Growth {
+        text: String,
+        streaming: bool,
+    }
+
     /// The errands of the selected session, the last one of each worker, and one of them closer. `keep` and `rows` are as in
     /// [`ChatSnapshot`], for the errand that is shown.
     struct ErrandsSnapshot {
@@ -928,8 +939,13 @@ contract! {
         request: String,
         /// `None` until it is known.
         given: Option<GivenItem>,
+        /// The first rows that are as before.
         keep: u32,
+        /// What the row after those has more; the others follow in `rows`.
+        grows: Option<Growth>,
         rows: Vec<ChatRow>,
+        /// The last rows that are as before.
+        keep_end: u32,
     }
 
     /// The changes that a bot or a worker was given.

@@ -17,13 +17,13 @@ use redshift_core::text::visible;
 use redshift_core::workspace::Session;
 
 use super::screen::{Screen, ScreenId};
-use super::to_screen::ToScreen;
 use super::{State, clearing, now, removal, with};
 use crate::contract::Action;
 use crate::contract::{
     CommandSheet, Insertion, OperationDraft, OperationItem, OperationKind, OperationMark,
     OperationMarkState, OutputSnapshot, RunItem, RunState, SidePanel,
 };
+use crate::message::ToScreen;
 use crate::operation::{Order, Run, is_free};
 use crate::snapshot::seconds;
 
@@ -574,7 +574,7 @@ impl State {
     pub(super) fn new_output(&mut self, at: ScreenId) -> Option<OutputSnapshot> {
         let made = self.made_for(at, |screen| {
             let is_shown = screen.panel == Some(SidePanel::Output);
-            is_shown.then(|| self.output(screen, screen.sent_output.as_ref()))
+            is_shown.then(|| self.output(screen, screen.feed.sent_output()))
         });
         let (snapshot, end) = made.flatten()?;
         let screen = self.screens.get(at)?;
@@ -583,7 +583,7 @@ impl State {
             from: 0,
             ..snapshot.clone()
         };
-        if let Some(sent) = &screen.sent_output
+        if let Some(sent) = screen.feed.sent_output()
             && sent.rest == rest
             && sent.end == end
             && sent.open == snapshot.lines
@@ -592,7 +592,8 @@ impl State {
         }
         let complete = usize::try_from(end - snapshot.from).unwrap_or_default();
         let open = snapshot.lines.get(complete..).unwrap_or_default().to_vec();
-        self.screens.get_mut(at)?.sent_output = Some(SentOutput { rest, end, open });
+        let sent = SentOutput { rest, end, open };
+        self.screens.get_mut(at)?.feed.set_sent_output(sent);
         Some(snapshot)
     }
 

@@ -74,6 +74,20 @@ fn list(fill: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec
     found
 }
 
+/// The ID of the user that this process runs as.
+pub(crate) fn own_user() -> u32 {
+    // SAFETY: It has no preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// The user that the process at the other end ran as when it connected.
+pub(crate) fn peer_user(stream: &UnixStream) -> Option<u32> {
+    let (mut user, mut group) = (0, 0);
+    // SAFETY: The socket is open, and both can be written.
+    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut user, &raw mut group) };
+    (result == 0).then_some(user)
+}
+
 /// The process at the other end.
 pub(crate) fn peer(stream: &UnixStream) -> Option<i32> {
     let mut pid: libc::pid_t = 0;

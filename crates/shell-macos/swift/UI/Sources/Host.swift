@@ -21,7 +21,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
     let viewID: UInt64
     let model: Model
     private let content: (Model) -> Content
-    private let apply: (Model, UnsafePointer<UInt8>?, Int) -> Void
+    private let apply: (Model, UnsafePointer<UInt8>?, Int) -> Bool
     private let rebuildsOnAppearance: Bool
     private let measures: Bool
     private var hosting: NSHostingView<Content>?
@@ -38,7 +38,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
         model: Model,
         rebuildsOnAppearance: Bool,
         measures: Bool = true,
-        apply: @escaping (Model, UnsafePointer<UInt8>?, Int) -> Void,
+        apply: @escaping (Model, UnsafePointer<UInt8>?, Int) -> Bool,
         content: @escaping (Model) -> Content
     ) {
         self.viewID = viewID
@@ -60,7 +60,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
         redshift_ui_view_closed(viewID)
     }
 
-    func receive(_ json: UnsafePointer<UInt8>?, _ len: Int) {
+    func receive(_ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool {
         apply(model, json, len)
     }
 
@@ -117,13 +117,14 @@ let debugAccessibility = AccessibilityPreview(ProcessInfo.processInfo.environmen
 
 /// A host that takes new snapshots from Rust.
 protocol SnapshotReceiver: AnyObject {
-    func receive(_ json: UnsafePointer<UInt8>?, _ len: Int)
+    /// Returns whether it could be read.
+    func receive(_ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool
 }
 
-/// Applies a snapshot from Rust to the screen `host` is.
+/// Applies a snapshot from Rust to the screen `host` is. Returns whether it could be read.
 @_cdecl("redshift_ui_update")
-public func redshiftUIUpdate(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
-    guard let host else { return }
+public func redshiftUIUpdate(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool {
+    guard let host else { return false }
     let object = Unmanaged<AnyObject>.fromOpaque(host).takeUnretainedValue()
-    (object as? SnapshotReceiver)?.receive(json, len)
+    return (object as? SnapshotReceiver)?.receive(json, len) ?? false
 }

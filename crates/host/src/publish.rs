@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::login_path::login_path;
 use crate::macos::on_main;
+use crate::message::Step;
 use crate::process::find_program;
 
 const GH_LIMIT: Duration = Duration::from_secs(20);
@@ -64,17 +65,6 @@ pub(crate) struct Pull {
     /// The worst of its checks; `None` without checks.
     pub(crate) checks: Option<Outcome>,
     pub(crate) failed: Vec<Check>,
-}
-
-/// What the user can do about a branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    Commit,
-    Push,
-    CreatePull,
-    FixChecks,
-    ResolveConflicts,
-    OpenPull,
 }
 
 impl Step {

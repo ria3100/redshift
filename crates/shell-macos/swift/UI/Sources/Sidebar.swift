@@ -812,7 +812,9 @@ public func redshiftUISidebarView(_ view: UInt64, _ json: UnsafePointer<UInt8>?,
     guard let snapshot = decode(SidebarSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
     let host = SwiftScreenHost(viewID: view, model: SidebarModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
-        if let snapshot = decode(SidebarSnapshot.self, json, len) { model.snapshot = snapshot }
+        guard let snapshot = decode(SidebarSnapshot.self, json, len) else { return false }
+        model.snapshot = snapshot
+        return true
     }, content: { SidebarScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
 }

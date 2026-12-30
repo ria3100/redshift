@@ -24,6 +24,7 @@ mod removal;
 pub(crate) mod rewind;
 pub(crate) mod schedule;
 pub mod screen;
+mod show;
 #[cfg(test)]
 mod testing;
 pub mod to_screen;
@@ -72,7 +73,8 @@ use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
 use self::screen::{Screen, ScreenId, Screens};
-use self::to_screen::{CarryOut, Snapshot, ToScreen};
+pub use self::show::{close_screen, lost, open_screen, shown};
+use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;
 use crate::agent::{Heard, Prompt, Running, explain};
@@ -80,16 +82,17 @@ use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
 use crate::contract::{
-    Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    Decision, ErrandsSnapshot, LineSide, OutputSnapshot, QuestionAnswer, SessionProgress,
-    SettingsSnapshot, SidePanel, SidebarPlace, SidebarSnapshot,
+    Action, ChangesScope, ChangesSnapshot, ChangesState, ChatSnapshot, Completing, Decision,
+    LineSide, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
+    SidebarSnapshot,
 };
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
 use crate::macos::{after, on_main};
+use crate::message::{Step, ToScreen};
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
-use crate::publish::{self, Publish, Reading, Step};
+use crate::publish::{self, Publish, Reading};
 use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
 
@@ -299,14 +302,6 @@ struct State {
     for_screens: VecDeque<(ScreenId, ToScreen)>,
 }
 
-/// What the parts of a screen that is open show.
-struct Sent {
-    sidebar: SidebarSnapshot,
-    /// With all rows, as the next one.
-    chat: ChatSnapshot,
-    errands: ErrandsSnapshot,
-}
-
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static CARRY_OUT: Cell<Option<CarryOut>> = const { Cell::new(None) };
@@ -338,9 +333,8 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
         .ok()
 }
 
-/// Loads what was saved. The screen, whose user reads `language`, gets what is for it through
-/// `carry_out`.
-pub fn load(language: &'static str, carry_out: CarryOut) {
+/// Loads what was saved. Screens get what is for them through `carry_out`, once they are open.
+pub fn load(carry_out: CarryOut) {
     CARRY_OUT.set(Some(carry_out));
     let mut problem = None;
     let store = crate::profile::store();
@@ -381,7 +375,7 @@ pub fn load(language: &'static str, carry_out: CarryOut) {
     }
     let scheduling = Scheduling::load(&store, &mut workspace);
     let bots = Bots::new(read_all(&home));
-    let mut state = State::new(store, workspace, agents, bots, scheduling, language);
+    let mut state = State::new(store, workspace, agents, bots, scheduling);
     state.end_snoozes();
     state.open_selected();
     state.read_branches();
@@ -455,45 +449,6 @@ fn first_bots() -> Vec<(Soul, Look)> {
     ]
 }
 
-/// What the parts of a screen show first.
-pub struct Opening {
-    pub sidebar: SidebarSnapshot,
-    pub chat: ChatSnapshot,
-    pub changes: ChangesSnapshot,
-    pub output: OutputSnapshot,
-    pub errands: ErrandsSnapshot,
-}
-
-/// Begins to send a screen what changes; the caller shows it what there is now.
-pub fn open_screen(at: ScreenId) -> Option<Opening> {
-    with(|state| {
-        let opening = state.made_for(at, |screen| Opening {
-            sidebar: state.sidebar(screen),
-            chat: state.chat(screen),
-            changes: state.changes(screen),
-            output: state.first_output(screen),
-            errands: state.errands_shown(screen),
-        })?;
-        state.screens.get_mut(at)?.sent = Some(Sent {
-            sidebar: opening.sidebar.clone(),
-            chat: opening.chat.clone(),
-            errands: opening.errands.clone(),
-        });
-        Some(opening)
-    })
-    .flatten()
-}
-
-/// As [`open_screen`], for the settings.
-pub fn open_settings(at: ScreenId) -> Option<SettingsSnapshot> {
-    with(|state| {
-        let settings = state.made_for(at, |screen| state.settings(screen))?;
-        state.screens.get_mut(at)?.sent_settings = Some(settings.clone());
-        Some(settings)
-    })
-    .flatten()
-}
-
 /// The window can be seen again, or an alert over it closed.
 pub fn window_came_forward() {
     // Not within what brought it forward, which may hold the state.
@@ -537,29 +492,16 @@ pub fn set_panel(at: ScreenId, panel: Option<SidePanel>) {
     with(|state| {
         if let Some(screen) = state.screens.get_mut(at) {
             screen.panel = panel;
-            // The output is sent as if the screen had none.
-            screen.sent_output = None;
+            screen.send_whole_output();
         }
         state.read_changes(at);
         state.refresh();
     });
 }
 
-/// How many sessions an agent works in.
-pub fn working_count() -> usize {
-    with(|state| {
-        state
-            .lives
-            .values()
-            .filter(|live| live.activity() != Activity::Idle)
-            .count()
-    })
-    .unwrap_or_default()
-}
-
-/// Ends the operations and the agents, and saves everything.
+/// Ends the operations and the agents, and saves everything. Nothing happens after that.
 pub fn shut_down() {
-    question::hold();
+    with(|state| state.screens.iter_mut().for_each(Screen::hold));
     let runs: Vec<Run> = with(|state| {
         let runs = state.operations.all().filter(|run| run.is_active());
         runs.cloned().collect()
@@ -597,6 +539,8 @@ pub fn shut_down() {
         state.withdraw_notifications();
         state.save();
     });
+    // Dropped while it is not borrowed.
+    drop(STATE.take());
     crate::profile::discard_temporary();
 }
 
@@ -675,11 +619,10 @@ impl State {
         agents: Agents,
         bots: Bots,
         scheduling: Scheduling,
-        language: &'static str,
     ) -> Self {
         Self {
             store,
-            screens: Screens::new(workspace.selected.clone(), language),
+            screens: Screens::new(workspace.selected.clone()),
             workspace,
             lives: HashMap::new(),
             branches: Branches::new(),
@@ -888,7 +831,10 @@ impl State {
             Action::ShowChanges { scope } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.changes.scope = scope;
-                    screen.changes.clear(None, ChangesState::Loading);
+                    // Of the selected session at once: the scope would not outlast another one.
+                    let selected = screen.selected.clone();
+                    screen.changes.clear(selected, ChangesState::Loading);
+                    screen.changes_differ = true;
                 }
                 ToScreen::ShowPanel(SidePanel::Changes)
             }
@@ -900,12 +846,13 @@ impl State {
             Action::OpenSettings { agent } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.guides = agent.map(AgentId::from);
+                    screen.shows_settings = true;
                 }
                 self.check_agents();
                 ToScreen::ShowSettings
             }
             Action::RevealProject { project } => match self.workspace.project(&project) {
-                Some(project) => ToScreen::Reveal(project.path.clone()),
+                Some(project) => ToScreen::Reveal(project.path.to_string_lossy().into_owned()),
                 None => return,
             },
             Action::OpenPull { session } => {
@@ -2657,151 +2604,6 @@ impl State {
     fn settings(&self, screen: &Screen) -> SettingsSnapshot {
         snapshot::settings(&self.agents, screen.guides.as_ref())
     }
-
-    fn refresh_sidebars(&mut self) {
-        for at in self.screens.ids() {
-            self.refresh_sidebar(at);
-        }
-    }
-
-    fn refresh_sidebar(&mut self, at: ScreenId) {
-        let sidebar = self.made_for(at, |screen| self.sidebar(screen));
-        if let Some(sidebar) = sidebar
-            && let Some(screen) = self.screens.get_mut(at)
-            && let Some(sent) = &mut screen.sent
-            && sidebar != sent.sidebar
-        {
-            sent.sidebar = sidebar.clone();
-            self.send_snapshot(at, Snapshot::Sidebar(Box::new(sidebar)));
-        }
-    }
-
-    /// Sends the screens what changed.
-    fn refresh(&mut self) {
-        self.withdraw_notifications();
-        self.follow_errands();
-        for at in self.screens.ids() {
-            self.refresh_screen(at);
-        }
-    }
-
-    fn refresh_menus(&mut self, at: ScreenId) {
-        let Some(screen) = self.screens.get(at) else {
-            return;
-        };
-        let menus = self.menus(screen);
-        if menus != screen.sent_menus
-            && let Some(screen) = self.screens.get_mut(at)
-        {
-            screen.sent_menus = menus.clone();
-            self.send_to(at, ToScreen::Menus(Box::new(menus)));
-        }
-    }
-
-    fn refresh_screen(&mut self, at: ScreenId) {
-        self.refresh_sidebar(at);
-        self.refresh_menus(at);
-        self.refresh_settings(at);
-        let output = self.new_output(at);
-        let made = self.made_for(at, |screen| {
-            let chat = self.chat(screen);
-            // Compared by a mark, not by value: they can be large.
-            let changes = screen.changes_differ.then(|| self.changes(screen));
-            let shows_errand = screen.panel == Some(SidePanel::Errand);
-            let errands = shows_errand.then(|| self.errands_shown(screen));
-            (chat, changes, errands)
-        });
-        let Some((chat, changes, errands)) = made else {
-            return;
-        };
-        if errands
-            .as_ref()
-            .is_some_and(|errands| errands.shown.is_none())
-        {
-            self.send_to(at, ToScreen::ClosePanel(SidePanel::Errand));
-        }
-        let Some(screen) = self.screens.get_mut(at) else {
-            return;
-        };
-        screen.changes_differ = false;
-        let Some(sent) = &mut screen.sent else {
-            return;
-        };
-        let mut new = Vec::new();
-        new.extend(output.map(Snapshot::Output));
-        if let Some(errands) = errands
-            && errands != sent.errands
-        {
-            let keep = if errands.shown == sent.errands.shown {
-                same_start(&sent.errands.rows, &errands.rows)
-            } else {
-                0
-            };
-            new.push(Snapshot::Errands(ErrandsSnapshot {
-                keep: u32::try_from(keep).unwrap_or_default(),
-                rows: errands.rows[keep..].to_vec(),
-                ..errands.clone()
-            }));
-            sent.errands = errands;
-        }
-        if chat != sent.chat {
-            new.push(Snapshot::Chat(Box::new(changed(&sent.chat, &chat))));
-            sent.chat = chat;
-        }
-        new.extend(changes.map(Snapshot::Changes));
-        for new in new {
-            self.send_snapshot(at, new);
-        }
-    }
-
-    fn refresh_settings(&mut self, at: ScreenId) {
-        let is_open = |screen: &Screen| screen.sent_settings.is_some();
-        let new = self.made_for(at, |screen| is_open(screen).then(|| self.settings(screen)));
-        if let Some(new) = new.flatten()
-            && let Some(screen) = self.screens.get_mut(at)
-            && screen.sent_settings.as_ref() != Some(&new)
-        {
-            screen.sent_settings = Some(new.clone());
-            self.send_snapshot(at, Snapshot::Settings(new));
-        }
-    }
-}
-
-/// `new` without the leading rows that the screen has from `old`.
-fn changed(old: &ChatSnapshot, new: &ChatSnapshot) -> ChatSnapshot {
-    let id = |chat: &ChatSnapshot| chat.session.as_ref().map(|session| session.id.clone());
-    let keep = if id(old) == id(new) {
-        same_start(&old.rows, &new.rows)
-    } else {
-        0
-    };
-    ChatSnapshot {
-        keep: u32::try_from(keep).unwrap_or_default(),
-        rows: new.rows[keep..].to_vec(),
-        redo: new.redo.clone(),
-        unfinished: new.unfinished.clone(),
-        has_projects: new.has_projects,
-        agents: new.agents.clone(),
-        session: new.session.clone(),
-        queue: new.queue.clone(),
-        approvals: new.approvals.clone(),
-        inquiries: new.inquiries.clone(),
-        attachments: new.attachments.clone(),
-        completion: new.completion.clone(),
-        progress: new.progress.clone(),
-        panels: new.panels.clone(),
-        memory: new.memory.clone(),
-        commands: new.commands.clone(),
-        insertion: new.insertion.clone(),
-        ..*new
-    }
-}
-
-fn same_start(old: &[ChatRow], new: &[ChatRow]) -> usize {
-    old.iter()
-        .zip(new)
-        .take_while(|(before, after)| before == after)
-        .count()
 }
 
 fn whose<'a>(session: &'a str, errand: Option<&'a str>) -> Whose<'a> {
@@ -2853,55 +2655,5 @@ fn worded(questions: &[Question], answers: &[QuestionAnswer]) -> Option<(Vec<Rep
 fn discard(file: Attachment) {
     if file.is_image {
         report_error("remove an image", std::fs::remove_file(file.path));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn chat(rows: &[&str]) -> ChatSnapshot {
-        ChatSnapshot {
-            has_projects: true,
-            agents: Vec::new(),
-            session: None,
-            keep: 0,
-            rows: rows
-                .iter()
-                .zip(0..)
-                .map(|(text, id)| ChatRow::User {
-                    id,
-                    text: (*text).to_owned(),
-                    mentions: Vec::new(),
-                    attachments: Vec::new(),
-                    can_redo: false,
-                })
-                .collect(),
-            approvals: Vec::new(),
-            inquiries: Vec::new(),
-            attachments: Vec::new(),
-            completion: None,
-            queue: Vec::new(),
-            queue_on_hold: false,
-            asks_to_go_on: false,
-            working_since: None,
-            others_waiting: 0,
-            comments: 0,
-            progress: SessionProgress::Agent,
-            panels: Screen::new(ScreenId::WINDOW, None, "en").panels(),
-            memory: None,
-            commands: None,
-            insertion: None,
-            redo: None,
-            unfinished: None,
-        }
-    }
-
-    #[test]
-    fn only_changed_rows_are_sent() {
-        let sent = changed(&chat(&["a", "b", "c"]), &chat(&["a", "b", "d", "e"]));
-        assert_eq!((sent.keep, sent.rows.len()), (2, 2));
-        let sent = changed(&chat(&["a", "b"]), &chat(&["a"]));
-        assert_eq!((sent.keep, sent.rows.len()), (1, 0), "rows can go away");
     }
 }

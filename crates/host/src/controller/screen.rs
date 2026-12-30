@@ -9,20 +9,19 @@ use std::collections::HashMap;
 
 use redshift_core::agent::AgentId;
 
-use super::Sent;
 use super::bots::{Remembered, Sheet as BotSheet};
 use super::mention::Asking;
-use super::menus::Menus;
-use super::operation::{SentOutput, Sheet as CommandSheet};
+use super::operation::Sheet as CommandSheet;
 use super::question::Questions;
 use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
-use super::to_screen::Sight;
+use super::show::Feed;
 use crate::changes::Changes;
 use crate::contract::{
-    BotSaved, Completing, CompletionList, Insertion, Panels, SettingsSnapshot, SidePanel,
-    SidebarPlace,
+    BotSaved, Completing, CompletionList, Insertion, Panels, SidePanel, SidebarPlace,
 };
 use crate::exchange::{Done, Opened};
+use crate::i18n::language;
+use crate::message::Sight;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenId(u32);
@@ -34,6 +33,7 @@ impl ScreenId {
 
 pub(crate) struct Screen {
     pub(super) id: ScreenId,
+    pub(super) feed: Feed,
     /// That its user reads, one of [`crate::i18n::LANGUAGES`].
     pub(super) language: &'static str,
     pub(super) sight: Sight,
@@ -63,12 +63,8 @@ pub(crate) struct Screen {
     pub(super) insertion: Option<Insertion>,
     /// The agent whose commands the settings show, as something went wrong with it.
     pub(super) guides: Option<AgentId>,
-    pub(super) sent_output: Option<SentOutput>,
-    pub(super) sent_menus: Menus,
-    /// `None` until it is open.
-    pub(super) sent: Option<Sent>,
-    /// The same.
-    pub(super) sent_settings: Option<SettingsSnapshot>,
+    /// The settings were opened.
+    pub(super) shows_settings: bool,
 }
 
 /// What the user looks at in a session, and what is offered for the message there.
@@ -109,10 +105,11 @@ impl Visit {
 }
 
 impl Screen {
-    pub(super) fn new(id: ScreenId, selected: Option<String>, language: &'static str) -> Self {
+    pub(super) fn new(id: ScreenId, selected: Option<String>) -> Self {
         Self {
             id,
-            language,
+            feed: Feed::default(),
+            language: language(),
             sight: Sight::default(),
             questions: Questions::default(),
             selected,
@@ -132,10 +129,7 @@ impl Screen {
             schedule_sheet: None,
             insertion: None,
             guides: None,
-            sent_output: None,
-            sent_menus: Menus::default(),
-            sent: None,
-            sent_settings: None,
+            shows_settings: false,
         }
     }
 
@@ -163,8 +157,8 @@ pub(super) struct Screens(Vec<Screen>);
 
 impl Screens {
     /// With the app's window, which begins with `selected`.
-    pub(super) fn new(selected: Option<String>, language: &'static str) -> Self {
-        Self(vec![Screen::new(ScreenId::WINDOW, selected, language)])
+    pub(super) fn new(selected: Option<String>) -> Self {
+        Self(vec![Screen::new(ScreenId::WINDOW, selected)])
     }
 
     pub(super) fn get(&self, id: ScreenId) -> Option<&Screen> {
@@ -282,7 +276,7 @@ impl Screens {
     #[cfg(test)]
     pub(super) fn add(&mut self, selected: Option<String>) -> ScreenId {
         let id = ScreenId(u32::try_from(self.0.len()).expect("few screens"));
-        self.0.push(Screen::new(id, selected, "en"));
+        self.0.push(Screen::new(id, selected));
         id
     }
 }
@@ -298,7 +292,7 @@ mod tests {
     use redshift_core::workspace::{Outcome, Place};
 
     use super::super::State;
-    use super::super::testing::with_sessions;
+    use super::super::testing::{open, with_sessions};
     use super::*;
     use crate::changes::Loaded;
     use crate::contract::Action;
@@ -318,6 +312,7 @@ mod tests {
         fn new() -> Self {
             let (mut state, data) = with_sessions();
             let other = state.screens.add(state.workspace.selected.clone());
+            open(&mut state, other);
             Self { state, other, data }
         }
 
@@ -569,6 +564,28 @@ mod tests {
         app.state.follow_selection_at(app.other);
         app.state.changes_read(app.other, &read, loaded("late"));
         assert_ne!(base(&app, app.other).as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn what_a_turn_changed_is_shown_before_the_panel_is_told_to_be_open() {
+        let mut app = App::new();
+        let screen = app.state.screens.get_mut(ONE).unwrap();
+        screen.panel = Some(SidePanel::Changes);
+        // Nobody asks GitHub here.
+        screen.publish_of = Some("a".into());
+        app.state.follow_selection_at(ONE);
+        let scope = ChangesScope::Turn { id: 1 };
+        let show = Action::ShowChanges {
+            scope: scope.clone(),
+        };
+        app.state.perform(ONE, show);
+        app.state.follow_selection_at(ONE);
+        assert_eq!(app.screen(ONE).changes.scope, scope);
+        let screen = app.state.screens.get_mut(ONE).unwrap();
+        screen.selected = Some("b".into());
+        screen.publish_of = Some("b".into());
+        app.state.follow_selection_at(ONE);
+        assert_eq!(app.screen(ONE).changes.scope, ChangesScope::Uncommitted);
     }
 
     #[test]

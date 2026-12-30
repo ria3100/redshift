@@ -38,8 +38,13 @@ fn other_folder() -> Option<PathBuf> {
         .or_else(|| TEMPORARY.clone())
 }
 
+/// Holds all that is saved besides worktrees and bots.
+pub(crate) fn data() -> PathBuf {
+    other_folder().unwrap_or_else(|| home().join(macos::APP_DATA).join("redshift"))
+}
+
 pub(crate) fn store() -> Store {
-    Store::new(other_folder().unwrap_or_else(|| home().join(macos::APP_DATA).join("redshift")))
+    Store::new(data())
 }
 
 /// Holds the sessions' worktrees, in a folder for each project.

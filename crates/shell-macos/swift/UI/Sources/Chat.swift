@@ -45,7 +45,7 @@ final class ChatModel {
 
     func apply(_ new: ChatSnapshot) {
         if new.session?.id == snapshot.session?.id {
-            list.apply(new.rows, keep: Int(new.keep))
+            list.apply(new.rows, keep: Int(new.keep), grows: new.grows, keepEnd: Int(new.keepEnd))
         } else {
             list = RowList(new.rows)
         }
@@ -84,6 +84,8 @@ extension ChatSnapshot {
         var rest = self
         rest.rows = []
         rest.keep = 0
+        rest.grows = nil
+        rest.keepEnd = 0
         return rest
     }
 }
@@ -1583,7 +1585,9 @@ public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ 
     guard let snapshot = decode(ChatSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
     let host = SwiftScreenHost(viewID: view, model: ChatModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
-        if let snapshot = decode(ChatSnapshot.self, json, len) { model.apply(snapshot) }
+        guard let snapshot = decode(ChatSnapshot.self, json, len) else { return false }
+        model.apply(snapshot)
+        return true
     }, content: { ChatScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
 }

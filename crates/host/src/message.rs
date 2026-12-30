@@ -1,0 +1,304 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What a screen and the host say to each other, in envelopes ([`crate::envelope`]). What the
+//! user does and sees is in [`crate::contract`]. A test compares all of it with [`PROTOCOL`].
+
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::contract::{
+    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, OutputSnapshot, SettingsSnapshot,
+    SidePanel, SidebarSnapshot,
+};
+
+/// Both sides have to have the same. `Hello`, `Welcome` and `Bye` are read whatever it is, so they
+/// may only get more fields.
+pub const PROTOCOL: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FromScreen {
+    /// Goes first.
+    Hello {
+        protocol: u32,
+        /// Of the app.
+        version: String,
+        /// That the user reads.
+        language: String,
+    },
+    Act(Box<Action>),
+    /// How the user has the screen before them changed.
+    Seen(Sight),
+    /// The user came back to the app.
+    Activated,
+    /// The window can be seen again, or an alert over it closed.
+    CameForward,
+    SidebarShown(bool),
+    PanelShown(Option<SidePanel>),
+    /// The user chose the notification with this ID.
+    OpenNotified(String),
+    /// The user answered the question `id`, or closed what they were told.
+    Answered {
+        id: String,
+        answer: Answer,
+    },
+    /// The question with this ID did not open, as the user is asked whether to quit.
+    Unasked(String),
+    /// The user is asked whether to quit; nothing else is to be asked.
+    Hold,
+    /// They do not quit.
+    GoOn,
+    /// The update with this number, and all before it, are shown.
+    Ack(u64),
+    /// Something from the host could not be read.
+    Lost,
+    /// The user quits, and all work ends.
+    Bye,
+}
+
+/// `S` is a snapshot as each side has it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ToScreen<S = Snapshot> {
+    /// Goes first. With another `protocol` than the screen's, nothing follows.
+    Welcome {
+        protocol: u32,
+        version: String,
+    },
+    /// All that changed by then. To be answered with [`FromScreen::Ack`]; until then no other is made.
+    Show {
+        number: u64,
+        snapshots: Vec<S>,
+    },
+    /// To be answered under `id`, also if nothing is to be decided.
+    Ask {
+        id: String,
+        question: Question,
+    },
+    /// In the browser.
+    OpenUrl(String),
+    /// Among the files of its folder.
+    Reveal(String),
+    ToggleSidebar,
+    /// It may be shown already.
+    ShowSidebar,
+    TogglePanel(SidePanel),
+    /// It may be open already.
+    ShowPanel(SidePanel),
+    /// Only if it is the one that is open.
+    ClosePanel(SidePanel),
+    /// Their snapshot comes too, if it did not before.
+    ShowSettings,
+    Notify(Notification),
+    /// Takes back the notifications with these IDs.
+    Withdraw(Vec<String>),
+    /// Draws attention if another app is in front.
+    CallUser,
+    Menus(Box<Menus>),
+    /// All work ended after [`FromScreen::Bye`], and everything is saved.
+    Ended,
+}
+
+/// What a part of the screen shows from now on, without what it has already.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "part", content = "body", rename_all = "camelCase")]
+pub enum Snapshot {
+    Sidebar(Box<SidebarSnapshot>),
+    Chat(Box<ChatSnapshot>),
+    Changes(ChangesSnapshot),
+    Output(OutputSnapshot),
+    Errands(ErrandsSnapshot),
+    Settings(SettingsSnapshot),
+}
+
+/// A [`Snapshot`] as a screen gets it: `body` goes on to the part as it is.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Shown {
+    pub part: Part,
+    pub body: Box<RawValue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Part {
+    Sidebar,
+    Chat,
+    Changes,
+    Output,
+    Errands,
+    Settings,
+}
+
+/// How the user has a screen before them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sight {
+    /// Its app is in front.
+    pub is_active: bool,
+    /// So is the app, and the user can see the window.
+    pub in_view: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// A new one takes the place of the last with the same.
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub text: String,
+}
+
+/// What a dialog shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Question {
+    /// Something that the user has to know.
+    Notice { title: String, message: String },
+    /// Whether to go on with something irreversible.
+    Confirm {
+        title: String,
+        message: String,
+        button: String,
+    },
+    /// What to do about something that wrote `output`. The first choice is a safe one.
+    Choose {
+        title: String,
+        message: String,
+        output: String,
+        choices: Vec<Choice>,
+    },
+    /// A time from `first` on, in seconds since 1970.
+    Time {
+        title: String,
+        button: String,
+        first: i64,
+        suggested: i64,
+    },
+    /// Files and folders to attach.
+    Files,
+    /// The folder of a project.
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Choice {
+    Safe(String),
+    Destructive(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Answer {
+    /// Also when there was nothing to decide.
+    Cancelled,
+    Confirmed,
+    /// The position of the choice.
+    Chosen(usize),
+    /// Seconds since 1970.
+    Time(i64),
+    Paths(Vec<String>),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Menus {
+    /// Sessions that an agent works in.
+    pub working: usize,
+    pub has_projects: bool,
+    pub shows_schedules: bool,
+    /// Another session than the selected one waits for the user.
+    pub others_wait: bool,
+    pub selected: Option<Selected>,
+}
+
+/// The selected session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is about another menu item"
+)]
+pub struct Selected {
+    pub session: String,
+    pub project: String,
+    pub is_working: bool,
+    pub has_queue_on_hold: bool,
+    /// Whether it waits to go on by itself. `None` if it is at no limit that the user decides
+    /// about.
+    pub is_booked: Option<bool>,
+    /// The errand of the last worker that works in it.
+    pub worker: Option<String>,
+    pub asks_to_go_on: bool,
+    /// Only a new conversation can go on.
+    pub is_lost: bool,
+    /// The last time it started over can be undone.
+    pub can_undo: bool,
+    /// Those of its project.
+    pub operations: Vec<Operation>,
+    pub can_run: bool,
+    /// The runs that can be stopped.
+    pub runs: Vec<String>,
+    pub is_archived: bool,
+    pub can_archive: bool,
+    pub is_snoozed: bool,
+    pub can_snooze: bool,
+    pub is_watched: bool,
+    pub can_watch: bool,
+    pub pushes_itself: bool,
+    /// What can be done about its branch now.
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    pub id: String,
+    pub name: String,
+}
+
+/// What the user can do about a branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Commit,
+    Push,
+    CreatePull,
+    FixChecks,
+    ResolveConflicts,
+    OpenPull,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::swift_source;
+    use crate::macos::sha256;
+
+    /// What the types looked like with [`PROTOCOL`].
+    const SHAPE: (u32, &str) = (
+        1,
+        "844d067d7d5e3803eb349bc1197c08da3a987fe8d444c30c4c67cc56662e473e",
+    );
+
+    /// The declarations in this file, without comments and layout.
+    fn declarations() -> String {
+        let source = include_str!("message.rs");
+        let end = source.find("#[cfg(test)]").expect("these tests");
+        let lines = source[..end].lines().map(str::trim);
+        let lines = lines.filter(|line| !line.starts_with("//"));
+        lines.flat_map(str::split_whitespace).collect()
+    }
+
+    #[test]
+    fn another_shape_has_another_protocol() {
+        let shape = sha256(format!("{}{}", swift_source(), declarations()).as_bytes());
+        assert_eq!(
+            SHAPE,
+            (PROTOCOL, shape.as_str()),
+            "raise PROTOCOL, unless it was since the last release, and note the shape"
+        );
+    }
+}

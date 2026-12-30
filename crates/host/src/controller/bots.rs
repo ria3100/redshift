@@ -23,7 +23,6 @@ use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker,
 
 use super::question::{About, is_with};
 use super::screen::ScreenId;
-use super::to_screen::ToScreen;
 use super::{State, refresh_soon, with};
 use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
 use crate::contract::Action;
@@ -32,6 +31,7 @@ use crate::contract::{
 };
 use crate::macos::{self, on_main};
 use crate::memory::{Edit, Memory, Page};
+use crate::message::ToScreen;
 use crate::profile;
 use crate::snapshot;
 use crate::work::spawn;
@@ -390,7 +390,7 @@ impl State {
             Action::RevealBot { project, bot } => {
                 let home = self.home(project.as_deref());
                 if let Some(path) = home.and_then(|home| bots::place(&home, &bot)) {
-                    self.send_to(at, ToScreen::Reveal(path));
+                    self.send_to(at, ToScreen::Reveal(path.to_string_lossy().into_owned()));
                 }
             }
             Action::UseProjectBot { project, bot } => {

@@ -8,6 +8,7 @@ mod app;
 mod cocoa;
 mod debug;
 mod front;
+mod link;
 mod menu;
 mod notify;
 mod swift_ui;

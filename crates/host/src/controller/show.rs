@@ -1,0 +1,734 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What each screen was sent, and what it is sent next: only what changed, and only once it shows
+//! what it was sent before. So a slow screen gets the latest, and nothing piles up for it.
+
+use super::operation::SentOutput;
+use super::screen::{Screen, ScreenId};
+use super::{State, with};
+use crate::contract::{
+    ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel, SidebarSnapshot,
+};
+use crate::i18n;
+use crate::message::{Menus, Sight, Snapshot, ToScreen};
+
+/// What the parts of a screen show.
+struct Sent {
+    sidebar: SidebarSnapshot,
+    /// With all rows, as the next one.
+    chat: ChatSnapshot,
+    errands: ErrandsSnapshot,
+    /// `None` if the screen is to get all of it.
+    output: Option<SentOutput>,
+    menus: Menus,
+    settings: Option<SettingsSnapshot>,
+}
+
+/// How far a screen is with what it is sent.
+#[derive(Default)]
+pub(super) struct Feed {
+    is_open: bool,
+    /// `None` if the screen is to get all.
+    sent: Option<Box<Sent>>,
+    /// What goes with the next update.
+    due: Vec<Snapshot>,
+    /// The number of the last update.
+    last: u64,
+    /// That of the last one that shows.
+    shown: u64,
+    /// Something may have changed while an update was on its way.
+    is_behind: bool,
+    /// What came after that, and goes after it.
+    held: Vec<ToScreen>,
+    /// The screen was sent all, and did not show it yet.
+    is_unsure: bool,
+}
+
+/// The user of a screen that is there now reads `language`.
+pub fn open_screen(at: ScreenId, language: &str) {
+    with(|state| {
+        let Some(screen) = state.screens.get_mut(at) else {
+            return;
+        };
+        screen.language = i18n::supported(language).unwrap_or(i18n::SOURCE_LANGUAGE);
+        screen.feed.is_open = true;
+        screen.go_on();
+        state.send_all(at);
+    });
+}
+
+/// Nobody has the screen before them any more.
+pub fn close_screen(at: ScreenId) {
+    with(|state| {
+        if let Some(screen) = state.screens.get_mut(at) {
+            screen.sight = Sight::default();
+            screen.feed = Feed {
+                last: screen.feed.last,
+                ..Feed::default()
+            };
+        }
+    });
+}
+
+/// The screen shows the update `number`, and all before it.
+pub fn shown(at: ScreenId, number: u64) {
+    with(|state| {
+        let Some(screen) = state.screens.get_mut(at) else {
+            return;
+        };
+        let feed = &mut screen.feed;
+        // One from before all was sent again says nothing.
+        if number.min(feed.last) <= feed.shown {
+            return;
+        }
+        feed.shown = number.min(feed.last);
+        if !feed.is_waiting() {
+            feed.is_unsure = false;
+            state.catch_up(at);
+        }
+    });
+}
+
+/// Something that was sent to the screen or came from it was lost, so it is sent all again. If that
+/// was lost too, it is not tried again before something changes.
+pub fn lost(at: ScreenId) {
+    with(|state| {
+        let Some(screen) = state.screens.get_mut(at) else {
+            return;
+        };
+        if screen.feed.is_unsure {
+            screen.feed.sent = None;
+            screen.feed.shown = screen.feed.last;
+            screen.feed.is_behind = false;
+            state.release(at);
+        } else {
+            state.send_all(at);
+        }
+    });
+}
+
+impl Feed {
+    #[cfg(test)]
+    pub(super) fn open(&mut self) {
+        self.is_open = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn shows(&mut self) {
+        self.shown = self.last;
+        self.is_unsure = false;
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.shown < self.last
+    }
+
+    pub(super) fn sent_output(&self) -> Option<&SentOutput> {
+        self.sent.as_ref()?.output.as_ref()
+    }
+
+    pub(super) fn set_sent_output(&mut self, output: SentOutput) {
+        if let Some(sent) = &mut self.sent {
+            sent.output = Some(output);
+        }
+    }
+}
+
+impl Screen {
+    pub(super) fn send_whole_output(&mut self) {
+        if let Some(sent) = &mut self.feed.sent {
+            sent.output = None;
+        }
+    }
+}
+
+impl State {
+    /// Never comes before a snapshot of what was so by now.
+    pub(super) fn send_to(&mut self, at: ScreenId, what: ToScreen) {
+        match self.screens.get_mut(at) {
+            Some(screen) if screen.feed.is_behind => screen.feed.held.push(what),
+            _ => self.for_screens.push_back((at, what)),
+        }
+    }
+
+    fn add(&mut self, at: ScreenId, snapshot: Snapshot) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.feed.due.push(snapshot);
+        }
+    }
+
+    /// Sends what was added, at once: the screen would draw between the parts.
+    fn send_added(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at)
+            && !screen.feed.due.is_empty()
+        {
+            screen.feed.last += 1;
+            let number = screen.feed.last;
+            let snapshots = std::mem::take(&mut screen.feed.due);
+            self.send_to(at, ToScreen::Show { number, snapshots });
+        }
+    }
+
+    /// Sends all that the screen shows, whatever it has.
+    fn send_all(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.feed.sent = None;
+            screen.feed.shown = screen.feed.last;
+            screen.feed.is_unsure = true;
+        }
+        self.catch_up(at);
+    }
+
+    fn catch_up(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        if std::mem::take(&mut screen.feed.is_behind) || screen.feed.sent.is_none() {
+            self.refresh_screen(at);
+        }
+        self.release(at);
+    }
+
+    fn release(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            let held = screen.feed.held.drain(..);
+            self.for_screens.extend(held.map(|what| (at, what)));
+        }
+    }
+
+    /// Whether the screen can be sent something that changed. If not yet, it is later.
+    fn may_send(&mut self, at: ScreenId) -> bool {
+        self.screens.get_mut(at).is_some_and(|screen| {
+            screen.feed.is_behind |= screen.feed.is_open && screen.feed.is_waiting();
+            screen.feed.is_open && !screen.feed.is_behind
+        })
+    }
+
+    pub(super) fn refresh_sidebars(&mut self) {
+        for at in self.screens.ids() {
+            if self.may_send(at) {
+                self.refresh_sidebar(at);
+                self.send_added(at);
+            }
+        }
+    }
+
+    /// Sends the screens what changed.
+    pub(super) fn refresh(&mut self) {
+        self.withdraw_notifications();
+        self.follow_errands();
+        for at in self.screens.ids() {
+            if self.may_send(at) {
+                self.refresh_screen(at);
+            }
+        }
+    }
+
+    fn refresh_screen(&mut self, at: ScreenId) {
+        let is_new = |screen: &Screen| screen.feed.sent.is_none();
+        if self.screens.get(at).is_some_and(is_new) {
+            return self.send_whole(at);
+        }
+        self.refresh_sidebar(at);
+        self.refresh_menus(at);
+        self.refresh_settings(at);
+        if let Some(output) = self.new_output(at) {
+            self.add(at, Snapshot::Output(output));
+        }
+        self.refresh_errands(at);
+        self.refresh_chat(at);
+        self.refresh_changes(at);
+        self.send_added(at);
+    }
+
+    fn send_whole(&mut self, at: ScreenId) {
+        let made = self.made_for(at, |screen| {
+            let sent = Sent {
+                sidebar: self.sidebar(screen),
+                chat: self.chat(screen),
+                errands: self.errands_shown(screen),
+                output: None,
+                menus: self.menus(screen),
+                settings: screen.shows_settings.then(|| self.settings(screen)),
+            };
+            (sent, self.changes(screen), self.first_output(screen))
+        });
+        let Some((sent, changes, output)) = made else {
+            return;
+        };
+        let settings = sent.settings.clone().map(Snapshot::Settings);
+        let parts = [
+            Snapshot::Sidebar(Box::new(sent.sidebar.clone())),
+            Snapshot::Chat(Box::new(sent.chat.clone())),
+            Snapshot::Changes(changes),
+            Snapshot::Output(output),
+            Snapshot::Errands(sent.errands.clone()),
+        ];
+        self.send_to(at, ToScreen::Menus(Box::new(sent.menus.clone())));
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.changes_differ = false;
+            screen.feed.sent = Some(Box::new(sent));
+        }
+        for part in parts.into_iter().chain(settings) {
+            self.add(at, part);
+        }
+        self.send_added(at);
+        // It may have missed that too.
+        if let Some(screen) = self.screens.get_mut(at) {
+            let is_question = |what: &ToScreen| matches!(what, ToScreen::Ask { .. });
+            screen.feed.held.retain(|what| !is_question(what));
+        }
+        self.ask_again(at);
+    }
+
+    /// To put something new in the place of what the screen was sent.
+    fn sent(&mut self, at: ScreenId) -> Option<&mut Sent> {
+        self.screens.get_mut(at)?.feed.sent.as_deref_mut()
+    }
+
+    fn refresh_sidebar(&mut self, at: ScreenId) {
+        let sidebar = self.made_for(at, |screen| self.sidebar(screen));
+        if let Some(sidebar) = sidebar
+            && let Some(sent) = self.sent(at)
+            && sidebar != sent.sidebar
+        {
+            sent.sidebar = sidebar.clone();
+            self.add(at, Snapshot::Sidebar(Box::new(sidebar)));
+        }
+    }
+
+    fn refresh_menus(&mut self, at: ScreenId) {
+        let menus = self.screens.get(at).map(|screen| self.menus(screen));
+        if let Some(menus) = menus
+            && let Some(sent) = self.sent(at)
+            && menus != sent.menus
+        {
+            sent.menus = menus.clone();
+            self.send_to(at, ToScreen::Menus(Box::new(menus)));
+        }
+    }
+
+    fn refresh_settings(&mut self, at: ScreenId) {
+        let new = self.made_for(at, |screen| {
+            screen.shows_settings.then(|| self.settings(screen))
+        });
+        if let Some(new) = new.flatten()
+            && let Some(sent) = self.sent(at)
+            && sent.settings.as_ref() != Some(&new)
+        {
+            sent.settings = Some(new.clone());
+            self.add(at, Snapshot::Settings(new));
+        }
+    }
+
+    fn refresh_errands(&mut self, at: ScreenId) {
+        let errands = self.made_for(at, |screen| {
+            (screen.panel == Some(SidePanel::Errand)).then(|| self.errands_shown(screen))
+        });
+        let Some(errands) = errands.flatten() else {
+            return;
+        };
+        if errands.shown.is_none() {
+            self.send_to(at, ToScreen::ClosePanel(SidePanel::Errand));
+        }
+        if let Some(sent) = self.sent(at)
+            && errands != sent.errands
+        {
+            let old = std::mem::replace(&mut sent.errands, errands.clone());
+            let is_same = old.shown == errands.shown;
+            let rows = if is_same { &old.rows[..] } else { &[] };
+            let rows = Rows::between(rows, &errands.rows);
+            self.add(
+                at,
+                Snapshot::Errands(ErrandsSnapshot {
+                    keep: rows.keep,
+                    grows: rows.grows,
+                    rows: rows.between,
+                    keep_end: rows.keep_end,
+                    ..errands
+                }),
+            );
+        }
+    }
+
+    fn refresh_chat(&mut self, at: ScreenId) {
+        let chat = self.made_for(at, |screen| self.chat(screen));
+        if let Some(chat) = chat
+            && let Some(sent) = self.sent(at)
+            && chat != sent.chat
+        {
+            let old = std::mem::replace(&mut sent.chat, chat.clone());
+            let id = |chat: &ChatSnapshot| chat.session.as_ref().map(|session| session.id.clone());
+            let is_same = id(&old) == id(&chat);
+            let rows = if is_same { &old.rows[..] } else { &[] };
+            let rows = Rows::between(rows, &chat.rows);
+            self.add(
+                at,
+                Snapshot::Chat(Box::new(ChatSnapshot {
+                    keep: rows.keep,
+                    grows: rows.grows,
+                    rows: rows.between,
+                    keep_end: rows.keep_end,
+                    ..chat
+                })),
+            );
+        }
+    }
+
+    fn refresh_changes(&mut self, at: ScreenId) {
+        // Compared by a mark, not by value: they can be large.
+        let changes = self.made_for(at, |screen| {
+            screen.changes_differ.then(|| self.changes(screen))
+        });
+        if let Some(changes) = changes.flatten() {
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.changes_differ = false;
+            }
+            self.add(at, Snapshot::Changes(changes));
+        }
+    }
+}
+
+/// How rows differ from those that the screen has.
+#[derive(Debug, Default, PartialEq)]
+struct Rows {
+    /// The first ones that are the same.
+    keep: u32,
+    /// What the row after them has more.
+    grows: Option<Growth>,
+    /// The rows after that.
+    between: Vec<ChatRow>,
+    /// The last ones that are the same.
+    keep_end: u32,
+}
+
+impl Rows {
+    fn between(old: &[ChatRow], new: &[ChatRow]) -> Self {
+        let same = |(before, after): &(&ChatRow, &ChatRow)| before == after;
+        let start = old.iter().zip(new).take_while(same).count();
+        let (old, new) = (&old[start..], &new[start..]);
+        let end = (old.iter().rev().zip(new.iter().rev()))
+            .take_while(same)
+            .count();
+        let (old, new) = (&old[..old.len() - end], &new[..new.len() - end]);
+        let grows = old.first().zip(new.first());
+        let grows = grows.and_then(|(before, after)| growth(before, after));
+        Self {
+            keep: u32::try_from(start).unwrap_or_default(),
+            between: new[usize::from(grows.is_some())..].to_vec(),
+            grows,
+            keep_end: u32::try_from(end).unwrap_or_default(),
+        }
+    }
+}
+
+/// What a message of the agent has more than before, as while it arrives.
+fn growth(before: &ChatRow, after: &ChatRow) -> Option<Growth> {
+    match (before, after) {
+        (
+            ChatRow::Assistant { id, text, .. },
+            ChatRow::Assistant {
+                id: same,
+                text: whole,
+                streaming,
+            },
+        ) if id == same => Some(Growth {
+            text: whole.strip_prefix(text.as_str())?.to_owned(),
+            streaming: *streaming,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::super::question::About;
+    use super::super::testing::{shows, take, with_sessions};
+    use super::super::{Activity, STATE};
+    use super::*;
+    use crate::message::{Part, Question, Shown};
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    fn said(id: u32, text: &str) -> ChatRow {
+        ChatRow::Assistant {
+            id,
+            text: text.into(),
+            streaming: true,
+        }
+    }
+
+    /// As the screens do it.
+    fn apply(old: &[ChatRow], new: &Rows) -> Vec<ChatRow> {
+        let keep = usize::try_from(new.keep).unwrap();
+        let mut rows = old[..keep].to_vec();
+        if let Some(growth) = &new.grows {
+            let ChatRow::Assistant { id, text, .. } = &old[keep] else {
+                panic!("{:?}", old[keep]);
+            };
+            rows.push(ChatRow::Assistant {
+                id: *id,
+                text: format!("{text}{}", growth.text),
+                streaming: growth.streaming,
+            });
+        }
+        rows.extend(new.between.iter().cloned());
+        let end = old.len() - usize::try_from(new.keep_end).unwrap();
+        rows.extend_from_slice(&old[end..]);
+        rows
+    }
+
+    #[test]
+    fn rows_are_put_together_from_what_changed() {
+        let ended = |id| ChatRow::Interrupted { id };
+        let all = [
+            vec![],
+            vec![said(0, "a")],
+            vec![said(0, "ab"), ended(1)],
+            vec![said(0, "ab"), ended(1), said(2, "c"), ended(3)],
+            vec![said(0, "ab"), ended(1), said(2, "cd"), ended(3)],
+            vec![said(0, "b"), ended(1), said(2, "d"), ended(3)],
+            vec![ended(1), ended(1), ended(1)],
+            vec![ended(1)],
+        ];
+        for old in &all {
+            for new in &all {
+                let changed = Rows::between(old, new);
+                assert_eq!(&apply(old, &changed), new, "{old:?}: {changed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_is_new_of_the_rows_is_sent() {
+        let old = [said(0, "a"), said(1, "b"), said(2, "c")];
+        let new = [said(0, "a"), said(1, "bcd"), said(2, "c")];
+        let grows = Some(Growth {
+            text: "cd".into(),
+            streaming: true,
+        });
+        let expected = Rows {
+            keep: 1,
+            grows,
+            between: Vec::new(),
+            keep_end: 1,
+        };
+        assert_eq!(Rows::between(&old, &new), expected);
+        let changed = [said(0, "a"), said(1, "x"), said(2, "c")];
+        let expected = Rows {
+            keep: 1,
+            between: vec![said(1, "x")],
+            keep_end: 1,
+            ..Rows::default()
+        };
+        assert_eq!(Rows::between(&old, &changed), expected);
+    }
+
+    fn rename(state: &mut State, title: &str) {
+        state.workspace.session_mut("a").unwrap().title = title.into();
+        state.refresh();
+    }
+
+    fn numbers(sent: &[ToScreen]) -> Vec<u64> {
+        let number = |what: &ToScreen| match what {
+            ToScreen::Show { number, .. } => Some(*number),
+            _ => None,
+        };
+        sent.iter().filter_map(number).collect()
+    }
+
+    fn snapshots(sent: &[ToScreen]) -> impl Iterator<Item = &Snapshot> {
+        sent.iter().flat_map(|what| match what {
+            ToScreen::Show { snapshots, .. } => &snapshots[..],
+            _ => &[],
+        })
+    }
+
+    /// The titles of the first session in the sidebars that were sent.
+    fn titles(sent: &[ToScreen]) -> Vec<&str> {
+        let mut titles = Vec::new();
+        for snapshot in snapshots(sent) {
+            if let Snapshot::Sidebar(sidebar) = snapshot {
+                titles.push(&*sidebar.projects[0].sessions[0].title);
+            }
+        }
+        titles
+    }
+
+    /// The state of [`with_sessions`] in its place, as [`shown`] and [`lost`] use it.
+    struct App(PathBuf);
+
+    impl App {
+        fn new() -> Self {
+            let (state, data) = with_sessions();
+            STATE.set(Some(state));
+            Self(data)
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    #[test]
+    fn a_slow_screen_gets_only_the_latest() {
+        let _app = App::new();
+        on(|state| rename(state, "one"));
+        let first = on(|state| take(state, AT));
+        assert_eq!(titles(&first), ["one"]);
+        for title in ["two", "three", "four"] {
+            on(|state| rename(state, title));
+        }
+        assert_eq!(on(|state| take(state, AT)), [], "it is waited for");
+        assert_eq!(snapshots(&first).count(), 2, "with the chat");
+        let numbers = numbers(&first);
+        let [last] = numbers[..] else {
+            panic!("they go together: {first:?}");
+        };
+        shown(AT, last - 1);
+        assert_eq!(on(|state| take(state, AT)), [], "it does not show yet");
+        shown(AT, last);
+        let next = on(|state| take(state, AT));
+        assert_eq!(titles(&next), ["four"]);
+        shown(AT, last + 100);
+        assert_eq!(on(|state| take(state, AT)), [], "it has all");
+        // One that it was not sent does not count for later.
+        on(|state| rename(state, "five"));
+        assert_eq!(titles(&on(|state| take(state, AT))), ["five"]);
+        on(|state| rename(state, "six"));
+        assert_eq!(on(|state| take(state, AT)), []);
+    }
+
+    #[test]
+    fn nothing_overtakes_a_snapshot_from_before() {
+        let _app = App::new();
+        on(|state| rename(state, "one"));
+        let first = on(|state| take(state, AT));
+        on(|state| {
+            rename(state, "two");
+            let (session, kept) = ("a".into(), None);
+            state.ask_user(AT, About::DeleteSession { session, kept });
+            state.send_to(AT, ToScreen::OpenUrl("url".into()));
+        });
+        assert_eq!(on(|state| take(state, AT)), [], "they wait too");
+        shown(AT, *numbers(&first).last().unwrap());
+        let next = on(|state| take(state, AT));
+        assert_eq!(titles(&next), ["two"]);
+        let [.., ToScreen::Ask { question, .. }, ToScreen::OpenUrl(_)] = &next[..] else {
+            panic!("{next:?}");
+        };
+        let Question::Confirm { title, .. } = question else {
+            panic!("{question:?}");
+        };
+        assert!(title.contains("two"), "it is about what shows: {title}");
+    }
+
+    #[test]
+    fn what_was_lost_is_sent_again_but_not_forever() {
+        let _app = App::new();
+        on(|state| {
+            state.tell_user(Some(AT), || ("t".into(), "m".into()));
+            shows(state, AT);
+        });
+        on(|state| rename(state, "one"));
+        on(|state| take(state, AT));
+        lost(AT);
+        let all = on(|state| take(state, AT));
+        assert_eq!(titles(&all), ["one"]);
+        assert_eq!(snapshots(&all).count(), 5, "every part: {all:?}");
+        assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
+        lost(AT);
+        assert_eq!(on(|state| take(state, AT)), [], "it would go on so");
+        on(|state| rename(state, "two"));
+        let all = on(|state| take(state, AT));
+        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["two"], 5));
+        shown(AT, *numbers(&all).last().unwrap());
+        on(|state| rename(state, "three"));
+        lost(AT);
+        let again = on(|state| take(state, AT));
+        assert_eq!(titles(&again), ["three", "three"]);
+        assert_eq!(snapshots(&again).count(), 2 + 5);
+        // The screen says so of the one before.
+        shown(AT, numbers(&again)[0]);
+        lost(AT);
+        assert_eq!(on(|state| take(state, AT)), [], "it would go on so");
+    }
+
+    #[test]
+    fn a_closed_screen_gets_nothing_until_it_opens() {
+        let _app = App::new();
+        close_screen(AT);
+        on(|state| {
+            rename(state, "one");
+            state.tell_user(None, || ("t".into(), "m".into()));
+        });
+        assert_eq!(on(|state| take(state, AT)), []);
+        open_screen(AT, "ja-JP");
+        let all = on(|state| take(state, AT));
+        assert_eq!((titles(&all), snapshots(&all).count()), (vec!["one"], 5));
+        assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
+        assert_eq!(on(|state| state.screens.get(AT).unwrap().language), "ja");
+    }
+
+    /// What the screen passes on is just as the host made it.
+    #[test]
+    fn a_screen_can_read_every_part() {
+        let _app = App::new();
+        on(|state| state.screens.get_mut(AT).unwrap().shows_settings = true);
+        lost(AT);
+        let mut parts = Vec::new();
+        for what in on(|state| take(state, AT)) {
+            let json = serde_json::to_string(&what).unwrap();
+            let read: ToScreen<Shown> = serde_json::from_str(&json).unwrap();
+            let (
+                ToScreen::Show { snapshots, .. },
+                ToScreen::Show {
+                    snapshots: shown, ..
+                },
+            ) = (what, read)
+            else {
+                continue;
+            };
+            for (snapshot, shown) in snapshots.into_iter().zip(shown) {
+                let sent = serde_json::to_value(snapshot).unwrap();
+                assert_eq!(shown.body.get(), sent["body"].to_string());
+                parts.push(shown.part);
+            }
+        }
+        let expected = [
+            Part::Sidebar,
+            Part::Chat,
+            Part::Changes,
+            Part::Output,
+            Part::Errands,
+            Part::Settings,
+        ];
+        assert_eq!(parts, expected);
+    }
+
+    #[test]
+    fn the_menus_say_how_much_goes_on() {
+        let _app = App::new();
+        let working = |state: &State| state.menus(state.screens.get(AT).unwrap()).working;
+        assert_eq!(on(|state| working(state)), 0);
+        on(|state| {
+            state.lives.get_mut("b").unwrap().working_since = Some(1);
+            let activity = state.lives["b"].activity();
+            assert_eq!(usize::from(activity != Activity::Idle), working(state));
+        });
+    }
+}

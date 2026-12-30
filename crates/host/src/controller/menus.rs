@@ -9,64 +9,16 @@ use redshift_core::workspace::{Activity, Session};
 use super::State;
 use super::screen::Screen;
 use crate::contract::{LimitState, SidebarPlace};
-pub use crate::publish::Step;
+use crate::message::{Menus, Operation, Selected, Step};
 use crate::snapshot::activity_of;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Menus {
-    pub has_projects: bool,
-    pub shows_schedules: bool,
-    /// Another session than the selected one waits for the user.
-    pub others_wait: bool,
-    pub selected: Option<Selected>,
-}
-
-/// The selected session.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is about another menu item"
-)]
-pub struct Selected {
-    pub session: String,
-    pub project: String,
-    pub is_working: bool,
-    pub has_queue_on_hold: bool,
-    /// Whether it waits to go on by itself. `None` if it is at no limit that the user decides
-    /// about.
-    pub is_booked: Option<bool>,
-    /// The errand of the last worker that works in it.
-    pub worker: Option<String>,
-    pub asks_to_go_on: bool,
-    /// Only a new conversation can go on.
-    pub is_lost: bool,
-    /// The last time it started over can be undone.
-    pub can_undo: bool,
-    /// Those of its project.
-    pub operations: Vec<Operation>,
-    pub can_run: bool,
-    /// The runs that can be stopped.
-    pub runs: Vec<String>,
-    pub is_archived: bool,
-    pub can_archive: bool,
-    pub is_snoozed: bool,
-    pub can_snooze: bool,
-    pub is_watched: bool,
-    pub can_watch: bool,
-    pub pushes_itself: bool,
-    /// What can be done about its branch now.
-    pub steps: Vec<Step>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Operation {
-    pub id: String,
-    pub name: String,
-}
 
 impl State {
     pub(super) fn menus(&self, screen: &Screen) -> Menus {
+        let lives = self.lives.values();
         Menus {
+            working: lives
+                .filter(|live| live.activity() != Activity::Idle)
+                .count(),
             has_projects: !self.workspace.projects.is_empty(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
             others_wait: self.next_waiting(screen.id).is_some(),

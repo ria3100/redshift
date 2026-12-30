@@ -14,62 +14,13 @@ use redshift_core::id::new_id;
 use redshift_core::schedule::{BotRef, Schedule};
 use redshift_core::text::visible;
 
-use super::screen::ScreenId;
-use super::to_screen::ToScreen;
+use super::screen::{Screen, ScreenId};
 use super::{State, attention, now, removal, settle, with};
 use crate::macos::{after, time_offset};
 use crate::memory::Memory;
+use crate::message::{Answer, Question, ToScreen};
 use crate::work::Kept;
 use crate::{bots, profile, snapshot};
-
-/// What a dialog shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Question {
-    /// Something that the user has to know.
-    Notice { title: String, message: String },
-    /// Whether to go on with something irreversible.
-    Confirm {
-        title: String,
-        message: String,
-        button: String,
-    },
-    /// What to do about something that wrote `output`. The first choice is a safe one.
-    Choose {
-        title: String,
-        message: String,
-        output: String,
-        choices: Vec<Choice>,
-    },
-    /// A time from `first` on, in seconds since 1970.
-    Time {
-        title: String,
-        button: String,
-        first: i64,
-        suggested: i64,
-    },
-    /// Files and folders to attach.
-    Files,
-    /// The folder of a project.
-    Folder,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Choice {
-    Safe(String),
-    Destructive(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Answer {
-    /// Also when there was nothing to decide.
-    Cancelled,
-    Confirmed,
-    /// The position of the choice.
-    Chosen(usize),
-    /// Seconds since 1970.
-    Time(i64),
-    Paths(Vec<String>),
-}
 
 /// What a question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,9 +102,19 @@ impl State {
         }
     }
 
+    /// Asks once more what the screen may not have heard, or else what waits.
+    pub(super) fn ask_again(&mut self, at: ScreenId) {
+        let asked = (self.screens.get(at)).and_then(|screen| screen.questions.asked.as_ref());
+        match asked.map(|asked| (asked.id.clone(), asked.question.clone())) {
+            Some((id, question)) => self.send_to(at, ToScreen::Ask { id, question }),
+            None => self.ask_next(at),
+        }
+    }
+
     /// Asks what waits, unless a dialog is open. Leaves out what is not to be asked any more.
     fn ask_next(&mut self, at: ScreenId) {
         while let Some(screen) = self.screens.get_mut(at)
+            && screen.feed.is_open()
             && screen.questions.asked.is_none()
             && !screen.questions.on_hold
             && let Some(about) = screen.questions.waiting.pop_front()
@@ -330,19 +291,15 @@ pub(super) fn is_with(schedule: &Schedule, project: Option<&str>, bot: &str) -> 
     }
 }
 
-/// Whether the dialog of the question `id` may open now. If not, the question waits again.
-pub fn may_open(at: ScreenId, id: &str) -> bool {
-    let may_open = with(|state| {
+/// The dialog of the question `id` did not open, so it waits again.
+pub fn unasked(at: ScreenId, id: &str) {
+    with(|state| {
         let questions = &mut state.screens.get_mut(at)?.questions;
-        let is_it = questions.asked.as_ref()?.id == id;
-        if is_it && questions.on_hold {
-            let asked = questions.asked.take()?;
-            questions.waiting.push_front(asked.about);
-            return None;
-        }
-        is_it.then_some(())
+        let asked = questions.asked.take_if(|asked| asked.id == id)?;
+        questions.waiting.push_front(asked.about);
+        state.ask_next(at);
+        Some(())
     });
-    may_open.flatten().is_some()
 }
 
 /// The user answered the question `id`, or closed what they were told.
@@ -440,24 +397,27 @@ fn void(at: ScreenId, about: About) {
     }
 }
 
-/// No dialog opens until [`go_on_asking`]: the user is asked whether to quit.
-pub fn hold() {
-    with(|state| {
-        for screen in state.screens.iter_mut() {
-            screen.questions.on_hold = true;
-        }
-    });
+impl Screen {
+    /// Nothing is asked until [`Screen::go_on`].
+    pub(super) fn hold(&mut self) {
+        self.questions.on_hold = true;
+    }
+
+    pub(super) fn go_on(&mut self) {
+        self.questions.on_hold = false;
+    }
 }
 
-/// The app does not quit.
-pub fn go_on_asking() {
+/// No dialog opens until [`go_on_asking`]: the user is asked whether to quit.
+pub fn hold(at: ScreenId) {
+    with(|state| state.screens.get_mut(at).map(Screen::hold));
+}
+
+/// The user does not quit.
+pub fn go_on_asking(at: ScreenId) {
     with(|state| {
-        for at in state.screens.ids() {
-            if let Some(screen) = state.screens.get_mut(at) {
-                screen.questions.on_hold = false;
-            }
-            state.ask_next(at);
-        }
+        state.screens.get_mut(at).map(Screen::go_on);
+        state.ask_next(at);
     });
 }
 
@@ -472,8 +432,8 @@ mod tests {
     use redshift_core::workspace::{Mode, Place, Worktree};
     use redshift_git::Left;
 
-    use super::super::testing::with_sessions;
-    use super::super::{STATE, perform};
+    use super::super::testing::{open, with_sessions};
+    use super::super::{STATE, perform, shown};
     use super::*;
     use crate::contract::Action;
     use crate::contract::SnoozeUntil;
@@ -542,6 +502,7 @@ mod tests {
 
     /// The questions that were sent to a screen since the last time.
     fn sent(at: ScreenId) -> Vec<(String, Question)> {
+        shown(at, u64::MAX);
         on(|state| {
             let mut sent = Vec::new();
             state.for_screens.retain(|(to, what)| match what {
@@ -919,18 +880,18 @@ mod tests {
         let _app = App::new();
         delete("a");
         let (first, _) = asked();
-        hold();
-        assert!(!may_open(AT, &first), "it did not open yet");
+        hold(AT);
+        // It did not open yet.
+        unasked(AT, &first);
         delete("b");
         assert!(is_quiet());
-        go_on_asking();
+        go_on_asking(AT);
         let (first, _) = asked();
-        assert!(may_open(AT, &first));
-        hold();
+        hold(AT);
         answered(AT, &first, Answer::Confirmed);
         assert!(is_removing("a"), "it was open already");
         assert!(is_quiet());
-        go_on_asking();
+        go_on_asking(AT);
         answered(AT, &asked().0, Answer::Confirmed);
         assert!(is_removing("b"));
     }
@@ -938,7 +899,11 @@ mod tests {
     #[test]
     fn a_question_is_asked_on_the_screen_it_comes_from() {
         let _app = App::new();
-        let other = on(|state| state.screens.add(Some("b".into())));
+        let other = on(|state| {
+            let other = state.screens.add(Some("b".into()));
+            open(state, other);
+            other
+        });
         delete("a");
         let session = "b".into();
         perform(other, Action::DeleteSession { session });

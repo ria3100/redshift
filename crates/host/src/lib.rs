@@ -10,17 +10,22 @@
 #[macro_use]
 pub mod i18n;
 
+pub mod attach;
 pub mod contract;
-pub mod controller;
+pub mod envelope;
 pub mod gate;
+pub mod link;
 pub mod macos;
+pub mod message;
 pub mod relay;
+pub mod serve;
+pub mod socket;
 
 mod agent;
-mod attach;
 mod bots;
 mod changes;
 mod check;
+mod controller;
 mod exchange;
 mod leftovers;
 mod login_path;

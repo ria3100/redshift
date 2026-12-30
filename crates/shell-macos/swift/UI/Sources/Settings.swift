@@ -110,7 +110,9 @@ public func redshiftUISettingsView(_ view: UInt64, _ json: UnsafePointer<UInt8>?
     guard let snapshot = decode(SettingsSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
     let host = SwiftScreenHost(viewID: view, model: SettingsModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
-        if let snapshot = decode(SettingsSnapshot.self, json, len) { model.snapshot = snapshot }
+        guard let snapshot = decode(SettingsSnapshot.self, json, len) else { return false }
+        model.snapshot = snapshot
+        return true
     }, content: { SettingsScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
 }

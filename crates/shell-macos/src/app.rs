@@ -4,11 +4,11 @@
 
 //! Launch, quit, the window, and the commands of the menu bar.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
     NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValue,
@@ -22,17 +22,16 @@ use objc2_foundation::{
     NSUserDefaults, ns_string,
 };
 use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil};
-use redshift_host::controller::menus::{Menus, Selected, Step};
-use redshift_host::controller::screen::ScreenId;
-use redshift_host::controller::to_screen::{Sight, ToScreen};
-use redshift_host::controller::{self, attention, question};
-use redshift_host::i18n::language;
 use redshift_host::macos::after;
-use redshift_host::tr;
+use redshift_host::message::{
+    FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, Step, ToScreen,
+};
+use redshift_host::{serve, tr};
 
 use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
+use crate::views::Columns;
 use crate::window_glass::WindowGlass;
-use crate::{front, views};
+use crate::{front, link, views};
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -61,6 +60,20 @@ thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
     static MENUS: RefCell<Menus> = RefCell::default();
+    /// Until the window is open.
+    static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
+    /// The settings window opens once there is something to show in it.
+    static AWAITS_SETTINGS: Cell<bool> = const { Cell::new(false) };
+    static QUITTING: Cell<Quitting> = const { Cell::new(Quitting::No) };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Quitting {
+    No,
+    /// The user is asked.
+    Asks,
+    /// The host ends all work.
+    Ends,
 }
 
 struct MainWindow {
@@ -84,21 +97,18 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
-            controller::load(language(), carry_out);
             crate::notify::start();
-            open_window(self);
-            if !crate::debug::reads_actions() {
-                NSApplication::sharedApplication(self.mtm()).activate();
+            DELEGATE.set(Some(self.retain()));
+            match serve::start() {
+                Ok(()) => link::connect(),
+                Err(error) => eprintln!("redshift: the host cannot start: {error}"),
             }
-            crate::swift_ui::show_debug_gallery();
-            crate::debug::start();
-            crate::updates::start(self.mtm());
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
             tell_sight();
-            controller::activated();
+            link::send(FromScreen::Activated);
         }
 
         #[unsafe(method(applicationDidResignActive:))]
@@ -115,8 +125,12 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            question::hold();
-            let working = controller::working_count();
+            if QUITTING.get() == Quitting::Ends {
+                return NSApplicationTerminateReply::TerminateLater;
+            }
+            QUITTING.set(Quitting::Asks);
+            link::send(FromScreen::Hold);
+            let working = MENUS.with_borrow(|menus| menus.working);
             let sure = working == 0
                 || confirm(
                     self.mtm(),
@@ -125,11 +139,16 @@ define_class!(
                     &tr!("dialog-quit-button"),
                 );
             if !sure {
-                question::go_on_asking();
+                QUITTING.set(Quitting::No);
+                link::send(FromScreen::GoOn);
                 return NSApplicationTerminateReply::TerminateCancel;
             }
-            controller::shut_down();
-            NSApplicationTerminateReply::TerminateNow
+            QUITTING.set(Quitting::Ends);
+            if !link::is_open() {
+                return NSApplicationTerminateReply::TerminateNow;
+            }
+            link::send(FromScreen::Bye);
+            NSApplicationTerminateReply::TerminateLater
         }
     }
 
@@ -138,7 +157,7 @@ define_class!(
         fn window_did_become_key(&self, _notification: &NSNotification) {
             refresh_window_glass();
             tell_sight();
-            controller::window_came_forward();
+            link::send(FromScreen::CameForward);
         }
 
         #[unsafe(method(windowDidMiniaturize:))]
@@ -575,17 +594,53 @@ fn selected() -> Option<Selected> {
 
 /// Runs an action from the window, its menus or the settings.
 pub(crate) fn perform(action: Action) {
-    controller::perform(ScreenId::WINDOW, action);
+    link::act(action);
 }
 
-/// Does what the controller has for the window, the only screen.
-fn carry_out(at: ScreenId, what: ToScreen) {
+/// No dialog of the host may open.
+pub(crate) fn is_quitting() -> bool {
+    QUITTING.get() != Quitting::No
+}
+
+/// Quits if the user wants to and nothing is left to end. Returns whether it does.
+pub(crate) fn may_quit_now() -> bool {
+    let ends = QUITTING.get() == Quitting::Ends;
+    if ends && let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
+    }
+    ends
+}
+
+/// Does what the host has for the window, the only screen.
+pub(crate) fn carry_out(what: ToScreen<Shown>) {
     match what {
-        ToScreen::Show(snapshot) => views::update(snapshot),
-        ToScreen::Ask { id, question } => front::ask(at, id, question),
+        // How it is may have changed since it was told the last time.
+        ToScreen::Welcome { protocol, .. } if protocol == PROTOCOL => tell_sight(),
+        ToScreen::Welcome { version, .. } => {
+            eprintln!("redshift: the host is of another version: {version}");
+        }
+        ToScreen::Show { number, snapshots } => {
+            let mut is_read = true;
+            for snapshot in snapshots {
+                let part = snapshot.part;
+                is_read &= views::show(snapshot);
+                open_what_came(part);
+            }
+            link::send(if is_read {
+                FromScreen::Ack(number)
+            } else {
+                FromScreen::Lost
+            });
+        }
+        ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::Reveal(path) => front::reveal(&path),
         ToScreen::ToggleSidebar => toggle_sidebar(),
+        ToScreen::ShowSidebar => {
+            if is_sidebar_shown() == Some(false) {
+                toggle_sidebar();
+            }
+        }
         ToScreen::TogglePanel(panel) => toggle(panel),
         ToScreen::ShowPanel(panel) => show(Some(panel)),
         ToScreen::ClosePanel(panel) => {
@@ -598,6 +653,29 @@ fn carry_out(at: ScreenId, what: ToScreen) {
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
         ToScreen::CallUser => front::call_user(),
         ToScreen::Menus(menus) => MENUS.set(*menus),
+        ToScreen::Ended => {
+            may_quit_now();
+        }
+    }
+}
+
+/// Opens a window once there is something to show in all of it.
+fn open_what_came(part: Part) {
+    if part == Part::Settings {
+        if AWAITS_SETTINGS.get() {
+            show_settings();
+        }
+    } else if DELEGATE.with_borrow(Option::is_some)
+        && let Some(columns) = views::make(perform)
+        && let Some(delegate) = DELEGATE.take()
+    {
+        open_window(&delegate, columns);
+        if !crate::debug::reads_actions() {
+            NSApplication::sharedApplication(delegate.mtm()).activate();
+        }
+        crate::swift_ui::show_debug_gallery();
+        crate::debug::start();
+        crate::updates::start(delegate.mtm());
     }
 }
 
@@ -624,12 +702,8 @@ impl AppDelegate {
     }
 }
 
-fn open_window(delegate: &AppDelegate) {
+fn open_window(delegate: &AppDelegate, columns: Columns) {
     let mtm = delegate.mtm();
-    let Some(columns) = views::make(ScreenId::WINDOW, perform) else {
-        eprintln!("redshift: the window's screens could not be made");
-        return;
-    };
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
@@ -700,7 +774,6 @@ fn open_window(delegate: &AppDelegate) {
     window.setFrameAutosaveName(&NSString::from_str(WINDOW_AUTOSAVE));
     // Opens closed: reading changes at every launch is for nothing if they are not looked at.
     panel.setCollapsed(true);
-    let collapsed = sidebar.isCollapsed();
     MAIN_WINDOW.with(|main| {
         let _ = main.set(MainWindow {
             window,
@@ -723,8 +796,11 @@ fn open_window(delegate: &AppDelegate) {
                 None,
             );
     }
-    controller::set_sidebar_shown(ScreenId::WINDOW, !collapsed);
+    if let Some(shown) = is_sidebar_shown() {
+        link::send(FromScreen::SidebarShown(shown));
+    }
     show_window();
+    tell_sight();
 }
 
 /// Opens the licenses that `scripts/bundle.sh` puts into the app.
@@ -789,6 +865,7 @@ fn show_settings() {
         }
         settings.get().cloned()
     });
+    AWAITS_SETTINGS.set(window.is_none());
     if let Some(window) = window {
         if crate::debug::reads_actions() {
             window.orderBack(None);
@@ -799,7 +876,7 @@ fn show_settings() {
 }
 
 fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
-    let content = views::make_settings(ScreenId::WINDOW, perform)?;
+    let content = views::make_settings(perform)?;
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
@@ -826,7 +903,7 @@ fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     Some(window)
 }
 
-/// Tells the controller whether the app is in front and whether the user can see the window.
+/// Tells the host whether the app is in front and whether the user can see the window.
 fn tell_sight() {
     let sight = MAIN_WINDOW.with(|main| {
         let window = &main.get()?.window;
@@ -837,7 +914,7 @@ fn tell_sight() {
         })
     });
     if let Some(sight) = sight {
-        attention::seen(ScreenId::WINDOW, sight);
+        link::send(FromScreen::Seen(sight));
     }
 }
 
@@ -847,7 +924,11 @@ pub(crate) fn open_notified(id: String) {
         NSApplication::sharedApplication(mtm).activate();
     }
     show_window();
-    controller::open_notified(ScreenId::WINDOW, id);
+    link::send(FromScreen::OpenNotified(id));
+}
+
+fn is_sidebar_shown() -> Option<bool> {
+    MAIN_WINDOW.with(|main| Some(!main.get()?.sidebar.isCollapsed()))
 }
 
 fn toggle_sidebar() {
@@ -858,7 +939,7 @@ fn toggle_sidebar() {
         Some(!collapse)
     });
     if let Some(shown) = shown {
-        controller::set_sidebar_shown(ScreenId::WINDOW, shown);
+        link::send(FromScreen::SidebarShown(shown));
     }
 }
 
@@ -896,5 +977,5 @@ fn show(panel: Option<SidePanel>) {
             }
         }
     });
-    controller::set_panel(ScreenId::WINDOW, panel);
+    link::send(FromScreen::PanelShown(panel));
 }

@@ -71,7 +71,7 @@ pub(crate) fn within<R>(language: &'static str, make: impl FnOnce() -> R) -> R {
 }
 
 /// Maps a localization code (e.g. `en_US`, `ja-JP`) to a supported language.
-fn supported(code: &str) -> Option<&'static str> {
+pub(crate) fn supported(code: &str) -> Option<&'static str> {
     let code = code.replace('_', "-");
     let exact = LANGUAGES
         .iter()

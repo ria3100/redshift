@@ -16,12 +16,12 @@ use redshift_core::workspace::{Session, Worktree};
 use redshift_git::Left;
 
 use super::operation::result;
-use super::question::{About, Choice, Question};
+use super::question::About;
 use super::screen::ScreenId;
-use super::to_screen::ToScreen;
 use super::{State, now, refresh_soon, with, worktree_of};
 use crate::contract::SidePanel;
 use crate::macos::{after, on_main};
+use crate::message::{Choice, Question, ToScreen};
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, inspect};
 
@@ -646,9 +646,11 @@ mod tests {
     use redshift_core::workspace::Place;
 
     use super::super::STATE;
-    use super::super::question::{Answer, answered};
+    use super::super::question::answered;
+    use super::super::shown;
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::message::Answer;
     use crate::operation::Run;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -707,6 +709,7 @@ mod tests {
 
     /// The question that was sent last, with how many choices it has.
     fn asked() -> Option<(String, usize)> {
+        shown(AT, u64::MAX);
         on(|state| {
             let sent = std::mem::take(&mut state.for_screens);
             sent.into_iter().rev().find_map(|(_, what)| match what {

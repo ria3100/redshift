@@ -20,7 +20,7 @@ base64 = "0.22"
 block2 = "0.6"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
 similar = "2.7"

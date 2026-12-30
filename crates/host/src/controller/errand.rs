@@ -1176,6 +1176,8 @@ impl State {
                 ))
             }),
             keep: 0,
+            grows: None,
+            keep_end: 0,
             rows: talk.map_or_else(Vec::new, |talk| {
                 snapshot::rows(&talk.exchange, opened, folder.as_deref(), None)
             }),

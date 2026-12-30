@@ -26,7 +26,6 @@ use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
 use super::question::About;
 use super::screen::{Screen, ScreenId};
-use super::to_screen::{Notification, ToScreen};
 use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
 use crate::bots::{self, Found, Home, Read};
 use crate::contract::Action;
@@ -36,6 +35,7 @@ use crate::contract::{
     ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
 use crate::macos::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
+use crate::message::{Notification, ToScreen};
 use crate::profile;
 use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
 use crate::work::{self, spawn};
@@ -207,7 +207,7 @@ impl State {
     /// Shows the sidebar if it is hidden.
     fn reveal_sidebar(&mut self, at: ScreenId) {
         if (self.screens.get(at)).is_some_and(|screen| !screen.sidebar_shown) {
-            self.send_to(at, ToScreen::ToggleSidebar);
+            self.send_to(at, ToScreen::ShowSidebar);
         }
     }
 

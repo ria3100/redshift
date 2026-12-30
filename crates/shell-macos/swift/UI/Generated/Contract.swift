@@ -953,7 +953,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var agents: [AgentItem]
     public var session: SessionHeader?
     public var keep: UInt32
+    public var grows: Growth?
     public var rows: [ChatRow]
+    public var keepEnd: UInt32
     public var approvals: [ApprovalItem]
     public var inquiries: [InquiryItem]
     public var workingSince: Double?
@@ -972,12 +974,14 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var unfinished: Unfinished?
     public var asksToGoOn: Bool
 
-    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, rows: [ChatRow], approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
+    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
         self.keep = keep
+        self.grows = grows
         self.rows = rows
+        self.keepEnd = keepEnd
         self.approvals = approvals
         self.inquiries = inquiries
         self.workingSince = workingSince
@@ -1054,6 +1058,16 @@ nonisolated public struct ErrandItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct Growth: Codable, Hashable, Sendable {
+    public var text: String
+    public var streaming: Bool
+
+    public init(text: String, streaming: Bool) {
+        self.text = text
+        self.streaming = streaming
+    }
+}
+
 nonisolated public struct ErrandsSnapshot: Codable, Hashable, Sendable {
     public var session: String?
     public var errands: [ErrandItem]
@@ -1062,9 +1076,11 @@ nonisolated public struct ErrandsSnapshot: Codable, Hashable, Sendable {
     public var request: String
     public var given: GivenItem?
     public var keep: UInt32
+    public var grows: Growth?
     public var rows: [ChatRow]
+    public var keepEnd: UInt32
 
-    public init(session: String?, errands: [ErrandItem], shown: String?, needsUser: Bool, request: String, given: GivenItem?, keep: UInt32, rows: [ChatRow]) {
+    public init(session: String?, errands: [ErrandItem], shown: String?, needsUser: Bool, request: String, given: GivenItem?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32) {
         self.session = session
         self.errands = errands
         self.shown = shown
@@ -1072,7 +1088,9 @@ nonisolated public struct ErrandsSnapshot: Codable, Hashable, Sendable {
         self.request = request
         self.given = given
         self.keep = keep
+        self.grows = grows
         self.rows = rows
+        self.keepEnd = keepEnd
     }
 }
 

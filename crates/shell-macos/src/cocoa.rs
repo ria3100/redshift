@@ -14,8 +14,8 @@ use objc2_app_kit::{
     NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
-use redshift_host::controller::question::Choice;
 use redshift_host::macos::after;
+use redshift_host::message::Choice;
 use redshift_host::tr;
 
 /// Width a time field gets beyond that of its first value, which may have fewer digits.

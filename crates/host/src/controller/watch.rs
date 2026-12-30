@@ -14,11 +14,11 @@ use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult,
 use redshift_core::workspace::{Activity, Outcome, Place, Session};
 
 use super::screen::ScreenId;
-use super::to_screen::ToScreen;
 use super::{From, Message, State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::leftovers;
 use crate::macos::{after, on_main};
+use crate::message::ToScreen;
 use crate::snapshot::activity_of;
 use crate::watch::{self, Left, Look, Looked, Permissions};
 

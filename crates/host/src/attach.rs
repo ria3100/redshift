@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use redshift_core::id::new_id;
 use redshift_core::timeline::Attachment;
 
@@ -91,6 +93,17 @@ fn attach(source: &Source, folder: &Path) -> Result<Attachment, String> {
     })
 }
 
+/// A pasted image in Base64, made smaller as it would be later. It stays as it is if that cannot
+/// be done.
+pub fn small_enough(data: String) -> String {
+    let bytes = BASE64.decode(&data).ok();
+    let image = bytes.and_then(|bytes| image_in(&bytes));
+    match image.and_then(|image| fitted(&image)) {
+        Some((bytes, _)) => BASE64.encode(bytes),
+        None => data,
+    }
+}
+
 /// The MIME type of a copy that [`read`] made.
 pub(crate) fn kind_of(copy: &Path) -> &'static str {
     if copy.extension().is_some_and(|extension| extension == "jpg") {
@@ -162,5 +175,14 @@ mod tests {
         assert!(attach(&Source::File("/dev/zero".into()), &folder).is_err());
         assert!(attach(&Source::File(folder.join("gone")), &folder).is_err());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_pasted_image_is_made_smaller_before_it_is_sent() {
+        let large = BASE64.encode(bitmap(3000, 30));
+        let small = small_enough(large.clone());
+        assert!(small.len() < large.len());
+        assert_eq!(size(&BASE64.decode(small).unwrap()), (2000, 20));
+        assert_eq!(small_enough("no image".into()), "no image");
     }
 }

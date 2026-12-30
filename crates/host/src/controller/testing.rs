@@ -4,6 +4,7 @@
 
 //! A state for tests.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use redshift_core::agent::AgentId;
@@ -15,7 +16,9 @@ use redshift_core::workspace::{Place, Workspace};
 use super::agents::Agents;
 use super::bots::Bots;
 use super::schedule::Scheduling;
+use super::screen::ScreenId;
 use super::{State, now};
+use crate::message::ToScreen;
 
 /// With the sessions "a", "b" and "c" of a project, in this order; "a" is selected. The caller
 /// removes the folder, which has all data and the project.
@@ -41,10 +44,33 @@ pub(super) fn with_sessions() -> (State, PathBuf) {
         Agents::default(),
         Bots::default(),
         Scheduling::default(),
-        "en",
     );
+    open(&mut state, ScreenId::WINDOW);
     for session in ["a", "b", "c"] {
         state.open(session);
     }
     (state, data)
+}
+
+/// Opens a screen that shows what there is.
+pub(super) fn open(state: &mut State, at: ScreenId) {
+    let screen = state.screens.get_mut(at).unwrap();
+    screen.language = "en";
+    screen.feed.open();
+    state.refresh();
+    state.for_screens.retain(|(to, _)| *to != at);
+    shows(state, at);
+}
+
+/// The screen shows all that it was sent.
+pub(super) fn shows(state: &mut State, at: ScreenId) {
+    state.screens.get_mut(at).unwrap().feed.shows();
+}
+
+/// What is for the screen, in order.
+pub(super) fn take(state: &mut State, at: ScreenId) -> Vec<ToScreen> {
+    let all = std::mem::take(&mut state.for_screens);
+    let (own, others): (VecDeque<_>, _) = all.into_iter().partition(|(to, _)| *to == at);
+    state.for_screens = others;
+    own.into_iter().map(|(_, what)| what).collect()
 }

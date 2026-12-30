@@ -328,17 +328,23 @@ final class RowList {
         DispatchQueue.main.async { self.checks = false; self.check() }
     }
 
-    /// Takes the rows after the first `keep`, which are as before.
-    func apply(_ new: [ChatRow], keep: Int) {
+    /// Takes the rows between the first `keep` and the last `keepEnd`, which are as before. The first of them may only
+    /// grow, and is not among the `new` ones then.
+    func apply(_ new: [ChatRow], keep: Int, grows: Growth? = nil, keepEnd: Int = 0) {
         let keep = min(keep, rows.count)
+        let end = max(rows.count - keepEnd, keep)
+        var new = new
+        if let grows, keep < end, case let .assistant(id, text, _) = rows[keep].row {
+            new.insert(.assistant(id: id, text: text + grows.text, streaming: grows.streaming), at: 0)
+        }
         var shared = 0
-        for (model, row) in zip(rows[keep...], new) {
+        for (model, row) in zip(rows[keep ..< end], new) {
             guard model.id == row.id else { break }
             if model.row != row { model.row = row }
             shared += 1
         }
-        if rows.count != keep + shared || new.count != shared {
-            rows = Array(rows.prefix(keep + shared)) + new.dropFirst(shared).map(RowModel.init)
+        if end != keep + shared || new.count != shared {
+            rows = Array(rows.prefix(keep + shared)) + new.dropFirst(shared).map(RowModel.init) + rows[end...]
             let user = rows.last(where: \.isUser)?.id
             if user != lastUser { lastUser = user }
             if let end = upper, end >= rows.count { upper = nil; anchor.whole = nil }

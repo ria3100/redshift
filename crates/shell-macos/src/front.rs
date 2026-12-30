@@ -5,30 +5,44 @@
 //! What the app does for the controller outside of its window's views: dialogs, the browser, the
 //! Finder and the Dock.
 
-use std::path::Path;
+use std::cell::RefCell;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSModalResponseOK, NSOpenPanel, NSRequestUserAttentionType, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSString, NSURL};
-use redshift_host::controller::question::{Answer, Question, answered, may_open};
-use redshift_host::controller::screen::ScreenId;
 use redshift_host::macos::after;
+use redshift_host::message::{Answer, FromScreen, Question};
 use redshift_host::tr;
 
 use crate::cocoa::{ask_time, choose, confirm, tell};
+use crate::{app, link};
 
-/// Opens a dialog in a turn of the run loop of its own: what others report still arrives while it
-/// is open.
-pub(crate) fn ask(at: ScreenId, id: String, question: Question) {
+thread_local! {
+    /// The ID of the question whose dialog opens or is open.
+    static ASKED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Opens a dialog in a turn of the run loop of its own: what the host sends still arrives while it
+/// is open, and that can be the same question again.
+pub(crate) fn ask(id: String, question: Question) {
+    if ASKED.with_borrow(|asked| asked.as_ref() == Some(&id)) {
+        return;
+    }
+    ASKED.set(Some(id.clone()));
     after(0.0, move || {
-        if let Some(mtm) = MainThreadMarker::new()
-            && may_open(at, &id)
-        {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let message = if app::is_quitting() {
+            FromScreen::Unasked(id)
+        } else {
             let answer = answer_to(mtm, &question);
-            answered(at, &id, answer);
-        }
+            FromScreen::Answered { id, answer }
+        };
+        ASKED.take();
+        link::send(message);
     });
 }
 
@@ -100,8 +114,8 @@ pub(crate) fn open_url(url: &str) {
     }
 }
 
-pub(crate) fn reveal(path: &Path) {
-    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+pub(crate) fn reveal(path: &str) {
+    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
     NSWorkspace::sharedWorkspace()
         .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
 }
