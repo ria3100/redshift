@@ -19,6 +19,8 @@ use redshift_core::workspace::Mode;
 
 use crate::gate;
 use crate::macos::after;
+use crate::macos::process::own_program;
+use crate::message::PROTOCOL;
 use crate::places::resolve;
 use crate::process::{Process, Report, Spawn};
 use crate::relay::{self, Door};
@@ -56,7 +58,8 @@ pub(crate) fn host(folder: &Path) -> std::io::Result<Host> {
     let (gate, gate_files) = gate::place();
     Ok(Host {
         folder: folder.to_path_buf(),
-        executable: std::env::current_exe()?,
+        executable: own_program()?.to_path_buf(),
+        protocol: PROTOCOL,
         socket: relay::place(),
         gate,
         gate_files,

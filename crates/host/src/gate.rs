@@ -11,6 +11,7 @@
 //! is written for each start, with the place that the program has then, and cannot be written to.
 //! An agent that runs commands could still change that, as it could change the files themselves.
 
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -22,8 +23,10 @@ use std::time::Duration;
 use redshift_agent::{Edits, Gate};
 
 use crate::leftovers;
+use crate::macos::code::Token;
+use crate::macos::process::own_program;
 use crate::macos::process::peer;
-use crate::relay::new_folder;
+use crate::relay::{check_protocol, new_folder};
 
 /// For either side to say its part.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -78,11 +81,11 @@ impl Attended {
         }
         attended.write(&gate.text)?;
         let listener = UnixListener::bind(&attended.socket)?;
-        let own = std::env::current_exe()?.canonicalize()?;
+        let own = own_program()?;
         let state = attended.state.clone();
         std::thread::Builder::new()
             .name("agent-edits".into())
-            .spawn(move || attend(&listener, &state, &own, &gate))?;
+            .spawn(move || attend(&listener, &state, own, &gate))?;
         Ok(attended)
     }
 
@@ -172,8 +175,8 @@ fn reply<'a>(mut stream: &UnixStream, answer: impl FnOnce() -> &'a str) -> std::
 
 /// What this program does for the agent: it says the app's answer. Without one it says nothing and
 /// returns `false`.
-pub fn ask(socket: &Path) -> bool {
-    match answer(socket) {
+pub fn ask(socket: &Path, protocol: Option<&OsStr>) -> bool {
+    match check_protocol(protocol).and_then(|()| answer(socket)) {
         Ok(answer) => std::io::stdout().write_all(answer.as_bytes()).is_ok(),
         Err(error) => {
             eprintln!("redshift: the app did not answer: {error}");
@@ -185,8 +188,11 @@ pub fn ask(socket: &Path) -> bool {
 /// A whole line.
 fn answer(socket: &Path) -> std::io::Result<String> {
     let mut stream = UnixStream::connect(socket)?;
-    let own = std::env::current_exe()?.canonicalize()?;
-    if !peer(&stream).is_some_and(|peer| leftovers::is_program(peer, &own)) {
+    let own = own_program()?;
+    // The app may have been replaced since the host was started: then its program is elsewhere.
+    let is_app = peer(&stream).is_some_and(|peer| leftovers::is_program(peer, own))
+        || Token::of(&stream).is_some_and(Token::is_same_program);
+    if !is_app {
         return Err(std::io::Error::other("it is not the app"));
     }
     stream.set_read_timeout(Some(PATIENCE))?;

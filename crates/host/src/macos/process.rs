@@ -8,7 +8,9 @@ use std::ffi::OsString;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 /// Processes that are listed at most.
 pub(crate) const MAX_CHILDREN: usize = 1000;
@@ -43,6 +45,17 @@ pub(crate) fn info(pid: i32) -> Option<Info> {
     })
 }
 
+/// Where this program was when it was asked first, which the host does at its start.
+pub(crate) fn own_program() -> std::io::Result<&'static Path> {
+    static OWN: OnceLock<PathBuf> = OnceLock::new();
+    if OWN.get().is_none() {
+        let _ = OWN.set(std::env::current_exe()?.canonicalize()?);
+    }
+    OWN.get()
+        .map(PathBuf::as_path)
+        .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+}
+
 /// The file that it runs.
 pub(crate) fn program(pid: i32) -> Option<PathBuf> {
     let size = u32::try_from(libc::PROC_PIDPATHINFO_MAXSIZE).ok()?;
@@ -51,6 +64,52 @@ pub(crate) fn program(pid: i32) -> Option<PathBuf> {
     let length = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), size) };
     path.truncate(usize::try_from(length).ok().filter(|length| *length > 0)?);
     Some(OsString::from_vec(path).into())
+}
+
+/// Whether a process of the user was started with one of `arguments`. `None` if that is not known.
+/// They are looked for in all that it was given, as whoever starts it can give it empty ones.
+pub(crate) fn has_argument(pid: i32, arguments: &[&str]) -> Option<bool> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 0_usize;
+    let mut read = |buffer: *mut libc::c_void, size: &mut usize| {
+        // SAFETY: The name has three parts. `buffer` is null, to ask for the size, or has it.
+        let result =
+            unsafe { libc::sysctl(name.as_mut_ptr(), 3, buffer, size, std::ptr::null_mut(), 0) };
+        result == 0
+    };
+    if !read(std::ptr::null_mut(), &mut size) {
+        return None;
+    }
+    let mut bytes = vec![0_u8; size];
+    if !read(bytes.as_mut_ptr().cast(), &mut size) {
+        return None;
+    }
+    // How many there are comes first, then all of them with a zero after each.
+    let given = bytes.get(size_of::<libc::c_int>()..size)?;
+    let mut given = given.split(|byte| *byte == 0);
+    Some(given.any(|one| arguments.iter().any(|other| other.as_bytes() == one)))
+}
+
+/// Closes the standard streams that are sockets. What this process writes to one would count as
+/// said by it, also after a process that shares the socket has written there.
+pub fn leave_sockets() {
+    let Ok(null) = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/null")
+    else {
+        return;
+    };
+    for stream in 0..=2 {
+        // SAFETY: Any bytes are a valid `stat`, and it is written to.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `stat` can be written to; a stream that is closed is an error.
+        let is_open = unsafe { libc::fstat(stream, &raw mut stat) } == 0;
+        if is_open && stat.st_mode & libc::S_IFMT == libc::S_IFSOCK {
+            // SAFETY: Both are descriptors of this process.
+            unsafe { libc::dup2(null.as_raw_fd(), stream) };
+        }
+    }
 }
 
 pub(crate) fn children(pid: i32) -> Vec<i32> {
@@ -103,4 +162,40 @@ pub(crate) fn peer(stream: &UnixStream) -> Option<i32> {
         )
     };
     (result == 0 && pid > 0).then_some(pid)
+}
+
+/// The session of processes that it is in; those that a process starts stay in its own, whoever
+/// their parent is later.
+pub(crate) fn session(pid: i32) -> Option<i32> {
+    // SAFETY: It has no preconditions.
+    let session = unsafe { libc::getsid(pid) };
+    (session > 0).then_some(session)
+}
+
+/// Runs `act` on a thread when this process is asked to end, instead of ending it. What it starts
+/// is not concerned.
+pub(crate) fn when_asked_to_end(act: impl Fn() + Send + 'static) -> std::io::Result<()> {
+    static ASKED: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn ask(_: libc::c_int) {
+        // SAFETY: `write` may be called in a signal handler; the byte is readable.
+        unsafe { libc::write(ASKED.load(Ordering::Relaxed), [0_u8].as_ptr().cast(), 1) };
+    }
+    let (mut asked, ask_end) = std::io::pipe()?;
+    ASKED.store(
+        std::os::fd::IntoRawFd::into_raw_fd(ask_end),
+        Ordering::Relaxed,
+    );
+    std::thread::Builder::new()
+        .name("asked-to-end".into())
+        .spawn(move || {
+            while std::io::Read::read_exact(&mut asked, &mut [0]).is_ok() {
+                act();
+            }
+        })?;
+    // SAFETY: The handler only does what may be done in one.
+    let before = unsafe { libc::signal(libc::SIGTERM, ask as *const () as libc::sighandler_t) };
+    if before == libc::SIG_ERR {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }

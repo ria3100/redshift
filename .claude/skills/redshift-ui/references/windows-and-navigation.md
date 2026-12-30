@@ -15,6 +15,14 @@
   and close it. In a bar below 640pt the button for the output is in the run menu instead. What a bot was asked has no
   button there: its row in the chat opens it.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
+- Without the host (`Connection.swift`), what shows is dimmed and disabled after half a second (`.needsHost()`), and a line
+  above the field says that it connects again. The field stays as it is, but does not send. Text that may have been sent
+  is back in its field, with a line that says so until it is closed or something is sent. In a panel only the content is
+  dimmed, not its background, so that all panels stay alike.
+- Another build of Redshift that still has the data is named with the place of its app. Ending it is never the default,
+  and is asked for once more with the number of agents that it stops.
+- An update waits for work to end unless the user chooses “now”; “when done” is the default. Commands that would never
+  end are named before they are stopped.
 
 ## 2. Sidebar (`Sidebar.swift`)
 

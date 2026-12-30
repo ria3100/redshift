@@ -141,7 +141,7 @@ struct ErrandsScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
+            topBar.needsHost()
             VStack(spacing: 0) {
                 if let errand = model.shown, let session = model.snapshot.session {
                     status(of: errand)
@@ -150,6 +150,7 @@ struct ErrandsScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .needsHost()
             .panel()
             .padding([.trailing, .bottom], Spacing.standard)
         }

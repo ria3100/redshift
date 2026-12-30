@@ -6,6 +6,7 @@
 //! program again, which carries the messages between the agent and a socket of the app. The app
 //! takes only the program that its own agent started.
 
+use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -17,7 +18,8 @@ use redshift_core::id::new_id;
 
 use crate::leftovers;
 use crate::macos::on_main;
-use crate::macos::process::peer;
+use crate::macos::process::{own_program, peer};
+use crate::message::PROTOCOL;
 use crate::process::Report;
 
 /// Characters of an ID in the folder's name: a socket's path has room for about 100.
@@ -70,8 +72,8 @@ impl Door {
         std::thread::Builder::new()
             .name("agent-tools".into())
             .spawn(move || {
-                let own = std::env::current_exe().and_then(|path| path.canonicalize());
-                let Some(stream) = own.ok().and_then(|own| self.admit(agent, &own, &ended)) else {
+                let own = own_program().ok();
+                let Some(stream) = own.and_then(|own| self.admit(agent, own, &ended)) else {
                     return;
                 };
                 carry_in(stream, &report);
@@ -123,9 +125,23 @@ fn carry_in(stream: UnixStream, report: &(impl Fn(Report) + Clone + Send + 'stat
     }
 }
 
+/// The program of the app can be replaced while the host runs. What that starts then is the new
+/// one, and may not say the same.
+pub(crate) fn check_protocol(theirs: Option<&OsStr>) -> std::io::Result<()> {
+    if theirs.is_some_and(|theirs| *theirs == *PROTOCOL.to_string()) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("the app is of another version"))
+    }
+}
+
 /// What this program does as a relay, until the agent or the app lets go of it. Nothing of the app
 /// is touched.
-pub fn carry(socket: &Path) {
+pub fn carry(socket: &Path, protocol: Option<&OsStr>) {
+    if let Err(error) = check_protocol(protocol) {
+        eprintln!("redshift: the relay cannot be used: {error}");
+        return;
+    }
     let Ok(app) = UnixStream::connect(socket) else {
         eprintln!("redshift: the app does not listen");
         return;
@@ -158,6 +174,14 @@ fn copy_lines(from: impl std::io::BufRead, mut to: impl Write) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_of_another_version_is_told_by_its_number() {
+        let own = PROTOCOL.to_string();
+        assert!(check_protocol(Some(own.as_ref())).is_ok());
+        assert!(check_protocol(Some("0".as_ref())).is_err());
+        assert!(check_protocol(None).is_err());
+    }
 
     #[test]
     fn a_stranger_is_not_let_in() {

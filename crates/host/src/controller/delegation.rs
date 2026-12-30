@@ -637,8 +637,10 @@ mod tests {
             outcome: Some(Outcome::Done),
         });
         assert_eq!(live.next(), Next::Report);
+        assert!(live.works_alone(), "the agent is about to hear of it");
         live.request.halt();
         assert_eq!(live.next(), Next::Over);
+        assert!(!live.works_alone());
     }
 
     #[test]

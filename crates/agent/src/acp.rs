@@ -356,7 +356,7 @@ impl Acp {
             params["mcpServers"] = json!([{
                 "name": server.name,
                 "command": self.host.executable,
-                "args": [RELAY_ARGUMENT, self.host.socket],
+                "args": [RELAY_ARGUMENT, self.host.socket, self.host.protocol.to_string()],
                 "env": [],
             }]);
         }

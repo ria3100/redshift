@@ -5,7 +5,8 @@
 //! Where data is saved.
 //!
 //! Launching with `REDSHIFT_TEMPORARY_PROFILE` set, or a test build (`scripts/bundle.sh --test`),
-//! uses a new folder that is removed at quit, apart from the installed app's data.
+//! uses a new folder that is removed at quit, apart from the installed app's data. The app names it to
+//! its host in the same variable.
 //! `REDSHIFT_DATA=<folder>` uses that folder and keeps it (for development).
 
 use std::path::PathBuf;
@@ -23,12 +24,17 @@ const BOTS_ROOT: &str = ".redshift/bots";
 const TEST_BUNDLE_SUFFIX: &str = ".test";
 
 const FOLDER_VARIABLE: &str = "REDSHIFT_DATA";
+const TEMPORARY_VARIABLE: &str = "REDSHIFT_TEMPORARY_PROFILE";
 
 static TEMPORARY: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+    let named = std::env::var_os(TEMPORARY_VARIABLE).map(PathBuf::from);
+    if let Some(named) = named.filter(|named| named.is_absolute()) {
+        return Some(named);
+    }
     let test_build = macos::bundle_id().is_some_and(|id| id.ends_with(TEST_BUNDLE_SUFFIX));
-    (cfg!(test) || test_build || std::env::var_os("REDSHIFT_TEMPORARY_PROFILE").is_some()).then(
-        || std::env::temp_dir().join(format!("redshift-profile-{}", redshift_core::id::new_id())),
-    )
+    (cfg!(test) || test_build || std::env::var_os(TEMPORARY_VARIABLE).is_some()).then(|| {
+        std::env::temp_dir().join(format!("redshift-profile-{}", redshift_core::id::new_id()))
+    })
 });
 
 /// The folder used in place of the user's own, if any.
@@ -41,6 +47,12 @@ fn other_folder() -> Option<PathBuf> {
 /// Holds all that is saved besides worktrees and bots.
 pub(crate) fn data() -> PathBuf {
     other_folder().unwrap_or_else(|| home().join(macos::APP_DATA).join("redshift"))
+}
+
+/// Whether this is the data that every Redshift of the user has.
+#[must_use]
+pub fn is_usual() -> bool {
+    other_folder().is_none()
 }
 
 pub(crate) fn store() -> Store {
@@ -58,6 +70,11 @@ pub(crate) fn worktrees() -> PathBuf {
 /// Holds the user's own bots and what all bots remember.
 pub(crate) fn bots() -> PathBuf {
     other_folder().map_or_else(|| home().join(BOTS_ROOT), |folder| folder.join("bots"))
+}
+
+/// What a process with the same data has to be told.
+pub(crate) fn environment() -> Option<(&'static str, PathBuf)> {
+    Some((TEMPORARY_VARIABLE, TEMPORARY.clone()?))
 }
 
 pub(crate) fn discard_temporary() {

@@ -160,9 +160,10 @@ struct OutputScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
+            topBar.needsHost()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .needsHost()
                 .panel()
                 .padding([.trailing, .bottom], Spacing.standard)
         }

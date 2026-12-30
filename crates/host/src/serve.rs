@@ -2,30 +2,53 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Lets screens in and passes on what they and the controller have for each other.
+//! The host as a process of its own: it lets the screen in and passes on what that and the
+//! controller have for each other. It outlives an app that crashed, for as long as an agent works.
 
 use std::cell::{Cell, RefCell};
 use std::io::Result;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use redshift_core::id::new_id;
+use redshift_core::launched::Launched;
+
+use crate::HOST_ARGUMENT;
+use crate::contract::Action;
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
 use crate::envelope::{FROM_SCREEN, TO_SCREEN};
+use crate::leftovers::identity;
 use crate::link::{Heard, Link};
-use crate::macos::{after, soon};
+use crate::macos::code::Token;
+use crate::macos::process::{info, own_program, when_asked_to_end};
+use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, ToScreen};
 use crate::profile;
-use crate::socket::{self, Door};
+use crate::socket::{self, Door, Lock};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
 const PAUSE: Duration = Duration::from_secs(1);
+/// Seconds that the host waits for a screen to come back, and between looks whether it can end then.
+const ALONE: f64 = 60.0;
+const ALONE_POLL: f64 = 5.0;
+/// For a screen to take the last message.
+const PARTING: Duration = Duration::from_secs(2);
+/// Seconds between looks whether text of the user is saved.
+const SAVED_POLL: f64 = 0.1;
 
 /// One that connected.
 struct Guest {
     id: u64,
+    /// Its process.
+    pid: i32,
+    /// Shows that it hears.
+    key: String,
     link: Link<ToScreen>,
     /// Once it said hello.
     screen: Option<ScreenId>,
@@ -35,24 +58,81 @@ thread_local! {
     static GUESTS: RefCell<Vec<Guest>> = const { RefCell::new(Vec::new()) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
     static DOOR: RefCell<Option<Door>> = const { RefCell::new(None) };
+    /// How often the host began to wait for a screen.
+    static WAITS: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Loads what was saved and listens for screens, on the main thread's run loop.
+/// Starts the host apart from this process, so that it does not end with it.
 ///
 /// # Errors
 ///
-/// There is no place for the socket.
-pub fn start() -> Result<()> {
+/// It cannot be started.
+pub fn launch() -> Result<Child> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .arg(HOST_ARGUMENT)
+        // Such as the languages.
+        .args(std::env::args_os().skip(1))
+        .envs(profile::environment())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    // SAFETY: `setsid` may be called between `fork` and `exec`.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command.spawn()
+}
+
+/// What this program does as the host, on the main thread, until its work ends. Returns if there is
+/// one for the data already.
+///
+/// # Errors
+///
+/// There is no place for the lock or the socket.
+pub fn run() -> Result<()> {
+    let data = profile::data();
+    // Before anything of the data is read, and before agents that were left are ended.
+    let Some(_lock) = Lock::take(&data)? else {
+        return Ok(());
+    };
+    when_asked_to_end(|| soon(end))?;
+    own_program()?;
     controller::load(carry_out);
-    let (door, listener) = Door::open(&profile::data())?;
+    listen(&data)?;
+    await_screen();
+    run_main_loop()
+}
+
+/// How many agents a host that cannot be asked has started, whether they work or not.
+#[must_use]
+pub fn running_agents() -> usize {
+    let agents = profile::store().load_agents().ok().flatten();
+    let is_there = |agent: &Launched| identity(agent.pid).as_ref() == Some(&agent.identity);
+    agents.map_or(0, |agents| {
+        agents.iter().filter(|agent| is_there(agent)).count()
+    })
+}
+
+fn listen(data: &Path) -> Result<()> {
+    let (door, listener) = Door::open(data)?;
     DOOR.set(Some(door));
     std::thread::Builder::new()
         .name("screens".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) if socket::is_own(&stream) => soon(move || let_in(&stream)),
-                    Ok(_) => eprintln!("redshift: refused a process that is not a screen"),
+                    Ok(stream) => {
+                        if let Some(token) = socket::admit(&stream) {
+                            soon(move || let_in(&stream, token));
+                        } else {
+                            eprintln!("redshift: refused a process that is not a screen");
+                        }
+                    }
                     Err(error) => {
                         eprintln!("redshift: could not let a screen in: {error}");
                         // It may be that too many files are open.
@@ -64,9 +144,44 @@ pub fn start() -> Result<()> {
     Ok(())
 }
 
-fn let_in(stream: &UnixStream) {
+/// Ends all if no screen comes, once no agent works.
+fn await_screen() {
+    let wait = WAITS.get() + 1;
+    WAITS.set(wait);
+    after(ALONE, move || end_when_idle(wait));
+}
+
+fn end_when_idle(wait: u64) {
+    if WAITS.get() != wait || has_screen() {
+        return;
+    }
+    if controller::works_alone() {
+        after(ALONE_POLL, move || end_when_idle(wait));
+    } else {
+        end();
+    }
+}
+
+fn has_screen() -> bool {
+    GUESTS.with_borrow(|guests| guests.iter().any(|guest| guest.screen.is_some()))
+}
+
+/// Ends the work, saves everything, and ends this process.
+fn end() {
+    controller::shut_down();
+    drop(DOOR.take());
+    carry_out(ScreenId::WINDOW, ToScreen::Ended);
+    for guest in GUESTS.take() {
+        guest.link.finish(PARTING);
+    }
+    std::process::exit(0);
+}
+
+fn let_in(stream: &UnixStream, token: Token) {
     let id = NEXT.replace(NEXT.get() + 1);
-    let link = Link::new(stream, (TO_SCREEN, FROM_SCREEN), move |what| {
+    // The other end can be handed to another process, or that can run another program.
+    let trusts = move |stream: &UnixStream| Token::of(stream) == Some(token);
+    let link = Link::new(stream, (TO_SCREEN, FROM_SCREEN), trusts, move |what| {
         soon(move || {
             // Else it would end the program, as this runs in a block of the system's.
             if catch_unwind(AssertUnwindSafe(|| hear(id, what))).is_err() {
@@ -76,8 +191,16 @@ fn let_in(stream: &UnixStream) {
     });
     match link {
         Ok(link) => {
-            let screen = None;
-            GUESTS.with_borrow_mut(|guests| guests.push(Guest { id, link, screen }));
+            let key = new_id();
+            link.send(ToScreen::Greet { key: key.clone() });
+            let guest = Guest {
+                id,
+                pid: token.pid(),
+                key,
+                link,
+                screen: None,
+            };
+            GUESTS.with_borrow_mut(|guests| guests.push(guest));
         }
         Err(error) => eprintln!("redshift: could not let a screen in: {error}"),
     }
@@ -102,9 +225,12 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         (
             _,
             Heard::Message(FromScreen::Hello {
-                protocol, language, ..
+                protocol,
+                language,
+                key,
+                ..
             }),
-        ) => welcome(guest, protocol, &language),
+        ) if has_key(guest, &key) => welcome(guest, protocol, &language),
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.
         (Some(at), Heard::Unreadable | Heard::Unsent) => controller::lost(at),
@@ -112,24 +238,50 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
             forget(guest);
             if let Some(at) = screen {
                 controller::close_screen(at);
+                await_screen();
             }
         }
         (None, _) => {}
     }
 }
 
+fn has_key(guest: u64, key: &str) -> bool {
+    GUESTS.with_borrow(|guests| {
+        let guest = guests.iter().find(|other| other.id == guest);
+        guest.is_some_and(|guest| guest.key == key)
+    })
+}
+
 fn welcome(guest: u64, protocol: u32, language: &str) {
     let at = ScreenId::WINDOW;
+    let working = controller::working();
     let is_there = GUESTS.with_borrow_mut(|guests| {
-        if protocol == PROTOCOL {
-            guests.retain(|other| other.id == guest || other.screen != Some(at));
-        }
+        let own = guests.iter().find(|other| other.id == guest)?.pid;
+        // One that connects again, or that ended, may not have been heard of yet.
+        guests.retain(|other| {
+            other.id == guest
+                || other.screen != Some(at)
+                || (other.pid != own && info(other.pid).is_some())
+        });
+        let first = guests.iter().find(|other| other.screen == Some(at));
+        let first = first.filter(|_| protocol == PROTOCOL).map(|first| {
+            first.link.send(ToScreen::ComeForward);
+            first.pid
+        });
         let own = guests.iter_mut().find(|other| other.id == guest)?;
         own.link.send(ToScreen::Welcome {
             protocol: PROTOCOL,
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            working,
         });
-        own.screen = (protocol == PROTOCOL).then_some(at);
+        if protocol != PROTOCOL {
+            return None;
+        }
+        if let Some(app) = first {
+            own.link.send(ToScreen::Taken { app });
+            return None;
+        }
+        own.screen = Some(at);
         own.screen
     });
     if is_there.is_some() {
@@ -143,12 +295,22 @@ fn take(at: ScreenId, message: FromScreen) {
     match message {
         // Heard before.
         FromScreen::Hello { .. } => {}
-        FromScreen::Act(action) => controller::perform(at, *action),
+        FromScreen::Act { action, number } => {
+            let session = match &*action {
+                Action::Send { session, .. } | Action::Queue { session, .. } => session.clone(),
+                _ => String::new(),
+            };
+            controller::perform(at, *action);
+            if let Some(number) = number {
+                tell_once_saved(at, number, session);
+            }
+        }
         FromScreen::Seen(sight) => attention::seen(at, sight),
         FromScreen::Activated => controller::activated(),
         FromScreen::CameForward => controller::window_came_forward(),
         FromScreen::SidebarShown(shown) => controller::set_sidebar_shown(at, shown),
         FromScreen::PanelShown(panel) => controller::set_panel(at, panel),
+        FromScreen::SettingsShown => controller::show_settings(at),
         FromScreen::OpenNotified(id) => controller::open_notified(at, id),
         FromScreen::Answered { id, answer } => question::answered(at, &id, answer),
         FromScreen::Unasked(id) => question::unasked(at, &id),
@@ -156,11 +318,16 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack(number) => controller::shown(at, number),
         FromScreen::Lost => controller::lost(at),
-        FromScreen::Bye => {
-            controller::shut_down();
-            drop(DOOR.take());
-            carry_out(at, ToScreen::Ended);
-        }
+        FromScreen::Bye => end(),
+    }
+}
+
+/// A message can wait for a file that is read, or for the user to agree to a bot.
+fn tell_once_saved(at: ScreenId, number: u64, session: String) {
+    if controller::holds_text(&session) {
+        after(SAVED_POLL, move || tell_once_saved(at, number, session));
+    } else {
+        carry_out(at, ToScreen::Took(number));
     }
 }
 

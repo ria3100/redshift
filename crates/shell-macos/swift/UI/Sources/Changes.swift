@@ -21,6 +21,8 @@ struct CommentDraft: Equatable {
     var text = ""
     /// Tells one begun again on the same line apart.
     var attempt = 0
+    /// It may have been saved.
+    var isUnsure = false
 
     func covers(_ line: LineItem) -> Bool {
         guard line.side == side, let number = line.number else { return false }
@@ -86,6 +88,15 @@ final class ChangesModel {
             spot = nil
         }
         snapshot = new
+        arrange()
+    }
+
+    /// Opens `comment` again, after what has been written since.
+    fileprivate func giveBack(_ comment: CommentDraft, in session: String) {
+        var back = drafts[session] ?? comment
+        if drafts[session] != nil { back.text += "\n\n" + comment.text }
+        back.isUnsure = true
+        drafts[session] = back
         arrange()
     }
 
@@ -263,9 +274,10 @@ struct ChangesScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
+            topBar.needsHost()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .needsHost()
                 .panel()
                 .padding([.trailing, .bottom], Spacing.standard)
         }
@@ -673,6 +685,11 @@ private struct CommentEditor: View {
                     focus: "\(draft.path)/\(draft.anchor)/\(draft.comment ?? "")/\(draft.attempt)",
                     onSubmit: save
                 )
+                if draft.isUnsure {
+                    Label(L10n.hostUnsureComment, systemImage: "questionmark.circle")
+                        .textRole(.caption)
+                        .foregroundStyle(ColorRole.secondaryText)
+                }
                 HStack(spacing: Spacing.standard) {
                     Spacer(minLength: 0)
                     Button(L10n.dialogCancel) { model.endDraft() }
@@ -680,7 +697,7 @@ private struct CommentEditor: View {
                         .keyboardShortcut(.cancelAction)
                     Button(draft.comment == nil ? L10n.changesCommentAdd : L10n.botsEditorSave, action: save)
                         .buttonStyle(.primary)
-                        .disabled(isBlank)
+                        .disabled(isBlank || !Connection.shared.isOpen)
                 }
             }
             .padding(Spacing.medium)
@@ -693,7 +710,7 @@ private struct CommentEditor: View {
     }
 
     private func save() {
-        guard !isBlank, let draft = model.draft, let session = model.snapshot.session else { return }
+        guard !isBlank, Connection.shared.isOpen, let draft = model.draft, let session = model.snapshot.session else { return }
         rust.send(.saveComment(
             session: session, id: draft.comment, path: draft.path, side: draft.side,
             first: draft.first, last: draft.last, text: draft.text
@@ -714,4 +731,12 @@ public func redshiftUIChangesView(_ view: UInt64, _ json: UnsafePointer<UInt8>?,
         return true
     }, content: { ChangesScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
+}
+
+/// Opens the comment of a JSON `Action.saveComment` again in the changes panel `host` is.
+@_cdecl("redshift_ui_give_back_comment")
+public func redshiftUIGiveBackComment(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
+    guard case let .saveComment(session, id, path, side, first, last, text) = decode(Action.self, json, len) else { return }
+    let comment = CommentDraft(comment: id, path: path, side: side, anchor: first, first: first, last: last, text: text)
+    model(ChangesModel.self, of: host)?.giveBack(comment, in: session)
 }

@@ -5,21 +5,27 @@
 //! What the app does for the controller outside of its window's views: dialogs, the browser, the
 //! Finder and the Dock.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSModalResponseOK, NSOpenPanel, NSRequestUserAttentionType, NSWorkspace,
+    NSApplication, NSApplicationActivationOptions, NSModalResponseOK, NSOpenPanel,
+    NSRequestUserAttentionType, NSRunningApplication, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSString, NSURL};
 use redshift_host::macos::after;
-use redshift_host::message::{Answer, FromScreen, Question};
-use redshift_host::tr;
+use redshift_host::message::{Answer, Choice, FromScreen, Question};
+use redshift_host::{profile, tr};
 
 use crate::cocoa::{ask_time, choose, confirm, tell};
+use crate::link::{Agents, Other, Trouble};
 use crate::{app, link};
 
+/// Seconds that another app has to end by itself.
+const OLDER_WAIT: f64 = 5.0;
+
 thread_local! {
+    static IS_WATCHED: Cell<bool> = const { Cell::new(false) };
     /// The ID of the question whose dialog opens or is open.
     static ASKED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -44,6 +50,93 @@ pub(crate) fn ask(id: String, question: Question) {
         ASKED.take();
         link::send(message);
     });
+}
+
+/// Asks whether to try again without a connection. Else the app quits: it has nothing to show.
+pub(crate) fn explain(trouble: Trouble) {
+    after(0.0, move || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let message = match trouble {
+            Trouble::NoHost => tr!("host-missing-message"),
+            Trouble::Stranger => tr!("host-stranger-message"),
+            Trouble::Other(other) => return offer_to_replace(mtm, other),
+        };
+        let choices = [tr!("host-retry"), tr!("dialog-quit-button")].map(Choice::Safe);
+        if !app::is_ending() && choose(mtm, &tr!("host-missing-title"), &message, "", &choices) == 0
+        {
+            link::connect();
+        } else {
+            app::quit_without_host();
+        }
+    });
+}
+
+/// Another host has the data. It may be at work, so it is only ended if the user says so twice.
+fn offer_to_replace(mtm: MainThreadMarker, other: Other) {
+    if app::is_ending() {
+        return app::quit_without_host();
+    }
+    // The app that it is from.
+    let program = other.host.program();
+    let bundle = program.ancestors().find(|folder| {
+        let extension = folder.extension();
+        extension.is_some_and(|extension| extension == "app")
+    });
+    let program = bundle.unwrap_or(program).display().to_string();
+    let message = tr!("host-other-message", program = program);
+    let choices = [
+        Choice::Safe(tr!("host-retry")),
+        Choice::Destructive(tr!("host-other-end")),
+        Choice::Safe(tr!("dialog-quit-button")),
+    ];
+    match choose(mtm, &tr!("host-other-title"), &message, "", &choices) {
+        0 => link::connect(),
+        1 => {
+            let message = match other.agents {
+                Agents::Working(0) | Agents::Running(0) => tr!("host-other-idle"),
+                Agents::Working(count) => tr!("host-other-working", count = count),
+                Agents::Running(count) => tr!("host-other-running", count = count),
+            };
+            let button = tr!("host-other-end-button");
+            if confirm(mtm, &tr!("host-other-end-title"), &message, &button) {
+                link::replace(other.host);
+            } else {
+                explain(Trouble::Other(other));
+            }
+        }
+        _ => app::quit_without_host(),
+    }
+}
+
+/// Tells the user once if an app without a host has the same data: it does not know of the lock, and
+/// both would write. Ending it is up to them.
+pub(crate) fn watch_for_older() {
+    if !profile::is_usual() || IS_WATCHED.replace(true) {
+        return;
+    }
+    // One that is opened at the same time finds this one and ends.
+    after(OLDER_WAIT, || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Some(id) = NSBundle::mainBundle().bundleIdentifier() else {
+            return;
+        };
+        let own = NSRunningApplication::currentApplication().processIdentifier();
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+        if apps.iter().any(|app| app.processIdentifier() != own) {
+            tell(mtm, &tr!("host-older-title"), &tr!("host-older-message"));
+        }
+    });
+}
+
+/// Another app shows the same data already. The user may have meant that.
+pub(crate) fn bring_forward(pid: i32) {
+    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+        app.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
 }
 
 fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {

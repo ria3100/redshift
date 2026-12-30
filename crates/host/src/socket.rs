@@ -2,19 +2,36 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Where the host listens for screens. Only this program itself gets in: an agent runs as the same
-//! user, and could otherwise approve what it asks for.
+//! Where the host listens for screens, and that there is one host for the data. Only this program
+//! gets in, and not from below the host: an agent runs as the same user, and could otherwise
+//! approve what it asks for.
 
+use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Result};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use crate::macos::process::{own_user, peer, peer_user};
+use redshift_core::launched::Known;
+
+use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
+
+use crate::HOST_ARGUMENT;
+use crate::leftovers::{identity, kill};
+use crate::macos::code::Token;
+use crate::macos::process::{has_argument, info, own_user, peer_user, session};
 use crate::macos::sha256;
 use crate::profile;
 
 const NAME: &str = "host.sock";
+const LOCK: &str = "host.lock";
+const LOCK_PATIENCE: Duration = Duration::from_secs(5);
+const LOCK_POLL: Duration = Duration::from_millis(20);
+/// Processes above another one that are looked at.
+const MOST_ABOVE: usize = 100;
 /// Characters of a hash that tells the folders of different data apart.
 const HASH_LENGTH: usize = 16;
 
@@ -51,13 +68,15 @@ impl Drop for Door {
     }
 }
 
+fn make_folder(folder: &Path) -> Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(folder)
+}
+
 fn listen(path: &Path) -> Result<UnixListener> {
     SocketAddr::from_pathname(path)?;
     if let Some(folder) = path.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
+        make_folder(folder)?;
         if !is_private(folder)? {
             return Err(Error::from(ErrorKind::PermissionDenied));
         }
@@ -77,35 +96,181 @@ fn is_private(folder: &Path) -> Result<bool> {
     Ok(folder.is_dir() && folder.uid() == own_user() && folder.mode() & 0o777 == 0o700)
 }
 
+/// Held as long as this process is the host of the data. The system lets go of it when the process
+/// ends in whatever way.
+pub(crate) struct Lock {
+    _file: File,
+}
+
+impl Lock {
+    /// Waits for a host that is about to end. `None` if there is another one.
+    pub(crate) fn take(data: &Path) -> Result<Option<Self>> {
+        Self::take_within(data, LOCK_PATIENCE)
+    }
+
+    fn take_within(data: &Path, patience: Duration) -> Result<Option<Self>> {
+        make_folder(data)?;
+        // Closed in what this process starts, as it would hold the lock too.
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(data.join(LOCK))?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(Self { _file: file })),
+                Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    }
+}
+
+/// A host that this process is not.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer(Known);
+
+impl Peer {
+    fn new(pid: i32) -> Option<Self> {
+        let identity = identity(pid)?;
+        Some(Self(Known { pid, identity }))
+    }
+
+    /// Whether it still runs; another process with its ID is not taken for it.
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        info(self.0.pid).is_some_and(|info| info.started == self.0.identity.started)
+    }
+
+    #[must_use]
+    pub fn program(&self) -> &Path {
+        &self.0.identity.program
+    }
+
+    /// Has it end its work and itself, if it is still the same.
+    pub fn end(&self) {
+        self.signal(libc::SIGTERM);
+    }
+
+    /// Ends it at once, if it is still the same.
+    pub fn kill(&self) {
+        self.signal(libc::SIGKILL);
+    }
+
+    fn signal(&self, signal: i32) {
+        if identity(self.0.pid).as_ref() == Some(&self.0.identity) {
+            let _ = kill(self.0.pid, signal);
+        }
+    }
+}
+
+/// Why there is no connection.
+#[derive(Debug)]
+pub enum Refusal {
+    NoHost(Error),
+    /// Something that is not of this program. It is told if it is a host all the same, of another
+    /// build.
+    Stranger(Option<Peer>),
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self::NoHost(error)
+    }
+}
+
+/// A connection with the host.
+pub struct Reached {
+    pub stream: UnixStream,
+    pub host: Peer,
+    token: Token,
+}
+
+impl Reached {
+    /// Whether what came is from the host. It may have ended since.
+    pub fn trusts(&self) -> impl Fn(&UnixStream) -> bool + Send + use<> {
+        let token = self.token;
+        move |stream| Token::of(stream).is_none_or(|now| now == token)
+    }
+}
+
 /// Connects a screen to the host of the same data.
 ///
 /// # Errors
 ///
-/// No host listens there that may be trusted.
-pub fn connect() -> Result<UnixStream> {
+/// No host listens there, or something else does.
+pub fn connect() -> std::result::Result<Reached, Refusal> {
     connect_to(&profile::data())
 }
 
-fn connect_to(data: &Path) -> Result<UnixStream> {
+fn connect_to(data: &Path) -> std::result::Result<Reached, Refusal> {
     let mut last = Error::from(ErrorKind::NotFound);
     for path in places(data) {
         match UnixStream::connect(path) {
-            Ok(stream) if is_own(&stream) => return Ok(stream),
-            Ok(_) => last = Error::from(ErrorKind::PermissionDenied),
+            Ok(stream) => {
+                // It may have ended right after that.
+                let Some(token) = Token::of(&stream) else {
+                    continue;
+                };
+                let host = Peer::new(token.pid());
+                if !is_own(&stream, token) {
+                    let is_host = is_own_user(&stream)
+                        && has_argument(token.pid(), &[HOST_ARGUMENT]) == Some(true);
+                    return Err(Refusal::Stranger(host.filter(|_| is_host)));
+                }
+                if let Some(host) = host {
+                    return Ok(Reached {
+                        stream,
+                        host,
+                        token,
+                    });
+                }
+            }
             Err(error) => last = error,
         }
     }
-    Err(last)
+    Err(last.into())
 }
 
-/// Whether this process is at the other end too.
-pub(crate) fn is_own(stream: &UnixStream) -> bool {
+fn is_own(stream: &UnixStream, token: Token) -> bool {
+    is_own_user(stream) && token.is_same_program()
+}
+
+fn is_own_user(stream: &UnixStream) -> bool {
     peer_user(stream) == Some(own_user())
-        && peer(stream).is_some_and(|peer| u32::try_from(peer) == Ok(std::process::id()))
+}
+
+/// Whether this program runs as the app. As a relay it would pass on what anybody gives it.
+fn is_app(pid: i32) -> bool {
+    has_argument(pid, &[RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT]) == Some(false)
+}
+
+/// The screen that wants in, if it may.
+pub(crate) fn admit(stream: &UnixStream) -> Option<Token> {
+    let token = Token::of(stream)?;
+    (is_own(stream, token) && is_app(token.pid()) && !is_from(token.pid(), std::process::id()))
+        .then_some(token)
+}
+
+/// Whether `pid` was started by what the process `host` started. If those between have ended, its
+/// session tells, as the host leads one of its own.
+fn is_from(pid: i32, host: u32) -> bool {
+    let parent = |pid: &u32| Some(info(i32::try_from(*pid).ok()?)?.parent);
+    let above = std::iter::successors(info(pid).map(|info| info.parent), parent);
+    above.take(MOST_ABOVE).any(|pid| pid == host)
+        || (pid.cast_unsigned() != host && session(pid).map(i32::cast_unsigned) == Some(host))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+
     use redshift_core::id::new_id;
 
     use super::*;
@@ -118,6 +283,29 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         path.symlink_metadata().unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn what_a_program_was_started_as_cannot_be_hidden() {
+        let shell = |first: &str, second: &str| {
+            Command::new("/bin/sh")
+                .arg0("")
+                .args(["-c", "read x", first, second])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        for (first, second, is) in [
+            (RELAY_ARGUMENT, "", false),
+            ("", RELAY_ARGUMENT, false),
+            ("a", "b", true),
+        ] {
+            let mut child = shell(first, second);
+            let pid = i32::try_from(child.id()).unwrap();
+            assert_eq!(is_app(pid), is, "{first:?} {second:?}");
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
     }
 
     #[test]
@@ -145,9 +333,11 @@ mod tests {
             let apart = places(&data)[1].clone();
             assert_eq!(door.path, apart);
             assert_eq!(mode(apart.parent().unwrap()), 0o700);
-            let screen = connect_to(&data).unwrap();
+            let reached = connect_to(&data).unwrap();
+            assert!(reached.host.is_running());
             let (guest, _) = listener.accept().unwrap();
-            assert!(is_own(&screen) && is_own(&guest));
+            let token = Token::of(&guest).unwrap();
+            assert!(is_own(&guest, token) && reached.trusts()(&reached.stream));
             drop(door);
             assert!(!apart.parent().unwrap().exists());
             let _ = std::fs::remove_dir_all(data.parent().unwrap());
@@ -166,10 +356,43 @@ mod tests {
             .spawn()
             .unwrap();
         let (guest, _) = listener.accept().unwrap();
-        assert!(!is_own(&guest));
+        assert!(!is_own(&guest, Token::of(&guest).unwrap()));
         let _ = other.kill();
         let _ = other.wait();
         drop(door);
         let _ = std::fs::remove_dir_all(data.parent().unwrap());
+    }
+
+    #[test]
+    fn the_data_has_one_host() {
+        let data = folder("data");
+        let held = Lock::take(&data).unwrap();
+        assert!(held.is_some());
+        assert_eq!((mode(&data), mode(&data.join(LOCK))), (0o700, 0o600));
+        // What it starts does not hold it on.
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        assert!(Lock::take_within(&data, Duration::ZERO).unwrap().is_none());
+        drop(held);
+        assert!(Lock::take_within(&data, LOCK_POLL).unwrap().is_some());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(data.parent().unwrap());
+    }
+
+    #[test]
+    fn what_the_host_starts_is_from_it() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let (own, below) = (std::process::id(), child.id().cast_signed());
+        assert!(is_from(below, own));
+        assert!(!is_from(own.cast_signed(), own));
+        assert!(!is_from(own.cast_signed(), child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

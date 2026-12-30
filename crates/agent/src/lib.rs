@@ -115,6 +115,8 @@ pub struct Host {
     pub folder: PathBuf,
     /// This app's program. With [`RELAY_ARGUMENT`] it carries what an agent says to the app's tools.
     pub executable: PathBuf,
+    /// Goes last with both arguments: that program may have been replaced by another version.
+    pub protocol: u32,
     /// Where that leads.
     pub socket: PathBuf,
     /// Where a [`Gate`] is, for one start only. With [`GATE_ARGUMENT`] the program asks there.

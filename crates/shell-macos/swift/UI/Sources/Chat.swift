@@ -35,8 +35,15 @@ final class ChatModel {
     /// Answers not yet given, by session and inquiry.
     fileprivate var answers: [String: [AnswerDraft]] = [:]
 
-    /// The last text that was put into a draft for Rust.
-    private var inserted: String?
+    /// The sessions of the drafts for messages that the user starts over from.
+    @ObservationIgnored private var redos: [String: String] = [:]
+    /// Those of them that were sent. Their drafts stay until the session has started over.
+    @ObservationIgnored fileprivate var sentRedos: Set<String> = []
+    /// What the snapshot still has from a host that is gone.
+    private var goneRedo: String?
+
+    /// Sessions whose draft has text that may have been sent.
+    private(set) var unsure: Set<String> = []
 
     init(_ snapshot: ChatSnapshot) {
         list = RowList(snapshot.rows)
@@ -50,32 +57,61 @@ final class ChatModel {
             list = RowList(new.rows)
         }
         let new = new.withoutRows
-        if let session = snapshot.session, session.id == new.session?.id, let redo = snapshot.redo, redo.id != new.redo?.id {
-            drafts[redo.id] = nil
+        for (redo, session) in redos where session == new.session?.id && redo != new.redo?.id {
+            drafts[redo] = nil
+            redos[redo] = nil
+            sentRedos.remove(redo)
         }
+        if goneRedo != nil { goneRedo = nil }
         // While text streams, only rows change.
         if new != snapshot { snapshot = new }
-        if let insertion = new.insertion, insertion.id != inserted {
-            inserted = insertion.id
-            insert(insertion)
-        }
     }
 
     /// After what the user is writing.
-    private func insert(_ insertion: Insertion) {
-        let redo = snapshot.session?.id == insertion.session ? snapshot.redo : nil
+    fileprivate func insert(_ insertion: Insertion, isUnsure: Bool) {
+        if isUnsure { unsure.insert(insertion.session) }
+        let redo = snapshot.session?.id == insertion.session ? redo : nil
+        if let redo { redos[redo.id] = insertion.session }
         let key = redo?.id ?? insertion.session
         let draft = drafts[key] ?? redo?.draft ?? Draft()
         drafts[key] = draft.adding(Draft(text: insertion.text, mentions: insertion.mentions))
     }
 
+    /// What was not changed is no draft yet.
+    fileprivate func keepSentRedo() {
+        guard let redo else { return }
+        let draft = draft
+        self.draft = draft
+        sentRedos.insert(redo.id)
+    }
+
+    /// The host that knew of them is gone.
+    fileprivate func letGoOfRedos() {
+        for (redo, session) in redos {
+            guard let draft = drafts.removeValue(forKey: redo) else { continue }
+            drafts[session] = (drafts[session] ?? Draft()).adding(draft)
+            if sentRedos.contains(redo) { unsure.insert(session) }
+        }
+        redos = [:]
+        sentRedos = []
+        goneRedo = snapshot.redo?.id
+    }
+
+    fileprivate func settle(_ session: String) { unsure.remove(session) }
+
+    private var redo: RedoItem? { snapshot.redo.flatMap { $0.id == goneRedo ? nil : $0 } }
+
     /// While the user starts over from a message, that takes the place of the draft.
     var draft: Draft {
         get {
-            if let redo = snapshot.redo { return drafts[redo.id] ?? redo.draft }
+            if let redo { return drafts[redo.id] ?? redo.draft }
             return snapshot.session.flatMap { drafts[$0.id] } ?? Draft()
         }
-        set { if let key = snapshot.redo?.id ?? snapshot.session?.id { drafts[key] = newValue } }
+        set {
+            guard let session = snapshot.session?.id else { return }
+            if let redo { redos[redo.id] = session }
+            drafts[redo?.id ?? session] = newValue
+        }
     }
 }
 
@@ -151,12 +187,13 @@ struct ChatScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar
+            topBar.needsHost()
             VStack(spacing: 0) {
                 if let session = model.snapshot.session {
                     VStack(spacing: 0) {
                         Conversation(model: model, session: session, rust: rust)
                             .id(session.id)
+                            .needsHost()
                         Composer(model: model, session: session, rust: rust)
                     }
                     .dropDestination(for: URL.self) { urls, _ in
@@ -171,7 +208,7 @@ struct ChatScreen: View {
                         }
                     }
                 } else {
-                    empty
+                    empty.needsHost()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1084,32 +1121,16 @@ private struct Composer: View {
     var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: Spacing.standard) {
-            if snapshot.othersWaiting > 0 {
-                Button { rust.send(.nextWaiting) } label: {
-                    HStack(spacing: Spacing.standard) {
-                        Text(L10n.chatNext)
-                        Image(systemName: "arrow.right").accessibilityHidden(true)
-                        Text(verbatim: "⌘J").foregroundStyle(ColorRole.secondaryText)
-                    }
+            if Connection.shared.isMissing {
+                NoteLine(symbol: "bolt.horizontal", text: L10n.hostReconnecting) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
                 }
-                .buttonStyle(.normal)
-                .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
-            }
-            PutAwayNote(session: session) { rust.send($0) }
-            if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }
-            if snapshot.asksToGoOn {
-                NoteLine(symbol: "person.2", text: L10n.delegationAsks) {
-                    Button(L10n.delegationEnd) { rust.send(.stop(session: session.id)) }
-                    Button(L10n.delegationContinue) { rust.send(.continueRequest(session: session.id)) }
+            } else if model.unsure.contains(session.id) {
+                NoteLine(symbol: "questionmark.circle", text: L10n.hostUnsure) {
+                    IconButton(L10n.hostUnsureClose, symbol: "xmark") { model.settle(session.id) }
                 }
             }
-            if session.isLost, snapshot.redo == nil { LostNote(session: session.id) { rust.send($0) } }
-            if let unfinished = snapshot.unfinished, snapshot.redo == nil {
-                UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
-            }
-            if let reason = session.cannotGoOn {
-                Caution(text: reason).frame(maxWidth: .infinity, alignment: .leading)
-            }
+            VStack(spacing: Spacing.standard) { notes }.needsHost()
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if let redo = snapshot.redo {
                     RedoPanel(redo: redo, session: session.id, stops: session.stops) { rust.send($0) }
@@ -1128,7 +1149,7 @@ private struct Composer: View {
                         if snapshot.workingSince != nil, snapshot.redo == nil, !isBlank { sendMenu }
                         sendButton
                     }
-                    bar
+                    bar.needsHost()
                 }
             }
             .padding(Spacing.medium)
@@ -1149,9 +1170,45 @@ private struct Composer: View {
         .onChange(of: isDrafting, initial: true) {
             rust.send(.setDrafting(session: isDrafting.session, on: isDrafting.on))
         }
+        .onChange(of: Connection.shared.isOpen) { _, isOpen in
+            // A new host has not heard of it.
+            if isOpen { rust.send(.setDrafting(session: isDrafting.session, on: isDrafting.on)) }
+        }
         .padding(.horizontal, Spacing.section)
         .padding(.bottom, Spacing.large)
         .frame(maxWidth: columnWidth)
+    }
+
+    /// What is particular about the session.
+    @ViewBuilder
+    private var notes: some View {
+        let snapshot = model.snapshot
+        if snapshot.othersWaiting > 0 {
+            Button { rust.send(.nextWaiting) } label: {
+                HStack(spacing: Spacing.standard) {
+                    Text(L10n.chatNext)
+                    Image(systemName: "arrow.right").accessibilityHidden(true)
+                    Text(verbatim: "⌘J").foregroundStyle(ColorRole.secondaryText)
+                }
+            }
+            .buttonStyle(.normal)
+            .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
+        }
+        PutAwayNote(session: session) { rust.send($0) }
+        if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }
+        if snapshot.asksToGoOn {
+            NoteLine(symbol: "person.2", text: L10n.delegationAsks) {
+                Button(L10n.delegationEnd) { rust.send(.stop(session: session.id)) }
+                Button(L10n.delegationContinue) { rust.send(.continueRequest(session: session.id)) }
+            }
+        }
+        if session.isLost, snapshot.redo == nil { LostNote(session: session.id) { rust.send($0) } }
+        if let unfinished = snapshot.unfinished, snapshot.redo == nil {
+            UnfinishedNote(unfinished: unfinished, session: session.id) { rust.send($0) }
+        }
+        if let reason = session.cannotGoOn {
+            Caution(text: reason).frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var input: some View {
@@ -1291,7 +1348,7 @@ private struct Composer: View {
     }
 
     private var canSend: Bool {
-        !isBlank && session.cannotGoOn == nil && model.snapshot.unfinished == nil && model.snapshot.redo?.isReady != false
+        Connection.shared.isOpen && !isBlank && session.cannotGoOn == nil && model.snapshot.unfinished == nil && model.snapshot.redo?.isReady != false
     }
 
     /// Stops a working agent, unless there is text to send it.
@@ -1309,8 +1366,8 @@ private struct Composer: View {
                 .background(ColorRole.text, in: RoundedRectangle.rounded(Radius.row))
         }
         .buttonStyle(.bare(radius: Radius.row, ring: .around))
-        .disabled(!stops && !canSend)
-        .opacity(!stops && !canSend ? Sizing.disabledOpacity : 1)
+        .disabled(!Connection.shared.isOpen || !stops && !canSend)
+        .opacity(!Connection.shared.isOpen || !stops && !canSend ? Sizing.disabledOpacity : 1)
         .help(stops ? label + " (⌘.)" : label)
         .accessibilityLabel(label)
     }
@@ -1503,17 +1560,20 @@ private struct Composer: View {
         if model.snapshot.redo != nil { return send() }
         rust.send(.queue(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
         model.draft = Draft()
+        model.settle(session.id)
     }
 
     private func send() {
         guard canSend else { return }
         if model.snapshot.redo != nil {
             // The text stays until it is sent: it may turn out that something else would change.
+            model.keepSentRedo()
             rust.send(.redo(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
             return
         }
         rust.send(.send(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
         model.draft = Draft()
+        model.settle(session.id)
     }
 }
 
@@ -1590,4 +1650,17 @@ public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ 
         return true
     }, content: { ChatScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
+}
+
+/// Moves what was written for messages to start over from to the drafts, in the chat `host` is.
+@_cdecl("redshift_ui_let_go_of_redos")
+public func redshiftUILetGoOfRedos(_ host: UnsafeMutableRawPointer?) {
+    model(ChatModel.self, of: host)?.letGoOfRedos()
+}
+
+/// Puts the text of a JSON `Insertion` after what the user is writing in the chat `host` is.
+@_cdecl("redshift_ui_insert")
+public func redshiftUIInsert(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int, _ isUnsure: Bool) {
+    guard let insertion = decode(Insertion.self, json, len) else { return }
+    model(ChatModel.self, of: host)?.insert(insertion, isUnsure: isUnsure)
 }

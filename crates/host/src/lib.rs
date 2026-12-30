@@ -6,9 +6,23 @@
 //! relies on no screen; the app sends it what the user does, and is told what to show.
 //! What it needs of macOS is in [`macos`].
 
+/// As the one of `std`, but goes on if nobody takes what is logged any more: the host outlives the
+/// app, and the terminal that this may be from.
+macro_rules! eprintln {
+    ($($argument:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($argument)*);
+    }};
+}
+
 // Before what uses `tr!`.
 #[macro_use]
 pub mod i18n;
+
+/// Makes this program the host.
+pub const HOST_ARGUMENT: &str = "--host";
+
+pub use macos::process::leave_sockets;
 
 pub mod attach;
 pub mod contract;
@@ -17,6 +31,7 @@ pub mod gate;
 pub mod link;
 pub mod macos;
 pub mod message;
+pub mod profile;
 pub mod relay;
 pub mod serve;
 pub mod socket;
@@ -33,7 +48,6 @@ mod memory;
 mod operation;
 mod places;
 mod process;
-mod profile;
 mod publish;
 mod rewind;
 mod snapshot;

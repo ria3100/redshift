@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use redshift_agent::{
     Agent, BotLaunch, Call, Event, Launch, Onward, Role, Trouble, TurnEnd, Wanted,
 };
+use redshift_core::delegation::Next;
 use redshift_core::errand::{
     self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, PROMPT, Record, WORK,
     Worker, pointed_at,
@@ -1229,6 +1230,31 @@ impl Live {
         self.working_since.is_none() && self.errands.has_bot()
     }
 
+    /// Whether anything goes on that the user need not decide about: the agent, what it left working,
+    /// a worker or a bot, or what follows from them. Unlike [`Self::activity`], one that waits for
+    /// the user does not hide the others.
+    pub(super) fn works_alone(&self) -> bool {
+        let errands = &self.errands;
+        let asks = errands.needs_user();
+        // The agent waits for a bot, but not for a worker.
+        let bot_asks = asks && errands.has_bot();
+        let next = self.next();
+        let left_working = self.exchange.onward() != Onward::Nothing;
+        errands
+            .exchanges()
+            .any(|(_, exchange)| !exchange.needs_user())
+            || (left_working && matches!(next, Next::Waits | Next::Report))
+            || match self.own_activity() {
+                Activity::NeedsApproval => false,
+                Activity::Working => !bot_asks,
+                Activity::Idle => match next {
+                    Next::Report => true,
+                    Next::Waits => !asks,
+                    Next::Asks | Next::Over => false,
+                },
+            }
+    }
+
     /// What the agent itself does, whatever a bot does.
     pub(super) fn own_activity(&self) -> Activity {
         if self.exchange.needs_user() {
@@ -1251,7 +1277,76 @@ fn watch_time(session: String, id: String, wait: Duration) {
 
 #[cfg(test)]
 mod tests {
+    use redshift_agent::Approval;
+    use redshift_core::timeline::ToolKind;
+
     use super::*;
+
+    fn approval() -> Approval {
+        Approval {
+            id: "x".into(),
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            detail: String::new(),
+            text: String::new(),
+            reason: None,
+            session_scope: Vec::new(),
+        }
+    }
+
+    fn goes_on(live: &mut Live, id: &str, is_worker: bool, approvals: Vec<Approval>) {
+        let exchange = Exchange {
+            approvals,
+            ..Exchange::default()
+        };
+        let talk = Talk {
+            exchange,
+            request: String::new(),
+            given: None,
+            own: None,
+        };
+        live.errands.talks.insert(id.to_owned(), talk);
+        live.errands.runs.push(Run {
+            id: id.to_owned(),
+            talk: id.to_owned(),
+            is_worker,
+            is_dismissed: false,
+            is_left: false,
+            call: None,
+            mode: Mode::Ask,
+            began: Instant::now(),
+            waited: Duration::ZERO,
+            waits: None,
+        });
+    }
+
+    #[test]
+    fn work_goes_on_unless_all_of_it_waits_for_the_user() {
+        let mut live = Live::default();
+        assert!(!live.works_alone());
+        live.working_since = Some(1);
+        assert!(live.works_alone(), "the agent");
+        live.exchange.approvals.push(approval());
+        assert!(!live.works_alone(), "the agent asks");
+        goes_on(&mut live, "a", true, Vec::new());
+        assert!(live.works_alone(), "the agent asks, but a worker works");
+
+        let mut live = Live::default();
+        goes_on(&mut live, "a", true, vec![approval()]);
+        assert!(!live.works_alone(), "the only worker asks");
+        goes_on(&mut live, "b", true, Vec::new());
+        assert!(live.works_alone(), "one of two workers asks");
+
+        let mut live = Live::default();
+        goes_on(&mut live, "a", false, Vec::new());
+        assert!(live.works_alone(), "a bot that the agent left");
+        let mut live = Live {
+            working_since: Some(1),
+            ..Live::default()
+        };
+        goes_on(&mut live, "a", false, vec![approval()]);
+        assert!(!live.works_alone(), "the agent waits for a bot that asks");
+    }
 
     #[test]
     fn a_worker_is_told_what_fits_its_conversation() {

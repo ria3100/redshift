@@ -365,7 +365,6 @@ pub(crate) fn chat(
         panels: screen.panels(),
         memory: screen.memory.as_ref().map(Remembered::item),
         commands: None,
-        insertion: None,
         redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
         unfinished: session
             .zip(live)

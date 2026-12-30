@@ -5,6 +5,7 @@
 //! What the host needs of macOS. Nothing else in this crate calls Apple's APIs or goes by where
 //! macOS has things.
 
+pub(crate) mod code;
 pub(crate) mod image;
 pub(crate) mod process;
 
@@ -16,8 +17,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use block2::RcBlock;
-use objc2::rc::Retained;
-use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes, kCFRunLoopDefaultMode};
 use objc2_foundation::{
     NSBundle, NSDate, NSDateFormatter, NSDateFormatterStyle, NSFileManager, NSOperationQueue,
     NSRunLoop, NSRunLoopCommonModes, NSString, NSTimeZone, NSTimer, NSURL,
@@ -96,6 +97,20 @@ pub fn soon(work: impl FnOnce() + Send + 'static) {
     waiting.push_back(Box::new(work));
     drop(waiting);
     schedule();
+}
+
+/// Runs what waits for the main thread, and what comes for it, in a program that is no app.
+pub(crate) fn run_main_loop() -> ! {
+    /// Seconds after which the loop is entered again at the latest.
+    const TURN: f64 = 60.0;
+    loop {
+        // An app has a pool for each turn of its own accord.
+        autoreleasepool(|_| {
+            // SAFETY: Reads a constant of the framework.
+            let mode = unsafe { kCFRunLoopDefaultMode };
+            CFRunLoop::run_in_mode(mode, TURN, true);
+        });
+    }
 }
 
 /// The SHA-256 of `bytes` in hexadecimal.

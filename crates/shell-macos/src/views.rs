@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
-use redshift_host::contract::{Action, SidePanel};
+use redshift_host::contract::{Action, Insertion, SidePanel};
 use redshift_host::message::{Part, Shown};
 
 use crate::swift_ui::SwiftView;
@@ -46,6 +46,59 @@ pub(crate) fn show(shown: Shown) -> bool {
     } else {
         EARLY.with_borrow_mut(|early| early.insert(shown.part, shown));
         true
+    }
+}
+
+/// Whether what shows can still change, and the user can do something.
+pub(crate) fn set_connected(on: bool) {
+    crate::swift_ui::set_connected(on);
+}
+
+/// The host is another one, which knows nothing of messages that the user was starting over from:
+/// what they wrote for those goes to the drafts of their sessions.
+pub(crate) fn let_go_of_redos() {
+    on_view(Part::Chat, crate::swift_ui::let_go_of_redos);
+}
+
+/// Puts text after what the user is writing.
+pub(crate) fn insert(insertion: &Insertion) {
+    on_view(Part::Chat, |view| {
+        crate::swift_ui::insert(view, insertion, false);
+    });
+}
+
+/// Puts back what the user wrote, and tells them that it may have arrived.
+pub(crate) fn give_back(action: Action) {
+    match action {
+        Action::Send {
+            session,
+            text,
+            mentions,
+        }
+        | Action::Queue {
+            session,
+            text,
+            mentions,
+        } => {
+            let insertion = Insertion {
+                session,
+                text,
+                mentions,
+            };
+            on_view(Part::Chat, |view| {
+                crate::swift_ui::insert(view, &insertion, true);
+            });
+        }
+        comment => on_view(Part::Changes, |view| {
+            crate::swift_ui::give_back_comment(view, &comment);
+        }),
+    }
+}
+
+fn on_view(part: Part, f: impl FnOnce(&NSView)) {
+    let view = VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));
+    if let Some(view) = view {
+        f(&view);
     }
 }
 

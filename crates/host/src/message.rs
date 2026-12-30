@@ -9,26 +9,32 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, OutputSnapshot, SettingsSnapshot,
-    SidePanel, SidebarSnapshot,
+    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, OutputSnapshot,
+    SettingsSnapshot, SidePanel, SidebarSnapshot,
 };
 
-/// Both sides have to have the same. `Hello`, `Welcome` and `Bye` are read whatever it is, so they
-/// may only get more fields.
+/// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
+/// so they stay as they are.
 pub const PROTOCOL: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum FromScreen {
-    /// Goes first.
+    /// Goes first, once the host has greeted.
     Hello {
         protocol: u32,
         /// Of the app.
         version: String,
         /// That the user reads.
         language: String,
+        /// That of [`ToScreen::Greet`].
+        key: String,
     },
-    Act(Box<Action>),
+    Act {
+        action: Box<Action>,
+        /// Has it answered with [`ToScreen::Took`].
+        number: Option<u64>,
+    },
     /// How the user has the screen before them changed.
     Seen(Sight),
     /// The user came back to the app.
@@ -37,6 +43,8 @@ pub enum FromScreen {
     CameForward,
     SidebarShown(bool),
     PanelShown(Option<SidePanel>),
+    /// Their window was opened before.
+    SettingsShown,
     /// The user chose the notification with this ID.
     OpenNotified(String),
     /// The user answered the question `id`, or closed what they were told.
@@ -62,11 +70,25 @@ pub enum FromScreen {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ToScreen<S = Snapshot> {
-    /// Goes first. With another `protocol` than the screen's, nothing follows.
+    /// Goes first. Only who hears this can say the `key`, so nothing is taken that was sent before.
+    Greet {
+        key: String,
+    },
+    /// Answers `Hello`. With another `protocol` than the screen's, nothing follows.
     Welcome {
         protocol: u32,
         version: String,
+        /// Sessions that an agent works in.
+        working: usize,
     },
+    /// Another screen is open already, that of the process `app`. Nothing follows.
+    Taken {
+        app: i32,
+    },
+    /// The user opened the app once more.
+    ComeForward,
+    /// What [`FromScreen::Act`] asked for with this number is done and saved.
+    Took(u64),
     /// All that changed by then. To be answered with [`FromScreen::Ack`]; until then no other is made.
     Show {
         number: u64,
@@ -77,6 +99,8 @@ pub enum ToScreen<S = Snapshot> {
         id: String,
         question: Question,
     },
+    /// Text to put after what the user is writing.
+    Insert(Insertion),
     /// In the browser.
     OpenUrl(String),
     /// Among the files of its folder.
@@ -207,6 +231,10 @@ pub enum Answer {
 pub struct Menus {
     /// Sessions that an agent works in.
     pub working: usize,
+    /// Commands that run and end by themselves.
+    pub runs: usize,
+    /// The names of those that do not.
+    pub stays: Vec<String>,
     pub has_projects: bool,
     pub shows_schedules: bool,
     /// Another session than the selected one waits for the user.
@@ -280,7 +308,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "844d067d7d5e3803eb349bc1197c08da3a987fe8d444c30c4c67cc56662e473e",
+        "7287fcd4eb3d58077a1873349076d9d36418725f2fbfaba83e916a6be5f7096c",
     );
 
     /// The declarations in this file, without comments and layout.
@@ -290,6 +318,46 @@ mod tests {
         let lines = source[..end].lines().map(str::trim);
         let lines = lines.filter(|line| !line.starts_with("//"));
         lines.flat_map(str::split_whitespace).collect()
+    }
+
+    /// Apps and hosts of any version have to understand these.
+    #[test]
+    fn what_other_versions_read_stays_as_it_is() {
+        let hello = FromScreen::Hello {
+            protocol: 7,
+            version: "1.2.3".into(),
+            language: "ja".into(),
+            key: "k".into(),
+        };
+        let from_screen = [
+            (
+                hello,
+                r#"{"hello":{"protocol":7,"version":"1.2.3","language":"ja","key":"k"}}"#,
+            ),
+            (FromScreen::Bye, r#""bye""#),
+        ];
+        for (message, json) in from_screen {
+            assert_eq!(serde_json::to_string(&message).unwrap(), json);
+            assert_eq!(serde_json::from_str::<FromScreen>(json).unwrap(), message);
+        }
+        let welcome = ToScreen::<()>::Welcome {
+            protocol: 7,
+            version: "1.2.3".into(),
+            working: 2,
+        };
+        let greet = ToScreen::Greet { key: "k".into() };
+        let to_screen = [
+            (greet, r#"{"greet":{"key":"k"}}"#),
+            (
+                welcome,
+                r#"{"welcome":{"protocol":7,"version":"1.2.3","working":2}}"#,
+            ),
+            (ToScreen::Ended, r#""ended""#),
+        ];
+        for (message, json) in to_screen {
+            assert_eq!(serde_json::to_string(&message).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ToScreen<()>>(json).unwrap(), message);
+        }
     }
 
     #[test]

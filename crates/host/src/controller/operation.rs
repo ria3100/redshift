@@ -93,6 +93,21 @@ impl Operations {
         self.runs.iter().map(|entry| &entry.run)
     }
 
+    pub(super) fn active_that_end(&self) -> usize {
+        self.active(Kind::Ends).count()
+    }
+
+    /// Their names.
+    pub(super) fn active_that_stay(&self) -> Vec<String> {
+        let names = self.active(Kind::Stays);
+        names.map(|entry| entry.operation.name.clone()).collect()
+    }
+
+    fn active(&self, kind: Kind) -> impl Iterator<Item = &Entry> {
+        let active = self.runs.iter().filter(|entry| entry.run.is_active());
+        active.filter(move |entry| entry.operation.kind == kind)
+    }
+
     /// Those that may change something in `ground`.
     fn active_at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a Entry> {
         self.runs
@@ -173,14 +188,13 @@ impl State {
                 if let Some(entry) = self.operations.entry(&run)
                     && entry.session == session
                     && let Some(text) = entry.quotation()
-                    && let Some(screen) = self.screens.get_mut(at)
                 {
-                    screen.insertion = Some(Insertion {
-                        id: new_id(),
+                    let insertion = Insertion {
                         session,
                         text: format!("{text}\n\n"),
                         mentions: Vec::new(),
-                    });
+                    };
+                    self.send_to(at, ToScreen::Insert(insertion));
                 }
             }
             Action::EditCommands { project } => {

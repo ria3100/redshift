@@ -20,23 +20,31 @@ use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
-use redshift_host::{gate, relay};
+use redshift_host::{HOST_ARGUMENT, gate, relay, serve};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
     let first = arguments.next();
     if first.as_ref().is_some_and(|first| first == RELAY_ARGUMENT) {
         if let Some(socket) = arguments.next() {
-            relay::carry(socket.as_ref());
+            relay::carry(socket.as_ref(), arguments.next().as_deref());
+        }
+        return;
+    }
+    if first.as_ref().is_some_and(|first| first == HOST_ARGUMENT) {
+        if let Err(error) = serve::run() {
+            eprintln!("redshift: the host cannot run: {error}");
+            std::process::exit(1);
         }
         return;
     }
     if first.is_some_and(|first| first == GATE_ARGUMENT) {
         let is_answered = arguments
             .next()
-            .is_some_and(|socket| gate::ask(socket.as_ref()));
+            .is_some_and(|socket| gate::ask(socket.as_ref(), arguments.next().as_deref()));
         std::process::exit(i32::from(!is_answered));
     }
+    redshift_host::leave_sockets();
     let mtm = MainThreadMarker::new().expect("must run on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);

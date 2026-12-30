@@ -10,7 +10,8 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::thread::Builder;
+use std::thread::{Builder, JoinHandle};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -32,11 +33,14 @@ pub enum Heard<R> {
 type Make<S> = Box<dyn FnOnce() -> S + Send>;
 
 /// Sends values of `S`. The connection ends when it is dropped, after what was sent before.
-pub struct Link<S>(Sender<Make<S>>);
+pub struct Link<S> {
+    waiting: Sender<Make<S>>,
+    sends: JoinHandle<()>,
+}
 
 impl<S: Serialize + 'static> Link<S> {
-    /// `sent` and `read` are the most bytes of an envelope in each direction. `hear` runs on the
-    /// link's threads.
+    /// `sent` and `read` are the most bytes of an envelope in each direction. The connection ends if
+    /// `trusts` is false after something came. It and `hear` run on the link's threads.
     ///
     /// # Errors
     ///
@@ -44,13 +48,14 @@ impl<S: Serialize + 'static> Link<S> {
     pub fn new<R: DeserializeOwned>(
         stream: &UnixStream,
         (sent, read): (usize, usize),
+        trusts: impl Fn(&UnixStream) -> bool + Send + 'static,
         hear: impl Fn(Heard<R>) + Send + Sync + 'static,
     ) -> Result<Self> {
         let (link, waiting) = channel::<Make<S>>();
         let hear = Arc::new(hear);
         let (mut to, from) = (stream.try_clone()?, stream.try_clone()?);
         let tell = hear.clone();
-        Builder::new().name("link-out".into()).spawn(move || {
+        let sends = Builder::new().name("link-out".into()).spawn(move || {
             for make in waiting {
                 match envelope::seal(&make(), sent) {
                     Some(bytes) if envelope::send(&mut to, &bytes).is_err() => break,
@@ -63,12 +68,17 @@ impl<S: Serialize + 'static> Link<S> {
         })?;
         Builder::new().name("link-in".into()).spawn(move || {
             let mut from = BufReader::new(from);
-            while let Ok(message) = envelope::open(&mut from, read) {
+            while let Ok(message) = envelope::open(&mut from, read)
+                && trusts(from.get_ref())
+            {
                 hear(message.map_or(Heard::Unreadable, Heard::Message));
             }
             hear(Heard::Closed);
         })?;
-        Ok(Self(link))
+        Ok(Self {
+            waiting: link,
+            sends,
+        })
     }
 
     pub fn send(&self, message: S)
@@ -81,7 +91,17 @@ impl<S: Serialize + 'static> Link<S> {
     /// `make` runs on the link's thread. What is sent later waits for it.
     pub fn send_made(&self, make: impl FnOnce() -> S + Send + 'static) {
         // If the connection ended, that is heard.
-        let _ = self.0.send(Box::new(make));
+        let _ = self.waiting.send(Box::new(make));
+    }
+
+    /// Ends the connection, and waits until what was sent before has left. Not longer than
+    /// `patience`: the other side may not take it.
+    pub(crate) fn finish(self, patience: Duration) {
+        drop(self.waiting);
+        let start = Instant::now();
+        while !self.sends.is_finished() && start.elapsed() < patience {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -89,7 +109,6 @@ impl<S: Serialize + 'static> Link<S> {
 mod tests {
     use std::io::Write as _;
     use std::sync::mpsc::Receiver;
-    use std::time::Duration;
 
     use super::*;
 
@@ -101,7 +120,7 @@ mod tests {
         limits: (usize, usize),
     ) -> (Link<String>, Receiver<Heard<String>>) {
         let (hear, heard) = channel();
-        let link = Link::new(stream, limits, move |what| drop(hear.send(what))).unwrap();
+        let link = Link::new(stream, limits, |_| true, move |what| drop(hear.send(what))).unwrap();
         (link, heard)
     }
 

@@ -26,12 +26,16 @@ use redshift_host::macos::after;
 use redshift_host::message::{
     FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, Step, ToScreen,
 };
-use redshift_host::{serve, tr};
+use redshift_host::tr;
 
 use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
 use crate::views::Columns;
 use crate::window_glass::WindowGlass;
 use crate::{front, link, views};
+
+/// Seconds that the host has to end its work. It may have to put files back that it was changing.
+const END_PATIENCE: f64 = 60.0;
+const END_POLL: f64 = 0.01;
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -64,6 +68,8 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
     static AWAITS_SETTINGS: Cell<bool> = const { Cell::new(false) };
+    /// The user has said that agents may be stopped for what quits the app next.
+    static AGREED: Cell<bool> = const { Cell::new(false) };
     static QUITTING: Cell<Quitting> = const { Cell::new(Quitting::No) };
 }
 
@@ -74,6 +80,18 @@ enum Quitting {
     Asks,
     /// The host ends all work.
     Ends,
+    /// There is nothing to end.
+    Leaves,
+}
+
+/// What goes on in the host.
+#[derive(Default)]
+pub(crate) struct Work {
+    pub(crate) agents: usize,
+    /// Commands that end by themselves.
+    pub(crate) runs: usize,
+    /// The names of those that do not.
+    pub(crate) stays: Vec<String>,
 }
 
 struct MainWindow {
@@ -99,10 +117,7 @@ define_class!(
         fn did_finish_launching(&self, _notification: &NSNotification) {
             crate::notify::start();
             DELEGATE.set(Some(self.retain()));
-            match serve::start() {
-                Ok(()) => link::connect(),
-                Err(error) => eprintln!("redshift: the host cannot start: {error}"),
-            }
+            link::connect();
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -125,13 +140,20 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            if QUITTING.get() == Quitting::Ends {
-                return NSApplicationTerminateReply::TerminateLater;
+            match QUITTING.get() {
+                Quitting::Ends => return NSApplicationTerminateReply::TerminateLater,
+                Quitting::Leaves => return NSApplicationTerminateReply::TerminateNow,
+                Quitting::No | Quitting::Asks => {}
             }
             QUITTING.set(Quitting::Asks);
             link::send(FromScreen::Hold);
-            let working = MENUS.with_borrow(|menus| menus.working);
+            let working = if link::is_host_running() {
+                MENUS.with_borrow(|menus| menus.working)
+            } else {
+                0
+            };
             let sure = working == 0
+                || AGREED.take()
                 || confirm(
                     self.mtm(),
                     &tr!("dialog-quit-title", count = working),
@@ -144,10 +166,16 @@ define_class!(
                 return NSApplicationTerminateReply::TerminateCancel;
             }
             QUITTING.set(Quitting::Ends);
-            if !link::is_open() {
+            if !link::is_host_running() {
                 return NSApplicationTerminateReply::TerminateNow;
             }
+            // Without a connection it goes with the next one.
             link::send(FromScreen::Bye);
+            after(END_PATIENCE, || {
+                eprintln!("redshift: the host does not end");
+                link::kill_host();
+                quit_once_gone();
+            });
             NSApplicationTerminateReply::TerminateLater
         }
     }
@@ -469,6 +497,9 @@ define_class!(
 /// Whether the item can be chosen; also gives it the title and the mark that it has now.
 fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     let action = item.action();
+    if !link::is_open() {
+        return action == Some(sel!(openLicenses:));
+    }
     if action == Some(sel!(newSession:))
         || action == Some(sel!(newSessionInFolder:))
         || action == Some(sel!(newSchedule:))
@@ -597,27 +628,90 @@ pub(crate) fn perform(action: Action) {
     link::act(action);
 }
 
+/// What would be stopped if the app quit now.
+pub(crate) fn work() -> Work {
+    if !link::is_host_running() {
+        return Work::default();
+    }
+    MENUS.with_borrow(|menus| Work {
+        agents: menus.working,
+        runs: menus.runs,
+        stays: menus.stays.clone(),
+    })
+}
+
+/// The next time that the app is to quit, the user is not asked about agents.
+pub(crate) fn agree_to_quit() {
+    AGREED.set(true);
+    // It may not come to that.
+    after(END_PATIENCE, || AGREED.set(false));
+}
+
 /// No dialog of the host may open.
 pub(crate) fn is_quitting() -> bool {
     QUITTING.get() != Quitting::No
 }
 
-/// Quits if the user wants to and nothing is left to end. Returns whether it does.
-pub(crate) fn may_quit_now() -> bool {
-    let ends = QUITTING.get() == Quitting::Ends;
-    if ends && let Some(mtm) = MainThreadMarker::new() {
+/// The user quits, and the host is to end.
+pub(crate) fn is_ending() -> bool {
+    QUITTING.get() == Quitting::Ends
+}
+
+/// The app quits without the host.
+pub(crate) fn is_leaving() -> bool {
+    QUITTING.get() == Quitting::Leaves
+}
+
+/// Quits after the host, so that nothing of Redshift runs once the app is gone.
+pub(crate) fn quit_once_gone() {
+    if link::is_host_running() {
+        after(END_POLL, quit_once_gone);
+    } else if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
     }
-    ends
+}
+
+/// Quits an app that has no part in what the host does.
+pub(crate) fn quit_without_host() {
+    let is_ending = is_ending();
+    QUITTING.set(Quitting::Leaves);
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        if is_ending {
+            app.replyToApplicationShouldTerminate(true);
+        } else {
+            app.terminate(None);
+        }
+    }
+}
+
+/// Tells a host how the window is. One that is new does not know.
+fn welcomed() {
+    link::welcomed();
+    front::watch_for_older();
+    if is_ending() {
+        link::send(FromScreen::Bye);
+        return;
+    }
+    tell_sight();
+    if let Some(shown) = is_sidebar_shown() {
+        link::send(FromScreen::SidebarShown(shown));
+        link::send(FromScreen::PanelShown(shown_panel()));
+    }
+    if SETTINGS.with(|settings| settings.get().is_some()) {
+        link::send(FromScreen::SettingsShown);
+    }
 }
 
 /// Does what the host has for the window, the only screen.
 pub(crate) fn carry_out(what: ToScreen<Shown>) {
     match what {
-        // How it is may have changed since it was told the last time.
-        ToScreen::Welcome { protocol, .. } if protocol == PROTOCOL => tell_sight(),
-        ToScreen::Welcome { version, .. } => {
+        ToScreen::Welcome { protocol, .. } if protocol == PROTOCOL => welcomed(),
+        ToScreen::Welcome {
+            version, working, ..
+        } => {
             eprintln!("redshift: the host is of another version: {version}");
+            link::refuse(working);
         }
         ToScreen::Show { number, snapshots } => {
             let mut is_read = true;
@@ -632,6 +726,14 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
                 FromScreen::Lost
             });
         }
+        ToScreen::Taken { app } => {
+            if !crate::debug::reads_actions() {
+                front::bring_forward(app);
+            }
+            quit_without_host();
+        }
+        ToScreen::ComeForward => show_window(),
+        ToScreen::Insert(insertion) => views::insert(&insertion),
         ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::Reveal(path) => front::reveal(&path),
@@ -652,10 +754,12 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::Notify(notification) => crate::notify::post(notification),
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
         ToScreen::CallUser => front::call_user(),
-        ToScreen::Menus(menus) => MENUS.set(*menus),
-        ToScreen::Ended => {
-            may_quit_now();
+        ToScreen::Menus(menus) => {
+            MENUS.set(*menus);
+            crate::updates::go_on_if_idle();
         }
+        // The link takes in the first two. After the last the connection ends, and the host soon after.
+        ToScreen::Greet { .. } | ToScreen::Took(_) | ToScreen::Ended => {}
     }
 }
 

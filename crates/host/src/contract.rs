@@ -705,9 +705,8 @@ contract! {
         kind: OperationKind,
     }
 
-    /// Text to put after what the user is writing in the session, once.
+    /// Text to put after what the user is writing in the session.
     struct Insertion {
-        id: String,
         session: String,
         text: String,
         mentions: Vec<BotMention>,
@@ -867,7 +866,6 @@ contract! {
         panels: Panels,
         memory: Option<MemorySheet>,
         commands: Option<CommandSheet>,
-        insertion: Option<Insertion>,
         /// Takes the place of the message the user was writing.
         redo: Option<RedoItem>,
         /// Files were left in between when the session started over.

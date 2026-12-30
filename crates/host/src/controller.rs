@@ -136,6 +136,8 @@ pub(crate) struct Live {
     pub(crate) attachments: Vec<Attachment>,
     /// Times that files are being read to attach.
     attaching: usize,
+    /// Messages whose bots are being looked at before they are sent.
+    agreeing: usize,
     /// Said by the user while files were being read; sent with them.
     held: Vec<(Said, When)>,
     /// The tree of the session's folder before the request.
@@ -542,6 +544,31 @@ pub fn shut_down() {
     // Dropped while it is not borrowed.
     drop(STATE.take());
     crate::profile::discard_temporary();
+}
+
+/// Whether anything goes on that the user need not decide about.
+pub fn works_alone() -> bool {
+    with(|state| state.lives.values().any(Live::works_alone)).unwrap_or_default()
+}
+
+/// How many sessions an agent works in, also if it waits for the user.
+pub fn working() -> usize {
+    with(|state| state.working()).unwrap_or_default()
+}
+
+/// Whether a message of the user to the session is not in its conversation or its queue yet.
+pub fn holds_text(session: &str) -> bool {
+    with(|state| state.holds_text(session)).unwrap_or_default()
+}
+
+/// The settings are open on the screen.
+pub fn show_settings(at: ScreenId) {
+    with(|state| {
+        if let Some(screen) = state.screens.get_mut(at) {
+            screen.shows_settings = true;
+        }
+        state.refresh();
+    });
 }
 
 /// Shows what a notification that was clicked is about.
@@ -2593,7 +2620,6 @@ impl State {
             }
         }
         chat.commands = self.commands_shown(screen);
-        chat.insertion.clone_from(&screen.insertion);
         chat
     }
 

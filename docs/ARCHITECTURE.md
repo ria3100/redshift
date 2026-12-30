@@ -21,15 +21,59 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 ## Between a screen and the host
 
-- The app starts the host in its own process (`serve::start`), but reaches it only through a socket, as if it were another program. Everything goes as an envelope: four bytes of length, then JSON (`envelope.rs`). `FromScreen` and `ToScreen` are all there is to say. The first two are `Hello` and `Welcome` with `PROTOCOL`, and the host says nothing more to a screen that has another number. A test keeps the shape of all types next to the number and fails if only one of them changes.
-- The socket is `host.sock` in the data folder, for the user alone (folder 0700, socket 0600). If the path is too long for a socket or others can open the folder, it is in a folder of `$TMPDIR` named after the data folder. Only this very process gets in (`socket::is_own`): agents run as the same user, and could otherwise approve what they ask for.
+- The host is a process of its own: the same program with `--host` (`serve::run`). The app connects to it through a socket and starts it if there is none. Everything goes as an envelope: four bytes of length, then JSON (`envelope.rs`). `FromScreen` and `ToScreen` are all there is to say. It begins with `Greet` from the host, `Hello` and `Welcome`; the last two have `PROTOCOL`, and the host says nothing more to a screen that has another number. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` never change, so that any version can tell what another is; a test has them as text. A test keeps the shape of all types next to the number and fails if only one of them changes.
+- The socket is `host.sock` in the data folder, for the user alone (folder 0700, socket 0600). If the path is too long for a socket or others can open the folder, it is in a folder of `$TMPDIR` named after the data folder. Only the app gets in, see “Who gets in”.
 - A screen sends up to 32 MB at once and the host up to 256 MB. A larger pasted image is made smaller first. What is too large or cannot be read is dropped and logged, without its text, and what comes after it is read. As something may be missing then, the host sends the screen all it shows again, once.
 - Each end has a thread that sends and one that reads (`link.rs`). What was heard is done on the main thread in order, with `macos::soon`: unlike `on_main` it goes on while the app quits, which can begin in a block of the main queue.
 - **One update at a time.** An update is a number and a snapshot of each part that changed, in one envelope, as the screen would otherwise draw between them. The host makes no other for a screen until that shows the last one (`Ack`); then it sends what is so by then. A slow screen skips what was in between, keeps no other waiting, and nothing piles up. So a snapshot must say how things are, never that something happened.
 - **Nothing overtakes.** What a screen is told to do while an update is due waits until that is sent.
 - Of a conversation only what changed is sent: how many rows are the same at the start (`keep`) and at the end (`keep_end`), the rows between, and of a message that arrives only the text that is new (`grows`).
-- The window opens once all its parts have something to show, and the settings when theirs came. To quit, the app sends `Bye` and ends when the host says `Ended`. How many sessions work, which the user is told before, is the last number that came (`Menus`).
-- If the connection breaks, the app connects again and gets everything anew.
+- The window opens once all its parts have something to show, and the settings when theirs came.
+- What is to happen once, and is not how things are, is a message of its own, such as text for the field of a session (`Insert`).
+
+### One host
+
+- `host.lock` in the data folder is locked by the host for as long as it lives, before it reads anything, ends what an earlier one left or touches the socket. The system lets go of it however the host ends, and what the host starts does not get it. A host that cannot have it within 5 s ends, and the app connects to the other one.
+- There is one window. An app that is opened while another has it is told so (`Taken`), brings that one forward and quits.
+- An older Redshift that had no host does not know of the lock. If one runs with the usual data, the user is told; nothing is ended.
+- A host of another version, or of another build as far as its signature tells, cannot be used. The user may try again, quit, or have it ended, after they were told how many agents work there. A host of the same signature says how many do; of another only the agents that run are known, from the list of them in the data folder. It is ended by `SIGTERM`, and after 60 s killed, if it still is the process that was asked.
+
+### When one of them ends
+
+- **Quit** ends both. The app sends `Bye`, the host stops all work, saves, says `Ended` and exits, and the app waits until the process is gone. After 60 s it kills it, if the process still has the start time and the program that it had when it was connected to. Without a connection, `Bye` goes with the next one. How many sessions work, which the user is told before, is the last number that came (`Menus`). `SIGTERM` ends a host as `Bye` does.
+- **The app is gone without `Bye`.** The host and its agents go on. If no screen comes within 60 s, it ends as soon as no agent works (`Live::works_alone`). Subagents in the background, workers, bots and reports that the agent is about to get count as work. An agent that waits for the user does not, but does not hide the others either; nor does a command of the project, as when quitting. Until then a new app finds everything as it is.
+- **The host is gone.** The app starts another, which ends the agents that were left and loads what was saved. After half a second the screens say that they connect again; what the user writes stays, and only that can go on. The state of a sheet is the host's, so an open sheet closes.
+- If no host can be reached for 10 s, or three in a row are gone within 10 s of being connected to, the user is asked whether to try again or to quit.
+- **Text on its way.** `Send`, `Queue` and `SaveComment` have a number, and the host answers with `Took` once they are done and saved, which a message is only after its files were read and the user agreed to its bots. Those without an answer when the connection breaks are not sent again, as they could be there twice: the text goes back to its field, with a note that it may have arrived.
+- What the user writes to start over from a message stays in the field until the session has started over. Another host knows nothing of that, so the text goes to the draft of its session, with the same note if it was sent.
+- A host has no terminal and may outlive the one the app was started from, so its log (`eprintln!`, a macro of the crate) may fail without harm.
+- A temporary profile gets its name from the app, which passes it on in `REDSHIFT_TEMPORARY_PROFILE`; the host removes it.
+
+### Who gets in
+
+Agents run as the same user, and could otherwise approve what they ask for. So the host asks the system about the process at the other end (`socket::admit`): it has to be of the same user, run code that is signed as the host itself is (`macos/code.rs`), and not be from below the host, by its parents or, if those ended, by its session. The app asks the same about the host, but for the last.
+
+The other end of a socket can change hands: it can be passed on to a child, and a process can run another program after it connected. The system names whoever used that end last (`LOCAL_PEERTOKEN`), as that process is when it is asked. So:
+
+- The process is told by its audit token, which changes with each program that it runs, and the token has to be the same after each envelope that comes. Else the connection ends. What a screen sent right before it ended may be dropped by that.
+- What was sent before the host looked says nothing, so the host begins with a key that `Hello` has to repeat.
+- A process that runs as a relay or a gate is not the app: it passes on what anybody gives it.
+- The app leaves standard streams that are sockets (`leave_sockets`), as its log would count as said by it.
+
+| Who tries | |
+|---|---|
+| Another program, such as a script | refused |
+| Redshift with a changed program or another signature | refused |
+| Redshift started by an agent, also if its parents have ended | refused |
+| Redshift as a relay or a gate, which any program can feed | refused |
+| A program that connects and then runs Redshift, while its child uses the connection; also if the host is stopped meanwhile | refused, or let go of at the first envelope |
+| The same with a child that has what Redshift prints before its own code runs go to the connection, right after what the child says and while the host is stopped | not prevented. It was not done, but nothing rules it out |
+| Redshift with a library inserted (`DYLD_INSERT_LIBRARIES`) | the library is not loaded, as the bundle has the hardened runtime |
+| Redshift started by an agent in a session of its own (`setsid`), or by `open` | let in, as it cannot be told from what the user starts; it takes no commands, so all it can be is a window that the user sees |
+| The program that `cargo build` makes, without the bundle | not protected: a library can be inserted |
+| A debug build | may be debugged and takes actions from its input, so it is not protected |
+
+A build that is signed without a certificate is the same only as itself, so an app of one build cannot connect to a host of another and offers to end it.
 
 ## Dialogs, menus and the rest of the Mac
 
@@ -207,7 +251,10 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 ## Updates
 
 - `updates.rs` loads Sparkle when the app starts, if the app has it, and leaves windows, checks and installing to it. Only `scripts/release.sh` puts it in, so other builds are neither linked with it nor show its command. Where it looks and what it accepts are in `Info.plist` ([RELEASING.md](RELEASING.md#updates-in-the-app)).
-- To install, Sparkle quits the app like the user does, so `applicationShouldTerminate` asks about agents that are working. After a cancel it installs at the next quit.
+- Once the user wants to install an update, `UpdaterDelegate` holds it back while agents work or commands run that end by themselves, and asks: when that is done, or now. Commands that do not end by themselves are stopped, and the user is told their names before. Work that ended is noticed with the next `Menus`.
+- To install, Sparkle quits the app like the user does, so `applicationShouldTerminate` ends the host first. It asks about agents that are working, unless the user just chose “now”. After a cancel it installs at the next quit.
+- `scripts/update.sh` replaces the app only when its host is gone too. If one runs without its app, it stops and says what to do. Before it puts the old app back, it ends the host that the new one started.
+- If the app is replaced by hand while its host runs, what the host starts as a relay or a gate is the new program. Both get `PROTOCOL` as their last argument and refuse to work if theirs is another. The gate also refuses a host that is neither at its own path nor signed as it is. Edits are refused then, never let through.
 
 ## Changes
 

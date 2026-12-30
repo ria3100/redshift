@@ -16,9 +16,7 @@ use super::question::Questions;
 use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
 use crate::changes::Changes;
-use crate::contract::{
-    BotSaved, Completing, CompletionList, Insertion, Panels, SidePanel, SidebarPlace,
-};
+use crate::contract::{BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace};
 use crate::exchange::{Done, Opened};
 use crate::i18n::language;
 use crate::message::Sight;
@@ -59,8 +57,6 @@ pub(crate) struct Screen {
     pub(super) asking: Option<Asking>,
     pub(super) command_sheet: Option<CommandSheet>,
     pub(super) schedule_sheet: Option<ScheduleSheet>,
-    /// Text for the message that the user writes.
-    pub(super) insertion: Option<Insertion>,
     /// The agent whose commands the settings show, as something went wrong with it.
     pub(super) guides: Option<AgentId>,
     /// The settings were opened.
@@ -127,7 +123,6 @@ impl Screen {
             asking: None,
             command_sheet: None,
             schedule_sheet: None,
-            insertion: None,
             guides: None,
             shows_settings: false,
         }

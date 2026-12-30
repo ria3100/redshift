@@ -14,11 +14,10 @@ use crate::snapshot::activity_of;
 
 impl State {
     pub(super) fn menus(&self, screen: &Screen) -> Menus {
-        let lives = self.lives.values();
         Menus {
-            working: lives
-                .filter(|live| live.activity() != Activity::Idle)
-                .count(),
+            working: self.working(),
+            runs: self.operations.active_that_end(),
+            stays: self.operations.active_that_stay(),
             has_projects: !self.workspace.projects.is_empty(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
             others_wait: self.next_waiting(screen.id).is_some(),
@@ -28,6 +27,13 @@ impl State {
                 .and_then(|selected| self.workspace.session(selected))
                 .map(|session| self.menus_of(session)),
         }
+    }
+
+    pub(super) fn working(&self) -> usize {
+        let lives = self.lives.values();
+        lives
+            .filter(|live| live.activity() != Activity::Idle)
+            .count()
     }
 
     fn menus_of(&self, session: &Session) -> Selected {

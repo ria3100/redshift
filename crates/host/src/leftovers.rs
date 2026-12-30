@@ -444,7 +444,7 @@ fn verdict(agent: &Launched) -> Verdict {
     agent.judge(&find(agent.pid))
 }
 
-fn kill(pid: i32, signal: i32) -> bool {
+pub(crate) fn kill(pid: i32, signal: i32) -> bool {
     // SAFETY: A plain system call. IDs that stand for groups are not passed.
     pid > 1 && unsafe { libc::kill(pid, signal) } == 0
 }
@@ -465,7 +465,7 @@ fn find(pid: i32) -> Found {
     }
 }
 
-fn identity(pid: i32) -> Option<Identity> {
+pub(crate) fn identity(pid: i32) -> Option<Identity> {
     Some(Identity {
         started: info(pid)?.started,
         program: program(pid)?,

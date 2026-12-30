@@ -193,9 +193,10 @@ fn gate(host: &Host) -> Gate {
     let refuses = json!({ "decision": "deny", "reason": REFUSED }).to_string();
     // The shell refuses if the program is not there any more or got no answer.
     let command = format!(
-        "{} {GATE_ARGUMENT} {} || echo {}",
+        "{} {GATE_ARGUMENT} {} {} || echo {}",
         quoted(&host.executable.to_string_lossy()),
         quoted(&host.gate.to_string_lossy()),
+        host.protocol,
         quoted(&refuses)
     );
     let hook = json!({ "type": "command", "command": command, "timeout": HOOK_PATIENCE });

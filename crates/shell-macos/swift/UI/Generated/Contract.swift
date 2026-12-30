@@ -737,13 +737,11 @@ nonisolated public struct OperationDraft: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct Insertion: Codable, Hashable, Sendable {
-    public var id: String
     public var session: String
     public var text: String
     public var mentions: [BotMention]
 
-    public init(id: String, session: String, text: String, mentions: [BotMention]) {
-        self.id = id
+    public init(session: String, text: String, mentions: [BotMention]) {
         self.session = session
         self.text = text
         self.mentions = mentions
@@ -969,12 +967,11 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var panels: Panels
     public var memory: MemorySheet?
     public var commands: CommandSheet?
-    public var insertion: Insertion?
     public var redo: RedoItem?
     public var unfinished: Unfinished?
     public var asksToGoOn: Bool
 
-    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, insertion: Insertion?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
+    public init(hasProjects: Bool, agents: [AgentItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -995,7 +992,6 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.panels = panels
         self.memory = memory
         self.commands = commands
-        self.insertion = insertion
         self.redo = redo
         self.unfinished = unfinished
         self.asksToGoOn = asksToGoOn

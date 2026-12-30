@@ -128,3 +128,18 @@ public func redshiftUIUpdate(_ host: UnsafeMutableRawPointer?, _ json: UnsafePoi
     let object = Unmanaged<AnyObject>.fromOpaque(host).takeUnretainedValue()
     return (object as? SnapshotReceiver)?.receive(json, len) ?? false
 }
+
+/// The model of the screen `host` is.
+func model<Model: AnyObject>(_ type: Model.Type, of host: UnsafeMutableRawPointer?) -> Model? {
+    guard let host else { return nil }
+    let object = Unmanaged<AnyObject>.fromOpaque(host).takeUnretainedValue()
+    return (object as? any ModelHolder)?.anyModel as? Model
+}
+
+protocol ModelHolder: AnyObject {
+    var anyModel: AnyObject { get }
+}
+
+extension SwiftScreenHost: ModelHolder {
+    var anyModel: AnyObject { model }
+}

@@ -24,6 +24,8 @@ QUIT_SECONDS=180
 # For the app to quit once its question is gone.
 ANSWERED_SECONDS=5
 LAUNCH_SECONDS=20
+# For a host of the new app to end its work, before the app from before is put back.
+HOST_SECONDS=20
 # macOS refuses to open the app for as long as it lists the one that has ended, half a minute and more.
 REFUSED_SECONDS=90
 # It has to run this long to count as opened.
@@ -114,6 +116,24 @@ JS
 }
 
 is_running() { kill -0 "$1" 2>/dev/null; }
+
+# The process IDs of the hosts of the app, which do its work and may outlive it.
+hosts() {
+    ps -axww -o pid=,command= | awk -v host="$installed/Contents/MacOS/redshift --host" '
+        { pid = $1; sub(/^ *[0-9]+ /, "") } index($0 " ", host " ") == 1 { print pid }'
+}
+
+# Only for hosts that this update has started.
+end_hosts() {
+    local end=$((SECONDS + HOST_SECONDS)) pid
+    for pid in $(hosts); do kill -TERM "$pid" 2>/dev/null || true; done
+    while [[ -n "$(hosts)" ]]; do
+        if ((SECONDS >= end)); then
+            for pid in $(hosts); do kill -KILL "$pid" 2>/dev/null || true; done
+        fi
+        sleep 0.3
+    done
+}
 
 # quit <pid> <path>: ends the app the way the user does; stops if it stays.
 quit() {
@@ -293,6 +313,8 @@ $apps"
     is_running "$caller" || fail "what started the update has ended; the app was not replaced."
     trap '' TERM INT HUP
     [[ -z "$pid" ]] || quit "$pid" "$installed"
+    # Without its app, an agent still works there.
+    [[ -z "$(hosts)" ]] || fail "$name is still at work without its window; the app was not replaced. Open $installed, quit it, and update again."
 
     say "Replacing $installed…"
     if ! swap; then
@@ -303,8 +325,10 @@ $apps"
         [[ -z "$(running)" ]] || fail "$installed was replaced and is running, but not steadily. The one from before is at $outgoing until the next update."
         if [[ -e "$outgoing" ]]; then
             say "The new app did not start. Putting back the one from before…"
+            end_hosts
             put_back
         else
+            end_hosts
             rm -rf "$installed"
         fi
         [[ -z "$pid" ]] || launch "$installed" ||

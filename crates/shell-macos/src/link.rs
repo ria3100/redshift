@@ -2,10 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The connection with the host. What it sends is done in order, after what Swift was called for
-//! before.
+//! The connection with the host, which is another process: it is started if there is none, and
+//! connected to again if it is lost. What it sends is done in order, after what Swift was called
+//! for before.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::process::Child;
+use std::time::{Duration, Instant};
 
 use redshift_host::attach::small_enough;
 use redshift_host::contract::Action;
@@ -14,66 +18,266 @@ use redshift_host::i18n::language;
 use redshift_host::link::{Heard, Link};
 use redshift_host::macos::{after, soon};
 use redshift_host::message::{FromScreen, PROTOCOL, Shown, ToScreen};
-use redshift_host::socket;
+use redshift_host::serve;
+use redshift_host::socket::{self, Peer, Reached, Refusal};
 
-use crate::app;
 use crate::swift_ui::defer_to_swift;
+use crate::{app, front, views};
 
-/// Seconds until it is tried to connect again.
-const RETRY: f64 = 1.0;
+/// Seconds until it is tried to connect again: at first, and at most.
+const FIRST_WAIT: f64 = 0.01;
+const LONGEST_WAIT: f64 = 0.5;
+/// How long it is tried.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// Hosts that are started meanwhile: the first may meet one that is about to end.
+const MOST_STARTS: u32 = 2;
+/// A host that is gone sooner than this did not do its work. The user is asked after this many.
+const STEADY: Duration = Duration::from_secs(10);
+const MOST_FAILURES: u32 = 3;
+/// How long another host may take to end its work.
+const END_PATIENCE: Duration = Duration::from_secs(60);
 /// Bytes of an action besides an image.
 const ACTION_ROOM: usize = 4096;
 
+struct Connection {
+    link: Link<FromScreen>,
+    since: Instant,
+}
+
+/// One go at connecting.
+#[derive(Clone, Copy)]
+struct Attempt {
+    began: Instant,
+    starts: u32,
+    wait: f64,
+}
+
+/// Why there is no connection.
+pub(crate) enum Trouble {
+    NoHost,
+    /// Something that is not Redshift.
+    Stranger,
+    /// A host of another build or version, which this app may end.
+    Other(Other),
+}
+
+#[derive(Clone)]
+pub(crate) struct Other {
+    pub(crate) host: Peer,
+    pub(crate) agents: Agents,
+}
+
+/// The agents of another host.
+#[derive(Clone, Copy)]
+pub(crate) enum Agents {
+    /// So many work, as the host says.
+    Working(usize),
+    /// So many run. Whether they work is not known.
+    Running(usize),
+}
+
 thread_local! {
-    static LINK: RefCell<Option<Link<FromScreen>>> = const { RefCell::new(None) };
+    static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
+    /// The host of the last connection.
+    static HOST: RefCell<Option<Peer>> = const { RefCell::new(None) };
+    /// That of the last that let this app in.
+    static WELCOMED_BY: RefCell<Option<Peer>> = const { RefCell::new(None) };
+    /// The host that this app started last.
+    static CHILD: RefCell<Option<Child>> = const { RefCell::new(None) };
+    static FAILURES: Cell<u32> = const { Cell::new(0) };
+    static NEXT_NUMBER: Cell<u64> = const { Cell::new(1) };
+    /// Text of the user that the host has not said to have.
+    static ON_THE_WAY: RefCell<VecDeque<(u64, Action)>> = const { RefCell::new(VecDeque::new()) };
 }
 
 pub(crate) fn connect() {
-    let link = socket::connect().and_then(|stream| {
-        Link::new(&stream, (FROM_SCREEN, TO_SCREEN), |what| {
-            soon(move || defer_to_swift(move || hear(what)));
-        })
+    go_on(Attempt {
+        began: Instant::now(),
+        starts: 0,
+        wait: FIRST_WAIT,
     });
-    match link {
-        Ok(link) => {
-            link.send(FromScreen::Hello {
-                protocol: PROTOCOL,
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                language: language().to_owned(),
-            });
-            LINK.set(Some(link));
+}
+
+fn go_on(mut attempt: Attempt) {
+    let error = match open() {
+        Ok(()) => return,
+        Err(Refusal::NoHost(error)) => error,
+        Err(Refusal::Stranger(None)) => return front::explain(Trouble::Stranger),
+        Err(Refusal::Stranger(Some(host))) => {
+            let agents = Agents::Running(serve::running_agents());
+            return front::explain(Trouble::Other(Other { host, agents }));
         }
-        Err(error) => {
-            eprintln!("redshift: could not reach the host: {error}");
-            after(RETRY, connect);
+    };
+    if attempt.began.elapsed() > PATIENCE || (attempt.starts == MOST_STARTS && has_child_failed()) {
+        eprintln!("redshift: could not reach the host: {error}");
+        return front::explain(Trouble::NoHost);
+    }
+    if app::is_ending() && !is_host_running() {
+        return app::quit_once_gone();
+    }
+    if !is_host_running() && attempt.starts < MOST_STARTS {
+        attempt.starts += 1;
+        match serve::launch() {
+            Ok(child) => CHILD.set(Some(child)),
+            Err(error) => {
+                eprintln!("redshift: could not start the host: {error}");
+                return front::explain(Trouble::NoHost);
+            }
         }
     }
+    let wait = attempt.wait;
+    attempt.wait = (wait * 2.0).min(LONGEST_WAIT);
+    after(wait, move || go_on(attempt));
+}
+
+fn open() -> Result<(), Refusal> {
+    let reached = socket::connect()?;
+    let trusts = reached.trusts();
+    let Reached { stream, host, .. } = reached;
+    let link = Link::new(&stream, (FROM_SCREEN, TO_SCREEN), trusts, |what| {
+        soon(move || defer_to_swift(move || hear(what)));
+    })?;
+    HOST.set(Some(host));
+    let since = Instant::now();
+    CONNECTION.set(Some(Connection { link, since }));
+    Ok(())
 }
 
 fn hear(what: Heard<ToScreen<Shown>>) {
     match what {
+        Heard::Message(ToScreen::Greet { key }) => send(FromScreen::Hello {
+            protocol: PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            language: language().to_owned(),
+            key,
+        }),
+        Heard::Message(ToScreen::Took(number)) => ON_THE_WAY.with_borrow_mut(|on_the_way| {
+            on_the_way.retain(|(other, _)| *other > number);
+        }),
         Heard::Message(message) => app::carry_out(message),
         Heard::Unreadable => send(FromScreen::Lost),
         Heard::Unsent => {}
         Heard::Closed => {
-            LINK.take();
-            if !app::may_quit_now() {
-                eprintln!("redshift: the host is gone");
-                after(RETRY, connect);
+            // One of another version was let go of already.
+            let Some(since) = CONNECTION.take().map(|connection| connection.since) else {
+                return;
+            };
+            if app::is_leaving() {
+                return;
+            }
+            if app::is_ending() {
+                return app::quit_once_gone();
+            }
+            eprintln!("redshift: the connection with the host is lost");
+            views::set_connected(false);
+            let is_steady = since.elapsed() > STEADY;
+            let failures = if is_steady { 1 } else { FAILURES.get() + 1 };
+            FAILURES.set(failures);
+            if failures >= MOST_FAILURES {
+                FAILURES.set(0);
+                front::explain(Trouble::NoHost);
+            } else {
+                connect();
             }
         }
     }
 }
 
-/// Returns whether there is a connection.
-pub(crate) fn is_open() -> bool {
-    LINK.with_borrow(Option::is_some)
+/// The host is there, and will show everything. What it may not have heard before goes back to
+/// where the user wrote it: sent again, it could be there twice.
+pub(crate) fn welcomed() {
+    views::set_connected(true);
+    let host = HOST.with_borrow(Clone::clone);
+    if WELCOMED_BY.replace(host.clone()) != host {
+        views::let_go_of_redos();
+    }
+    for (_, action) in ON_THE_WAY.take() {
+        views::give_back(action);
+    }
 }
 
+/// The host is of another version, and takes nothing.
+pub(crate) fn refuse(working: usize) {
+    CONNECTION.take();
+    if app::is_ending() {
+        // The user agreed to end what works.
+        HOST.with_borrow(|host| {
+            if let Some(host) = host {
+                host.end();
+            }
+        });
+        return app::quit_once_gone();
+    }
+    let host = HOST.with_borrow(Clone::clone);
+    front::explain(host.map_or(Trouble::NoHost, |host| {
+        let agents = Agents::Working(working);
+        Trouble::Other(Other { host, agents })
+    }));
+}
+
+/// Ends a host that is not this app's, and starts one.
+pub(crate) fn replace(host: Peer) {
+    host.end();
+    await_end(host, Instant::now());
+}
+
+fn await_end(host: Peer, since: Instant) {
+    if !host.is_running() {
+        return connect();
+    }
+    if since.elapsed() > END_PATIENCE {
+        eprintln!("redshift: the other host does not end");
+        host.kill();
+    }
+    after(LONGEST_WAIT, move || await_end(host, since));
+}
+
+/// Returns whether there is a connection.
+pub(crate) fn is_open() -> bool {
+    CONNECTION.with_borrow(Option::is_some)
+}
+
+pub(crate) fn is_host_running() -> bool {
+    let is_child = CHILD.with_borrow_mut(|child| {
+        // This also lets go of one that ended.
+        let ended = child.as_mut().map(Child::try_wait);
+        matches!(ended, Some(Ok(None)))
+    });
+    is_child || HOST.with_borrow(|host| host.as_ref().is_some_and(Peer::is_running))
+}
+
+/// Not one that ended as there is another.
+fn has_child_failed() -> bool {
+    CHILD.with_borrow_mut(|child| {
+        let ended = child.as_mut().map(Child::try_wait);
+        matches!(ended, Some(Ok(Some(status))) if !status.success())
+    })
+}
+
+/// Ends a host that does not end by itself.
+pub(crate) fn kill_host() {
+    HOST.with_borrow(|host| {
+        if let Some(host) = host {
+            host.kill();
+        }
+    });
+    CHILD.with_borrow_mut(|child| {
+        // One that was waited for is not signalled.
+        if let Some(child) = child {
+            let _ = child.kill();
+        }
+    });
+}
+
+/// Without a connection it is dropped.
 pub(crate) fn send(message: FromScreen) {
-    LINK.with_borrow(|link| {
-        if let Some(link) = link {
-            link.send(message);
+    with_link(|link| link.send(message));
+}
+
+fn with_link(f: impl FnOnce(&Link<FromScreen>)) {
+    CONNECTION.with_borrow(|connection| {
+        if let Some(connection) = connection {
+            f(&connection.link);
         }
     });
 }
@@ -81,16 +285,31 @@ pub(crate) fn send(message: FromScreen) {
 pub(crate) fn act(action: Action) {
     match action {
         Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
-            let make = || {
-                let data = small_enough(data);
-                FromScreen::Act(Box::new(Action::AttachImage { session, data }))
-            };
-            LINK.with_borrow(|link| {
-                if let Some(link) = link {
-                    link.send_made(make);
-                }
+            with_link(|link| {
+                link.send_made(|| {
+                    let data = small_enough(data);
+                    FromScreen::Act {
+                        action: Box::new(Action::AttachImage { session, data }),
+                        number: None,
+                    }
+                });
             });
         }
-        action => send(FromScreen::Act(Box::new(action))),
+        Action::Send { .. } | Action::Queue { .. } | Action::SaveComment { .. } => {
+            let number = NEXT_NUMBER.replace(NEXT_NUMBER.get() + 1);
+            ON_THE_WAY.with_borrow_mut(|on_the_way| {
+                on_the_way.push_back((number, action.clone()));
+            });
+            if is_open() {
+                send(FromScreen::Act {
+                    action: Box::new(action),
+                    number: Some(number),
+                });
+            }
+        }
+        action => send(FromScreen::Act {
+            action: Box::new(action),
+            number: None,
+        }),
     }
 }

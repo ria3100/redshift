@@ -6,7 +6,6 @@
 //! hears with it which bots it may ask. The user agrees to a project's bot before that.
 
 use redshift_core::errand::{Helper, Mention, Said, introduction, pointed_at, written};
-use redshift_core::id::new_id;
 use redshift_core::schedule::BotRef;
 use redshift_core::workspace::Look;
 
@@ -16,6 +15,7 @@ use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
 use crate::contract::{BotMention, BotSheetPurpose, Insertion, PointedBot};
 use crate::macos::on_main;
+use crate::message::ToScreen;
 use crate::snapshot;
 use crate::work::spawn;
 
@@ -95,6 +95,9 @@ impl State {
             self.say_or_redo(session, said, then);
             return;
         }
+        if let Some(live) = self.lives.get_mut(session) {
+            live.agreeing += 1;
+        }
         let session = session.to_owned();
         spawn(move || {
             let home = Home::Project(path);
@@ -118,6 +121,9 @@ impl State {
         then: Then,
         bots: Vec<(String, Result<Read, Problem>)>,
     ) {
+        if let Some(live) = self.lives.get_mut(&session) {
+            live.agreeing = live.agreeing.saturating_sub(1);
+        }
         let project = self.workspace.session(&session);
         let project = project.and_then(|entry| self.workspace.project(&entry.project));
         let Some(project) = project else {
@@ -159,6 +165,15 @@ impl State {
         self.say_or_redo(&session, said, then);
     }
 
+    pub(super) fn holds_text(&self, session: &str) -> bool {
+        let live = self.lives.get(session);
+        live.is_some_and(|live| live.agreeing > 0 || !live.held.is_empty())
+            || self.screens.iter().any(|screen| {
+                let asking = screen.asking.as_ref();
+                asking.is_some_and(|asking| asking.session == session)
+            })
+    }
+
     fn say_or_redo(&mut self, session: &str, said: Said, then: Then) {
         match then {
             Then::Say(when) => self.send(session, said, when),
@@ -188,15 +203,13 @@ impl State {
 
     /// Puts a message that is not sent back into its field, which still has one to start over with.
     fn give_back(&mut self, at: ScreenId, session: String, said: Said, then: Then) {
-        if matches!(then, Then::Say(_))
-            && let Some(screen) = self.screens.get_mut(at)
-        {
-            screen.insertion = Some(Insertion {
-                id: new_id(),
+        if matches!(then, Then::Say(_)) {
+            let insertion = Insertion {
                 session,
                 text: said.text,
                 mentions: snapshot::mentions(&said.mentions),
-            });
+            };
+            self.send_to(at, ToScreen::Insert(insertion));
         }
     }
 
