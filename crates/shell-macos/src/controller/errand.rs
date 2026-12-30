@@ -25,6 +25,7 @@ use redshift_core::errand::{
 };
 use redshift_core::id::new_id;
 use redshift_core::schedule::BotRef;
+use redshift_core::spent::Tokens;
 use redshift_core::store::Whose;
 use redshift_core::timeline::{Item, Notice, Reason, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
@@ -103,6 +104,8 @@ struct Run {
     is_worker: bool,
     /// The agent does not want it any more, so it hears nothing of it.
     is_dismissed: bool,
+    /// The request that it is for ended before it.
+    is_left: bool,
     /// What the agent waits for.
     call: Option<Asked>,
     mode: Mode,
@@ -221,6 +224,14 @@ impl Errands {
         if let Some(run) = self.runs.iter_mut().find(|run| run.talk == talk) {
             run.is_dismissed = true;
         }
+    }
+
+    /// The request is over. Returns whether some of its errands go on.
+    pub(super) fn leave_behind(&mut self) -> bool {
+        for run in &mut self.runs {
+            run.is_left = true;
+        }
+        self.is_running()
     }
 
     /// Keeps the changes of the turn that ended at `turn` for when the bot is done, as it may still
@@ -422,6 +433,7 @@ impl State {
             talk: of.to_owned(),
             is_worker: errand.worker.is_some(),
             is_dismissed: false,
+            is_left: false,
             call: None,
             mode,
             began: Instant::now(),
@@ -747,6 +759,7 @@ impl State {
             }) => self.remember(session, Some(id), call, &memo),
             Event::Ready { conversation } => self.worker_began(session, id, conversation),
             Event::Usage(usage) => self.learn_usage(session, usage),
+            Event::Spent(spent) => self.errand_spent(session, id, spent),
             Event::Broken(trouble) => {
                 let agent = self.agent_of(session);
                 let text = agent.map_or_default(|agent| explain(agent, &trouble));
@@ -790,6 +803,16 @@ impl State {
                 self.end_errand(session, id, state, notice);
             }
             _ => {}
+        }
+    }
+
+    /// Counts for the request that the errand is for, if that goes on.
+    fn errand_spent(&mut self, session: &str, id: &str, spent: Option<Tokens>) {
+        if let Some(live) = self.lives.get_mut(session)
+            && let Some(run) = live.errands.runs.iter().find(|run| run.talk == id)
+            && !run.is_left
+        {
+            live.spent.add(spent);
         }
     }
 
@@ -855,8 +878,12 @@ impl State {
             began,
             is_worker,
             is_dismissed,
+            is_left,
             ..
         } = live.errands.runs.remove(at);
+        if state != errand::State::Done && !is_left {
+            live.spent.add(None);
+        }
         let seconds = began.elapsed().as_secs();
         let mut ended = None;
         if let Some(Talk { exchange, .. }) = live.errands.talks.get_mut(of) {
@@ -1261,6 +1288,7 @@ mod tests {
             talk: String::new(),
             is_worker: false,
             is_dismissed: false,
+            is_left: false,
             call: None,
             mode: Mode::Ask,
             began: ago(100).unwrap(),

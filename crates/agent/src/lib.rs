@@ -25,6 +25,7 @@ pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
 use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;
 use redshift_core::rewind::Cut;
+use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
 use redshift_core::usage::Usage;
 use redshift_core::workspace::{Activity, Mode};
@@ -435,6 +436,10 @@ pub enum Event {
     },
     /// The agent uses a tool of the app; [`Connection::returned`] tells it what came of that.
     Called(Call),
+    /// What was spent since this was last told or a request began, with subagents. `None` if that is
+    /// not known. It comes before the end of each turn, and before [`Event::Settled`] if something
+    /// was spent since.
+    Spent(Option<Tokens>),
     TurnEnded {
         how: TurnEnd,
         /// The agent's ID of the last message of the turn, to cut the conversation there.

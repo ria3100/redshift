@@ -970,6 +970,17 @@ contract! {
         beside: Option<SidePanel>,
     }
 
+    struct TokenCounts {
+        /// `total` in a few characters.
+        short: String,
+        /// All but `cache_read`.
+        total: u64,
+        input: u64,
+        cache_written: u64,
+        cache_read: u64,
+        output: u64,
+    }
+
     struct ChangeCounts {
         files: u32,
         added: u32,
@@ -1130,7 +1141,8 @@ contract! {
         /// `file` is the page of the bot's memory that has more, if there is more.
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
-        TurnEnd { id: u32, seconds: u32, changes: Option<ChangeCounts> },
+        /// `tokens` only if all that the request took is known.
+        TurnEnd { id: u32, seconds: u32, tokens: Option<TokenCounts>, changes: Option<ChangeCounts> },
         /// Something was here that this version cannot read.
         Unreadable { id: u32 },
     }

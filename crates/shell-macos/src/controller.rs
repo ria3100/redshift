@@ -49,6 +49,7 @@ use redshift_core::id::new_id;
 use redshift_core::limit::Limit;
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Halfway, Origin, Rewind};
+use redshift_core::spent::Tally;
 use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice};
@@ -118,6 +119,8 @@ pub(crate) struct Live {
     began: Option<i64>,
     /// The last turn for it that ended.
     ended: Option<Ended>,
+    /// What it took until now, with its workers and bots.
+    spent: Tally,
     /// A turn for it reached the usage limit, and the session can go on after that.
     met_limit: bool,
     /// Goes on before the agent hears the first message of a turn.
@@ -2286,6 +2289,7 @@ impl State {
                 }
             }
             Event::Using(model) => live.using = Some(model),
+            Event::Spent(spent) => live.spent.add(spent),
             Event::Usage(usage) => self.learn_usage(session, usage),
             Event::Titled(title) => self.titled(session, &title),
             Event::Broken(trouble) => self.broke(session, &trouble),
@@ -2392,6 +2396,7 @@ impl State {
             live.exchange.timeline.go_on(index);
         }
         if outcome != Some(Outcome::Done) {
+            live.spent.add(None);
             live.request.halt();
         }
         self.end_errands_of_turn(session, outcome);

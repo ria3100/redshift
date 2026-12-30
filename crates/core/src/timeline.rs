@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::errand::{self, Errand, Mention};
 use crate::rewind::Point;
+use crate::spent::Tokens;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +129,9 @@ pub enum Item {
         /// The agent was to go on by itself.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         onward: bool,
+        /// What the whole request took. Only its last turn has it, and only if all of it is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spent: Option<Tokens>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changes: Option<TurnChanges>,
     },
@@ -201,6 +205,7 @@ pub enum Row<'a> {
     TurnEnd {
         id: usize,
         seconds: u64,
+        spent: Option<Tokens>,
         changes: Option<&'a TurnChanges>,
     },
     Unreadable {
@@ -333,6 +338,7 @@ impl Timeline {
             seconds,
             request: None,
             onward: false,
+            spent: None,
             changes: None,
         });
         self.items.len() - 1
@@ -358,8 +364,14 @@ impl Timeline {
 
     /// What was asked for is over with the turn that ended at `index`. It may have been over there
     /// before and gone on after a usage limit.
-    pub fn end_request(&mut self, index: usize, seconds: u64) {
-        if let Some(Item::TurnEnd { request, .. }) = self.items.get_mut(index) {
+    pub fn end_request(&mut self, index: usize, seconds: u64, spent: Option<Tokens>) {
+        if let Some(Item::TurnEnd {
+            request,
+            spent: all,
+            ..
+        }) = self.items.get_mut(index)
+        {
+            *all = spent;
             *request = Some(request.unwrap_or_default() + seconds);
         }
     }
@@ -545,11 +557,13 @@ impl Timeline {
                 Item::TurnEnd {
                     seconds,
                     request,
+                    spent,
                     changes,
                     ..
                 } => rows.push(Row::TurnEnd {
                     id,
                     seconds: request.unwrap_or(*seconds),
+                    spent: *spent,
                     changes: changes.as_ref(),
                 }),
                 Item::Unreadable { .. } => rows.push(Row::Unreadable { id }),
@@ -708,6 +722,7 @@ mod tests {
                 seconds: 3,
                 request: None,
                 onward: false,
+                spent: None,
                 changes: None
             })
         );
@@ -737,7 +752,7 @@ mod tests {
             [(3, 2)],
             "saved before requests had a time"
         );
-        timeline.end_request(end, 60);
+        timeline.end_request(end, 60, None);
         assert_eq!(ends(&timeline), [(3, 60)]);
 
         // After a usage limit a worker went on, and the agent heard of it.
@@ -772,7 +787,7 @@ mod tests {
         timeline.push(Item::user("b"));
         timeline.text("Found it");
         let last = timeline.end_turn(2, None);
-        timeline.end_request(last, 30);
+        timeline.end_request(last, 30, None);
         assert_eq!(ends(&timeline), [30]);
 
         let cut = Timeline::restore(waits);
@@ -795,8 +810,37 @@ mod tests {
         let timeline = Timeline::restore(vec![read]);
         assert!(matches!(
             timeline.rows()[..],
-            [Row::TurnEnd { seconds: 7, .. }]
+            [Row::TurnEnd {
+                seconds: 7,
+                spent: None,
+                ..
+            }]
         ));
+    }
+
+    #[test]
+    fn what_a_request_spent_is_at_its_end_unless_it_went_on() {
+        let spent = Some(Tokens {
+            output: 5,
+            ..Tokens::default()
+        });
+        let shown = |timeline: &Timeline| -> Vec<Option<Tokens>> {
+            let rows = timeline.rows().into_iter();
+            rows.filter_map(|row| match row {
+                Row::TurnEnd { spent, .. } => Some(spent),
+                _ => None,
+            })
+            .collect()
+        };
+        let mut timeline = Timeline::default();
+        timeline.push(Item::user("a"));
+        let end = timeline.end_turn(1, None);
+        assert_eq!(shown(&timeline), [None]);
+        timeline.end_request(end, 1, spent);
+        assert_eq!(shown(&timeline), [spent]);
+        // It went on after a usage limit, and only the rest was counted.
+        timeline.end_request(end, 1, None);
+        assert_eq!(shown(&timeline), [None]);
     }
 
     #[test]
@@ -870,6 +914,10 @@ mod tests {
                 seconds: 1,
                 request: Some(9),
                 onward: false,
+                spent: Some(Tokens {
+                    input: 1,
+                    ..Tokens::default()
+                }),
                 changes: None,
             },
         ];

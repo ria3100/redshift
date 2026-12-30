@@ -18,6 +18,7 @@
 //! - When work that it left in the background ends, it begins a turn by itself ([`background`]).
 
 mod background;
+mod count;
 mod tool;
 
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,7 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use self::background::Background;
+use self::count::Count;
 use crate::health::version;
 use crate::mcp::{self, Served, Server};
 use crate::quota;
@@ -393,6 +395,7 @@ struct Claude {
     server: Option<Server>,
     /// The requests that the calls of them came in.
     calls: HashMap<String, String>,
+    count: Count,
     /// It asks before edits.
     asks_to_edit: bool,
     edits: Edits,
@@ -458,14 +461,22 @@ impl Claude {
         self.next_request += 1;
         json!({
             "type": "control_request",
-            "request_id": format!("redshift-{}", self.next_request),
+            "request_id": self.last_request(),
             "request": request,
         })
         .to_string()
     }
 
+    /// The ID of what was requested last.
+    fn last_request(&self) -> String {
+        format!("redshift-{}", self.next_request)
+    }
+
     fn settle(&mut self, output: &mut Output) {
         if self.background.has_settled() {
+            if self.count.is_behind() {
+                output.events.push(Event::Spent(None));
+            }
             output.events.push(Event::Settled);
         }
     }
@@ -476,11 +487,16 @@ impl Claude {
             output.events.push(Event::Broken(Trouble::NoConversation));
             return;
         }
+        let subagents = self.background.onward() == Onward::Subagents;
         let by_itself = message["origin"]["kind"] == "task-notification";
         let failed = message["is_error"] == true || message["subtype"] != "success";
         if by_itself && !failed && message["num_turns"] == 0 {
             // Another turn takes in what ended.
             self.background.turn_skipped();
+            if !self.count.is_asked() {
+                let spent = self.count.result(message, subagents);
+                output.events.push(Event::Spent(spent));
+            }
             return;
         }
         if !std::mem::take(&mut self.began) && by_itself {
@@ -513,10 +529,14 @@ impl Claude {
             self.assistant(&refusal, output);
         }
         let last = self.last.take();
-        output.events.push(Event::TurnEnded { how, last });
+        let spent = Event::Spent(self.count.result(message, subagents));
+        output
+            .events
+            .extend([spent, Event::TurnEnded { how, last }]);
     }
 
     fn begin_turn(&mut self, output: &mut Output) {
+        self.count.turn_began();
         self.background.turn_began();
         self.began = true;
         output.events.push(Event::TurnStarted);
@@ -700,9 +720,16 @@ impl Connection for Claude {
                 .chain(text)
                 .collect()
         };
+        let mut output = Output::default();
+        if !self.background.has_turn() && self.background.onward() == Onward::Nothing {
+            let question = self.request(&Count::question());
+            self.count.asked(self.last_request());
+            output.send.push(question);
+        }
         self.background.prompted();
         let message = json!({ "type": "user", "message": { "role": "user", "content": content } });
-        sends(message.to_string())
+        output.send.push(message.to_string());
+        output
     }
 
     fn set_mode(&mut self, mode: Mode) -> Option<Output> {
@@ -818,6 +845,7 @@ impl Connection for Claude {
                 output.events.extend(commands(&message["commands"]));
             }
             "control_response" => {
+                self.count.answered(&message["response"]);
                 let response = &message["response"]["response"];
                 output.events.extend(commands(&response["commands"]));
             }
@@ -1158,6 +1186,7 @@ mod tests {
             lines
                 .iter()
                 .flat_map(|line| claude.handle(line).events)
+                .filter(|event| !matches!(event, Event::Spent(_)))
                 .collect()
         };
         let text = "You've hit your session limit".to_owned();
@@ -1354,8 +1383,8 @@ mod tests {
         hear("assistant", "a", None);
         hear("user", "b", None);
         hear("assistant", "c", Some("tool"));
-        let mut last = || match hear("result", "d", None).remove(0) {
-            Event::TurnEnded { last, .. } => last,
+        let mut last = || match hear("result", "d", None).pop() {
+            Some(Event::TurnEnded { last, .. }) => last,
             other => panic!("the end of a turn: {other:?}"),
         };
         assert_eq!(last().as_deref(), Some("b"));
@@ -1484,7 +1513,7 @@ mod tests {
     fn images_come_before_the_text() {
         let content = |text: &str, images: &[Image]| {
             let output = Claude::default().prompt(None, text, images);
-            serde_json::from_str::<Value>(&output.send[0]).unwrap()["message"]["content"].clone()
+            serde_json::from_str::<Value>(&output.send[1]).unwrap()["message"]["content"].clone()
         };
         assert_eq!(content("hi", &[]), "hi");
         let image = Image {
@@ -1497,7 +1526,7 @@ mod tests {
         let alone = content("", &[image]);
         assert_eq!(alone.as_array().unwrap().len(), 1, "no empty text");
         let output = Claude::default().prompt(Some("> @a"), "/hi", &[]);
-        let sent: Value = serde_json::from_str(&output.send[0]).unwrap();
+        let sent: Value = serde_json::from_str(&output.send[1]).unwrap();
         let text = |text: &str| json!({ "type": "text", "text": text });
         assert_eq!(
             sent["message"]["content"],
@@ -1575,20 +1604,122 @@ mod tests {
         let lines = claude.interrupt().send;
         assert_eq!(lines.len(), 2, "the interrupt and the denial");
         assert_eq!(response(&lines[1])["behavior"], "deny");
-        let result = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
-        assert_eq!(claude.handle(result).events, [ended(TurnEnd::Interrupted)]);
+        let result =
+            json!({ "type": "result", "subtype": "error_during_execution", "is_error": true });
+        let result = slice::from_ref(&result);
+        assert_eq!(hear(&mut claude, result), [ended(TurnEnd::Interrupted)]);
         assert_eq!(
-            claude.handle(result).events,
+            hear(&mut claude, result),
             [ended(TurnEnd::Failed("error_during_execution".into()))],
             "the next failure is one"
         );
     }
 
-    fn hear(claude: &mut Claude, lines: &[Value]) -> Vec<Event> {
+    fn hear_all(claude: &mut Claude, lines: &[Value]) -> Vec<Event> {
         let events = lines
             .iter()
             .map(|line| claude.handle(&line.to_string()).events);
         events.flatten().collect()
+    }
+
+    /// Without what was spent.
+    fn hear(claude: &mut Claude, lines: &[Value]) -> Vec<Event> {
+        let mut events = hear_all(claude, lines);
+        events.retain(|event| !matches!(event, Event::Spent(_)));
+        events
+    }
+
+    /// What was spent with these.
+    fn spent(claude: &mut Claude, lines: &[Value]) -> Vec<Option<u64>> {
+        let events = hear_all(claude, lines).into_iter();
+        let spent = events.filter_map(|event| match event {
+            Event::Spent(spent) => Some(spent.map(|spent| spent.output)),
+            _ => None,
+        });
+        spent.collect()
+    }
+
+    fn used(output: u64) -> Value {
+        json!({ "m": {
+            "inputTokens": 0,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 0,
+            "outputTokens": output,
+        } })
+    }
+
+    /// The answer to what was asked with a message.
+    fn count(prompted: &Output, output: u64) -> Value {
+        let [asked, _] = prompted.send.as_slice() else {
+            panic!("the count is asked for before the message: {prompted:?}");
+        };
+        let asked: Value = serde_json::from_str(asked).unwrap();
+        assert_eq!(asked["request"]["subtype"], "get_usage");
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": asked["request_id"],
+                "response": { "session": { "model_usage": used(output) } },
+            },
+        })
+    }
+
+    fn result_at(origin: Option<&str>, turns: u32, output: u64) -> Value {
+        let mut result = result(origin, turns);
+        result["modelUsage"] = used(output);
+        result
+    }
+
+    #[test]
+    fn what_subagents_take_counts_for_the_request() {
+        let mut claude = Claude::default();
+        let prompted = claude.prompt(None, "a", &[]);
+        let lines = [count(&prompted, 100)];
+        hear(&mut claude, &lines);
+        hear(&mut claude, &began());
+        let agent = listed(&[("local_agent", "x")]);
+        assert_eq!(
+            spent(&mut claude, &[agent, result_at(None, 1, 110)]),
+            [Some(10)]
+        );
+        assert_eq!(
+            claude.prompt(None, "b", &[]).send.len(),
+            1,
+            "it is still the same request"
+        );
+        hear(&mut claude, &began());
+        let later = [listed(&[]), result_at(OF_TASK, 1, 150)];
+        assert_eq!(spent(&mut claude, &later), [Some(40)]);
+    }
+
+    #[test]
+    fn what_came_after_a_request_does_not_count_for_the_next() {
+        let mut claude = asked();
+        let works = listed(&[("local_agent", "x")]);
+        hear(&mut claude, &[works, result_at(None, 1, 10)]);
+        claude.interrupt();
+        hear(&mut claude, &[listed(&[])]);
+        let prompted = claude.prompt(None, "b", &[]);
+        let lines = [result_at(OF_TASK, 0, 60), count(&prompted, 60)];
+        assert_eq!(spent(&mut claude, &lines), []);
+        hear(&mut claude, &began());
+        assert_eq!(spent(&mut claude, &[result_at(None, 1, 65)]), [Some(5)]);
+    }
+
+    #[test]
+    fn subagents_that_end_without_a_count_leave_a_gap() {
+        let mut claude = asked();
+        let works = || listed(&[("local_agent", "x")]);
+        hear(&mut claude, &[state("running"), works(), result(None, 1)]);
+        let ends = [listed(&[]), state("idle")];
+        assert_eq!(spent(&mut claude, &ends), [None]);
+
+        let prompted = claude.prompt(None, "b", &[]);
+        let lines = [count(&prompted, 5), works(), result_at(None, 1, 6)];
+        assert_eq!(spent(&mut claude, &lines), [Some(1)]);
+        let ends = [listed(&[]), result_at(OF_TASK, 0, 9), state("idle")];
+        assert_eq!(spent(&mut claude, &ends), [Some(3)], "it was told");
     }
 
     fn listed(tasks: &[(&str, &str)]) -> Value {

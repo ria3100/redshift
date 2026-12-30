@@ -16,6 +16,7 @@ use redshift_core::errand::{
 };
 use redshift_core::id::new_id;
 use redshift_core::limit::Stage;
+use redshift_core::spent::Tally;
 use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Outcome, Session};
 
@@ -190,6 +191,7 @@ impl State {
         if live.next() == Next::Over {
             // Of a request that is over.
             (live.began, live.ended, live.before) = (None, None, None);
+            live.spent = Tally::default();
         }
         let delegation = delegation_of(agent, entry);
         let can_edit_again = live.request.renew(delegation, live.doing());
@@ -416,6 +418,8 @@ impl State {
         };
         live.working_since = None;
         live.request.resume();
+        // The part before the limit is not known any more.
+        live.spent.add(None);
         live.request.delegate();
         live.began = Some(now());
         live.before = before.or(live.before.take());
@@ -512,7 +516,13 @@ impl State {
         };
         let began = began.unwrap_or_else(now);
         let seconds = u64::try_from(now() - began).unwrap_or_default();
-        live.exchange.timeline.end_request(turn, seconds);
+        let mut spent = std::mem::take(&mut live.spent);
+        if live.errands.leave_behind() || outcome != Some(Outcome::Done) {
+            spent.add(None);
+        }
+        live.exchange
+            .timeline
+            .end_request(turn, seconds, spent.total());
         let was_stopped = std::mem::take(&mut live.met_limit);
         let limit =
             limit.filter(|_| was_stopped || limited(live.exchange.timeline.items()).is_some());
@@ -664,6 +674,7 @@ mod tests {
             seconds: 0,
             request: None,
             onward: false,
+            spent: None,
             changes: None,
         };
         assert!(was_at_limit(&[

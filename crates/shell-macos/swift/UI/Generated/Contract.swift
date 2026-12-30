@@ -1136,6 +1136,24 @@ nonisolated public struct Panels: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct TokenCounts: Codable, Hashable, Sendable {
+    public var short: String
+    public var total: UInt64
+    public var input: UInt64
+    public var cacheWritten: UInt64
+    public var cacheRead: UInt64
+    public var output: UInt64
+
+    public init(short: String, total: UInt64, input: UInt64, cacheWritten: UInt64, cacheRead: UInt64, output: UInt64) {
+        self.short = short
+        self.total = total
+        self.input = input
+        self.cacheWritten = cacheWritten
+        self.cacheRead = cacheRead
+        self.output = output
+    }
+}
+
 nonisolated public struct ChangeCounts: Codable, Hashable, Sendable {
     public var files: UInt32
     public var added: UInt32
@@ -2196,11 +2214,11 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case renewed(id: UInt32, text: String, turns: UInt32)
     case remembered(id: UInt32, note: String, file: String?)
     case notRemembered(id: UInt32, note: String, reason: String)
-    case turnEnd(id: UInt32, seconds: UInt32, changes: ChangeCounts?)
+    case turnEnd(id: UInt32, seconds: UInt32, tokens: TokenCounts?, changes: ChangeCounts?)
     case unreadable(id: UInt32)
 
     private enum CodingKeys: String, CodingKey {
-        case type, agent, attachments, canRedo, canUndo, changes, entries, errand, failure, file, id, isOpen, mentions, note, reason, seconds, streaming, summary, text, turns
+        case type, agent, attachments, canRedo, canUndo, changes, entries, errand, failure, file, id, isOpen, mentions, note, reason, seconds, streaming, summary, text, tokens, turns
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2229,7 +2247,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case "notRemembered":
             self = .notRemembered(id: try container.decode(UInt32.self, forKey: .id), note: try container.decode(String.self, forKey: .note), reason: try container.decode(String.self, forKey: .reason))
         case "turnEnd":
-            self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes))
+            self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), tokens: try container.decodeIfPresent(TokenCounts.self, forKey: .tokens), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes))
         case "unreadable":
             self = .unreadable(id: try container.decode(UInt32.self, forKey: .id))
         case let other:
@@ -2295,10 +2313,11 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(note, forKey: .note)
             try container.encode(reason, forKey: .reason)
-        case let .turnEnd(id, seconds, changes):
+        case let .turnEnd(id, seconds, tokens, changes):
             try container.encode("turnEnd", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(seconds, forKey: .seconds)
+            try container.encodeIfPresent(tokens, forKey: .tokens)
             try container.encodeIfPresent(changes, forKey: .changes)
         case let .unreadable(id):
             try container.encode("unreadable", forKey: .type)

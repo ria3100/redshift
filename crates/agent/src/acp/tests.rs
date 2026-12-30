@@ -458,29 +458,52 @@ fn a_turn_is_over_when_no_message_waits() {
     let events = hear(&mut acp, &text("Wai", "step-1")).events;
     assert_eq!(events, [Event::TurnStarted, Event::Text("Wai".into())]);
     let second = say(&mut acp, "banana");
-    let end = json!({ "stopReason": "end_turn" });
-    assert_eq!(hear(&mut acp, &answer(first, &end)), Output::default());
+    let end = |input: u64| {
+        json!({ "stopReason": "end_turn", "usage": {
+            "inputTokens": input,
+            "outputTokens": 30,
+            "cachedReadTokens": 200,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 20,
+        } })
+    };
+    let first = answer(first, &end(1));
+    assert_eq!(hear(&mut acp, &first), Output::default());
     let events = hear(&mut acp, &text("banana", "step-2")).events;
     assert_eq!(events, [Event::TextEnd, Event::Text("banana".into())]);
     let ended = |how: TurnEnd, last: Option<&str>| Event::TurnEnded {
         how,
         last: last.map(str::to_owned),
     };
+    let both = Tokens {
+        input: 6,
+        cache_written: 0,
+        cache_read: 400,
+        output: 60,
+    };
     assert_eq!(
-        hear(&mut acp, &answer(second, &end)).events,
-        [Event::TextEnd, ended(TurnEnd::Done, Some("step-2"))]
+        hear(&mut acp, &answer(second, &end(5))).events,
+        [
+            Event::TextEnd,
+            Event::Spent(Some(both)),
+            ended(TurnEnd::Done, Some("step-2"))
+        ]
     );
 
     let third = say(&mut acp, "wait");
     acp.interrupt();
     let cancelled = json!({ "stopReason": "cancelled" });
     let events = hear(&mut acp, &answer(third, &cancelled)).events;
-    assert_eq!(events, [ended(TurnEnd::Interrupted, None)]);
+    let unknown = Event::Spent(None);
+    assert_eq!(events, [unknown.clone(), ended(TurnEnd::Interrupted, None)]);
 
     let fourth = say(&mut acp, "go");
     let error = json!({ "jsonrpc": "2.0", "id": fourth, "error": { "code": -32603, "message": "No quota" } });
     let failed = TurnEnd::Failed("No quota".into());
-    assert_eq!(hear(&mut acp, &error).events, [ended(failed, None)]);
+    assert_eq!(
+        hear(&mut acp, &error).events,
+        [unknown, ended(failed, None)]
+    );
 }
 
 #[test]
@@ -491,10 +514,13 @@ fn stopping_before_it_is_open_ends_the_turn_at_once() {
     let output = acp.interrupt();
     assert!(matches!(
         output.events[..],
-        [Event::TurnEnded {
-            how: TurnEnd::Interrupted,
-            ..
-        }]
+        [
+            Event::Spent(None),
+            Event::TurnEnded {
+                how: TurnEnd::Interrupted,
+                ..
+            }
+        ]
     ));
     let (all, _) = open_from(&mut acp);
     assert!(

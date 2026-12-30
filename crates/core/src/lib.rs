@@ -25,6 +25,7 @@ pub mod queue;
 pub mod rewind;
 pub mod schedule;
 pub mod settings;
+pub mod spent;
 pub mod store;
 pub mod text;
 pub mod timeline;

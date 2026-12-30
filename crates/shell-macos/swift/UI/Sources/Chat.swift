@@ -113,7 +113,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
-             let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _): id
+             let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _, _): id
         }
     }
 }
@@ -509,7 +509,12 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
         case .open: actions.setOpen(true, in: list)
         case .close: actions.setOpen(false, in: list)
         case .press: if let spot = list.spot, let model = list.model(of: spot) { actions.press(spot.part, of: model) }
-        case .leave: MessageEditor.focusChat()
+        case .leave:
+            if let spot = list.spot, let model = list.model(of: spot), model.showsTokens {
+                model.showsTokens = false
+            } else {
+                MessageEditor.focusChat()
+            }
         case .toEnd: state.follows = true; toEnd()
         case .toStart:
             state.follows = false
@@ -649,21 +654,36 @@ struct RowView: View, Equatable {
             }
         case let .notRemembered(_, text, reason):
             memory(L10n.chatNotRemembered, text: text, detail: reason)
-        case let .turnEnd(_, seconds, changes):
-            HStack(spacing: Spacing.medium) {
-                note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
-                if let changes {
-                    Button { press(.main) } label: {
-                        HStack(spacing: Spacing.standard) {
-                            Text(L10n.changesFiles(count: Int(changes.files)))
-                            LineCounts(added: changes.added, removed: changes.removed)
-                        }
-                    }
-                    .buttonStyle(.normal)
-                    .listStop(model.stop(.main))
-                    .help(L10n.changesOfTurn)
+        case let .turnEnd(_, seconds, tokens, changes):
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.medium) { turnEnd(seconds, tokens, changes) }
+                VStack(alignment: .leading, spacing: Spacing.standard) { turnEnd(seconds, tokens, changes) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func turnEnd(_ seconds: UInt32, _ tokens: TokenCounts?, _ changes: ChangeCounts?) -> some View {
+        HStack(spacing: Spacing.small) {
+            note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
+            if let tokens {
+                Text(verbatim: "·")
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .accessibilityHidden(true)
+                TokensButton(tokens: tokens, model: model) { press(.tokens) }
+            }
+        }
+        if let changes {
+            Button { press(.main) } label: {
+                HStack(spacing: Spacing.standard) {
+                    Text(L10n.changesFiles(count: Int(changes.files)))
+                    LineCounts(added: changes.added, removed: changes.removed)
                 }
             }
+            .buttonStyle(.normal)
+            .listStop(model.stop(.main))
+            .help(L10n.changesOfTurn)
         }
     }
 

@@ -18,6 +18,7 @@ use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::schedule::BotRef;
+use redshift_core::spent;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
     Attachment, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
@@ -49,7 +50,8 @@ use crate::swift_ui::contract::{
     PointedBot, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile,
     RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
     SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
-    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    TokenCounts, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
+    WorkerModel,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -956,10 +958,19 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
         Row::TurnEnd {
             id,
             seconds,
+            spent,
             changes,
         } => ChatRow::TurnEnd {
             id: count(*id),
             seconds: u32::try_from(*seconds).unwrap_or(u32::MAX),
+            tokens: spent.map(|spent| TokenCounts {
+                short: spent::short(spent.fresh()),
+                total: spent.fresh(),
+                input: spent.input,
+                cache_written: spent.cache_written,
+                cache_read: spent.cache_read,
+                output: spent.output,
+            }),
             changes: changes.map(|changes| ChangeCounts {
                 files: count(changes.files),
                 added: count(changes.added),

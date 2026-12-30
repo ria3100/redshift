@@ -241,6 +241,8 @@ impl State {
             live.working_since = Some(now());
         } else if let Some(live) = self.lives.get_mut(session) {
             live.request.resume();
+            // The part before the limit is not known any more.
+            live.spent.add(None);
             live.working_since = Some(now());
             live.waiting = std::mem::take(&mut live.unheard);
             live.waiting

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use redshift_core::rewind::Cut;
+use redshift_core::spent::{Tally, Tokens};
 use redshift_core::workspace::Mode;
 use serde_json::{Map, Value, json};
 
@@ -185,6 +186,8 @@ pub(crate) struct Acp {
     unresumed: Option<String>,
     /// Why a message of the turn was not taken.
     failure: Option<String>,
+    /// What the messages of the turn took.
+    spent: Tally,
     pendings: HashMap<String, Pending>,
     forms: HashMap<String, Form>,
     calls: HashMap<String, Known>,
@@ -240,6 +243,7 @@ impl Acp {
             last: None,
             unresumed: None,
             failure: None,
+            spent: Tally::default(),
             pendings: HashMap::new(),
             forms: HashMap::new(),
             calls: HashMap::new(),
@@ -484,6 +488,7 @@ impl Acp {
         if let Some(error) = error {
             self.failure = Some(reason(error));
         }
+        self.spent.add(tokens(&result["usage"]));
         if self.prompts() > 0 {
             return;
         }
@@ -503,7 +508,10 @@ impl Acp {
         self.begun = false;
         self.failure = None;
         let last = self.last.take();
-        output.events.push(Event::TurnEnded { how, last });
+        let spent = Event::Spent(std::mem::take(&mut self.spent).total());
+        output
+            .events
+            .extend([spent, Event::TurnEnded { how, last }]);
     }
 
     fn end_text(&mut self, output: &mut Output) {
@@ -958,6 +966,16 @@ fn chosen(request: &Value, option: Option<&str>) -> String {
         None => json!({ "outcome": "cancelled" }),
     };
     respond(request, &json!({ "outcome": outcome }))
+}
+
+/// What one message took. The output has the thoughts in it already.
+fn tokens(usage: &Value) -> Option<Tokens> {
+    Some(Tokens {
+        input: usage["inputTokens"].as_u64()?,
+        cache_written: usage["cachedWriteTokens"].as_u64()?,
+        cache_read: usage["cachedReadTokens"].as_u64()?,
+        output: usage["outputTokens"].as_u64()?,
+    })
 }
 
 fn reason(error: &Value) -> String {

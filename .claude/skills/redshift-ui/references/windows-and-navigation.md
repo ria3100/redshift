@@ -102,7 +102,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   a bot that works comes first in that row.
 - "Worker" and "Coordinator" are names: with a capital, and in Latin letters in Japanese. The session's agent is the
   Coordinator only where it is about its Workers, and "the agent" everywhere else.
-- The time a request took is one row at its end, with its changes; the turns in between have none.
+- The time a request took is one row at its end, with its changes; the turns in between have none. After the time comes how
+  many tokens it took, if all of it is known: in the same quiet text ("12.4k tokens"), and a button of its own that shows the
+  kinds in a popover (`Tokens.swift`). What was read from the cache is there below the total, marked as not part of it. In
+  the list the number is a stop before the changes; Esc closes the popover first. VoiceOver says the exact number.
 - The row opens **the errand's panel** (`ErrandsScreen`), whose bar has the bot's name, a menu of all errands if there are more,
   and a close button. Under it come the state, the request, the changes it was given in one row that opens, and the bot's
   work with the same rows as the chat. That of a Worker has its title, a stop button while it works, and all that it was

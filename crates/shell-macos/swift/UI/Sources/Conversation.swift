@@ -15,6 +15,8 @@ enum RowPart: Hashable {
     case copy(Int)
     /// Stops a worker.
     case stop
+    /// Shows what a request took.
+    case tokens
 }
 
 /// Where the keyboard is in a conversation.
@@ -30,6 +32,8 @@ final class RowModel {
     fileprivate(set) var row: ChatRow
     /// What the app asked is shown. Kept here, since a row out of sight is taken down.
     var showsRequest = false
+    /// What the request took is shown in full.
+    var showsTokens = false
     /// Where the keyboard is in it.
     fileprivate(set) var current: RowPart?
     /// A key brought the keyboard here, and it does not show yet.
@@ -72,7 +76,7 @@ final class RowModel {
             [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
         case let .redone(_, canUndo): canUndo ? [.main] : []
         case let .failed(_, _, agent, _): agent == nil ? [] : [.main]
-        case let .turnEnd(_, _, changes): changes == nil ? [] : [.main]
+        case let .turnEnd(_, _, tokens, changes): (tokens == nil ? [] : [.tokens]) + (changes == nil ? [] : [.main])
         case .unreadable, .interrupted, .notRemembered: []
         }
     }
@@ -88,7 +92,8 @@ final class RowModel {
         case (.remembered, _): L10n.chatMemory
         case (.redone, _): L10n.rewindUndoBegin
         case (.failed, _): L10n.agentSettings
-        case let (.turnEnd(_, _, changes), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
+        case let (.turnEnd(_, _, tokens, _), .tokens): tokens?.spoken ?? ""
+        case let (.turnEnd(_, _, _, changes), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
         case let (.assistant, .copy(index)):
             [L10n.chatCopy, codes.indices.contains(index) ? codes[index] : ""].joined(separator: ", ")
         case let (.work(_, _, _, entries), .result(id)):
@@ -465,7 +470,8 @@ struct RowActions {
         case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
         case let (.failed(_, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
         case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))
-        case let (.turnEnd(id, _, _), _): rust.send(.showChanges(scope: .turn(id: id)))
+        case (.turnEnd, .tokens): model.showsTokens.toggle()
+        case let (.turnEnd(id, _, _, _), _): rust.send(.showChanges(scope: .turn(id: id)))
         default: break
         }
     }

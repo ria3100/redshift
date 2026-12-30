@@ -12,6 +12,7 @@ use redshift_agent::Agent;
 use redshift_core::errand::{self, Said};
 use redshift_core::id::new_id;
 use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
+use redshift_core::spent::Tally;
 use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session};
 
@@ -473,6 +474,7 @@ impl State {
         live.epoch += 1;
         live.unheard.clear();
         (live.began, live.ended, live.before) = (None, None, None);
+        live.spent = Tally::default();
         live.exchange.opened.rows.retain(|row| *row < record.at);
         entry.queue.hold();
         if let Some(watch) = &mut entry.watch {
