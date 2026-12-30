@@ -9,18 +9,7 @@ use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Session};
 
 use super::rewind::Purpose;
-use super::{From, Message, State, now, with};
-
-/// Whether only a new conversation can go on, for the menu.
-pub(crate) fn is_lost(session: &str) -> bool {
-    with(|state| {
-        state
-            .workspace
-            .session(session)
-            .is_some_and(Session::is_lost)
-    })
-    .unwrap_or_default()
-}
+use super::{From, Message, State, now};
 
 impl State {
     /// Nothing is said in the session any more until the user wants a new conversation.

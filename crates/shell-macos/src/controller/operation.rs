@@ -16,11 +16,9 @@ use redshift_core::rewind::overlap;
 use redshift_core::text::visible;
 use redshift_core::workspace::Session;
 
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSString, NSURL};
-
 use super::screen::{Screen, ScreenId};
-use super::{State, clearing, now, removal, tell_later, with};
+use super::to_screen::ToScreen;
+use super::{State, clearing, now, removal, with};
 use crate::operation::{Order, Run, is_free};
 use crate::snapshot::seconds;
 use crate::swift_ui::Action;
@@ -107,60 +105,6 @@ impl Operations {
     }
 }
 
-/// Runs what needs no state to be held.
-pub(super) fn perform(at: ScreenId, action: Action) {
-    match action {
-        Action::RunOperation { session, operation } => {
-            if with(|state| state.run_operation(at, &session, &operation)) == Some(true) {
-                crate::app::show_output();
-            }
-        }
-        Action::RunAgain { session, run } => {
-            with(|state| state.run_again(at, &session, &run));
-        }
-        Action::OpenAddress {
-            session,
-            run,
-            address,
-        } => {
-            let is_known = with(|state| {
-                let entry = state.operations.entry(&run)?;
-                let addresses = entry.run.state().output.addresses();
-                Some(entry.session == session && addresses.contains(&address))
-            });
-            if is_known.flatten() == Some(true)
-                && let Some(url) = NSURL::URLWithString(&NSString::from_str(&address))
-            {
-                NSWorkspace::sharedWorkspace().openURL(&url);
-            }
-        }
-        Action::ToggleOutput => crate::app::toggle_output(),
-        _ => {}
-    }
-}
-
-/// The operations of the session's project.
-pub(crate) fn list(session: &str) -> Vec<OperationItem> {
-    with(|state| state.operation_items(session).0).unwrap_or_default()
-}
-
-pub(crate) fn can_run(session: &str) -> bool {
-    with(|state| state.cannot_run(session).is_none()).unwrap_or_default()
-}
-
-/// The runs of the session that can be stopped.
-pub(crate) fn active_runs(session: &str) -> Vec<String> {
-    with(|state| {
-        let active = (state.operations.of(session)).filter(|entry| entry.run.is_active());
-        active.map(|entry| entry.id.clone()).collect()
-    })
-    .unwrap_or_default()
-}
-
-pub(crate) fn project_of(session: &str) -> Option<String> {
-    with(|state| Some(state.workspace.session(session)?.project.clone())).flatten()
-}
-
 /// Tells of operations of an earlier launch that were left alone.
 pub(super) fn tell_unclear(groups: &[LaunchedGroup]) {
     let names: Vec<String> = groups
@@ -173,10 +117,8 @@ pub(super) fn tell_unclear(groups: &[LaunchedGroup]) {
             )
         })
         .collect();
-    tell_later(
-        tr!("operation-unclear-title"),
-        tr!("operation-unclear-message", names = names.join("\n")),
-    );
+    let message = tr!("operation-unclear-message", names = names.join("\n"));
+    with(|state| state.tell_user(None, tr!("operation-unclear-title"), message));
 }
 
 /// The run `id` went on.
@@ -188,8 +130,33 @@ fn changed(id: &str) {
 }
 
 impl State {
+    /// The runs of the session that can be stopped.
+    pub(super) fn active_runs(&self, session: &str) -> Vec<String> {
+        let active = (self.operations.of(session)).filter(|entry| entry.run.is_active());
+        active.map(|entry| entry.id.clone()).collect()
+    }
+
     pub(super) fn perform_operation(&mut self, at: ScreenId, action: Action) {
         match action {
+            Action::RunOperation { session, operation } => {
+                if self.run_operation(at, &session, &operation) {
+                    self.send_to(at, ToScreen::ShowPanel(SidePanel::Output));
+                }
+            }
+            Action::RunAgain { session, run } => self.run_again(at, &session, &run),
+            Action::OpenAddress {
+                session,
+                run,
+                address,
+            } => {
+                let is_known = self.operations.entry(&run).is_some_and(|entry| {
+                    let addresses = entry.run.state().output.addresses();
+                    entry.session == session && addresses.contains(&address)
+                });
+                if is_known {
+                    self.send_to(at, ToScreen::OpenUrl(address));
+                }
+            }
             Action::StopRun { session, run } => {
                 if let Some(entry) = self.entry_mut(&session, &run) {
                     entry.again = None;
@@ -501,6 +468,7 @@ impl State {
         };
         let course = entry.run.state().course;
         let session = entry.session.clone();
+        let mut stuck = None;
         let mut stage = entry.stage;
         let is_new = stage == Stage::Goes;
         if is_new && course.outcome().is_some() {
@@ -508,11 +476,7 @@ impl State {
         }
         if course.phase() == Phase::Stuck && stage != Stage::Stuck {
             stage = Stage::Stuck;
-            let name = visible(&entry.operation.name).into_owned();
-            tell_later(
-                tr!("operation-stuck-title", name = name),
-                tr!("operation-stuck-message"),
-            );
+            stuck = Some(visible(&entry.operation.name).into_owned());
         }
         let has_ended = !course.is_active() && stage != Stage::Over;
         if has_ended {
@@ -521,6 +485,10 @@ impl State {
         entry.stage = stage;
         let failed = is_new && course.outcome() == Some(Outcome::Failed) && !entry.is_cleanup;
         let again = entry.again.take_if(|_| has_ended);
+        if let Some(name) = stuck {
+            let title = tr!("operation-stuck-title", name = name);
+            self.tell_user(None, title, tr!("operation-stuck-message"));
+        }
         if failed {
             let seen = self.sees(&session);
             if let Some(entry) = self.workspace.session_mut(&session)

@@ -32,7 +32,7 @@ pub(crate) fn start() {
     std::thread::spawn(|| {
         for line in std::io::stdin().lines().map_while(Result::ok) {
             match serde_json::from_str::<Action>(&line) {
-                Ok(action) => on_main(move || crate::controller::perform(action)),
+                Ok(action) => on_main(move || crate::app::perform(action)),
                 Err(error) => eprintln!("redshift: unreadable action: {error}"),
             }
         }

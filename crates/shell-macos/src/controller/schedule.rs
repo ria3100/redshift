@@ -22,14 +22,14 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
 use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
 
-use objc2::MainThreadMarker;
-
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
+use super::question::About;
 use super::screen::{Screen, ScreenId};
-use super::{From, Message, State, now, refresh_soon, report_error, tell_later, with, worktree_of};
+use super::to_screen::{Notification, ToScreen};
+use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
 use crate::bots::{self, Found, Home, Read};
-use crate::cocoa::{after, confirm, on_main, short_time, time_offset, time_offset_in, time_zone};
+use crate::cocoa::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 use crate::profile;
 use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
 use crate::swift_ui::Action;
@@ -129,7 +129,7 @@ pub(super) struct Sheet {
 
 #[derive(Default)]
 pub(super) struct Scheduling {
-    kept: Schedules,
+    pub(super) kept: Schedules,
     /// What was saved could not be read.
     is_lost: bool,
     /// Those that are looked at before they begin.
@@ -176,58 +176,8 @@ pub(super) fn start() {
     after(TICK, start);
 }
 
-pub(super) fn perform(at: ScreenId, action: Action) {
-    match action {
-        Action::ShowPlace { place } => {
-            with(|state| match place {
-                SidebarPlace::Sessions => state.show_sessions(at),
-                SidebarPlace::Schedules => state.show_schedules(at, None),
-            });
-            reveal_sidebar(at);
-        }
-        Action::ShowSchedules { project, bot } => {
-            with(|state| state.show_schedules(at, bot.map(|bot| (project, bot))));
-            reveal_sidebar(at);
-        }
-        Action::EditSchedule { schedule } => {
-            with(|state| state.edit_schedule(at, schedule));
-            reveal_sidebar(at);
-        }
-        Action::DeleteSchedule { schedule } => {
-            let sure = MainThreadMarker::new().is_some_and(|mtm| {
-                confirm(
-                    mtm,
-                    &tr!("schedules-delete-title"),
-                    &tr!("schedules-delete-message"),
-                    &tr!("dialog-delete-button"),
-                )
-            });
-            if sure {
-                with(|state| state.drop_schedules(|other| other.id == schedule));
-            }
-        }
-        Action::TidySchedule { schedule } => super::removal::tidy(&schedule),
-        Action::ReviewScheduledBot { schedule } => {
-            with(|state| state.review_bot(at, &schedule));
-            reveal_sidebar(at);
-        }
-        _ => {}
-    }
-}
-
-fn reveal_sidebar(at: ScreenId) {
-    if with(|state| Some(state.screens.get(at)?.sidebar_shown)).flatten() == Some(false) {
-        crate::app::toggle_sidebar();
-    }
-}
-
-/// Whether what a notification says is still so.
-pub(super) fn is_notified(id: &str) -> bool {
-    with(|state| state.scheduling.notified.contains(id)).unwrap_or_default()
-}
-
 /// Whether a notification is about a schedule, and not a session.
-pub(crate) fn is_notification(id: &str) -> bool {
+pub(super) fn is_notification(id: &str) -> bool {
     id.starts_with(NOTIFICATION)
 }
 
@@ -254,8 +204,37 @@ fn is_untouched(store: &Store, session: &str) -> bool {
 }
 
 impl State {
+    /// Shows the sidebar if it is hidden.
+    fn reveal_sidebar(&mut self, at: ScreenId) {
+        if (self.screens.get(at)).is_some_and(|screen| !screen.sidebar_shown) {
+            self.send_to(at, ToScreen::ToggleSidebar);
+        }
+    }
+
     pub(super) fn perform_schedule(&mut self, at: ScreenId, action: Action) {
         match action {
+            Action::ShowPlace { place } => {
+                match place {
+                    SidebarPlace::Sessions => self.show_sessions(at),
+                    SidebarPlace::Schedules => self.show_schedules(at, None),
+                }
+                self.reveal_sidebar(at);
+            }
+            Action::ShowSchedules { project, bot } => {
+                self.show_schedules(at, bot.map(|bot| (project, bot)));
+                self.reveal_sidebar(at);
+            }
+            Action::EditSchedule { schedule } => {
+                self.edit_schedule(at, schedule);
+                self.reveal_sidebar(at);
+            }
+            Action::DeleteSchedule { schedule } => {
+                self.ask_user(at, About::DeleteSchedule { schedule });
+            }
+            Action::ReviewScheduledBot { schedule } => {
+                self.review_bot(at, &schedule);
+                self.reveal_sidebar(at);
+            }
             Action::CloseSchedule { sheet } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.schedule_sheet.take_if(|shown| shown.id == sheet);
@@ -554,7 +533,7 @@ impl State {
             self.scheduling.obstacles.remove(id);
             let old = format!("{NOTIFICATION}{id}");
             if self.scheduling.notified.remove(&old) {
-                crate::notify::withdraw(&[old]);
+                self.send_to_all(&ToScreen::Withdraw(vec![old]));
             }
         }
         if differs {
@@ -745,7 +724,12 @@ impl State {
         let title = self.bot_item(schedule).name;
         let id = format!("{NOTIFICATION}{id}");
         self.scheduling.notified.insert(id.clone());
-        crate::notify::post(id, title, project, text);
+        self.send_to_all(&ToScreen::Notify(Notification {
+            id,
+            title,
+            project,
+            text,
+        }));
     }
 
     /// Removes schedules that the user deleted, or whose bot or project they did.
@@ -849,7 +833,7 @@ impl State {
         }
         let old: Vec<String> = self.scheduling.notified.drain().collect();
         if !old.is_empty() {
-            crate::notify::withdraw(&old);
+            self.send_to_all(&ToScreen::Withdraw(old));
         }
         self.look_at_schedules();
     }
@@ -1167,10 +1151,12 @@ impl State {
     }
 }
 
-/// Tells the user, at launch, that their schedules could not be read.
-pub(super) fn tell_if_lost() {
-    if with(|state| state.scheduling.is_lost) == Some(true) {
-        tell_later(tr!("schedules-lost-title"), tr!("schedules-lost"));
+impl State {
+    /// Tells the user, at launch, that their schedules could not be read.
+    pub(super) fn tell_if_lost(&mut self) {
+        if self.scheduling.is_lost {
+            self.tell_user(None, tr!("schedules-lost-title"), tr!("schedules-lost"));
+        }
     }
 }
 

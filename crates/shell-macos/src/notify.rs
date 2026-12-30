@@ -5,7 +5,8 @@
 //! Notifications of macOS, one per session: a new one takes the place of the last. macOS asks the
 //! user for permission at the first one; without it they are dropped.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -19,11 +20,13 @@ use objc2_user_notifications::{
 };
 
 use crate::cocoa::on_main;
-use crate::controller::attention::is_notified;
+use crate::controller::to_screen::Notification;
 
 thread_local! {
     /// The center holds its delegate weakly.
     static DELEGATE: OnceCell<Retained<Delegate>> = const { OnceCell::new() };
+    /// The IDs of those that were not withdrawn.
+    static WANTED: RefCell<HashSet<String>> = RefCell::default();
 }
 
 /// `None` where notifications would fail or disturb: outside of an .app, and in a build that is run
@@ -47,22 +50,29 @@ pub(crate) fn start() {
     center.removeAllDeliveredNotifications();
 }
 
-pub(crate) fn post(session: String, title: String, project: String, text: String) {
+pub(crate) fn post(notification: Notification) {
     let Some(center) = center() else {
         if crate::debug::reads_actions() {
+            let Notification {
+                title,
+                project,
+                text,
+                ..
+            } = notification;
             eprintln!("redshift: notification: {title} | {project} | {text}");
         }
         return;
     };
-    let content = std::cell::Cell::new(Some((session, title, project, text)));
+    WANTED.with_borrow_mut(|wanted| wanted.insert(notification.id.clone()));
+    let content = std::cell::Cell::new(Some(notification));
     let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
         if granted.as_bool()
-            && let Some((session, title, project, text)) = content.take()
+            && let Some(notification) = content.take()
         {
             on_main(move || {
                 // The user may have taken their time to answer.
-                if is_notified(&session) {
-                    show(&session, &title, &project, &text);
+                if WANTED.with_borrow(|wanted| wanted.contains(&notification.id)) {
+                    show(&notification);
                 }
             });
         }
@@ -73,31 +83,32 @@ pub(crate) fn post(session: String, title: String, project: String, text: String
     );
 }
 
-fn show(session: &str, title: &str, project: &str, text: &str) {
+fn show(notification: &Notification) {
     let Some(center) = center() else {
         return;
     };
     let content = UNMutableNotificationContent::new();
-    content.setTitle(&NSString::from_str(title));
-    content.setSubtitle(&NSString::from_str(project));
-    content.setBody(&NSString::from_str(text));
+    content.setTitle(&NSString::from_str(&notification.title));
+    content.setSubtitle(&NSString::from_str(&notification.project));
+    content.setBody(&NSString::from_str(&notification.text));
     content.setSound(Some(&UNNotificationSound::defaultSound()));
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-        &NSString::from_str(session),
+        &NSString::from_str(&notification.id),
         &content,
         None,
     );
     center.addNotificationRequest_withCompletionHandler(&request, None);
 }
 
-pub(crate) fn withdraw(sessions: &[String]) {
+pub(crate) fn withdraw(old: &[String]) {
     let Some(center) = center() else {
         if crate::debug::reads_actions() {
-            eprintln!("redshift: notifications withdrawn: {}", sessions.len());
+            eprintln!("redshift: notifications withdrawn: {}", old.len());
         }
         return;
     };
-    let ids: Vec<_> = sessions.iter().map(|id| NSString::from_str(id)).collect();
+    WANTED.with_borrow_mut(|wanted| wanted.retain(|id| !old.contains(id)));
+    let ids: Vec<_> = old.iter().map(|id| NSString::from_str(id)).collect();
     let ids = NSArray::from_retained_slice(&ids);
     center.removePendingNotificationRequestsWithIdentifiers(&ids);
     center.removeDeliveredNotificationsWithIdentifiers(&ids);
@@ -133,8 +144,8 @@ define_class!(
             response: &UNNotificationResponse,
             done: &DynBlock<dyn Fn()>,
         ) {
-            let session = response.notification().request().identifier().to_string();
-            on_main(move || crate::app::open_session(session));
+            let id = response.notification().request().identifier().to_string();
+            on_main(move || crate::app::open_notified(id));
             done.call(());
         }
     }

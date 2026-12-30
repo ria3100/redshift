@@ -6,7 +6,8 @@
 //! the agents' processes. Everything runs on the main thread.
 //!
 //! State is borrowed only inside [`with`]; nothing in there opens a nested event loop or calls
-//! into Swift (snapshots are queued).
+//! into Swift (snapshots are queued). What else is for a screen is carried out after it
+//! ([`to_screen`]).
 
 pub(crate) mod agents;
 pub(crate) mod attention;
@@ -17,25 +18,28 @@ pub(crate) mod errand;
 pub(crate) mod limit;
 pub(crate) mod lost;
 mod mention;
+pub(crate) mod menus;
 pub(crate) mod operation;
+pub(crate) mod question;
 mod removal;
 pub(crate) mod rewind;
 pub(crate) mod schedule;
 pub(crate) mod screen;
+#[cfg(test)]
+mod testing;
+pub(crate) mod to_screen;
 mod usage;
 pub(crate) mod watch;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspace};
-use objc2_foundation::{NSArray, NSString, NSURL};
+use objc2_app_kit::NSView;
 use redshift_agent::{
     Agent, Answer, Call, Command, Edits, Event, Image, Launch, Onward, Question, Reply, Role,
     Trouble, TurnEnd, Wanted,
@@ -66,17 +70,19 @@ use self::delegation::{Ended, delegation_of};
 use self::errand::Errands;
 use self::mention::Then;
 use self::operation::Operations;
+use self::question::About;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
 use self::screen::{Screen, ScreenId, Screens};
+use self::to_screen::{CarryOut, ToScreen};
 use self::usage::Allowances;
 use self::watch::Watching;
 use crate::agent::{Heard, Prompt, Running, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
-use crate::cocoa::{after, on_main, tell};
+use crate::cocoa::{after, on_main};
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
 use crate::operation::Run;
@@ -86,7 +92,7 @@ use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
     ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, Decision,
     ErrandsSnapshot, LineSide, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
-    SidebarPlace, SidebarSnapshot, SnoozeUntil,
+    SidebarPlace, SidebarSnapshot,
 };
 use crate::swift_ui::{
     Action, SwiftView, make_changes_view, make_chat_view, make_errands_view, make_output_view,
@@ -296,6 +302,8 @@ struct State {
     cleared_at: Option<i64>,
     scheduling: Scheduling,
     screens: Screens,
+    /// Carried out once the state is not borrowed any more.
+    for_screens: VecDeque<(ScreenId, ToScreen)>,
 }
 
 /// The parts of a screen, and what they show.
@@ -319,11 +327,19 @@ struct SettingsView {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static CARRY_OUT: Cell<Option<CarryOut>> = const { Cell::new(None) };
     static REFRESH_WAITS: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
-    STATE.with_borrow_mut(|state| state.as_mut().map(f))
+    let result = STATE.with_borrow_mut(|state| state.as_mut().map(f));
+    if let Some(carry_out) = CARRY_OUT.get() {
+        let next = || STATE.with_borrow_mut(|state| state.as_mut()?.for_screens.pop_front());
+        while let Some((at, what)) = next() {
+            carry_out(at, what);
+        }
+    }
+    result
 }
 
 fn now() -> i64 {
@@ -340,8 +356,10 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
         .ok()
 }
 
-/// Loads what was saved.
-pub(crate) fn load() {
+/// Loads what was saved. The screens get what is for them through `carry_out`.
+pub(crate) fn load(carry_out: CarryOut) {
+    CARRY_OUT.set(Some(carry_out));
+    let mut problem = None;
     let store = crate::profile::store();
     leftovers::begin(store.clone(), |unclear| operation::tell_unclear(&unclear));
     let home = Home::Own(crate::profile::bots());
@@ -356,7 +374,7 @@ pub(crate) fn load() {
                     "save the workspace",
                     store.save_workspace(&workspace),
                 )),
-                Err(problem) => tell_later(tr!("bots-first-failed-title"), problem.text()),
+                Err(failed) => problem = Some(failed),
             }
         }
         workspace
@@ -387,26 +405,30 @@ pub(crate) fn load() {
     state.read_bots();
     state.check_agents();
     state.await_times();
+    if let Some(problem) = problem {
+        state.tell_user(None, tr!("bots-first-failed-title"), problem.text());
+    }
+    state.tell_if_lost();
     STATE.set(Some(state));
     watch_pull();
     watch::start();
     schedule::start();
-    schedule::tell_if_lost();
     clearing::start();
 }
 
 /// Keeps looking at the pull requests of the selected sessions while they are open and the app is in front.
 fn watch_pull() {
     after(PULL_INTERVAL, || {
-        if app_is_active() {
-            with(|state| {
-                for selected in state.screens.all_selected() {
-                    if state.pull_of(&selected).is_some_and(publish::Pull::is_open) {
-                        state.read_publish(&selected);
-                    }
+        with(|state| {
+            if !state.screens.is_any_active() {
+                return;
+            }
+            for selected in state.screens.all_selected() {
+                if state.pull_of(&selected).is_some_and(publish::Pull::is_open) {
+                    state.read_publish(&selected);
                 }
-            });
-        }
+            }
+        });
         watch_pull();
     });
 }
@@ -458,10 +480,11 @@ pub(crate) struct Columns {
     pub(crate) beside: Vec<(SidePanel, Retained<NSView>)>,
 }
 
-/// Makes the screens; the caller puts them into the window.
-pub(crate) fn make_screens() -> Option<Columns> {
+/// Makes the views of a screen, which send what the user does to `perform`; the caller puts them
+/// into its window.
+pub(crate) fn make_views(at: ScreenId, perform: fn(Action)) -> Option<Columns> {
     with(|state| {
-        let screen = state.screens.get(ScreenId::WINDOW)?;
+        let screen = state.screens.get(at)?;
         let sent_sidebar = state.sidebar(screen);
         let sent_chat = state.chat(screen);
         let sidebar = make_sidebar_view(&sent_sidebar, perform)?;
@@ -479,7 +502,7 @@ pub(crate) fn make_screens() -> Option<Columns> {
                 (SidePanel::Errand, errands.view.clone()),
             ],
         };
-        state.screens.get_mut(ScreenId::WINDOW)?.views = Some(Views {
+        state.screens.get_mut(at)?.views = Some(Views {
             sidebar,
             chat,
             changes,
@@ -494,10 +517,10 @@ pub(crate) fn make_screens() -> Option<Columns> {
     .flatten()
 }
 
-/// Makes the content of the settings window.
-pub(crate) fn make_settings() -> Option<Retained<NSView>> {
+/// Makes the content of a settings window.
+pub(crate) fn make_settings(at: ScreenId, perform: fn(Action)) -> Option<Retained<NSView>> {
     with(|state| {
-        let screen = state.screens.get_mut(ScreenId::WINDOW)?;
+        let screen = state.screens.get_mut(at)?;
         let sent = snapshot::settings(&state.agents, screen.guides.as_ref());
         let view = make_settings_view(&sent, perform)?;
         let content = view.view.clone();
@@ -537,31 +560,23 @@ pub(crate) fn activated() {
     });
 }
 
-pub(crate) fn set_sidebar_shown(shown: bool) {
+pub(crate) fn set_sidebar_shown(at: ScreenId, shown: bool) {
     with(|state| {
-        if let Some(screen) = state.screens.get_mut(ScreenId::WINDOW) {
+        if let Some(screen) = state.screens.get_mut(at) {
             screen.sidebar_shown = shown;
         }
         state.refresh();
     });
 }
 
-pub(crate) fn shows_schedules() -> bool {
+pub(crate) fn set_panel(at: ScreenId, panel: Option<SidePanel>) {
     with(|state| {
-        let screen = state.screens.get(ScreenId::WINDOW);
-        screen.is_some_and(|screen| screen.place == SidebarPlace::Schedules)
-    })
-    .unwrap_or_default()
-}
-
-pub(crate) fn set_panel(panel: Option<SidePanel>) {
-    with(|state| {
-        if let Some(screen) = state.screens.get_mut(ScreenId::WINDOW) {
+        if let Some(screen) = state.screens.get_mut(at) {
             screen.panel = panel;
             // The output is sent as if the screen had none.
             screen.sent_output = None;
         }
-        state.read_changes(ScreenId::WINDOW);
+        state.read_changes(at);
         state.refresh();
     });
 }
@@ -580,6 +595,7 @@ pub(crate) fn working_count() -> usize {
 
 /// Ends the operations and the agents, and saves everything.
 pub(crate) fn shut_down() {
+    question::hold();
     let runs: Vec<Run> = with(|state| {
         let runs = state.operations.all().filter(|run| run.is_active());
         runs.cloned().collect()
@@ -620,140 +636,33 @@ pub(crate) fn shut_down() {
     crate::profile::discard_temporary();
 }
 
-pub(crate) fn selected_session() -> Option<String> {
-    with(|state| Some(state.screens.selected(ScreenId::WINDOW)?.to_owned())).flatten()
+/// Shows what a notification that was clicked is about.
+pub(crate) fn open_notified(at: ScreenId, id: String) {
+    let action = if schedule::is_notification(&id) {
+        Action::ShowPlace {
+            place: SidebarPlace::Schedules,
+        }
+    } else {
+        Action::SelectSession { session: id }
+    };
+    perform(at, action);
 }
 
-pub(crate) fn has_projects() -> bool {
-    with(|state| !state.workspace.projects.is_empty()).unwrap_or_default()
-}
-
-pub(crate) fn is_working(session: &str) -> bool {
-    with(|state| {
-        state
-            .lives
-            .get(session)
-            .is_some_and(|live| live.activity() != Activity::Idle)
-    })
-    .unwrap_or_default()
-}
-
-/// Whether the session's queue waits for the user to go on.
-pub(crate) fn has_queue_on_hold(session: &str) -> bool {
-    with(|state| {
-        let session = state.workspace.session(session);
-        session.is_some_and(Session::is_queue_on_hold)
-    })
-    .unwrap_or_default()
-}
-
-pub(crate) fn can_take(session: &str, step: Step) -> bool {
-    with(|state| {
-        let has_folder = state
-            .workspace
-            .session(session)
-            .is_some_and(|entry| !matches!(entry.place, Place::NewWorktree | Place::Cleared(_)));
-        state.lives.get(session).is_some_and(|live| {
-            has_folder
-                && live
-                    .publish
-                    .can_take(step, live.activity() == Activity::Idle)
-        })
-    })
-    .unwrap_or_default()
-}
-
-/// Whether a session other than the selected one waits for the user.
-pub(crate) fn others_wait() -> bool {
-    with(|state| state.next_waiting(ScreenId::WINDOW).is_some()).unwrap_or_default()
-}
-
-/// Runs an action from the window or a menu.
-pub(crate) fn perform(action: Action) {
-    let at = ScreenId::WINDOW;
+/// Runs an action from a screen or its menus.
+pub(crate) fn perform(at: ScreenId, action: Action) {
     match action {
-        action @ (Action::RunOperation { .. }
-        | Action::RunAgain { .. }
-        | Action::OpenAddress { .. }
-        | Action::ToggleOutput) => operation::perform(at, action),
-        Action::AddProject => {
-            if let Some(folder) = choose_folder() {
-                with(|state| {
-                    let project = state.workspace.add_project(&folder);
-                    state.new_session(at, Some(&project), None, Place::NewWorktree);
-                });
-            }
-        }
-        Action::ChooseFiles { session } => {
-            let paths = choose_files();
-            with(|state| state.perform(at, Action::Attach { session, paths }));
-        }
-        Action::RemoveProject { project } => removal::remove_project(&project),
-        Action::DeleteSession { session } => removal::delete_session(&session),
-        Action::Snooze {
-            session,
-            until: SnoozeUntil::Choose,
-        } => attention::snooze_until_chosen(&session),
-        action @ (Action::ShowPlace { .. }
-        | Action::ShowSchedules { .. }
-        | Action::EditSchedule { .. }
-        | Action::DeleteSchedule { .. }
-        | Action::TidySchedule { .. }
-        | Action::ReviewScheduledBot { .. }) => {
-            schedule::perform(at, action);
-        }
-        Action::DeleteBot { project, bot } => bots::delete(project.as_deref(), &bot),
-        Action::RevealBot { project, bot } => bots::reveal(project.as_deref(), &bot),
-        Action::RevealProject { project } => {
-            let path = with(|state| Some(state.workspace.project(&project)?.path.clone()));
-            if let Some(path) = path.flatten() {
-                let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-                NSWorkspace::sharedWorkspace()
-                    .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
-            }
-        }
-        Action::OpenPull { session } => {
-            let url = with(|state| {
-                let live = state.lives.get(&session)?;
-                Some(live.publish.pull.as_ref()?.url.clone())
-            });
-            if let Some(url) = url
-                .flatten()
-                .and_then(|url| NSURL::URLWithString(&NSString::from_str(&url)))
-            {
-                NSWorkspace::sharedWorkspace().openURL(&url);
-            }
-        }
-        Action::OpenRemark { session, remark } => watch::open_remark(&session, &remark),
-        Action::ToggleSidebar => crate::app::toggle_sidebar(),
-        Action::OpenSettings { agent } => {
-            with(|state| {
-                if let Some(screen) = state.screens.get_mut(at) {
-                    screen.guides = agent.map(AgentId::from);
-                }
-                state.check_agents();
-            });
-            crate::app::show_settings();
-        }
-        Action::ToggleChanges => crate::app::toggle_changes(),
-        action @ Action::ShowErrand { .. } => {
-            with(|state| state.perform_errand(at, action));
-            crate::app::show_errand();
-        }
-        Action::CloseErrand => crate::app::close_errand(),
-        Action::ShowChanges { scope } => {
-            with(|state| {
-                if let Some(screen) = state.screens.get_mut(at) {
-                    screen.changes.scope = scope;
-                    screen.changes.clear(None, ChangesState::Loading);
-                }
-            });
-            crate::app::show_changes();
-        }
+        Action::RemoveProject { project } => removal::remove_project(at, project),
+        Action::DeleteSession { session } => removal::delete_session(at, &session),
+        Action::TidySchedule { schedule } => removal::tidy(at, &schedule),
         other => {
             with(|state| state.perform(at, other));
         }
     }
+    settle();
+}
+
+/// Brings all up to date with what the user did.
+fn settle() {
     with(|state| {
         state.end_left_runs();
         state.read_branches();
@@ -762,48 +671,6 @@ pub(crate) fn perform(action: Action) {
         state.look_at_usage(usage::STALE);
         state.refresh();
     });
-}
-
-/// The files the user chooses to attach.
-fn choose_files() -> Vec<String> {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return Vec::new();
-    };
-    let panel = NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseDirectories(true);
-    panel.setAllowsMultipleSelection(true);
-    panel.setPrompt(Some(&NSString::from_str(&tr!("attach-choose-button"))));
-    if panel.runModal() != NSModalResponseOK {
-        return Vec::new();
-    }
-    let urls = panel.URLs();
-    urls.iter()
-        .filter_map(|url| Some(url.path()?.to_string()))
-        .collect()
-}
-
-/// In a turn of the run loop of its own: what others report still arrives while the alert is open.
-fn tell_later(title: String, message: String) {
-    after(0.0, move || {
-        if let Some(mtm) = MainThreadMarker::new() {
-            tell(mtm, &title, &message);
-        }
-    });
-}
-
-fn choose_folder() -> Option<PathBuf> {
-    let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
-    panel.setCanChooseFiles(false);
-    panel.setCanChooseDirectories(true);
-    panel.setCanCreateDirectories(true);
-    panel.setPrompt(Some(&NSString::from_str(&tr!("dialog-add-project-button"))));
-    panel.setMessage(Some(&NSString::from_str(&tr!(
-        "dialog-add-project-message"
-    ))));
-    if panel.runModal() != NSModalResponseOK {
-        return None;
-    }
-    Some(PathBuf::from(panel.URL()?.path()?.to_string()))
 }
 
 fn worktree_of(place: &Place) -> Option<Worktree> {
@@ -865,6 +732,7 @@ impl State {
             clearing: None,
             cleared_at: None,
             scheduling,
+            for_screens: VecDeque::new(),
         }
     }
 
@@ -944,6 +812,9 @@ impl State {
     /// `at` is the screen that the action is from.
     fn perform(&mut self, at: ScreenId, action: Action) {
         match action {
+            action @ (Action::RunOperation { .. }
+            | Action::RunAgain { .. }
+            | Action::OpenAddress { .. }) => self.perform_operation(at, action),
             Action::SetExpanded { project, on } => {
                 if let Some(project) = self.workspace.project_mut(&project) {
                     project.expanded = on;
@@ -963,7 +834,9 @@ impl State {
                     place(in_folder),
                 );
             }
-            action @ (Action::UseProjectBot { .. }
+            action @ (Action::DeleteBot { .. }
+            | Action::RevealBot { .. }
+            | Action::UseProjectBot { .. }
             | Action::ShowBotFile { .. }
             | Action::AgreeToBot { .. }
             | Action::CloseBotSheet { .. }
@@ -1017,7 +890,12 @@ impl State {
             | Action::SetAutoPush { .. }
             | Action::DeclineWatch { .. }
             | Action::SetDrafting { .. }) => self.perform_watch(at, action),
-            action @ (Action::CloseSchedule { .. }
+            action @ (Action::ShowPlace { .. }
+            | Action::ShowSchedules { .. }
+            | Action::EditSchedule { .. }
+            | Action::DeleteSchedule { .. }
+            | Action::ReviewScheduledBot { .. }
+            | Action::CloseSchedule { .. }
             | Action::SaveSchedule { .. }
             | Action::SetScheduleOn { .. }
             | Action::RunSchedule { .. }) => self.perform_schedule(at, action),
@@ -1030,6 +908,69 @@ impl State {
             | Action::KeepUnfinished { .. }) => self.perform_rewind(at, action),
             other => self.edit(at, other),
         }
+    }
+
+    /// Shows something on the screen, or outside of the app; for some of it the user is asked first.
+    fn show(&mut self, at: ScreenId, action: Action) {
+        let what = match action {
+            Action::AddProject => return self.ask_user(at, About::AddProject),
+            Action::ChooseFiles { session } => {
+                return self.ask_user(at, About::Attach { session });
+            }
+            Action::ToggleSidebar => ToScreen::ToggleSidebar,
+            Action::ToggleChanges => ToScreen::TogglePanel(SidePanel::Changes),
+            Action::ToggleOutput => ToScreen::TogglePanel(SidePanel::Output),
+            Action::ShowChanges { scope } => {
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.changes.scope = scope;
+                    screen.changes.clear(None, ChangesState::Loading);
+                }
+                ToScreen::ShowPanel(SidePanel::Changes)
+            }
+            action @ Action::ShowErrand { .. } => {
+                self.perform_errand(at, action);
+                ToScreen::ShowPanel(SidePanel::Errand)
+            }
+            Action::CloseErrand => ToScreen::ClosePanel(SidePanel::Errand),
+            Action::OpenSettings { agent } => {
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.guides = agent.map(AgentId::from);
+                }
+                self.check_agents();
+                ToScreen::ShowSettings
+            }
+            Action::RevealProject { project } => match self.workspace.project(&project) {
+                Some(project) => ToScreen::Reveal(project.path.clone()),
+                None => return,
+            },
+            Action::OpenPull { session } => {
+                let live = self.lives.get(&session);
+                match live.and_then(|live| live.publish.pull.as_ref()) {
+                    Some(pull) => ToScreen::OpenUrl(pull.url.clone()),
+                    None => return,
+                }
+            }
+            Action::OpenRemark { session, remark } => {
+                return self.open_remark(at, &session, &remark);
+            }
+            _ => return,
+        };
+        self.send_to(at, what);
+    }
+
+    fn add_project(&mut self, at: ScreenId, folder: &Path) {
+        let project = self.workspace.add_project(folder);
+        self.new_session(at, Some(&project), None, Place::NewWorktree);
+    }
+
+    /// Whether the user can do `step` about the session's branch now.
+    fn can_take(&self, session: &Session, step: Step) -> bool {
+        let has_folder = !matches!(session.place, Place::NewWorktree | Place::Cleared(_));
+        let live = self.lives.get(&session.id).filter(|_| has_folder);
+        live.is_some_and(|live| {
+            let is_idle = live.activity() == Activity::Idle;
+            live.publish.can_take(step, is_idle)
+        })
     }
 
     /// Changes what a project or a session keeps for later.
@@ -1053,8 +994,8 @@ impl State {
             | Action::SetInactiveExpanded { .. }
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
-            | Action::EndSnooze { .. }) => self.put_away(action),
-            Action::Push { session } => self.push(&session),
+            | Action::EndSnooze { .. }) => self.put_away(at, action),
+            Action::Push { session } => self.push(at, &session),
             Action::SetPlace { session, in_folder } => {
                 if let Some(session) = self.workspace.session_mut(&session)
                     && !session.has_begun()
@@ -1105,6 +1046,18 @@ impl State {
                 }
                 self.screens.mark_changes(&session);
             }
+            action @ (Action::AddProject
+            | Action::ChooseFiles { .. }
+            | Action::ToggleSidebar
+            | Action::ToggleChanges
+            | Action::ToggleOutput
+            | Action::ShowChanges { .. }
+            | Action::ShowErrand { .. }
+            | Action::CloseErrand
+            | Action::OpenSettings { .. }
+            | Action::RevealProject { .. }
+            | Action::OpenPull { .. }
+            | Action::OpenRemark { .. }) => self.show(at, action),
             other => self.perform_operation(at, other),
         }
     }
@@ -1374,7 +1327,7 @@ impl State {
         self.ask(session, &text);
     }
 
-    fn push(&mut self, session: &str) {
+    fn push(&mut self, at: ScreenId, session: &str) {
         if self.is_closed(session) {
             return;
         }
@@ -1394,15 +1347,13 @@ impl State {
             Destination::To { remote, branch } => (remote, branch),
             Destination::Nowhere => return,
             Destination::Unclear { remote, upstream } => {
-                tell_later(
-                    tr!("publish-push-failed"),
-                    tr!(
-                        "publish-push-unclear",
-                        branch = local.branch,
-                        remote = remote,
-                        upstream = upstream
-                    ),
+                let message = tr!(
+                    "publish-push-unclear",
+                    branch = local.branch,
+                    remote = remote,
+                    upstream = upstream
                 );
+                self.tell_user(Some(at), tr!("publish-push-failed"), message);
                 return;
             }
         };
@@ -1416,13 +1367,11 @@ impl State {
                 state.stir(&owner);
                 state.read_publish(&owner);
                 state.refresh();
+                if let Err(error) = result {
+                    let message = tail_of(error.to_string().as_bytes());
+                    state.tell_user(Some(at), tr!("publish-push-failed"), message);
+                }
             });
-            if let Err(error) = result {
-                tell_later(
-                    tr!("publish-push-failed"),
-                    tail_of(error.to_string().as_bytes()),
-                );
-            }
         });
     }
 
@@ -1561,12 +1510,11 @@ impl State {
         match action {
             Action::Complete { session, of } => self.complete(at, &session, of),
             Action::Attach { session, paths } => {
-                let sources = paths.into_iter().map(|path| Source::File(path.into()));
-                self.attach(&session, sources.collect());
+                self.attach_files(at, &session, paths);
             }
             Action::AttachImage { session, data } => {
                 if let Ok(bytes) = BASE64.decode(data) {
-                    self.attach(&session, vec![Source::Image(bytes)]);
+                    self.attach(at, &session, vec![Source::Image(bytes)]);
                 }
             }
             Action::RemoveAttachment { session, path } => {
@@ -1663,7 +1611,12 @@ impl State {
         self.say_as_user(session, Said { text, mentions }, attachments);
     }
 
-    fn attach(&mut self, session: &str, mut sources: Vec<Source>) {
+    fn attach_files(&mut self, at: ScreenId, session: &str, paths: Vec<String>) {
+        let sources = paths.into_iter().map(|path| Source::File(path.into()));
+        self.attach(at, session, sources.collect());
+    }
+
+    fn attach(&mut self, at: ScreenId, session: &str, mut sources: Vec<Source>) {
         self.open(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
@@ -1671,10 +1624,8 @@ impl State {
         let room = MAX_ATTACHMENTS.saturating_sub(live.attachments.len());
         if sources.len() > room {
             sources.truncate(room);
-            tell_later(
-                tr!("attach-many-title"),
-                tr!("attach-many-message", count = MAX_ATTACHMENTS),
-            );
+            let message = tr!("attach-many-message", count = MAX_ATTACHMENTS);
+            self.tell_user(Some(at), tr!("attach-many-title"), message);
         }
         if sources.is_empty() {
             return;
@@ -1682,16 +1633,18 @@ impl State {
         let owner = session.to_owned();
         let begun = self.store.files_folder(session).and_then(|folder| {
             attach::read(sources, folder, move |attached| {
-                with(|state| state.attached(&owner, attached));
+                with(|state| state.attached(at, &owner, attached));
                 refresh_soon();
             })
         });
-        if report_error("attach files", begun).is_some() {
+        if report_error("attach files", begun).is_some()
+            && let Some(live) = self.lives.get_mut(session)
+        {
             live.attaching += 1;
         }
     }
 
-    fn attached(&mut self, session: &str, attached: Attached) {
+    fn attached(&mut self, at: ScreenId, session: &str, attached: Attached) {
         let Some(live) = self.lives.get_mut(session) else {
             // The session is gone, and the folder with it unless a copy was made since.
             if self.workspace.session(session).is_none() {
@@ -1701,12 +1654,13 @@ impl State {
         };
         live.attaching -= 1;
         live.attachments.extend(attached.files);
+        let held = (live.attaching == 0).then(|| std::mem::take(&mut live.held));
         if !attached.failed.is_empty() {
             let names: Vec<_> = attached.failed.iter().map(|name| visible(name)).collect();
-            tell_later(tr!("attach-failed-title"), names.join("\n"));
+            self.tell_user(Some(at), tr!("attach-failed-title"), names.join("\n"));
         }
-        if live.attaching == 0 {
-            for (said, when) in std::mem::take(&mut live.held) {
+        if let Some(held) = held {
+            for (said, when) in held {
                 self.send(session, said, when);
             }
             self.go_on_with_redo(session);
@@ -2760,8 +2714,22 @@ impl State {
         }
     }
 
+    fn refresh_menus(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get(at) else {
+            return;
+        };
+        let menus = self.menus(screen);
+        if menus != screen.sent_menus
+            && let Some(screen) = self.screens.get_mut(at)
+        {
+            screen.sent_menus = menus.clone();
+            self.send_to(at, ToScreen::Menus(Box::new(menus)));
+        }
+    }
+
     fn refresh_screen(&mut self, at: ScreenId) {
         self.refresh_sidebar(at);
+        self.refresh_menus(at);
         let output = self.new_output(at);
         let Some(screen) = self.screens.get(at) else {
             return;
@@ -2774,7 +2742,7 @@ impl State {
             .as_ref()
             .is_some_and(|errands| errands.shown.is_none())
         {
-            after(0.0, crate::app::close_errand);
+            self.send_to(at, ToScreen::ClosePanel(SidePanel::Errand));
         }
         let Some(screen) = self.screens.get_mut(at) else {
             return;
@@ -2906,10 +2874,6 @@ fn discard(file: Attachment) {
     if file.is_image {
         report_error("remove an image", std::fs::remove_file(file.path));
     }
-}
-
-fn app_is_active() -> bool {
-    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
 }
 
 #[cfg(test)]

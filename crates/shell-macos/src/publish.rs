@@ -77,6 +77,17 @@ pub(crate) enum Step {
     OpenPull,
 }
 
+impl Step {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Commit,
+        Self::Push,
+        Self::CreatePull,
+        Self::FixChecks,
+        Self::ResolveConflicts,
+        Self::OpenPull,
+    ];
+}
+
 impl Pull {
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, PullState::Draft | PullState::Open)

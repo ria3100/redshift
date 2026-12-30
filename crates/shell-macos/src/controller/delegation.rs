@@ -23,7 +23,7 @@ use redshift_core::workspace::{Outcome, Session};
 use super::bots::Asked;
 use super::errand::{Commission, Talk};
 use super::limit::RESUME;
-use super::{From, Live, Message, State, edits, go_on_soon, now, with};
+use super::{From, Live, Message, State, edits, go_on_soon, now};
 use crate::swift_ui::Action;
 
 /// For the agent.
@@ -118,28 +118,20 @@ pub(super) fn delegation_of(agent: &dyn Agent, entry: &Session) -> Delegation {
     }
 }
 
-/// The errand of the last worker that works in the session.
-pub(crate) fn last_worker(session: &str) -> Option<String> {
-    let found = with(|state| {
-        let errands = state.lives.get(session)?.exchange.timeline.errands();
-        let mut works = errands
-            .filter(|errand| errand.worker.is_some() && errand.state == errand::State::Running);
-        works.next_back().map(|errand| errand.id.clone())
-    });
-    found.flatten()
-}
-
-pub(crate) fn asks_to_go_on(session: &str) -> bool {
-    let asks = with(|state| state.lives.get(session).is_some_and(Live::asks_to_go_on));
-    asks.unwrap_or_default()
-}
-
 pub(crate) fn can_have_workers(agent: &dyn Agent) -> bool {
     let abilities = agent.abilities();
     abilities.tools && abilities.instructions
 }
 
 impl State {
+    /// The errand of the last worker that works in the session.
+    pub(super) fn last_worker(&self, session: &str) -> Option<String> {
+        let errands = self.lives.get(session)?.exchange.timeline.errands();
+        let mut works = errands
+            .filter(|errand| errand.worker.is_some() && errand.state == errand::State::Running);
+        works.next_back().map(|errand| errand.id.clone())
+    }
+
     pub(super) fn perform_delegation(&mut self, action: Action) {
         match action {
             Action::SetDelegation {

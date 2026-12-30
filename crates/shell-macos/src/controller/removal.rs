@@ -11,19 +11,18 @@ use std::path::Path;
 use redshift_core::id::new_id;
 use redshift_core::operation::Outcome;
 use redshift_core::output::Output;
-use redshift_core::schedule::Schedule;
 use redshift_core::text::visible;
 use redshift_core::workspace::{Session, Worktree};
 use redshift_git::Left;
 
-use objc2::MainThreadMarker;
-
-use super::bots::with_schedules;
 use super::operation::result;
+use super::question::{About, Choice, Question};
 use super::screen::ScreenId;
+use super::to_screen::ToScreen;
 use super::{State, now, refresh_soon, with, worktree_of};
-use crate::cocoa::{Choice, after, choose, confirm, on_main, tell};
+use crate::cocoa::{after, on_main};
 use crate::snapshot::activity_of;
+use crate::swift_ui::contract::SidePanel;
 use crate::work::{self, Kept, inspect};
 
 /// Seconds after which the user is asked whether to wait longer for a cleanup command.
@@ -39,7 +38,9 @@ enum Subject {
 
 /// A removal that the user agreed to and that is not done yet.
 pub(super) struct Removal {
-    id: String,
+    pub(super) id: String,
+    /// The screen that the user agreed to it on.
+    at: ScreenId,
     subject: Subject,
     /// Seconds since 1970.
     since: i64,
@@ -100,6 +101,15 @@ impl State {
             && !self.is_removing(id)
     }
 
+    pub(super) fn may_tidy(&self, session: &str) -> bool {
+        let session = self.workspace.session(session);
+        session.is_some_and(|session| self.can_tidy(session))
+    }
+
+    pub(super) fn is_removal(&self, id: &str) -> bool {
+        self.removals.iter().any(|removal| removal.id == id)
+    }
+
     fn removal(&mut self, id: &str) -> Option<&mut Removal> {
         self.removals.iter_mut().find(|removal| removal.id == id)
     }
@@ -117,39 +127,27 @@ impl State {
     }
 }
 
-pub(super) fn remove_project(project: &str) {
-    let Some(Some((name, sessions))) = with(|state| {
-        let name = state.workspace.project(project)?.name.clone();
-        let sessions: Vec<_> = state.workspace.sessions_of(project).collect();
-        let is_busy = |id: &str| state.is_rewinding(id) || state.is_removing(id);
-        let is_free = !sessions.iter().any(|session| is_busy(&session.id));
-        is_free.then_some((name, sessions.len()))
-    }) else {
-        return;
-    };
-    let is_its = |schedule: &Schedule| schedule.plan.project == project;
-    let schedules = with(|state| state.count_schedules(is_its)).unwrap_or_default();
-    let sure = (sessions == 0 && schedules == 0)
-        || MainThreadMarker::new().is_some_and(|mtm| {
-            let message = tr!("dialog-remove-project-message", count = sessions);
-            confirm(
-                mtm,
-                &tr!("dialog-remove-project-title", name = name),
-                &with_schedules(message, is_its),
-                &tr!("dialog-remove-project-button"),
-            )
-        });
-    if sure {
-        begin(
-            Subject::Project(project.to_owned()),
-            Kept::default(),
-            Vec::new(),
-        );
+/// Asks first, unless nothing goes with it.
+pub(super) fn remove_project(at: ScreenId, project: String) {
+    let has_something = with(|state| {
+        state.workspace.project(&project)?;
+        Some(state.has_something(&project))
+    });
+    match has_something.flatten() {
+        Some(true) => {
+            with(|state| state.ask_user(at, About::RemoveProject { project }));
+        }
+        Some(false) => begin_project(at, project),
+        None => {}
     }
 }
 
+pub(super) fn begin_project(at: ScreenId, project: String) {
+    begin(at, Subject::Project(project), Kept::default(), Vec::new());
+}
+
 /// Looks at the session's worktree first, to say what would be lost.
-pub(super) fn delete_session(session: &str) {
+pub(super) fn delete_session(at: ScreenId, session: &str) {
     let place = with(|state| {
         let is_busy = state.is_rewinding(session) || state.is_removing(session);
         let entry = state.workspace.session(session).filter(|_| !is_busy)?;
@@ -160,42 +158,35 @@ pub(super) fn delete_session(session: &str) {
     };
     let session = session.to_owned();
     let Some(worktree) = worktree else {
-        delete_after_asking(&session, None);
+        delete_after_asking(at, session, None);
         return;
     };
     work::spawn(move || {
         let kept = inspect(worktree);
-        on_main(move || delete_after_asking(&session, Some(kept)));
+        on_main(move || delete_after_asking(at, session, Some(kept)));
     });
 }
 
-fn delete_after_asking(session: &str, worktree: Option<Kept>) {
-    let (Some(Some(title)), Some(mtm)) = (
-        with(|state| Some(state.workspace.session(session)?.title.clone())),
-        MainThreadMarker::new(),
-    ) else {
+fn delete_after_asking(at: ScreenId, session: String, kept: Option<Kept>) {
+    let title = with(|state| Some(state.workspace.session(&session)?.title.clone()));
+    let Some(title) = title.flatten() else {
         return;
     };
-    let message = match &worktree {
-        None => tr!("dialog-delete-session-message"),
-        Some(kept) => losses(tr!("dialog-delete-worktree-message"), kept.left.as_ref()),
-    };
     // Nothing is lost with a session that nothing was said in.
-    let sure = title.is_empty()
-        || confirm(
-            mtm,
-            &tr!("dialog-delete-session-title", title = title),
-            &message,
-            &tr!("dialog-delete-button"),
-        );
-    if sure {
-        let subject = Subject::Session(session.to_owned());
-        begin(subject, worktree.unwrap_or_default(), Vec::new());
+    if title.is_empty() {
+        begin_session(at, session, kept);
+    } else {
+        with(|state| state.ask_user(at, About::DeleteSession { session, kept }));
     }
 }
 
+pub(super) fn begin_session(at: ScreenId, session: String, kept: Option<Kept>) {
+    let subject = Subject::Session(session);
+    begin(at, subject, kept.unwrap_or_default(), Vec::new());
+}
+
 /// `intro`, and what goes with a worktree.
-fn losses(intro: String, left: Option<&Left>) -> String {
+pub(super) fn losses(intro: String, left: Option<&Left>) -> String {
     let mut parts = vec![intro];
     if let Some(left) = left {
         if left.files > 0 {
@@ -215,7 +206,7 @@ fn losses(intro: String, left: Option<&Left>) -> String {
 }
 
 /// Stops all that runs there and waits for its end.
-fn begin(subject: Subject, shown: Kept, then: Vec<(String, Kept)>) {
+fn begin(at: ScreenId, subject: Subject, shown: Kept, then: Vec<(String, Kept)>) {
     let id = new_id();
     let begun = with(|state| {
         let going = state.going(&subject);
@@ -231,6 +222,7 @@ fn begin(subject: Subject, shown: Kept, then: Vec<(String, Kept)>) {
         let looks = matches!(subject, Subject::Project(_));
         state.removals.push(Removal {
             id: id.clone(),
+            at,
             subject,
             since: now(),
             shown,
@@ -279,17 +271,16 @@ fn begin(subject: Subject, shown: Kept, then: Vec<(String, Kept)>) {
 
 /// Nothing is removed; `problem` says why if it was not the user who left it.
 fn leave(id: &str, problem: Option<String>) {
-    let was_there = with(|state| {
-        let before = state.removals.len();
-        state.removals.retain(|removal| removal.id != id);
-        state.removals.len() < before
+    with(|state| {
+        let removal = state.removals.iter().position(|removal| removal.id == id);
+        let Some(removal) = removal.map(|at| state.removals.remove(at)) else {
+            return;
+        };
+        if let Some(problem) = problem {
+            state.tell_user(Some(removal.at), tr!("removal-left-title"), problem);
+        }
     });
     refresh_soon();
-    if was_there == Some(true)
-        && let (Some(problem), Some(mtm)) = (problem, MainThreadMarker::new())
-    {
-        tell(mtm, &tr!("removal-left-title"), &problem);
-    }
 }
 
 /// Cleans up the next worktree, or removes all if there is none.
@@ -308,17 +299,15 @@ fn go_on(id: &str) {
         let removal = state.removal(id)?;
         removal.goes_on = false;
         removal.cleanup = Some(run.clone());
-        let is_seen = state.screens.selected(ScreenId::WINDOW) == Some(&*session);
-        Some(Some((run, is_seen)))
+        let at = removal.at;
+        if state.screens.selected(at) == Some(&*session) {
+            state.send_to(at, ToScreen::ShowPanel(SidePanel::Output));
+        }
+        Some(Some(run))
     });
     refresh_soon();
     match next.flatten() {
-        Some(Some((run, is_seen))) => {
-            if is_seen {
-                crate::app::show_output();
-            }
-            ask_later(id.to_owned(), run);
-        }
+        Some(Some(run)) => ask_later(id.to_owned(), run),
         Some(None) => finish(id),
         None => leave(id, None),
     }
@@ -371,35 +360,33 @@ fn cleaned_up(id: &str) {
 
 /// Asks what to do about a cleanup command that failed, or takes long.
 fn ask(id: &str, run: &str) {
-    let found = with(|state| {
-        let (runs, result, output) = {
-            let state = state.operations.run(run)?.state();
-            let result = result(&state).unwrap_or_default();
-            (state.course.is_active(), result, end_of(&state.output))
+    with(|state| {
+        let runs = state.operations.run(run)?.is_active();
+        let removal = state.removal(id)?;
+        removal.asks = true;
+        let at = removal.at;
+        let about = About::Cleanup {
+            removal: id.to_owned(),
+            run: run.to_owned(),
+            runs,
         };
-        state.removal(id)?.asks = true;
-        Some((runs, result, output))
+        state.ask_user(at, about);
+        Some(())
     });
-    let (Some((runs, result, output)), Some(mtm)) = (found.flatten(), MainThreadMarker::new())
-    else {
-        return;
-    };
-    let leave_it = Choice::Safe(tr!("removal-leave"));
-    let go_on_anyway = Choice::Destructive(tr!("removal-go-on"));
-    let (title, message, choices) = if runs {
-        (
-            tr!("removal-long-title"),
-            tr!("removal-long-message"),
-            vec![Choice::Safe(tr!("removal-wait")), go_on_anyway, leave_it],
-        )
-    } else {
-        (
-            tr!("removal-failed-title"),
-            tr!("removal-failed-message", result = result),
-            vec![leave_it, go_on_anyway],
-        )
-    };
-    let chosen = choose(mtm, &title, &message, &output, &choices);
+}
+
+/// The user was not asked about the cleanup command: it went on before they could be.
+pub(super) fn look_again(id: &str, run: &str) {
+    with(|state| {
+        if let Some(removal) = state.removal(id) {
+            removal.asks = false;
+        }
+    });
+    run_changed(run);
+}
+
+/// The user chose what to do about a cleanup command, which ran on (`runs`) when they were asked.
+pub(super) fn decide(id: &str, run: &str, chosen: usize, runs: bool) {
     let is_active = with(|state| {
         let is_active = state.operations.run(run)?.is_active();
         state.removal(id)?.asks = false;
@@ -439,7 +426,7 @@ fn has_no_changes(left: Option<&Left>) -> bool {
 }
 
 /// Deletes the sessions of a schedule that have no changes left in their worktree, if the user agrees.
-pub(super) fn tidy(schedule: &str) {
+pub(super) fn tidy(at: ScreenId, schedule: &str) {
     let found = with(|state| {
         let sessions = state.workspace.worktrees_of(schedule);
         let free = sessions.filter(|session| state.can_tidy(session));
@@ -454,40 +441,27 @@ pub(super) fn tidy(schedule: &str) {
         let goes: Vec<_> = looked
             .filter(|(_, kept)| has_no_changes(kept.left.as_ref()))
             .collect();
-        on_main(move || tidy_after_asking(goes));
+        on_main(move || tidy_after_asking(at, goes));
     });
 }
 
-fn tidy_after_asking(goes: Vec<(String, Kept)>) {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    if goes.is_empty() {
-        tell(
-            mtm,
-            &tr!("schedules-tidy-none-title"),
-            &tr!("schedules-tidy-none"),
-        );
-    } else if confirm(
-        mtm,
-        &tr!("schedules-tidy-title", count = goes.len()),
-        &tr!("schedules-tidy-message"),
-        &tr!("dialog-delete-button"),
-    ) {
-        tidy_next(goes);
-    }
+fn tidy_after_asking(at: ScreenId, goes: Vec<(String, Kept)>) {
+    with(|state| {
+        if goes.is_empty() {
+            let title = tr!("schedules-tidy-none-title");
+            state.tell_user(Some(at), title, tr!("schedules-tidy-none"));
+        } else {
+            state.ask_user(at, About::Tidy { goes });
+        }
+    });
 }
 
 /// Begins with the first that may still go.
-fn tidy_next(mut goes: Vec<(String, Kept)>) {
+pub(super) fn tidy_next(at: ScreenId, mut goes: Vec<(String, Kept)>) {
     while !goes.is_empty() {
         let (session, kept) = goes.remove(0);
-        let may_go = with(|state| {
-            let entry = state.workspace.session(&session);
-            entry.is_some_and(|entry| state.can_tidy(entry))
-        });
-        if may_go == Some(true) {
-            begin(Subject::Session(session), kept, goes);
+        if with(|state| state.may_tidy(&session)) == Some(true) {
+            begin(at, Subject::Session(session), kept, goes);
             return;
         }
     }
@@ -503,8 +477,13 @@ fn end_of(output: &Output) -> String {
 fn finish(id: &str) {
     let subject = with(|state| Some(state.removal(id)?.subject.clone())).flatten();
     let going = with(|state| state.going(subject.as_ref()?).pop()).flatten();
-    let then = with(|state| Some(std::mem::take(&mut state.removal(id)?.then)));
-    let then = then.flatten().unwrap_or_default();
+    let rest = with(|state| {
+        let removal = state.removal(id)?;
+        Some((removal.at, std::mem::take(&mut removal.then)))
+    });
+    let Some((at, then)) = rest.flatten() else {
+        return;
+    };
     match (subject, going) {
         (Some(Subject::Project(project)), _) => {
             leave(id, None);
@@ -515,37 +494,48 @@ fn finish(id: &str) {
             work::spawn(move || {
                 let kept = inspect(worktree);
                 on_main(move || {
-                    delete_unless_changed(&id, &session, &kept);
-                    tidy_next(then);
+                    delete_unless_changed(&id, session, kept, then);
                 });
             });
         }
         (Some(Subject::Session(session)), _) => {
             leave(id, None);
-            drop_session(&session, false);
-            tidy_next(then);
+            drop_session(at, &session, false);
+            tidy_next(at, then);
         }
         (None, _) => {}
     }
 }
 
-fn delete_unless_changed(id: &str, session: &str, kept: &Kept) {
-    let Some(is_same) = with(|state| Some(state.removal(id)?.shown == *kept)).flatten() else {
-        return;
-    };
-    let sure = is_same
-        || MainThreadMarker::new().is_some_and(|mtm| {
-            confirm(
-                mtm,
-                &tr!("removal-changed-title"),
-                &losses(tr!("removal-changed-message"), kept.left.as_ref()),
-                &tr!("dialog-delete-button"),
-            )
-        });
+fn delete_unless_changed(id: &str, session: String, kept: Kept, then: Vec<(String, Kept)>) {
+    let found = with(|state| {
+        let removal = state.removal(id)?;
+        Some((removal.at, removal.shown == kept))
+    });
+    match found.flatten() {
+        Some((at, true)) => {
+            end_changed(at, id, Some((&session, &kept)));
+            tidy_next(at, then);
+        }
+        Some((at, false)) => {
+            let about = About::Changed {
+                removal: id.to_owned(),
+                session,
+                kept,
+                then,
+            };
+            with(|state| state.ask_user(at, about));
+        }
+        None => {}
+    }
+}
+
+/// Ends a removal, with the session if it still goes.
+pub(super) fn end_changed(at: ScreenId, id: &str, goes: Option<(&str, &Kept)>) {
     leave(id, None);
-    if sure {
+    if let Some((session, kept)) = goes {
         let discard = kept.left.as_ref().is_some_and(|left| left.files > 0);
-        drop_session(session, discard);
+        drop_session(at, session, discard);
     }
 }
 
@@ -576,7 +566,7 @@ fn drop_project(project: &str) {
 }
 
 /// Without `discard`, changes made since the question keep the worktree.
-fn drop_session(session: &str, discard: bool) {
+fn drop_session(at: ScreenId, session: &str, discard: bool) {
     with(|state| {
         let (project, worktree) = match state.workspace.session(session) {
             Some(entry) => (
@@ -592,28 +582,51 @@ fn drop_session(session: &str, discard: bool) {
         }
         state.show_what_is_left();
         if let (Some(project), Some(worktree)) = (project, worktree) {
-            work::remove(project, worktree, discard, |root, reason| {
-                tell_kept(&root, &reason);
+            work::remove(project, worktree, discard, move |root, reason| {
+                tell_kept(at, &root, &reason);
             });
         }
     });
 }
 
-fn tell_kept(root: &Path, reason: &str) {
-    if let Some(mtm) = MainThreadMarker::new() {
-        tell(
-            mtm,
-            &tr!("dialog-worktree-kept-title"),
-            &tr!(
-                "dialog-worktree-kept-message",
-                folder = root.display().to_string(),
-                reason = visible(reason).into_owned()
-            ),
-        );
-    }
+fn tell_kept(at: ScreenId, root: &Path, reason: &str) {
+    let message = tr!(
+        "dialog-worktree-kept-message",
+        folder = root.display().to_string(),
+        reason = visible(reason).into_owned()
+    );
+    with(|state| state.tell_user(Some(at), tr!("dialog-worktree-kept-title"), message));
 }
 
 impl State {
+    /// What to ask about the cleanup command `run`. `None` if it ended since, or if it is not
+    /// waited for any more.
+    pub(super) fn question_of_cleanup(&self, id: &str, run: &str, runs: bool) -> Option<Question> {
+        let state = self.operations.run(run)?.state();
+        if !self.is_removal(id) || state.course.is_active() != runs {
+            return None;
+        }
+        let leave_it = Choice::Safe(tr!("removal-leave"));
+        let go_on_anyway = Choice::Destructive(tr!("removal-go-on"));
+        let output = end_of(&state.output);
+        Some(if runs {
+            Question::Choose {
+                title: tr!("removal-long-title"),
+                message: tr!("removal-long-message"),
+                output,
+                choices: vec![Choice::Safe(tr!("removal-wait")), go_on_anyway, leave_it],
+            }
+        } else {
+            let result = result(&state).unwrap_or_default();
+            Question::Choose {
+                title: tr!("removal-failed-title"),
+                message: tr!("removal-failed-message", result = result),
+                output,
+                choices: vec![leave_it, go_on_anyway],
+            }
+        })
+    }
+
     fn show_what_is_left(&mut self) {
         self.open_selected();
         self.read_branches();
@@ -625,7 +638,140 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use redshift_core::workspace::Place;
+
+    use super::super::STATE;
+    use super::super::question::{Answer, answered};
+    use super::super::testing::with_sessions;
     use super::*;
+    use crate::operation::Run;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    /// A state in which the session "a" is being deleted and `command` cleans up; with its removal
+    /// and that run.
+    struct Cleaning {
+        data: PathBuf,
+        removal: String,
+        run: String,
+    }
+
+    impl Cleaning {
+        fn new(command: &str) -> Self {
+            let (mut state, data) = with_sessions();
+            state.workspace.projects[0].cleanup = command.into();
+            state.workspace.session_mut("a").unwrap().place = Place::Worktree(Worktree {
+                root: data.clone(),
+                folder: data.clone(),
+                branch: "fix".into(),
+                base: "b".into(),
+                base_branch: None,
+            });
+            STATE.set(Some(state));
+            begin_session(AT, "a".into(), None);
+            let removal = on(|state| state.removals[0].id.clone());
+            on(|state| state.removal(&removal).unwrap().rest = vec!["a".into()]);
+            go_on(&removal);
+            let run = on(|state| state.removals[0].cleanup.clone().unwrap());
+            Self { data, removal, run }
+        }
+
+        fn wait(&self) {
+            let run = on(|state| state.operations.run(&self.run).unwrap().clone());
+            for _ in 0..1000 {
+                if !run.is_active() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the command did not end");
+        }
+    }
+
+    impl Drop for Cleaning {
+        fn drop(&mut self) {
+            on(|state| state.operations.all().for_each(Run::stop));
+            self.wait();
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    /// The question that was sent last, with how many choices it has.
+    fn asked() -> Option<(String, usize)> {
+        on(|state| {
+            let sent = std::mem::take(&mut state.for_screens);
+            sent.into_iter().rev().find_map(|(_, what)| match what {
+                ToScreen::Ask {
+                    id,
+                    question: Question::Choose { choices, .. },
+                } => Some((id, choices.len())),
+                _ => None,
+            })
+        })
+    }
+
+    fn is_there() -> bool {
+        on(|state| state.workspace.session("a").is_some())
+    }
+
+    #[test]
+    fn a_cleanup_that_ends_while_the_user_is_asked_counts() {
+        let cleaning = Cleaning::new("sleep 0.3");
+        ask(&cleaning.removal, &cleaning.run);
+        let (id, choices) = asked().unwrap();
+        assert_eq!(choices, 3, "it still runs");
+        cleaning.wait();
+        run_changed(&cleaning.run);
+        assert!(is_there(), "the dialog is open");
+        // To wait longer.
+        answered(AT, &id, Answer::Chosen(0));
+        assert!(
+            on(|state| state.removals[0].cleanup.is_none()),
+            "it is done"
+        );
+        assert!(asked().is_none());
+    }
+
+    #[test]
+    fn a_cleanup_that_fails_while_the_user_is_asked_is_asked_about() {
+        let cleaning = Cleaning::new("sleep 0.3; false");
+        ask(&cleaning.removal, &cleaning.run);
+        let (id, _) = asked().unwrap();
+        cleaning.wait();
+        run_changed(&cleaning.run);
+        answered(AT, &id, Answer::Chosen(0));
+        let (id, choices) = asked().unwrap();
+        assert_eq!(choices, 2, "it failed");
+        answered(AT, &id, Answer::Chosen(0));
+        assert!(is_there());
+        assert!(on(|state| state.removals.is_empty()), "it was left");
+    }
+
+    #[test]
+    fn a_cleanup_that_ends_before_its_question_opens_is_not_asked_about() {
+        let cleaning = Cleaning::new("sleep 0.3");
+        on(|state| state.tell_user(Some(AT), "t".into(), "m".into()));
+        let notice = on(|state| match state.for_screens.pop_back() {
+            Some((_, ToScreen::Ask { id, .. })) => id,
+            other => panic!("{other:?}"),
+        });
+        ask(&cleaning.removal, &cleaning.run);
+        cleaning.wait();
+        run_changed(&cleaning.run);
+        answered(AT, &notice, Answer::Cancelled);
+        assert!(asked().is_none());
+        look_again(&cleaning.removal, &cleaning.run);
+        assert!(
+            on(|state| state.removals[0].cleanup.is_none()),
+            "it is done"
+        );
+    }
 
     #[test]
     fn only_worktrees_without_changes_are_tidied() {

@@ -6,14 +6,13 @@
 
 use redshift_core::attention::{Alert, Snooze};
 use redshift_core::text::visible;
-use redshift_core::workspace::{Activity, Session};
+use redshift_core::workspace::Session;
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
-
+use super::question::About;
 use super::screen::ScreenId;
+use super::to_screen::{Notification, Sight, ToScreen};
 use super::{State, now, refresh_soon, with};
-use crate::cocoa::{after, ask_time, time_offset};
+use crate::cocoa::{after, time_offset};
 use crate::snapshot::activity_of;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::SnoozeUntil;
@@ -22,59 +21,20 @@ use crate::swift_ui::contract::SnoozeUntil;
 /// sleep.
 const LONGEST_WAIT: f64 = 60.0;
 
-fn of_session(session: &str, f: impl FnOnce(&Session, Activity) -> bool) -> bool {
+/// Seconds from now to the first time that a snooze can end.
+pub(super) const SOONEST: i64 = 60;
+
+/// How the user has the screen before them changed.
+pub(crate) fn seen(at: ScreenId, sight: Sight) {
     with(|state| {
-        let activity = activity_of(&state.lives, session);
-        state
-            .workspace
-            .session(session)
-            .is_some_and(|session| f(session, activity))
-    })
-    .unwrap_or_default()
-}
-
-pub(crate) fn is_archived(session: &str) -> bool {
-    of_session(session, |session, _| session.archived)
-}
-
-pub(crate) fn is_snoozed(session: &str) -> bool {
-    of_session(session, |session, _| session.snoozed_until.is_some())
-}
-
-pub(crate) fn can_archive(session: &str) -> bool {
-    of_session(session, Session::can_be_archived)
-}
-
-pub(crate) fn can_snooze(session: &str) -> bool {
-    of_session(session, Session::can_be_snoozed)
-}
-
-/// Whether what a notification says is still so.
-pub(crate) fn is_notified(session: &str) -> bool {
-    with(|state| state.notified.contains(session)).unwrap_or_default()
-        || super::schedule::is_notified(session)
-}
-
-/// Asks the user for the time.
-pub(super) fn snooze_until_chosen(session: &str) {
-    let Some(mtm) = MainThreadMarker::new().filter(|_| can_snooze(session)) else {
-        return;
-    };
-    let suggested = Snooze::Tomorrow.until(now(), time_offset);
-    let chosen = ask_time(
-        mtm,
-        &tr!("attention-choose-title"),
-        &tr!("attention-choose-button"),
-        now() + 60,
-        suggested,
-    );
-    if let Some(until) = chosen {
-        with(|state| state.snooze(session, until));
-    }
+        if let Some(screen) = state.screens.get_mut(at) {
+            screen.sight = sight;
+        }
+    });
 }
 
 impl State {
-    pub(super) fn put_away(&mut self, action: Action) {
+    pub(super) fn put_away(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::SetArchived { session, on } => {
                 let activity = activity_of(&self.lives, &session);
@@ -111,8 +71,7 @@ impl State {
                     SnoozeUntil::Hour => Snooze::Hour,
                     SnoozeUntil::Tomorrow => Snooze::Tomorrow,
                     SnoozeUntil::NextWeek => Snooze::NextWeek,
-                    // The user is asked for the time first.
-                    SnoozeUntil::Choose => return,
+                    SnoozeUntil::Choose => return self.ask_user(at, About::Snooze { session }),
                 };
                 self.snooze(&session, until.until(now(), time_offset));
             }
@@ -125,7 +84,13 @@ impl State {
         }
     }
 
-    fn snooze(&mut self, session: &str, until: i64) {
+    pub(super) fn can_snooze(&self, session: &str) -> bool {
+        let activity = activity_of(&self.lives, session);
+        let session = self.workspace.session(session);
+        session.is_some_and(|session| session.can_be_snoozed(activity))
+    }
+
+    pub(super) fn snooze(&mut self, session: &str, until: i64) {
         let activity = activity_of(&self.lives, session);
         if let Some(session) = self.workspace.session_mut(session)
             && session.can_be_snoozed(activity)
@@ -137,11 +102,8 @@ impl State {
 
     /// Ends the snoozes that are over, and waits for the next.
     pub(super) fn end_snoozes(&mut self) {
-        let seen = if crate::app::is_in_view() {
-            self.screens.all_selected()
-        } else {
-            Vec::new()
-        };
+        let mut seen = self.screens.all_selected();
+        seen.retain(|session| self.sees(session));
         if self.workspace.wake(now(), &seen) {
             self.save_workspace();
         }
@@ -168,7 +130,9 @@ impl State {
 
     /// The user has the session before their eyes, on whichever screen.
     pub(super) fn sees(&self, session: &str) -> bool {
-        self.screens.is_shown(session) && crate::app::is_in_view()
+        self.screens
+            .iter()
+            .any(|screen| screen.sight.in_view && screen.shows(session))
     }
 
     /// Nothing in a selected session is new once the user sees it.
@@ -207,7 +171,7 @@ impl State {
         if self.sees(session) {
             return;
         }
-        ask_for_attention();
+        self.send_to_all(&ToScreen::CallUser);
         if let Some(alert) = alert {
             self.notify(session, alert);
         }
@@ -238,7 +202,12 @@ impl State {
             Alert::Operation => tr!("operation-notify-failed"),
         };
         self.notified.insert(session.to_owned());
-        crate::notify::post(session.to_owned(), title, project, text);
+        self.send_to_all(&ToScreen::Notify(Notification {
+            id: session.to_owned(),
+            title,
+            project,
+            text,
+        }));
     }
 
     /// Takes back the notifications of sessions that want no attention any more.
@@ -254,15 +223,7 @@ impl State {
             .extract_if(|id| wanted.iter().all(|session| session.id != *id))
             .collect();
         if !old.is_empty() {
-            crate::notify::withdraw(&old);
+            self.send_to_all(&ToScreen::Withdraw(old));
         }
-    }
-}
-
-/// Bounces the Dock icon once, if another app is in front.
-fn ask_for_attention() {
-    if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm)
-            .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
     }
 }

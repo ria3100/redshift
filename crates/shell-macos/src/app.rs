@@ -4,7 +4,7 @@
 
 //! Launch, quit, the window, and the commands of the menu bar.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -22,8 +22,12 @@ use objc2_foundation::{
     NSUserDefaults, ns_string,
 };
 
-use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
-use crate::controller::{self, attention, delegation, limit, lost, operation, rewind, watch};
+use crate::cocoa::{after, confirm, fill, keep_when_closed, menu_item};
+use crate::controller::menus::{Menus, Selected};
+use crate::controller::screen::ScreenId;
+use crate::controller::to_screen::{Sight, ToScreen};
+use crate::controller::{self, attention, question};
+use crate::front;
 use crate::publish::Step;
 use crate::swift_ui::Action;
 use crate::swift_ui::contract::{SidePanel, SidebarPlace, SnoozeUntil};
@@ -55,6 +59,7 @@ const SPLIT_AUTOSAVE_WITHOUT_RAIL: &str = "NSSplitView Subview Frames main-colum
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
+    static MENUS: RefCell<Menus> = RefCell::default();
 }
 
 struct MainWindow {
@@ -78,7 +83,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
-            controller::load();
+            controller::load(carry_out);
             crate::notify::start();
             open_window(self);
             if !crate::debug::reads_actions() {
@@ -91,7 +96,13 @@ define_class!(
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
+            tell_sight();
             controller::activated();
+        }
+
+        #[unsafe(method(applicationDidResignActive:))]
+        fn did_resign_active(&self, _notification: &NSNotification) {
+            tell_sight();
         }
 
         /// Agents go on while the window is closed; the Dock icon opens it again.
@@ -103,6 +114,7 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            question::hold();
             let working = controller::working_count();
             let sure = working == 0
                 || confirm(
@@ -112,6 +124,7 @@ define_class!(
                     &tr!("dialog-quit-button"),
                 );
             if !sure {
+                question::go_on_asking();
                 return NSApplicationTerminateReply::TerminateCancel;
             }
             controller::shut_down();
@@ -123,7 +136,24 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
             refresh_window_glass();
+            tell_sight();
             controller::window_came_forward();
+        }
+
+        #[unsafe(method(windowDidMiniaturize:))]
+        fn window_did_miniaturize(&self, _notification: &NSNotification) {
+            tell_sight();
+        }
+
+        #[unsafe(method(windowDidDeminiaturize:))]
+        fn window_did_deminiaturize(&self, _notification: &NSNotification) {
+            tell_sight();
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _notification: &NSNotification) {
+            // It can still be seen now.
+            after(0.0, tell_sight);
         }
 
         #[unsafe(method(windowDidResignKey:))]
@@ -147,8 +177,7 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) {
             menu.removeAllItems();
-            let session = controller::selected_session();
-            for operation in session.as_deref().map_or_default(operation::list) {
+            for operation in selected().map_or_default(|selected| selected.operations) {
                 let action = Some(sel!(runOperation:));
                 let item = menu_item(self.mtm(), &operation.name, action, "");
                 // SAFETY: The item keeps the string, which is taken for one when it is chosen.
@@ -167,7 +196,7 @@ define_class!(
 
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
-            controller::perform(Action::OpenSettings { agent: None });
+            perform(Action::OpenSettings { agent: None });
         }
 
         #[unsafe(method(openLicenses:))]
@@ -178,50 +207,48 @@ define_class!(
         #[unsafe(method(newSession:))]
         fn new_session(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::NewSession { project: None, bot: None, in_folder: false });
+            perform(Action::NewSession { project: None, bot: None, in_folder: false });
         }
 
         #[unsafe(method(newSessionInFolder:))]
         fn new_session_in_folder(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::NewSession { project: None, bot: None, in_folder: true });
+            perform(Action::NewSession { project: None, bot: None, in_folder: true });
         }
 
         #[unsafe(method(newSchedule:))]
         fn new_schedule(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::EditSchedule { schedule: None });
+            perform(Action::EditSchedule { schedule: None });
         }
 
         #[unsafe(method(showSessions:))]
         fn show_sessions(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::ShowPlace { place: SidebarPlace::Sessions });
+            perform(Action::ShowPlace { place: SidebarPlace::Sessions });
         }
 
         #[unsafe(method(showSchedules:))]
         fn show_schedules(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::ShowPlace { place: SidebarPlace::Schedules });
+            perform(Action::ShowPlace { place: SidebarPlace::Schedules });
         }
 
         #[unsafe(method(addProject:))]
         fn add_project(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::AddProject);
+            perform(Action::AddProject);
         }
 
         #[unsafe(method(nextWaiting:))]
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
             show_window();
-            controller::perform(Action::NextWaiting);
+            perform(Action::NextWaiting);
         }
 
         #[unsafe(method(stopSession:))]
         fn stop_session(&self, _sender: Option<&AnyObject>) {
-            if let Some(session) = controller::selected_session() {
-                controller::perform(Action::Stop { session });
-            }
+            on_selected(|session| Action::Stop { session });
         }
 
         #[unsafe(method(resumeQueue:))]
@@ -231,8 +258,9 @@ define_class!(
 
         #[unsafe(method(resumeAfterLimit:))]
         fn resume_after_limit(&self, _sender: Option<&AnyObject>) {
+            let is_booked = selected().and_then(|selected| selected.is_booked);
             on_selected(|session| {
-                if limit::is_booked(&session) == Some(true) {
+                if is_booked == Some(true) {
                     Action::CancelResume { session }
                 } else {
                     Action::ResumeAfterLimit { session }
@@ -242,10 +270,13 @@ define_class!(
 
         #[unsafe(method(stopWorker:))]
         fn stop_worker(&self, _sender: Option<&AnyObject>) {
-            if let Some(session) = controller::selected_session()
-                && let Some(errand) = delegation::last_worker(&session)
+            if let Some(Selected {
+                session,
+                worker: Some(errand),
+                ..
+            }) = selected()
             {
-                controller::perform(Action::StopWorker { session, errand });
+                perform(Action::StopWorker { session, errand });
             }
         }
 
@@ -303,33 +334,25 @@ define_class!(
 
         #[unsafe(method(watchPullRequest:))]
         fn watch_pull_request(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| {
-                let on = !watch::is_watched(&session);
-                Action::SetWatch { session, on }
-            });
+            let on = selected().is_some_and(|selected| !selected.is_watched);
+            on_selected(|session| Action::SetWatch { session, on });
         }
 
         #[unsafe(method(pushAutomatically:))]
         fn push_automatically(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| {
-                let on = !watch::pushes_itself(&session);
-                Action::SetAutoPush { session, on }
-            });
+            let on = selected().is_some_and(|selected| !selected.pushes_itself);
+            on_selected(|session| Action::SetAutoPush { session, on });
         }
 
         #[unsafe(method(deleteSession:))]
         fn delete_session(&self, _sender: Option<&AnyObject>) {
-            if let Some(session) = controller::selected_session() {
-                controller::perform(Action::DeleteSession { session });
-            }
+            on_selected(|session| Action::DeleteSession { session });
         }
 
         #[unsafe(method(archiveSession:))]
         fn archive_session(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| {
-                let on = !attention::is_archived(&session);
-                Action::SetArchived { session, on }
-            });
+            let on = selected().is_some_and(|selected| !selected.is_archived);
+            on_selected(|session| Action::SetArchived { session, on });
         }
 
         #[unsafe(method(snoozeForHour:))]
@@ -365,22 +388,21 @@ define_class!(
         #[unsafe(method(toggleChanges:))]
         fn toggle_changes(&self, _sender: Option<&AnyObject>) {
             show_window();
-            toggle_changes();
+            toggle(SidePanel::Changes);
         }
 
         #[unsafe(method(toggleOutput:))]
         fn toggle_output(&self, _sender: Option<&AnyObject>) {
             show_window();
-            toggle_output();
+            toggle(SidePanel::Output);
         }
 
         #[unsafe(method(runFirstOperation:))]
         fn run_first_operation(&self, _sender: Option<&AnyObject>) {
             show_window();
-            if let Some(session) = controller::selected_session()
-                && let Some(first) = operation::list(&session).into_iter().next()
-            {
-                controller::perform(Action::RunOperation { session, operation: first.id });
+            let first = selected().and_then(|selected| selected.operations.into_iter().next());
+            if let Some(first) = first {
+                on_selected(|session| Action::RunOperation { session, operation: first.id });
             }
         }
 
@@ -402,9 +424,9 @@ define_class!(
 
         #[unsafe(method(stopOperations:))]
         fn stop_operations(&self, _sender: Option<&AnyObject>) {
-            if let Some(session) = controller::selected_session() {
-                for run in operation::active_runs(&session) {
-                    controller::perform(Action::StopRun { session: session.clone(), run });
+            if let Some(selected) = selected() {
+                for run in selected.runs {
+                    perform(Action::StopRun { session: selected.session.clone(), run });
                 }
             }
         }
@@ -412,91 +434,94 @@ define_class!(
         #[unsafe(method(editCommands:))]
         fn edit_commands(&self, _sender: Option<&AnyObject>) {
             show_window();
-            let session = controller::selected_session();
-            if let Some(project) = session.and_then(|session| operation::project_of(&session)) {
-                controller::perform(Action::EditCommands { project });
+            if let Some(Selected { project, .. }) = selected() {
+                perform(Action::EditCommands { project });
             }
         }
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            let action = item.action();
-            let selected = controller::selected_session();
-            if action == Some(sel!(newSession:))
-                || action == Some(sel!(newSessionInFolder:))
-                || action == Some(sel!(newSchedule:))
-            {
-                controller::has_projects()
-            } else if action == Some(sel!(showSessions:)) {
-                check(item, !controller::shows_schedules())
-            } else if action == Some(sel!(showSchedules:)) {
-                check(item, controller::shows_schedules())
-            } else if action == Some(sel!(nextWaiting:)) {
-                controller::others_wait()
-            } else if action == Some(sel!(stopSession:)) {
-                selected.is_some_and(|session| controller::is_working(&session))
-            } else if action == Some(sel!(resumeQueue:)) {
-                selected.is_some_and(|session| controller::has_queue_on_hold(&session))
-            } else if action == Some(sel!(resumeAfterLimit:)) {
-                let booked = selected.as_deref().and_then(limit::is_booked);
-                item.setTitle(&NSString::from_str(&if booked == Some(true) {
-                    tr!("limit-menu-cancel")
-                } else {
-                    tr!("limit-menu")
-                }));
-                booked.is_some()
-            } else if action == Some(sel!(stopWorker:)) {
-                let worker = selected.as_deref().and_then(delegation::last_worker);
-                worker.is_some()
-            } else if action == Some(sel!(continueRequest:)) {
-                selected.as_deref().is_some_and(delegation::asks_to_go_on)
-            } else if action == Some(sel!(renewConversation:)) {
-                selected.as_deref().is_some_and(lost::is_lost)
-            } else if action == Some(sel!(undoStartingOver:)) {
-                selected.as_deref().is_some_and(rewind::can_undo)
-            } else if action == Some(sel!(runFirstOperation:)) {
-                let first = selected.as_deref().map_or_default(operation::list);
-                item.setTitle(&NSString::from_str(&match first.first() {
-                    Some(first) => tr!("operation-run-named", name = first.name.clone()),
-                    None => tr!("operation-run"),
-                }));
-                !first.is_empty() && selected.as_deref().is_some_and(operation::can_run)
-            } else if action == Some(sel!(runOperation:)) {
-                selected.as_deref().is_some_and(operation::can_run)
-            } else if action == Some(sel!(stopOperations:)) {
-                selected.is_some_and(|session| !operation::active_runs(&session).is_empty())
-            } else if action == Some(sel!(editCommands:)) {
-                selected.is_some()
-            } else if action == Some(sel!(archiveSession:)) {
-                let archived = selected.as_deref().is_some_and(attention::is_archived);
-                item.setTitle(&NSString::from_str(&if archived {
-                    tr!("attention-unarchive")
-                } else {
-                    tr!("attention-archive")
-                }));
-                archived || selected.as_deref().is_some_and(attention::can_archive)
-            } else if action == Some(sel!(watchPullRequest:)) {
-                let watched = selected.as_deref().is_some_and(watch::is_watched);
-                item.setState(state_of(watched));
-                watched || selected.as_deref().is_some_and(watch::can_watch)
-            } else if action == Some(sel!(pushAutomatically:)) {
-                let pushes = selected.as_deref().is_some_and(watch::pushes_itself);
-                item.setState(state_of(pushes));
-                selected.as_deref().is_some_and(watch::is_watched)
-            } else if snoozes(action) {
-                selected.as_deref().is_some_and(attention::can_snooze)
-            } else if action == Some(sel!(endSnooze:)) {
-                selected.as_deref().is_some_and(attention::is_snoozed)
-            } else if action == Some(sel!(deleteSession:)) || action == Some(sel!(attachFiles:)) {
-                selected.is_some()
-            } else if let Some(step) = action.and_then(step_of) {
-                selected.is_some_and(|session| controller::can_take(&session, step))
-            } else {
-                true
-            }
+            MENUS.with_borrow(|menus| validate(item, menus))
         }
     }
 );
+
+/// Whether the item can be chosen; also gives it the title and the mark that it has now.
+fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
+    let action = item.action();
+    if action == Some(sel!(newSession:))
+        || action == Some(sel!(newSessionInFolder:))
+        || action == Some(sel!(newSchedule:))
+    {
+        return menus.has_projects;
+    } else if action == Some(sel!(showSessions:)) {
+        return check(item, !menus.shows_schedules);
+    } else if action == Some(sel!(showSchedules:)) {
+        return check(item, menus.shows_schedules);
+    } else if action == Some(sel!(nextWaiting:)) {
+        return menus.others_wait;
+    }
+    // Without a session, its items are as for one that nothing can be done with.
+    let none = Selected::default();
+    let selected = menus.selected.as_ref().unwrap_or(&none);
+    if action == Some(sel!(stopSession:)) {
+        selected.is_working
+    } else if action == Some(sel!(resumeQueue:)) {
+        selected.has_queue_on_hold
+    } else if action == Some(sel!(resumeAfterLimit:)) {
+        item.setTitle(&NSString::from_str(&if selected.is_booked == Some(true) {
+            tr!("limit-menu-cancel")
+        } else {
+            tr!("limit-menu")
+        }));
+        selected.is_booked.is_some()
+    } else if action == Some(sel!(stopWorker:)) {
+        selected.worker.is_some()
+    } else if action == Some(sel!(continueRequest:)) {
+        selected.asks_to_go_on
+    } else if action == Some(sel!(renewConversation:)) {
+        selected.is_lost
+    } else if action == Some(sel!(undoStartingOver:)) {
+        selected.can_undo
+    } else if action == Some(sel!(runFirstOperation:)) {
+        let first = selected.operations.first();
+        item.setTitle(&NSString::from_str(&match first {
+            Some(first) => tr!("operation-run-named", name = first.name.clone()),
+            None => tr!("operation-run"),
+        }));
+        first.is_some() && selected.can_run
+    } else if action == Some(sel!(runOperation:)) {
+        selected.can_run
+    } else if action == Some(sel!(stopOperations:)) {
+        !selected.runs.is_empty()
+    } else if action == Some(sel!(archiveSession:)) {
+        item.setTitle(&NSString::from_str(&if selected.is_archived {
+            tr!("attention-unarchive")
+        } else {
+            tr!("attention-archive")
+        }));
+        selected.is_archived || selected.can_archive
+    } else if action == Some(sel!(watchPullRequest:)) {
+        item.setState(state_of(selected.is_watched));
+        selected.is_watched || selected.can_watch
+    } else if action == Some(sel!(pushAutomatically:)) {
+        item.setState(state_of(selected.pushes_itself));
+        selected.is_watched
+    } else if snoozes(action) {
+        selected.can_snooze
+    } else if action == Some(sel!(endSnooze:)) {
+        selected.is_snoozed
+    } else if action == Some(sel!(deleteSession:))
+        || action == Some(sel!(attachFiles:))
+        || action == Some(sel!(editCommands:))
+    {
+        menus.selected.is_some()
+    } else if let Some(step) = action.and_then(step_of) {
+        selected.steps.contains(&step)
+    } else {
+        true
+    }
+}
 
 fn state_of(on: bool) -> NSControlStateValue {
     if on {
@@ -537,8 +562,40 @@ fn check(item: &NSMenuItem, on: bool) -> bool {
 }
 
 fn on_selected(action: impl FnOnce(String) -> Action) {
-    if let Some(session) = controller::selected_session() {
-        controller::perform(action(session));
+    if let Some(selected) = selected() {
+        perform(action(selected.session));
+    }
+}
+
+/// The session that is selected in the window, with what its menus can do.
+fn selected() -> Option<Selected> {
+    MENUS.with_borrow(|menus| menus.selected.clone())
+}
+
+/// Runs an action from the window, its menus or the settings.
+pub(crate) fn perform(action: Action) {
+    controller::perform(ScreenId::WINDOW, action);
+}
+
+/// Does what the controller has for the window, the only screen.
+fn carry_out(at: ScreenId, what: ToScreen) {
+    match what {
+        ToScreen::Ask { id, question } => front::ask(at, id, question),
+        ToScreen::OpenUrl(url) => front::open_url(&url),
+        ToScreen::Reveal(path) => front::reveal(&path),
+        ToScreen::ToggleSidebar => toggle_sidebar(),
+        ToScreen::TogglePanel(panel) => toggle(panel),
+        ToScreen::ShowPanel(panel) => show(Some(panel)),
+        ToScreen::ClosePanel(panel) => {
+            if shown_panel() == Some(panel) {
+                show(None);
+            }
+        }
+        ToScreen::ShowSettings => show_settings(),
+        ToScreen::Notify(notification) => crate::notify::post(notification),
+        ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
+        ToScreen::CallUser => front::call_user(),
+        ToScreen::Menus(menus) => MENUS.set(*menus),
     }
 }
 
@@ -567,7 +624,7 @@ impl AppDelegate {
 
 fn open_window(delegate: &AppDelegate) {
     let mtm = delegate.mtm();
-    let Some(columns) = controller::make_screens() else {
+    let Some(columns) = controller::make_views(ScreenId::WINDOW, perform) else {
         eprintln!("redshift: the window's screens could not be made");
         return;
     };
@@ -664,7 +721,7 @@ fn open_window(delegate: &AppDelegate) {
                 None,
             );
     }
-    controller::set_sidebar_shown(!collapsed);
+    controller::set_sidebar_shown(ScreenId::WINDOW, !collapsed);
     show_window();
 }
 
@@ -718,7 +775,7 @@ fn show_window() {
 }
 
 /// Makes the settings window the first time.
-pub(crate) fn show_settings() {
+fn show_settings() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
@@ -740,7 +797,7 @@ pub(crate) fn show_settings() {
 }
 
 fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
-    let content = controller::make_settings()?;
+    let content = controller::make_settings(ScreenId::WINDOW, perform)?;
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
@@ -767,34 +824,31 @@ fn make_settings_window(mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
     Some(window)
 }
 
-/// The user can see the window.
-pub(crate) fn is_in_view() -> bool {
-    MAIN_WINDOW.with(|main| {
-        main.get().is_some_and(|main| {
-            let window = &main.window;
-            NSApplication::sharedApplication(window.mtm()).isActive()
-                && window.isVisible()
-                && !window.isMiniaturized()
+/// Tells the controller whether the app is in front and whether the user can see the window.
+fn tell_sight() {
+    let sight = MAIN_WINDOW.with(|main| {
+        let window = &main.get()?.window;
+        let is_active = NSApplication::sharedApplication(window.mtm()).isActive();
+        Some(Sight {
+            is_active,
+            in_view: is_active && window.isVisible() && !window.isMiniaturized(),
         })
-    })
+    });
+    if let Some(sight) = sight {
+        attention::seen(ScreenId::WINDOW, sight);
+    }
 }
 
-/// Shows a session because its notification was clicked.
-pub(crate) fn open_session(session: String) {
+/// A notification was clicked.
+pub(crate) fn open_notified(id: String) {
     if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).activate();
     }
     show_window();
-    controller::perform(if controller::schedule::is_notification(&session) {
-        Action::ShowPlace {
-            place: SidebarPlace::Schedules,
-        }
-    } else {
-        Action::SelectSession { session }
-    });
+    controller::open_notified(ScreenId::WINDOW, id);
 }
 
-pub(crate) fn toggle_sidebar() {
+fn toggle_sidebar() {
     let shown = MAIN_WINDOW.with(|main| {
         let sidebar = &main.get()?.sidebar;
         let collapse = !sidebar.isCollapsed();
@@ -802,35 +856,8 @@ pub(crate) fn toggle_sidebar() {
         Some(!collapse)
     });
     if let Some(shown) = shown {
-        controller::set_sidebar_shown(shown);
+        controller::set_sidebar_shown(ScreenId::WINDOW, shown);
     }
-}
-
-pub(crate) fn toggle_changes() {
-    toggle(SidePanel::Changes);
-}
-
-pub(crate) fn toggle_output() {
-    toggle(SidePanel::Output);
-}
-
-/// Opens the changes panel, or reads its changes again when it is open.
-pub(crate) fn show_changes() {
-    show(Some(SidePanel::Changes));
-}
-
-pub(crate) fn show_errand() {
-    show(Some(SidePanel::Errand));
-}
-
-pub(crate) fn close_errand() {
-    if shown_panel() == Some(SidePanel::Errand) {
-        show(None);
-    }
-}
-
-pub(crate) fn show_output() {
-    show(Some(SidePanel::Output));
 }
 
 fn shown_panel() -> Option<SidePanel> {
@@ -867,5 +894,5 @@ fn show(panel: Option<SidePanel>) {
             }
         }
     });
-    controller::set_panel(panel);
+    controller::set_panel(ScreenId::WINDOW, panel);
 }

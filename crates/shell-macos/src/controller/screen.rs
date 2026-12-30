@@ -11,8 +11,11 @@ use redshift_core::agent::AgentId;
 
 use super::bots::{Remembered, Sheet as BotSheet};
 use super::mention::Asking;
+use super::menus::Menus;
 use super::operation::{SentOutput, Sheet as CommandSheet};
+use super::question::Questions;
 use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
+use super::to_screen::Sight;
 use super::{SettingsView, Views};
 use crate::changes::Changes;
 use crate::exchange::{Done, Opened};
@@ -29,7 +32,9 @@ impl ScreenId {
 }
 
 pub(crate) struct Screen {
-    id: ScreenId,
+    pub(super) id: ScreenId,
+    pub(super) sight: Sight,
+    pub(super) questions: Questions,
     pub(crate) selected: Option<String>,
     pub(super) sidebar_shown: bool,
     /// What is open at the right.
@@ -56,6 +61,7 @@ pub(crate) struct Screen {
     /// The agent whose commands the settings show, as something went wrong with it.
     pub(super) guides: Option<AgentId>,
     pub(super) sent_output: Option<SentOutput>,
+    pub(super) sent_menus: Menus,
     pub(super) views: Option<Views>,
     pub(super) settings: Option<SettingsView>,
 }
@@ -101,6 +107,8 @@ impl Screen {
     pub(super) fn new(id: ScreenId, selected: Option<String>) -> Self {
         Self {
             id,
+            sight: Sight::default(),
+            questions: Questions::default(),
             selected,
             sidebar_shown: true,
             panel: None,
@@ -119,6 +127,7 @@ impl Screen {
             insertion: None,
             guides: None,
             sent_output: None,
+            sent_menus: Menus::default(),
             views: None,
             settings: None,
         }
@@ -190,6 +199,11 @@ impl Screens {
     /// The session is selected on a screen.
     pub(super) fn is_shown(&self, session: &str) -> bool {
         self.iter().any(|screen| screen.shows(session))
+    }
+
+    /// The app of a screen is in front.
+    pub(super) fn is_any_active(&self) -> bool {
+        self.iter().any(|screen| screen.sight.is_active)
     }
 
     /// The user has begun a message to the session on a screen.
@@ -272,18 +286,13 @@ mod tests {
     use std::path::PathBuf;
 
     use redshift_agent::{Command, Event};
-    use redshift_core::delegation::Delegation;
     use redshift_core::detail::{Detail, Excerpt};
     use redshift_core::errand::{Errand, Record, State as ErrandState};
-    use redshift_core::id::new_id;
-    use redshift_core::store::Store;
     use redshift_core::timeline::{Item, ToolKind};
-    use redshift_core::workspace::{Outcome, Place, Workspace};
+    use redshift_core::workspace::{Outcome, Place};
 
-    use super::super::agents::Agents;
-    use super::super::bots::Bots;
-    use super::super::schedule::Scheduling;
-    use super::super::{State, now};
+    use super::super::State;
+    use super::super::testing::with_sessions;
     use super::*;
     use crate::changes::Loaded;
     use crate::swift_ui::Action;
@@ -303,32 +312,8 @@ mod tests {
     impl App {
         /// Both show "a".
         fn new() -> Self {
-            let data = std::env::temp_dir().join(format!("redshift-screens-{}", new_id()));
-            let folder = data.join("shop");
-            std::fs::create_dir_all(&folder).unwrap();
-            let mut workspace = Workspace::default();
-            let project = workspace.add_project(&folder);
-            for title in ["c", "b", "a"] {
-                let (agent, delegation) = (AgentId::ClaudeCode, Delegation::Off);
-                let id = workspace
-                    .new_session(&project, None, Place::Folder, &agent, delegation, now())
-                    .unwrap();
-                let session = workspace.session_mut(&id).unwrap();
-                session.id = title.into();
-                session.title = title.into();
-            }
-            workspace.select("a");
-            let mut state = State::new(
-                Store::new(data.join("data")),
-                workspace,
-                Agents::default(),
-                Bots::default(),
-                Scheduling::default(),
-            );
+            let (mut state, data) = with_sessions();
             let other = state.screens.add(state.workspace.selected.clone());
-            for session in ["a", "b", "c"] {
-                state.open(session);
-            }
             Self { state, other, data }
         }
 

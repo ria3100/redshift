@@ -17,6 +17,7 @@ mod cocoa;
 mod controller;
 mod debug;
 mod exchange;
+mod front;
 mod gate;
 mod leftovers;
 mod login_path;

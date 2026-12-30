@@ -12,7 +12,7 @@ use redshift_core::workspace::Look;
 
 use super::bots::{look_of, own_look, tint_of};
 use super::screen::ScreenId;
-use super::{State, When, refresh_soon, tell_later, with};
+use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
 use crate::cocoa::on_main;
 use crate::snapshot;
@@ -127,7 +127,8 @@ impl State {
             let read = match read {
                 Ok(read) => read,
                 Err(problem) => {
-                    tell_later(tr!("bots-read-failed-title"), problem.text());
+                    let title = tr!("bots-read-failed-title");
+                    self.tell_user(Some(at), title, problem.text());
                     self.give_back(at, session, said, then);
                     return;
                 }

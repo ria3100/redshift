@@ -11,23 +11,23 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSArray, NSFileManager, NSString, NSURL};
+use objc2_foundation::{NSFileManager, NSString, NSURL};
 use redshift_agent::{Agent, BotLaunch, Memo, meets};
 use redshift_core::bot::{SKILLS, Soul, folder_name, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
-use redshift_core::schedule::{BotRef, Schedule};
+use redshift_core::schedule::BotRef;
 use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
 
+use super::question::{About, is_with};
 use super::screen::ScreenId;
-use super::{State, refresh_soon, tell_later, with};
+use super::to_screen::ToScreen;
+use super::{State, refresh_soon, with};
 use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
-use crate::cocoa::{confirm, on_main};
+use crate::cocoa::on_main;
 use crate::memory::{Edit, Memory, Page};
 use crate::profile;
 use crate::snapshot;
@@ -279,60 +279,15 @@ fn first_folder(soul: &Soul) -> String {
     folder_name(soul.name.as_deref().unwrap_or_default())
 }
 
-fn home_of(project: Option<&str>) -> Option<Home> {
-    with(|state| state.home(project)).flatten()
-}
-
 fn url_of(path: &std::path::Path) -> objc2::rc::Retained<NSURL> {
     NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
 }
 
-pub(super) fn reveal(project: Option<&str>, bot: &str) {
-    if let Some(path) = home_of(project).and_then(|home| bots::place(&home, bot)) {
-        NSWorkspace::sharedWorkspace()
-            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url_of(&path)]));
-    }
-}
-
-/// Moves the bot's folder to the Trash if the user is sure.
-pub(super) fn delete(project: Option<&str>, bot: &str) {
-    let (Some(home), Some(mtm)) = (home_of(project), MainThreadMarker::new()) else {
+/// Moves the bot's folder to the Trash.
+pub(super) fn delete(at: ScreenId, project: Option<&str>, bot: &str) {
+    let Some(home) = with(|state| state.home(project)).flatten() else {
         return;
     };
-    let message = match project {
-        Some(id) => {
-            let memory = with(|state| {
-                let path = &state.workspace.project(id)?.path;
-                Memory::of_project(&profile::bots(), path, bot)
-            });
-            let folder = memory.flatten().map(|memory| memory.folder());
-            match folder.filter(|folder| folder.exists()) {
-                Some(folder) => tr!(
-                    "dialog-delete-project-bot-memory",
-                    folder = snapshot::with_tilde(&folder)
-                ),
-                None => tr!("dialog-delete-project-bot-message"),
-            }
-        }
-        None => tr!("dialog-delete-bot-message"),
-    };
-    let is_its = |schedule: &Schedule| match (&schedule.plan.bot, project) {
-        (BotRef::Own(folder), None) => folder == bot,
-        (BotRef::Project(folder), Some(project)) => {
-            folder == bot && schedule.plan.project == project
-        }
-        _ => false,
-    };
-    let message = with_schedules(message, is_its);
-    let sure = confirm(
-        mtm,
-        &tr!("dialog-delete-bot-title", folder = visible(bot)),
-        &message,
-        &tr!("dialog-delete-bot-button"),
-    );
-    if !sure {
-        return;
-    }
     let trashed = bots::regular(&home, bot).and_then(|path| {
         NSFileManager::defaultManager()
             .trashItemAtURL_resultingItemURL_error(&url_of(&path), None)
@@ -341,33 +296,31 @@ pub(super) fn delete(project: Option<&str>, bot: &str) {
             })
     });
     if let Err(problem) = trashed {
-        tell_later(tr!("bots-delete-failed-title"), problem.text());
+        let title = tr!("bots-delete-failed-title");
+        with(|state| state.tell_user(Some(at), title, problem.text()));
         return;
     }
     with(|state| {
         match project {
-            Some(project) => {
-                if let Some(project) = state.workspace.project_mut(project) {
+            Some(id) => {
+                if let Some(project) = state.workspace.project_mut(id) {
                     project.bots.remove(bot);
                 }
             }
             None => state.workspace.remove_bot(bot),
         }
-        state.drop_schedules(is_its);
+        state.drop_schedules(|schedule| is_with(schedule, project, bot));
         state.read_bots();
     });
 }
 
-/// Adds to a question how many schedules go too.
-pub(super) fn with_schedules(message: String, goes: impl Fn(&Schedule) -> bool) -> String {
-    match with(|state| state.count_schedules(goes)).unwrap_or_default() {
-        0 => message,
-        count => format!("{message}\n\n{}", tr!("schedules-go-too", count = count)),
-    }
-}
-
 /// Reads a bot, then shows or uses it.
-fn read(home: Home, bot: String, then: impl FnOnce(&mut State, Read) + Send + 'static) {
+fn read(
+    at: ScreenId,
+    home: Home,
+    bot: String,
+    then: impl FnOnce(&mut State, Read) + Send + 'static,
+) {
     spawn(move || {
         let read = bots::read(&home, &bot);
         on_main(move || {
@@ -376,8 +329,11 @@ fn read(home: Home, bot: String, then: impl FnOnce(&mut State, Read) + Send + 's
                     with(|state| then(state, read));
                 }
                 Err(problem) => {
-                    tell_later(tr!("bots-read-failed-title"), problem.text());
-                    with(State::read_bots);
+                    with(|state| {
+                        let title = tr!("bots-read-failed-title");
+                        state.tell_user(Some(at), title, problem.text());
+                        state.read_bots();
+                    });
                 }
             }
             refresh_soon();
@@ -386,7 +342,7 @@ fn read(home: Home, bot: String, then: impl FnOnce(&mut State, Read) + Send + 's
 }
 
 impl State {
-    fn home(&self, project: Option<&str>) -> Option<Home> {
+    pub(super) fn home(&self, project: Option<&str>) -> Option<Home> {
         Some(match project {
             Some(project) => Home::Project(self.workspace.project(project)?.path.clone()),
             None => Home::Own(profile::bots()),
@@ -438,16 +394,25 @@ impl State {
 
     pub(super) fn perform_bot(&mut self, at: ScreenId, action: Action) {
         match action {
+            Action::DeleteBot { project, bot } => {
+                self.ask_user(at, About::DeleteBot { project, bot });
+            }
+            Action::RevealBot { project, bot } => {
+                let home = self.home(project.as_deref());
+                if let Some(path) = home.and_then(|home| bots::place(&home, &bot)) {
+                    self.send_to(at, ToScreen::Reveal(path));
+                }
+            }
             Action::UseProjectBot { project, bot } => {
                 if let Some(home) = self.home(Some(&project)) {
-                    read(home, bot.clone(), move |state, read| {
+                    read(at, home, bot.clone(), move |state, read| {
                         state.use_bot(at, project, bot, read);
                     });
                 }
             }
             Action::EditBot { project, bot } => {
                 if let Some(home) = self.home(project.as_deref()) {
-                    read(home, bot.clone(), move |state, read| {
+                    read(at, home, bot.clone(), move |state, read| {
                         state.show_bot(at, BotSheetPurpose::Edit, project, bot, read);
                     });
                 }
@@ -536,7 +501,7 @@ impl State {
         purpose: BotSheetPurpose,
     ) {
         if let Some(home) = self.home(Some(&project)) {
-            read(home, folder.clone(), move |state, read| {
+            read(at, home, folder.clone(), move |state, read| {
                 state.show_bot(at, purpose, Some(project), folder, read);
             });
         }
@@ -618,7 +583,7 @@ impl State {
                 {
                     bot.skills.clear();
                 }
-                tell_later(tr!("bots-skills-failed-title"), error.to_string());
+                self.tell_user(Some(at), tr!("bots-skills-failed-title"), error.to_string());
             }
         }
         self.save_workspace();
@@ -923,7 +888,10 @@ fn show(at: ScreenId, memory: Memory, bot: BotItem) {
                         }
                     });
                 }
-                Err(problem) => tell_later(tr!("memory-read-failed-title"), problem.text()),
+                Err(problem) => {
+                    let title = tr!("memory-read-failed-title");
+                    with(|state| state.tell_user(Some(at), title, problem.text()));
+                }
             }
             refresh_soon();
         });

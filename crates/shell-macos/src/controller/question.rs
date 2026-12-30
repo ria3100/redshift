@@ -1,0 +1,951 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the user is asked in a dialog, and what comes of the answer. A screen has one dialog at a
+//! time, and the app goes on meanwhile: what a question is about may be gone or different by the
+//! time it is asked, and again once it is answered.
+
+use std::collections::VecDeque;
+use std::path::Path;
+
+use redshift_core::attention::Snooze;
+use redshift_core::id::new_id;
+use redshift_core::schedule::{BotRef, Schedule};
+use redshift_core::text::visible;
+
+use super::screen::ScreenId;
+use super::to_screen::ToScreen;
+use super::{State, attention, now, removal, settle, with};
+use crate::cocoa::{after, time_offset};
+use crate::memory::Memory;
+use crate::work::Kept;
+use crate::{bots, profile, snapshot};
+
+/// What a dialog shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Question {
+    /// Something that the user has to know.
+    Notice { title: String, message: String },
+    /// Whether to go on with something irreversible.
+    Confirm {
+        title: String,
+        message: String,
+        button: String,
+    },
+    /// What to do about something that wrote `output`. The first choice is a safe one.
+    Choose {
+        title: String,
+        message: String,
+        output: String,
+        choices: Vec<Choice>,
+    },
+    /// A time from `first` on, in seconds since 1970.
+    Time {
+        title: String,
+        button: String,
+        first: i64,
+        suggested: i64,
+    },
+    /// Files and folders to attach.
+    Files,
+    /// The folder of a project.
+    Folder,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Safe(String),
+    Destructive(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// Also when there was nothing to decide.
+    Cancelled,
+    Confirmed,
+    /// The position of the choice.
+    Chosen(usize),
+    /// Seconds since 1970.
+    Time(i64),
+    Paths(Vec<String>),
+}
+
+/// What a question is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum About {
+    Notice {
+        title: String,
+        message: String,
+    },
+    AddProject,
+    Attach {
+        session: String,
+    },
+    Snooze {
+        session: String,
+    },
+    RemoveProject {
+        project: String,
+    },
+    /// `kept` is what its worktree has, if there is one.
+    DeleteSession {
+        session: String,
+        kept: Option<Kept>,
+    },
+    /// Sessions of a schedule that have nothing to lose.
+    Tidy {
+        goes: Vec<(String, Kept)>,
+    },
+    /// The cleanup command `run` takes long, or else failed.
+    Cleanup {
+        removal: String,
+        run: String,
+        runs: bool,
+    },
+    /// The worktree is not as the user was told when they agreed to the removal.
+    Changed {
+        removal: String,
+        session: String,
+        kept: Kept,
+        then: Vec<(String, Kept)>,
+    },
+    DeleteSchedule {
+        schedule: String,
+    },
+    DeleteBot {
+        project: Option<String>,
+        bot: String,
+    },
+}
+
+/// The dialogs of a screen.
+#[derive(Default)]
+pub(super) struct Questions {
+    asked: Option<Asked>,
+    waiting: VecDeque<About>,
+    /// The user is asked whether to quit, or the app does.
+    on_hold: bool,
+}
+
+struct Asked {
+    id: String,
+    about: About,
+    question: Question,
+}
+
+impl State {
+    pub(super) fn ask_user(&mut self, at: ScreenId, about: About) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.questions.waiting.push_back(about);
+            self.ask_next(at);
+        }
+    }
+
+    /// Without `at`, on every screen.
+    pub(super) fn tell_user(&mut self, at: Option<ScreenId>, title: String, message: String) {
+        let about = About::Notice { title, message };
+        for at in at.map_or_else(|| self.screens.ids(), |at| vec![at]) {
+            self.ask_user(at, about.clone());
+        }
+    }
+
+    /// Asks what waits, unless a dialog is open. Leaves out what is not to be asked any more.
+    fn ask_next(&mut self, at: ScreenId) {
+        while let Some(screen) = self.screens.get_mut(at)
+            && screen.questions.asked.is_none()
+            && !screen.questions.on_hold
+            && let Some(about) = screen.questions.waiting.pop_front()
+        {
+            let Some(question) = self.question(&about) else {
+                // Not here: it needs the state.
+                after(0.0, move || void(at, about));
+                continue;
+            };
+            let id = new_id();
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.questions.asked = Some(Asked {
+                    id: id.clone(),
+                    about,
+                    question: question.clone(),
+                });
+            }
+            self.send_to(at, ToScreen::Ask { id, question });
+        }
+    }
+
+    /// `None` if there is nothing to ask any more.
+    fn question(&self, about: &About) -> Option<Question> {
+        Some(match about {
+            About::Notice { title, message } => Question::Notice {
+                title: title.clone(),
+                message: message.clone(),
+            },
+            About::AddProject => Question::Folder,
+            About::Attach { session } => {
+                self.workspace.session(session)?;
+                Question::Files
+            }
+            About::Snooze { session } => {
+                let suggested = Snooze::Tomorrow.until(now(), time_offset);
+                self.can_snooze(session).then(|| Question::Time {
+                    title: tr!("attention-choose-title"),
+                    button: tr!("attention-choose-button"),
+                    first: now() + attention::SOONEST,
+                    suggested,
+                })?
+            }
+            About::RemoveProject { project } => self.question_of_project(project)?,
+            About::DeleteSession { session, kept } => {
+                let entry = self.workspace.session(session)?;
+                if self.is_rewinding(session) || self.is_removing(session) {
+                    return None;
+                }
+                Question::Confirm {
+                    title: tr!("dialog-delete-session-title", title = entry.title.clone()),
+                    message: match kept {
+                        None => tr!("dialog-delete-session-message"),
+                        Some(kept) => removal::losses(
+                            tr!("dialog-delete-worktree-message"),
+                            kept.left.as_ref(),
+                        ),
+                    },
+                    button: tr!("dialog-delete-button"),
+                }
+            }
+            About::Tidy { goes } => {
+                let goes = goes.iter().filter(|(session, _)| self.may_tidy(session));
+                let count = goes.count();
+                (count > 0).then(|| Question::Confirm {
+                    title: tr!("schedules-tidy-title", count = count),
+                    message: tr!("schedules-tidy-message"),
+                    button: tr!("dialog-delete-button"),
+                })?
+            }
+            About::Cleanup { removal, run, runs } => {
+                self.question_of_cleanup(removal, run, *runs)?
+            }
+            About::Changed {
+                removal,
+                session,
+                kept,
+                ..
+            } => {
+                self.workspace.session(session)?;
+                self.is_removal(removal).then(|| Question::Confirm {
+                    title: tr!("removal-changed-title"),
+                    message: removal::losses(tr!("removal-changed-message"), kept.left.as_ref()),
+                    button: tr!("dialog-delete-button"),
+                })?
+            }
+            About::DeleteSchedule { schedule } => {
+                let count = self.count_schedules(|other| other.id == *schedule);
+                (count > 0).then(|| Question::Confirm {
+                    title: tr!("schedules-delete-title"),
+                    message: tr!("schedules-delete-message"),
+                    button: tr!("dialog-delete-button"),
+                })?
+            }
+            About::DeleteBot { project, bot } => self.question_of_bot(project.as_deref(), bot)?,
+        })
+    }
+
+    fn question_of_project(&self, project: &str) -> Option<Question> {
+        let name = self.workspace.project(project)?.name.clone();
+        let sessions = || self.workspace.sessions_of(project);
+        if sessions().any(|session| self.is_rewinding(&session.id) || self.is_removing(&session.id))
+        {
+            return None;
+        }
+        let message = tr!("dialog-remove-project-message", count = sessions().count());
+        Some(Question::Confirm {
+            title: tr!("dialog-remove-project-title", name = name),
+            message: self.with_schedules(message, |schedule| schedule.plan.project == project),
+            button: tr!("dialog-remove-project-button"),
+        })
+    }
+
+    fn question_of_bot(&self, project: Option<&str>, bot: &str) -> Option<Question> {
+        let path = bots::place(&self.home(project)?, bot)?;
+        path.symlink_metadata().ok()?;
+        let message = match project {
+            Some(id) => {
+                let path = &self.workspace.project(id)?.path;
+                let memory = Memory::of_project(&profile::bots(), path, bot);
+                let folder = memory.map(|memory| memory.folder());
+                match folder.filter(|folder| folder.exists()) {
+                    Some(folder) => tr!(
+                        "dialog-delete-project-bot-memory",
+                        folder = snapshot::with_tilde(&folder)
+                    ),
+                    None => tr!("dialog-delete-project-bot-message"),
+                }
+            }
+            None => tr!("dialog-delete-bot-message"),
+        };
+        Some(Question::Confirm {
+            title: tr!("dialog-delete-bot-title", folder = visible(bot)),
+            message: self.with_schedules(message, |schedule| is_with(schedule, project, bot)),
+            button: tr!("dialog-delete-bot-button"),
+        })
+    }
+
+    /// Adds to a question how many schedules go too.
+    fn with_schedules(&self, message: String, goes: impl Fn(&Schedule) -> bool) -> String {
+        match self.count_schedules(goes) {
+            0 => message,
+            count => format!("{message}\n\n{}", tr!("schedules-go-too", count = count)),
+        }
+    }
+
+    /// Whether the user has to agree again, as `asked` does not say what goes any more.
+    fn differs(&self, about: &About, asked: &Question, is_now: &Question) -> bool {
+        match about {
+            About::RemoveProject { project } => asked != is_now && self.has_something(project),
+            About::DeleteBot { .. } => asked != is_now,
+            _ => false,
+        }
+    }
+
+    /// Whether anything goes with the project.
+    pub(super) fn has_something(&self, project: &str) -> bool {
+        self.workspace.sessions_of(project).next().is_some()
+            || self.count_schedules(|schedule| schedule.plan.project == project) > 0
+    }
+}
+
+/// Whether the bot, of the project or the user's own, works for the schedule.
+pub(super) fn is_with(schedule: &Schedule, project: Option<&str>, bot: &str) -> bool {
+    match (&schedule.plan.bot, project) {
+        (BotRef::Own(folder), None) => folder == bot,
+        (BotRef::Project(folder), Some(project)) => {
+            folder == bot && schedule.plan.project == project
+        }
+        _ => false,
+    }
+}
+
+/// Whether the dialog of the question `id` may open now. If not, the question waits again.
+pub(crate) fn may_open(at: ScreenId, id: &str) -> bool {
+    let may_open = with(|state| {
+        let questions = &mut state.screens.get_mut(at)?.questions;
+        let is_it = questions.asked.as_ref()?.id == id;
+        if is_it && questions.on_hold {
+            let asked = questions.asked.take()?;
+            questions.waiting.push_front(asked.about);
+            return None;
+        }
+        is_it.then_some(())
+    });
+    may_open.flatten().is_some()
+}
+
+/// The user answered the question `id`, or closed what they were told.
+pub(crate) fn answered(at: ScreenId, id: &str, answer: Answer) {
+    let asked = with(|state| {
+        let asked = &mut state.screens.get_mut(at)?.questions.asked;
+        asked.take_if(|asked| asked.id == id)
+    });
+    let Some(Asked {
+        about, question, ..
+    }) = asked.flatten()
+    else {
+        return;
+    };
+    if !matches!(about, About::Notice { .. }) {
+        follow(at, about, &question, answer);
+        settle();
+    }
+    with(|state| state.ask_next(at));
+}
+
+/// Does what the user decided, if that is still about the same.
+fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
+    // What comes of it goes by how the command is by now.
+    if let (About::Cleanup { removal, run, runs }, Answer::Chosen(chosen)) = (&about, &answer) {
+        removal::decide(removal, run, *chosen, *runs);
+        return;
+    }
+    let Some(is_now) = with(|state| state.question(&about)).flatten() else {
+        void(at, about);
+        return;
+    };
+    let confirmed = answer == Answer::Confirmed;
+    if confirmed && with(|state| state.differs(&about, asked, &is_now)) == Some(true) {
+        with(|state| {
+            if let Some(screen) = state.screens.get_mut(at) {
+                screen.questions.waiting.push_front(about);
+            }
+        });
+        return;
+    }
+    match (about, answer) {
+        (
+            About::Changed {
+                removal,
+                session,
+                kept,
+                then,
+            },
+            _,
+        ) => {
+            removal::end_changed(at, &removal, confirmed.then_some((&*session, &kept)));
+            removal::tidy_next(at, then);
+        }
+        (About::RemoveProject { project }, Answer::Confirmed) => {
+            removal::begin_project(at, project);
+        }
+        (About::DeleteSession { session, kept }, Answer::Confirmed) => {
+            removal::begin_session(at, session, kept);
+        }
+        (About::Tidy { goes }, Answer::Confirmed) => removal::tidy_next(at, goes),
+        (About::DeleteSchedule { schedule }, Answer::Confirmed) => {
+            with(|state| state.drop_schedules(|other| other.id == schedule));
+        }
+        (About::DeleteBot { project, bot }, Answer::Confirmed) => {
+            super::bots::delete(at, project.as_deref(), &bot);
+        }
+        (About::Snooze { session }, Answer::Time(until)) => {
+            with(|state| state.snooze(&session, until));
+        }
+        (About::AddProject, Answer::Paths(paths)) => {
+            if let Some(folder) = paths.first() {
+                with(|state| state.add_project(at, Path::new(folder)));
+            }
+        }
+        (About::Attach { session }, Answer::Paths(paths)) => {
+            with(|state| state.attach_files(at, &session, paths));
+        }
+        _ => {}
+    }
+}
+
+/// What the question is about is gone, or there is nothing to decide any more.
+fn void(at: ScreenId, about: About) {
+    match about {
+        About::Cleanup { removal, run, .. } => removal::look_again(&removal, &run),
+        About::Changed { removal, then, .. } => {
+            removal::end_changed(at, &removal, None);
+            removal::tidy_next(at, then);
+        }
+        About::DeleteBot { .. } => {
+            with(State::read_bots);
+        }
+        _ => {}
+    }
+}
+
+/// No dialog opens until [`go_on_asking`]: the user is asked whether to quit.
+pub(crate) fn hold() {
+    with(|state| {
+        for screen in state.screens.iter_mut() {
+            screen.questions.on_hold = true;
+        }
+    });
+}
+
+/// The app does not quit.
+pub(crate) fn go_on_asking() {
+    with(|state| {
+        for at in state.screens.ids() {
+            if let Some(screen) = state.screens.get_mut(at) {
+                screen.questions.on_hold = false;
+            }
+            state.ask_next(at);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use redshift_agent::{Approval, Event, TurnEnd};
+    use redshift_core::agent::AgentId;
+    use redshift_core::schedule::{Plan, Trigger};
+    use redshift_core::timeline::ToolKind;
+    use redshift_core::workspace::{Mode, Place, Worktree};
+    use redshift_git::Left;
+
+    use super::super::testing::with_sessions;
+    use super::super::{STATE, perform};
+    use super::*;
+    use crate::swift_ui::Action;
+    use crate::swift_ui::contract::SnoozeUntil;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    /// The sessions "a", "b" and "c" of a project, on one screen or more.
+    struct App {
+        data: PathBuf,
+        project: String,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let (state, data) = with_sessions();
+            let project = state.workspace.projects[0].id.clone();
+            STATE.set(Some(state));
+            Self { data, project }
+        }
+
+        /// A schedule of the project, for the user's own bot "checker" or without one there.
+        fn schedule(&self) -> String {
+            let plan = Plan {
+                bot: BotRef::Project("checker".into()),
+                project: self.project.clone(),
+                instruction: "Look".into(),
+                trigger: Trigger::Hourly { minute: 0 },
+                agent: AgentId::ClaudeCode,
+                model: None,
+                effort: None,
+                mode: Mode::Auto,
+            };
+            let schedule = Schedule::new(plan, now());
+            let id = schedule.id.clone();
+            on(|state| state.scheduling.kept.all.push(schedule));
+            id
+        }
+
+        fn bot(&self) -> PathBuf {
+            let folder = self.data.join("shop").join(bots::FOLDER).join("checker");
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        }
+
+        fn delete_bot(&self) {
+            let project = Some(self.project.clone());
+            let bot = "checker".into();
+            perform(AT, Action::DeleteBot { project, bot });
+        }
+
+        fn remove_project(&self) {
+            let project = self.project.clone();
+            perform(AT, Action::RemoveProject { project });
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    /// The questions that were sent to a screen since the last time.
+    fn sent(at: ScreenId) -> Vec<(String, Question)> {
+        on(|state| {
+            let mut sent = Vec::new();
+            state.for_screens.retain(|(to, what)| match what {
+                ToScreen::Ask { id, question } if *to == at => {
+                    sent.push((id.clone(), question.clone()));
+                    false
+                }
+                _ => true,
+            });
+            sent
+        })
+    }
+
+    /// The only question that was sent.
+    fn asked() -> (String, Question) {
+        let mut sent = sent(AT);
+        assert_eq!(sent.len(), 1, "one dialog at a time: {sent:?}");
+        sent.remove(0)
+    }
+
+    /// Nothing more is asked.
+    fn is_quiet() -> bool {
+        sent(AT).is_empty()
+    }
+
+    fn message((_, question): &(String, Question)) -> String {
+        match question {
+            Question::Confirm { message, .. } | Question::Notice { message, .. } => message.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn has_session(session: &str) -> bool {
+        on(|state| state.workspace.session(session).is_some())
+    }
+
+    fn is_removing(session: &str) -> bool {
+        on(|state| state.is_removing(session))
+    }
+
+    fn drop_session(session: &str) {
+        on(|state| {
+            state.remove_session(session);
+            state.forget(session);
+        });
+    }
+
+    fn delete(session: &str) {
+        let session = session.into();
+        perform(AT, Action::DeleteSession { session });
+    }
+
+    fn end_turn(session: &str) {
+        let (how, last) = (TurnEnd::Done, None);
+        on(|state| state.happened(session, Event::TurnEnded { how, last }));
+    }
+
+    fn worktree(folder: &Path) -> Place {
+        Place::Worktree(Worktree {
+            root: folder.to_path_buf(),
+            folder: folder.to_path_buf(),
+            branch: "fix".into(),
+            base: "b".into(),
+            base_branch: None,
+        })
+    }
+
+    fn kept(files: usize) -> Kept {
+        Kept {
+            left: Some(Left {
+                files,
+                ..Left::default()
+            }),
+            moment: None,
+        }
+    }
+
+    #[test]
+    fn a_session_is_deleted_once_the_user_agrees() {
+        let _app = App::new();
+        delete("a");
+        let (id, _) = asked();
+        assert!(!is_removing("a"), "nothing goes before the answer");
+        answered(AT, "another", Answer::Confirmed);
+        assert!(!is_removing("a"), "it answers another question");
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_removing("a"));
+        delete("b");
+        let (id, _) = asked();
+        answered(AT, &id, Answer::Cancelled);
+        assert!(!is_removing("b"));
+        answered(AT, &id, Answer::Confirmed);
+        assert!(!is_removing("b"), "it was answered already");
+    }
+
+    #[test]
+    fn a_session_that_is_gone_is_not_deleted_again() {
+        let _app = App::new();
+        delete("a");
+        let (id, _) = asked();
+        drop_session("a");
+        answered(AT, &id, Answer::Confirmed);
+        assert_eq!(on(|state| state.removals.len()), 0);
+        assert!(has_session("b") && has_session("c"));
+    }
+
+    #[test]
+    fn a_turn_that_ends_meanwhile_does_not_ask_again() {
+        let _app = App::new();
+        on(|state| state.lives.get_mut("a").unwrap().working_since = Some(now()));
+        delete("a");
+        let (id, _) = asked();
+        end_turn("a");
+        assert!(on(|state| state.workspace.session("a").is_some()));
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_removing("a"));
+        assert!(is_quiet());
+    }
+
+    #[test]
+    fn a_project_is_asked_about_again_only_if_more_or_less_goes() {
+        let app = App::new();
+        app.remove_project();
+        let first = asked();
+        answered(AT, &first.0, Answer::Confirmed);
+        assert!(is_removing("a"), "nothing changed");
+        assert!(is_quiet());
+
+        let app = App::new();
+        app.remove_project();
+        let first = asked();
+        drop_session("a");
+        answered(AT, &first.0, Answer::Confirmed);
+        assert!(!is_removing("b"), "the user agreed to something else");
+        let second = asked();
+        assert_ne!(message(&first), message(&second));
+        app.schedule();
+        answered(AT, &second.0, Answer::Confirmed);
+        let third = asked();
+        assert_ne!(message(&second), message(&third), "a schedule goes too");
+        answered(AT, &third.0, Answer::Confirmed);
+        assert!(is_removing("b"));
+        assert!(is_quiet());
+    }
+
+    #[test]
+    fn a_change_does_not_matter_if_the_user_cancels() {
+        let app = App::new();
+        app.remove_project();
+        let (id, _) = asked();
+        drop_session("a");
+        answered(AT, &id, Answer::Cancelled);
+        assert!(is_quiet());
+        assert!(!is_removing("b"));
+    }
+
+    #[test]
+    fn a_project_that_is_empty_or_gone_is_not_asked_about_again() {
+        let app = App::new();
+        app.remove_project();
+        let (id, _) = asked();
+        ["a", "b", "c"].into_iter().for_each(drop_session);
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_quiet(), "nothing goes with it any more");
+        assert_eq!(on(|state| state.removals.len()), 1);
+
+        let app = App::new();
+        app.remove_project();
+        let (id, _) = asked();
+        on(|state| state.workspace.remove_project(&app.project));
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_quiet());
+        assert_eq!(on(|state| state.removals.len()), 0);
+    }
+
+    #[test]
+    fn a_bot_is_asked_about_again_only_if_more_or_less_goes() {
+        let app = App::new();
+        app.bot();
+        let schedule = app.schedule();
+        app.delete_bot();
+        let first = asked();
+        on(|state| state.drop_schedules(|other| other.id == schedule));
+        answered(AT, &first.0, Answer::Confirmed);
+        assert!(app.bot().exists());
+        let second = asked();
+        assert_ne!(message(&first), message(&second));
+        answered(AT, &second.0, Answer::Cancelled);
+        assert!(is_quiet());
+    }
+
+    #[test]
+    fn a_bot_that_is_gone_is_not_deleted_again() {
+        let app = App::new();
+        let folder = app.bot();
+        let schedule = app.schedule();
+        app.delete_bot();
+        let (id, _) = asked();
+        std::fs::remove_dir_all(folder).unwrap();
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_quiet(), "nor does it say that this failed");
+        let is_there = |state: &mut State| state.count_schedules(|other| other.id == schedule);
+        assert_eq!(on(is_there), 1);
+    }
+
+    #[test]
+    fn a_schedule_is_deleted_unless_it_is_gone() {
+        let app = App::new();
+        let [first, second] = [app.schedule(), app.schedule()];
+        let count = || on(|state| state.count_schedules(|_| true));
+        let delete = |schedule: &str| {
+            let schedule = schedule.to_owned();
+            perform(AT, Action::DeleteSchedule { schedule });
+        };
+        delete(&first);
+        let (id, _) = asked();
+        on(|state| state.drop_schedules(|other| other.id == first));
+        answered(AT, &id, Answer::Confirmed);
+        assert_eq!(count(), 1);
+        delete(&second);
+        answered(AT, &asked().0, Answer::Confirmed);
+        assert_eq!(count(), 0);
+        delete(&second);
+        assert!(is_quiet());
+    }
+
+    #[test]
+    fn a_snooze_goes_by_the_session_at_the_time_of_the_answer() {
+        let _app = App::new();
+        let snooze = |session: &str| {
+            let (session, until) = (session.into(), SnoozeUntil::Choose);
+            perform(AT, Action::Snooze { session, until });
+        };
+        let is_snoozed = |session: &str| {
+            on(|state| {
+                let session = state.workspace.session(session);
+                session.is_some_and(|session| session.snoozed_until.is_some())
+            })
+        };
+        snooze("b");
+        answered(AT, &asked().0, Answer::Time(now() + 600));
+        assert!(is_snoozed("b"));
+
+        snooze("a");
+        let (id, _) = asked();
+        let approval = Approval {
+            id: "x".into(),
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            detail: "ls".into(),
+            text: "ls".into(),
+            reason: None,
+            session_scope: Vec::new(),
+        };
+        on(|state| state.happened("a", Event::ApprovalRequested(approval)));
+        answered(AT, &id, Answer::Time(now() + 600));
+        assert!(!is_snoozed("a"), "it waits for the user by now");
+
+        snooze("c");
+        let (id, _) = asked();
+        drop_session("c");
+        answered(AT, &id, Answer::Time(now() + 600));
+        assert!(!has_session("c"));
+    }
+
+    #[test]
+    fn files_are_not_attached_to_a_session_that_is_gone() {
+        let _app = App::new();
+        let choose = || {
+            let session = "a".into();
+            perform(AT, Action::ChooseFiles { session });
+        };
+        let paths = || Answer::Paths(vec!["/etc/hosts".into()]);
+        choose();
+        answered(AT, &asked().0, paths());
+        assert_eq!(on(|state| state.lives["a"].attaching), 1);
+        choose();
+        let (id, _) = asked();
+        drop_session("a");
+        answered(AT, &id, paths());
+        assert!(!on(|state| state.lives.contains_key("a")));
+        choose();
+        assert!(is_quiet());
+    }
+
+    #[test]
+    fn a_folder_becomes_a_project_with_a_session() {
+        let app = App::new();
+        let folder = app.data.join("new");
+        std::fs::create_dir_all(&folder).unwrap();
+        perform(AT, Action::AddProject);
+        answered(AT, &asked().0, Answer::Cancelled);
+        assert_eq!(on(|state| state.workspace.projects.len()), 1);
+        perform(AT, Action::AddProject);
+        let paths = Answer::Paths(vec![folder.to_string_lossy().into_owned()]);
+        answered(AT, &asked().0, paths);
+        assert_eq!(on(|state| state.workspace.projects.len()), 2);
+        assert_eq!(on(|state| state.workspace.sessions.len()), 4);
+    }
+
+    #[test]
+    fn only_sessions_that_still_have_nothing_to_lose_are_tidied() {
+        let app = App::new();
+        let tidy = || {
+            on(|state| {
+                for session in ["b", "c"] {
+                    let session = state.workspace.session_mut(session).unwrap();
+                    session.place = worktree(&app.data);
+                    session.schedule = Some("s".into());
+                }
+                let goes = ["b", "c"].map(|session| (session.to_owned(), kept(0)));
+                let goes = goes.to_vec();
+                state.ask_user(AT, About::Tidy { goes });
+            });
+        };
+        tidy();
+        let first = asked();
+        on(|state| state.lives.get_mut("b").unwrap().working_since = Some(now()));
+        answered(AT, &first.0, Answer::Confirmed);
+        assert!(!is_removing("b"), "the agent works there by now");
+        assert!(is_removing("c"));
+        assert!(is_quiet());
+        let goes = vec![("b".to_owned(), kept(0))];
+        on(|state| state.ask_user(AT, About::Tidy { goes }));
+        assert!(is_quiet(), "none is left");
+    }
+
+    #[test]
+    fn a_worktree_that_changed_is_only_deleted_if_the_user_agrees_again() {
+        for answer in [Answer::Confirmed, Answer::Cancelled] {
+            let _app = App::new();
+            delete("a");
+            answered(AT, &asked().0, Answer::Confirmed);
+            let removal = on(|state| state.removals[0].id.clone());
+            on(|state| {
+                state.ask_user(
+                    AT,
+                    About::Changed {
+                        removal,
+                        session: "a".into(),
+                        kept: kept(1),
+                        then: Vec::new(),
+                    },
+                );
+            });
+            let (id, _) = asked();
+            assert!(has_session("a"));
+            let goes = answer == Answer::Confirmed;
+            answered(AT, &id, answer);
+            assert_eq!(has_session("a"), !goes);
+            assert!(!is_removing("a"), "the removal is over either way");
+        }
+    }
+
+    #[test]
+    fn dialogs_open_one_by_one() {
+        let _app = App::new();
+        delete("a");
+        delete("b");
+        on(|state| state.tell_user(Some(AT), "t".into(), "m".into()));
+        delete("c");
+        let (id, _) = asked();
+        // What the next one is about is gone before its turn.
+        drop_session("b");
+        answered(AT, &id, Answer::Cancelled);
+        let notice = asked();
+        assert_eq!(message(&notice), "m");
+        answered(AT, &notice.0, Answer::Cancelled);
+        answered(AT, &asked().0, Answer::Confirmed);
+        assert!(is_removing("c") && !is_removing("a"));
+    }
+
+    #[test]
+    fn nothing_is_asked_while_the_user_is_asked_whether_to_quit() {
+        let _app = App::new();
+        delete("a");
+        let (first, _) = asked();
+        hold();
+        assert!(!may_open(AT, &first), "it did not open yet");
+        delete("b");
+        assert!(is_quiet());
+        go_on_asking();
+        let (first, _) = asked();
+        assert!(may_open(AT, &first));
+        hold();
+        answered(AT, &first, Answer::Confirmed);
+        assert!(is_removing("a"), "it was open already");
+        assert!(is_quiet());
+        go_on_asking();
+        answered(AT, &asked().0, Answer::Confirmed);
+        assert!(is_removing("b"));
+    }
+
+    #[test]
+    fn a_question_is_asked_on_the_screen_it_comes_from() {
+        let _app = App::new();
+        let other = on(|state| state.screens.add(Some("b".into())));
+        delete("a");
+        let session = "b".into();
+        perform(other, Action::DeleteSession { session });
+        let ((one, _), [(two, _)]) = (asked(), &sent(other)[..]) else {
+            panic!("each has one dialog");
+        };
+        answered(AT, two, Answer::Confirmed);
+        assert!(!is_removing("b"), "it was not asked there");
+        answered(other, two, Answer::Confirmed);
+        assert!(is_removing("b") && !is_removing("a"));
+        answered(AT, &one, Answer::Cancelled);
+        on(|state| state.tell_user(None, "t".into(), "m".into()));
+        assert_eq!((sent(AT).len(), sent(other).len()), (1, 1));
+    }
+}

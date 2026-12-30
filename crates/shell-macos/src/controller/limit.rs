@@ -40,15 +40,6 @@ fn worked(items: &[Item]) -> bool {
         .any(|item| matches!(item, Item::Assistant { .. } | Item::Tool(_)))
 }
 
-/// Whether the session waits to go on by itself, for the menu. `None` if it is at no limit that the
-/// user decides about.
-pub(crate) fn is_booked(session: &str) -> Option<bool> {
-    with(|state| state.limit_item(session))
-        .flatten()
-        .filter(|item| !item.for_watch)
-        .map(|item| item.state == LimitState::Booked)
-}
-
 impl State {
     pub(super) fn perform_limit(&mut self, action: Action) {
         match action {

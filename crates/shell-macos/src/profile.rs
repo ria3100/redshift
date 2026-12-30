@@ -29,9 +29,9 @@ static TEMPORARY: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     let test_build = objc2_foundation::NSBundle::mainBundle()
         .bundleIdentifier()
         .is_some_and(|id| id.to_string().ends_with(TEST_BUNDLE_SUFFIX));
-    (test_build || std::env::var_os("REDSHIFT_TEMPORARY_PROFILE").is_some()).then(|| {
-        std::env::temp_dir().join(format!("redshift-profile-{}", redshift_core::id::new_id()))
-    })
+    (cfg!(test) || test_build || std::env::var_os("REDSHIFT_TEMPORARY_PROFILE").is_some()).then(
+        || std::env::temp_dir().join(format!("redshift-profile-{}", redshift_core::id::new_id())),
+    )
 });
 
 /// The folder used in place of the user's own, if any.

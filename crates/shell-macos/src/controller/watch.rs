@@ -13,10 +13,8 @@ use redshift_core::timeline::{Item, Reason};
 use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
 use redshift_core::workspace::{Activity, Outcome, Place, Session};
 
-use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSString, NSURL};
-
 use super::screen::ScreenId;
+use super::to_screen::ToScreen;
 use super::{From, Message, State, now, refresh_soon, with};
 use crate::cocoa::{after, on_main};
 use crate::leftovers;
@@ -70,46 +68,23 @@ fn hurries() -> bool {
     cfg!(debug_assertions) && std::env::var_os("REDSHIFT_DEBUG_WATCH").is_some()
 }
 
-pub(crate) fn is_watched(session: &str) -> bool {
-    watch_of(session, |_| true)
-}
-
-pub(crate) fn pushes_itself(session: &str) -> bool {
-    watch_of(session, |watch| watch.auto_push)
-}
-
-fn watch_of(session: &str, f: impl FnOnce(&Watch) -> bool) -> bool {
-    with(|state| state.watch(session).is_some_and(f)).unwrap_or_default()
-}
-
-pub(crate) fn can_watch(session: &str) -> bool {
-    with(|state| {
-        let live = state.lives.get(session);
-        live.is_some_and(|live| live.publish.watch().is_some())
-    })
-    .unwrap_or_default()
-}
-
-/// Shows a comment in the browser.
-pub(super) fn open_remark(session: &str, remark: &str) {
-    let url = with(|state| {
-        let host = &state.workspace.session(session)?.watch.as_ref()?.host;
-        let others = &state.watching.views.get(session)?.others;
-        let url = &others.iter().find(|other| other.id == remark)?.url;
-        url.starts_with(&format!("https://{host}/"))
-            .then(|| url.clone())
-    });
-    if let Some(url) = url
-        .flatten()
-        .and_then(|url| NSURL::URLWithString(&NSString::from_str(&url)))
-    {
-        NSWorkspace::sharedWorkspace().openURL(&url);
-    }
-}
-
 impl State {
+    /// Shows a comment in the browser.
+    pub(super) fn open_remark(&mut self, at: ScreenId, session: &str, remark: &str) {
+        let url = || {
+            let host = &self.workspace.session(session)?.watch.as_ref()?.host;
+            let others = &self.watching.views.get(session)?.others;
+            let url = &others.iter().find(|other| other.id == remark)?.url;
+            url.starts_with(&format!("https://{host}/"))
+                .then(|| url.clone())
+        };
+        if let Some(url) = url() {
+            self.send_to(at, ToScreen::OpenUrl(url));
+        }
+    }
+
     /// The session's watch, unless it is over.
-    fn watch(&self, session: &str) -> Option<&Watch> {
+    pub(super) fn watch(&self, session: &str) -> Option<&Watch> {
         let watch = self.workspace.session(session)?.watch.as_ref();
         watch.filter(|watch| watch.is_on())
     }

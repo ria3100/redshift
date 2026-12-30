@@ -71,17 +71,14 @@ impl Redo {
     }
 }
 
-/// Whether the last time the session started over can be undone.
-pub(crate) fn can_undo(session: &str) -> bool {
-    with(|state| {
-        let live = state.lives.get(session);
-        live.is_some_and(|live| live.rewind.is_some() && live.redo.is_none())
-            && !state.is_cleared(session)
-    })
-    .unwrap_or_default()
-}
-
 impl State {
+    /// Whether the last time the session started over can be undone.
+    pub(super) fn can_undo(&self, session: &str) -> bool {
+        let live = self.lives.get(session);
+        live.is_some_and(|live| live.rewind.is_some() && live.redo.is_none())
+            && !self.is_cleared(session)
+    }
+
     pub(super) fn perform_rewind(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::BeginRedo { session, row } => {

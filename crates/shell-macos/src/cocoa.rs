@@ -23,6 +23,8 @@ use objc2_foundation::{
     NSTimeZone, NSTimer,
 };
 
+use crate::controller::question::Choice;
+
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
 const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
@@ -199,12 +201,6 @@ pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button:
     alert.runModal() == NSAlertFirstButtonReturn + 1
 }
 
-/// An answer to [`choose`].
-pub(crate) enum Choice {
-    Safe(String),
-    Destructive(String),
-}
-
 /// Asks what to do about something that wrote `output`, and returns the position of the answer.
 /// Return stands for the first choice, which has to be a safe one. Runs a nested event loop, so
 /// hold no borrow.
@@ -243,6 +239,11 @@ pub(crate) fn choose(
             text.scrollRangeToVisible(NSRange::new(text.string().length(), 0));
         }
         alert.setAccessoryView(Some(&scroll));
+        // The alert gives the focus to the output as it opens, which would take the first Return.
+        let window = alert.window();
+        after(0.0, move || {
+            window.makeFirstResponder(None);
+        });
     }
     usize::try_from(alert.runModal() - NSAlertFirstButtonReturn).unwrap_or_default()
 }

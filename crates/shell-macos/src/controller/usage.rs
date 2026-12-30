@@ -12,7 +12,7 @@ use redshift_core::agent::AgentId;
 use redshift_core::text::visible;
 use redshift_core::usage::{Reading, Span, Usage};
 
-use super::{State, app_is_active, now, refresh_soon, with};
+use super::{State, now, refresh_soon, with};
 use crate::check;
 use crate::snapshot::seconds;
 use crate::swift_ui::contract::{UsageItem, UsageSpan, UsageWindow};
@@ -129,7 +129,7 @@ impl State {
         let asked = self.allowances.asked.get(&id);
         // The clock may have been set back.
         let is_recent = asked.is_some_and(|asked| (0..age).contains(&(now - asked)));
-        if is_recent || !app_is_active() || !self.allowances.asks.insert(id.clone()) {
+        if is_recent || !self.screens.is_any_active() || !self.allowances.asks.insert(id.clone()) {
             return;
         }
         self.allowances.asked.insert(id.clone(), now);
