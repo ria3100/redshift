@@ -169,7 +169,6 @@ mod tests {
         let session = workspace.session_mut(&id).unwrap();
         "Work".clone_into(&mut session.title);
         session.place = Place::Worktree(worktree());
-        workspace.selected = None;
         workspace
     }
 
@@ -238,8 +237,6 @@ mod tests {
             attachments: Vec::new(),
         });
         assert_eq!(due(&queued, later), None);
-        workspace.selected = Some(workspace.sessions[0].id.clone());
-        assert_eq!(due(&workspace, later), None, "it is looked at");
     }
 
     #[test]

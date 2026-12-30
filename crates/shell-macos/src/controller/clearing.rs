@@ -324,9 +324,7 @@ fn deleted(cleared: Cleared, end: &End) {
         }
         state.save_workspace();
         state.read_branches();
-        if state.workspace.selected.as_ref() == Some(&session) {
-            state.read_changes();
-        }
+        state.read_changes_of(&session);
         hindrance
     });
     leave(hindrance.flatten());
@@ -395,6 +393,7 @@ impl State {
     fn due(&self, session: &Session) -> Option<Due> {
         let around = self.around(&session.id);
         let is_free = !self.agents.settings.keep_worktrees
+            && !self.screens.is_shown(&session.id)
             && self.is_at_rest(&session.id)
             && !self.is_rewinding(&session.id)
             && !around.shared

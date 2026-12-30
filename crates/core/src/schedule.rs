@@ -547,8 +547,7 @@ impl Workspace {
     /// Whether a session of a schedule may be deleted with the others as far as it itself tells:
     /// the user has seen what came of it, which may be said nowhere else, and is done with it.
     pub fn can_be_tidied(&self, session: &Session, activity: Activity) -> bool {
-        self.selected.as_ref() != Some(&session.id)
-            && activity == Activity::Idle
+        activity == Activity::Idle
             && session.unseen.is_none()
             && !session.cut_off
             && !session.operation_failed
@@ -971,9 +970,7 @@ mod tests {
         }
         workspace.cut_off(std::slice::from_ref(&id));
         assert!(!can(&workspace, Activity::Idle), "cut off, not seen");
-        workspace.select(&id);
-        assert!(!can(&workspace, Activity::Idle), "it is looked at");
-        workspace.selected = None;
+        workspace.session_mut(&id).unwrap().settle();
         assert!(can(&workspace, Activity::Idle));
         for stage in [
             Stage::Reached,
@@ -1014,7 +1011,7 @@ mod tests {
         assert!(can(&workspace));
         workspace.session_mut(&id).unwrap().snoozed_until = Some(MONDAY);
         assert!(!can(&workspace), "snoozed");
-        workspace.wake(MONDAY, None);
+        workspace.wake(MONDAY, &[]);
         assert!(!can(&workspace), "back from the snooze, not seen");
         workspace.session_mut(&id).unwrap().settle();
         workspace.session_mut(&id).unwrap().archive(MONDAY);

@@ -159,6 +159,7 @@ impl Workspace {
     pub fn listed(
         &self,
         project: &Project,
+        selected: Option<&str>,
         now: i64,
         activity: impl Fn(&str) -> Activity,
         is_at_rest: impl Fn(&str) -> bool,
@@ -172,7 +173,7 @@ impl Workspace {
             let id = session.id.as_str();
             let list = if session.archived {
                 &mut listed.archived
-            } else if (project.inactive_expanded || self.selected.as_deref() != Some(id))
+            } else if (project.inactive_expanded || selected != Some(id))
                 && session.is_inactive(activity(id), now)
                 && is_at_rest(id)
             {
@@ -218,14 +219,14 @@ impl Workspace {
         found.into_iter().map(|(_, session)| session).collect()
     }
 
-    /// Ends the snoozes that are over. Their sessions want attention, except the one the user sees.
+    /// Ends the snoozes that are over. Their sessions want attention, except those the user sees.
     /// Returns whether there were any.
-    pub fn wake(&mut self, now: i64, seen: Option<&str>) -> bool {
+    pub fn wake(&mut self, now: i64, seen: &[String]) -> bool {
         let mut woke = false;
         for session in &mut self.sessions {
             if session.snoozed_until.is_some_and(|until| until <= now) {
                 session.snoozed_until = None;
-                session.returned = seen != Some(session.id.as_str());
+                session.returned = !seen.contains(&session.id);
                 woke = true;
             }
         }
@@ -415,9 +416,9 @@ mod tests {
         assert_eq!(session.end_turn(Some(Outcome::Failed), false), None);
         assert_eq!(session.status(Activity::Idle), Status::Snoozed);
         assert_eq!(session.status(Activity::Working), Status::Working);
-        assert!(!workspace.wake(99, None), "not yet");
+        assert!(!workspace.wake(99, &[]), "not yet");
         assert_eq!(workspace.next_wake(), Some(100));
-        assert!(workspace.wake(5000, Some("b")), "also long after");
+        assert!(workspace.wake(5000, &["b".into()]), "also long after");
         assert_eq!(workspace.next_wake(), None);
         let status = |id: &str| workspace.session(id).unwrap().status(Activity::Idle);
         assert_eq!(status("a"), Status::Failed);
@@ -428,7 +429,7 @@ mod tests {
     fn a_session_that_did_nothing_returns_too() {
         let mut workspace = workspace(&["a"]);
         workspace.session_mut("a").unwrap().snoozed_until = Some(1);
-        workspace.wake(1, None);
+        workspace.wake(1, &[]);
         assert_eq!(workspace.attention(|_| Activity::Idle).len(), 1);
         workspace.select("a");
         assert!(workspace.attention(|_| Activity::Idle).is_empty(), "seen");
@@ -508,7 +509,13 @@ mod tests {
         is_at_rest: bool,
     ) -> [Vec<&str>; 2] {
         let project = &workspace.projects[0];
-        let listed = workspace.listed(project, now, |_| activity, |_| is_at_rest);
+        let listed = workspace.listed(
+            project,
+            workspace.selected.as_deref(),
+            now,
+            |_| activity,
+            |_| is_at_rest,
+        );
         [listed.active, listed.inactive]
             .map(|list| list.iter().map(|session| session.id.as_str()).collect())
     }
@@ -525,7 +532,7 @@ mod tests {
         assert_eq!(at(DAY + 5), [none.to_vec(), vec!["c", "b", "a"]]);
         workspace.session_mut("b").unwrap().archive(0);
         let project = &workspace.projects[0];
-        let all = workspace.listed(project, 2 * DAY, |_| Activity::Idle, |_| true);
+        let all = workspace.listed(project, None, 2 * DAY, |_| Activity::Idle, |_| true);
         assert_eq!((all.inactive.len(), all.archived.len()), (2, 1));
     }
 

@@ -31,6 +31,7 @@ use redshift_core::timeline::{Item, Notice, Reason, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
 
 use super::bots::{Asked, At, copy_of, launch_as, refuses_auto};
+use super::screen::{Screen, ScreenId, Visit};
 use super::{
     Exchange, Live, Prompt, Running, State, go_on_soon, now, refresh_soon, report_error, with,
 };
@@ -65,8 +66,6 @@ pub(crate) struct Errands {
     runs: Vec<Run>,
     /// Those begun in this turn.
     count: usize,
-    /// The one that the user chose to look at.
-    chosen: Option<String>,
     /// Those told with a message that the agent may not have got.
     pub(super) brought: Vec<String>,
     /// The turn that ended before the errand it began, and the tree of the folder before it.
@@ -79,8 +78,6 @@ pub(super) struct Talk {
     request: String,
     /// `None` until it is known.
     given: Option<Given>,
-    /// The user looks at `given`.
-    is_given_open: bool,
     /// `None` for a bot that answers once.
     pub(super) own: Option<errand::Talk>,
 }
@@ -136,7 +133,6 @@ impl Talk {
             exchange: Exchange::of(record.items),
             request: record.request,
             given: Some(record.given),
-            is_given_open: false,
             own: record.talk,
         }
     }
@@ -246,11 +242,13 @@ impl Errands {
 }
 
 impl State {
-    pub(super) fn perform_errand(&mut self, action: Action) {
+    pub(super) fn perform_errand(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::ShowErrand { session, errand } => {
-                if let Some(live) = self.lives.get_mut(&session) {
-                    live.errands.chosen = Some(errand);
+                if self.lives.contains_key(&session)
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
+                    screen.visit_mut(&session).errand = Some(errand);
                 }
             }
             Action::ShowGiven {
@@ -261,9 +259,10 @@ impl State {
                 let Some(talk) = self.talk_of(&session, Some(errand)) else {
                     return;
                 };
-                let live = self.lives.get_mut(&session);
-                if let Some(talk) = live.and_then(|live| live.errands.talks.get_mut(&talk)) {
-                    talk.is_given_open = on;
+                if self.exchange_mut(&session, Some(&talk)).is_some()
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
+                    screen.visit_mut(&session).opened_mut(Some(&talk)).given = on;
                 }
             }
             _ => {}
@@ -396,6 +395,7 @@ impl State {
         let of = errand.talk().to_owned();
         live.exchange.timeline.push(Item::Errand(errand));
         live.errands.talks.insert(of.clone(), talk);
+        self.screens.close_talks(session, |talk| talk != of);
         self.run_errand(session, &of);
         if let Some(call) = call {
             self.wait_for(session, call);
@@ -731,10 +731,7 @@ impl State {
         self.save_talk_soon(session, Some(id));
         match taken {
             Taken::Quietly => {}
-            Taken::Tool(kept) => {
-                let whose = Whose::Errand { session, id };
-                self.tool_ended(session, whose, kept);
-            }
+            Taken::Tool(done) => self.tool_ended(session, Some(id), done.as_ref()),
             Taken::Waits(alert) => self.call_user(session, alert),
             Taken::Not(event) => self.settle_errand(session, id, event),
         }
@@ -924,9 +921,7 @@ impl State {
         }
         self.read_branches();
         self.read_publish(session);
-        if self.workspace.selected.as_deref() == Some(session) {
-            self.read_changes();
-        }
+        self.read_changes_of(session);
         self.look_back(session);
         ended
     }
@@ -1114,40 +1109,51 @@ impl State {
         report_error("remove errands", kept);
     }
 
-    /// Reads the errand that the panel shows, and lets go of those that nobody looks at.
-    pub(super) fn follow_errand(&mut self) {
-        let selected = self.workspace.selected.clone();
-        let shown = selected.filter(|_| self.panel == Some(SidePanel::Errand));
+    /// Reads the errands that the panels show, and lets go of those that nobody looks at.
+    pub(super) fn follow_errands(&mut self) {
+        let mut shown: HashSet<(String, String)> = HashSet::new();
+        for screen in self.screens.iter() {
+            if screen.panel == Some(SidePanel::Errand)
+                && let Some(session) = &screen.selected
+                && let Some(live) = self.lives.get(session)
+                && let Some(errand) = live.shown_errand(screen.visit(session))
+            {
+                shown.insert((session.clone(), errand.talk().to_owned()));
+            }
+        }
         for (session, live) in &mut self.lives {
-            let shown = live
-                .shown_errand()
-                .filter(|_| shown.as_ref() == Some(session));
-            let shown = shown.map(|errand| errand.talk().to_owned());
             let Errands { talks, runs, .. } = &mut live.errands;
+            let before = talks.len();
             talks.retain(|id, talk| {
                 talk.exchange.is_save_due
-                    || shown.as_ref() == Some(id)
+                    || shown.contains(&(session.clone(), id.clone()))
                     || runs.iter().any(|run| run.talk == *id)
             });
+            if talks.len() < before {
+                self.screens
+                    .close_talks(session, |talk| talks.contains_key(talk));
+            }
         }
-        let live = shown.as_ref().and_then(|session| self.lives.get(session));
-        if let Some(session) = &shown
-            && let Some(live) = live
-            && let Some(id) = live.shown_errand().map(|errand| errand.talk().to_owned())
-            && !live.errands.talks.contains_key(&id)
-        {
-            let talk = Talk::of(self.saved_errand(session, &id));
-            if let Some(live) = self.lives.get_mut(session) {
-                live.errands.talks.insert(id, talk);
+        for (session, id) in shown {
+            let live = self.lives.get(&session);
+            if live.is_some_and(|live| !live.errands.talks.contains_key(&id)) {
+                let talk = Talk::of(self.saved_errand(&session, &id));
+                if let Some(live) = self.lives.get_mut(&session) {
+                    live.errands.talks.insert(id, talk);
+                }
             }
         }
     }
 
-    /// What the panel shows.
-    pub(super) fn errands_shown(&self) -> ErrandsSnapshot {
-        let session = self.workspace.selected.as_deref();
+    /// What the panel of the screen shows.
+    pub(super) fn errands_shown(&self, screen: &Screen) -> ErrandsSnapshot {
+        let session = screen.selected.as_deref();
         let live = session.and_then(|session| self.lives.get(session));
-        let shown = live.and_then(Live::shown_errand);
+        let visit = session.and_then(|session| screen.visit(session));
+        let shown = live.and_then(|live| live.shown_errand(visit));
+        let opened = visit
+            .zip(shown)
+            .and_then(|(visit, errand)| visit.opened(Some(errand.talk())));
         let talk = live
             .zip(shown)
             .and_then(|(live, errand)| live.errands.talks.get(errand.talk()));
@@ -1164,11 +1170,14 @@ impl State {
             request: talk.map_or_else(String::new, |talk| snapshot::shown(&talk.request)),
             given: talk.and_then(|talk| {
                 let given = talk.given.as_ref()?;
-                Some(snapshot::given(given, talk.is_given_open))
+                Some(snapshot::given(
+                    given,
+                    opened.is_some_and(|opened| opened.given),
+                ))
             }),
             keep: 0,
             rows: talk.map_or_else(Vec::new, |talk| {
-                snapshot::rows(&talk.exchange, folder.as_deref(), None)
+                snapshot::rows(&talk.exchange, opened, folder.as_deref(), None)
             }),
         }
     }
@@ -1176,10 +1185,10 @@ impl State {
 
 impl Live {
     /// The errand that the panel is about: the one that the user chose, or else the last one.
-    fn shown_errand(&self) -> Option<&Errand> {
+    fn shown_errand(&self, visit: Option<&Visit>) -> Option<&Errand> {
         let mut errands = self.exchange.timeline.errands();
         let last = self.exchange.timeline.errands().next_back();
-        let chosen = self.errands.chosen.as_ref();
+        let chosen = visit.and_then(|visit| visit.errand.as_ref());
         let found = errands.find(|errand| Some(&errand.id) == chosen);
         found.map(|errand| self.last_of(errand)).or(last)
     }

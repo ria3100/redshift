@@ -21,11 +21,10 @@ pub(crate) struct Exchange {
     pub(crate) approvals: Vec<Approval>,
     pub(crate) inquiries: Vec<Inquiry>,
     pub(crate) agent: Option<Running>,
-    pub(crate) opened: Opened,
     pub(crate) is_save_due: bool,
 }
 
-/// What the user opened to look closer.
+/// What the user opened in a conversation to look closer.
 #[derive(Default)]
 pub(crate) struct Opened {
     /// Rows of tool calls.
@@ -34,14 +33,53 @@ pub(crate) struct Opened {
     pub(crate) full: HashSet<String>,
     /// What came of the tool calls in open rows.
     pub(crate) details: HashMap<String, Detail>,
+    /// What a bot was given with its request.
+    pub(crate) given: bool,
+}
+
+impl Opened {
+    pub(crate) fn open(&mut self, row: usize) {
+        self.rows.insert(row);
+    }
+
+    /// `tools` are those in the row.
+    pub(crate) fn close(&mut self, row: usize, tools: &HashSet<String>) {
+        self.rows.remove(&row);
+        for tool in tools {
+            self.full.remove(tool);
+            self.details.remove(tool);
+        }
+    }
+
+    /// Unless the row was closed again.
+    pub(crate) fn show(&mut self, row: usize, details: HashMap<String, Detail>) {
+        if self.rows.contains(&row) {
+            self.details.extend(details);
+        }
+    }
+
+    /// If its row is open.
+    pub(crate) fn add(&mut self, done: &Done) {
+        if self.rows.contains(&done.row) {
+            self.details.insert(done.tool.clone(), done.detail.clone());
+        }
+    }
+}
+
+/// What came of a tool call.
+pub(crate) struct Done {
+    /// The row that the call is in.
+    pub(crate) row: usize,
+    pub(crate) tool: String,
+    pub(crate) detail: Detail,
 }
 
 /// What an event changed that others may have to know.
 pub(crate) enum Taken {
     /// Nothing but the conversation.
     Quietly,
-    /// A tool is done; what came of it is to be kept under its ID.
-    Tool(Option<(String, Detail)>),
+    /// A tool is done; what came of it is to be kept.
+    Tool(Option<Done>),
     /// The agent waits for the user. `None` if it did already.
     Waits(Option<Alert>),
     /// It is not about the conversation.
@@ -91,13 +129,12 @@ impl Exchange {
             Event::ToolFinished { id, failed, detail } => {
                 self.timeline.finish_tool(&id, failed);
                 let row = self.timeline.row_of(&id);
-                let kept = detail.filter(|_| row.is_some());
-                if let (Some(row), Some(detail)) = (row, &kept)
-                    && self.opened.rows.contains(&row)
-                {
-                    self.opened.details.insert(id.clone(), detail.clone());
-                }
-                return Taken::Tool(kept.map(|detail| (id, detail)));
+                let done = row.zip(detail).map(|(row, detail)| Done {
+                    row,
+                    tool: id,
+                    detail,
+                });
+                return Taken::Tool(done);
             }
             Event::ApprovalRequested(approval) => {
                 let waited = self.needs_user();
@@ -153,28 +190,7 @@ impl Exchange {
         self.tell(|agent| agent.answer_questions(inquiry, answers.map(|(replies, _)| replies)))
     }
 
-    /// Opens a row of tool calls, and returns those of which [`Self::show`] is to get the details.
-    pub(crate) fn open(&mut self, row: usize) -> HashSet<String> {
-        self.opened.rows.insert(row);
-        self.tools_in(row)
-    }
-
-    pub(crate) fn close(&mut self, row: usize) {
-        self.opened.rows.remove(&row);
-        for tool in self.tools_in(row) {
-            self.opened.full.remove(&tool);
-            self.opened.details.remove(&tool);
-        }
-    }
-
-    /// Unless the row was closed again.
-    pub(crate) fn show(&mut self, row: usize, details: HashMap<String, Detail>) {
-        if self.opened.rows.contains(&row) {
-            self.opened.details.extend(details);
-        }
-    }
-
-    fn tools_in(&self, row: usize) -> HashSet<String> {
+    pub(crate) fn tools_in(&self, row: usize) -> HashSet<String> {
         let tools = self.timeline.tools_in(row);
         tools.map(|tool| tool.id.clone()).collect()
     }
@@ -206,25 +222,28 @@ mod tests {
 
     #[test]
     fn what_a_tool_did_is_shown_only_in_an_open_row() {
-        let mut exchange = Exchange::default();
-        assert!(matches!(exchange.take(started("a")), Taken::Quietly));
-        let row = exchange.timeline.row_of("a").unwrap();
-        let taken = exchange.take(finished("a"));
-        assert!(matches!(taken, Taken::Tool(Some((id, _))) if id == "a"));
-        assert!(exchange.opened.details.is_empty());
-        assert_eq!(exchange.open(row), HashSet::from(["a".to_owned()]));
-        exchange.take(started("b"));
-        exchange.take(finished("b"));
-        assert!(exchange.opened.details.contains_key("b"));
-        exchange.close(row);
-        exchange.show(
-            row,
-            HashMap::from([("a".into(), Detail::Text(Excerpt::of("a")))]),
+        let (mut exchange, mut opened) = (Exchange::default(), Opened::default());
+        let done = |exchange: &mut Exchange, tool: &str| {
+            exchange.take(started(tool));
+            match exchange.take(finished(tool)) {
+                Taken::Tool(Some(done)) => done,
+                _ => panic!("a tool is done"),
+            }
+        };
+        let first = done(&mut exchange, "a");
+        assert_eq!(first.tool, "a");
+        opened.add(&first);
+        assert!(opened.details.is_empty());
+        opened.open(first.row);
+        assert_eq!(
+            exchange.tools_in(first.row),
+            HashSet::from(["a".to_owned()])
         );
-        assert!(
-            exchange.opened.details.is_empty(),
-            "it was closed meanwhile"
-        );
+        opened.add(&done(&mut exchange, "b"));
+        assert!(opened.details.contains_key("b"));
+        opened.close(first.row, &exchange.tools_in(first.row));
+        opened.show(first.row, HashMap::from([("a".into(), first.detail)]));
+        assert!(opened.details.is_empty(), "it was closed meanwhile");
         let unknown = exchange.take(finished("c"));
         assert!(matches!(unknown, Taken::Tool(None)));
     }

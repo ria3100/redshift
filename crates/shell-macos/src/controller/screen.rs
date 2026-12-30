@@ -1,0 +1,692 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What belongs to one screen: what is selected and open there, and what it was sent. All else is
+//! the same for every screen.
+
+use std::collections::HashMap;
+
+use redshift_core::agent::AgentId;
+
+use super::bots::{Remembered, Sheet as BotSheet};
+use super::mention::Asking;
+use super::operation::{SentOutput, Sheet as CommandSheet};
+use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
+use super::{SettingsView, Views};
+use crate::changes::Changes;
+use crate::exchange::{Done, Opened};
+use crate::swift_ui::contract::{
+    BotSaved, Completing, CompletionList, Insertion, Panels, SidePanel, SidebarPlace,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScreenId(u32);
+
+impl ScreenId {
+    /// The app's own window, with its menus and the settings.
+    pub(crate) const WINDOW: Self = Self(0);
+}
+
+pub(crate) struct Screen {
+    id: ScreenId,
+    pub(crate) selected: Option<String>,
+    pub(super) sidebar_shown: bool,
+    /// What is open at the right.
+    pub(super) panel: Option<SidePanel>,
+    pub(super) place: SidebarPlace,
+    /// Only the schedules of this bot are listed.
+    pub(super) only: Option<OnlyBot>,
+    pub(super) changes: Changes,
+    /// The changes panel does not show what there is.
+    pub(super) changes_differ: bool,
+    /// The session that was selected when the way to GitHub was last looked at.
+    pub(super) publish_of: Option<String>,
+    /// By session, since the app runs.
+    visits: HashMap<String, Visit>,
+    pub(crate) bot_sheet: Option<BotSheet>,
+    pub(crate) bot_saved: Option<BotSaved>,
+    pub(crate) memory: Option<Remembered>,
+    /// A message that waits until the user agreed to the bots it points at.
+    pub(super) asking: Option<Asking>,
+    pub(super) command_sheet: Option<CommandSheet>,
+    pub(super) schedule_sheet: Option<ScheduleSheet>,
+    /// Text for the message that the user writes.
+    pub(super) insertion: Option<Insertion>,
+    /// The agent whose commands the settings show, as something went wrong with it.
+    pub(super) guides: Option<AgentId>,
+    pub(super) sent_output: Option<SentOutput>,
+    pub(super) views: Option<Views>,
+    pub(super) settings: Option<SettingsView>,
+}
+
+/// What the user looks at in a session, and what is offered for the message there.
+#[derive(Default)]
+pub(crate) struct Visit {
+    pub(crate) completion: Option<CompletionList>,
+    /// What is typed now; `completion` may still be of something before.
+    pub(super) completing: Option<Completing>,
+    /// The files that can be named, read each time the user begins to name one.
+    pub(super) files: Vec<String>,
+    /// The user has begun a message.
+    pub(super) drafting: bool,
+    /// In the conversation with the agent.
+    opened: Opened,
+    /// In those of bots and workers, by the ID of the conversation.
+    talks: HashMap<String, Opened>,
+    /// The errand that the user chose to look at.
+    pub(super) errand: Option<String>,
+    /// The run whose output is shown.
+    pub(super) run: Option<String>,
+}
+
+impl Visit {
+    /// In the conversation of the session's agent, or the one `talk` of a bot or a worker.
+    pub(crate) fn opened(&self, talk: Option<&str>) -> Option<&Opened> {
+        match talk {
+            Some(talk) => self.talks.get(talk),
+            None => Some(&self.opened),
+        }
+    }
+
+    pub(super) fn opened_mut(&mut self, talk: Option<&str>) -> &mut Opened {
+        match talk {
+            Some(talk) => self.talks.entry(talk.to_owned()).or_default(),
+            None => &mut self.opened,
+        }
+    }
+}
+
+impl Screen {
+    pub(super) fn new(id: ScreenId, selected: Option<String>) -> Self {
+        Self {
+            id,
+            selected,
+            sidebar_shown: true,
+            panel: None,
+            place: SidebarPlace::Sessions,
+            only: None,
+            changes: Changes::default(),
+            changes_differ: false,
+            publish_of: None,
+            visits: HashMap::new(),
+            bot_sheet: None,
+            bot_saved: None,
+            memory: None,
+            asking: None,
+            command_sheet: None,
+            schedule_sheet: None,
+            insertion: None,
+            guides: None,
+            sent_output: None,
+            views: None,
+            settings: None,
+        }
+    }
+
+    pub(super) fn shows(&self, session: &str) -> bool {
+        self.selected.as_deref() == Some(session)
+    }
+
+    pub(crate) fn panels(&self) -> Panels {
+        Panels {
+            sidebar: self.sidebar_shown,
+            beside: self.panel.clone(),
+        }
+    }
+
+    pub(crate) fn visit(&self, session: &str) -> Option<&Visit> {
+        self.visits.get(session)
+    }
+
+    pub(super) fn visit_mut(&mut self, session: &str) -> &mut Visit {
+        self.visits.entry(session.to_owned()).or_default()
+    }
+}
+
+pub(super) struct Screens(Vec<Screen>);
+
+impl Screens {
+    /// With the app's window, which begins with `selected`.
+    pub(super) fn new(selected: Option<String>) -> Self {
+        Self(vec![Screen::new(ScreenId::WINDOW, selected)])
+    }
+
+    pub(super) fn get(&self, id: ScreenId) -> Option<&Screen> {
+        self.0.iter().find(|screen| screen.id == id)
+    }
+
+    pub(super) fn get_mut(&mut self, id: ScreenId) -> Option<&mut Screen> {
+        self.0.iter_mut().find(|screen| screen.id == id)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Screen> {
+        self.0.iter()
+    }
+
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Screen> {
+        self.0.iter_mut()
+    }
+
+    pub(super) fn ids(&self) -> Vec<ScreenId> {
+        self.iter().map(|screen| screen.id).collect()
+    }
+
+    pub(super) fn selected(&self, id: ScreenId) -> Option<&str> {
+        self.get(id)?.selected.as_deref()
+    }
+
+    /// The sessions that are selected, each once.
+    pub(super) fn all_selected(&self) -> Vec<String> {
+        let mut all: Vec<String> = Vec::new();
+        for selected in self.iter().filter_map(|screen| screen.selected.as_ref()) {
+            if !all.contains(selected) {
+                all.push(selected.clone());
+            }
+        }
+        all
+    }
+
+    /// The session is selected on a screen.
+    pub(super) fn is_shown(&self, session: &str) -> bool {
+        self.iter().any(|screen| screen.shows(session))
+    }
+
+    /// The user has begun a message to the session on a screen.
+    pub(super) fn is_drafted(&self, session: &str) -> bool {
+        let mut visits = self.iter().filter_map(|screen| screen.visit(session));
+        visits.any(|visit| visit.drafting)
+    }
+
+    pub(super) fn showing(&self, session: &str) -> Vec<ScreenId> {
+        let showing = self.iter().filter(|screen| screen.shows(session));
+        showing.map(|screen| screen.id).collect()
+    }
+
+    /// The session is gone; `next` is selected in its place.
+    pub(super) fn forget(&mut self, session: &str, next: Option<&str>) {
+        for screen in self.iter_mut() {
+            screen.visits.remove(session);
+            if screen.shows(session) {
+                screen.selected = next.map(str::to_owned);
+            }
+        }
+    }
+
+    /// What is typed in the session is to be offered nothing for until it changes.
+    pub(super) fn offer_nothing(&mut self, session: &str) {
+        for screen in self.iter_mut() {
+            if let Some(visit) = screen.visits.get_mut(session) {
+                visit.completion = None;
+                visit.completing = None;
+            }
+        }
+    }
+
+    /// Shows what a tool did where its row is open.
+    pub(super) fn tool_done(&mut self, session: &str, talk: Option<&str>, done: &Done) {
+        for screen in self.iter_mut() {
+            if let Some(visit) = screen.visits.get_mut(session) {
+                visit.opened_mut(talk).add(done);
+            }
+        }
+    }
+
+    /// The conversation was cut at the position `at`.
+    pub(super) fn cut(&mut self, session: &str, at: usize) {
+        for screen in self.iter_mut() {
+            if let Some(visit) = screen.visits.get_mut(session) {
+                visit.opened.rows.retain(|row| *row < at);
+            }
+        }
+    }
+
+    /// Nothing is open any more in the conversations of bots and workers that `stays` leaves out.
+    pub(super) fn close_talks(&mut self, session: &str, stays: impl Fn(&str) -> bool) {
+        for screen in self.iter_mut() {
+            if let Some(visit) = screen.visits.get_mut(session) {
+                visit.talks.retain(|talk, _| stays(talk));
+            }
+        }
+    }
+
+    /// The changes panel is to be sent again where it is about the session, or about none: one that
+    /// was closed may still have what it had.
+    pub(super) fn mark_changes(&mut self, session: &str) {
+        for screen in self.iter_mut() {
+            let of = screen.changes.session.as_deref();
+            screen.changes_differ |= of.is_none_or(|of| of == session);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn add(&mut self, selected: Option<String>) -> ScreenId {
+        let id = ScreenId(u32::try_from(self.0.len()).expect("few screens"));
+        self.0.push(Screen::new(id, selected));
+        id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use redshift_agent::{Command, Event};
+    use redshift_core::delegation::Delegation;
+    use redshift_core::detail::{Detail, Excerpt};
+    use redshift_core::errand::{Errand, Record, State as ErrandState};
+    use redshift_core::id::new_id;
+    use redshift_core::store::Store;
+    use redshift_core::timeline::{Item, ToolKind};
+    use redshift_core::workspace::{Outcome, Place, Workspace};
+
+    use super::super::agents::Agents;
+    use super::super::bots::Bots;
+    use super::super::schedule::Scheduling;
+    use super::super::{State, now};
+    use super::*;
+    use crate::changes::Loaded;
+    use crate::swift_ui::Action;
+    use crate::swift_ui::contract::{
+        ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus,
+    };
+
+    const ONE: ScreenId = ScreenId::WINDOW;
+
+    /// Two screens on the sessions "a", "b" and "c" of a project, in this order.
+    struct App {
+        state: State,
+        other: ScreenId,
+        data: PathBuf,
+    }
+
+    impl App {
+        /// Both show "a".
+        fn new() -> Self {
+            let data = std::env::temp_dir().join(format!("redshift-screens-{}", new_id()));
+            let folder = data.join("shop");
+            std::fs::create_dir_all(&folder).unwrap();
+            let mut workspace = Workspace::default();
+            let project = workspace.add_project(&folder);
+            for title in ["c", "b", "a"] {
+                let (agent, delegation) = (AgentId::ClaudeCode, Delegation::Off);
+                let id = workspace
+                    .new_session(&project, None, Place::Folder, &agent, delegation, now())
+                    .unwrap();
+                let session = workspace.session_mut(&id).unwrap();
+                session.id = title.into();
+                session.title = title.into();
+            }
+            workspace.select("a");
+            let mut state = State::new(
+                Store::new(data.join("data")),
+                workspace,
+                Agents::default(),
+                Bots::default(),
+                Scheduling::default(),
+            );
+            let other = state.screens.add(state.workspace.selected.clone());
+            for session in ["a", "b", "c"] {
+                state.open(session);
+            }
+            Self { state, other, data }
+        }
+
+        fn select(&mut self, at: ScreenId, session: &str) {
+            let session = session.to_owned();
+            self.state.perform(at, Action::SelectSession { session });
+        }
+
+        fn screen(&self, at: ScreenId) -> &Screen {
+            self.state.screens.get(at).unwrap()
+        }
+
+        fn chat(&self, at: ScreenId) -> ChatSnapshot {
+            self.state.chat(self.screen(at))
+        }
+
+        /// What is selected on both.
+        fn selected(&self) -> [Option<&str>; 2] {
+            [ONE, self.other].map(|at| self.state.screens.selected(at))
+        }
+
+        /// What both say of a session in the sidebar.
+        fn statuses(&self, session: &str) -> [SessionStatus; 2] {
+            [ONE, self.other].map(|at| {
+                let sidebar = self.state.sidebar(self.screen(at));
+                let mut items = sidebar.projects.into_iter().flat_map(|item| item.sessions);
+                items.find(|item| item.id == session).unwrap().status
+            })
+        }
+
+        /// The rows of tool calls that are open on both.
+        fn open_rows(&self) -> [usize; 2] {
+            [ONE, self.other].map(|at| {
+                let rows = self.chat(at).rows;
+                let is_open = |row: &&ChatRow| matches!(row, ChatRow::Work { is_open: true, .. });
+                rows.iter().filter(is_open).count()
+            })
+        }
+
+        fn use_tool(&mut self, session: &str, id: &str) {
+            let events = [
+                Event::ToolStarted {
+                    id: id.into(),
+                    name: "Bash".into(),
+                    kind: ToolKind::Command,
+                    detail: "ls".into(),
+                },
+                Event::ToolFinished {
+                    id: id.into(),
+                    failed: false,
+                    detail: Some(Detail::Text(Excerpt::of("x"))),
+                },
+            ];
+            for event in events {
+                self.state.happened(session, event);
+            }
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    #[test]
+    fn each_screen_has_its_own_selection() {
+        let mut app = App::new();
+        app.select(app.other, "b");
+        assert_eq!(app.selected(), [Some("a"), Some("b")]);
+        let shown = |at| app.chat(at).session.unwrap().id;
+        assert_eq!([shown(ONE), shown(app.other)], ["a", "b"]);
+        assert_eq!(
+            app.state.workspace.selected.as_deref(),
+            Some("b"),
+            "the last one is kept for the next launch"
+        );
+        app.select(ONE, "gone");
+        assert_eq!(app.selected(), [Some("a"), Some("b")]);
+        let new = app.state.new_session(ONE, None, None, Place::Folder);
+        assert_eq!(app.selected(), [new.as_deref(), Some("b")]);
+    }
+
+    #[test]
+    fn what_was_seen_on_one_screen_is_seen() {
+        let mut app = App::new();
+        let session = app.state.workspace.session_mut("c").unwrap();
+        session.end_turn(Some(Outcome::Done), false);
+        app.select(ONE, "b");
+        assert_eq!(
+            app.statuses("c"),
+            [SessionStatus::Done, SessionStatus::Done]
+        );
+        app.select(app.other, "c");
+        assert_eq!(
+            app.statuses("c"),
+            [SessionStatus::Idle, SessionStatus::Idle]
+        );
+        assert_eq!(app.selected(), [Some("b"), Some("c")]);
+    }
+
+    #[test]
+    fn the_next_that_waits_comes_after_the_one_on_the_screen() {
+        let mut app = App::new();
+        for (session, at) in [("a", 3), ("b", 2), ("c", 1)] {
+            let session = app.state.workspace.session_mut(session).unwrap();
+            session.end_turn(Some(Outcome::Done), false);
+            session.updated_at = at;
+        }
+        app.state.screens.get_mut(app.other).unwrap().selected = Some("b".into());
+        assert_eq!(app.state.next_waiting(ONE).as_deref(), Some("b"));
+        assert_eq!(app.state.next_waiting(app.other).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn rows_are_open_only_where_the_user_opened_them() {
+        let mut app = App::new();
+        let other = app.other;
+        app.use_tool("a", "t1");
+        let ChatRow::Work { id: row, .. } = app.chat(ONE).rows[0] else {
+            panic!("a row of tool calls");
+        };
+        let open = |app: &mut App, at, on| {
+            let (session, errand) = ("a".to_owned(), None);
+            app.state.perform(
+                at,
+                Action::OpenWork {
+                    session,
+                    errand,
+                    row,
+                    on,
+                },
+            );
+        };
+        open(&mut app, ONE, true);
+        assert_eq!(app.open_rows(), [1, 0]);
+        app.use_tool("a", "t2");
+        let has_details = |app: &App, at| {
+            let opened = app
+                .screen(at)
+                .visit("a")
+                .and_then(|visit| visit.opened(None));
+            opened.is_some_and(|opened| opened.details.contains_key("t2"))
+        };
+        assert!(has_details(&app, ONE));
+        assert!(!has_details(&app, app.other));
+        open(&mut app, other, true);
+        open(&mut app, ONE, false);
+        assert_eq!(app.open_rows(), [0, 1]);
+        app.state.screens.cut("a", 0);
+        assert_eq!(app.open_rows(), [0, 0], "started over");
+    }
+
+    #[test]
+    fn completions_are_offered_where_the_user_types() {
+        let mut app = App::new();
+        let key = app.state.commands_key("a").unwrap();
+        let command = |name: &str| Command {
+            name: name.into(),
+            description: String::new(),
+        };
+        let commands = vec![command("review"), command("clear")];
+        app.state.commands.insert(key, commands);
+        let other = app.other;
+        let mut complete = |at, text: &str| {
+            let of = Completing::Command { text: text.into() };
+            let session = "a".to_owned();
+            let of = Some(of);
+            app.state.perform(at, Action::Complete { session, of });
+        };
+        complete(ONE, "rev");
+        complete(other, "cle");
+        let offered = |at| {
+            let items = app.chat(at).completion.unwrap().items;
+            items.into_iter().map(|item| item.title).collect::<Vec<_>>()
+        };
+        assert_eq!(offered(ONE), ["/review"]);
+        assert_eq!(offered(app.other), ["/clear"]);
+        app.select(app.other, "b");
+        assert_eq!(app.chat(app.other).completion, None);
+        app.state.screens.offer_nothing("a");
+        assert_eq!(app.chat(ONE).completion, None);
+    }
+
+    #[test]
+    fn a_message_is_begun_as_long_as_it_is_on_one_screen() {
+        let mut app = App::new();
+        let other = app.other;
+        let mut draft = |at, on| {
+            let session = "a".to_owned();
+            app.state.perform(at, Action::SetDrafting { session, on });
+            app.state.is_at_rest("a")
+        };
+        assert!(!draft(ONE, true));
+        assert!(!draft(other, true));
+        assert!(!draft(ONE, false));
+        assert!(draft(other, false));
+    }
+
+    #[test]
+    fn panels_and_sheets_are_of_one_screen() {
+        let mut app = App::new();
+        let project = app.state.workspace.projects[0].id.clone();
+        let edit = Action::EditCommands { project };
+        app.state.perform(app.other, edit);
+        app.state.show_schedules(app.other, None);
+        app.state.screens.get_mut(app.other).unwrap().panel = Some(SidePanel::Output);
+        let chat = app.chat(app.other);
+        assert!(chat.commands.is_some());
+        assert_eq!(chat.panels.beside, Some(SidePanel::Output));
+        let schedules = |at| app.state.sidebar(app.screen(at)).schedules.is_some();
+        assert_eq!([schedules(ONE), schedules(app.other)], [false, true]);
+        let chat = app.chat(ONE);
+        assert!(chat.commands.is_none());
+        assert_eq!(chat.panels.beside, None);
+        assert!(app.state.new_output(ONE).is_none());
+        assert!(app.state.new_output(app.other).is_some());
+        assert!(app.state.new_output(app.other).is_none(), "it has that");
+    }
+
+    #[test]
+    fn the_changes_of_one_screen_are_not_those_of_the_other() {
+        let mut app = App::new();
+        for (at, session) in [(ONE, "a"), (app.other, "b")] {
+            let screen = app.state.screens.get_mut(at).unwrap();
+            screen.panel = Some(SidePanel::Changes);
+            screen.selected = Some(session.into());
+            app.state.read_changes(at);
+        }
+        let loaded = |base: &str| Loaded {
+            state: ChangesState::Ready,
+            base: Some(base.into()),
+            files: Vec::new(),
+        };
+        let read = ("b".to_owned(), ChangesScope::Uncommitted);
+        app.state.changes_read(app.other, &read, loaded("main"));
+        let base = |app: &App, at| app.state.changes(app.screen(at)).base;
+        assert_eq!(base(&app, ONE), None);
+        assert_eq!(base(&app, app.other).as_deref(), Some("main"));
+        for screen in app.state.screens.iter_mut() {
+            screen.changes_differ = false;
+        }
+        app.state.screens.mark_changes("b");
+        let differs = [ONE, app.other].map(|at| app.screen(at).changes_differ);
+        assert_eq!(differs, [false, true]);
+        app.select(app.other, "c");
+        // Nobody asks GitHub here.
+        app.state.screens.get_mut(app.other).unwrap().publish_of = Some("c".into());
+        app.state.follow_selection_at(app.other);
+        app.state.changes_read(app.other, &read, loaded("late"));
+        assert_ne!(base(&app, app.other).as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn a_session_that_is_deleted_leaves_every_screen() {
+        let mut app = App::new();
+        app.select(app.other, "b");
+        app.use_tool("b", "t1");
+        let open = Action::OpenWork {
+            session: "b".into(),
+            errand: None,
+            row: 0,
+            on: true,
+        };
+        app.state.perform(ONE, open);
+        let delete = |app: &mut App, session: &str| {
+            app.state.remove_session(session);
+            app.state.forget(session);
+            app.state.open_selected();
+        };
+        app.state.workspace.session_mut("c").unwrap().unseen = Some(Outcome::Done);
+        delete(&mut app, "b");
+        assert_eq!(app.selected(), [Some("a"), Some("c")]);
+        assert_eq!(app.state.workspace.selected.as_deref(), Some("c"));
+        assert_eq!(
+            app.statuses("c"),
+            [SessionStatus::Idle, SessionStatus::Idle]
+        );
+        assert!(app.screen(ONE).visit("b").is_none());
+
+        app.select(ONE, "a");
+        delete(&mut app, "c");
+        assert_eq!(app.selected(), [Some("a"), Some("a")]);
+        assert_eq!(
+            app.state.workspace.selected.as_deref(),
+            Some("a"),
+            "deleted on the screen that was not used last"
+        );
+        delete(&mut app, "a");
+        assert_eq!(app.selected(), [None, None]);
+        assert!(app.chat(app.other).session.is_none());
+    }
+
+    #[test]
+    fn a_session_on_any_screen_is_not_put_away() {
+        let mut app = App::new();
+        let project = app.state.workspace.projects[0].id.clone();
+        for session in &mut app.state.workspace.sessions {
+            session.updated_at = 0;
+        }
+        app.select(app.other, "b");
+        let listed = |at| {
+            let mut projects = app.state.sidebar(app.screen(at)).projects;
+            let item = projects.remove(0);
+            assert_eq!(item.id, project);
+            let sessions = item.sessions.into_iter().map(|session| session.id);
+            sessions.collect::<Vec<_>>()
+        };
+        assert_eq!(listed(ONE), ["a"]);
+        assert_eq!(listed(app.other), ["b"], "each keeps its own in the list");
+        let can_tidy = |session: &str| {
+            let session = app.state.workspace.session(session).unwrap();
+            app.state.can_tidy(session)
+        };
+        assert_eq!(["a", "b", "c"].map(can_tidy), [false, false, true]);
+    }
+
+    #[test]
+    fn an_errand_stays_as_long_as_a_screen_shows_it() {
+        let mut app = App::new();
+        for id in ["e1", "e2"] {
+            let errand = Errand {
+                id: id.into(),
+                helper: None,
+                worker: None,
+                state: ErrandState::Done,
+                began: 0,
+                seconds: 1,
+                remembered: 0,
+                is_owed: false,
+                is_sent: false,
+            };
+            let live = app.state.lives.get_mut("a").unwrap();
+            live.exchange.timeline.push(Item::Errand(errand));
+            let record = Record::default();
+            app.state.store.save_errand("a", id, &record).unwrap();
+        }
+        for screen in app.state.screens.iter_mut() {
+            screen.panel = Some(SidePanel::Errand);
+        }
+        let (session, errand) = ("a".to_owned(), "e1".to_owned());
+        app.state
+            .perform_errand(app.other, Action::ShowErrand { session, errand });
+        let shown = |app: &App| {
+            let shown = |at| app.state.errands_shown(app.screen(at)).shown.unwrap();
+            [ONE, app.other].map(shown)
+        };
+        app.state.follow_errands();
+        assert_eq!(shown(&app), ["e2", "e1"]);
+        let talks = |app: &App| {
+            let talks = &app.state.lives["a"].errands.talks;
+            let mut talks: Vec<_> = talks.keys().cloned().collect();
+            talks.sort();
+            talks
+        };
+        assert_eq!(talks(&app), ["e1", "e2"]);
+        app.state.screens.get_mut(app.other).unwrap().panel = None;
+        app.state.follow_errands();
+        assert_eq!(talks(&app), ["e2"]);
+    }
+}

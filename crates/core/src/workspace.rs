@@ -424,6 +424,7 @@ pub struct Workspace {
     pub sessions: Vec<Session>,
     /// In the order they are shown. A folder that is not here is shown after them.
     pub own_bots: Vec<OwnBot>,
+    /// The last one that was selected on any screen. A new screen begins with it.
     pub selected: Option<String>,
 }
 
@@ -506,9 +507,8 @@ impl Workspace {
     }
 
     /// The project new sessions go to when none is named: the selected session's, else the first.
-    pub fn current_project(&self) -> Option<&Project> {
-        self.selected
-            .as_deref()
+    pub fn current_project(&self, selected: Option<&str>) -> Option<&Project> {
+        selected
             .and_then(|id| self.session(id))
             .and_then(|session| self.project(&session.project))
             .or_else(|| self.projects.first())
@@ -572,25 +572,25 @@ impl Workspace {
         }
     }
 
-    /// Removes a session; its neighbour in the project's list is selected if it was.
-    pub fn remove_session(&mut self, id: &str) {
-        let Some(index) = self.sessions.iter().position(|session| session.id == id) else {
-            return;
-        };
+    /// Removes a session. Returns its neighbour in the project's list, which is selected in its
+    /// place where it was.
+    pub fn remove_session(&mut self, id: &str) -> Option<String> {
+        let index = self.sessions.iter().position(|session| session.id == id)?;
         let removed = self.sessions.remove(index);
+        let (newer, older) = self.sessions.split_at(index);
+        let same = |session: &&Session| session.project == removed.project && !session.archived;
+        let next = older
+            .iter()
+            .find(same)
+            .or_else(|| newer.iter().rev().find(same))
+            .map(|session| session.id.clone());
         if self.selected.as_deref() == Some(id) {
-            let (newer, older) = self.sessions.split_at(index);
-            let same = |session: &&Session| session.project == removed.project && !session.archived;
-            let next = older
-                .iter()
-                .find(same)
-                .or_else(|| newer.iter().rev().find(same))
-                .map(|session| session.id.clone());
             self.selected = None;
-            if let Some(next) = next {
-                self.select(&next);
+            if let Some(next) = &next {
+                self.select(next);
             }
         }
+        next
     }
 
     /// Adds one of the user's own bots, or changes how it looks.
@@ -753,7 +753,7 @@ mod tests {
         workspace.sessions.swap(0, 1);
         workspace.remove_session(&middle);
         assert_eq!(workspace.selected.as_deref(), Some(old.as_str()));
-        workspace.remove_session(&old);
+        assert_eq!(workspace.remove_session(&old).as_ref(), Some(&new));
         assert_eq!(workspace.selected.as_deref(), Some(new.as_str()));
         workspace.remove_session(&new);
         assert_eq!(workspace.selected, None);

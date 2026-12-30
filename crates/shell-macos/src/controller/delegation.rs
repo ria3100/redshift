@@ -433,6 +433,7 @@ impl State {
             errand.is_owed = false;
         }
         live.errands.talks.insert(of.clone(), talk);
+        self.screens.close_talks(session, |talk| talk != of);
         self.run_errand(session, &of);
         self.save_items(session);
         self.save_errand(session, &of);

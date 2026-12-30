@@ -16,6 +16,7 @@ use redshift_core::workspace::{Activity, Outcome, Place, Session};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
+use super::screen::ScreenId;
 use super::{From, Message, State, now, refresh_soon, with};
 use crate::cocoa::{after, on_main};
 use crate::leftovers;
@@ -118,7 +119,7 @@ impl State {
         watch.filter(|watch| watch.is_on())
     }
 
-    pub(super) fn perform_watch(&mut self, action: Action) {
+    pub(super) fn perform_watch(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::SetWatch { session, on } => {
                 let new = self
@@ -162,8 +163,10 @@ impl State {
                 }
             }
             Action::SetDrafting { session, on } => {
-                if let Some(live) = self.lives.get_mut(&session) {
-                    live.drafting = on;
+                if self.lives.contains_key(&session)
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
+                    screen.visit_mut(&session).drafting = on;
                 }
             }
             _ => {}
@@ -319,7 +322,7 @@ impl State {
             busy: live.judges || live.publish.pushing,
             unsent: !live.unheard.is_empty() || live.attaching > 0 || !live.held.is_empty(),
             // A text that was left behind does not hold up the watch.
-            drafting: live.drafting && is_seen,
+            drafting: self.screens.is_drafted(session) && is_seen,
             ..Input::default()
         });
         let input = Input {

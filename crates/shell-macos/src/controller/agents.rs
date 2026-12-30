@@ -27,8 +27,6 @@ pub(crate) struct Agents {
     known: HashMap<AgentId, Known>,
     pub(crate) offers: HashMap<AgentId, Offers>,
     pub(crate) settings: Settings,
-    /// The agent whose commands the settings show, as something went wrong with it.
-    pub(crate) guides: Option<AgentId>,
     serial: u64,
 }
 
@@ -157,11 +155,11 @@ impl State {
         if self.agents.needs_setup(&id) {
             return;
         }
-        let live = self.lives.get_mut(session);
+        let live = self.lives.get(session);
         let Some(entry) = self
             .workspace
             .session_mut(session)
-            .filter(|entry| entry.agent != id && can_choose_agent(entry, live.as_deref()))
+            .filter(|entry| entry.agent != id && can_choose_agent(entry, live))
         else {
             return;
         };
@@ -172,11 +170,8 @@ impl State {
         if !agent.abilities().modes.contains(&entry.mode) {
             entry.mode = Mode::Ask;
         }
-        if let Some(live) = live {
-            // The commands offered are the other's.
-            live.completion = None;
-            live.completing = None;
-        }
+        // The commands offered are the other's.
+        self.screens.offer_nothing(session);
         self.save_workspace();
     }
 

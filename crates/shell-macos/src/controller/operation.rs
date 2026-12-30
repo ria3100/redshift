@@ -5,7 +5,6 @@
 //! The commands of a project that run in its sessions' folders: starting and stopping them, what
 //! their output shows, and editing them.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use redshift_core::workspace::Session;
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
+use super::screen::{Screen, ScreenId};
 use super::{State, clearing, now, removal, tell_later, with};
 use crate::operation::{Order, Run, is_free};
 use crate::snapshot::seconds;
@@ -40,8 +40,8 @@ pub(crate) struct Entry {
     /// Seconds since 1970.
     since: i64,
     stage: Stage,
-    /// It is to begin again once it has ended.
-    again: bool,
+    /// The screen that has it begin again once it has ended.
+    again: Option<ScreenId>,
     is_cleanup: bool,
 }
 
@@ -59,15 +59,10 @@ enum Stage {
 #[derive(Default)]
 pub(crate) struct Operations {
     runs: Vec<Entry>,
-    /// The run whose output is shown, by session.
-    shown: HashMap<String, String>,
-    sent: Option<Sent>,
-    sheet: Option<Sheet>,
-    insertion: Option<Insertion>,
 }
 
-/// What the screen has.
-struct Sent {
+/// What a screen has of the output.
+pub(super) struct SentOutput {
     /// Without lines.
     rest: OutputSnapshot,
     end: u64,
@@ -75,7 +70,8 @@ struct Sent {
     open: Vec<String>,
 }
 
-struct Sheet {
+/// The commands of a project while the user edits them.
+pub(super) struct Sheet {
     id: String,
     project: String,
 }
@@ -108,20 +104,19 @@ impl Operations {
 
     pub(super) fn forget(&mut self, session: &str) {
         self.runs.retain(|entry| entry.session != session);
-        self.shown.remove(session);
     }
 }
 
 /// Runs what needs no state to be held.
-pub(super) fn perform(action: Action) {
+pub(super) fn perform(at: ScreenId, action: Action) {
     match action {
         Action::RunOperation { session, operation } => {
-            if with(|state| state.run_operation(&session, &operation)) == Some(true) {
+            if with(|state| state.run_operation(at, &session, &operation)) == Some(true) {
                 crate::app::show_output();
             }
         }
         Action::RunAgain { session, run } => {
-            with(|state| state.run_again(&session, &run));
+            with(|state| state.run_again(at, &session, &run));
         }
         Action::OpenAddress {
             session,
@@ -193,27 +188,27 @@ fn changed(id: &str) {
 }
 
 impl State {
-    pub(super) fn perform_operation(&mut self, action: Action) {
+    pub(super) fn perform_operation(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::StopRun { session, run } => {
                 if let Some(entry) = self.entry_mut(&session, &run) {
-                    entry.again = false;
+                    entry.again = None;
                     entry.run.stop();
                 }
             }
             Action::ShowRun { session, run } => {
                 if self.entry_mut(&session, &run).is_some() {
-                    self.operations.shown.insert(session, run);
+                    self.show_run(at, &session, run);
                 }
             }
             Action::QuoteRun { session, run } => {
                 if let Some(entry) = self.operations.entry(&run)
                     && entry.session == session
                     && let Some(text) = entry.quotation()
+                    && let Some(screen) = self.screens.get_mut(at)
                 {
-                    let id = new_id();
-                    self.insert(Insertion {
-                        id,
+                    screen.insertion = Some(Insertion {
+                        id: new_id(),
                         session,
                         text: format!("{text}\n\n"),
                         mentions: Vec::new(),
@@ -221,13 +216,15 @@ impl State {
                 }
             }
             Action::EditCommands { project } => {
-                if self.workspace.project(&project).is_some() {
+                if self.workspace.project(&project).is_some()
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
                     let id = new_id();
-                    self.operations.sheet = Some(Sheet { id, project });
+                    screen.command_sheet = Some(Sheet { id, project });
                 }
             }
             Action::CloseCommands { sheet } => {
-                self.operations.sheet.take_if(|open| open.id == sheet);
+                self.take_command_sheet(at, &sheet);
             }
             Action::SaveCommands {
                 sheet,
@@ -235,7 +232,7 @@ impl State {
                 cleanup,
                 operations,
             } => {
-                let Some(open) = self.operations.sheet.take_if(|open| open.id == sheet) else {
+                let Some(open) = self.take_command_sheet(at, &sheet) else {
                     return;
                 };
                 if let Some(project) = self.workspace.project_mut(&open.project) {
@@ -246,6 +243,17 @@ impl State {
             }
             // The others are done before they get here.
             _ => {}
+        }
+    }
+
+    fn take_command_sheet(&mut self, at: ScreenId, sheet: &str) -> Option<Sheet> {
+        let open = &mut self.screens.get_mut(at)?.command_sheet;
+        open.take_if(|open| open.id == sheet)
+    }
+
+    fn show_run(&mut self, at: ScreenId, session: &str, run: String) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.visit_mut(session).run = Some(run);
         }
     }
 
@@ -289,7 +297,7 @@ impl State {
     }
 
     /// Returns whether there is something to show.
-    fn run_operation(&mut self, session: &str, operation: &str) -> bool {
+    fn run_operation(&mut self, at: ScreenId, session: &str, operation: &str) -> bool {
         let Some(entry) = self.workspace.session(session) else {
             return false;
         };
@@ -304,7 +312,7 @@ impl State {
             .find(|entry| entry.operation.id == operation.id && entry.run.is_active())
             .map(|entry| entry.id.clone());
         if let Some(active) = active {
-            self.operations.shown.insert(session.to_owned(), active);
+            self.show_run(at, session, active);
             return true;
         }
         if self.cannot_run(session).is_some() {
@@ -313,10 +321,15 @@ impl State {
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.unarchive();
         }
-        self.start_run(session, operation, false).is_some()
+        let run = self.start_run(session, operation, false);
+        let has_begun = run.is_some();
+        if let Some(run) = run {
+            self.show_run(at, session, run);
+        }
+        has_begun
     }
 
-    fn run_again(&mut self, session: &str, run: &str) {
+    fn run_again(&mut self, at: ScreenId, session: &str, run: &str) {
         let Some(entry) = self
             .entry_mut(session, run)
             .filter(|entry| !entry.is_cleanup)
@@ -324,19 +337,21 @@ impl State {
             return;
         };
         if entry.run.is_active() {
-            entry.again = true;
+            entry.again = Some(at);
             entry.run.stop();
             return;
         }
-        entry.again = false;
+        entry.again = None;
         let old = entry.operation.clone();
         let project = self.workspace.session(session).map(|entry| &entry.project);
         let project = project.and_then(|project| self.workspace.project(project));
         let mut operations = project.into_iter().flat_map(|project| &project.operations);
         // As it is defined now, if it still is.
         let operation = operations.find(|other| other.id == old.id).cloned();
-        if self.cannot_run(session).is_none() {
-            self.start_run(session, operation.unwrap_or(old), false);
+        if self.cannot_run(session).is_none()
+            && let Some(run) = self.start_run(session, operation.unwrap_or(old), false)
+        {
+            self.show_run(at, session, run);
         }
     }
 
@@ -349,7 +364,11 @@ impl State {
             command,
             kind: Kind::Ends,
         };
-        self.start_run(session, operation, true)
+        let run = self.start_run(session, operation, true)?;
+        for at in self.screens.ids() {
+            self.show_run(at, session, run.clone());
+        }
+        Some(run)
     }
 
     fn start_run(
@@ -386,11 +405,9 @@ impl State {
             run: Run::start(order, report),
             since: now(),
             stage: Stage::Goes,
-            again: false,
+            again: None,
             is_cleanup,
         });
-        let shown = &mut self.operations.shown;
-        shown.insert(session.to_owned(), id.clone());
         Some(id)
     }
 
@@ -458,7 +475,9 @@ impl State {
             run.stop();
         }
         for entry in &mut self.operations.runs {
-            entry.again &= !entry.run.state().course.is_active();
+            entry
+                .again
+                .take_if(|_| entry.run.state().course.is_active());
         }
         runs
     }
@@ -468,7 +487,7 @@ impl State {
         let mut runs = Vec::new();
         for entry in &mut self.operations.runs {
             if entry.session == session && entry.run.is_active() {
-                entry.again = false;
+                entry.again = None;
                 entry.run.stop();
                 runs.push(entry.run.clone());
             }
@@ -501,7 +520,7 @@ impl State {
         }
         entry.stage = stage;
         let failed = is_new && course.outcome() == Some(Outcome::Failed) && !entry.is_cleanup;
-        let again = has_ended && std::mem::take(&mut entry.again);
+        let again = entry.again.take_if(|_| has_ended);
         if failed {
             let seen = self.sees(&session);
             if let Some(entry) = self.workspace.session_mut(&session)
@@ -513,12 +532,10 @@ impl State {
         if has_ended {
             self.stir(&session);
             self.read_publish(&session);
-            if self.workspace.selected.as_ref() == Some(&session) {
-                self.read_changes();
-            }
+            self.read_changes_of(&session);
         }
-        if again {
-            self.run_again(&session, id);
+        if let Some(at) = again {
+            self.run_again(at, &session, id);
         }
     }
 
@@ -566,8 +583,8 @@ impl State {
         (items.collect(), self.cannot_run(session))
     }
 
-    pub(super) fn command_sheet(&self) -> Option<CommandSheet> {
-        let sheet = self.operations.sheet.as_ref()?;
+    pub(super) fn commands_shown(&self, screen: &Screen) -> Option<CommandSheet> {
+        let sheet = screen.command_sheet.as_ref()?;
         let project = self.workspace.project(&sheet.project)?;
         Some(CommandSheet {
             id: sheet.id.clone(),
@@ -578,36 +595,23 @@ impl State {
         })
     }
 
-    /// Puts text into the message that the user writes.
-    pub(super) fn insert(&mut self, insertion: Insertion) {
-        self.operations.insertion = Some(insertion);
-    }
-
-    pub(super) fn insertion(&self) -> Option<Insertion> {
-        self.operations.insertion.clone()
-    }
-
-    /// The output is to be sent as if the screen had none.
-    pub(super) fn show_output(&mut self) {
-        self.operations.sent = None;
-    }
-
-    pub(super) fn first_output(&self) -> OutputSnapshot {
-        self.output(None).0
+    pub(super) fn first_output(&self, screen: &Screen) -> OutputSnapshot {
+        self.output(screen, None).0
     }
 
     /// What the output panel shows, as far as the screen does not have it.
-    pub(super) fn new_output(&mut self) -> Option<OutputSnapshot> {
-        if self.panel != Some(SidePanel::Output) {
+    pub(super) fn new_output(&mut self, at: ScreenId) -> Option<OutputSnapshot> {
+        let screen = self.screens.get(at)?;
+        if screen.panel != Some(SidePanel::Output) {
             return None;
         }
-        let (snapshot, end) = self.output(self.operations.sent.as_ref());
+        let (snapshot, end) = self.output(screen, screen.sent_output.as_ref());
         let rest = OutputSnapshot {
             lines: Vec::new(),
             from: 0,
             ..snapshot.clone()
         };
-        if let Some(sent) = &self.operations.sent
+        if let Some(sent) = &screen.sent_output
             && sent.rest == rest
             && sent.end == end
             && sent.open == snapshot.lines
@@ -616,19 +620,19 @@ impl State {
         }
         let complete = usize::try_from(end - snapshot.from).unwrap_or_default();
         let open = snapshot.lines.get(complete..).unwrap_or_default().to_vec();
-        self.operations.sent = Some(Sent { rest, end, open });
+        self.screens.get_mut(at)?.sent_output = Some(SentOutput { rest, end, open });
         Some(snapshot)
     }
 
     /// The snapshot, and the number after its last complete line.
-    fn output(&self, sent: Option<&Sent>) -> (OutputSnapshot, u64) {
-        let session = self.workspace.selected.as_deref();
+    fn output(&self, screen: &Screen, sent: Option<&SentOutput>) -> (OutputSnapshot, u64) {
+        let session = screen.selected.as_deref();
         let project = session
             .and_then(|session| self.workspace.session(session))
             .and_then(|entry| self.workspace.project(&entry.project));
         let of = || session.into_iter().flat_map(|id| self.operations.of(id));
         let shown = session
-            .and_then(|session| self.operations.shown.get(session))
+            .and_then(|session| screen.visit(session)?.run.as_deref())
             .and_then(|id| self.operations.entry(id))
             .or_else(|| of().next_back());
         let mut snapshot = OutputSnapshot {

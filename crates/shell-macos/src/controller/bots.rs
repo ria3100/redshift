@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The user's own bots, those of the selected project, and what they remember. A session gets a
+//! The user's own bots, those of the selected projects, and what they remember. A session gets a
 //! copy of the project's bot that the user agreed to, so what happens to its files afterwards
 //! changes nothing in it.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +24,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
 
-use super::mention::Asking;
+use super::screen::ScreenId;
 use super::{State, refresh_soon, tell_later, with};
 use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
 use crate::cocoa::{confirm, on_main};
@@ -40,16 +41,10 @@ use crate::work::spawn;
 pub(crate) struct Bots {
     /// The user's own.
     pub(crate) own: Vec<Found>,
-    /// The project that `found` is of.
-    project: Option<String>,
-    found: Vec<Found>,
+    /// Those of the projects that the screens show, by project.
+    found: HashMap<String, Vec<Found>>,
     /// Tells the latest reading from those before it.
     serial: u64,
-    pub(crate) sheet: Option<Sheet>,
-    pub(crate) saved: Option<BotSaved>,
-    pub(crate) memory: Option<Remembered>,
-    /// A message that waits until the user agreed to the bots it points at.
-    pub(super) asking: Option<Asking>,
 }
 
 impl Bots {
@@ -61,11 +56,8 @@ impl Bots {
     }
 
     pub(crate) fn of(&self, project: Option<&Project>) -> &[Found] {
-        if self.project.as_ref() == project.map(|project| &project.id) {
-            &self.found
-        } else {
-            &[]
-        }
+        let found = project.and_then(|project| self.found.get(&project.id));
+        found.map_or(&[], Vec::as_slice)
     }
 
     pub(crate) fn own(&self, folder: &str) -> Option<&Found> {
@@ -401,27 +393,37 @@ impl State {
         })
     }
 
+    /// The projects that the screens show, with their folders.
+    fn shown_projects(&self) -> HashMap<String, PathBuf> {
+        let selected = self.screens.iter().map(|screen| screen.selected.as_deref());
+        let projects = selected.filter_map(|selected| self.workspace.current_project(selected));
+        projects
+            .map(|project| (project.id.clone(), project.path.clone()))
+            .collect()
+    }
+
     /// Reads the bots when another project is selected.
     pub(super) fn follow_project(&mut self) {
-        let project = self.workspace.current_project().map(|project| &project.id);
-        if self.bots.project.as_ref() != project {
+        let shown = self.shown_projects();
+        let found = &self.bots.found;
+        if shown.len() != found.len() || shown.keys().any(|project| !found.contains_key(project)) {
             self.read_bots();
         }
     }
 
     pub(super) fn read_bots(&mut self) {
+        let shown = self.shown_projects();
         let bots = &mut self.bots;
         bots.serial += 1;
         let serial = bots.serial;
-        let project = self.workspace.current_project();
-        if bots.project.as_ref() != project.map(|project| &project.id) {
-            bots.project = project.map(|project| project.id.clone());
-            bots.found = Vec::new();
+        bots.found.retain(|project, _| shown.contains_key(project));
+        for project in shown.keys() {
+            bots.found.entry(project.clone()).or_default();
         }
-        let folder = project.map(|project| project.path.clone());
         spawn(move || {
             let own = bots::read_all(&Home::Own(profile::bots()));
-            let found = folder.map_or_else(Vec::new, |path| bots::read_all(&Home::Project(path)));
+            let read = |(project, path)| (project, bots::read_all(&Home::Project(path)));
+            let found = shown.into_iter().map(read).collect();
             on_main(move || {
                 with(|state| {
                     if state.bots.serial == serial {
@@ -434,25 +436,26 @@ impl State {
         });
     }
 
-    pub(super) fn perform_bot(&mut self, action: Action) {
+    pub(super) fn perform_bot(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::UseProjectBot { project, bot } => {
                 if let Some(home) = self.home(Some(&project)) {
                     read(home, bot.clone(), move |state, read| {
-                        state.use_bot(project, bot, read);
+                        state.use_bot(at, project, bot, read);
                     });
                 }
             }
             Action::EditBot { project, bot } => {
                 if let Some(home) = self.home(project.as_deref()) {
                     read(home, bot.clone(), move |state, read| {
-                        state.show_bot(BotSheetPurpose::Edit, project, bot, read);
+                        state.show_bot(at, BotSheetPurpose::Edit, project, bot, read);
                     });
                 }
             }
             Action::ShowBotFile { sheet, file } => {
                 let file = usize::try_from(file).unwrap_or_default();
-                if let Some(shown) = &mut self.bots.sheet
+                let screen = self.screens.get_mut(at);
+                if let Some(shown) = screen.and_then(|screen| screen.bot_sheet.as_mut())
                     && shown.id == sheet
                     && file < shown.read.files.len()
                 {
@@ -460,24 +463,28 @@ impl State {
                 }
             }
             Action::AgreeToBot { sheet } => {
-                let shown = self
-                    .bots
-                    .sheet
-                    .take_if(|shown| shown.id == sheet && shown.purpose != BotSheetPurpose::Edit);
+                let shown = self.screens.get_mut(at).and_then(|screen| {
+                    let agrees = |shown: &mut Sheet| {
+                        shown.id == sheet && shown.purpose != BotSheetPurpose::Edit
+                    };
+                    screen.bot_sheet.take_if(agrees)
+                });
                 if let Some(shown) = shown
                     && let Some(project) = shown.project.clone()
                 {
                     self.agree(&project, &shown.folder, &shown.read);
                     match shown.purpose {
-                        BotSheetPurpose::AgreeForSchedule => self.show_schedules(None),
-                        BotSheetPurpose::AgreeToAsk { .. } => self.go_on_asking(&shown.id),
-                        _ => self.begin_with(&project, &shown),
+                        BotSheetPurpose::AgreeForSchedule => self.show_schedules(at, None),
+                        BotSheetPurpose::AgreeToAsk { .. } => self.go_on_asking(at, &shown.id),
+                        _ => self.begin_with(at, &project, &shown),
                     }
                 }
             }
             Action::CloseBotSheet { sheet } => {
-                self.bots.sheet.take_if(|shown| shown.id == sheet);
-                self.give_up_asking(&sheet);
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.bot_sheet.take_if(|shown| shown.id == sheet);
+                }
+                self.give_up_asking(at, &sheet);
             }
             Action::SaveBot {
                 draft,
@@ -493,34 +500,49 @@ impl State {
                     symbol,
                     tint: tint_of(&color),
                 };
-                self.save_bot(draft, project, bot.zip(mark), Draft { name, body }, look);
+                self.save_bot(
+                    at,
+                    draft,
+                    project,
+                    bot.zip(mark),
+                    Draft { name, body },
+                    look,
+                );
             }
-            Action::ShowMemory { project, bot } => self.show_memory(project.as_deref(), &bot),
+            Action::ShowMemory { project, bot } => self.show_memory(at, project.as_deref(), &bot),
             Action::ShowSessionMemory { session, errand } => {
                 if let Some(memory) = self.memory_in(&session, errand.as_deref())
                     && let Some(bot) = self.bot_in(&session, errand.as_deref())
                 {
-                    show(memory, bot);
+                    show(at, memory, bot);
                 }
             }
-            Action::SaveMemory { sheet, pages } => self.save_memory(sheet, pages),
+            Action::SaveMemory { sheet, pages } => self.save_memory(at, sheet, pages),
             Action::CloseMemory { sheet } => {
-                self.bots.memory.take_if(|shown| shown.id == sheet);
+                if let Some(screen) = self.screens.get_mut(at) {
+                    screen.memory.take_if(|shown| shown.id == sheet);
+                }
             }
             _ => {}
         }
     }
 
     /// Shows the files of a project's bot.
-    pub(super) fn review(&mut self, project: String, folder: String, purpose: BotSheetPurpose) {
+    pub(super) fn review(
+        &mut self,
+        at: ScreenId,
+        project: String,
+        folder: String,
+        purpose: BotSheetPurpose,
+    ) {
         if let Some(home) = self.home(Some(&project)) {
             read(home, folder.clone(), move |state, read| {
-                state.show_bot(purpose, Some(project), folder, read);
+                state.show_bot(at, purpose, Some(project), folder, read);
             });
         }
     }
 
-    fn use_bot(&mut self, project: String, folder: String, read: Read) {
+    fn use_bot(&mut self, at: ScreenId, project: String, folder: String, read: Read) {
         let Some(entry) = self.workspace.project(&project) else {
             return;
         };
@@ -536,18 +558,19 @@ impl State {
                     read,
                     shown: 0,
                 };
-                self.begin_with(&project, &sheet);
+                self.begin_with(at, &project, &sheet);
                 return;
             }
             Some(_) => BotSheetPurpose::AgreeAgain,
             None => BotSheetPurpose::Agree,
         };
-        self.show_bot(purpose, Some(project), folder, read);
+        self.show_bot(at, purpose, Some(project), folder, read);
     }
 
     /// Returns the ID of the sheet.
     pub(super) fn show_bot(
         &mut self,
+        at: ScreenId,
         purpose: BotSheetPurpose,
         project: Option<String>,
         folder: String,
@@ -558,7 +581,7 @@ impl State {
             None => own_look(&self.workspace, &folder),
         };
         let id = new_id();
-        self.bots.sheet = Some(Sheet {
+        self.screens.get_mut(at)?.bot_sheet = Some(Sheet {
             id: id.clone(),
             purpose,
             look,
@@ -576,13 +599,14 @@ impl State {
         }
     }
 
-    fn begin_with(&mut self, project: &str, sheet: &Sheet) {
-        self.new_session(
+    fn begin_with(&mut self, at: ScreenId, project: &str, sheet: &Sheet) {
+        let new = self.new_session(
+            at,
             Some(project),
             Some(Worker::ProjectBot(sheet.copy())),
             Place::NewWorktree,
         );
-        if let Some(id) = self.workspace.selected.clone() {
+        if let Some(id) = new {
             let copied = self
                 .store
                 .save_bot_files(Whose::Session(&id), sheet.read.skill_files());
@@ -603,13 +627,16 @@ impl State {
 
     fn save_bot(
         &mut self,
+        at: ScreenId,
         draft: String,
         project: Option<String>,
         of: Option<(String, String)>,
         content: Draft,
         look: Look,
     ) {
-        self.bots.saved = None;
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.bot_saved = None;
+        }
         let Some(home) = self.home(project.as_deref()) else {
             return;
         };
@@ -632,11 +659,13 @@ impl State {
                         }
                         Err(problem) => Some(problem.text()),
                     };
-                    state.bots.saved = Some(BotSaved {
-                        id: new_id(),
-                        draft,
-                        problem,
-                    });
+                    if let Some(screen) = state.screens.get_mut(at) {
+                        screen.bot_saved = Some(BotSaved {
+                            id: new_id(),
+                            draft,
+                            problem,
+                        });
+                    }
                     state.read_bots();
                 });
                 refresh_soon();
@@ -798,7 +827,7 @@ impl State {
         });
     }
 
-    fn show_memory(&self, project: Option<&str>, folder: &str) {
+    fn show_memory(&self, at: ScreenId, project: Option<&str>, folder: &str) {
         let root = profile::bots();
         let (found, memory, look) = match project {
             Some(id) => {
@@ -822,12 +851,15 @@ impl State {
             .find_map(|found| Some(found.bot.as_ref().ok()?.name.as_str()))
             .unwrap_or(folder);
         if let Some(memory) = memory {
-            show(memory, snapshot::bot(folder, name, &look));
+            show(at, memory, snapshot::bot(folder, name, &look));
         }
     }
 
-    fn save_memory(&mut self, sheet: String, pages: Vec<MemoryPage>) {
-        let Some(shown) = self.bots.memory.as_mut().filter(|shown| shown.id == sheet) else {
+    fn save_memory(&mut self, at: ScreenId, sheet: String, pages: Vec<MemoryPage>) {
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        let Some(shown) = screen.memory.as_mut().filter(|shown| shown.id == sheet) else {
             return;
         };
         shown.problem = None;
@@ -844,14 +876,17 @@ impl State {
             })
             .collect();
         if edits.is_empty() {
-            self.bots.memory = None;
+            screen.memory = None;
             return;
         }
         spawn(move || {
             let saved = memory.save(&edits);
             on_main(move || {
                 with(|state| {
-                    let shown = &mut state.bots.memory;
+                    let Some(screen) = state.screens.get_mut(at) else {
+                        return;
+                    };
+                    let shown = &mut screen.memory;
                     match saved {
                         Ok(()) => {
                             shown.take_if(|shown| shown.id == sheet);
@@ -870,20 +905,22 @@ impl State {
 }
 
 /// Reads the memory and shows it.
-fn show(memory: Memory, bot: BotItem) {
+fn show(at: ScreenId, memory: Memory, bot: BotItem) {
     spawn(move || {
         let pages = memory.pages();
         on_main(move || {
             match pages {
                 Ok(pages) => {
                     with(|state| {
-                        state.bots.memory = Some(Remembered {
-                            id: new_id(),
-                            bot,
-                            memory,
-                            pages,
-                            problem: None,
-                        });
+                        if let Some(screen) = state.screens.get_mut(at) {
+                            screen.memory = Some(Remembered {
+                                id: new_id(),
+                                bot,
+                                memory,
+                                pages,
+                                problem: None,
+                            });
+                        }
                     });
                 }
                 Err(problem) => tell_later(tr!("memory-read-failed-title"), problem.text()),

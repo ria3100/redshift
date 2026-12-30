@@ -17,6 +17,7 @@ use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session};
 
 use super::mention::Then;
+use super::screen::ScreenId;
 use super::{ChangesScope, State, discard, now, refresh_soon, report_error, with, worktree_of};
 use crate::agent::Running;
 use crate::leftovers;
@@ -81,7 +82,7 @@ pub(crate) fn can_undo(session: &str) -> bool {
 }
 
 impl State {
-    pub(super) fn perform_rewind(&mut self, action: Action) {
+    pub(super) fn perform_rewind(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::BeginRedo { session, row } => {
                 self.begin_redo(&session, usize::try_from(row).unwrap_or_default());
@@ -104,7 +105,7 @@ impl State {
                 mentions,
             } => {
                 let said = self.said(&session, &text, mentions);
-                self.say_if_agreed(&session, said, Then::Redo);
+                self.say_if_agreed(at, &session, said, Then::Redo);
             }
             Action::BeginUndo { session } => self.begin_undo(&session),
             Action::Undo { session } => self.redo(&session, Said::default()),
@@ -475,7 +476,7 @@ impl State {
         live.unheard.clear();
         (live.began, live.ended, live.before) = (None, None, None);
         live.spent = Tally::default();
-        live.exchange.opened.rows.retain(|row| *row < record.at);
+        self.screens.cut(session, record.at);
         entry.queue.hold();
         if let Some(watch) = &mut entry.watch {
             watch.rewind();
@@ -504,8 +505,13 @@ impl State {
                 None
             }
         };
-        if matches!(self.changes.scope, ChangesScope::Turn { .. }) {
-            self.changes.scope = ChangesScope::Uncommitted;
+        for screen in self.screens.iter_mut() {
+            let changes = &mut screen.changes;
+            // The panel is about no session while it is closed.
+            let is_others = changes.session.as_deref().is_some_and(|of| of != session);
+            if !is_others && matches!(changes.scope, ChangesScope::Turn { .. }) {
+                changes.scope = ChangesScope::Uncommitted;
+            }
         }
         self.save_items(session);
         self.save_workspace();
@@ -530,9 +536,7 @@ impl State {
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.halfway = None;
         }
-        if self.workspace.selected.as_deref() == Some(session) {
-            self.read_changes();
-        }
+        self.read_changes_of(session);
     }
 
     /// Goes on with what waited for files to be read.

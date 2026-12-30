@@ -20,6 +20,7 @@ use objc2::MainThreadMarker;
 
 use super::bots::with_schedules;
 use super::operation::result;
+use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with, worktree_of};
 use crate::cocoa::{Choice, after, choose, confirm, on_main, tell};
 use crate::snapshot::activity_of;
@@ -78,9 +79,10 @@ impl State {
     }
 
     /// Whether a session of a schedule may be deleted with the others.
-    fn can_tidy(&self, session: &Session) -> bool {
+    pub(super) fn can_tidy(&self, session: &Session) -> bool {
         self.workspace
             .can_be_tidied(session, activity_of(&self.lives, &session.id))
+            && !self.screens.is_shown(&session.id)
             && self.is_at_rest(&session.id)
     }
 
@@ -90,11 +92,11 @@ impl State {
             live.preparing.is_none()
                 && live.redo.is_none()
                 && !live.judges
-                && !live.drafting
                 && live.attachments.is_empty()
                 && live.attaching == 0
                 && live.unheard.is_empty()
-        }) && !self.operations.of(id).any(|entry| entry.run.is_active())
+        }) && !self.screens.is_drafted(id)
+            && !self.operations.of(id).any(|entry| entry.run.is_active())
             && !self.is_removing(id)
     }
 
@@ -306,7 +308,7 @@ fn go_on(id: &str) {
         let removal = state.removal(id)?;
         removal.goes_on = false;
         removal.cleanup = Some(run.clone());
-        let is_seen = state.workspace.selected.as_ref() == Some(&session);
+        let is_seen = state.screens.selected(ScreenId::WINDOW) == Some(&*session);
         Some(Some((run, is_seen)))
     });
     refresh_soon();
@@ -559,6 +561,7 @@ fn drop_project(project: &str) {
             if let Some(folder) = folder.clone() {
                 crate::rewind::release(folder, session.clone(), true);
             }
+            state.screens.forget(&session, None);
             state.forget(&session);
         }
         state.drop_schedules(|schedule| schedule.plan.project == project);
@@ -582,7 +585,7 @@ fn drop_session(session: &str, discard: bool) {
             ),
             None => return,
         };
-        state.workspace.remove_session(session);
+        state.remove_session(session);
         state.forget(session);
         if let Some(project) = project.clone() {
             crate::rewind::release(project, session.to_owned(), true);

@@ -108,13 +108,16 @@ impl State {
         )
     }
 
-    /// Asks the selected session's agent, unless it was asked in the last `age` seconds.
+    /// Asks the agents of the selected sessions, unless they were asked in the last `age` seconds.
     pub(super) fn look_at_usage(&mut self, age: i64) {
-        let selected = self.workspace.selected.as_deref();
-        let Some(entry) = selected.and_then(|id| self.workspace.session(id)) else {
-            return;
-        };
-        let id = entry.agent.clone();
+        for selected in self.screens.all_selected() {
+            if let Some(entry) = self.workspace.session(&selected) {
+                self.ask_for_usage(entry.agent.clone(), age);
+            }
+        }
+    }
+
+    fn ask_for_usage(&mut self, id: AgentId, age: i64) {
         let found = self.agents.found(&id);
         let Some(agent) = redshift_agent::agent(&id).filter(|agent| {
             agent.tells_usage()

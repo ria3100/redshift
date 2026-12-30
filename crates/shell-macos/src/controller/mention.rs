@@ -11,6 +11,7 @@ use redshift_core::schedule::BotRef;
 use redshift_core::workspace::Look;
 
 use super::bots::{look_of, own_look, tint_of};
+use super::screen::ScreenId;
 use super::{State, When, refresh_soon, tell_later, with};
 use crate::bots::{self, Head, Home, Problem, Read};
 use crate::cocoa::on_main;
@@ -76,7 +77,7 @@ impl State {
 
     /// Has the user agree to the project's bots in the message first, as far as they did not or the
     /// bots have changed since.
-    pub(super) fn say_if_agreed(&mut self, session: &str, said: Said, then: Then) {
+    pub(super) fn say_if_agreed(&mut self, at: ScreenId, session: &str, said: Said, then: Then) {
         let mut bots: Vec<String> = Vec::new();
         for mention in &said.mentions {
             if let BotRef::Project(folder) = &mention.helper.bot
@@ -103,7 +104,7 @@ impl State {
             });
             let read = read.collect();
             on_main(move || {
-                with(|state| state.check_agreed(session, said, then, read));
+                with(|state| state.check_agreed(at, session, said, then, read));
                 refresh_soon();
             });
         });
@@ -111,6 +112,7 @@ impl State {
 
     fn check_agreed(
         &mut self,
+        at: ScreenId,
         session: String,
         said: Said,
         then: Then,
@@ -126,7 +128,7 @@ impl State {
                 Ok(read) => read,
                 Err(problem) => {
                     tell_later(tr!("bots-read-failed-title"), problem.text());
-                    self.give_back(session, said, then);
+                    self.give_back(at, session, said, then);
                     return;
                 }
             };
@@ -138,16 +140,19 @@ impl State {
                 again: agreed.is_some(),
             };
             let project = project.id.clone();
-            if let Some(before) = self.bots.asking.take() {
-                self.give_back(before.session, before.said, before.then);
+            let before = self.screens.get_mut(at);
+            if let Some(before) = before.and_then(|screen| screen.asking.take()) {
+                self.give_back(at, before.session, before.said, before.then);
             }
-            let sheet = self.show_bot(purpose, Some(project), bot, read);
-            self.bots.asking = sheet.map(|sheet| Asking {
-                session,
-                said,
-                then,
-                sheet,
-            });
+            let sheet = self.show_bot(at, purpose, Some(project), bot, read);
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.asking = sheet.map(|sheet| Asking {
+                    session,
+                    said,
+                    then,
+                    sheet,
+                });
+            }
             return;
         }
         self.say_or_redo(&session, said, then);
@@ -162,25 +167,30 @@ impl State {
     }
 
     /// The user agreed to what the sheet had. Another bot may be left.
-    pub(super) fn go_on_asking(&mut self, sheet: &str) {
-        let asking = self.bots.asking.take_if(|asking| asking.sheet == sheet);
-        if let Some(asking) = asking {
-            self.say_if_agreed(&asking.session, asking.said, asking.then);
+    pub(super) fn go_on_asking(&mut self, at: ScreenId, sheet: &str) {
+        if let Some(asking) = self.take_asking(at, sheet) {
+            self.say_if_agreed(at, &asking.session, asking.said, asking.then);
         }
     }
 
     /// The user closed the sheet.
-    pub(super) fn give_up_asking(&mut self, sheet: &str) {
-        let asking = self.bots.asking.take_if(|asking| asking.sheet == sheet);
-        if let Some(asking) = asking {
-            self.give_back(asking.session, asking.said, asking.then);
+    pub(super) fn give_up_asking(&mut self, at: ScreenId, sheet: &str) {
+        if let Some(asking) = self.take_asking(at, sheet) {
+            self.give_back(at, asking.session, asking.said, asking.then);
         }
     }
 
+    fn take_asking(&mut self, at: ScreenId, sheet: &str) -> Option<Asking> {
+        let asking = &mut self.screens.get_mut(at)?.asking;
+        asking.take_if(|asking| asking.sheet == sheet)
+    }
+
     /// Puts a message that is not sent back into its field, which still has one to start over with.
-    fn give_back(&mut self, session: String, said: Said, then: Then) {
-        if matches!(then, Then::Say(_)) {
-            self.insert(Insertion {
+    fn give_back(&mut self, at: ScreenId, session: String, said: Said, then: Then) {
+        if matches!(then, Then::Say(_))
+            && let Some(screen) = self.screens.get_mut(at)
+        {
+            screen.insertion = Some(Insertion {
                 id: new_id(),
                 session,
                 text: said.text,

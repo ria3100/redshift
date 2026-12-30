@@ -37,6 +37,7 @@ use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::delegation::can_have_workers;
 use crate::controller::rewind::{Purpose, Redo};
+use crate::controller::screen::Screen;
 use crate::controller::watch::{View, Watching};
 use crate::exchange::{Exchange, Opened};
 use crate::publish::{self, Publish};
@@ -46,7 +47,7 @@ use crate::swift_ui::contract::{
     BotItem, BotMention, BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot,
     ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionList,
     DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem,
-    GivenFile, GivenItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem, Panels,
+    GivenFile, GivenItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem,
     PointedBot, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile,
     RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
     SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
@@ -72,13 +73,15 @@ pub(crate) type Branches = HashMap<PathBuf, String>;
 
 pub(crate) fn sidebar(
     workspace: &Workspace,
+    screen: &Screen,
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
     now: i64,
     is_at_rest: impl Fn(&str) -> bool,
 ) -> SidebarSnapshot {
-    let project = workspace.current_project();
+    let selected = screen.selected.as_deref();
+    let project = workspace.current_project(selected);
     let found = bots.of(project);
     // The project's bot takes the place of the user's own with the same name.
     let is_hidden = |own: &FoundBot| {
@@ -140,7 +143,13 @@ pub(crate) fn sidebar(
         }
     };
     let project_item = |project: &Project| {
-        let listed = workspace.listed(project, now, |id| activity_of(lives, id), &is_at_rest);
+        let listed = workspace.listed(
+            project,
+            selected,
+            now,
+            |id| activity_of(lives, id),
+            &is_at_rest,
+        );
         let items = |sessions: Vec<&Session>| sessions.into_iter().map(session_item).collect();
         ProjectItem {
             id: project.id.clone(),
@@ -158,8 +167,8 @@ pub(crate) fn sidebar(
     SidebarSnapshot {
         bots: of_project.chain(own).collect(),
         project: project.map(|project| project.id.clone()),
-        bot_sheet: bots.sheet.as_ref().map(Sheet::item),
-        bot_saved: bots.saved.clone(),
+        bot_sheet: screen.bot_sheet.as_ref().map(Sheet::item),
+        bot_saved: screen.bot_saved.clone(),
         place: SidebarPlace::Sessions,
         schedule_trouble: false,
         schedules: None,
@@ -170,18 +179,19 @@ pub(crate) fn sidebar(
             .iter()
             .map(|session| session.id.clone())
             .collect(),
-        selected: workspace.selected.clone(),
+        selected: screen.selected.clone(),
     }
 }
 
-pub(crate) fn settings(agents: &Agents) -> SettingsSnapshot {
+/// `guides` is the agent whose commands are shown.
+pub(crate) fn settings(agents: &Agents, guides: Option<&AgentId>) -> SettingsSnapshot {
     SettingsSnapshot {
         agents: agent_items(agents),
         default_agent: agents.first().into(),
         auto_push: agents.settings.auto_push,
         auto_resume: agents.settings.auto_resume,
         clears_worktrees: !agents.settings.keep_worktrees,
-        guides: agents.guides.clone().map(String::from),
+        guides: guides.cloned().map(String::from),
         delegation: delegation(agents.settings.delegation),
         worker_models: worker_models(agents),
     }
@@ -269,18 +279,19 @@ pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activ
 /// The chat with all of its rows (`keep` is 0).
 pub(crate) fn chat(
     workspace: &Workspace,
+    screen: &Screen,
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
     agents: &Agents,
     watching: &Watching,
-    panels: Panels,
 ) -> ChatSnapshot {
-    let session = workspace
+    let session = screen
         .selected
         .as_deref()
         .and_then(|id| workspace.session(id));
     let live = session.and_then(|session| lives.get(&session.id));
+    let visit = session.and_then(|session| screen.visit(&session.id));
     let others_waiting = workspace
         .attention(|id| activity_of(lives, id))
         .iter()
@@ -298,7 +309,8 @@ pub(crate) fn chat(
         rows: live.map_or_else(Vec::new, |live| {
             let folder = session.and_then(|session| workspace.path_of(session));
             let agent = session.map(|session| &session.agent);
-            let mut rows = rows(&live.exchange, folder, agent);
+            let opened = visit.and_then(|visit| visit.opened(None));
+            let mut rows = rows(&live.exchange, opened, folder, agent);
             if let Some(turn) = live.turn_before_more().map(count) {
                 rows.retain(|row| !matches!(row, ChatRow::TurnEnd { id, .. } if *id == turn));
             }
@@ -325,7 +337,7 @@ pub(crate) fn chat(
         attachments: live.map_or_else(Vec::new, |live| {
             live.attachments.iter().map(attachment).collect()
         }),
-        completion: live.and_then(|live| live.completion.clone()),
+        completion: visit.and_then(|visit| visit.completion.clone()),
         queue: session.map_or_else(Vec::new, |session| {
             session.queue.items().iter().map(queued).collect()
         }),
@@ -348,8 +360,8 @@ pub(crate) fn chat(
         } else {
             SessionProgress::Agent
         },
-        panels,
-        memory: bots.memory.as_ref().map(Remembered::item),
+        panels: screen.panels(),
+        memory: screen.memory.as_ref().map(Remembered::item),
         commands: None,
         insertion: None,
         redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
@@ -815,13 +827,15 @@ fn publish_item(publish: &Publish) -> Option<PublishItem> {
 /// A conversation, which `agent` is one of the parties of.
 pub(crate) fn rows(
     exchange: &Exchange,
+    opened: Option<&Opened>,
     folder: Option<&Path>,
     agent: Option<&AgentId>,
 ) -> Vec<ChatRow> {
+    let closed = Opened::default();
+    let opened = opened.unwrap_or(&closed);
     let rows = exchange.timeline.rows();
     let rows = rows.iter();
-    rows.map(|item| row(item, folder, &exchange.opened, agent))
-        .collect()
+    rows.map(|item| row(item, folder, opened, agent)).collect()
 }
 
 pub(crate) fn errand(errand: &Errand) -> ErrandItem {

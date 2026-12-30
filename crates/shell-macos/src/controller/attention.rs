@@ -11,6 +11,7 @@ use redshift_core::workspace::{Activity, Session};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
 
+use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with};
 use crate::cocoa::{after, ask_time, time_offset};
 use crate::snapshot::activity_of;
@@ -136,9 +137,12 @@ impl State {
 
     /// Ends the snoozes that are over, and waits for the next.
     pub(super) fn end_snoozes(&mut self) {
-        let selected = self.workspace.selected.clone();
-        let seen = selected.filter(|session| self.sees(session));
-        if self.workspace.wake(now(), seen.as_deref()) {
+        let seen = if crate::app::is_in_view() {
+            self.screens.all_selected()
+        } else {
+            Vec::new()
+        };
+        if self.workspace.wake(now(), &seen) {
             self.save_workspace();
         }
         self.await_snooze();
@@ -162,26 +166,28 @@ impl State {
         });
     }
 
-    /// The user has the session before their eyes.
+    /// The user has the session before their eyes, on whichever screen.
     pub(super) fn sees(&self, session: &str) -> bool {
-        self.workspace.selected.as_deref() == Some(session) && crate::app::is_in_view()
+        self.screens.is_shown(session) && crate::app::is_in_view()
     }
 
-    /// Nothing in the selected session is new once the user sees it.
+    /// Nothing in a selected session is new once the user sees it.
     pub(super) fn settle_selected(&mut self) {
-        if let Some(selected) = self.workspace.selected.clone()
-            && self.sees(&selected)
-        {
-            self.workspace.select(&selected);
+        for selected in self.screens.all_selected() {
+            if self.sees(&selected)
+                && let Some(session) = self.workspace.session_mut(&selected)
+            {
+                session.settle();
+            }
         }
     }
 
-    /// The next session after the selected one that wants attention.
-    pub(super) fn next_waiting(&self) -> Option<String> {
+    /// The next session after the one selected on the screen that wants attention.
+    pub(super) fn next_waiting(&self, at: ScreenId) -> Option<String> {
         let found = self
             .workspace
             .attention(|session| activity_of(&self.lives, session));
-        let selected = self.workspace.selected.as_deref();
+        let selected = self.screens.selected(at);
         let is_selected = |session: &&Session| Some(session.id.as_str()) == selected;
         let start = found.iter().position(is_selected).map_or(0, |at| at + 1);
         let (before, after) = found.split_at(start);

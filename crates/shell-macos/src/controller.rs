@@ -21,6 +21,7 @@ pub(crate) mod operation;
 mod removal;
 pub(crate) mod rewind;
 pub(crate) mod schedule;
+pub(crate) mod screen;
 mod usage;
 pub(crate) mod watch;
 
@@ -42,7 +43,6 @@ use redshift_agent::{
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
 use redshift_core::delegation::{Next, Request};
-use redshift_core::detail::Detail;
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
 use redshift_core::id::new_id;
@@ -55,7 +55,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, Comment, Look, Mode, Outcome, Place, Session, Side, Tint, Worker, Workspace,
+    Activity, Comment, Look, Mode, Outcome, Place, Project, Session, Side, Tint, Worker, Workspace,
     Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
@@ -69,23 +69,24 @@ use self::operation::Operations;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
+use self::screen::{Screen, ScreenId, Screens};
 use self::usage::Allowances;
 use self::watch::Watching;
 use crate::agent::{Heard, Prompt, Running, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
-use crate::changes::{Changes, Compare, Loaded};
+use crate::changes::{Compare, Loaded};
 use crate::cocoa::{after, on_main, tell};
-use crate::exchange::{Exchange, Taken};
+use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading, Step};
 use crate::snapshot::{self, Branches};
 use crate::swift_ui::contract::{
-    ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, CompletionList,
-    Decision, ErrandsSnapshot, LineSide, Panels, QuestionAnswer, SessionProgress, SettingsSnapshot,
-    SidePanel, SidebarPlace, SidebarSnapshot, SnoozeUntil,
+    ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing, Decision,
+    ErrandsSnapshot, LineSide, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel,
+    SidebarPlace, SidebarSnapshot, SnoozeUntil,
 };
 use crate::swift_ui::{
     Action, SwiftView, make_changes_view, make_chat_view, make_errands_view, make_output_view,
@@ -104,10 +105,6 @@ const PULL_INTERVAL: f64 = 30.0;
 const MAX_CHECKS: usize = 20;
 
 /// What a session has while the app runs.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each is a condition of its own"
-)]
 #[derive(Default)]
 pub(crate) struct Live {
     pub(crate) exchange: Exchange,
@@ -139,11 +136,6 @@ pub(crate) struct Live {
     attaching: usize,
     /// Said by the user while files were being read; sent with them.
     held: Vec<(Said, When)>,
-    pub(crate) completion: Option<CompletionList>,
-    /// What is typed now; `completion` may still be of something before.
-    completing: Option<Completing>,
-    /// The files that can be named, read each time the user begins to name one.
-    files: Vec<String>,
     /// The tree of the session's folder before the request.
     before: Option<String>,
     pub(crate) publish: Publish,
@@ -153,8 +145,6 @@ pub(crate) struct Live {
     judges: bool,
     /// Counts what changes the session, to tell whether something read is still so.
     stirs: u64,
-    /// The user has begun a message.
-    drafting: bool,
     /// Counts how often the conversation was cut, as positions in it then mean something else.
     epoch: u64,
     /// The message that begins the turn, and what it comes after, until the folder is ready.
@@ -290,16 +280,7 @@ struct State {
     commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
     agents: Agents,
     next_serial: u64,
-    sidebar_shown: bool,
-    /// What is open at the right.
-    panel: Option<SidePanel>,
-    place: SidebarPlace,
     bots: Bots,
-    changes: Changes,
-    /// The changes panel does not show what there is.
-    changes_differ: bool,
-    /// The session that was selected when the way to GitHub was last looked at.
-    publish_of: Option<String>,
     /// Sessions with a notification that macOS may still show.
     notified: HashSet<String>,
     /// The end of the next snooze is being waited for.
@@ -314,11 +295,11 @@ struct State {
     /// When worktrees were last looked for that can be deleted, in seconds since 1970.
     cleared_at: Option<i64>,
     scheduling: Scheduling,
-    screens: Option<Screens>,
-    settings: Option<SettingsScreen>,
+    screens: Screens,
 }
 
-struct Screens {
+/// The parts of a screen, and what they show.
+struct Views {
     sidebar: SwiftView,
     chat: SwiftView,
     changes: SwiftView,
@@ -331,7 +312,7 @@ struct Screens {
 }
 
 /// The settings, once they were opened.
-struct SettingsScreen {
+struct SettingsView {
     view: SwiftView,
     sent: SettingsSnapshot,
 }
@@ -398,38 +379,10 @@ pub(crate) fn load() {
         report_error("save the workspace", store.save_workspace(&workspace));
     }
     let scheduling = Scheduling::load(&store, &mut workspace);
-    let mut state = State {
-        store,
-        workspace,
-        lives: HashMap::new(),
-        branches: Branches::new(),
-        commands: HashMap::new(),
-        agents,
-        next_serial: 0,
-        sidebar_shown: true,
-        panel: None,
-        place: SidebarPlace::Sessions,
-        bots: Bots::new(read_all(&home)),
-        changes: Changes::default(),
-        changes_differ: false,
-        publish_of: None,
-        notified: HashSet::new(),
-        awaits_snooze: false,
-        watching: Watching::default(),
-        allowances: Allowances::default(),
-        clock: 0,
-        operations: Operations::default(),
-        removals: Vec::new(),
-        clearing: None,
-        cleared_at: None,
-        scheduling,
-        screens: None,
-        settings: None,
-    };
+    let bots = Bots::new(read_all(&home));
+    let mut state = State::new(store, workspace, agents, bots, scheduling);
     state.end_snoozes();
-    if let Some(selected) = state.workspace.selected.clone() {
-        state.open(&selected);
-    }
+    state.open_selected();
     state.read_branches();
     state.read_bots();
     state.check_agents();
@@ -442,19 +395,15 @@ pub(crate) fn load() {
     clearing::start();
 }
 
-/// Keeps looking at the selected session's pull request while it is open and the app is in front.
+/// Keeps looking at the pull requests of the selected sessions while they are open and the app is in front.
 fn watch_pull() {
     after(PULL_INTERVAL, || {
         if app_is_active() {
             with(|state| {
-                if let Some(selected) = state.workspace.selected.clone()
-                    && state
-                        .lives
-                        .get(&selected)
-                        .and_then(|live| live.publish.pull.as_ref())
-                        .is_some_and(publish::Pull::is_open)
-                {
-                    state.read_publish(&selected);
+                for selected in state.screens.all_selected() {
+                    if state.pull_of(&selected).is_some_and(publish::Pull::is_open) {
+                        state.read_publish(&selected);
+                    }
                 }
             });
         }
@@ -512,13 +461,14 @@ pub(crate) struct Columns {
 /// Makes the screens; the caller puts them into the window.
 pub(crate) fn make_screens() -> Option<Columns> {
     with(|state| {
-        let sent_sidebar = state.sidebar();
-        let sent_chat = state.chat();
+        let screen = state.screens.get(ScreenId::WINDOW)?;
+        let sent_sidebar = state.sidebar(screen);
+        let sent_chat = state.chat(screen);
         let sidebar = make_sidebar_view(&sent_sidebar, perform)?;
         let chat = make_chat_view(&sent_chat, perform)?;
-        let changes = make_changes_view(&state.changes(), perform)?;
-        let output = make_output_view(&state.first_output(), perform)?;
-        let sent_errands = state.errands_shown();
+        let changes = make_changes_view(&state.changes(screen), perform)?;
+        let output = make_output_view(&state.first_output(screen), perform)?;
+        let sent_errands = state.errands_shown(screen);
         let errands = make_errands_view(&sent_errands, perform)?;
         let views = Columns {
             sidebar: sidebar.view.clone(),
@@ -529,7 +479,7 @@ pub(crate) fn make_screens() -> Option<Columns> {
                 (SidePanel::Errand, errands.view.clone()),
             ],
         };
-        state.screens = Some(Screens {
+        state.screens.get_mut(ScreenId::WINDOW)?.views = Some(Views {
             sidebar,
             chat,
             changes,
@@ -547,10 +497,11 @@ pub(crate) fn make_screens() -> Option<Columns> {
 /// Makes the content of the settings window.
 pub(crate) fn make_settings() -> Option<Retained<NSView>> {
     with(|state| {
-        let sent = snapshot::settings(&state.agents);
+        let screen = state.screens.get_mut(ScreenId::WINDOW)?;
+        let sent = snapshot::settings(&state.agents, screen.guides.as_ref());
         let view = make_settings_view(&sent, perform)?;
         let content = view.view.clone();
-        state.settings = Some(SettingsScreen { view, sent });
+        screen.settings = Some(SettingsView { view, sent });
         Some(content)
     })
     .flatten()
@@ -571,13 +522,15 @@ pub(crate) fn activated() {
         state.end_snoozes();
         state.settle_selected();
         state.read_branches();
-        state.read_changes();
+        state.read_all_changes();
         state.read_bots();
         state.check_agents_to_set_up();
         state.look_at_usage(usage::STALE);
         state.look_at_schedules();
-        if let Some(selected) = state.workspace.selected.clone() {
-            state.publish_of = Some(selected.clone());
+        for screen in state.screens.iter_mut() {
+            screen.publish_of.clone_from(&screen.selected);
+        }
+        for selected in state.screens.all_selected() {
             state.read_publish(&selected);
         }
         state.refresh();
@@ -586,20 +539,29 @@ pub(crate) fn activated() {
 
 pub(crate) fn set_sidebar_shown(shown: bool) {
     with(|state| {
-        state.sidebar_shown = shown;
+        if let Some(screen) = state.screens.get_mut(ScreenId::WINDOW) {
+            screen.sidebar_shown = shown;
+        }
         state.refresh();
     });
 }
 
 pub(crate) fn shows_schedules() -> bool {
-    with(|state| state.place == SidebarPlace::Schedules).unwrap_or_default()
+    with(|state| {
+        let screen = state.screens.get(ScreenId::WINDOW);
+        screen.is_some_and(|screen| screen.place == SidebarPlace::Schedules)
+    })
+    .unwrap_or_default()
 }
 
 pub(crate) fn set_panel(panel: Option<SidePanel>) {
     with(|state| {
-        state.panel = panel;
-        state.read_changes();
-        state.show_output();
+        if let Some(screen) = state.screens.get_mut(ScreenId::WINDOW) {
+            screen.panel = panel;
+            // The output is sent as if the screen had none.
+            screen.sent_output = None;
+        }
+        state.read_changes(ScreenId::WINDOW);
         state.refresh();
     });
 }
@@ -659,7 +621,7 @@ pub(crate) fn shut_down() {
 }
 
 pub(crate) fn selected_session() -> Option<String> {
-    with(|state| state.workspace.selected.clone()).flatten()
+    with(|state| Some(state.screens.selected(ScreenId::WINDOW)?.to_owned())).flatten()
 }
 
 pub(crate) fn has_projects() -> bool {
@@ -703,27 +665,28 @@ pub(crate) fn can_take(session: &str, step: Step) -> bool {
 
 /// Whether a session other than the selected one waits for the user.
 pub(crate) fn others_wait() -> bool {
-    with(|state| state.next_waiting().is_some()).unwrap_or_default()
+    with(|state| state.next_waiting(ScreenId::WINDOW).is_some()).unwrap_or_default()
 }
 
-/// Runs an action from a screen or a menu.
+/// Runs an action from the window or a menu.
 pub(crate) fn perform(action: Action) {
+    let at = ScreenId::WINDOW;
     match action {
         action @ (Action::RunOperation { .. }
         | Action::RunAgain { .. }
         | Action::OpenAddress { .. }
-        | Action::ToggleOutput) => operation::perform(action),
+        | Action::ToggleOutput) => operation::perform(at, action),
         Action::AddProject => {
             if let Some(folder) = choose_folder() {
                 with(|state| {
                     let project = state.workspace.add_project(&folder);
-                    state.new_session(Some(&project), None, Place::NewWorktree);
+                    state.new_session(at, Some(&project), None, Place::NewWorktree);
                 });
             }
         }
         Action::ChooseFiles { session } => {
             let paths = choose_files();
-            with(|state| state.perform(Action::Attach { session, paths }));
+            with(|state| state.perform(at, Action::Attach { session, paths }));
         }
         Action::RemoveProject { project } => removal::remove_project(&project),
         Action::DeleteSession { session } => removal::delete_session(&session),
@@ -737,7 +700,7 @@ pub(crate) fn perform(action: Action) {
         | Action::DeleteSchedule { .. }
         | Action::TidySchedule { .. }
         | Action::ReviewScheduledBot { .. }) => {
-            schedule::perform(action);
+            schedule::perform(at, action);
         }
         Action::DeleteBot { project, bot } => bots::delete(project.as_deref(), &bot),
         Action::RevealBot { project, bot } => bots::reveal(project.as_deref(), &bot),
@@ -765,26 +728,30 @@ pub(crate) fn perform(action: Action) {
         Action::ToggleSidebar => crate::app::toggle_sidebar(),
         Action::OpenSettings { agent } => {
             with(|state| {
-                state.agents.guides = agent.map(AgentId::from);
+                if let Some(screen) = state.screens.get_mut(at) {
+                    screen.guides = agent.map(AgentId::from);
+                }
                 state.check_agents();
             });
             crate::app::show_settings();
         }
         Action::ToggleChanges => crate::app::toggle_changes(),
         action @ Action::ShowErrand { .. } => {
-            with(|state| state.perform_errand(action));
+            with(|state| state.perform_errand(at, action));
             crate::app::show_errand();
         }
         Action::CloseErrand => crate::app::close_errand(),
         Action::ShowChanges { scope } => {
             with(|state| {
-                state.changes.scope = scope;
-                state.changes.clear(None, ChangesState::Loading);
+                if let Some(screen) = state.screens.get_mut(at) {
+                    screen.changes.scope = scope;
+                    screen.changes.clear(None, ChangesState::Loading);
+                }
             });
             crate::app::show_changes();
         }
         other => {
-            with(|state| state.perform(other));
+            with(|state| state.perform(at, other));
         }
     }
     with(|state| {
@@ -871,6 +838,36 @@ fn go_on_soon(session: &str) {
 }
 
 impl State {
+    fn new(
+        store: Store,
+        workspace: Workspace,
+        agents: Agents,
+        bots: Bots,
+        scheduling: Scheduling,
+    ) -> Self {
+        Self {
+            store,
+            screens: Screens::new(workspace.selected.clone()),
+            workspace,
+            lives: HashMap::new(),
+            branches: Branches::new(),
+            commands: HashMap::new(),
+            agents,
+            next_serial: 0,
+            bots,
+            notified: HashSet::new(),
+            awaits_snooze: false,
+            watching: Watching::default(),
+            allowances: Allowances::default(),
+            clock: 0,
+            operations: Operations::default(),
+            removals: Vec::new(),
+            clearing: None,
+            cleared_at: None,
+            scheduling,
+        }
+    }
+
     /// How the session's agent is to work.
     fn set_up(&mut self, action: Action) {
         match action {
@@ -895,7 +892,7 @@ impl State {
     }
 
     /// What the user looks at or answers in a conversation.
-    fn attend(&mut self, action: Action) {
+    fn attend(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::OpenWork {
                 session,
@@ -905,9 +902,9 @@ impl State {
             } => {
                 let row = usize::try_from(row).unwrap_or_default();
                 let talk = self.talk_of(&session, errand);
-                self.open_work(&session, talk.as_deref(), row, on);
+                self.open_work(at, &session, talk.as_deref(), row, on);
             }
-            action @ Action::ShowGiven { .. } => self.perform_errand(action),
+            action @ Action::ShowGiven { .. } => self.perform_errand(at, action),
             Action::ShowResult {
                 session,
                 errand,
@@ -915,11 +912,14 @@ impl State {
                 full,
             } => {
                 let talk = self.talk_of(&session, errand);
-                if let Some(exchange) = self.exchange_mut(&session, talk.as_deref()) {
+                if self.exchange_mut(&session, talk.as_deref()).is_some()
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
+                    let opened = screen.visit_mut(&session).opened_mut(talk.as_deref());
                     if full {
-                        exchange.opened.full.insert(tool);
+                        opened.full.insert(tool);
                     } else {
-                        exchange.opened.full.remove(&tool);
+                        opened.full.remove(&tool);
                     }
                 }
             }
@@ -941,21 +941,27 @@ impl State {
         }
     }
 
-    fn perform(&mut self, action: Action) {
+    /// `at` is the screen that the action is from.
+    fn perform(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::SetExpanded { project, on } => {
                 if let Some(project) = self.workspace.project_mut(&project) {
                     project.expanded = on;
                 }
             }
-            Action::SelectSession { session } => self.select(&session),
+            Action::SelectSession { session } => self.select(at, &session),
             Action::NewSession {
                 project,
                 bot,
                 in_folder,
             } => {
                 let bot = bot.filter(|bot| self.bots.own(bot).is_some());
-                self.new_session(project.as_deref(), bot.map(Worker::Bot), place(in_folder));
+                self.new_session(
+                    at,
+                    project.as_deref(),
+                    bot.map(Worker::Bot),
+                    place(in_folder),
+                );
             }
             action @ (Action::UseProjectBot { .. }
             | Action::ShowBotFile { .. }
@@ -966,12 +972,12 @@ impl State {
             | Action::ShowMemory { .. }
             | Action::ShowSessionMemory { .. }
             | Action::SaveMemory { .. }
-            | Action::CloseMemory { .. }) => self.perform_bot(action),
+            | Action::CloseMemory { .. }) => self.perform_bot(at, action),
             Action::Stop { session } => self.stop(&session),
             action @ (Action::OpenWork { .. }
             | Action::ShowResult { .. }
             | Action::ShowGiven { .. }
-            | Action::Decide { .. }) => self.attend(action),
+            | Action::Decide { .. }) => self.attend(at, action),
             action @ (Action::Complete { .. }
             | Action::Attach { .. }
             | Action::AttachImage { .. }
@@ -982,7 +988,7 @@ impl State {
             | Action::SendQueued { .. }
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
-            | Action::ResumeQueue { .. }) => self.compose(action),
+            | Action::ResumeQueue { .. }) => self.compose(at, action),
             action @ (Action::SetAgent { .. }
             | Action::CheckAgent { .. }
             | Action::SetDefaultAgent { .. }
@@ -1002,32 +1008,32 @@ impl State {
             | Action::StopWorker { .. }
             | Action::ContinueRequest { .. }) => self.perform_delegation(action),
             Action::NextWaiting => {
-                if let Some(next) = self.next_waiting() {
-                    self.select(&next);
+                if let Some(next) = self.next_waiting(at) {
+                    self.select(at, &next);
                 }
             }
             action @ (Action::SetWatch { .. }
             | Action::ResumeWatch { .. }
             | Action::SetAutoPush { .. }
             | Action::DeclineWatch { .. }
-            | Action::SetDrafting { .. }) => self.perform_watch(action),
+            | Action::SetDrafting { .. }) => self.perform_watch(at, action),
             action @ (Action::CloseSchedule { .. }
             | Action::SaveSchedule { .. }
             | Action::SetScheduleOn { .. }
-            | Action::RunSchedule { .. }) => self.perform_schedule(action),
+            | Action::RunSchedule { .. }) => self.perform_schedule(at, action),
             action @ (Action::BeginRedo { .. }
             | Action::SetRedoFiles { .. }
             | Action::CancelRedo { .. }
             | Action::Redo { .. }
             | Action::BeginUndo { .. }
             | Action::Undo { .. }
-            | Action::KeepUnfinished { .. }) => self.perform_rewind(action),
-            other => self.edit(other),
+            | Action::KeepUnfinished { .. }) => self.perform_rewind(at, action),
+            other => self.edit(at, other),
         }
     }
 
     /// Changes what a project or a session keeps for later.
-    fn edit(&mut self, action: Action) {
+    fn edit(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::Commit { session } => self.ask(&session, &tr!("publish-ask-commit")),
             Action::CreatePull { session } => self.ask_for_pull(&session),
@@ -1071,7 +1077,9 @@ impl State {
                     LineSide::Old => Side::Old,
                     LineSide::New => Side::New,
                 };
-                let excerpt = self.changes.excerpt(&path, side, first, last);
+                let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
+                    screen.changes.excerpt(&path, side, first, last)
+                });
                 self.save_comment(
                     &session,
                     Comment {
@@ -1089,35 +1097,35 @@ impl State {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.comments.retain(|comment| comment.id != id);
                 }
-                self.changes_differ = true;
+                self.screens.mark_changes(&session);
             }
             Action::DeleteComments { session } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.comments.clear();
                 }
-                self.changes_differ = true;
+                self.screens.mark_changes(&session);
             }
-            other => self.perform_operation(other),
+            other => self.perform_operation(at, other),
         }
     }
 
     /// Adds a comment, or gives the one with its ID another text.
     fn save_comment(&mut self, session: &str, comment: Comment) {
-        let Some(session) = self.workspace.session_mut(session) else {
+        let Some(entry) = self.workspace.session_mut(session) else {
             return;
         };
         if comment.text.is_empty() {
             return;
         }
-        match session
+        match entry
             .comments
             .iter_mut()
             .find(|other| other.id == comment.id)
         {
             Some(other) => other.text = comment.text,
-            None => session.comments.push(comment),
+            None => entry.comments.push(comment),
         }
-        self.changes_differ = true;
+        self.screens.mark_changes(session);
     }
 
     /// A stricter mode applies at once, also to a working agent.
@@ -1174,15 +1182,27 @@ impl State {
     }
 
     /// Opens or closes a row of tool calls. What came of them is read on a thread.
-    fn open_work(&mut self, session: &str, errand: Option<&str>, row: usize, on: bool) {
+    fn open_work(
+        &mut self,
+        at: ScreenId,
+        session: &str,
+        errand: Option<&str>,
+        row: usize,
+        on: bool,
+    ) {
         let Some(exchange) = self.exchange_mut(session, errand) else {
             return;
         };
+        let tools = exchange.tools_in(row);
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        let opened = screen.visit_mut(session).opened_mut(errand);
         if !on {
-            exchange.close(row);
+            opened.close(row, &tools);
             return;
         }
-        let tools = exchange.open(row);
+        opened.open(row);
         let (store, owner) = (self.store.clone(), session.to_owned());
         let errand = errand.map(str::to_owned);
         std::thread::spawn(move || {
@@ -1190,8 +1210,11 @@ impl State {
             on_main(move || {
                 with(|state| {
                     let read = report_error("read what tools did", read).unwrap_or_default();
-                    if let Some(exchange) = state.exchange_mut(&owner, errand.as_deref()) {
-                        exchange.show(row, read);
+                    if state.exchange_mut(&owner, errand.as_deref()).is_some()
+                        && let Some(screen) = state.screens.get_mut(at)
+                    {
+                        let visit = screen.visit_mut(&owner);
+                        visit.opened_mut(errand.as_deref()).show(row, read);
                     }
                 });
                 refresh_soon();
@@ -1199,30 +1222,46 @@ impl State {
         });
     }
 
-    fn select(&mut self, session: &str) {
-        self.workspace.select(session);
-        self.show_sessions();
+    fn select(&mut self, at: ScreenId, session: &str) {
+        if self.workspace.session(session).is_some() {
+            self.workspace.select(session);
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.selected = Some(session.to_owned());
+            }
+        }
+        self.show_sessions(at);
         self.open_selected();
     }
 
     fn open_selected(&mut self) {
-        if let Some(selected) = self.workspace.selected.clone() {
+        for selected in self.screens.all_selected() {
             self.open(&selected);
         }
     }
 
-    fn new_session(&mut self, project: Option<&str>, worker: Option<Worker>, place: Place) {
+    /// The project of the session that is selected on the screen, or else the first.
+    fn current_project(&self, at: ScreenId) -> Option<&Project> {
+        self.workspace.current_project(self.screens.selected(at))
+    }
+
+    /// Selects a new session on the screen, and returns its ID.
+    fn new_session(
+        &mut self,
+        at: ScreenId,
+        project: Option<&str>,
+        worker: Option<Worker>,
+        place: Place,
+    ) -> Option<String> {
         let project = project
             .map(str::to_owned)
-            .or_else(|| self.workspace.current_project().map(|p| p.id.clone()));
-        if let Some(project) = project {
-            let agent = self.agents.first();
-            let delegation = self.agents.settings.delegation;
-            self.workspace
-                .new_session(&project, worker, place, &agent, delegation, now());
-            self.show_sessions();
-            self.open_selected();
-        }
+            .or_else(|| Some(self.current_project(at)?.id.clone()))?;
+        let agent = self.agents.first();
+        let delegation = self.agents.settings.delegation;
+        let new = self
+            .workspace
+            .new_session(&project, worker, place, &agent, delegation, now())?;
+        self.select(at, &new);
+        Some(new)
     }
 
     /// Reads a session's conversation, unless it is there.
@@ -1261,6 +1300,19 @@ impl State {
         );
         if cleans {
             self.drop_errands(session);
+        }
+    }
+
+    /// Removes the session from the list. Screens that show it go on to its neighbour.
+    fn remove_session(&mut self, session: &str) {
+        let is_shown = self.screens.is_shown(session);
+        let next = self.workspace.remove_session(session);
+        self.screens.forget(session, next.as_deref());
+        if is_shown
+            && let Some(next) = next
+            && let Some(next) = self.workspace.session_mut(&next)
+        {
+            next.settle();
         }
     }
 
@@ -1416,11 +1468,16 @@ impl State {
             live.offers_watch = Some(watch.pull);
         }
         // The pull request says what the branch is compared with.
-        if live.publish.pull_branch() != before
-            && self.changes.scope == ChangesScope::Branch
-            && self.changes.session.as_deref() == Some(session)
-        {
-            self.read_changes();
+        if live.publish.pull_branch() != before {
+            let compares = |screen: &Screen| {
+                screen.changes.scope == ChangesScope::Branch
+                    && screen.changes.session.as_deref() == Some(session)
+            };
+            for at in self.screens.ids() {
+                if self.screens.get(at).is_some_and(compares) {
+                    self.read_changes(at);
+                }
+            }
         }
         if again {
             self.read_publish(session);
@@ -1468,7 +1525,7 @@ impl State {
         let mentions = said.mentions;
         if !entry.comments.is_empty() {
             entry.comments.clear();
-            self.changes_differ = true;
+            self.screens.mark_changes(session);
         }
         if text.is_empty() && attachments.is_empty() {
             return;
@@ -1500,9 +1557,9 @@ impl State {
     }
 
     /// What the user says, and does to say it.
-    fn compose(&mut self, action: Action) {
+    fn compose(&mut self, at: ScreenId, action: Action) {
         match action {
-            Action::Complete { session, of } => self.complete(&session, of),
+            Action::Complete { session, of } => self.complete(at, &session, of),
             Action::Attach { session, paths } => {
                 let sources = paths.into_iter().map(|path| Source::File(path.into()));
                 self.attach(&session, sources.collect());
@@ -1530,7 +1587,7 @@ impl State {
                 mentions,
             } => {
                 let said = self.said(&session, &text, mentions);
-                self.say_if_agreed(&session, said, Then::Say(When::Now));
+                self.say_if_agreed(at, &session, said, Then::Say(When::Now));
             }
             Action::Queue {
                 session,
@@ -1538,7 +1595,7 @@ impl State {
                 mentions,
             } => {
                 let said = self.said(&session, &text, mentions);
-                self.say_if_agreed(&session, said, Then::Say(When::Done));
+                self.say_if_agreed(at, &session, said, Then::Say(When::Done));
             }
             Action::SendQueued { session, id } => {
                 if self.can_hear(&session)
@@ -1670,7 +1727,7 @@ impl State {
     }
 
     /// Offers what fits what is typed; what it chooses from may have to be read first.
-    fn complete(&mut self, session: &str, of: Option<Completing>) {
+    fn complete(&mut self, at: ScreenId, session: &str, of: Option<Completing>) {
         self.open(session);
         let Some(entry) = self.workspace.session(session) else {
             return;
@@ -1683,25 +1740,28 @@ impl State {
         };
         let agent = redshift_agent::agent(&entry.agent);
         let of_agent = (entry.agent.clone(), project.path.clone());
-        let Some(live) = self.lives.get_mut(session) else {
+        let Some(screen) = self.screens.get_mut(at) else {
             return;
         };
+        let visit = screen.visit_mut(session);
         let names_file = |of: &Option<Completing>| matches!(of, Some(Completing::File { .. }));
-        let begins = names_file(&of) && !names_file(&live.completing);
-        live.completing = of;
+        let begins = names_file(&of) && !names_file(&visit.completing);
+        visit.completing = of;
         if begins {
             let owner = session.to_owned();
             work::list_files(folder.to_path_buf(), move |files| {
                 with(|state| {
-                    if let Some(live) = state.lives.get_mut(&owner) {
-                        live.files = files;
+                    if state.lives.contains_key(&owner)
+                        && let Some(screen) = state.screens.get_mut(at)
+                    {
+                        screen.visit_mut(&owner).files = files;
                     }
-                    state.offer(&owner);
+                    state.offer(at, &owner);
                 });
                 refresh_soon();
             });
         }
-        if matches!(live.completing, Some(Completing::Command { .. }))
+        if matches!(visit.completing, Some(Completing::Command { .. }))
             && let Some(agent) = agent
             && !self.commands.contains_key(&of_agent)
         {
@@ -1715,27 +1775,32 @@ impl State {
                     } else {
                         state.commands.insert(of_agent, commands);
                     }
-                    state.offer(&owner);
+                    for at in state.screens.ids() {
+                        state.offer(at, &owner);
+                    }
                 });
                 refresh_soon();
             });
         }
-        self.offer(session);
+        self.offer(at, session);
     }
 
-    fn offer(&mut self, session: &str) {
+    fn offer(&mut self, at: ScreenId, session: &str) {
         let agent = self.agent_of(session);
         let bots = self.bots_to_point_at(session);
         let commands = self
             .commands_key(session)
             .and_then(|key| self.commands.get(&key));
-        if let Some(live) = self.lives.get_mut(session) {
-            live.completion = live.completing.clone().zip(agent).and_then(|(of, agent)| {
+        if self.lives.contains_key(session)
+            && let Some(screen) = self.screens.get_mut(at)
+        {
+            let visit = screen.visit_mut(session);
+            visit.completion = visit.completing.clone().zip(agent).and_then(|(of, agent)| {
                 let commands = commands.map_or(&[][..], Vec::as_slice);
-                snapshot::completion(agent, of, &live.files, commands, &bots)
+                snapshot::completion(agent, of, &visit.files, commands, &bots)
             });
-            if live.completing.is_none() {
-                live.files = Vec::new();
+            if visit.completing.is_none() {
+                visit.files = Vec::new();
             }
         }
     }
@@ -2255,9 +2320,9 @@ impl State {
         };
         let event = match live.exchange.take(event) {
             Taken::Quietly => return self.save_talk_soon(session, None),
-            Taken::Tool(kept) => {
+            Taken::Tool(done) => {
                 self.save_talk_soon(session, None);
-                return self.tool_ended(session, Whose::Session(session), kept);
+                return self.tool_ended(session, None, done.as_ref());
             }
             Taken::Waits(alert) => return self.call_user(session, alert),
             Taken::Not(event) => event,
@@ -2335,15 +2400,15 @@ impl State {
         }
     }
 
-    fn tool_ended(&mut self, session: &str, of: Whose<'_>, kept: Option<(String, Detail)>) {
-        if let Some((tool, detail)) = kept {
-            let kept = self.store.add_detail(of, &tool, &detail);
+    fn tool_ended(&mut self, session: &str, errand: Option<&str>, done: Option<&Done>) {
+        if let Some(done) = done {
+            self.screens.tool_done(session, errand, done);
+            let of = whose(session, errand);
+            let kept = self.store.add_detail(of, &done.tool, &done.detail);
             report_error("keep what a tool did", kept);
         }
         self.read_branches();
-        if self.workspace.selected.as_deref() == Some(session) {
-            self.read_changes();
-        }
+        self.read_changes_of(session);
     }
 
     fn turn_ended(&mut self, session: &str, how: TurnEnd) {
@@ -2405,9 +2470,7 @@ impl State {
         }
         self.settle_request(session);
         self.read_branches();
-        if self.workspace.selected.as_deref() == Some(session) {
-            self.read_changes();
-        }
+        self.read_changes_of(session);
         self.read_bots();
         self.read_publish(session);
         self.look_back(session);
@@ -2431,7 +2494,7 @@ impl State {
                 {
                     live.exchange.timeline.set_changes(turn, changes);
                     state.save_items(&owner);
-                    state.changes_differ = true;
+                    state.screens.mark_changes(&owner);
                 }
                 // Not before: the next turn's changes would count as this one's.
                 state.go_on(&owner);
@@ -2454,86 +2517,115 @@ impl State {
             .collect();
     }
 
-    /// Shows the changes of the session that is selected now, and how far they have come.
+    /// Shows on each screen the changes of the session that is selected there now, and how far they
+    /// have come.
     fn follow_selection(&mut self) {
         self.follow_project();
-        if self.publish_of != self.workspace.selected {
-            self.publish_of.clone_from(&self.workspace.selected);
-            if let Some(selected) = self.workspace.selected.clone() {
+        for at in self.screens.ids() {
+            self.follow_selection_at(at);
+        }
+    }
+
+    fn follow_selection_at(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        let differs =
+            screen.panel == Some(SidePanel::Changes) && screen.changes.session != screen.selected;
+        // A turn is of one session.
+        if differs && matches!(screen.changes.scope, ChangesScope::Turn { .. }) {
+            screen.changes.scope = ChangesScope::Uncommitted;
+        }
+        if screen.publish_of != screen.selected {
+            screen.publish_of.clone_from(&screen.selected);
+            if let Some(selected) = screen.selected.clone() {
                 self.read_publish(&selected);
             }
         }
-        if self.panel != Some(SidePanel::Changes) || self.changes.session == self.workspace.selected
-        {
-            return;
+        if differs {
+            self.read_changes(at);
         }
-        // A turn is of one session.
-        if matches!(self.changes.scope, ChangesScope::Turn { .. }) {
-            self.changes.scope = ChangesScope::Uncommitted;
-        }
-        self.read_changes();
     }
 
-    /// Reads what the changes panel shows, if it is open. One reading runs at a time; what
-    /// changes meanwhile is read after it.
-    fn read_changes(&mut self) {
-        if self.panel != Some(SidePanel::Changes) {
+    fn read_all_changes(&mut self) {
+        for at in self.screens.ids() {
+            self.read_changes(at);
+        }
+    }
+
+    /// Where the session is selected.
+    fn read_changes_of(&mut self, session: &str) {
+        for at in self.screens.showing(session) {
+            self.read_changes(at);
+        }
+    }
+
+    /// Reads what the changes panel of the screen shows, if it is open. One reading runs at a time;
+    /// what changes meanwhile is read after it.
+    fn read_changes(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        if screen.panel != Some(SidePanel::Changes) {
             // What it had is old when it opens again.
-            self.changes.clear(None, ChangesState::Loading);
+            screen.changes.clear(None, ChangesState::Loading);
             return;
         }
-        let Some(session) = self.workspace.selected.clone() else {
-            self.changes.clear(None, ChangesState::NoSession);
-            self.changes_differ = true;
+        let Some(session) = screen.selected.clone() else {
+            screen.changes.clear(None, ChangesState::NoSession);
+            screen.changes_differ = true;
             return;
         };
-        if self.changes.session.as_ref() != Some(&session) {
-            self.changes
-                .clear(Some(session.clone()), ChangesState::Loading);
-            self.changes_differ = true;
+        if screen.changes.session.as_ref() != Some(&session) {
+            let loading = ChangesState::Loading;
+            screen.changes.clear(Some(session.clone()), loading);
+            screen.changes_differ = true;
         }
-        if self.changes.reading.is_some() {
-            self.changes.stale = true;
+        if screen.changes.reading.is_some() {
+            screen.changes.stale = true;
             return;
         }
-        if self.is_cleared(&session) && !matches!(self.changes.scope, ChangesScope::Turn { .. }) {
-            self.changes.clear(Some(session), ChangesState::Cleared);
-            self.changes_differ = true;
-            return;
-        }
-        let Some((folder, compare)) = self.compare(&session) else {
-            self.changes.clear(Some(session), ChangesState::Loading);
+        let scope = screen.changes.scope.clone();
+        let is_cleared = self.is_cleared(&session) && !matches!(scope, ChangesScope::Turn { .. });
+        let found = self.compare(&session, &scope);
+        let Some(screen) = self.screens.get_mut(at) else {
             return;
         };
-        let read = (session, self.changes.scope.clone());
-        self.changes.reading = Some(read.clone());
-        self.changes.stale = false;
+        if is_cleared {
+            screen.changes.clear(Some(session), ChangesState::Cleared);
+            screen.changes_differ = true;
+            return;
+        }
+        let Some((folder, compare)) = found else {
+            screen.changes.clear(Some(session), ChangesState::Loading);
+            return;
+        };
+        let read = (session, scope);
+        screen.changes.reading = Some(read.clone());
+        screen.changes.stale = false;
         crate::changes::read(folder, compare, move |loaded| {
-            with(|state| state.changes_read(&read, loaded));
+            with(|state| state.changes_read(at, &read, loaded));
             refresh_soon();
         });
     }
 
-    fn turn_trees(&self, session: &str) -> Option<(String, String)> {
-        let ChangesScope::Turn { id } = self.changes.scope else {
-            return None;
-        };
+    fn turn_trees(&self, session: &str, turn: u32) -> Option<(String, String)> {
         let changes = self
             .lives
             .get(session)?
             .exchange
             .timeline
-            .changes(usize::try_from(id).ok()?)?;
+            .changes(usize::try_from(turn).ok()?)?;
         Some((changes.before.clone(), changes.after.clone()))
     }
 
-    fn compare(&self, session: &str) -> Option<(PathBuf, Compare)> {
+    fn compare(&self, session: &str, scope: &ChangesScope) -> Option<(PathBuf, Compare)> {
         let entry = self.workspace.session(session)?;
-        let compare = match self.changes.scope {
+        let compare = match scope {
             ChangesScope::Uncommitted => Compare::Uncommitted,
             ChangesScope::Branch => Compare::Branch(self.known(session)),
-            ChangesScope::Turn { .. } => {
-                let (before, after) = self.turn_trees(session)?;
+            ChangesScope::Turn { id } => {
+                let (before, after) = self.turn_trees(session, *id)?;
                 Compare::Turn { before, after }
             }
         };
@@ -2545,16 +2637,20 @@ impl State {
         Some((folder.to_path_buf(), compare))
     }
 
-    fn changes_read(&mut self, read: &(String, ChangesScope), loaded: Loaded) {
-        self.changes.reading = None;
-        if self.changes.session.as_ref() == Some(&read.0) && self.changes.scope == read.1 {
-            self.changes.loaded = loaded;
-            self.changes_differ = true;
+    fn changes_read(&mut self, at: ScreenId, read: &(String, ChangesScope), loaded: Loaded) {
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        let changes = &mut screen.changes;
+        changes.reading = None;
+        if changes.session.as_ref() == Some(&read.0) && changes.scope == read.1 {
+            changes.loaded = loaded;
+            screen.changes_differ = true;
         } else {
-            self.changes.stale = true;
+            changes.stale = true;
         }
-        if self.changes.stale {
-            self.read_changes();
+        if screen.changes.stale {
+            self.read_changes(at);
         }
     }
 
@@ -2584,9 +2680,10 @@ impl State {
         }
     }
 
-    fn sidebar(&self) -> SidebarSnapshot {
+    fn sidebar(&self, screen: &Screen) -> SidebarSnapshot {
         let mut sidebar = snapshot::sidebar(
             &self.workspace,
+            screen,
             &self.lives,
             &self.branches,
             &self.bots,
@@ -2598,25 +2695,22 @@ impl State {
         for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
             item.operation = self.operation_mark(&item.id);
         }
-        sidebar.place = self.place.clone();
+        sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
-        sidebar.schedules = self.schedule_list();
-        sidebar.schedule_sheet = self.schedule_sheet();
+        sidebar.schedules = self.schedule_list(screen);
+        sidebar.schedule_sheet = self.schedule_sheet(screen);
         sidebar
     }
 
-    fn chat(&self) -> ChatSnapshot {
+    fn chat(&self, screen: &Screen) -> ChatSnapshot {
         let mut chat = snapshot::chat(
             &self.workspace,
+            screen,
             &self.lives,
             &self.branches,
             &self.bots,
             &self.agents,
             &self.watching,
-            Panels {
-                sidebar: self.sidebar_shown,
-                beside: self.panel.clone(),
-            },
         );
         if let Some(session) = &mut chat.session {
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
@@ -2628,75 +2722,99 @@ impl State {
                 chat.working_since = Some(snapshot::seconds(since));
             }
         }
-        chat.commands = self.command_sheet();
-        chat.insertion = self.insertion();
+        chat.commands = self.commands_shown(screen);
+        chat.insertion.clone_from(&screen.insertion);
         chat
     }
 
-    fn changes(&self) -> ChangesSnapshot {
-        snapshot::changes(&self.workspace, &self.lives, &self.changes)
+    fn changes(&self, screen: &Screen) -> ChangesSnapshot {
+        snapshot::changes(&self.workspace, &self.lives, &screen.changes)
     }
 
-    fn refresh_sidebar(&mut self) {
-        let sidebar = self.sidebar();
-        if let Some(screens) = &mut self.screens
-            && sidebar != screens.sent_sidebar
+    fn refresh_sidebars(&mut self) {
+        for at in self.screens.ids() {
+            self.refresh_sidebar(at);
+        }
+    }
+
+    fn refresh_sidebar(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get(at) else {
+            return;
+        };
+        let sidebar = self.sidebar(screen);
+        if let Some(screen) = self.screens.get_mut(at)
+            && let Some(views) = &mut screen.views
+            && sidebar != views.sent_sidebar
         {
-            screens.sidebar.update(&sidebar);
-            screens.sent_sidebar = sidebar;
+            views.sidebar.update(&sidebar);
+            views.sent_sidebar = sidebar;
         }
     }
 
     /// Sends the screens what changed.
     fn refresh(&mut self) {
         self.withdraw_notifications();
-        self.refresh_sidebar();
-        let chat = self.chat();
+        self.follow_errands();
+        for at in self.screens.ids() {
+            self.refresh_screen(at);
+        }
+    }
+
+    fn refresh_screen(&mut self, at: ScreenId) {
+        self.refresh_sidebar(at);
+        let output = self.new_output(at);
+        let Some(screen) = self.screens.get(at) else {
+            return;
+        };
+        let chat = self.chat(screen);
         // Compared by a mark, not by value: they can be large.
-        let changes = std::mem::take(&mut self.changes_differ).then(|| self.changes());
-        let output = self.new_output();
-        self.follow_errand();
-        let errands = (self.panel == Some(SidePanel::Errand)).then(|| self.errands_shown());
+        let changes = screen.changes_differ.then(|| self.changes(screen));
+        let errands = (screen.panel == Some(SidePanel::Errand)).then(|| self.errands_shown(screen));
         if errands
             .as_ref()
             .is_some_and(|errands| errands.shown.is_none())
         {
             after(0.0, crate::app::close_errand);
         }
-        if let Some(settings) = &mut self.settings {
-            let new = snapshot::settings(&self.agents);
-            if new != settings.sent {
-                settings.view.update(&new);
-                settings.sent = new;
-            }
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        screen.changes_differ = false;
+        let settings = (screen.settings.is_some())
+            .then(|| snapshot::settings(&self.agents, screen.guides.as_ref()));
+        if let (Some(settings), Some(new)) = (&mut screen.settings, settings)
+            && new != settings.sent
+        {
+            settings.view.update(&new);
+            settings.sent = new;
         }
-        let Some(screens) = &mut self.screens else {
+        let Some(views) = &mut screen.views else {
             return;
         };
         if let Some(output) = output {
-            screens.output.update(&output);
+            views.output.update(&output);
         }
         if let Some(errands) = errands
-            && errands != screens.sent_errands
+            && errands != views.sent_errands
         {
-            let keep = if errands.shown == screens.sent_errands.shown {
-                same_start(&screens.sent_errands.rows, &errands.rows)
+            let keep = if errands.shown == views.sent_errands.shown {
+                same_start(&views.sent_errands.rows, &errands.rows)
             } else {
                 0
             };
-            screens.errands.update(&ErrandsSnapshot {
+            views.errands.update(&ErrandsSnapshot {
                 keep: u32::try_from(keep).unwrap_or_default(),
                 rows: errands.rows[keep..].to_vec(),
                 ..errands.clone()
             });
-            screens.sent_errands = errands;
+            views.sent_errands = errands;
         }
-        if chat != screens.sent_chat {
-            screens.chat.update(&changed(&screens.sent_chat, &chat));
-            screens.sent_chat = chat;
+        if chat != views.sent_chat {
+            views.chat.update(&changed(&views.sent_chat, &chat));
+            views.sent_chat = chat;
         }
         if let Some(changes) = changes {
-            screens.changes.update(&changes);
+            views.changes.update(&changes);
         }
     }
 }
@@ -2826,10 +2944,7 @@ mod tests {
             others_waiting: 0,
             comments: 0,
             progress: crate::swift_ui::contract::SessionProgress::Agent,
-            panels: Panels {
-                sidebar: true,
-                beside: None,
-            },
+            panels: Screen::new(ScreenId::WINDOW, None).panels(),
             memory: None,
             commands: None,
             insertion: None,
