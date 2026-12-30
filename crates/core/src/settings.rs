@@ -14,6 +14,7 @@ use crate::delegation::Delegation;
 /// Kept apart from the workspace, so that a version that does not know them leaves them alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is another setting")]
 pub struct Settings {
     /// The agent of a project's first session. `None` until the user chooses one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,6 +25,8 @@ pub struct Settings {
     pub auto_resume: bool,
     /// Worktrees of archived sessions are not deleted by themselves.
     pub keep_worktrees: bool,
+    /// The Mac does not go to sleep by itself while agents or commands work.
+    pub keeps_awake: bool,
     /// What new sessions begin with.
     pub delegation: Delegation,
     /// The model of workers for each agent. Without one they have that of their session.
@@ -38,6 +41,7 @@ impl Default for Settings {
             auto_push: false,
             auto_resume: false,
             keep_worktrees: false,
+            keeps_awake: true,
             delegation: Delegation::Auto,
             worker_models: HashMap::new(),
         }
@@ -78,7 +82,7 @@ mod tests {
         assert_eq!(read("{}"), Settings::default());
         let later = read(r#"{"agent":"antigravity","autoPush":true,"later":1}"#);
         assert_eq!(later.agent, Some(AgentId::Antigravity));
-        assert!(later.auto_push);
+        assert!(later.auto_push && later.keeps_awake);
         assert_eq!(later.delegation, Delegation::Auto);
         assert_eq!(read(r#"{"delegation":"off"}"#).delegation, Delegation::Off);
     }

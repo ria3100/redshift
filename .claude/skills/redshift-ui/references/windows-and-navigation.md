@@ -260,8 +260,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 
-- A window of its own (⌘,), 560pt wide and high at first, with one page of six `FormSection`s: the agents, the agent of
-  new projects, whether new sessions use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, and whether old worktrees are deleted. Every change applies at once.
+- A window of its own (⌘,), 560pt wide and high at first, with one page of `FormSection`s: the agents, the agent of
+  new projects, whether new sessions use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, whether the Mac stays awake while agents work, and whether old worktrees are deleted. Every change applies at once.
 - **An agent** (`AgentRow`) has a symbol and a word for its state (never the color alone), its version, and a button that checks
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.

@@ -223,6 +223,7 @@ impl State {
     pub(super) fn refresh(&mut self) {
         self.withdraw_notifications();
         self.follow_errands();
+        self.keep_awake();
         for at in self.screens.ids() {
             if self.may_send(at) {
                 self.refresh_screen(at);

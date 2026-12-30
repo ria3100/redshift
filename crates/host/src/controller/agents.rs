@@ -136,6 +136,10 @@ impl State {
                 self.agents.settings.keep_worktrees = !on;
                 self.save_settings();
             }
+            Action::SetKeepsAwake { on } => {
+                self.agents.settings.keeps_awake = on;
+                self.save_settings();
+            }
             Action::SetAutoPushByDefault { on } => {
                 self.agents.settings.auto_push = on;
                 self.save_settings();

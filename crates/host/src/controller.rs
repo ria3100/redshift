@@ -10,6 +10,7 @@
 
 pub(crate) mod agents;
 pub mod attention;
+mod awake;
 pub(crate) mod bots;
 mod clearing;
 pub(crate) mod delegation;
@@ -63,6 +64,7 @@ use redshift_core::workspace::{
 use redshift_git::{Destination, Known};
 
 use self::agents::Agents;
+use self::awake::Awake;
 use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
 use self::errand::Errands;
@@ -299,6 +301,7 @@ struct State {
     /// When worktrees were last looked for that can be deleted, in seconds since 1970.
     cleared_at: Option<i64>,
     scheduling: Scheduling,
+    awake: Awake,
     screens: Screens,
     /// Carried out once the state is not borrowed any more.
     for_screens: VecDeque<(ScreenId, ToScreen)>,
@@ -548,7 +551,7 @@ pub fn shut_down() {
 
 /// Whether anything goes on that the user need not decide about.
 pub fn works_alone() -> bool {
-    with(|state| state.lives.values().any(Live::works_alone)).unwrap_or_default()
+    with(|state| state.works_alone()).unwrap_or_default()
 }
 
 /// How many sessions an agent works in, also if it waits for the user.
@@ -667,8 +670,13 @@ impl State {
             clearing: None,
             cleared_at: None,
             scheduling,
+            awake: Awake::default(),
             for_screens: VecDeque::new(),
         }
+    }
+
+    fn works_alone(&self) -> bool {
+        self.lives.values().any(Live::works_alone)
     }
 
     /// How the session's agent is to work.
@@ -803,7 +811,8 @@ impl State {
             | Action::SetDefaultDelegation { .. }
             | Action::SetWorkerModel { .. }
             | Action::SetAutoPushByDefault { .. }
-            | Action::SetClearsWorktrees { .. }) => self.perform_agents(action),
+            | Action::SetClearsWorktrees { .. }
+            | Action::SetKeepsAwake { .. }) => self.perform_agents(action),
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),

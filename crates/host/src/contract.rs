@@ -389,6 +389,8 @@ contract! {
         auto_resume: bool,
         /// Worktrees of archived sessions are deleted after a while.
         clears_worktrees: bool,
+        /// The Mac does not go to sleep by itself while agents or commands work.
+        keeps_awake: bool,
         /// The agent whose steps are shown at once.
         guides: Option<String>,
         /// What new sessions begin with.
@@ -1419,6 +1421,7 @@ contract! {
         SetAutoPushByDefault { on: bool },
         SetAutoResume { on: bool },
         SetClearsWorktrees { on: bool },
+        SetKeepsAwake { on: bool },
         /// Lets the session go on once its usage limit is reset, or now if it was.
         ResumeAfterLimit { session: String },
         CancelResume { session: String },

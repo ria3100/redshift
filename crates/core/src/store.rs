@@ -627,6 +627,7 @@ mod tests {
             auto_push: true,
             auto_resume: true,
             keep_worktrees: true,
+            keeps_awake: false,
             delegation: Delegation::Always,
             worker_models: HashMap::from([(AgentId::ClaudeCode, "m".to_owned())]),
         };

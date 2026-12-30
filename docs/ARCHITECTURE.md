@@ -248,6 +248,12 @@ A build that is signed without a certificate is the same only as itself, so an a
 - A turn that ends is not told if the user stopped it, sees the session (it is selected, the app is in front and its window is open), or if the queue goes on.
 - `notify.rs` posts to macOS, one notification per session, and asks for permission at the first. It says the session's title, the project and what kind it is, never a command or the conversation. It is taken back when the session wants no attention any more. A build run by actions writes notifications to standard error instead.
 
+## Sleep
+
+- While something works that the user need not decide about (`Live::works_alone`), or a command runs that ends by itself, the host keeps the Mac from going to sleep for lack of use (`controller/awake.rs`), and for 60 s after, as more work often follows. An agent that waits for the user and a command that does not end do not count. The user can turn it off, which counts at once.
+- macOS still turns off the display, and goes to sleep when the lid is closed or the battery is low. What the host asks for ends with its process. `pmset -g assertions` lists it.
+- Claude Code does the same itself in a terminal, but not when it is run as Redshift does.
+
 ## Updates
 
 - `updates.rs` loads Sparkle when the app starts, if the app has it, and leaves windows, checks and installing to it. Only `scripts/release.sh` puts it in, so other builds are neither linked with it nor show its command. Where it looks and what it accepts are in `Info.plist` ([RELEASING.md](RELEASING.md#updates-in-the-app)).

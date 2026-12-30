@@ -191,6 +191,7 @@ pub(crate) fn settings(agents: &Agents, guides: Option<&AgentId>) -> SettingsSna
         auto_push: agents.settings.auto_push,
         auto_resume: agents.settings.auto_resume,
         clears_worktrees: !agents.settings.keep_worktrees,
+        keeps_awake: agents.settings.keeps_awake,
         guides: guides.cloned().map(String::from),
         delegation: delegation(agents.settings.delegation),
         worker_models: worker_models(agents),

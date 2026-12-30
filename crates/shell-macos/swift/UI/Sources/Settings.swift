@@ -65,6 +65,11 @@ struct SettingsScreen: View {
                         Toggle(L10n.settingsAutoPush, isOn: autoPush).formSwitch()
                     }
                 }
+                FormSection(L10n.settingsSleep) {
+                    SettingsRow(L10n.settingsKeepsAwake, description: L10n.settingsKeepsAwakeDetail) {
+                        Toggle(L10n.settingsKeepsAwake, isOn: keepsAwake).formSwitch()
+                    }
+                }
                 FormSection(L10n.settingsWorktrees) {
                     SettingsRow(L10n.settingsClearsWorktrees, description: L10n.settingsClearsWorktreesDetail) {
                         Toggle(L10n.settingsClearsWorktrees, isOn: clearsWorktrees).formSwitch()
@@ -92,6 +97,10 @@ struct SettingsScreen: View {
 
     private var autoResume: Binding<Bool> {
         Binding { model.snapshot.autoResume } set: { rust.send(.setAutoResume(on: $0)) }
+    }
+
+    private var keepsAwake: Binding<Bool> {
+        Binding { model.snapshot.keepsAwake } set: { rust.send(.setKeepsAwake(on: $0)) }
     }
 
     private var clearsWorktrees: Binding<Bool> {

@@ -7,6 +7,7 @@
 
 pub(crate) mod code;
 pub(crate) mod image;
+pub(crate) mod power;
 pub(crate) mod process;
 
 use std::cell::Cell;

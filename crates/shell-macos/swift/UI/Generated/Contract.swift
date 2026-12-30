@@ -250,16 +250,18 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var autoPush: Bool
     public var autoResume: Bool
     public var clearsWorktrees: Bool
+    public var keepsAwake: Bool
     public var guides: String?
     public var delegation: DelegationChoice
     public var workerModels: [WorkerModel]
 
-    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel]) {
+    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel]) {
         self.agents = agents
         self.defaultAgent = defaultAgent
         self.autoPush = autoPush
         self.autoResume = autoResume
         self.clearsWorktrees = clearsWorktrees
+        self.keepsAwake = keepsAwake
         self.guides = guides
         self.delegation = delegation
         self.workerModels = workerModels
@@ -3077,6 +3079,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setAutoPushByDefault(on: Bool)
     case setAutoResume(on: Bool)
     case setClearsWorktrees(on: Bool)
+    case setKeepsAwake(on: Bool)
     case resumeAfterLimit(session: String)
     case cancelResume(session: String)
     case readUsage
@@ -3302,6 +3305,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setAutoResume(on: try container.decode(Bool.self, forKey: .on))
         case "setClearsWorktrees":
             self = .setClearsWorktrees(on: try container.decode(Bool.self, forKey: .on))
+        case "setKeepsAwake":
+            self = .setKeepsAwake(on: try container.decode(Bool.self, forKey: .on))
         case "resumeAfterLimit":
             self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
         case "cancelResume":
@@ -3714,6 +3719,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case let .setClearsWorktrees(on):
             try container.encode("setClearsWorktrees", forKey: .type)
+            try container.encode(on, forKey: .on)
+        case let .setKeepsAwake(on):
+            try container.encode("setKeepsAwake", forKey: .type)
             try container.encode(on, forKey: .on)
         case let .resumeAfterLimit(session):
             try container.encode("resumeAfterLimit", forKey: .type)
