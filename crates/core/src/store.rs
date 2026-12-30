@@ -577,6 +577,19 @@ mod tests {
         "own_bots":[],"selected":"s"}}"#;
 
     #[test]
+    fn which_lists_are_open_is_kept() {
+        let store = store();
+        std::fs::create_dir_all(&store.root).unwrap();
+        std::fs::write(store.root.join(WORKSPACE_FILE), SAVED).unwrap();
+        let mut workspace = store.load_workspace().unwrap().unwrap();
+        assert!(!workspace.projects[0].inactive_expanded, "not saved yet");
+        workspace.projects[0].inactive_expanded = true;
+        store.save_workspace(&workspace).unwrap();
+        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
     fn a_conversation_without_an_id_is_saved_without_one() {
         let store = store();
         std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();

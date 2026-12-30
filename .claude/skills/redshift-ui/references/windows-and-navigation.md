@@ -49,14 +49,21 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
   that ask something, then failed, done and not seen, and back from a snooze. Without any, there is no header.
   ⌘J goes through it in its order.
+- **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:
+  those whose age is a day or more and where nothing goes on, waits, is new or is unsent (`Workspace::listed`). The
+  selected session is never hidden: while the list is closed it stands in its usual place, while it is open in the list.
+  The number is what the list has or would show. The project's own number counts them too.
 - **Archived** is a folded list at the end of a project, there only if it has sessions.
+- Both lists have the same header (`FoldHeader`), start closed and stay as the user leaves them. VoiceOver says how many
+  sessions there are and whether the list is expanded.
 - **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen
   in an alert with a date field.
 - Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply.
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
   number of sessions shows only while collapsed. Full path as the tooltip.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
-  age and who works in it. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.
+  age and, at the right, the bot or the agent that works in it. Claude Code is the usual one and is not named, nor in the
+  tooltip, so the branch has the room. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.
   Names that do not fit end in "…"; the times and the marks always show, and the tooltip has the whole of each name. No text
   in a row has a fixed size that it could outgrow: one row that is too wide moves the whole sidebar out of view.
   It is the start of the first message until the agent that names the branch gives a better one; a session without a

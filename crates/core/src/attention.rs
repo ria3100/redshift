@@ -2,17 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Which sessions the user has something to do about, and which are put away: archived, or snoozed
-//! until a time.
+//! Which sessions the user has something to do about, which are put away: archived, or snoozed
+//! until a time, and which are listed apart because nothing happens there.
 
 use std::cmp::Reverse;
 
-use crate::workspace::{Activity, Outcome, Session, Status, Workspace};
+use crate::watch::Watch;
+use crate::workspace::{Activity, Outcome, Project, Session, Status, Workspace};
 
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
 /// When a snooze until another day ends, in seconds from the start of that day.
 const MORNING: i64 = 9 * HOUR;
+/// Seconds without news after which a session is inactive.
+const LULL: i64 = DAY;
 
 /// What the user is notified of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +77,19 @@ impl Session {
             && self.halfway.is_none()
     }
 
+    /// Nothing happened there for a day, and nothing goes on, waits or is new, as far as it itself
+    /// tells.
+    fn is_inactive(&self, activity: Activity, now: i64) -> bool {
+        !self.archived
+            && now - self.updated_at >= LULL
+            && self.status(activity) == Status::Idle
+            && !self.operation_failed
+            && !self.cut_off
+            && self.queue.is_empty()
+            && self.comments.is_empty()
+            && !self.watch.as_ref().is_some_and(Watch::is_on)
+    }
+
     pub fn archive(&mut self, now: i64) {
         self.archived = true;
         self.archived_at = Some(now);
@@ -129,7 +145,46 @@ impl Session {
     }
 }
 
+/// The sessions of a project as they are listed, each list in the order of all.
+#[derive(Debug, Default)]
+pub struct Listed<'a> {
+    pub active: Vec<&'a Session>,
+    pub inactive: Vec<&'a Session>,
+    pub archived: Vec<&'a Session>,
+}
+
 impl Workspace {
+    /// `is_at_rest` tells whether nothing goes on or is prepared in a session besides its agent. The
+    /// selected session is never hidden: it is among the inactive only while their list is open.
+    pub fn listed(
+        &self,
+        project: &Project,
+        now: i64,
+        activity: impl Fn(&str) -> Activity,
+        is_at_rest: impl Fn(&str) -> bool,
+    ) -> Listed<'_> {
+        let mut listed = Listed::default();
+        for session in self
+            .sessions
+            .iter()
+            .filter(|session| session.project == project.id)
+        {
+            let id = session.id.as_str();
+            let list = if session.archived {
+                &mut listed.archived
+            } else if (project.inactive_expanded || self.selected.as_deref() != Some(id))
+                && session.is_inactive(activity(id), now)
+                && is_at_rest(id)
+            {
+                &mut listed.inactive
+            } else {
+                &mut listed.active
+            };
+            list.push(session);
+        }
+        listed
+    }
+
     /// The sessions the user has something to do about, the most urgent first and of those the
     /// latest.
     pub fn attention(&self, activity: impl Fn(&str) -> Activity) -> Vec<&Session> {
@@ -195,7 +250,11 @@ mod tests {
     use crate::agent::AgentId;
     use crate::delegation::Delegation;
     use crate::queue::Queued;
-    use crate::workspace::Place;
+    use crate::rewind::Halfway;
+    use crate::watch::{Ended, News};
+    use crate::workspace::{Comment, Place, Side};
+
+    type Change<'a> = &'a dyn Fn(&mut Session);
 
     const TOKYO: i64 = 9 * HOUR;
     /// Friday, 2027-01-01 00:00 UTC.
@@ -222,6 +281,24 @@ mod tests {
         }
         workspace.selected = None;
         workspace
+    }
+
+    fn watching() -> Watch {
+        Watch {
+            pull: 1,
+            host: "github.com".into(),
+            repository: "me/shop".into(),
+            branch: "work".into(),
+            remote_branch: "work".into(),
+            auto_push: false,
+            records: Vec::new(),
+            awaits_push: false,
+            paused: false,
+            rewound: false,
+            ended: None,
+            news: None,
+            checked_at: None,
+        }
     }
 
     fn message() -> Queued {
@@ -421,5 +498,140 @@ mod tests {
         assert!(!session.archived && session.unarchived);
         session.title.clear();
         assert!(!session.can_be_archived(Activity::Idle), "blank");
+    }
+
+    /// The IDs of the sessions of the only project that are listed as active and as inactive.
+    fn listed(
+        workspace: &Workspace,
+        now: i64,
+        activity: Activity,
+        is_at_rest: bool,
+    ) -> [Vec<&str>; 2] {
+        let project = &workspace.projects[0];
+        let listed = workspace.listed(project, now, |_| activity, |_| is_at_rest);
+        [listed.active, listed.inactive]
+            .map(|list| list.iter().map(|session| session.id.as_str()).collect())
+    }
+
+    #[test]
+    fn sessions_are_inactive_after_a_day_in_their_order() {
+        let mut workspace = workspace(&["c", "b", "a"]);
+        workspace.session_mut("b").unwrap().updated_at = 5;
+        let at = |now| listed(&workspace, now, Activity::Idle, true);
+        let none: [&str; 0] = [];
+        assert_eq!(at(DAY - 1), [vec!["c", "b", "a"], none.to_vec()]);
+        assert_eq!(at(DAY), [vec!["c", "b"], vec!["a"]]);
+        assert_eq!(at(DAY + 4), [vec!["b"], vec!["c", "a"]]);
+        assert_eq!(at(DAY + 5), [none.to_vec(), vec!["c", "b", "a"]]);
+        workspace.session_mut("b").unwrap().archive(0);
+        let project = &workspace.projects[0];
+        let all = workspace.listed(project, 2 * DAY, |_| Activity::Idle, |_| true);
+        assert_eq!((all.inactive.len(), all.archived.len()), (2, 1));
+    }
+
+    #[test]
+    fn a_session_where_something_waits_or_goes_on_is_not_inactive() {
+        let is_inactive = |change: Change<'_>| {
+            let mut workspace = workspace(&["a"]);
+            change(workspace.session_mut("a").unwrap());
+            !listed(&workspace, 2 * DAY, Activity::Idle, true)[1].is_empty()
+        };
+        let watch = |change: fn(&mut Watch)| {
+            move |session: &mut Session| {
+                let mut watch = watching();
+                change(&mut watch);
+                session.watch = Some(watch);
+            }
+        };
+        let limit = |stage| {
+            move |session: &mut Session| {
+                session.limit = Some(Limit {
+                    resets_at: 10,
+                    stage,
+                    refused: 0,
+                    for_watch: false,
+                    frees_queue: false,
+                });
+            }
+        };
+        let stays: [(&str, Change<'_>); 15] = [
+            ("done", &|session| session.unseen = Some(Outcome::Done)),
+            ("failed", &|session| session.unseen = Some(Outcome::Failed)),
+            ("cut off", &|session| session.cut_off = true),
+            ("operation", &|session| session.operation_failed = true),
+            ("snoozed", &|session| session.snoozed_until = Some(9 * DAY)),
+            ("returned", &|session| session.returned = true),
+            ("queue", &|session| session.queue.push(message())),
+            ("held queue", &|session| {
+                session.queue.push(message());
+                session.queue.hold();
+            }),
+            ("booked", &limit(Stage::Booked { at: 9 * DAY })),
+            ("asks", &limit(Stage::Asks)),
+            ("watched", &watch(|_| ())),
+            ("paused watch", &watch(|watch| watch.paused = true)),
+            (
+                "ended watch",
+                &watch(|watch| {
+                    watch.ended = Some(Ended::Merged);
+                    watch.news = Some(News::Ended);
+                }),
+            ),
+            ("comment", &|session| {
+                session.comments.push(Comment {
+                    id: "c".into(),
+                    path: "a".into(),
+                    side: Side::New,
+                    first: 1,
+                    last: 1,
+                    excerpt: String::new(),
+                    text: "why".into(),
+                });
+            }),
+            ("halfway", &|session| {
+                session.halfway = Some(Halfway::Unreadable);
+            }),
+        ];
+        for (name, change) in stays {
+            assert!(!is_inactive(change), "{name}");
+        }
+        let goes: [(&str, Change<'_>); 5] = [
+            ("nothing", &|_| ()),
+            ("blank", &|session| session.title.clear()),
+            ("reached", &limit(Stage::Reached)),
+            ("gave up", &limit(Stage::GaveUp)),
+            (
+                "seen end",
+                &watch(|watch| watch.ended = Some(Ended::Merged)),
+            ),
+        ];
+        for (name, change) in goes {
+            assert!(is_inactive(change), "{name}");
+        }
+        let workspace = workspace(&["a"]);
+        for (activity, is_at_rest) in [
+            (Activity::Working, true),
+            (Activity::NeedsApproval, true),
+            (Activity::Idle, false),
+        ] {
+            let [active, _] = listed(&workspace, 2 * DAY, activity, is_at_rest);
+            assert_eq!(active, ["a"], "{activity:?}, at rest: {is_at_rest}");
+        }
+    }
+
+    #[test]
+    fn the_selected_session_is_among_the_inactive_only_while_they_are_shown() {
+        let mut workspace = workspace(&["b", "a"]);
+        let at = |workspace: &Workspace| {
+            listed(workspace, 2 * DAY, Activity::Idle, true).map(|list| list.join(" "))
+        };
+        workspace.select("a");
+        assert_eq!(at(&workspace), ["a", "b"]);
+        workspace.select("b");
+        assert_eq!(at(&workspace), ["b", "a"], "the other is left");
+        workspace.projects[0].inactive_expanded = true;
+        assert_eq!(at(&workspace), ["", "b a"]);
+        workspace.projects[0].inactive_expanded = false;
+        assert_eq!(at(&workspace), ["b", "a"]);
     }
 }

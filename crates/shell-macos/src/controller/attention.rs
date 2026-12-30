@@ -95,6 +95,11 @@ impl State {
                     project.archive_expanded = on;
                 }
             }
+            Action::SetInactiveExpanded { project, on } => {
+                if let Some(project) = self.workspace.project_mut(&project) {
+                    project.inactive_expanded = on;
+                }
+            }
             Action::KeepSession { session, pull } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.kept_after = Some(pull);

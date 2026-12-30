@@ -170,7 +170,11 @@ impl Scheduling {
 
 /// Looks at the clock as long as the app runs.
 pub(super) fn start() {
-    with(State::look_at_clock);
+    with(|state| {
+        state.look_at_clock();
+        // Sessions become inactive as time passes.
+        state.refresh_sidebar();
+    });
     after(TICK, start);
 }
 

@@ -311,7 +311,8 @@ contract! {
         updated_at: f64,
         /// Seconds since 1970.
         snoozed_until: Option<f64>,
-        agent: String,
+        /// `None` for the usual one, which goes without saying.
+        agent: Option<String>,
         bot: Option<BotItem>,
         operation: Option<OperationMark>,
         /// How many workers work.
@@ -333,6 +334,9 @@ contract! {
         path: String,
         expanded: bool,
         sessions: Vec<SessionItem>,
+        /// Those where nothing happened for long, which are not in `sessions`.
+        inactive: Vec<SessionItem>,
+        inactive_expanded: bool,
         archived: Vec<SessionItem>,
         archive_expanded: bool,
     }
@@ -1240,6 +1244,7 @@ contract! {
         DeleteSession { session: String },
         SetArchived { session: String, on: bool },
         SetArchiveExpanded { project: String, on: bool },
+        SetInactiveExpanded { project: String, on: bool },
         /// Keeps the session in the list although its pull request is merged.
         KeepSession { session: String, pull: u32 },
         Snooze { session: String, until: SnoozeUntil },

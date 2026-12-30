@@ -73,6 +73,8 @@ pub(crate) fn sidebar(
     lives: &HashMap<String, Live>,
     branches: &Branches,
     bots: &Bots,
+    now: i64,
+    is_at_rest: impl Fn(&str) -> bool,
 ) -> SidebarSnapshot {
     let project = workspace.current_project();
     let found = bots.of(project);
@@ -129,18 +131,27 @@ pub(crate) fn sidebar(
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
             snoozed_until: session.snoozed_until.map(seconds),
-            agent: agent_name(&session.agent),
+            agent: (session.agent != AgentId::ClaudeCode).then(|| agent_name(&session.agent)),
             bot: bot_of(workspace, bots, session),
             operation: None,
             workers: count(live.map_or(0, Live::workers)),
         }
     };
-    let sessions = |project: &Project, archived: bool| -> Vec<SessionItem> {
-        workspace
-            .sessions_of(&project.id)
-            .filter(|session| session.archived == archived)
-            .map(session_item)
-            .collect()
+    let project_item = |project: &Project| {
+        let listed = workspace.listed(project, now, |id| activity_of(lives, id), &is_at_rest);
+        let items = |sessions: Vec<&Session>| sessions.into_iter().map(session_item).collect();
+        ProjectItem {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            monogram: monogram(&project.name),
+            path: with_tilde(&project.path),
+            expanded: project.expanded,
+            sessions: items(listed.active),
+            inactive: items(listed.inactive),
+            inactive_expanded: project.inactive_expanded,
+            archived: items(listed.archived),
+            archive_expanded: project.archive_expanded,
+        }
     };
     SidebarSnapshot {
         bots: of_project.chain(own).collect(),
@@ -151,20 +162,7 @@ pub(crate) fn sidebar(
         schedule_trouble: false,
         schedules: None,
         schedule_sheet: None,
-        projects: workspace
-            .projects
-            .iter()
-            .map(|project| ProjectItem {
-                id: project.id.clone(),
-                name: project.name.clone(),
-                monogram: monogram(&project.name),
-                path: with_tilde(&project.path),
-                expanded: project.expanded,
-                sessions: sessions(project, false),
-                archived: sessions(project, true),
-                archive_expanded: project.archive_expanded,
-            })
-            .collect(),
+        projects: workspace.projects.iter().map(project_item).collect(),
         attention: workspace
             .attention(|id| activity_of(lives, id))
             .iter()

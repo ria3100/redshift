@@ -295,6 +295,19 @@ extension BotEntry: Identifiable {
     public var id: String { (project ?? "") + "/" + bot.id }
 }
 
+private enum Entry: Identifiable {
+    case session(SessionItem)
+    /// Opens the list of the sessions after it.
+    case inactive
+
+    var id: String {
+        switch self {
+        case let .session(session): session.id
+        case .inactive: "inactive"
+        }
+    }
+}
+
 /// A project's plain header, its sessions and a quiet row for a new one.
 private struct ProjectGroup: View {
     let project: ProjectItem
@@ -302,15 +315,18 @@ private struct ProjectGroup: View {
     let rust: RustBridge
     @State private var hovered = false
 
+    /// Without the archived ones.
+    private var count: Int { project.sessions.count + project.inactive.count }
+
     var body: some View {
         VStack(spacing: Spacing.small) {
             header
             if project.expanded {
-                ForEach(project.sessions, id: \.id) { session in
-                    SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
-                        rust.send(.selectSession(session: session.id))
+                ForEach(entries) { entry in
+                    switch entry {
+                    case let .session(session): row(session)
+                    case .inactive: inactive
                     }
-                    .contextMenu { SessionMenu(session: session, rust: rust) }
                 }
                 NewSessionRow(project: project.name, action: newSession)
                 if !project.archived.isEmpty { archive }
@@ -318,20 +334,36 @@ private struct ProjectGroup: View {
         }
         .animation(.slide, value: project.expanded)
         .animation(.slide, value: project.archiveExpanded)
+        .animation(.slide, value: project.inactiveExpanded)
+    }
+
+    /// In one list, so that a row that moves between its parts keeps the focus.
+    private var entries: [Entry] {
+        let active = project.sessions.map(Entry.session)
+        if project.inactive.isEmpty { return active }
+        return active + [.inactive] + (project.inactiveExpanded ? project.inactive.map(Entry.session) : [])
+    }
+
+    private func row(_ session: SessionItem, isArchived: Bool = false) -> some View {
+        SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
+            rust.send(.selectSession(session: session.id))
+        }
+        .contextMenu { SessionMenu(session: session, isArchived: isArchived, rust: rust) }
+    }
+
+    private var inactive: some View {
+        FoldHeader(title: L10n.sidebarInactive, count: project.inactive.count, isOpen: project.inactiveExpanded) {
+            rust.send(.setInactiveExpanded(project: project.id, on: !project.inactiveExpanded))
+        }
     }
 
     @ViewBuilder
     private var archive: some View {
-        ArchiveHeader(count: project.archived.count, isOpen: project.archiveExpanded) {
+        FoldHeader(title: L10n.attentionArchived, count: project.archived.count, isOpen: project.archiveExpanded) {
             rust.send(.setArchiveExpanded(project: project.id, on: !project.archiveExpanded))
         }
         if project.archiveExpanded {
-            ForEach(project.archived, id: \.id) { session in
-                SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
-                    rust.send(.selectSession(session: session.id))
-                }
-                .contextMenu { SessionMenu(session: session, isArchived: true, rust: rust) }
-            }
+            ForEach(project.archived, id: \.id) { row($0, isArchived: true) }
         }
     }
 
@@ -349,7 +381,7 @@ private struct ProjectGroup: View {
                     .accessibilityHidden(true)
                 Spacer(minLength: Spacing.standard)
                 if !project.expanded {
-                    Text(project.sessions.count, format: .number)
+                    Text(count, format: .number)
                         .textRole(.caption)
                 }
             }
@@ -363,7 +395,7 @@ private struct ProjectGroup: View {
         .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
         .help(project.path)
-        .accessibilityValue(Text(project.sessions.count, format: .number))
+        .accessibilityValue(Text(count, format: .number))
         .contextMenu {
             Button(L10n.sidebarNewSession, action: newSession)
             Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
@@ -419,8 +451,9 @@ private struct NewSessionRow: View {
     }
 }
 
-/// Opens the archived sessions of a project.
-private struct ArchiveHeader: View {
+/// Opens a list of sessions of a project that are out of the way.
+private struct FoldHeader: View {
+    let title: String
     let count: Int
     let isOpen: Bool
     let action: () -> Void
@@ -434,7 +467,7 @@ private struct ArchiveHeader: View {
                     .rotationEffect(.degrees(isOpen ? 90 : 0))
                     .frame(width: Sizing.icon)
                     .accessibilityHidden(true)
-                Text(L10n.attentionArchived)
+                Text(title)
                     .textRole(.body)
                     .lineLimit(1)
                 Spacer(minLength: Spacing.standard)
@@ -450,7 +483,8 @@ private struct ArchiveHeader: View {
         }
         .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
-        .accessibilityValue(Text(count, format: .number))
+        .accessibilityLabel(title)
+        .accessibilityValue(isOpen ? L10n.sidebarListOpen(count: count) : L10n.sidebarListClosed(count: count))
     }
 }
 
@@ -523,10 +557,14 @@ private struct SessionRow: View {
                     }
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .materialInk()
-                    Spacer(minLength: Spacing.standard)
-                    AgentChip(agent: session.agent, bot: session.bot, onGlass: true)
-                        // The names of agents are short; those of bots give way as the branch does.
-                        .layoutPriority(session.bot == nil ? 1 : 0)
+                    if let worker = session.bot?.name ?? session.agent {
+                        Spacer(minLength: Spacing.standard)
+                        AgentChip(agent: worker, bot: session.bot, onGlass: true)
+                            // The names of agents are short; those of bots give way as the branch does.
+                            .layoutPriority(session.bot == nil ? 1 : 0)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
                 }
                 .textRole(.caption)
             }

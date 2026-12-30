@@ -44,6 +44,9 @@ pub struct Project {
     pub bots: HashMap<String, KnownBot>,
     /// The list of its archived sessions is open.
     pub archive_expanded: bool,
+    /// The list of its inactive sessions is open.
+    #[serde(default)]
+    pub inactive_expanded: bool,
 }
 
 /// What the user decided about a project's bot.
@@ -484,6 +487,7 @@ impl Workspace {
             operations: Vec::new(),
             bots: HashMap::new(),
             archive_expanded: false,
+            inactive_expanded: false,
         });
         id
     }

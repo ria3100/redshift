@@ -1211,7 +1211,7 @@ private struct Composer: View {
     }
 
     /// Of which session it is, so that going to another one tells that too.
-    private var isDrafting: Drafting { Drafting(session: session.id, on: !model.draft.text.isEmpty) }
+    private var isDrafting: Drafting { Drafting(session: session.id, on: model.draft.text.contains { !$0.isWhitespace }) }
 
     /// There is nothing to send.
     private var isBlank: Bool {

@@ -127,12 +127,12 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var branch: String?
     public var updatedAt: Double
     public var snoozedUntil: Double?
-    public var agent: String
+    public var agent: String?
     public var bot: BotItem?
     public var operation: OperationMark?
     public var workers: UInt32
 
-    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String, bot: BotItem?, operation: OperationMark?, workers: UInt32) {
+    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32) {
         self.id = id
         self.title = title
         self.status = status
@@ -165,16 +165,20 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var path: String
     public var expanded: Bool
     public var sessions: [SessionItem]
+    public var inactive: [SessionItem]
+    public var inactiveExpanded: Bool
     public var archived: [SessionItem]
     public var archiveExpanded: Bool
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], archived: [SessionItem], archiveExpanded: Bool) {
+    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
         self.path = path
         self.expanded = expanded
         self.sessions = sessions
+        self.inactive = inactive
+        self.inactiveExpanded = inactiveExpanded
         self.archived = archived
         self.archiveExpanded = archiveExpanded
     }
@@ -2942,6 +2946,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case deleteSession(session: String)
     case setArchived(session: String, on: Bool)
     case setArchiveExpanded(project: String, on: Bool)
+    case setInactiveExpanded(project: String, on: Bool)
     case keepSession(session: String, pull: UInt32)
     case snooze(session: String, until: SnoozeUntil)
     case endSnooze(session: String)
@@ -3068,6 +3073,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setArchived(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
         case "setArchiveExpanded":
             self = .setArchiveExpanded(project: try container.decode(String.self, forKey: .project), on: try container.decode(Bool.self, forKey: .on))
+        case "setInactiveExpanded":
+            self = .setInactiveExpanded(project: try container.decode(String.self, forKey: .project), on: try container.decode(Bool.self, forKey: .on))
         case "keepSession":
             self = .keepSession(session: try container.decode(String.self, forKey: .session), pull: try container.decode(UInt32.self, forKey: .pull))
         case "snooze":
@@ -3305,6 +3312,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case let .setArchiveExpanded(project, on):
             try container.encode("setArchiveExpanded", forKey: .type)
+            try container.encode(project, forKey: .project)
+            try container.encode(on, forKey: .on)
+        case let .setInactiveExpanded(project, on):
+            try container.encode("setInactiveExpanded", forKey: .type)
             try container.encode(project, forKey: .project)
             try container.encode(on, forKey: .on)
         case let .keepSession(session, pull):

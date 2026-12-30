@@ -1041,6 +1041,7 @@ impl State {
             }
             action @ (Action::SetArchived { .. }
             | Action::SetArchiveExpanded { .. }
+            | Action::SetInactiveExpanded { .. }
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
             | Action::EndSnooze { .. }) => self.put_away(action),
@@ -2579,8 +2580,15 @@ impl State {
     }
 
     fn sidebar(&self) -> SidebarSnapshot {
-        let mut sidebar =
-            snapshot::sidebar(&self.workspace, &self.lives, &self.branches, &self.bots);
+        let mut sidebar = snapshot::sidebar(
+            &self.workspace,
+            &self.lives,
+            &self.branches,
+            &self.bots,
+            now(),
+            |session| self.is_at_rest(session),
+        );
+        // Commands run in none that is inactive.
         let projects = sidebar.projects.iter_mut();
         for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
             item.operation = self.operation_mark(&item.id);
@@ -2624,10 +2632,21 @@ impl State {
         snapshot::changes(&self.workspace, &self.lives, &self.changes)
     }
 
+    fn refresh_sidebar(&mut self) {
+        let sidebar = self.sidebar();
+        if let Some(screens) = &mut self.screens
+            && sidebar != screens.sent_sidebar
+        {
+            screens.sidebar.update(&sidebar);
+            screens.sent_sidebar = sidebar;
+        }
+    }
+
     /// Sends the screens what changed.
     fn refresh(&mut self) {
         self.withdraw_notifications();
-        let (sidebar, chat) = (self.sidebar(), self.chat());
+        self.refresh_sidebar();
+        let chat = self.chat();
         // Compared by a mark, not by value: they can be large.
         let changes = std::mem::take(&mut self.changes_differ).then(|| self.changes());
         let output = self.new_output();
@@ -2666,10 +2685,6 @@ impl State {
                 ..errands.clone()
             });
             screens.sent_errands = errands;
-        }
-        if sidebar != screens.sent_sidebar {
-            screens.sidebar.update(&sidebar);
-            screens.sent_sidebar = sidebar;
         }
         if chat != screens.sent_chat {
             screens.chat.update(&changed(&screens.sent_chat, &chat));
