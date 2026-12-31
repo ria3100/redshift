@@ -7,9 +7,11 @@
 //! `rust-v0.180.0`. The name of the type is beside each.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;
+use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
 
 use super::*;
@@ -1378,4 +1380,225 @@ fn another_model_holds_for_the_turn() {
     expected.extend(ended(TurnEnd::Done, Some("u1")));
     let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
     assert_eq!(output.events, expected);
+}
+
+/// `ThreadTokenUsageUpdatedNotification`: input, what of it came from the cache, and output, of the
+/// conversation and of the last answer.
+fn counted(thread: &str, total: [u64; 3], last: [u64; 3]) -> Value {
+    let count = |[input, cached, output]: [u64; 3]| {
+        json!({
+            "inputTokens": input, "cachedInputTokens": cached, "outputTokens": output,
+            "reasoningOutputTokens": 0, "totalTokens": input + output,
+        })
+    };
+    json!({ "method": "thread/tokenUsage/updated", "params": {
+        "threadId": thread, "turnId": "u1",
+        "tokenUsage": { "total": count(total), "last": count(last) },
+    } })
+}
+
+fn spent(output: &Output) -> Option<Tokens> {
+    let mut events = output.events.iter();
+    events
+        .find_map(|event| match event {
+            Event::Spent(spent) => Some(*spent),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn tokens(input: u64, cache_read: u64, output: u64) -> Tokens {
+    Tokens {
+        input,
+        cache_written: 0,
+        cache_read,
+        output,
+    }
+}
+
+#[test]
+fn a_turn_took_what_was_added_to_the_count() {
+    let mut talk = working(Mode::Ask);
+    hear(&mut talk, &counted("t", [100, 60, 10], [100, 60, 10]));
+    // The same again.
+    hear(&mut talk, &counted("t", [100, 60, 10], [100, 60, 10]));
+    hear(&mut talk, &counted("t", [300, 200, 15], [200, 140, 5]));
+    let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+    assert_eq!(spent(&output), Some(tokens(100, 200, 15)));
+
+    let mut next = |turn: &str, told: &[Value]| {
+        talk.prompt(None, "More", &[]);
+        hear(&mut talk, &begun(turn));
+        for message in told {
+            hear(&mut talk, message);
+        }
+        spent(&hear(&mut talk, &over(turn, "completed", &Value::Null)))
+    };
+    let more = counted("t", [310, 200, 16], [10, 0, 1]);
+    assert_eq!(next("u2", &[more]), Some(tokens(10, 0, 1)));
+    assert_eq!(next("u3", &[]), None, "nothing was told");
+    let less = counted("t", [0, 0, 0], [0, 0, 0]);
+    let after = counted("t", [900, 0, 90], [900, 0, 90]);
+    assert_eq!(next("u4", &[less, after]), None, "it was set back");
+    let own = || counted("t", [910, 0, 91], [10, 0, 1]);
+    let subagent = counted("other", [5, 0, 5], [5, 0, 5]);
+    assert_eq!(next("u5", &[own(), subagent]), None);
+    let agent = json!({ "type": "collabAgentToolCall", "id": "i", "tool": "wait" });
+    assert_eq!(next("u6", &[own(), item("started", "t", &agent)]), None);
+    // `ItemGuardianApprovalReviewStartedNotification`
+    let review = json!({ "method": "item/autoApprovalReview/started", "params": {
+        "threadId": "t", "turnId": "u7", "reviewId": "r",
+    } });
+    assert_eq!(next("u7", &[own(), review]), None);
+    let last = counted("t", [920, 0, 92], [10, 0, 1]);
+    assert_eq!(
+        next("u8", &[last]),
+        Some(tokens(10, 0, 1)),
+        "and none of it stays"
+    );
+}
+
+#[test]
+fn a_conversation_that_goes_on_is_counted_from_where_it_was() {
+    let first = |told: &[Value]| {
+        let resumed = Launch {
+            conversation: Some("t".into()),
+            resume: true,
+            ..launch(Mode::Ask)
+        };
+        let mut talk = Talk::new(&resumed, &host());
+        open(&mut talk);
+        talk.prompt(None, "Go", &[]);
+        hear(&mut talk, &begun("u1"));
+        for message in told {
+            hear(&mut talk, message);
+        }
+        spent(&hear(&mut talk, &over("u1", "completed", &Value::Null)))
+    };
+    let answer = counted("t", [5100, 4060, 510], [100, 60, 10]);
+    assert_eq!(
+        first(std::slice::from_ref(&answer)),
+        Some(tokens(40, 60, 10))
+    );
+    let summary = counted("t", [5000, 4000, 500], [0, 0, 0]);
+    assert_eq!(first(&[summary, answer]), None, "what it took is not known");
+}
+
+/// `RateLimitSnapshot`
+fn limits(used: i64) -> Value {
+    json!({
+        "limitId": "codex",
+        "primary": { "usedPercent": used, "windowDurationMins": 300, "resetsAt": 500 },
+        "secondary": { "usedPercent": 40, "windowDurationMins": 10_080, "resetsAt": 900 },
+    })
+}
+
+/// `AccountRateLimitsUpdatedNotification`
+fn updated(limits: &Value) -> Value {
+    json!({ "method": "account/rateLimits/updated", "params": { "rateLimits": limits } })
+}
+
+fn used(output: &Output) -> Vec<f64> {
+    let usages = output.events.iter().filter_map(|event| match event {
+        Event::Usage(usage) => Some(usage.pools[0].windows[0].used),
+        _ => None,
+    });
+    usages.collect()
+}
+
+#[test]
+fn the_allowance_is_told_when_it_changes() {
+    let mut talk = working(Mode::Ask);
+    assert_eq!(used(&hear(&mut talk, &updated(&limits(20)))), [0.2]);
+    assert_eq!(used(&hear(&mut talk, &updated(&limits(20)))), [0.0; 0]);
+    let mut other = limits(90);
+    other["limitId"] = json!("codex_other");
+    assert_eq!(used(&hear(&mut talk, &updated(&other))), [0.0; 0]);
+    assert_eq!(used(&hear(&mut talk, &updated(&limits(21)))), [0.21]);
+}
+
+#[test]
+fn the_allowance_can_be_asked_without_a_conversation() {
+    let asked = |answer: &Value| {
+        let mut talk = Talk::allowance();
+        talk.start();
+        hear(&mut talk, &json!({ "id": 1, "result": hello("0.180.0") }));
+        let request = &sent(&hear(&mut talk, &json!({ "id": 2, "result": plus() })))[0];
+        assert_eq!(request["method"], "account/rateLimits/read");
+        assert_eq!(request["params"], Value::Null);
+        let mut answer = answer.clone();
+        answer["id"] = request["id"].clone();
+        let output = hear(&mut talk, &answer);
+        assert!(output.send.is_empty() && talk.awaits().is_none());
+        used(&output)
+    };
+    // `GetAccountRateLimitsResponse`
+    assert_eq!(
+        asked(&json!({ "result": { "rateLimits": limits(7) } })),
+        [0.07]
+    );
+    let error = json!({ "code": -32600, "message": "chatgpt authentication required" });
+    assert_eq!(asked(&json!({ "error": error })), [0.0; 0]);
+}
+
+/// `TurnError`
+fn at_limit() -> Value {
+    let error = json!({ "message": "Used up", "codexErrorInfo": "usageLimitExceeded" });
+    over("u1", "failed", &error)
+}
+
+fn limited() -> Vec<Event> {
+    let how = TurnEnd::Limited {
+        resets_at: 500,
+        text: "Used up".into(),
+    };
+    ended(how, Some("u1"))
+}
+
+#[test]
+fn a_turn_ends_at_a_limit_that_waiting_ends() {
+    let mut talk = working(Mode::Ask);
+    hear(&mut talk, &updated(&limits(100)));
+    assert_eq!(hear(&mut talk, &at_limit()).events, limited());
+
+    // Codex is asked if it did not say when.
+    let asks = || {
+        let mut talk = working(Mode::Ask);
+        let output = hear(&mut talk, &at_limit());
+        assert_eq!(output.events, []);
+        let request = sent(&output).remove(0);
+        assert_eq!(request["method"], "account/rateLimits/read");
+        (talk, request["id"].as_u64().unwrap())
+    };
+    let answer = |id: u64, used| json!({ "id": id, "result": { "rateLimits": limits(used) } });
+    let failed = ended(TurnEnd::Failed("Used up".into()), Some("u1"));
+
+    let (mut talk, id) = asks();
+    assert_eq!(
+        hear(&mut talk, &at_limit()),
+        Output::default(),
+        "told already"
+    );
+    assert_eq!(hear(&mut talk, &answer(id, 100)).events[1..], limited());
+    let (mut talk, id) = asks();
+    assert_eq!(hear(&mut talk, &answer(id, 30)).events[1..], failed);
+    let (mut talk, id) = asks();
+    let error = json!({ "id": id, "error": { "code": -32600, "message": "no" } });
+    assert_eq!(hear(&mut talk, &error).events, failed);
+    let (mut talk, id) = asks();
+    assert_eq!(talk.awaits(), Some((id, Duration::from_secs(10))));
+    assert_eq!(talk.give_up(id).events, failed);
+    assert_eq!(talk.awaits(), None);
+    let (mut talk, id) = asks();
+    talk.interrupt();
+    let stopped = ended(TurnEnd::Interrupted, Some("u1"));
+    assert_eq!(hear(&mut talk, &answer(id, 100)).events[1..], stopped);
+
+    // What is said meanwhile comes after it.
+    let (mut talk, id) = asks();
+    let steer = sent(&talk.prompt(None, "And", &[])).remove(0);
+    let error = json!({ "id": steer["id"], "error": { "code": -32600, "message": "no" } });
+    assert_eq!(hear(&mut talk, &error), Output::default());
+    let output = hear(&mut talk, &answer(id, 100));
+    assert_eq!(sent(&output)[0]["method"], "turn/start");
 }

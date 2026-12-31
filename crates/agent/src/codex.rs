@@ -5,11 +5,13 @@
 //! Codex, through `codex app-server`: JSON-RPC 2.0 without its header over the program's input and
 //! output, a message a line.
 
+mod count;
 mod item;
 mod shell;
 mod talk;
 
 use redshift_core::rewind::Cut;
+use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
@@ -88,6 +90,18 @@ impl Agent for Codex {
 
     fn offers(&self, ask: &mut dyn Ask) -> Option<Offers> {
         offered(&ask.talk(start(Talk::look()))?)
+    }
+
+    fn usage(&self, ask: &mut dyn Ask) -> Option<Usage> {
+        let heard = ask.talk(start(Talk::allowance()))?;
+        heard.into_iter().find_map(|event| match event {
+            Event::Usage(usage) => Some(usage),
+            _ => None,
+        })
+    }
+
+    fn tells_usage(&self) -> bool {
+        true
     }
 
     fn guide(&self) -> Guide {

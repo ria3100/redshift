@@ -11,7 +11,7 @@ An Agentic Development Environment for macOS. Projects hold sessions, and each s
 
 Either way Redshift then updates itself. At its second launch it asks whether to look for updates by itself; Redshift > Check for Updates… does it at any time.
 
-Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI 2.1.325 or later, the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later, or the [Codex](https://learn.chatgpt.com/docs/auth) CLI 0.156.0 or later. With Codex there are no bots, no workers and no allowance yet. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
+Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI 2.1.325 or later, the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later, or the [Codex](https://learn.chatgpt.com/docs/auth) CLI 0.156.0 or later. With Codex there are no bots and no workers yet. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
 ## Build
 

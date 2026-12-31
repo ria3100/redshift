@@ -8,6 +8,9 @@
 use redshift_core::usage::{Pool, Span, Usage, Window};
 use serde_json::Value;
 
+/// The ID of Codex's allowance for all models.
+const CODEX: &str = "codex";
+
 /// `rate_limit_info` of Claude Code. `None` if it names no windows, as without a subscription.
 pub(crate) fn claude(info: &Value) -> Option<Usage> {
     let windows: Vec<Window> = [("five_hour", Span::FiveHours), ("seven_day", Span::Week)]
@@ -43,6 +46,68 @@ pub(crate) fn claude_reset(info: &Value) -> Option<i64> {
         return None;
     }
     info["resetsAt"].as_i64()
+}
+
+/// `RateLimitSnapshot` of Codex. `None` if it is about an allowance for some models only, or names no
+/// window of a known length.
+pub(crate) fn codex(limits: &Value) -> Option<Usage> {
+    if limits["limitId"].as_str().is_some_and(|id| id != CODEX) {
+        return None;
+    }
+    let windows = codex_windows(limits).filter_map(|window| {
+        let minutes = window["windowDurationMins"].as_u64()?;
+        // Codex too takes a length that is nearly the same for it.
+        let is_about = |length: u64| minutes.abs_diff(length) * 20 <= length;
+        let span = if is_about(5 * 60) {
+            Span::FiveHours
+        } else if is_about(7 * 24 * 60) {
+            Span::Week
+        } else {
+            return None;
+        };
+        Some(Window {
+            span,
+            used: part(&window["usedPercent"])? / 100.0,
+            resets_at: window["resetsAt"].as_i64(),
+        })
+    });
+    let windows: Vec<Window> = windows.collect();
+    (!windows.is_empty()).then(|| Usage {
+        pools: vec![Pool {
+            models: None,
+            windows,
+        }],
+    })
+}
+
+/// The allowance for all models in `GetAccountRateLimitsResponse`.
+pub(crate) fn codex_main(told: &Value) -> &Value {
+    let main = &told["rateLimitsByLimitId"][CODEX];
+    if main.is_object() {
+        main
+    } else {
+        &told["rateLimits"]
+    }
+}
+
+/// When all that is used up is there again. `None` if nothing is, if waiting does not help, or if it
+/// did not say when.
+pub(crate) fn codex_reset(limits: &Value) -> Option<i64> {
+    // The others are about credits and what an organization lets its members spend.
+    let reached = limits["rateLimitReachedType"].as_str();
+    if reached.is_some_and(|reached| reached != "rate_limit_reached")
+        || limits["spendControlReached"] == true
+    {
+        return None;
+    }
+    let used_up = codex_windows(limits)
+        .filter(|window| part(&window["usedPercent"]).is_some_and(|used| used >= 100.0));
+    let resets: Option<Vec<i64>> = used_up.map(|window| window["resetsAt"].as_i64()).collect();
+    resets?.into_iter().max()
+}
+
+fn codex_windows(limits: &Value) -> impl Iterator<Item = &Value> {
+    ["primary", "secondary"].into_iter().map(|key| &limits[key])
 }
 
 /// What `agy usage --json` prints. Only the allowances are read; the rest can be about the account.
@@ -190,6 +255,64 @@ mod tests {
         assert_eq!(reset(json!({ "rateLimitType": "overage" })), None);
         assert_eq!(reset(json!({ "errorCode": "credits_required" })), None);
         assert_eq!(reset(json!({ "resetsAt": null })), None);
+    }
+
+    #[test]
+    fn windows_of_codex_are_read_by_their_length() {
+        let window = |used: i64, minutes: i64| json!({ "usedPercent": used, "windowDurationMins": minutes, "resetsAt": 100 });
+        let read = |limits: Value| {
+            let windows = codex(&limits).map(|mut usage| usage.pools.remove(0).windows);
+            let windows = windows.into_iter().flatten();
+            windows.map(|w| (w.span, w.used)).collect::<Vec<_>>()
+        };
+        let both = json!({ "limitId": "codex", "primary": window(25, 299), "secondary": window(110, 10_080) });
+        assert_eq!(read(both), [(Span::FiveHours, 0.25), (Span::Week, 1.1)]);
+        let week = json!({ "primary": window(5, 10_080), "secondary": null });
+        assert_eq!(read(week), [(Span::Week, 0.05)], "their places say nothing");
+        assert_eq!(read(json!({ "primary": window(5, 43_200) })), [], "a month");
+        assert_eq!(read(json!({ "primary": { "usedPercent": 5 } })), []);
+        let some = json!({ "limitId": "codex_other", "primary": window(5, 300) });
+        assert_eq!(read(some), [], "for some models");
+        assert_eq!(codex(&Value::Null), None);
+
+        let one = json!({ "rateLimits": 1, "rateLimitsByLimitId": null });
+        assert_eq!(codex_main(&one), 1);
+        let more = json!({ "rateLimits": 1, "rateLimitsByLimitId": { "codex": { "a": 2 } } });
+        assert_eq!(codex_main(&more), &json!({ "a": 2 }));
+    }
+
+    #[test]
+    fn a_limit_of_codex_is_over_when_all_windows_are() {
+        let window = |used: i64, reset: Value| json!({ "usedPercent": used, "resetsAt": reset });
+        let reset = |primary: Value, secondary: Value| {
+            codex_reset(&json!({ "primary": primary, "secondary": secondary }))
+        };
+        let open = window(99, json!(300));
+        assert_eq!(reset(window(100, json!(100)), open.clone()), Some(100));
+        let both = reset(window(100, json!(100)), window(100, json!(200)));
+        assert_eq!(both, Some(200));
+        assert_eq!(
+            reset(window(100, json!(100)), window(100, Value::Null)),
+            None
+        );
+        assert_eq!(reset(open, Value::Null), None);
+        for (key, value, expected) in [
+            (
+                "rateLimitReachedType",
+                json!("rate_limit_reached"),
+                Some(100),
+            ),
+            (
+                "rateLimitReachedType",
+                json!("workspace_member_credits_depleted"),
+                None,
+            ),
+            ("spendControlReached", json!(true), None),
+        ] {
+            let mut limits = json!({ "primary": window(100, json!(100)) });
+            limits[key] = value;
+            assert_eq!(codex_reset(&limits), expected, "{key}");
+        }
     }
 
     #[test]

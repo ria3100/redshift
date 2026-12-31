@@ -15,14 +15,17 @@ use std::time::Duration;
 
 use redshift_core::rewind::Cut;
 use redshift_core::timeline::ToolKind;
+use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
+use super::count::Count;
 use super::item::{Item, Shown, command};
 use super::{OLDEST, OLDEST_NAME, rules};
 use crate::form::{Field, filled, form};
 use crate::health::{capitalized, numbers};
 use crate::places::Places;
+use crate::quota;
 use crate::{
     Answer, Approval, Choice, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch,
     Model, Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
@@ -33,6 +36,8 @@ const METHOD_NOT_FOUND: i32 = -32601;
 const NO_RECORD: &str = "no rollout found";
 /// For each step until a conversation is open.
 const STEP_LIMIT: Duration = Duration::from_secs(60);
+/// For what is left of the allowance, when a turn waits for that to end.
+const ALLOWANCE_LIMIT: Duration = Duration::from_secs(10);
 /// Models that it tells at once.
 const PAGE: u32 = 100;
 /// Folders of a project whose files can make it run commands or change what it may do.
@@ -44,6 +49,8 @@ enum Purpose {
     Look(Vec<Listed>),
     /// Only to find out whether a conversation can be cut there. It leaves nothing behind.
     Try(Cut, Host),
+    /// Only to find out how much of the allowance is used.
+    Allowance,
 }
 
 struct Conversation {
@@ -73,6 +80,7 @@ enum Sent {
     /// With the rules of this mode.
     Open(Mode),
     Models,
+    Allowance,
     /// Begins a turn.
     Begin,
     /// Says this into the turn.
@@ -130,6 +138,13 @@ pub(super) struct Talk {
     rerouted: Option<String>,
     /// As last told, without what was before the last summary.
     context: Option<Context>,
+    count: Count,
+    /// As last told.
+    allowance: Option<Usage>,
+    /// When the limit that was told in this turn is over.
+    reset: Option<i64>,
+    /// Why the turn failed at a limit, while Codex is asked when that is over.
+    limited: Option<String>,
     /// Edits in the session's folder are allowed for the session.
     edits: bool,
 }
@@ -151,6 +166,10 @@ impl Talk {
         Self::with(Purpose::Try(cut.clone(), host.clone()))
     }
 
+    pub(super) fn allowance() -> Self {
+        Self::with(Purpose::Allowance)
+    }
+
     fn with(purpose: Purpose) -> Self {
         Self {
             purpose,
@@ -169,6 +188,10 @@ impl Talk {
             model: None,
             rerouted: None,
             context: None,
+            count: Count::default(),
+            allowance: None,
+            reset: None,
+            limited: None,
             edits: false,
         }
     }
@@ -223,6 +246,10 @@ impl Talk {
                     output.events.push(Event::Settled);
                 }
             }
+            (Sent::Allowance, error) if self.limited.is_some() => {
+                let told = error.is_none().then_some(result);
+                self.limit_told(told, output);
+            }
             (sent, Some(error)) => {
                 let text = reason(error);
                 let trouble = if matches!(sent, Sent::Open(_)) && text.starts_with(NO_RECORD) {
@@ -236,6 +263,11 @@ impl Talk {
             (Sent::Account, None) => self.identified(result, output),
             (Sent::Open(mode), None) => self.opened(result, mode, output),
             (Sent::Models, None) => self.listed(result, output),
+            (Sent::Allowance, None) => {
+                self.is_over();
+                let usage = quota::codex(quota::codex_main(result));
+                output.events.extend(usage.map(Event::Usage));
+            }
         }
     }
 
@@ -272,7 +304,13 @@ impl Talk {
             Purpose::Talk(_) | Purpose::Try(..) => self.open(output),
             Purpose::Look(_) if needs_account.is_none() => self.breaks(Trouble::NoAnswer, output),
             Purpose::Look(_) => self.list(None, output),
+            Purpose::Allowance => self.ask_for_allowance(output),
         }
+    }
+
+    fn ask_for_allowance(&mut self, output: &mut Output) {
+        let method = "account/rateLimits/read";
+        self.request(Sent::Allowance, method, &Value::Null, output);
     }
 
     fn list(&mut self, from: Option<&str>, output: &mut Output) {
@@ -309,7 +347,7 @@ impl Talk {
         let (host, mode, model) = match &self.purpose {
             Purpose::Talk(talk) => (&talk.host, talk.launch.mode, talk.launch.model.as_ref()),
             Purpose::Try(_, host) => (host, Mode::Ask, None),
-            Purpose::Look(_) => return,
+            Purpose::Look(_) | Purpose::Allowance => return,
         };
         let rules = rules(mode);
         let mut params = json!({
@@ -345,7 +383,7 @@ impl Talk {
         match &self.purpose {
             Purpose::Talk(talk) => talk.launch.cut.as_ref().filter(|_| !talk.launch.resume),
             Purpose::Try(cut, _) => Some(cut),
-            Purpose::Look(_) => None,
+            Purpose::Look(_) | Purpose::Allowance => None,
         }
     }
 
@@ -378,6 +416,8 @@ impl Talk {
             output.events.push(Event::Ready {
                 conversation: self.thread.clone(),
             });
+        } else {
+            self.count.begins_at_nothing();
         }
         self.model = result["model"].as_str().map(str::to_owned);
         output.events.extend(self.model.clone().map(Event::Using));
@@ -434,6 +474,7 @@ impl Talk {
             return;
         }
         self.turn = Some(turn.to_owned());
+        self.reset = None;
         self.forget(|sent| matches!(sent, Sent::Begin));
         if !std::mem::replace(&mut self.recorded, true) {
             output.events.push(Event::Ready {
@@ -455,7 +496,7 @@ impl Talk {
 
     fn ends(&mut self, turn: &Value, output: &mut Output) {
         let id = turn["id"].as_str();
-        if id.is_none() || id != self.turn.as_deref() {
+        if id.is_none() || id != self.turn.as_deref() || self.limited.is_some() {
             return;
         }
         let error = &turn["error"];
@@ -465,7 +506,7 @@ impl Talk {
             status => {
                 let model = match &self.purpose {
                     Purpose::Talk(talk) => talk.launch.model.clone(),
-                    Purpose::Look(_) | Purpose::Try(..) => None,
+                    Purpose::Look(_) | Purpose::Try(..) | Purpose::Allowance => None,
                 };
                 let trouble = match (error["codexErrorInfo"].as_str(), model) {
                     (Some("unauthorized"), _) => Some(Trouble::SignedOut),
@@ -480,14 +521,55 @@ impl Talk {
                 let details = error["additionalDetails"].as_str();
                 let texts = [error["message"].as_str(), details];
                 let texts: Vec<&str> = texts.into_iter().flatten().collect();
-                TurnEnd::Failed(if texts.is_empty() {
+                let text = if texts.is_empty() {
                     status.unwrap_or("no status").to_owned()
                 } else {
                     texts.join("\n")
-                })
+                };
+                if error["codexErrorInfo"] == "usageLimitExceeded" {
+                    self.limited = Some(text);
+                    if self.reset.is_some() {
+                        self.end_at_limit(output);
+                    } else {
+                        self.ask_for_allowance(output);
+                    }
+                    return;
+                }
+                TurnEnd::Failed(text)
             }
         };
         self.end_turn(how, id, output);
+    }
+
+    /// `None` if Codex did not say.
+    fn limit_told(&mut self, told: Option<&Value>, output: &mut Output) {
+        if let Some(told) = told {
+            self.allowance_told(quota::codex_main(told), output);
+        }
+        self.end_at_limit(output);
+    }
+
+    fn end_at_limit(&mut self, output: &mut Output) {
+        let Some(text) = self.limited.take() else {
+            return;
+        };
+        let how = match self.reset {
+            _ if self.stopping => TurnEnd::Interrupted,
+            Some(resets_at) => TurnEnd::Limited { resets_at, text },
+            None => TurnEnd::Failed(text),
+        };
+        let turn = self.turn.clone();
+        self.end_turn(how, turn.as_deref(), output);
+    }
+
+    /// The same is told again with each answer of the model, and may be old by then.
+    fn allowance_told(&mut self, limits: &Value, output: &mut Output) {
+        self.reset = quota::codex_reset(limits);
+        let usage = quota::codex(limits);
+        if usage.is_some() && usage != self.allowance {
+            self.allowance.clone_from(&usage);
+            output.events.extend(usage.map(Event::Usage));
+        }
     }
 
     fn end_turn(&mut self, how: TurnEnd, last: Option<&str>, output: &mut Output) {
@@ -504,9 +586,11 @@ impl Talk {
             self.ended = Some(last.to_owned());
         }
         let last = self.ended.clone();
+        // What was not answered to the end is not counted.
+        let spent = self.count.turn_ended().filter(|_| how == TurnEnd::Done);
         output
             .events
-            .extend([Event::Spent(None), Event::TurnEnded { how, last }]);
+            .extend([Event::Spent(spent), Event::TurnEnded { how, last }]);
         self.go_on(output);
     }
 
@@ -542,7 +626,12 @@ impl Talk {
                     item["changes"] = params["changes"].clone();
                 }
             }
+            "account/rateLimits/updated" => self.allowance_told(&params["rateLimits"], output),
+            // A subagent works.
+            "thread/tokenUsage/updated" if !self.is_own(params) => self.count.misses_some(),
             _ if !self.is_own(params) => {}
+            // The reviewer is a model of its own.
+            "item/autoApprovalReview/started" => self.count.misses_some(),
             "turn/started" => {
                 if let Some(turn) = params["turn"]["id"].as_str() {
                     self.begins(turn, output);
@@ -557,6 +646,7 @@ impl Talk {
             }
             "thread/tokenUsage/updated" => {
                 let usage = &params["tokenUsage"];
+                self.count.told(usage);
                 let used = usage["last"]["totalTokens"].as_u64();
                 self.context = Context::of(used, usage["modelContextWindow"].as_u64());
                 output.events.extend(self.context.map(Event::Context));
@@ -596,6 +686,9 @@ impl Talk {
             return;
         };
         let item = Item(value);
+        if is_own && matches!(item.kind(), "collabAgentToolCall" | "subAgentActivity") {
+            self.count.misses_some();
+        }
         if item.kind() == "agentMessage" {
             if is_own && is_over {
                 let text = value["text"].as_str().unwrap_or_default();
@@ -991,16 +1084,27 @@ impl Connection for Talk {
         let is_step = |sent: &Sent| {
             matches!(
                 sent,
-                Sent::Hello | Sent::Account | Sent::Open(_) | Sent::Models
+                Sent::Hello | Sent::Account | Sent::Open(_) | Sent::Models | Sent::Allowance
             )
         };
         let step = self.sent.iter().find(|(_, sent)| is_step(sent));
-        step.map(|(id, _)| (*id, STEP_LIMIT))
+        let limit = if self.limited.is_some() {
+            ALLOWANCE_LIMIT
+        } else {
+            STEP_LIMIT
+        };
+        step.map(|(id, _)| (*id, limit))
     }
 
     fn give_up(&mut self, id: u64) -> Output {
         let mut output = Output::default();
-        if self.awaits().is_some_and(|(awaited, _)| awaited == id) {
+        if self.awaits().is_none_or(|(awaited, _)| awaited != id) {
+            return output;
+        }
+        if self.limited.is_some() {
+            self.sent.remove(&id);
+            self.limit_told(None, &mut output);
+        } else {
             self.breaks(Trouble::NoAnswer, &mut output);
         }
         output
