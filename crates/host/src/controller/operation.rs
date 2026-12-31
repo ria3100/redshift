@@ -16,14 +16,15 @@ use redshift_core::rewind::overlap;
 use redshift_core::text::visible;
 use redshift_core::workspace::{Project, Session};
 
+use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, clearing, now, removal, with};
 use crate::contract::Action;
 use crate::contract::{
     CommandSheet, Insertion, OperationDraft, OperationItem, OperationKind, OperationMark,
-    OperationMarkState, OutputSnapshot, RunItem, RunState, SidePanel,
+    OperationMarkState, RunItem, RunState, TerminalSnapshot,
 };
-use crate::message::ToScreen;
+use crate::message::{Question, ToScreen};
 use crate::operation::{Order, Run, is_free};
 use crate::snapshot::seconds;
 
@@ -40,6 +41,8 @@ pub(crate) struct Entry {
     stage: Stage,
     /// The screen that has it begin again once it has ended.
     again: Option<ScreenId>,
+    /// Its tab goes once it has ended.
+    closes: bool,
     is_cleanup: bool,
 }
 
@@ -62,7 +65,7 @@ pub(crate) struct Operations {
 /// What a screen has of the output.
 pub(super) struct SentOutput {
     /// Without lines.
-    rest: OutputSnapshot,
+    rest: TerminalSnapshot,
     end: u64,
     /// The line that was not complete.
     open: Vec<String>,
@@ -177,7 +180,7 @@ impl State {
         match action {
             Action::RunOperation { session, operation } => {
                 if self.run_operation(at, &session, &operation) {
-                    self.send_to(at, ToScreen::ShowPanel(SidePanel::Output));
+                    self.send_to(at, ToScreen::ShowTerminal);
                 }
             }
             Action::RunAgain { session, run } => self.run_again(at, &session, &run),
@@ -205,6 +208,13 @@ impl State {
                     self.show_run(at, &session, run);
                 }
             }
+            Action::CloseRun { session, run } => match self.entry_mut(&session, &run) {
+                Some(entry) if entry.run.is_active() => {
+                    self.ask_user(at, About::CloseRun { run });
+                }
+                Some(_) => self.close_run(&run),
+                None => {}
+            },
             Action::QuoteRun { session, run } => {
                 if let Some(entry) = self.operations.entry(&run)
                     && entry.session == session
@@ -269,6 +279,87 @@ impl State {
         if let Some(screen) = self.screens.get_mut(at) {
             screen.visit_mut(session).run = Some(run);
         }
+    }
+
+    /// Its result is not waited for.
+    fn can_close(&self, entry: &Entry) -> bool {
+        !entry.is_cleanup || !self.is_removing(&entry.session)
+    }
+
+    /// `None` if it does not run, or is not to be closed.
+    pub(super) fn question_of_run(&self, run: &str) -> Option<Question> {
+        let entry = self.operations.entry(run)?;
+        (entry.run.is_active() && self.can_close(entry)).then(|| Question::Confirm {
+            title: tr!(
+                "operation-close-title",
+                name = visible(&entry.operation.name).into_owned()
+            ),
+            message: tr!("operation-close-message"),
+            button: tr!("operation-close-button"),
+        })
+    }
+
+    /// Lets go of the run and its output, once it has ended.
+    pub(super) fn close_run(&mut self, run: &str) {
+        let Some(entry) = self.operations.entry(run) else {
+            return;
+        };
+        if !self.can_close(entry) {
+            return;
+        }
+        if !entry.run.is_active() {
+            return self.drop_run(run);
+        }
+        let mut runs = self.operations.runs.iter_mut();
+        if let Some(entry) = runs.find(|entry| entry.id == run) {
+            entry.again = None;
+            entry.closes = true;
+            entry.run.stop();
+        }
+    }
+
+    /// Screens that showed it go to the tab after it, or else the one before.
+    fn drop_run(&mut self, run: &str) {
+        let Some(session) = self
+            .operations
+            .entry(run)
+            .map(|entry| entry.session.clone())
+        else {
+            return;
+        };
+        let tabs: Vec<&str> = self
+            .operations
+            .of(&session)
+            .map(|entry| &*entry.id)
+            .collect();
+        let next = tabs.iter().position(|id| *id == run).and_then(|at| {
+            let before = at.checked_sub(1);
+            tabs.get(at + 1).or_else(|| tabs.get(before?))
+        });
+        let next = next.map(|id| (*id).to_owned());
+        for at in self.screens.ids() {
+            let showed = (self.screens.get(at))
+                .and_then(|screen| self.shown_run(screen, &session))
+                .is_some_and(|entry| entry.id == run);
+            if showed && let Some(screen) = self.screens.get_mut(at) {
+                screen.visit_mut(&session).run.clone_from(&next);
+            }
+        }
+        self.operations.runs.retain(|entry| entry.id != run);
+    }
+
+    /// The one that the user chose, or else the last that began.
+    fn shown_run(&self, screen: &Screen, session: &str) -> Option<&Entry> {
+        let chosen = screen.visit(session).and_then(|visit| visit.run.as_deref());
+        chosen
+            .and_then(|run| self.operations.entry(run))
+            .or_else(|| {
+                self.operations
+                    .runs
+                    .iter()
+                    .filter(|entry| entry.session == session)
+                    .max_by_key(|entry| entry.since)
+            })
     }
 
     fn entry_mut(&mut self, session: &str, run: &str) -> Option<&mut Entry> {
@@ -352,6 +443,7 @@ impl State {
         };
         if entry.run.is_active() {
             entry.again = Some(at);
+            entry.closes = false;
             entry.run.stop();
             return;
         }
@@ -409,9 +501,7 @@ impl State {
             let id = id.clone();
             move || changed(&id)
         };
-        let runs = &mut self.operations.runs;
-        runs.retain(|other| other.session != session || other.operation.id != operation.id);
-        runs.push(Entry {
+        let entry = Entry {
             id: id.clone(),
             session: session.to_owned(),
             operation,
@@ -420,8 +510,18 @@ impl State {
             since: now(),
             stage: Stage::Goes,
             again: None,
+            closes: false,
             is_cleanup,
-        });
+        };
+        // A command keeps its tab.
+        let runs = &mut self.operations.runs;
+        let last = runs
+            .iter_mut()
+            .find(|other| other.session == session && other.operation.id == entry.operation.id);
+        match last {
+            Some(last) => *last = entry,
+            None => runs.push(entry),
+        }
         Some(id)
     }
 
@@ -523,6 +623,7 @@ impl State {
         }
         if course.phase() == Phase::Stuck && stage != Stage::Stuck {
             stage = Stage::Stuck;
+            entry.closes = false;
             stuck = Some(visible(&entry.operation.name).into_owned());
         }
         let has_ended = !course.is_active() && stage != Stage::Over;
@@ -532,6 +633,7 @@ impl State {
         entry.stage = stage;
         let failed = is_new && course.outcome() == Some(Outcome::Failed) && !entry.is_cleanup;
         let again = entry.again.take_if(|_| has_ended);
+        let closes = has_ended && entry.closes;
         if let Some(name) = stuck {
             self.tell_user(None, || {
                 let title = tr!("operation-stuck-title", name = name.clone());
@@ -553,6 +655,9 @@ impl State {
         }
         if let Some(at) = again {
             self.run_again(at, &session, id);
+        }
+        if closes {
+            self.drop_run(id);
         }
     }
 
@@ -613,19 +718,19 @@ impl State {
         })
     }
 
-    pub(super) fn first_output(&self, screen: &Screen) -> OutputSnapshot {
+    pub(super) fn first_output(&self, screen: &Screen) -> TerminalSnapshot {
         self.output(screen, None).0
     }
 
-    /// What the output panel shows, as far as the screen does not have it.
-    pub(super) fn new_output(&mut self, at: ScreenId) -> Option<OutputSnapshot> {
+    /// What the terminal shows, as far as the screen does not have it.
+    pub(super) fn new_output(&mut self, at: ScreenId) -> Option<TerminalSnapshot> {
         let made = self.made_for(at, |screen| {
-            let is_shown = screen.panel == Some(SidePanel::Output);
+            let is_shown = screen.terminal_shown;
             is_shown.then(|| self.output(screen, screen.feed.sent_output()))
         });
         let (snapshot, end) = made.flatten()?;
         let screen = self.screens.get(at)?;
-        let rest = OutputSnapshot {
+        let rest = TerminalSnapshot {
             lines: Vec::new(),
             from: 0,
             ..snapshot.clone()
@@ -645,17 +750,15 @@ impl State {
     }
 
     /// The snapshot, and the number after its last complete line.
-    fn output(&self, screen: &Screen, sent: Option<&SentOutput>) -> (OutputSnapshot, u64) {
+    fn output(&self, screen: &Screen, sent: Option<&SentOutput>) -> (TerminalSnapshot, u64) {
         let session = screen.selected.as_deref();
         let project = session
             .and_then(|session| self.workspace.session(session))
             .and_then(|entry| self.workspace.project(&entry.project));
         let of = || session.into_iter().flat_map(|id| self.operations.of(id));
-        let shown = session
-            .and_then(|session| screen.visit(session)?.run.as_deref())
-            .and_then(|id| self.operations.entry(id))
-            .or_else(|| of().next_back());
-        let mut snapshot = OutputSnapshot {
+        let shown = session.and_then(|session| self.shown_run(screen, session));
+        let mut snapshot = TerminalSnapshot {
+            sidebar: screen.sidebar_shown,
             session: session.map(str::to_owned),
             runs: of().map(|entry| self.run_item(entry)).collect(),
             shown: shown.map(|entry| entry.id.clone()),
@@ -704,6 +807,7 @@ impl State {
             },
             can_quote: outcome == Some(Outcome::Failed) && !entry.is_cleanup,
             can_run_again: !entry.is_cleanup && self.cannot_run(&entry.session).is_none(),
+            can_close: self.can_close(entry),
         }
     }
 }
@@ -765,5 +869,187 @@ fn draft(operation: &Operation) -> OperationDraft {
             Kind::Stays => OperationKind::Stays,
             Kind::Ends => OperationKind::Ends,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::super::testing::{take, with_sessions};
+    use super::super::{STATE, perform};
+    use super::*;
+    use crate::controller::question::answered;
+    use crate::message::Answer;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// The session "a" of a project with commands named as they are.
+    struct App(PathBuf);
+
+    impl App {
+        fn new(commands: &[&str]) -> Self {
+            let (mut state, data) = with_sessions();
+            state.workspace.projects[0].operations = commands
+                .iter()
+                .map(|command| Operation {
+                    id: (*command).into(),
+                    name: (*command).into(),
+                    command: (*command).into(),
+                    kind: Kind::Ends,
+                })
+                .collect();
+            STATE.set(Some(state));
+            Self(data)
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            let runs = on(|state| state.stop_operations("a"));
+            for run in runs {
+                run.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    fn start(command: &str) {
+        let (session, operation) = ("a".into(), command.into());
+        perform(AT, Action::RunOperation { session, operation });
+    }
+
+    fn terminal() -> TerminalSnapshot {
+        on(|state| state.first_output(state.screens.get(AT).unwrap()))
+    }
+
+    fn tabs() -> Vec<String> {
+        terminal().runs.into_iter().map(|run| run.name).collect()
+    }
+
+    /// The name of the tab that is shown.
+    fn shown() -> Option<String> {
+        let terminal = terminal();
+        let mut runs = terminal.runs.into_iter();
+        Some(
+            runs.find(|run| Some(&run.id) == terminal.shown.as_ref())?
+                .name,
+        )
+    }
+
+    fn id(command: &str) -> String {
+        let mut runs = terminal().runs.into_iter();
+        runs.find(|run| run.name == command).unwrap().id
+    }
+
+    fn close(command: &str) {
+        let (session, run) = ("a".into(), id(command));
+        perform(AT, Action::CloseRun { session, run });
+    }
+
+    /// The ID of the one question that was asked since the last time.
+    fn asked() -> Option<String> {
+        crate::controller::shown(AT, u64::MAX);
+        on(|state| {
+            let mut asked = take(state, AT).into_iter().filter_map(|what| match what {
+                ToScreen::Ask { id, .. } => Some(id),
+                _ => None,
+            });
+            let id = asked.next();
+            assert!(asked.next().is_none());
+            id
+        })
+    }
+
+    /// Waits until it has ended, and tells the controller, as the run does on the main thread.
+    fn end(command: &str) {
+        let (id, start) = (id(command), Instant::now());
+        let is_active = || on(|state| state.operations.run(&id).is_some_and(Run::is_active));
+        while is_active() {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        changed(&id);
+    }
+    #[test]
+    fn a_command_keeps_its_tab() {
+        let _app = App::new(&["true", "echo b", "echo c"]);
+        for command in ["true", "echo b", "echo c"] {
+            start(command);
+            assert_eq!(shown().as_deref(), Some(command));
+        }
+        end("true");
+        let before = id("true");
+        start("true");
+        assert_ne!(id("true"), before);
+        assert_eq!(tabs(), ["true", "echo b", "echo c"]);
+        assert_eq!(shown().as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn a_tab_that_is_closed_makes_room_for_the_one_beside_it() {
+        let _app = App::new(&["true", "echo b", "echo c"]);
+        for command in ["true", "echo b", "echo c"] {
+            start(command);
+            end(command);
+        }
+        let (session, run) = ("a".into(), id("echo b"));
+        perform(AT, Action::ShowRun { session, run });
+        close("echo b");
+        assert_eq!(shown().as_deref(), Some("echo c"));
+        close("echo c");
+        assert_eq!(shown().as_deref(), Some("true"));
+        close("true");
+        assert_eq!((shown(), tabs()), (None, Vec::new()));
+        assert_eq!(asked(), None, "nothing ran");
+    }
+
+    #[test]
+    fn a_command_that_runs_is_stopped_before_its_tab_goes() {
+        let _app = App::new(&["sleep 60"]);
+        start("sleep 60");
+        close("sleep 60");
+        answered(AT, &asked().unwrap(), Answer::Cancelled);
+        assert!(on(|state| state.operations.all().all(Run::is_active)));
+        close("sleep 60");
+        answered(AT, &asked().unwrap(), Answer::Confirmed);
+        assert_eq!(tabs(), ["sleep 60"], "it has not ended yet");
+        end("sleep 60");
+        assert_eq!(tabs(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_command_can_end_while_the_user_is_asked() {
+        for (answer, left) in [(Answer::Confirmed, 0), (Answer::Cancelled, 1)] {
+            let _app = App::new(&["sleep 1"]);
+            start("sleep 1");
+            close("sleep 1");
+            let question = asked().unwrap();
+            end("sleep 1");
+            assert_eq!(tabs(), ["sleep 1"]);
+            answered(AT, &question, answer);
+            assert_eq!(tabs().len(), left);
+        }
+    }
+
+    #[test]
+    fn the_tab_of_a_command_that_cannot_be_stopped_stays() {
+        let _app = App::new(&["sleep 60"]);
+        start("sleep 60");
+        let id = id("sleep 60");
+        on(|state| {
+            state.close_run(&id);
+            let run = state.operations.run(&id).unwrap();
+            run.state().course.gave_up();
+            state.run_changed(&id);
+        });
+        assert!(asked().is_some(), "the user is told");
+        end("sleep 60");
+        assert_eq!(tabs(), ["sleep 60"]);
     }
 }

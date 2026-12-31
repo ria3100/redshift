@@ -17,7 +17,7 @@ private let approvalDelay: Duration = .milliseconds(600)
 private let sendSide: CGFloat = 28
 /// The end of a conversation.
 private let end = "end"
-/// A top bar narrower than this shows the operation without its name, and its output in the menu.
+/// A top bar narrower than this shows the operation without its name, and the terminal in the menu.
 private let compactBar: CGFloat = 640
 /// Without the window's own buttons.
 private let tightBar: CGFloat = 380
@@ -201,7 +201,9 @@ struct ChatScreen: View {
                         Conversation(model: model, session: session, rust: rust)
                             .id(session.id)
                             .needsHost()
+                        // Takes what it needs first, and is lower where that is more than there is.
                         Composer(model: model, session: session, rust: rust)
+                            .layoutPriority(1)
                     }
                     .dropDestination(for: URL.self) { urls, _ in
                         let paths = urls.filter(\.isFileURL).map { $0.path(percentEncoded: false) }
@@ -271,8 +273,8 @@ struct ChatScreen: View {
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
                 if barWidth >= compactBar {
-                    IconButton(L10n.operationOutputToggle, symbol: "terminal", isOn: model.snapshot.panels.beside == .output, size: .toolbar, tooltip: L10n.operationOutputToggle + " (⇧⌘D)") {
-                        rust.send(.toggleOutput)
+                    IconButton(L10n.terminalToggle, symbol: "terminal", isOn: model.snapshot.panels.terminal, size: .toolbar, tooltip: L10n.terminalToggle + " (⇧⌘D)") {
+                        rust.send(.toggleTerminal)
                     }
                     .materialInk()
                 }

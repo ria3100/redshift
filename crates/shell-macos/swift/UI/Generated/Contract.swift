@@ -795,8 +795,9 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
     public var addresses: [String]
     public var canQuote: Bool
     public var canRunAgain: Bool
+    public var canClose: Bool
 
-    public init(id: String, name: String, command: String, state: RunState, result: String?, since: Double, took: Double?, addresses: [String], canQuote: Bool, canRunAgain: Bool) {
+    public init(id: String, name: String, command: String, state: RunState, result: String?, since: Double, took: Double?, addresses: [String], canQuote: Bool, canRunAgain: Bool, canClose: Bool) {
         self.id = id
         self.name = name
         self.command = command
@@ -807,10 +808,12 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
         self.addresses = addresses
         self.canQuote = canQuote
         self.canRunAgain = canRunAgain
+        self.canClose = canClose
     }
 }
 
-nonisolated public struct OutputSnapshot: Codable, Hashable, Sendable {
+nonisolated public struct TerminalSnapshot: Codable, Hashable, Sendable {
+    public var sidebar: Bool
     public var session: String?
     public var runs: [RunItem]
     public var shown: String?
@@ -820,7 +823,8 @@ nonisolated public struct OutputSnapshot: Codable, Hashable, Sendable {
     public var project: String?
     public var hasOperations: Bool
 
-    public init(session: String?, runs: [RunItem], shown: String?, first: UInt64, from: UInt64, lines: [String], project: String?, hasOperations: Bool) {
+    public init(sidebar: Bool, session: String?, runs: [RunItem], shown: String?, first: UInt64, from: UInt64, lines: [String], project: String?, hasOperations: Bool) {
+        self.sidebar = sidebar
         self.session = session
         self.runs = runs
         self.shown = shown
@@ -1179,10 +1183,12 @@ nonisolated public struct RedoFile: Codable, Hashable, Sendable {
 nonisolated public struct Panels: Codable, Hashable, Sendable {
     public var sidebar: Bool
     public var beside: SidePanel?
+    public var terminal: Bool
 
-    public init(sidebar: Bool, beside: SidePanel?) {
+    public init(sidebar: Bool, beside: SidePanel?, terminal: Bool) {
         self.sidebar = sidebar
         self.beside = beside
+        self.terminal = terminal
     }
 }
 
@@ -2470,7 +2476,6 @@ nonisolated public enum Failure: Codable, Hashable, Sendable {
 
 nonisolated public enum SidePanel: Codable, Hashable, Sendable {
     case changes
-    case output
     case errand
 
     private enum CodingKeys: String, CodingKey {
@@ -2482,8 +2487,6 @@ nonisolated public enum SidePanel: Codable, Hashable, Sendable {
         switch try container.decode(String.self, forKey: .type) {
         case "changes":
             self = .changes
-        case "output":
-            self = .output
         case "errand":
             self = .errand
         case let other:
@@ -2496,8 +2499,6 @@ nonisolated public enum SidePanel: Codable, Hashable, Sendable {
         switch self {
         case .changes:
             try container.encode("changes", forKey: .type)
-        case .output:
-            try container.encode("output", forKey: .type)
         case .errand:
             try container.encode("errand", forKey: .type)
         }
@@ -3127,9 +3128,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case runAgain(session: String, run: String)
     case stopRun(session: String, run: String)
     case showRun(session: String, run: String)
+    case closeRun(session: String, run: String)
     case openAddress(session: String, run: String, address: String)
     case quoteRun(session: String, run: String)
-    case toggleOutput
+    case toggleTerminal
     case showErrand(session: String, errand: String)
     case showGiven(session: String, errand: String, on: Bool)
     case closeErrand
@@ -3319,12 +3321,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .stopRun(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run))
         case "showRun":
             self = .showRun(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run))
+        case "closeRun":
+            self = .closeRun(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run))
         case "openAddress":
             self = .openAddress(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run), address: try container.decode(String.self, forKey: .address))
         case "quoteRun":
             self = .quoteRun(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run))
-        case "toggleOutput":
-            self = .toggleOutput
+        case "toggleTerminal":
+            self = .toggleTerminal
         case "showErrand":
             self = .showErrand(session: try container.decode(String.self, forKey: .session), errand: try container.decode(String.self, forKey: .errand))
         case "showGiven":
@@ -3688,6 +3692,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("showRun", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(run, forKey: .run)
+        case let .closeRun(session, run):
+            try container.encode("closeRun", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(run, forKey: .run)
         case let .openAddress(session, run, address):
             try container.encode("openAddress", forKey: .type)
             try container.encode(session, forKey: .session)
@@ -3697,8 +3705,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("quoteRun", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(run, forKey: .run)
-        case .toggleOutput:
-            try container.encode("toggleOutput", forKey: .type)
+        case .toggleTerminal:
+            try container.encode("toggleTerminal", forKey: .type)
         case let .showErrand(session, errand):
             try container.encode("showErrand", forKey: .type)
             try container.encode(session, forKey: .session)

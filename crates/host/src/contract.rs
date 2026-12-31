@@ -750,11 +750,14 @@ contract! {
         /// The end of its output can go into the message.
         can_quote: bool,
         can_run_again: bool,
+        can_close: bool,
     }
 
-    /// The output of what ran in the selected session. The screen keeps its lines of the same run
-    /// up to number `from`; `lines` follow them.
-    struct OutputSnapshot {
+    /// What ran in the selected session, each in a tab, and the output of the one shown. The screen
+    /// keeps its lines of the same run up to number `from`; `lines` follow them.
+    struct TerminalSnapshot {
+        /// The sidebar is beside it.
+        sidebar: bool,
         session: Option<String>,
         runs: Vec<RunItem>,
         shown: Option<String>,
@@ -1000,10 +1003,11 @@ contract! {
         change: FileChange,
     }
 
-    /// The parts of the window beside the chat that are open.
+    /// The parts of the window around the chat that are open.
     struct Panels {
         sidebar: bool,
         beside: Option<SidePanel>,
+        terminal: bool,
     }
 
     struct TokenCounts {
@@ -1208,7 +1212,7 @@ contract! {
     }
 
     /// What can be open at the right of the chat, one at a time.
-    enum SidePanel { Changes, Output, Errand }
+    enum SidePanel { Changes, Errand }
 
     enum ErrandState {
         Running,
@@ -1403,11 +1407,13 @@ contract! {
         RunAgain { session: String, run: String },
         StopRun { session: String, run: String },
         ShowRun { session: String, run: String },
+        /// Its output goes. The user is asked first if it runs.
+        CloseRun { session: String, run: String },
         /// In the browser.
         OpenAddress { session: String, run: String, address: String },
         /// Puts the end of its output into the message.
         QuoteRun { session: String, run: String },
-        ToggleOutput,
+        ToggleTerminal,
         /// Shows what a bot does or did.
         ShowErrand { session: String, errand: String },
         /// Shows or hides the changes that the bot was given.

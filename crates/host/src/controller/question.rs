@@ -66,6 +66,10 @@ pub(super) enum About {
     DeleteSchedule {
         schedule: String,
     },
+    /// A command that runs, to stop it and let go of its output.
+    CloseRun {
+        run: String,
+    },
     DeleteBot {
         project: Option<String>,
         bot: String,
@@ -248,6 +252,7 @@ impl State {
                     button: tr!("dialog-delete-button"),
                 })?
             }
+            About::CloseRun { run } => self.question_of_run(run)?,
             About::DeleteBot { project, bot } => self.question_of_bot(project.as_deref(), bot)?,
         })
     }
@@ -364,6 +369,12 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         removal::decide(removal, run, *chosen, *runs);
         return;
     }
+    if let About::CloseRun { run } = &about {
+        if answer == Answer::Confirmed {
+            with(|state| state.close_run(run));
+        }
+        return;
+    }
     let Some(is_now) = with(|state| state.question(at, &about)).flatten() else {
         void(at, about);
         return;
@@ -425,6 +436,13 @@ fn void(at: ScreenId, about: About) {
         About::Changed { removal, then, .. } => {
             removal::end_changed(at, &removal, None);
             removal::tidy_next(at, then);
+        }
+        // It has ended, so there is nothing to ask.
+        About::CloseRun { run } => {
+            with(|state| {
+                state.close_run(&run);
+                state.refresh();
+            });
         }
         About::DeleteBot { .. } => {
             with(State::read_bots);

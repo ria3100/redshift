@@ -54,10 +54,7 @@ mod tests {
                 Action::ToggleChanges,
                 ToScreen::TogglePanel(SidePanel::Changes),
             ),
-            (
-                Action::ToggleOutput,
-                ToScreen::TogglePanel(SidePanel::Output),
-            ),
+            (Action::ToggleTerminal, ToScreen::ToggleTerminal),
             (
                 Action::ShowChanges { scope },
                 ToScreen::ShowPanel(SidePanel::Changes),

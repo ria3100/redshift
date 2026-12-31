@@ -308,7 +308,7 @@ impl State {
         self.refresh_menus(at);
         self.refresh_settings(at);
         if let Some(output) = self.new_output(at) {
-            self.add(at, Snapshot::Output(output));
+            self.add(at, Snapshot::Terminal(output));
         }
         self.refresh_errands(at);
         self.refresh_chat(at);
@@ -336,7 +336,7 @@ impl State {
             Snapshot::Sidebar(Box::new(sent.sidebar.clone())),
             Snapshot::Chat(Box::new(sent.chat.clone())),
             Snapshot::Changes(changes),
-            Snapshot::Output(output),
+            Snapshot::Terminal(output),
             Snapshot::Errands(sent.errands.clone()),
         ];
         self.send_to(at, ToScreen::Menus(Box::new(sent.menus.clone())));
@@ -845,7 +845,7 @@ mod tests {
             Part::Sidebar,
             Part::Chat,
             Part::Changes,
-            Part::Output,
+            Part::Terminal,
             Part::Errands,
             Part::Settings,
         ];

@@ -93,7 +93,8 @@ struct MessageInput: NSViewRepresentable {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             attributes: [.font: font]
         ).height)
-        return CGSize(width: width, height: min(max(height, line), line * maxLines))
+        let most = min(proposal.height ?? .infinity, line * maxLines)
+        return CGSize(width: width, height: max(min(height, most), line))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }

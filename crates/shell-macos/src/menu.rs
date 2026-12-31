@@ -192,6 +192,13 @@ fn view_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
         item.setKeyEquivalentModifierMask(modifiers);
         item
     };
+    // A second key, by its character: where it is differs between keyboards.
+    let terminal = with(
+        item(&tr!("terminal-toggle"), sel!(toggleTerminal:), "`"),
+        NSEventModifierFlags::Control,
+    );
+    terminal.setHidden(true);
+    terminal.setAllowsKeyEquivalentWhenHidden(true);
     submenu(
         mtm,
         &tr!("menu-view"),
@@ -209,9 +216,10 @@ fn view_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             NSMenuItem::separatorItem(mtm),
             item(&tr!("menu-toggle-changes"), sel!(toggleChanges:), "d"),
             with(
-                item(&tr!("operation-output-toggle"), sel!(toggleOutput:), "d"),
+                item(&tr!("terminal-toggle"), sel!(toggleTerminal:), "d"),
                 COMMAND_SHIFT,
             ),
+            terminal,
             with(
                 item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
                 COMMAND_CONTROL,

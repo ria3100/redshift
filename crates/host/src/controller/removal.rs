@@ -19,7 +19,6 @@ use super::operation::result;
 use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with, worktree_of};
-use crate::contract::SidePanel;
 use crate::macos::{after, on_main};
 use crate::message::{Choice, Question, ToScreen};
 use crate::snapshot::activity_of;
@@ -301,7 +300,7 @@ fn go_on(id: &str) {
         removal.cleanup = Some(run.clone());
         let at = removal.at;
         if state.screens.selected(at) == Some(&*session) {
-            state.send_to(at, ToScreen::ShowPanel(SidePanel::Output));
+            state.send_to(at, ToScreen::ShowTerminal);
         }
         Some(Some(run))
     });

@@ -19,7 +19,7 @@ const WINDOW: [Part; 5] = [
     Part::Sidebar,
     Part::Chat,
     Part::Changes,
-    Part::Output,
+    Part::Terminal,
     Part::Errands,
 ];
 
@@ -29,12 +29,14 @@ thread_local! {
     static EARLY: RefCell<HashMap<Part, Shown>> = RefCell::default();
 }
 
-/// The views of the window's columns, from the left.
-pub(crate) struct Columns {
+/// The views of the window.
+pub(crate) struct Views {
     pub(crate) sidebar: Retained<NSView>,
     pub(crate) chat: Retained<NSView>,
-    /// Those that share the last one.
+    /// Those that share the column beside the chat.
     pub(crate) beside: Vec<(SidePanel, Retained<NSView>)>,
+    /// Below both.
+    pub(crate) terminal: Retained<NSView>,
 }
 
 /// Shows something else in a part. If that has no view yet, it is kept for it. Returns whether it
@@ -121,20 +123,20 @@ fn on_view(part: Part, f: impl FnOnce(&NSView)) {
 
 /// Makes the views of the window once there is something to show in each, which send what the user
 /// does to `perform`; the caller puts them into it.
-pub(crate) fn make(perform: fn(Action)) -> Option<Columns> {
+pub(crate) fn make(perform: fn(Action)) -> Option<Views> {
     let is_ready = EARLY.with_borrow(|early| WINDOW.iter().all(|part| early.contains_key(part)));
     if !is_ready {
         return None;
     }
-    let [sidebar, chat, changes, output, errands] = WINDOW.map(|part| make_part(part, perform));
-    Some(Columns {
+    let [sidebar, chat, changes, terminal, errands] = WINDOW.map(|part| make_part(part, perform));
+    Some(Views {
         sidebar: sidebar?,
         chat: chat?,
         beside: vec![
             (SidePanel::Changes, changes?),
-            (SidePanel::Output, output?),
             (SidePanel::Errand, errands?),
         ],
+        terminal: terminal?,
     })
 }
 

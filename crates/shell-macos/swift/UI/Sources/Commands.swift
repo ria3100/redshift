@@ -11,7 +11,7 @@ private let editorWidth: CGFloat = 580
 private let editorHeight: CGFloat = 400
 
 /// As wide as its content, up to `width`.
-private struct AtMost: Layout {
+struct AtMost: Layout {
     let width: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -93,7 +93,7 @@ struct RunControls: View {
                 }
             }
             Divider()
-            Button(L10n.operationOutputToggle) { send(.toggleOutput) }
+            Button(L10n.terminalToggle) { send(.toggleTerminal) }
             if size == .tight { Button(L10n.changesToggle) { send(.toggleChanges) } }
             Button(L10n.operationEdit, action: edit)
         } label: {

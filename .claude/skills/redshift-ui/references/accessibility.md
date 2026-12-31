@@ -9,7 +9,7 @@
 - **Input fields**: Return commits, Esc cancels or closes.
 - **Focus movement**: Tab moves through controls in order, and Shift-Tab back, out of fields for several lines too;
   Option-Tab types a tab there. Whatever the mouse can press takes the focus and shows the focus ring that fits its
-  shape. A list that can get long, such as a diff or a conversation, is one stop: arrows go through it. `ListKeys` has the
+  shape. A list that can get long, such as a diff, a conversation or tabs, is one stop: arrows go through it. `ListKeys` has the
   keys, and `.listStop` makes a part show the ring without having the focus.
 - **Scrolling**: a key that moves the focus scrolls the part into view; a click never does. System controls need
   `.revealsFocus()` for it (`SettingsRow` has it), the design system's parts do it with their ring. Moving away from the end

@@ -511,9 +511,18 @@ pub fn set_panel(at: ScreenId, panel: Option<SidePanel>) {
     with(|state| {
         if let Some(screen) = state.screens.get_mut(at) {
             screen.panel = panel;
-            screen.send_whole_output();
         }
         state.read_changes(at);
+        state.refresh();
+    });
+}
+
+pub fn set_terminal_shown(at: ScreenId, shown: bool) {
+    with(|state| {
+        if let Some(screen) = state.screens.get_mut(at) {
+            screen.terminal_shown = shown;
+            screen.send_whole_output();
+        }
         state.refresh();
     });
 }
@@ -894,7 +903,7 @@ impl State {
             }
             Action::ToggleSidebar => ToScreen::ToggleSidebar,
             Action::ToggleChanges => ToScreen::TogglePanel(SidePanel::Changes),
-            Action::ToggleOutput => ToScreen::TogglePanel(SidePanel::Output),
+            Action::ToggleTerminal => ToScreen::ToggleTerminal,
             Action::ShowChanges { scope } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.changes.choose(scope, screen.selected.clone());
@@ -1027,7 +1036,7 @@ impl State {
             | Action::ChooseFiles { .. }
             | Action::ToggleSidebar
             | Action::ToggleChanges
-            | Action::ToggleOutput
+            | Action::ToggleTerminal
             | Action::ShowChanges { .. }
             | Action::ShowErrand { .. }
             | Action::CloseErrand

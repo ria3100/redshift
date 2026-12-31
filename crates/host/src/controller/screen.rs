@@ -34,6 +34,10 @@ impl ScreenId {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is about another part of the screen"
+)]
 pub(crate) struct Screen {
     pub(super) id: ScreenId,
     pub(super) feed: Feed,
@@ -45,6 +49,7 @@ pub(crate) struct Screen {
     pub(super) sidebar_shown: bool,
     /// What is open at the right.
     pub(super) panel: Option<SidePanel>,
+    pub(super) terminal_shown: bool,
     pub(super) place: SidebarPlace,
     /// Only the schedules of this bot are listed.
     pub(super) only: Option<OnlyBot>,
@@ -86,7 +91,7 @@ pub(crate) struct Visit {
     talks: HashMap<String, Opened>,
     /// The errand that the user chose to look at.
     pub(super) errand: Option<String>,
-    /// The run whose output is shown.
+    /// The run whose tab is chosen.
     pub(super) run: Option<String>,
 }
 
@@ -118,6 +123,7 @@ impl Screen {
             selected,
             sidebar_shown: true,
             panel: None,
+            terminal_shown: false,
             place: SidebarPlace::Sessions,
             only: None,
             changes: Changes::default(),
@@ -144,6 +150,7 @@ impl Screen {
         Panels {
             sidebar: self.sidebar_shown,
             beside: self.panel.clone(),
+            terminal: self.terminal_shown,
         }
     }
 
@@ -542,15 +549,18 @@ mod tests {
         let edit = Action::EditCommands { project };
         app.state.perform(app.other, edit);
         app.state.show_schedules(app.other, None);
-        app.state.screens.get_mut(app.other).unwrap().panel = Some(SidePanel::Output);
+        let screen = app.state.screens.get_mut(app.other).unwrap();
+        (screen.panel, screen.terminal_shown) = (Some(SidePanel::Changes), true);
         let chat = app.chat(app.other);
         assert!(chat.commands.is_some());
-        assert_eq!(chat.panels.beside, Some(SidePanel::Output));
+        assert_eq!(chat.panels.beside, Some(SidePanel::Changes));
+        assert!(chat.panels.terminal);
         let schedules = |at| app.state.sidebar(app.screen(at)).schedules.is_some();
         assert_eq!([schedules(ONE), schedules(app.other)], [false, true]);
         let chat = app.chat(ONE);
         assert!(chat.commands.is_none());
         assert_eq!(chat.panels.beside, None);
+        assert!(!chat.panels.terminal);
         assert!(app.state.new_output(ONE).is_none());
         assert!(app.state.new_output(app.other).is_some());
         assert!(app.state.new_output(app.other).is_none(), "it has that");

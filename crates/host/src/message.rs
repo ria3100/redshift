@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, OutputSnapshot,
-    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, WrittenComment,
+    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, SettingsSnapshot, Sharing,
+    SidePanel, SidebarSnapshot, TerminalSnapshot, WrittenComment,
 };
 
 /// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
@@ -53,6 +53,7 @@ pub enum FromScreen {
     CameForward,
     SidebarShown(bool),
     PanelShown(Option<SidePanel>),
+    TerminalShown(bool),
     /// Their window was opened before.
     SettingsShown,
     /// The user chose the notification with this ID.
@@ -127,6 +128,9 @@ pub enum ToScreen<S = Snapshot> {
     ShowPanel(SidePanel),
     /// Only if it is the one that is open.
     ClosePanel(SidePanel),
+    ToggleTerminal,
+    /// It may be open already.
+    ShowTerminal,
     /// Their snapshot comes too, if it did not before.
     ShowSettings,
     Notify(Notification),
@@ -174,7 +178,7 @@ pub enum Snapshot {
     Sidebar(Box<SidebarSnapshot>),
     Chat(Box<ChatSnapshot>),
     Changes(ChangesSnapshot),
-    Output(OutputSnapshot),
+    Terminal(TerminalSnapshot),
     Errands(ErrandsSnapshot),
     Settings(SettingsSnapshot),
 }
@@ -192,7 +196,7 @@ pub enum Part {
     Sidebar,
     Chat,
     Changes,
-    Output,
+    Terminal,
     Errands,
     Settings,
 }
@@ -358,7 +362,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "b8a06bec0d8b90261eacf765b59b8a40bdcddd949effe1f7d5bb7d6c06718ef3",
+        "60a8c42001300aae025d57e77f6b6e6139a4e485e406a990ac92ce66b7c8410b",
     );
 
     /// The declarations in this file, without comments and layout.

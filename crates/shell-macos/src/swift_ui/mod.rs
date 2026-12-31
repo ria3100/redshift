@@ -163,7 +163,7 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> *mut c_void;
-        pub(super) fn redshift_ui_output_view(
+        pub(super) fn redshift_ui_terminal_view(
             view: u64,
             json: *const u8,
             len: usize,
@@ -290,7 +290,7 @@ impl SwiftView {
             Part::Sidebar => ffi::redshift_ui_sidebar_view,
             Part::Chat => ffi::redshift_ui_chat_view,
             Part::Changes => ffi::redshift_ui_changes_view,
-            Part::Output => ffi::redshift_ui_output_view,
+            Part::Terminal => ffi::redshift_ui_terminal_view,
             Part::Errands => ffi::redshift_ui_errands_view,
             Part::Settings => ffi::redshift_ui_settings_view,
         };

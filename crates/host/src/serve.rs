@@ -503,6 +503,7 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::CameForward => controller::window_came_forward(),
         FromScreen::SidebarShown(shown) => controller::set_sidebar_shown(at, shown),
         FromScreen::PanelShown(panel) => controller::set_panel(at, panel),
+        FromScreen::TerminalShown(shown) => controller::set_terminal_shown(at, shown),
         FromScreen::SettingsShown => controller::show_settings(at),
         FromScreen::OpenNotified(id) => controller::open_notified(at, id),
         FromScreen::Answered { id, answer } => question::answered(at, &id, answer),

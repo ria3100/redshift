@@ -10,10 +10,14 @@
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
 - Sidebar 280–460pt wide (320 by default), 40 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
   both together.
-- The third column shows the changes, the output of commands or what a bot was asked, one at a time; closed at every launch, at least 320pt
-  wide and 480 when it first opens. ⌘D and ⇧⌘D, and the two buttons at the right end of the chat's top bar, open, switch
-  and close it. In a bar below 640pt the button for the output is in the run menu instead. What a bot was asked has no
-  button there: its row in the chat opens it.
+- The third column shows the changes or what a bot was asked, one at a time; closed at every launch, at least 320pt
+  wide and 480 when it first opens. ⌘D and the button at the right end of the chat's top bar open and close the changes.
+  What a bot was asked has no button there: its row in the chat opens it.
+- The terminal (section 5) lies below the chat and the third column, not below the sidebar, and can be open with either.
+  Closed at every launch, 270pt high when it first opens and at least 120; its height is remembered. ⇧⌘D, ⌃` and the button
+  beside that of the changes open and close it; in a bar below 640pt that button is in the run menu instead. The chat
+  keeps 300pt under the window's title bar, so the terminal gives way first.
+- The message field grows to 10 lines, or to as many as the chat has room for, and scrolls beyond that.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
 - Without the host (`Connection.swift`), what shows is dimmed and disabled after half a second (`.needsHost()`), and a line
   above the field says that it connects again. The field stays as it is, but does not send. Text that may have been sent
@@ -177,8 +181,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - The end of a turn has a button with what it changed ("2 files changed +5 −1"), which shows it in the panel.
 - "Preparing the worktree" stands where "Working" does until the agent begins.
 - **Run controls** (`Commands.swift`) stand first among the buttons of the top bar: the project's first command as one
-  button, and a menu with all of them, stopping, the output and Edit Commands…. While the first one runs, its button shows
-  the output. The name is left out in a bar below 640pt; below 380pt only the menu is left, which then has the changes
+  button, and a menu with all of them, stopping, the terminal and Edit Commands…. While the first one runs, its button shows
+  the terminal. The name is left out in a bar below 640pt; below 380pt only the menu is left, which then has the changes
   too, and the monogram goes. Without commands there is only an outlined play symbol that opens the editor. When nothing
   can run, the tooltip and the menu say why. The Run menu has the same: ⌘R, ⌥⌘R stops.
 - **The command editor** is one sheet with the commands in their order, setup and cleanup. If they were changed on another
@@ -249,15 +253,26 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   VoiceOver hears each line on the way and still finds every line as an element of its own.
 - Every state without files says why: no changes, no repository, no base branch, or the error.
 
-## 5. Output (`Output.swift`)
+## 5. Terminal (`Terminal.swift`, `Output.swift`)
 
-- A panel like that of the changes. Its top bar has the command, as a menu when several ran, Run Again, Stop and close.
-  Under it: state with exit code and time, the command itself, and a button for each address on this Mac.
+- A panel with a row of tabs, one for each command that ran in the session, in the order they first ran; running one again
+  keeps its place. A tab has the state as a symbol (a spinner while it runs), the name up to 180pt, and a button that
+  closes it. At the right end is the button that hides the terminal.
+- Running a command opens the terminal at its tab. Each session has tabs of its own and comes back to the one last chosen.
+- Tabs that do not fit are scrolled to, the chosen one always into view, and a menu with all of them appears.
+- Closing a tab removes its output. While its command runs, a question comes first; the tab then goes once the command has
+  ended, and stays if it cannot be stopped, which the user is told. The tab after it shows next, or else the one before. If the
+  command ends while the question is open, agreeing closes the tab and Cancel leaves it. A cleanup cannot be closed while
+  its session is being deleted.
+- **Keyboard**: the tabs are one stop for Tab. ← → Home End choose one, Delete closes it. For VoiceOver each tab is a button with its
+  state as the value, and closing is an action of it.
+- Under the tabs one row for the chosen one: state with exit code and time, the command itself, a button for each address
+  on this Mac, Run Again and Stop. In a narrow window the command goes below, then the buttons too.
 - The text is plain, monospaced and can be selected. It stays at its end until the user scrolls up; a round button goes
   back. It says when the start was left out.
 - After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
   after what is written there. It never sends.
-- Without a run it says what will show here.
+- Without a run it says what will show here, also after the last tab was closed.
 
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 

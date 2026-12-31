@@ -30,7 +30,7 @@ use redshift_host::message::{
 use redshift_host::{serve, tr};
 
 use crate::cocoa::{choose, confirm, fill, keep_when_closed, menu_item};
-use crate::views::Columns;
+use crate::views::Views;
 use crate::window_glass::WindowGlass;
 use crate::{front, link, views};
 
@@ -53,15 +53,25 @@ const SIDEBAR_MAX_WIDTH: f64 = RAIL_WIDTH + 420.0;
 const CHAT_MIN_WIDTH: f64 = 400.0;
 const PANEL_WIDTH: f64 = 480.0;
 const PANEL_MIN_WIDTH: f64 = 320.0;
+/// Below the title bar, so that the message field has room in the lowest window.
+const CHAT_MIN_HEIGHT: f64 = 300.0;
+const TERMINAL_HEIGHT: f64 = 270.0;
+const TERMINAL_MIN_HEIGHT: f64 = 120.0;
 
 const SETTINGS_SIZE: NSSize = NSSize::new(560.0, 560.0);
 const SETTINGS_MIN_SIZE: NSSize = NSSize::new(420.0, 320.0);
 
-/// Under these names macOS remembers the window's frame and the sidebar's width.
+/// Under these names macOS remembers the window's frame and the sizes of its parts.
 const WINDOW_AUTOSAVE: &str = "main";
-const SPLIT_AUTOSAVE: &str = "main-columns-with-rail";
-/// Where a width without the rail may be saved.
-const SPLIT_AUTOSAVE_WITHOUT_RAIL: &str = "NSSplitView Subview Frames main-columns";
+const SIDEBAR_AUTOSAVE: &str = "main-sidebar";
+const COLUMNS_AUTOSAVE: &str = "main-chat-and-panel";
+const TERMINAL_AUTOSAVE: &str = "main-terminal";
+/// Where the width of the sidebar may be saved from when all columns were in one split view, and
+/// how much of the sidebar that is without.
+const EARLIER_SIDEBARS: [(&str, f64); 2] = [
+    ("NSSplitView Subview Frames main-columns-with-rail", 0.0),
+    ("NSSplitView Subview Frames main-columns", RAIL_WIDTH),
+];
 
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
@@ -108,11 +118,15 @@ pub(crate) struct Work {
 struct MainWindow {
     window: Retained<NSWindow>,
     glass: Retained<WindowGlass>,
-    split: Retained<NSSplitViewController>,
     sidebar: Retained<NSSplitViewItem>,
+    /// The chat and `panel`.
+    columns: Retained<NSSplitViewController>,
     /// Shows one of `views`.
     panel: Retained<NSSplitViewItem>,
     views: Vec<(SidePanel, Retained<NSView>)>,
+    /// `columns` and `terminal`.
+    rows: Retained<NSSplitViewController>,
+    terminal: Retained<NSSplitViewItem>,
 }
 
 define_class!(
@@ -487,10 +501,10 @@ define_class!(
             toggle(SidePanel::Changes);
         }
 
-        #[unsafe(method(toggleOutput:))]
-        fn toggle_output(&self, _sender: Option<&AnyObject>) {
+        #[unsafe(method(toggleTerminal:))]
+        fn toggle_terminal(&self, _sender: Option<&AnyObject>) {
             show_window();
-            toggle(SidePanel::Output);
+            set_terminal_shown(!is_terminal_shown());
         }
 
         #[unsafe(method(runFirstOperation:))]
@@ -870,6 +884,8 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
                 show(None);
             }
         }
+        ToScreen::ToggleTerminal => set_terminal_shown(!is_terminal_shown()),
+        ToScreen::ShowTerminal => set_terminal_shown(true),
         ToScreen::ShowSettings => show_settings(),
         ToScreen::Notify(notification) => crate::notify::post(notification),
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
@@ -920,10 +936,10 @@ fn open_what_came(part: Part) {
             show_settings();
         }
     } else if DELEGATE.with_borrow(Option::is_some)
-        && let Some(columns) = views::make(perform)
+        && let Some(views) = views::make(perform)
         && let Some(delegate) = DELEGATE.take()
     {
-        open_window(&delegate, columns);
+        open_window(&delegate, views);
         if !crate::debug::reads_actions() {
             NSApplication::sharedApplication(delegate.mtm()).activate();
         }
@@ -934,7 +950,7 @@ fn open_what_came(part: Part) {
 }
 
 define_class!(
-    /// The sidebar and the chat are set apart by the glass alone: no line between them.
+    /// The parts of the window are set apart by the glass alone: no line between them.
     #[unsafe(super(NSSplitView))]
     #[thread_kind = MainThreadOnly]
     #[name = "RedshiftSplitView"]
@@ -956,7 +972,7 @@ impl AppDelegate {
     }
 }
 
-fn open_window(delegate: &AppDelegate, columns: Columns) {
+fn open_window(delegate: &AppDelegate, views: Views) {
     let mtm = delegate.mtm();
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
@@ -979,34 +995,39 @@ fn open_window(delegate: &AppDelegate, columns: Columns) {
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setTitlebarAppearsTransparent(true);
 
-    let split = NSSplitViewController::new(mtm);
-    // SAFETY: NSView's initializer, on a class that adds no state.
-    let split_view: Retained<SplitView> = unsafe { msg_send![SplitView::alloc(mtm), init] };
-    split_view.setVertical(true);
-    split.setSplitView(&split_view);
-    let sidebar = split_item(&columns.sidebar, SIDEBAR_MIN_WIDTH, mtm);
-    sidebar.setMaximumThickness(SIDEBAR_MAX_WIDTH);
-    sidebar.setCanCollapse(true);
-    let chat = split_item(&columns.chat, CHAT_MIN_WIDTH, mtm);
-    // The chat takes up the change when the window is resized.
-    chat.setHoldingPriority(sidebar.holdingPriority() - 1.0);
-    split.addSplitViewItem(&sidebar);
-    split.addSplitViewItem(&chat);
+    let columns = split_controller(Divider::Vertical, mtm);
+    let chat = split_item(&view_controller(&views.chat, mtm), CHAT_MIN_WIDTH);
+    columns.addSplitViewItem(&chat);
     let holder = NSView::new(mtm);
-    for (_, view) in &columns.beside {
+    for (_, view) in &views.beside {
         // `fill` goes by the autoresizing mask.
         view.setTranslatesAutoresizingMaskIntoConstraints(true);
         fill(&holder, view);
         view.setHidden(true);
     }
-    let panel = split_item(&holder, PANEL_MIN_WIDTH, mtm);
+    let panel = split_item(&view_controller(&holder, mtm), PANEL_MIN_WIDTH);
     panel.setCanCollapse(true);
-    panel.setHoldingPriority(sidebar.holdingPriority() - 0.5);
-    split.addSplitViewItem(&panel);
-    panel.setCollapsed(true);
-    split
-        .splitView()
-        .setDividerStyle(objc2_app_kit::NSSplitViewDividerStyle::Thin);
+    // The chat takes up the change when the window is resized.
+    panel.setHoldingPriority(chat.holdingPriority() + 1.0);
+    columns.addSplitViewItem(&panel);
+
+    let rows = split_controller(Divider::Horizontal, mtm);
+    let upper = split_item(&columns, CHAT_MIN_HEIGHT);
+    rows.addSplitViewItem(&upper);
+    let terminal = split_item(&view_controller(&views.terminal, mtm), TERMINAL_MIN_HEIGHT);
+    terminal.setCanCollapse(true);
+    terminal.setHoldingPriority(upper.holdingPriority() + 1.0);
+    rows.addSplitViewItem(&terminal);
+
+    let split = split_controller(Divider::Vertical, mtm);
+    let sidebar = split_item(&view_controller(&views.sidebar, mtm), SIDEBAR_MIN_WIDTH);
+    sidebar.setMaximumThickness(SIDEBAR_MAX_WIDTH);
+    sidebar.setCanCollapse(true);
+    let rest = split_item(&rows, CHAT_MIN_WIDTH);
+    sidebar.setHoldingPriority(rest.holdingPriority() + 1.0);
+    split.addSplitViewItem(&sidebar);
+    split.addSplitViewItem(&rest);
+
     let root = NSViewController::new(mtm);
     root.setView(&NSView::new(mtm));
     root.addChildViewController(&split);
@@ -1018,24 +1039,31 @@ fn open_window(delegate: &AppDelegate, columns: Columns) {
     window.setContentMinSize(WINDOW_MIN_SIZE);
     window.setContentSize(WINDOW_SIZE);
     window.center();
-    split.splitView().setPosition_ofDividerAtIndex(
-        width_without_rail().map_or(SIDEBAR_WIDTH, |width| width + RAIL_WIDTH),
-        0,
-    );
     split
         .splitView()
-        .setAutosaveName(Some(&NSString::from_str(SPLIT_AUTOSAVE)));
+        .setPosition_ofDividerAtIndex(earlier_sidebar_width().unwrap_or(SIDEBAR_WIDTH), 0);
+    for (split, name) in [
+        (&split, SIDEBAR_AUTOSAVE),
+        (&columns, COLUMNS_AUTOSAVE),
+        (&rows, TERMINAL_AUTOSAVE),
+    ] {
+        let name = NSString::from_str(name);
+        split.splitView().setAutosaveName(Some(&name));
+    }
     window.setFrameAutosaveName(&NSString::from_str(WINDOW_AUTOSAVE));
     // Opens closed: reading changes at every launch is for nothing if they are not looked at.
     panel.setCollapsed(true);
+    terminal.setCollapsed(true);
     MAIN_WINDOW.with(|main| {
         let _ = main.set(MainWindow {
             window,
             glass,
-            split,
             sidebar,
+            columns,
             panel,
-            views: columns.beside,
+            views: views.beside,
+            rows,
+            terminal,
         });
     });
     // SAFETY: The delegate lives as long as the app; displayOptionsDidChange: takes the
@@ -1068,20 +1096,43 @@ fn open_licenses() {
     }
 }
 
-/// The width of the sidebar as saved without the rail.
-fn width_without_rail() -> Option<f64> {
-    let key = NSString::from_str(SPLIT_AUTOSAVE_WITHOUT_RAIL);
-    let frames = NSUserDefaults::standardUserDefaults().stringArrayForKey(&key)?;
-    let width = frames.firstObject()?.to_string();
-    let width = width.split(", ").nth(2)?.parse().ok()?;
-    (width >= SIDEBAR_MIN_WIDTH - RAIL_WIDTH).then_some(width)
+/// The width of the sidebar as saved when all columns were in one split view.
+fn earlier_sidebar_width() -> Option<f64> {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    EARLIER_SIDEBARS.iter().find_map(|(key, missing)| {
+        let frames = defaults.stringArrayForKey(&NSString::from_str(key))?;
+        let frame = frames.firstObject()?.to_string();
+        let width: f64 = frame.split(", ").nth(2)?.parse().ok()?;
+        (width + missing >= SIDEBAR_MIN_WIDTH).then_some(width + missing)
+    })
 }
 
-fn split_item(view: &NSView, min_width: f64, mtm: MainThreadMarker) -> Retained<NSSplitViewItem> {
-    let holder = NSViewController::new(mtm);
-    holder.setView(view);
-    let item = NSSplitViewItem::splitViewItemWithViewController(&holder);
-    item.setMinimumThickness(min_width);
+/// How the parts of a split view are set apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Divider {
+    Vertical,
+    Horizontal,
+}
+
+fn split_controller(divider: Divider, mtm: MainThreadMarker) -> Retained<NSSplitViewController> {
+    let split = NSSplitViewController::new(mtm);
+    // SAFETY: NSView's initializer, on a class that adds no state.
+    let view: Retained<SplitView> = unsafe { msg_send![SplitView::alloc(mtm), init] };
+    view.setVertical(divider == Divider::Vertical);
+    split.setSplitView(&view);
+    view.setDividerStyle(objc2_app_kit::NSSplitViewDividerStyle::Thin);
+    split
+}
+
+fn view_controller(view: &NSView, mtm: MainThreadMarker) -> Retained<NSViewController> {
+    let controller = NSViewController::new(mtm);
+    controller.setView(view);
+    controller
+}
+
+fn split_item(content: &NSViewController, least: f64) -> Retained<NSSplitViewItem> {
+    let item = NSSplitViewItem::splitViewItemWithViewController(content);
+    item.setMinimumThickness(least);
     item
 }
 
@@ -1224,13 +1275,41 @@ fn show(panel: Option<SidePanel>) {
         let shown = panel.is_some();
         if main.panel.isCollapsed() == shown {
             main.panel.setCollapsed(!shown);
-            let split = main.split.splitView();
+            let split = main.columns.splitView();
             let width = main.views.first();
             let width = width.map_or(0.0, |(_, view)| view.frame().size.width);
             if shown && width <= PANEL_MIN_WIDTH {
-                split.setPosition_ofDividerAtIndex(split.frame().size.width - PANEL_WIDTH, 1);
+                split.setPosition_ofDividerAtIndex(split.frame().size.width - PANEL_WIDTH, 0);
             }
         }
     });
     link::send(FromScreen::PanelShown(panel));
+}
+
+fn is_terminal_shown() -> bool {
+    MAIN_WINDOW.with(|main| main.get().is_some_and(|main| !main.terminal.isCollapsed()))
+}
+
+fn set_terminal_shown(shown: bool) {
+    MAIN_WINDOW.with(|main| {
+        let Some(main) = main.get() else {
+            return;
+        };
+        if main.terminal.isCollapsed() != shown {
+            return;
+        }
+        main.terminal.setCollapsed(!shown);
+        let height = main
+            .terminal
+            .viewController(main.window.mtm())
+            .view()
+            .frame()
+            .size
+            .height;
+        if shown && height <= TERMINAL_MIN_HEIGHT {
+            let split = main.rows.splitView();
+            split.setPosition_ofDividerAtIndex(split.frame().size.height - TERMINAL_HEIGHT, 0);
+        }
+    });
+    link::send(FromScreen::TerminalShown(shown));
 }
