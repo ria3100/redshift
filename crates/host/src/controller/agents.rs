@@ -366,6 +366,7 @@ mod tests {
     use redshift_core::agent::{Effort, Model};
     use redshift_core::draft::Waiting;
     use redshift_core::errand::Said;
+    use redshift_core::workspace::{Bot, Place};
 
     use super::super::question::answered;
     use super::super::testing::with_sessions;
@@ -399,16 +400,20 @@ mod tests {
     }
 
     fn new() -> String {
-        let (project, bot, in_folder) = (None, None, true);
+        new_on(AT, true)
+    }
+
+    fn new_on(at: ScreenId, in_folder: bool) -> String {
+        let (project, bot) = (None, None);
         perform(
-            AT,
+            at,
             Action::NewSession {
                 project,
                 bot,
                 in_folder,
             },
         );
-        on(|state| state.screens.selected(AT).unwrap().to_owned())
+        on(|state| state.screens.selected(at).unwrap().to_owned())
     }
 
     fn select(session: &str) {
@@ -491,6 +496,59 @@ mod tests {
         select("b");
         assert_eq!(new(), blank);
         assert_eq!(of(&blank).mode, Mode::Auto);
+    }
+
+    #[test]
+    fn a_blank_session_on_a_screen_keeps_its_bot_its_place_and_what_is_written() {
+        let _app = App::new();
+        let other = on(|state| state.screens.add(Some("b".into())));
+        let blank = new();
+        let bot = Bot {
+            id: "x".into(),
+            name: "x".into(),
+            instructions: String::new(),
+            symbol: "hammer".into(),
+            skills: Vec::new(),
+        };
+        on(|state| {
+            state.workspace.session_mut(&blank).unwrap().project_bot = Some(bot.clone());
+            let said = Said::new("half a", Vec::new());
+            state.change_drafts(&blank, |drafts| drafts.message.change(said));
+        });
+        let written = || {
+            on(|state| {
+                state
+                    .drafts
+                    .get(&blank)
+                    .unwrap()
+                    .message
+                    .value()
+                    .text
+                    .clone()
+            })
+        };
+        for at in [AT, other] {
+            assert_eq!(new_on(at, false), blank);
+            let session = of(&blank);
+            assert_eq!(session.project_bot.as_ref(), Some(&bot));
+            assert_eq!(session.place, Place::Folder);
+            assert_eq!(written(), "half a");
+        }
+        on(|state| state.workspace.session_mut(&blank).unwrap().place = Place::NewWorktree);
+        assert_eq!(new_on(other, true), blank);
+        let session = of(&blank);
+        assert_eq!(session.place, Place::Folder, "that was named");
+        assert_eq!(session.project_bot, Some(bot));
+        for at in [AT, other] {
+            on(|state| state.select(at, "b"));
+        }
+        assert_eq!(new_on(AT, false), blank);
+        let session = of(&blank);
+        assert_eq!(
+            (session.project_bot, session.place),
+            (None, Place::NewWorktree)
+        );
+        assert_eq!(written(), "half a");
     }
 
     #[test]

@@ -1002,7 +1002,12 @@ impl State {
         in_folder: bool,
     ) {
         let bot = bot.filter(|bot| self.bots.own(bot).is_some());
-        self.new_session(at, project, bot.map(Worker::Bot), place(in_folder));
+        self.new_session(
+            at,
+            project,
+            bot.map(Worker::Bot),
+            in_folder.then_some(Place::Folder),
+        );
     }
 
     /// Shows something on the screen, or outside of the app; for some of it the user is asked first.
@@ -1084,7 +1089,7 @@ impl State {
 
     fn add_project(&mut self, at: ScreenId, folder: &Path) {
         let project = self.workspace.add_project(folder);
-        self.new_session(at, Some(&project), None, Place::NewWorktree);
+        self.new_session(at, Some(&project), None, None);
     }
 
     /// Changes what a project or a session keeps for later.
@@ -1296,13 +1301,14 @@ impl State {
         self.workspace.current_project(self.screens.selected(at))
     }
 
-    /// Selects a new session on the screen, and returns its ID.
+    /// Selects a new session on the screen, and returns its ID. `worker` and `place` are what the
+    /// user named.
     fn new_session(
         &mut self,
         at: ScreenId,
         project: Option<&str>,
         worker: Option<Worker>,
-        place: Place,
+        place: Option<Place>,
     ) -> Option<String> {
         let project = project
             .map(str::to_owned)

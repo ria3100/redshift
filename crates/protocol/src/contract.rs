@@ -1399,7 +1399,8 @@ redshift_shape::contract! {
         RevealProject { project: String },
         SetExpanded { project: String, on: bool },
         SelectSession { session: String },
-        /// In the current project without `project`.
+        /// In the current project without `project`. One that is on a screen and that nothing was
+        /// said in is taken as it is, but for a `bot` or `in_folder`.
         NewSession { project: Option<String>, bot: Option<String>, in_folder: bool },
         DeleteSession { session: String },
         AskToRename { session: String },

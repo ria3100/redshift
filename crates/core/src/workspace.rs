@@ -466,6 +466,14 @@ impl Session {
         self.given_name = Some(title_of(&words.join(" "))).filter(|name| !name.is_empty());
     }
 
+    fn set_worker(&mut self, worker: Option<Worker>) {
+        (self.bot, self.project_bot) = match worker {
+            Some(Worker::Bot(folder)) => (Some(folder), None),
+            Some(Worker::ProjectBot(bot)) => (None, Some(bot)),
+            None => (None, None),
+        };
+    }
+
     /// Nothing was said in it yet: what the user did not change there is what new sessions begin
     /// with now. The branch that was chosen for it stays. Full access is never kept: a session that
     /// comes up as a new one must not have it from some day before.
@@ -636,22 +644,18 @@ impl Workspace {
 
     /// Selects a new session in `project`, or one there that nothing was said in yet and that `reuse`
     /// allows. It begins with `defaults`, which are asked for an agent or, without one, for the
-    /// agent of new sessions. Returns its ID.
+    /// agent of new sessions. Without `worker` and `place`, one that stays as it is keeps its own;
+    /// others work without a bot and in a worktree. Returns its ID.
     pub fn new_session(
         &mut self,
         project: &str,
         worker: Option<Worker>,
-        place: Place,
+        place: Option<Place>,
         defaults: impl Fn(Option<&AgentId>) -> Defaults,
         reuse: impl Fn(&Session) -> Reuse,
         now: i64,
     ) -> Option<String> {
         self.project_mut(project)?.expanded = true;
-        let (bot, project_bot) = match worker {
-            Some(Worker::Bot(folder)) => (Some(folder), None),
-            Some(Worker::ProjectBot(bot)) => (None, Some(bot)),
-            None => (None, None),
-        };
         let blank = self.sessions.iter_mut().find_map(|session| {
             let is_blank =
                 session.project == project && session.title.is_empty() && session.agent.is_known();
@@ -659,29 +663,29 @@ impl Workspace {
             (reuse != Reuse::Never).then_some((session, reuse))
         });
         let id = if let Some((session, reuse)) = blank {
-            if reuse == Reuse::Renewed {
+            let is_renewed = reuse == Reuse::Renewed;
+            if is_renewed {
                 session.renew(defaults);
             }
-            session.bot = bot;
-            session.project_bot = project_bot;
-            session.place = place;
+            if is_renewed || worker.is_some() {
+                session.set_worker(worker);
+            }
+            if is_renewed || place.is_some() {
+                session.place = place.unwrap_or(Place::NewWorktree);
+            }
             session.id.clone()
         } else {
             let defaults = defaults(None);
-            let session = Session {
-                bot,
-                project_bot,
+            let mut session = Session {
                 model: defaults.model.clone(),
                 effort: defaults.effort.clone(),
                 mode: defaults.mode,
                 delegation: defaults.delegation,
-                place,
+                place: place.unwrap_or(Place::NewWorktree),
                 ..Session::new(project, &defaults.agent, now)
             };
-            let session = Session {
-                began_with: Some(defaults),
-                ..session
-            };
+            session.began_with = Some(defaults);
+            session.set_worker(worker);
             let id = session.id.clone();
             self.sessions.insert(0, session);
             id
@@ -809,6 +813,7 @@ mod tests {
                 agent: agent.cloned().unwrap_or_default(),
                 ..Defaults::default()
             };
+            let place = Some(place);
             self.new_session(project, worker, place, defaults, |_| Reuse::Renewed, now)
         }
     }
@@ -880,12 +885,12 @@ mod tests {
         };
         let again = |change: fn(&mut Session), reuse: Reuse| {
             let (mut workspace, project) = workspace();
-            let folder = Place::Folder;
+            let folder = Some(Place::Folder);
             let begun = workspace.new_session(&project, None, folder, old, |_| reuse, 0);
             let session = workspace.session_mut(&begun.unwrap()).unwrap();
             change(session);
             let conversation = session.conversation.clone();
-            let place = Place::NewWorktree;
+            let place = Some(Place::NewWorktree);
             let id = workspace.new_session(&project, None, place, new, |_| reuse, 1);
             let session = workspace.session(&id.unwrap()).unwrap().clone();
             assert_eq!(session.place, Place::NewWorktree);
@@ -934,7 +939,7 @@ mod tests {
         };
         let begin = |workspace: &mut Workspace| {
             let renewed = |_: &Session| Reuse::Renewed;
-            workspace.new_session(&project, None, Place::Folder, defaults, renewed, 0)
+            workspace.new_session(&project, None, Some(Place::Folder), defaults, renewed, 0)
         };
         let id = begin(&mut workspace).unwrap();
         for _ in 0..2 {
@@ -948,6 +953,33 @@ mod tests {
             assert_eq!(session.agent, AgentId::Antigravity);
             assert_eq!(session.model, model(&AgentId::Antigravity));
         }
+    }
+
+    #[test]
+    fn a_blank_session_that_stays_as_it_is_takes_only_what_is_named() {
+        let bot = |folder: &str| Some(Worker::Bot(folder.into()));
+        let again = |worker: Option<Worker>, place: Option<Place>, reuse: Reuse| {
+            let (mut workspace, project) = workspace();
+            let id = workspace.begin(&project, bot("a"), Place::Folder, 0);
+            let defaults = |_: Option<&AgentId>| Defaults::default();
+            let new = workspace.new_session(&project, worker, place, defaults, |_| reuse, 1);
+            assert_eq!(new, id);
+            let session = workspace.session(&id.unwrap()).unwrap();
+            (session.bot.clone(), session.place.clone())
+        };
+        let has = |bot: Option<&str>, place: Place| (bot.map(str::to_owned), place);
+        let shown = Reuse::AsItIs;
+        assert_eq!(again(None, None, shown), has(Some("a"), Place::Folder));
+        assert_eq!(again(bot("b"), None, shown), has(Some("b"), Place::Folder));
+        let worktree = Some(Place::NewWorktree);
+        assert_eq!(
+            again(None, worktree, shown),
+            has(Some("a"), Place::NewWorktree)
+        );
+        assert_eq!(
+            again(None, None, Reuse::Renewed),
+            has(None, Place::NewWorktree)
+        );
     }
 
     #[test]

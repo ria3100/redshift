@@ -359,7 +359,7 @@ mod tests {
     use redshift_core::errand::{Errand, Record, Said, State as ErrandState};
     use redshift_core::schedule::{BotRef, Plan, Schedule, Trigger};
     use redshift_core::timeline::{Item, ToolKind, TurnChanges};
-    use redshift_core::workspace::{Mode, Outcome, Place};
+    use redshift_core::workspace::{Mode, Outcome};
 
     use super::super::State;
     use super::super::testing::{open, with_sessions};
@@ -467,7 +467,7 @@ mod tests {
         );
         app.select(ONE, "gone");
         assert_eq!(app.selected(), [Some("a"), Some("b")]);
-        let new = app.state.new_session(ONE, None, None, Place::Folder);
+        let new = app.state.new_session(ONE, None, None, None);
         assert_eq!(app.selected(), [new.as_deref(), Some("b")]);
     }
 

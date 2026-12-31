@@ -28,7 +28,7 @@ pub(super) fn with_sessions() -> (State, PathBuf) {
     let mut workspace = Workspace::default();
     let project = workspace.add_project(&folder);
     for title in ["c", "b", "a"] {
-        let (defaults, place) = (|_: Option<&_>| Defaults::default(), Place::Folder);
+        let (defaults, place) = (|_: Option<&_>| Defaults::default(), Some(Place::Folder));
         let id = workspace
             .new_session(&project, None, place, defaults, |_| Reuse::Never, now())
             .unwrap();

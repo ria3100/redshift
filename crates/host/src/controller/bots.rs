@@ -19,7 +19,7 @@ use redshift_core::schedule::BotRef;
 use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
-use redshift_core::workspace::{Bot, Look, Place, Project, Session, Worker, Workspace};
+use redshift_core::workspace::{Bot, Look, Project, Session, Worker, Workspace};
 use redshift_os::{on_main, trash};
 
 use super::question::{About, is_with};
@@ -542,7 +542,7 @@ impl State {
             at,
             Some(project),
             Some(Worker::ProjectBot(sheet.copy())),
-            Place::NewWorktree,
+            None,
         );
         if let Some(id) = new {
             let copied = self
