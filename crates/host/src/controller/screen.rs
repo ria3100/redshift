@@ -27,6 +27,8 @@ pub struct ScreenId(u32);
 impl ScreenId {
     /// The app's own window, with its menus and the settings. It is kept while no app has it.
     pub const WINDOW: Self = Self(0);
+    #[cfg(test)]
+    pub(crate) const OTHER: Self = Self(1);
 
     /// It is on another Mac, where the files of this one are not.
     pub(super) fn is_far(self) -> bool {

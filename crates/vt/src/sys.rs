@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What is used of `ghostty/vt.h`, by hand. A test compares the numbers with the headers.
+//! What is used of `ghostty/vt.h`, by hand. Tests compare the numbers with the headers,
+//! and the layout of the structures with what the library tells of them.
 
 use std::ffi::{c_int, c_void};
 
@@ -72,7 +73,11 @@ pub(crate) struct ModeConfig {
 /// `GhosttyColorRgb`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Color(pub(crate) [u8; 3]);
+pub(crate) struct Color {
+    pub(crate) red: u8,
+    pub(crate) green: u8,
+    pub(crate) blue: u8,
+}
 
 /// `GhosttyTerminalScrollbar`.
 #[repr(C)]
@@ -257,9 +262,97 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::{CStr, c_char};
+    use std::mem::offset_of;
     use std::path::Path;
 
+    use serde_json::Value;
+
     use super::*;
+    use crate::RowId;
+
+    unsafe extern "C" {
+        fn ghostty_type_json() -> *const c_char;
+    }
+
+    fn size_of_field<S, F>(_: impl Fn(&S) -> &F) -> usize {
+        size_of::<F>()
+    }
+
+    /// The size and alignment, then the place and size of each field, as they are here.
+    macro_rules! layout {
+        ($type:ty, $($field:tt),+) => {
+            (
+                (size_of::<$type>(), align_of::<$type>()),
+                vec![$((
+                    offset_of!($type, $field),
+                    size_of_field(|it: &$type| &it.$field),
+                )),+],
+            )
+        };
+    }
+
+    #[test]
+    fn the_structures_are_laid_out_as_the_library_has_them() {
+        // SAFETY: It returns text that ends with a zero and stays.
+        let told = unsafe { CStr::from_ptr(ghostty_type_json()) };
+        let told: Value = serde_json::from_slice(told.to_bytes()).unwrap();
+        for (name, here) in [
+            ("TerminalModeConfig", layout!(ModeConfig, mode, value)),
+            ("ColorRgb", layout!(Color, red, green, blue)),
+            (
+                "TerminalScrollbar",
+                layout!(Scrollbar, total, offset, length),
+            ),
+            ("TerminalScrollViewport", layout!(Scroll, tag, value)),
+            ("RenderStateOverscan", layout!(Overscan, above, below)),
+            (
+                "RenderStateCursor",
+                layout!(
+                    Cursor,
+                    size,
+                    is_in_viewport,
+                    x,
+                    y,
+                    wide_tail,
+                    visible,
+                    blinking,
+                    password_input,
+                    style
+                ),
+            ),
+            (
+                "RenderStateColors",
+                layout!(
+                    StateColors,
+                    size,
+                    background,
+                    foreground,
+                    cursor,
+                    has_cursor,
+                    palette
+                ),
+            ),
+            ("StyleColor", layout!(StyleColor, tag, value)),
+            (
+                "Style",
+                layout!(Style, foreground, background, underline, flags, reserved),
+            ),
+            ("Buffer", layout!(Buffer, bytes, capacity, length)),
+            ("RenderStateRowId", layout!(RowId, 0)),
+        ] {
+            let told = &told["types"][format!("Ghostty{name}")];
+            let number = |value: &Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+            let fields = told["fields"].as_object().unwrap().values();
+            let there = (
+                (number(&told["size"]), number(&told["align"])),
+                fields
+                    .map(|field| (number(&field["offset"]), number(&field["size"])))
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(here, there, "{name}");
+        }
+    }
 
     #[test]
     fn the_numbers_are_those_of_the_headers() {

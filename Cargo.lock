@@ -376,6 +376,7 @@ dependencies = [
  "redshift-agent",
  "redshift-core",
  "redshift-git",
+ "redshift-vt",
  "serde",
  "serde_json",
 ]
@@ -399,6 +400,9 @@ dependencies = [
 [[package]]
 name = "redshift-vt"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "rustc-hash"

@@ -69,6 +69,18 @@ pub struct CellSize {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Rgb(pub [u8; 3]);
 
+impl From<Rgb> for sys::Color {
+    fn from(Rgb([red, green, blue]): Rgb) -> Self {
+        Self { red, green, blue }
+    }
+}
+
+impl From<sys::Color> for Rgb {
+    fn from(sys::Color { red, green, blue }: sys::Color) -> Self {
+        Self([red, green, blue])
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
     Light,
@@ -224,12 +236,18 @@ impl Terminal {
         // SAFETY: There is room for the 256 that it writes.
         unsafe { sys::ghostty_color_palette_default(palette.as_mut_ptr()) };
         for (place, color) in palette.iter_mut().zip(colors.named) {
-            *place = sys::Color(color.0);
+            *place = color.into();
         }
         // SAFETY: Each value has the type that the header names for its option, and is copied.
         unsafe {
-            self.set(sys::OPT_COLOR_FOREGROUND, &sys::Color(colors.foreground.0))?;
-            self.set(sys::OPT_COLOR_BACKGROUND, &sys::Color(colors.background.0))?;
+            self.set(
+                sys::OPT_COLOR_FOREGROUND,
+                &sys::Color::from(colors.foreground),
+            )?;
+            self.set(
+                sys::OPT_COLOR_BACKGROUND,
+                &sys::Color::from(colors.background),
+            )?;
             self.set(sys::OPT_COLOR_PALETTE, &palette)?;
         }
         let before = self.scheme.replace(colors.scheme);

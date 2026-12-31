@@ -28,7 +28,7 @@ pub enum Change {
 /// The same as long as it is the same line, wherever it is seen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(C)]
-pub struct RowId([u64; 2]);
+pub struct RowId(pub(crate) [u64; 2]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -240,11 +240,11 @@ impl View {
     }
 
     pub fn foreground(&self) -> Rgb {
-        Rgb(self.colors.foreground.0)
+        self.colors.foreground.into()
     }
 
     pub fn background(&self) -> Rgb {
-        Rgb(self.colors.background.0)
+        self.colors.background.into()
     }
 
     /// `None` if it is hidden or not in what is seen.
@@ -270,7 +270,7 @@ impl View {
                 sys::CURSOR_UNDERLINE => CursorShape::Underline,
                 _ => CursorShape::Block,
             },
-            color: (self.colors.has_cursor).then_some(Rgb(self.colors.cursor.0)),
+            color: (self.colors.has_cursor).then_some(self.colors.cursor.into()),
         })
     }
 
@@ -348,8 +348,8 @@ impl Cells<'_> {
         // SAFETY: The value has the type that the header names.
         unsafe { self.get(sys::CELLS_STYLE, &mut style) };
         let underline = match style.underline.tag {
-            sys::COLOR_PALETTE => Some(self.palette[usize::from(style.underline.value[0])].0),
-            sys::COLOR_RGB => Some(style.underline.value),
+            sys::COLOR_PALETTE => Some(self.palette[usize::from(style.underline.value[0])].into()),
+            sys::COLOR_RGB => Some(Rgb(style.underline.value)),
             _ => None,
         };
         let foreground = self.color(sys::CELLS_FG_COLOR);
@@ -361,7 +361,7 @@ impl Cells<'_> {
             text: std::str::from_utf8(&self.text[..length]).unwrap_or("\u{fffd}"),
             foreground,
             background,
-            underline: underline.map(Rgb),
+            underline,
             style: Style(style.flags),
         })
     }
@@ -389,7 +389,7 @@ impl Cells<'_> {
         let mut color = sys::Color::default();
         // SAFETY: The value has the type that the header names for both colors.
         let code = unsafe { self.get(data, &mut color) };
-        (code == sys::SUCCESS).then_some(Rgb(color.0))
+        (code == sys::SUCCESS).then_some(color.into())
     }
 
     /// Returns the bytes that are there now.

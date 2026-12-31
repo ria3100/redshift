@@ -28,6 +28,7 @@ similar = "2.7"
 redshift-core = { path = "crates/core" }
 redshift-agent = { path = "crates/agent" }
 redshift-git = { path = "crates/git" }
+redshift-vt = { path = "crates/vt" }
 redshift-host = { path = "crates/host" }
 
 # Clippy settings. Suppress lints with `#[expect(clippy::name, reason = "…")]` on the smallest scope.

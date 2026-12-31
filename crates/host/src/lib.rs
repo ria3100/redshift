@@ -54,6 +54,8 @@ mod bots;
 mod changes;
 mod check;
 mod controller;
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell has one yet"))]
+mod display;
 mod exchange;
 mod leftovers;
 mod login_path;
