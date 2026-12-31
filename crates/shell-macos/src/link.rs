@@ -60,7 +60,7 @@ struct Connection {
     is_welcome: bool,
     /// Tells it from those before, whose last words may still come.
     number: u64,
-    /// Looks since the host was asked something, until it says anything.
+    /// Looks since the host was asked something, until it answers ([`ends_silence`]).
     unanswered: Option<u32>,
     /// The look after which the user said that they wait for the answer.
     waited_since: Option<u32>,
@@ -253,7 +253,16 @@ fn look(number: u64) {
     }
 }
 
-/// The host said something.
+/// Whether the main thread of the host said something, or nobody is left to wait for.
+fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
+    match what {
+        // Shells have threads of their own, and what is unreadable may have been of one. `Unsent` is
+        // of this side.
+        Heard::Message(ToScreen::Shell { .. }) | Heard::Unreadable | Heard::Unsent => false,
+        Heard::Message(_) | Heard::Closed => true,
+    }
+}
+
 fn answered(number: u64) {
     let was_late = with_connection(number, |connection| {
         connection.waited_since = None;
@@ -327,7 +336,9 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
     if with_connection(number, |_| ()).is_none() {
         return;
     }
-    answered(number);
+    if ends_silence(&what) {
+        answered(number);
+    }
     match what {
         Heard::Message(ToScreen::Greet { key }) => {
             if let Some(ticket) = TICKET.with_borrow(Clone::clone) {
@@ -526,5 +537,33 @@ pub(crate) fn act(action: Action) {
             action: Box::new(action),
             number: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_host::message::FromShell;
+
+    use super::*;
+
+    #[test]
+    fn only_the_main_thread_of_the_host_ends_a_silence() {
+        let shell = ToScreen::Shell {
+            shell: "s".into(),
+            what: FromShell::Fitted {
+                number: 1,
+                is_done: true,
+            },
+        };
+        for what in [Heard::Message(shell), Heard::Unreadable, Heard::Unsent] {
+            assert!(!ends_silence(&what), "{what:?}");
+        }
+        for what in [
+            Heard::Message(ToScreen::Pong),
+            Heard::Message(ToScreen::Took(1)),
+            Heard::Closed,
+        ] {
+            assert!(ends_silence(&what), "{what:?}");
+        }
     }
 }
