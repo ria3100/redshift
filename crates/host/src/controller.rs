@@ -46,7 +46,6 @@ pub(crate) mod watch;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -151,8 +150,6 @@ pub(crate) struct Live {
     /// The user had the agent do something for it although the usage limit may not be over.
     asked_at_limit: bool,
     stopping: Option<stop::Stopping>,
-    /// Ends the agent before this one, which was stopped by force.
-    ending: Option<JoinHandle<()>>,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// A worker goes on once that is done, rather than the agent.
@@ -2528,8 +2525,7 @@ impl State {
         // While the old one keeps it.
         let port = self.port(session);
         let live = self.lives.get_mut(session).ok_or_else(gone)?;
-        // The old process ends before the new one resumes the conversation.
-        live.exchange.agent = None;
+        live.exchange.end_agent();
         self.next_serial += 1;
         let serial = self.next_serial;
         let owner = session.to_owned();
@@ -2542,7 +2538,8 @@ impl State {
                 folder,
                 port,
                 log: self.store.log_file(Whose::Session(session))?,
-                after: live.ending.take(),
+                // The old process ends before the new one resumes the conversation.
+                after: live.exchange.take_ending(),
             },
             move |report| reported(&owner, serial, report),
         )?;
@@ -2648,7 +2645,7 @@ impl State {
             return;
         };
         live.take_up();
-        live.exchange.agent = None;
+        live.exchange.end_agent();
         if live.own_activity() != Activity::Idle {
             self.end_turn(session, Some(notice), Some(Outcome::Failed));
         }

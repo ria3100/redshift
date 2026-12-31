@@ -696,6 +696,8 @@ impl State {
         let prompt = talk.prompt();
         let log = self.store.log_file(Whose::Errand { session, id })?;
         let port = self.port(session);
+        let exchange = self.exchange_mut(session, Some(id));
+        let after = exchange.and_then(Exchange::take_ending);
         self.next_serial += 1;
         let serial = self.next_serial;
         let (owner, errand) = (session.to_owned(), id.to_owned());
@@ -708,7 +710,7 @@ impl State {
                 folder,
                 port,
                 log,
-                after: None,
+                after,
             },
             move |report| {
                 with(|state| state.errand_reported(&owner, &errand, serial, report));
@@ -960,10 +962,11 @@ impl State {
         if let Some(Talk { exchange, .. }) = live.errands.talks.get_mut(of) {
             exchange.settle();
             exchange.timeline.end_turn(seconds, notice);
-            let agent = exchange.agent.take();
             if state == errand::State::Stopped {
                 // What it runs is not to go on, also if it leaves that.
-                agent.and_then(Running::force_end);
+                exchange.force_end_agent();
+            } else {
+                exchange.end_agent();
             }
         }
         if let Some(errand) = live.exchange.timeline.errand_mut(&id) {
@@ -1724,7 +1727,7 @@ mod tests {
         let live = state.lives.get_mut("a").unwrap();
         live.exchange.agent = Some(caller(process).0);
         // As before another one of the session begins.
-        live.exchange.agent = None;
+        live.exchange.end_agent();
         settle();
         until_gone(ids, "the session's agent");
         std::fs::remove_dir_all(data).unwrap();

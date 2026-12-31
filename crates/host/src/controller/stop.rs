@@ -142,7 +142,7 @@ impl State {
         let Some(live) = live.filter(|live| live.can_force_stop()) else {
             return;
         };
-        live.ending = live.exchange.agent.take().and_then(Running::force_end);
+        live.exchange.force_end_agent();
         self.stop_ended(session);
     }
 
@@ -151,7 +151,7 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        live.exchange.agent = None;
+        live.exchange.end_agent();
         let said = live.stopping.take().map_or_default(|stop| stop.said);
         self.end_turn(session, Some(Notice::Interrupted), None);
         if !said.is_empty() {

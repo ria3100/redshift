@@ -18,7 +18,6 @@ use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session};
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
-use crate::agent::Running;
 use crate::leftovers;
 use crate::operation::Stopping;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
@@ -382,9 +381,12 @@ impl State {
         };
         let talks = live.errands.talks.values_mut();
         let exchanges = talks.map(|talk| &mut talk.exchange);
-        let agents: Vec<Running> = exchanges
+        let endings: Vec<JoinHandle<()>> = exchanges
             .chain([&mut live.exchange])
-            .filter_map(|exchange| exchange.agent.take())
+            .filter_map(|exchange| {
+                exchange.force_end_agent();
+                exchange.take_ending()
+            })
             .collect();
         self.end_errands(session, errand::State::Stopped);
         let Some(live) = self.lives.get_mut(session) else {
@@ -395,7 +397,7 @@ impl State {
             live.keep_unheard(waiting);
         }
         self.end_turn(session, Some(Notice::Interrupted), None);
-        agents.into_iter().filter_map(Running::force_end).collect()
+        endings
     }
 
     fn job(

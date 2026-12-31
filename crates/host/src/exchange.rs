@@ -6,6 +6,7 @@
 //! its process. What it means for the session is the controller's to know.
 
 use std::collections::{HashMap, HashSet};
+use std::thread::JoinHandle;
 
 use redshift_agent::{Answer, Approval, Context, Event, Inquiry, Onward, Reply};
 use redshift_core::attention::Alert;
@@ -21,6 +22,8 @@ pub(crate) struct Exchange {
     pub(crate) approvals: Vec<Approval>,
     pub(crate) inquiries: Vec<Inquiry>,
     pub(crate) agent: Option<Running>,
+    /// Ends the agent before this one.
+    pub(crate) ending: Option<JoinHandle<()>>,
     /// How full the agent's memory of it is, as last told.
     pub(crate) context: Option<Context>,
     pub(crate) is_save_due: bool,
@@ -104,6 +107,25 @@ impl Exchange {
     /// What the agent goes on with by itself.
     pub(crate) fn onward(&self) -> Onward {
         self.agent.as_ref().map_or_default(Running::onward)
+    }
+
+    /// Lets the agent end, if there is one. The next one begins once it is gone.
+    pub(crate) fn end_agent(&mut self) {
+        if let Some(agent) = self.agent.take() {
+            self.ending = agent.end();
+        }
+    }
+
+    /// The same, but all that it runs is told at once.
+    pub(crate) fn force_end_agent(&mut self) {
+        if let Some(agent) = self.agent.take() {
+            self.ending = agent.force_end();
+        }
+    }
+
+    /// What the next agent, or who changes its files, waits for.
+    pub(crate) fn take_ending(&mut self) -> Option<JoinHandle<()>> {
+        self.ending.take()
     }
 
     /// Nothing waits for the user any more.

@@ -109,13 +109,11 @@ pub(crate) fn settle() {
 
 /// Tells it to end, so it can end what it started, and kills it if it does not. What it leaves is
 /// ended after it.
-fn end_child(child: &Child) {
+fn end_child(child: &Child) -> Option<JoinHandle<()>> {
     let agent = i32::try_from(child.id()).ok().and_then(Member::find);
     let brood = agent.map(Brood::of);
     tell_child(child, Signal::End);
-    if let Some(brood) = brood {
-        Ending::begin(move || brood.outlast());
-    }
+    brood.and_then(|brood| Ending::begin(move || brood.outlast()))
 }
 
 /// A process, from before it starts. Dropping it stops the process.
@@ -128,8 +126,8 @@ pub(crate) struct Process {
     relay: Option<Sender<String>>,
     shared: Arc<Mutex<Shared>>,
     thread: Option<JoinHandle<()>>,
-    /// It is being ended with all that it started.
-    is_forced: bool,
+    /// It was told to end.
+    is_ending: bool,
 }
 
 impl Process {
@@ -152,15 +150,29 @@ impl Process {
             relay: None,
             shared,
             thread: Some(thread),
-            is_forced: false,
+            is_ending: false,
         })
     }
 
+    /// Lets the process end, and then what it leaves, as dropping it does. The thread ends when both
+    /// are gone. One that did not begin yet never does.
+    pub(crate) fn end(mut self) -> Option<JoinHandle<()>> {
+        self.let_go().or_else(|| self.thread.take())
+    }
+
+    fn let_go(&mut self) -> Option<JoinHandle<()>> {
+        let mut shared = lock(&self.shared);
+        shared.stopped = true;
+        let child = shared.child.as_ref().filter(|_| !self.is_ending)?;
+        self.is_ending = true;
+        end_child(child)
+    }
+
     /// Stops the process and all that it started, and kills those that do not listen. The thread ends
-    /// when none is left. One that did not run yet ends as it begins.
+    /// when none is left. One that did not begin yet never does.
     pub(crate) fn force_end(mut self) -> Option<JoinHandle<()>> {
         let ends = self.end_all();
-        self.is_forced = ends.is_some();
+        self.is_ending = ends.is_some();
         ends.or_else(|| self.thread.take())
     }
 
@@ -223,11 +235,7 @@ fn writer(mut to: impl Write + Send + 'static) -> Sender<String> {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let mut shared = lock(&self.shared);
-        shared.stopped = true;
-        if let Some(child) = shared.child.as_ref().filter(|_| !self.is_forced) {
-            end_child(child);
-        }
+        self.let_go();
     }
 }
 
@@ -244,6 +252,9 @@ fn run(
     crate::leftovers::wait();
     if let Some(before) = spawn.after.take() {
         let _ = before.join();
+    }
+    if lock(shared).stopped {
+        return Report::Exited(String::new());
     }
     if !spawn.folder.is_dir() {
         return Report::Unstarted(tr!(
@@ -356,7 +367,7 @@ pub(crate) mod testing {
             relay: None,
             shared: Arc::new(Mutex::new(Shared::default())),
             thread: None,
-            is_forced: false,
+            is_ending: false,
         }
     }
 
@@ -387,7 +398,7 @@ pub(crate) mod testing {
             relay: None,
             shared,
             thread: Some(thread),
-            is_forced: false,
+            is_ending: false,
         };
         (process, line.trim().parse().unwrap())
     }
@@ -477,8 +488,79 @@ mod tests {
         }
     }
 
+    /// One that adds a word to `order`, beside which it runs.
+    fn that_says(word: &str, order: &Path, after: Option<JoinHandle<()>>) -> Process {
+        let folder = order.parent().unwrap().to_path_buf();
+        let spawn = Spawn {
+            session: "says".into(),
+            program: Program {
+                name: "/bin/sh",
+                folders: &[],
+                unset: &[],
+                set: &[],
+            },
+            arguments: vec!["-c".into(), format!("echo {word} >> '{}'", order.display())],
+            log: folder.join("log"),
+            folder,
+            port: None,
+            after,
+            door: None,
+            guard: None,
+        };
+        Process::spawn(spawn, |_| {}).unwrap()
+    }
+
+    fn order() -> PathBuf {
+        let folder = std::env::temp_dir().join(redshift_core::id::new_id());
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join("order")
+    }
+
     #[test]
-    fn one_that_did_not_begin_yet_ends_as_it_does() {
+    fn the_next_one_begins_once_the_one_before_is_gone_with_what_it_ran() {
+        let order = order();
+        let at = order.display();
+        // Both take a while to end.
+        let (process, child) = process(&format!(
+            "trap 'sleep 0.5; echo old >> \"{at}\"; exit' TERM; \
+             /bin/sh -c 'trap \"sleep 0.5; echo child >> \\\"{at}\\\"; exit\" TERM; \
+             /bin/sleep 60 & echo $!; wait' & wait"
+        ));
+        ids(&process, child);
+        let mut exchange = crate::exchange::Exchange {
+            agent: Some(crate::agent::testing::caller(process).0),
+            ..Default::default()
+        };
+        exchange.end_agent();
+        exchange.end_agent();
+        let ending = exchange.take_ending();
+        assert!(ending.is_some(), "also if it was let go twice");
+        let mut next = that_says("new", &order, ending);
+        next.thread.take().unwrap().join().unwrap();
+        let said = std::fs::read_to_string(&order).unwrap();
+        assert_eq!(said, "old\nchild\nnew\n");
+        redshift_os::group::tell(child, Signal::End);
+        std::fs::remove_dir_all(order.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn one_that_is_let_go_while_it_waits_never_begins() {
+        let order = order();
+        let (goes_on, waits) = channel::<()>();
+        let before = std::thread::spawn(move || {
+            let _ = waits.recv();
+        });
+        let process = that_says("new", &order, Some(before));
+        let ending = process.end().unwrap();
+        assert!(!ending.is_finished(), "the next one waits for both");
+        drop(goes_on);
+        ending.join().unwrap();
+        assert!(!order.exists());
+        std::fs::remove_dir_all(order.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn one_that_did_not_begin_yet_never_does() {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let process = Process {
             lines: None,
@@ -486,7 +568,7 @@ mod tests {
             relay: None,
             shared: shared.clone(),
             thread: Some(std::thread::spawn(|| {})),
-            is_forced: false,
+            is_ending: false,
         };
         assert!(process.force_end().is_some(), "its end can be waited for");
         assert!(lock(&shared).stopped);
