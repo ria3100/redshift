@@ -1,4 +1,4 @@
-Redshift Symbols 1.0: 10,228 symbols for the terminal. The font is made by scripts/symbols.sh from
+Redshift Symbols 1.0: 10,229 symbols for the terminal. The font is made by scripts/symbols.sh from
 SymbolsNerdFontMono-Regular.ttf of Nerd Fonts 3.5.1 (https://github.com/ryanoasis/nerd-fonts), which
 took them from the projects below and changed their size and place.
 

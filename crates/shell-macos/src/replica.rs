@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use redshift_host::message::{Bytes, Display, Fit, FromShell, Grid, ToShell};
 use redshift_vt::{Change, Cursor, Error, Place, Rgb, RowId, Style, Terminal, View};
 
-use crate::contrast::{Contrast, is_shape};
+use crate::contrast::{Contrast, is_shape, is_symbol};
 
 /// Lines that left the screen; as many as the host keeps.
 const HISTORY: usize = 10_000;
@@ -50,6 +50,8 @@ pub(crate) struct Cell {
     /// [`Style::bits`].
     pub(crate) style: u16,
     pub(crate) is_wide: bool,
+    /// A symbol that can reach into the next cell, which shows nothing.
+    pub(crate) has_room: bool,
 }
 
 /// What is to be drawn.
@@ -376,9 +378,25 @@ impl Replica {
             let old = before.get(&row.id).copied().filter(|_| !frame.is_all_new);
             let mut hash = old;
             if row.is_changed || old.is_none() {
+                let mut before = Before::Other;
                 while let Some(cell) = cells.next() {
-                    let cell = flat(&cell, (foreground, background), contrast, &mut frame.text);
-                    frame.cells.extend(cell);
+                    let shown = flat(&cell, (foreground, background), contrast, &mut frame.text);
+                    let behind = shown.as_ref().map_or(0, |shown| shown.background);
+                    // The second one is a space that programs use for this.
+                    let is_blank = shown.as_ref().is_none_or(|shown| shown.length == 0)
+                        || cell.text == "\u{2002}";
+                    if let Before::Symbol(Some(at)) = before {
+                        let symbol = &mut frame.cells[at];
+                        symbol.has_room = is_blank && symbol.background == behind;
+                    }
+                    before = if is_blank || cell.is_wide || !is_symbol(cell.text) {
+                        Before::Other
+                    } else {
+                        // Those next to each other have the same size.
+                        let is_first = matches!(before, Before::Other);
+                        Before::Symbol(is_first.then_some(frame.cells.len()))
+                    };
+                    frame.cells.extend(shown);
                 }
                 hash = Some(hash_of(hasher, &frame.cells[first..], &frame.text[text..]));
                 // All are said to have changed when they only moved.
@@ -405,11 +423,22 @@ impl Replica {
     }
 }
 
+/// What is to the left of a cell.
+#[derive(Clone, Copy)]
+enum Before {
+    /// Its place among the cells, if it may get room.
+    Symbol(Option<usize>),
+    Other,
+}
+
 fn hash_of(hasher: &RandomState, cells: &[Cell], text: &str) -> u64 {
     let mut hasher = hasher.build_hasher();
     for cell in cells {
         // Where the text is says nothing about how it looks.
-        let place = u64::from(cell.x) << 32 | u64::from(cell.style) << 8 | u64::from(cell.is_wide);
+        let place = u64::from(cell.x) << 32
+            | u64::from(cell.style) << 8
+            | u64::from(cell.has_room) << 1
+            | u64::from(cell.is_wide);
         hasher.write_u64(place);
         hasher.write_u64(u64::from(cell.foreground) << 32 | u64::from(cell.background));
         hasher.write_u64(u64::from(cell.underline) << 32 | u64::from(cell.length));
@@ -460,6 +489,7 @@ fn flat(
         x: cell.x,
         style: shown,
         is_wide: cell.is_wide,
+        has_room: false,
     })
 }
 
@@ -1006,6 +1036,63 @@ mod tests {
         replica.go_on(Instant::now());
         assert!(replica.frame().is_all_new);
         assert_eq!(replica.frame().background, 0xffff_ffff);
+    }
+
+    #[test]
+    fn a_symbol_has_room_if_nothing_is_next_to_it() {
+        let last = "\x1b[999C\x1b[D";
+        for (written, wanted) in [
+            ("S", &[true][..]),
+            ("S x", &[true]),
+            ("xS x", &[true]),
+            ("S\u{2002}x", &[true]),
+            ("Sx", &[false]),
+            ("S\u{a0}", &[false]),
+            ("S日", &[false]),
+            ("SS ", &[false, false]),
+            ("S S", &[true, true]),
+            // Separators are no symbols, and are something to see.
+            ("\u{e0b0} ", &[]),
+            ("S\u{e0b0}", &[false]),
+            // Colors: none, the same, another, and one that is only next to it.
+            ("\x1b[44mS ", &[true]),
+            ("\x1b[44mS\x1b[48;2;9;9;9m ", &[false]),
+            ("\x1b[44mS\x1b[0m ", &[false]),
+            ("S\x1b[7m ", &[false]),
+            ("\x1b[7mS ", &[true]),
+            // Lines are drawn over it.
+            ("\x1b[4mS ", &[true]),
+            ("\x1b[8mS ", &[]),
+            (&format!("{last} S"), &[false]),
+        ] {
+            let (mut host, mut replica) = both();
+            let written = written.replace('S', "\u{f09b}");
+            replica.hear(host.write(written.as_bytes()).unwrap());
+            replica.go_on(Instant::now());
+            let frame = replica.frame();
+            let cells = frame.cells.iter().filter(|cell| {
+                let at = cell.text as usize..(cell.text + cell.length) as usize;
+                &frame.text[at] == "\u{f09b}"
+            });
+            let rooms: Vec<_> = cells.map(|cell| cell.has_room).collect();
+            assert_eq!(rooms, wanted, "{written:?}");
+            let others = frame.cells.iter().filter(|cell| cell.has_room).count();
+            assert_eq!(others, wanted.iter().filter(|room| **room).count());
+        }
+    }
+
+    #[test]
+    fn a_symbol_is_drawn_anew_when_only_its_neighbor_changes() {
+        let (mut host, mut replica) = both();
+        replica.hear(host.write("\u{f09b}".as_bytes()).unwrap());
+        replica.go_on(Instant::now());
+        for (written, has_room) in [("x", false), ("\x08 ", true), ("\x08\x1b[44m ", false)] {
+            replica.hear(host.write(written.as_bytes()).unwrap());
+            replica.go_on(Instant::now());
+            let frame = replica.frame();
+            assert!(frame.rows.iter().any(|row| row.is_new && row.y == 0));
+            assert_eq!(frame.cells[0].has_room, has_room, "{written:?}");
+        }
     }
 
     /// Nothing that a program writes has the window do or say anything.

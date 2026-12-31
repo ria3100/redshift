@@ -38,6 +38,7 @@ final class ShellFont {
         let text: String
         let font: Int
         let isWide: Bool
+        let hasRoom: Bool
     }
 
     struct Glyph {
@@ -96,16 +97,16 @@ final class ShellFont {
         return (fonts[style], plain[style][Int(byte)])
     }
 
-    func glyph(_ text: String, style: Int, isWide: Bool) -> Glyph {
-        let key = Key(text: text, font: style, isWide: isWide)
+    func glyph(_ text: String, style: Int, isWide: Bool, hasRoom: Bool) -> Glyph {
+        let key = Key(text: text, font: style, isWide: isWide, hasRoom: hasRoom)
         if let glyph = kept[key] { return glyph }
-        let glyph = make(text, fonts[style], width: cell.width * (isWide ? 2 : 1))
+        let glyph = make(text, fonts[style], width: cell.width * (isWide ? 2 : 1), hasRoom: hasRoom)
         if kept.count >= mostKept { kept = [:] }
         kept[key] = glyph
         return glyph
     }
 
-    private func make(_ text: String, _ own: CTFont, width: CGFloat) -> Glyph {
+    private func make(_ text: String, _ own: CTFont, width: CGFloat, hasRoom: Bool) -> Glyph {
         var units = Array(text.utf16)
         let isOne = text.unicodeScalars.count == 1
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
@@ -113,7 +114,7 @@ final class ShellFont {
         if isOne, let symbolFont, text.unicodeScalars.first?.properties.generalCategory == .privateUse,
             CTFontGetGlyphsForCharacters(symbolFont, &units, &glyphs, units.count)
         {
-            return symbol(glyphs[0], of: symbolFont, in: width)
+            return symbol(glyphs[0], of: symbolFont, in: width, hasRoom: hasRoom)
         }
         if !CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count) {
             // Programs mean the character, unless they ask for the picture.
@@ -134,13 +135,14 @@ final class ShellFont {
         return place(.line(attributed), length, in: width)
     }
 
-    /// In the middle of its cell, also from top to bottom.
-    private func symbol(_ glyph: CGGlyph, of font: CTFont, in width: CGFloat) -> Glyph {
+    /// In the middle of its cell, also from top to bottom. With room it has the size of the text, and
+    /// starts where its cell does.
+    private func symbol(_ glyph: CGGlyph, of font: CTFont, in width: CGFloat, hasRoom: Bool) -> Glyph {
         let (ascent, descent) = (CTFontGetAscent(font), CTFontGetDescent(font))
         let square = ascent + descent
-        let scale = min(width / square, 1)
+        let scale = min((hasRoom ? 2 : 1) * width / square, 1)
         let top = (cell.height - square * scale) / 2
-        return Glyph(shape: .glyph(font, glyph), x: (width - square * scale) / 2, baseline: top + ascent * scale, scale: scale)
+        return Glyph(shape: .glyph(font, glyph), x: hasRoom ? 0 : (width - square * scale) / 2, baseline: top + ascent * scale, scale: scale)
     }
 
     private func place(_ shape: Glyph.Shape, _ length: CGFloat, in width: CGFloat) -> Glyph {
@@ -225,7 +227,7 @@ struct ShellRowLook {
                 figures.append(Figure(path: path, x: x, color: color))
                 continue
             }
-            let glyph = font.glyph(text, style: style, isWide: cell.is_wide)
+            let glyph = font.glyph(text, style: style, isWide: cell.is_wide, hasRoom: cell.has_room)
             let at = CGPoint(x: x + glyph.x, y: glyph.baseline)
             switch glyph.shape {
             case .glyph(let used, let id) where glyph.scale == 1:

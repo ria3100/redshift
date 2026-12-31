@@ -111,6 +111,12 @@ pub(crate) fn is_shape(text: &str) -> bool {
     first.is_some_and(|first| shapes.iter().any(|range| range.contains(&first)))
 }
 
+/// Symbols that a program and its user have agreed on, such as those of Nerd Fonts.
+pub(crate) fn is_symbol(text: &str) -> bool {
+    let is_private = |char| matches!(char, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}');
+    text.chars().next().is_some_and(is_private) && !is_shape(text)
+}
+
 /// `text`, lighter or darker if it has to be for `least` on `behind`. It goes on to the side that it
 /// is on, or to the other if there is no room.
 fn apart(text: u32, behind: u32, least: f32) -> u32 {

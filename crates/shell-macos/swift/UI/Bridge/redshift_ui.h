@@ -45,6 +45,8 @@ typedef struct {
     /// 1 single, 2 double, 3 curly, 4 dotted, 5 dashed.
     uint16_t style;
     bool is_wide;
+    /// A symbol that can reach into the next cell, which shows nothing.
+    bool has_room;
 } RedshiftShellCell;
 
 typedef struct {

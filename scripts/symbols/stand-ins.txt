@@ -123,6 +123,7 @@ F100F E72E  apache-kafka: dev-apachekafka
 F1062 E8BD  terraform: dev-terraform
 F109A E723  ansible: dev-ansible
 F10FE E81D  kubernetes: dev-kubernetes
+F1105 F313  nix: linux-nixos
 F1106 E931  nuxt: dev-nuxt
 F111A F304  centos: linux-centos
 F111B F316  redhat: linux-redhat
