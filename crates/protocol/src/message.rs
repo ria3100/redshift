@@ -797,13 +797,13 @@ mod tests {
     use redshift_vt::{Key, KeyAction, Modifiers, MouseAction, MouseButton, OptionKey};
 
     use super::*;
-    use crate::contract::swift_source;
     use redshift_os::sha256;
+    use redshift_shape::description;
 
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "00338b72cba183cf7cd2e2c2fc6b5ab5b83433589794ec76a8622d5453dce296",
+        "b217c59135f944aeb48b990ef180984a0df5749f7cdb8e414883a2763573836b",
     );
 
     /// The declarations in this file.
@@ -933,7 +933,8 @@ mod tests {
 
     #[test]
     fn another_shape_has_another_protocol() {
-        let declared = [bare(&swift_source()), bare(declarations()), samples()];
+        let contract = description(PROTOCOL, &crate::contract::declared());
+        let declared = [contract, bare(declarations()), samples()];
         let shape = sha256(declared.concat().as_bytes());
         assert_eq!(
             SHAPE,

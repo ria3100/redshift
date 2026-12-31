@@ -428,7 +428,16 @@ dependencies = [
  "base64",
  "redshift-core",
  "redshift-os",
+ "redshift-shape",
  "redshift-vt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "redshift-shape"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

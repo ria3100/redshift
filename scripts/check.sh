@@ -54,10 +54,10 @@ finish() {
 # What each crate may rely on; one that is not here is an error.
 may_rely_on() {
     case "$1" in
-    os | vt) echo "" ;;
+    os | shape | vt) echo "" ;;
     core | git | i18n) echo "os" ;;
     agent) echo "core" ;;
-    protocol) echo "core os vt" ;;
+    protocol) echo "core os shape vt" ;;
     host) echo "agent core git i18n os protocol vt" ;;
     host-only) echo "host" ;;
     shell-macos) echo "core host i18n os protocol vt" ;;

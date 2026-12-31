@@ -12,6 +12,7 @@ temporary = []
 
 [dependencies]
 redshift-os.workspace = true
+redshift-shape.workspace = true
 redshift-core.workspace = true
 redshift-vt.workspace = true
 serde.workspace = true
