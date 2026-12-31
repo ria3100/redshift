@@ -1,0 +1,999 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What a window has of a shell: a terminal that follows the one of the host, and which size the
+//! window asks for. It knows of no view and no connection. What it has to say is in [`Replica::said`].
+
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
+use std::time::{Duration, Instant};
+
+use redshift_host::message::{Bytes, Display, Fit, FromShell, Grid, ToShell};
+use redshift_vt::{Change, Cursor, Error, Place, Rgb, RowId, Style, Terminal, View};
+
+/// Lines that left the screen; as many as the host keeps.
+const HISTORY: usize = 10_000;
+/// How long a program can have the window wait until it finished what it is changing.
+const MOST_HELD: Duration = Duration::from_secs(1);
+/// Of the text of a program that wants it faint.
+const FAINT: u32 = 0x8000_0000;
+const OPAQUE: u32 = 0xff00_0000;
+
+/// A line on the screen. Its cells are only there if they are not as they were the last time that a
+/// line with this ID was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub(crate) struct Row {
+    pub(crate) id: RowId,
+    /// 0 is the first that is seen.
+    pub(crate) y: i32,
+    /// Where its cells are among all.
+    pub(crate) first: u32,
+    pub(crate) count: u32,
+    pub(crate) is_new: bool,
+}
+
+/// One that shows something. Colors are alpha, red, green and blue, and 0 if there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub(crate) struct Cell {
+    /// Where its text is among all, in UTF-8.
+    pub(crate) text: u32,
+    pub(crate) length: u32,
+    pub(crate) foreground: u32,
+    pub(crate) background: u32,
+    /// Of the lines at the text.
+    pub(crate) underline: u32,
+    pub(crate) x: u16,
+    /// [`Style::bits`].
+    pub(crate) style: u16,
+    pub(crate) is_wide: bool,
+}
+
+/// What is to be drawn.
+#[derive(Debug, Default)]
+pub(crate) struct Frame {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) cells: Vec<Cell>,
+    pub(crate) text: String,
+    pub(crate) cursor: Option<Cursor>,
+    /// If a program chose one.
+    pub(crate) background: u32,
+    /// No line is as one that was there before.
+    pub(crate) is_all_new: bool,
+}
+
+/// What came of [`Replica::go_on`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Nothing changed.
+    Same,
+    /// [`Replica::frame`] is another.
+    Draw,
+    /// Look again soon: a program has not finished what it is changing.
+    Wait,
+}
+
+/// To the last [`ToShell::Watch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// What comes is from before it.
+    Awaited,
+    /// The first of `coming` is it, and does not wait for the user.
+    Here,
+    Shown,
+}
+
+pub(crate) struct Replica {
+    terminal: Option<Terminal>,
+    view: View,
+    /// All there is came with the last [`Display::Whole`].
+    has_history: bool,
+    /// What the terminal has not taken in. While the user looks at the history, a snapshot waits here
+    /// and all after it. The host sends no more than it says until it hears of them.
+    coming: VecDeque<(u64, Display)>,
+    answer: Answer,
+    held_since: Option<Instant>,
+    /// The lines of the last frame, each with the hash of its cells.
+    known: HashMap<RowId, u64>,
+    hasher: RandomState,
+    is_all_new: bool,
+    frame: Frame,
+    asks: Asks,
+    said: Vec<ToShell>,
+}
+
+impl Replica {
+    /// It watches from the start.
+    pub(crate) fn new() -> Result<Self, Error> {
+        let mut replica = Self {
+            terminal: None,
+            view: View::new()?,
+            has_history: true,
+            coming: VecDeque::new(),
+            answer: Answer::Awaited,
+            held_since: None,
+            known: HashMap::new(),
+            hasher: RandomState::new(),
+            is_all_new: true,
+            frame: Frame::default(),
+            asks: Asks::default(),
+            said: Vec::new(),
+        };
+        replica.watch();
+        Ok(replica)
+    }
+
+    /// What the host is to be told, in this order.
+    pub(crate) fn said(&mut self) -> Vec<ToShell> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Begins anew: something was lost, or the host is another one.
+    pub(crate) fn watch(&mut self) {
+        self.coming.clear();
+        self.answer = Answer::Awaited;
+        self.said.push(ToShell::Watch);
+        self.said.extend(self.asks.begin_anew());
+    }
+
+    /// Nothing changes before [`Self::go_on`].
+    pub(crate) fn hear(&mut self, what: FromShell) {
+        match what {
+            FromShell::Fitted { number, is_done } => {
+                self.said.extend(self.asks.answered(number, is_done));
+            }
+            FromShell::Display { number, what } => {
+                if self.answer == Answer::Awaited {
+                    if !matches!(what, Display::Whole { .. }) {
+                        return;
+                    }
+                    self.answer = Answer::Here;
+                }
+                self.coming.push_back((number, what));
+            }
+        }
+    }
+
+    /// How this window would show it.
+    pub(crate) fn set_fit(&mut self, fit: Fit) {
+        if self.asks.wanted.as_ref() == Some(&fit) {
+            return;
+        }
+        let colors = fit.colors();
+        let is_recolored = (self.asks.wanted.as_ref()).is_none_or(|old| old.colors() != colors);
+        self.asks.wanted = Some(fit);
+        self.asks.is_due = true;
+        if is_recolored {
+            self.recolor();
+        }
+        self.said.extend(self.asks.next());
+    }
+
+    /// The window has nothing of the lines that it drew any more: each comes with its cells again.
+    pub(crate) fn draw_anew(&mut self) {
+        self.is_all_new = true;
+    }
+
+    /// The user goes on in this window, which decides from now on.
+    pub(crate) fn focus(&mut self) {
+        self.said.extend(self.asks.take_over());
+    }
+
+    /// The user types in this window.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no key goes to a shell yet"))]
+    pub(crate) fn typed(&mut self) {
+        if !self.asks.decides {
+            self.focus();
+        }
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        self.terminal.as_ref().map_or(
+            Place {
+                total: 0,
+                first: 0,
+                rows: 0,
+            },
+            Terminal::place,
+        )
+    }
+
+    pub(crate) fn grid(&self) -> (u16, u16) {
+        let size = self.terminal.as_ref().map(Terminal::size);
+        size.map_or((0, 0), |size| (size.columns, size.rows))
+    }
+
+    /// Has the line `first` of all be the first that is seen.
+    pub(crate) fn scroll_to(&mut self, first: u64) {
+        if let Some(terminal) = &mut self.terminal {
+            terminal.scroll_to(first);
+        }
+        self.see_to_history();
+    }
+
+    pub(crate) fn scroll_to_end(&mut self) {
+        if let Some(terminal) = &mut self.terminal {
+            terminal.scroll_to_end();
+        }
+    }
+
+    /// As it was after the last [`Next::Draw`].
+    pub(crate) fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// Takes in what came, once the window is to show something new.
+    pub(crate) fn go_on(&mut self, now: Instant) -> Next {
+        self.take_in();
+        self.see_to_history();
+        let Some(terminal) = &mut self.terminal else {
+            return Next::Same;
+        };
+        if terminal.is_held() {
+            let since = *self.held_since.get_or_insert(now);
+            if now.saturating_duration_since(since) < MOST_HELD {
+                return Next::Wait;
+            }
+        } else {
+            self.held_since = None;
+        }
+        match self.view.update(terminal) {
+            Ok(change) => self.draw(change),
+            Err(error) => {
+                eprintln!("redshift: could not draw a terminal: {error}");
+                Next::Same
+            }
+        }
+    }
+
+    fn is_at_end(&self) -> bool {
+        let place = self.place();
+        place.first + place.rows >= place.total
+    }
+
+    /// The user looks for what was not sent.
+    fn see_to_history(&mut self) {
+        if !self.has_history && self.answer != Answer::Awaited && !self.is_at_end() {
+            self.watch();
+        }
+    }
+
+    fn take_in(&mut self) {
+        let mut shown = None;
+        while let Some((_, what)) = self.coming.front() {
+            if matches!(what, Display::Whole { .. })
+                && self.answer != Answer::Here
+                && !self.is_at_end()
+            {
+                break;
+            }
+            let Some((number, what)) = self.coming.pop_front() else {
+                break;
+            };
+            shown = Some(number);
+            match (what, &mut self.terminal) {
+                (
+                    Display::Whole {
+                        snapshot,
+                        has_history,
+                    },
+                    _,
+                ) => self.replace(&snapshot, has_history),
+                (Display::Bytes(Bytes(bytes)), Some(terminal)) => terminal.follow(&bytes),
+                (Display::Size(grid), Some(terminal)) => {
+                    let (size, cell) = grid.into();
+                    if let Err(error) = terminal.resize(size, cell) {
+                        eprintln!("redshift: could not resize a terminal: {error}");
+                    }
+                    self.see_size();
+                }
+                (_, None) => {}
+            }
+        }
+        self.said.extend(shown.map(ToShell::Ack));
+    }
+
+    fn replace(&mut self, Bytes(snapshot): &Bytes, has_history: bool) {
+        self.answer = Answer::Shown;
+        let place = self.place();
+        let below = place.total.saturating_sub(place.first + place.rows);
+        match Terminal::restore(snapshot, HISTORY) {
+            Ok(mut terminal) => {
+                if below > 0 {
+                    let place = terminal.place();
+                    terminal.scroll_to(place.total.saturating_sub(place.rows + below));
+                }
+                self.terminal = Some(terminal);
+                self.has_history = has_history;
+                self.recolor();
+                self.see_size();
+            }
+            Err(error) => eprintln!("redshift: could not take over a terminal: {error}"),
+        }
+    }
+
+    fn see_size(&mut self) {
+        let (columns, rows) = self.grid();
+        self.said.extend(self.asks.see(columns, rows));
+    }
+
+    fn recolor(&mut self) {
+        self.is_all_new = true;
+        if let (Some(terminal), Some(fit)) = (&mut self.terminal, &self.asks.wanted)
+            && let Err(error) = terminal.set_colors(&fit.colors())
+        {
+            eprintln!("redshift: a terminal did not take its colors: {error}");
+        }
+    }
+
+    fn draw(&mut self, change: Change) -> Next {
+        let cursor = self.view.cursor();
+        let (foreground, background) = (self.view.foreground(), self.view.background());
+        let usual = (self.asks.wanted.as_ref()).map(|fit| Rgb(fit.background));
+        let own = if usual.is_some_and(|usual| usual != background) {
+            argb(background)
+        } else {
+            0
+        };
+        // Lines that show the usual colors do not say that these changed.
+        self.is_all_new |= own != self.frame.background;
+        if change == Change::Nothing && !self.is_all_new && cursor == self.frame.cursor {
+            return Next::Same;
+        }
+        let frame = &mut self.frame;
+        frame.rows.clear();
+        frame.cells.clear();
+        frame.text.clear();
+        frame.cursor = cursor;
+        frame.background = own;
+        frame.is_all_new = std::mem::take(&mut self.is_all_new);
+        let mut known = HashMap::new();
+        let (before, hasher) = (&self.known, &self.hasher);
+        let done = self.view.each_row(|row, mut cells| {
+            let (first, text) = (frame.cells.len(), frame.text.len());
+            let old = before.get(&row.id).copied().filter(|_| !frame.is_all_new);
+            let mut hash = old;
+            if row.is_changed || old.is_none() {
+                while let Some(cell) = cells.next() {
+                    let cell = flat(&cell, (foreground, background), &mut frame.text);
+                    frame.cells.extend(cell);
+                }
+                hash = Some(hash_of(hasher, &frame.cells[first..], &frame.text[text..]));
+                // All are said to have changed when they only moved.
+                if hash == old {
+                    frame.cells.truncate(first);
+                    frame.text.truncate(text);
+                }
+            }
+            known.extend(hash.map(|hash| (row.id, hash)));
+            frame.rows.push(Row {
+                id: row.id,
+                y: row.y,
+                first: index(first),
+                count: index(frame.cells.len() - first),
+                is_new: hash != old,
+            });
+        });
+        self.known = known;
+        if let Err(error) = done {
+            eprintln!("redshift: could not draw a terminal: {error}");
+            self.is_all_new = true;
+        }
+        Next::Draw
+    }
+}
+
+fn hash_of(hasher: &RandomState, cells: &[Cell], text: &str) -> u64 {
+    let mut hasher = hasher.build_hasher();
+    for cell in cells {
+        // Where the text is says nothing about how it looks.
+        let place = u64::from(cell.x) << 32 | u64::from(cell.style) << 8 | u64::from(cell.is_wide);
+        hasher.write_u64(place);
+        hasher.write_u64(u64::from(cell.foreground) << 32 | u64::from(cell.background));
+        hasher.write_u64(u64::from(cell.underline) << 32 | u64::from(cell.length));
+    }
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// `None` if there is nothing to see.
+fn flat(
+    cell: &redshift_vt::Cell<'_>,
+    (usual, behind): (Rgb, Rgb),
+    text: &mut String,
+) -> Option<Cell> {
+    let style = cell.style;
+    let is_inverse = style.has(Style::INVERSE);
+    let (mut foreground, mut background) = (
+        argb(cell.foreground.unwrap_or(usual)),
+        cell.background.map_or(0, argb),
+    );
+    if is_inverse {
+        let other = argb(cell.background.unwrap_or(behind));
+        background = std::mem::replace(&mut foreground, other);
+    }
+    if style.has(Style::FAINT) {
+        foreground = foreground & !OPAQUE | FAINT;
+    }
+    let is_hidden = style.has(Style::INVISIBLE);
+    let written = if is_hidden || cell.text == " " {
+        ""
+    } else {
+        cell.text
+    };
+    let lines = style.bits() & !(Style::BOLD.bits() | Style::ITALIC.bits());
+    let lines = lines & !(Style::FAINT.bits() | Style::INVERSE.bits());
+    if written.is_empty() && background == 0 && (is_hidden || lines == 0) {
+        return None;
+    }
+    let at = index(text.len());
+    text.push_str(written);
+    Some(Cell {
+        text: at,
+        length: index(written.len()),
+        foreground,
+        background,
+        underline: cell.underline.map_or(foreground, argb),
+        x: cell.x,
+        style: if is_hidden { 0 } else { style.bits() },
+        is_wide: cell.is_wide,
+    })
+}
+
+pub(crate) fn argb(Rgb([red, green, blue]): Rgb) -> u32 {
+    u32::from_be_bytes([0xff, red, green, blue])
+}
+
+fn index(length: usize) -> u32 {
+    u32::try_from(length).unwrap_or(u32::MAX)
+}
+
+/// Asks the host for the size and the colors of this window: one at a time, and only if something
+/// changed here. What other windows do never has it ask, or two would go on taking turns.
+#[derive(Default)]
+struct Asks {
+    wanted: Option<Fit>,
+    /// `wanted` changed, or the window took over, since the last one was asked for.
+    is_due: bool,
+    /// The size is the one that this window asked for last.
+    decides: bool,
+    last: Option<Fit>,
+    is_refused: bool,
+    /// The number of the one that is not answered.
+    open: Option<u64>,
+    number: u64,
+}
+
+impl Asks {
+    fn next(&mut self) -> Option<ToShell> {
+        if self.open.is_some() || !self.is_due || !self.decides {
+            return None;
+        }
+        self.is_due = false;
+        let fit = self.wanted.clone()?;
+        if self.is_refused && self.last.as_ref() == Some(&fit) {
+            return None;
+        }
+        self.is_refused = false;
+        self.last = Some(fit.clone());
+        self.number += 1;
+        self.open = Some(self.number);
+        let number = self.number;
+        Some(ToShell::Fit { number, fit })
+    }
+
+    fn take_over(&mut self) -> Option<ToShell> {
+        self.decides = true;
+        self.is_due = true;
+        self.next()
+    }
+
+    fn answered(&mut self, number: u64, is_done: bool) -> Option<ToShell> {
+        // Another one is from before the shell was watched anew.
+        if self.open != Some(number) {
+            return None;
+        }
+        self.open = None;
+        self.is_refused = !is_done;
+        self.next()
+    }
+
+    /// The terminal has this size now, whoever asked for it.
+    fn see(&mut self, columns: u16, rows: u16) -> Option<ToShell> {
+        let is_own = |Grid {
+                          columns: own,
+                          rows: high,
+                          ..
+                      }: Grid| (own, high) == (columns, rows);
+        self.decides = (self.last.as_ref()).is_some_and(|last| is_own(last.grid));
+        self.next()
+    }
+
+    /// The question or its answer may be lost.
+    fn begin_anew(&mut self) -> Option<ToShell> {
+        self.open.take()?;
+        self.take_over()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_vt::{CellSize, Size, screen_length};
+
+    use super::*;
+
+    const MOST_AHEAD: usize = 256 * 1024;
+
+    fn fit(columns: u16) -> Fit {
+        Fit {
+            grid: Grid {
+                columns,
+                rows: 6,
+                cell_width: 8,
+                cell_height: 16,
+            },
+            is_dark: true,
+            foreground: [250; 3],
+            background: [10; 3],
+            named: [[100; 3]; 16],
+        }
+    }
+
+    /// The host as far as windows see it, with one window that may fall behind.
+    struct Host {
+        terminal: Terminal,
+        number: u64,
+        /// Bytes that are not shown, by number.
+        on_way: Vec<(u64, usize)>,
+        is_behind: bool,
+    }
+
+    impl Host {
+        fn new() -> Self {
+            let terminal = Terminal::new(fit(40).grid.into_size(), HISTORY).unwrap();
+            Self {
+                terminal,
+                number: 0,
+                on_way: Vec::new(),
+                is_behind: false,
+            }
+        }
+
+        fn show(&mut self, cost: usize, what: Display) -> FromShell {
+            self.number += 1;
+            self.on_way.push((self.number, cost));
+            let number = self.number;
+            FromShell::Display { number, what }
+        }
+
+        fn whole(&mut self, has_history: bool) -> FromShell {
+            let mut snapshot = self.terminal.snapshot().unwrap();
+            if !has_history {
+                snapshot.truncate(screen_length(&snapshot).unwrap());
+            }
+            self.is_behind = false;
+            let snapshot = Bytes(snapshot);
+            let what = Display::Whole {
+                snapshot,
+                has_history,
+            };
+            self.show(0, what)
+        }
+
+        fn write(&mut self, bytes: &[u8]) -> Option<FromShell> {
+            self.terminal.write(bytes);
+            let ahead: usize = self.on_way.iter().map(|(_, cost)| cost).sum();
+            self.is_behind |= ahead + bytes.len() > MOST_AHEAD;
+            (!self.is_behind).then(|| self.show(bytes.len(), Display::Bytes(Bytes(bytes.into()))))
+        }
+
+        fn take(&mut self, said: ToShell) -> Vec<FromShell> {
+            match said {
+                ToShell::Watch => {
+                    self.on_way.clear();
+                    vec![self.whole(true)]
+                }
+                ToShell::Ack(number) => {
+                    self.on_way.retain(|(other, _)| *other > number);
+                    let is_due = self.is_behind && self.on_way.is_empty();
+                    is_due.then(|| self.whole(false)).into_iter().collect()
+                }
+                ToShell::Fit { number, fit } => {
+                    let (size, cell): (Size, CellSize) = fit.grid.into();
+                    let is_new = self.terminal.size() != size;
+                    let is_done = self.terminal.resize(size, cell).is_ok();
+                    let mut told = vec![FromShell::Fitted { number, is_done }];
+                    if is_done && is_new && !self.is_behind {
+                        told.push(self.show(64, Display::Size(fit.grid)));
+                    }
+                    told
+                }
+                ToShell::Unwatch | ToShell::Input(_) => Vec::new(),
+            }
+        }
+
+        /// Until neither has anything for the other. Returns what the window said.
+        fn settle(&mut self, replica: &mut Replica) -> Vec<ToShell> {
+            let mut all = Vec::new();
+            for _ in 0..20 {
+                replica.go_on(Instant::now());
+                let said = replica.said();
+                if said.is_empty() {
+                    return all;
+                }
+                for what in said {
+                    all.push(what.clone());
+                    for told in self.take(what) {
+                        replica.hear(told);
+                    }
+                }
+            }
+            panic!("they do not come to an end: {all:?}");
+        }
+    }
+
+    trait IntoSize {
+        fn into_size(self) -> Size;
+    }
+
+    impl IntoSize for Grid {
+        fn into_size(self) -> Size {
+            let (size, _): (Size, CellSize) = self.into();
+            size
+        }
+    }
+
+    /// A window that has all of the host's.
+    fn both() -> (Host, Replica) {
+        let (mut host, mut replica) = (Host::new(), Replica::new().unwrap());
+        replica.set_fit(fit(40));
+        host.settle(&mut replica);
+        (host, replica)
+    }
+
+    fn lines(replica: &Replica) -> Vec<String> {
+        let frame = replica.frame();
+        let text = |row: &Row| {
+            let (first, count) = (row.first as usize, row.count as usize);
+            let cells = &frame.cells[first..first + count];
+            let mut line = String::new();
+            for cell in cells {
+                let at = cell.text as usize;
+                let gap = usize::from(cell.x) - line.chars().count();
+                line.extend(std::iter::repeat_n(' ', gap));
+                line.push_str(&frame.text[at..at + cell.length as usize]);
+            }
+            line
+        };
+        frame.rows.iter().map(text).collect()
+    }
+
+    fn new(replica: &Replica) -> usize {
+        let rows = replica.frame().rows.iter();
+        rows.filter(|row| row.is_new).count()
+    }
+
+    fn sizes(said: &[ToShell]) -> Vec<u16> {
+        let columns = said.iter().filter_map(|what| match what {
+            ToShell::Fit { fit, .. } => Some(fit.grid.columns),
+            _ => None,
+        });
+        columns.collect()
+    }
+
+    #[test]
+    fn it_shows_what_the_host_has_and_says_so_once_it_does() {
+        let (mut host, mut replica) = both();
+        for told in [host.write(b"one\r\n"), host.write(b"two")] {
+            replica.hear(told.unwrap());
+        }
+        assert_eq!(replica.said(), [], "nothing is shown yet");
+        assert_eq!(replica.go_on(Instant::now()), Next::Draw);
+        assert_eq!(replica.said(), [ToShell::Ack(host.number)]);
+        assert_eq!(lines(&replica)[..2], ["one", "two"]);
+        assert_eq!(replica.go_on(Instant::now()), Next::Same);
+        assert_eq!(replica.said(), []);
+
+        // Only what is new has cells.
+        replica.hear(host.write(b"!\r\n").unwrap());
+        replica.go_on(Instant::now());
+        assert_eq!(new(&replica), 1);
+        replica.hear(host.write(b"\x1b[1;1H").unwrap());
+        assert_eq!(
+            replica.go_on(Instant::now()),
+            Next::Draw,
+            "the cursor moved"
+        );
+        assert_eq!(
+            replica.frame().cursor.map(|cursor| (cursor.x, cursor.y)),
+            Some((0, 0))
+        );
+    }
+
+    #[test]
+    fn lines_that_only_moved_come_without_cells() {
+        let (mut host, mut replica) = both();
+        for number in 0..100 {
+            replica.hear(host.write(format!("line {number}\r\n").as_bytes()).unwrap());
+        }
+        host.settle(&mut replica);
+        for (first, count) in [(50, 8), (49, 1), (47, 2), (48, 1)] {
+            replica.scroll_to(first);
+            assert_eq!(replica.go_on(Instant::now()), Next::Draw);
+            assert_eq!(new(&replica), count, "at {first}");
+        }
+        replica.scroll_to_end();
+        replica.go_on(Instant::now());
+        replica.hear(host.write(b"a\r\nb\r\n").unwrap());
+        replica.go_on(Instant::now());
+        assert_eq!(new(&replica), 3);
+    }
+
+    /// Such as with a font for a display of another scale.
+    #[test]
+    fn a_window_that_draws_anew_gets_all_lines() {
+        let (mut host, mut replica) = both();
+        replica.hear(host.write(b"one\r\ntwo").unwrap());
+        replica.go_on(Instant::now());
+        for _ in 0..2 {
+            assert_eq!(replica.go_on(Instant::now()), Next::Same);
+            // Neither its size nor what is there is another, and it decides nothing.
+            replica.draw_anew();
+            assert_eq!(replica.go_on(Instant::now()), Next::Draw);
+            assert!(replica.frame().is_all_new);
+            assert_eq!(new(&replica), replica.frame().rows.len());
+            assert_eq!(lines(&replica)[..2], ["one", "two"]);
+        }
+        // A program that is about to change something does not have it forgotten.
+        let now = Instant::now();
+        replica.hear(host.write(b"\x1b[?2026h").unwrap());
+        replica.draw_anew();
+        assert_eq!(replica.go_on(now), Next::Wait);
+        replica.hear(host.write(b"!\x1b[?2026l").unwrap());
+        assert_eq!(replica.go_on(now), Next::Draw);
+        assert_eq!(new(&replica), replica.frame().rows.len());
+        assert_eq!(sizes(&replica.said()), [0; 0]);
+    }
+
+    #[test]
+    fn what_is_from_before_it_watched_anew_is_left_out() {
+        let (mut host, mut replica) = both();
+        let late = host.write(b"lost\r\n").unwrap();
+        replica.watch();
+        replica.hear(late);
+        assert_eq!(replica.go_on(Instant::now()), Next::Same);
+        assert_eq!(
+            host.settle(&mut replica),
+            [ToShell::Watch, ToShell::Ack(host.number)]
+        );
+        assert_eq!(lines(&replica)[0], "lost");
+        assert_eq!(replica.terminal.unwrap().place(), host.terminal.place());
+    }
+
+    #[test]
+    fn who_looks_at_the_history_goes_on_doing_so_and_sees_all_at_the_end() {
+        let (mut host, mut replica) = both();
+        for number in 0..500 {
+            replica.hear(host.write(format!("line {number}\r\n").as_bytes()).unwrap());
+        }
+        host.settle(&mut replica);
+        replica.scroll_to(100);
+        replica.go_on(Instant::now());
+        assert_eq!(lines(&replica)[1], "line 100");
+        // What programs write is taken in as long as there is no gap.
+        let more = host.write(b"more\r\n").unwrap();
+        replica.hear(more);
+        assert_eq!(host.settle(&mut replica), [ToShell::Ack(host.number)]);
+        assert_eq!(replica.place().first, 100);
+        // It falls behind: a snapshot would take away what the user looks at.
+        for _ in 0..100 {
+            if let Some(told) = host.write(&format!("{:38}\r\n", "flood").repeat(100).into_bytes())
+            {
+                replica.hear(told);
+            }
+        }
+        assert!(host.is_behind);
+        host.settle(&mut replica);
+        assert!(!host.on_way.is_empty(), "the snapshot is not shown");
+        replica.go_on(Instant::now());
+        assert_eq!(
+            (replica.place().first, &*lines(&replica)[0]),
+            (100, "line 99")
+        );
+
+        // Meanwhile the window gets another size, more than once.
+        replica.focus();
+        let mut said = host.settle(&mut replica);
+        for columns in [50, 60, 70] {
+            replica.set_fit(fit(columns));
+            said.extend(host.settle(&mut replica));
+        }
+        assert_eq!(sizes(&said), [40, 50, 60, 70]);
+        assert_eq!(replica.grid().0, 40, "only what is shown changes it");
+        replica.hear(host.write(b"last").unwrap());
+        replica.scroll_to_end();
+        host.settle(&mut replica);
+        host.settle(&mut replica);
+        assert_eq!(replica.grid().0, 70);
+        assert_eq!(host.on_way, []);
+        replica.hear(host.write(b"!").unwrap());
+        host.settle(&mut replica);
+        assert_eq!(replica.terminal.unwrap().size(), host.terminal.size());
+    }
+
+    #[test]
+    fn who_looks_for_a_history_that_was_not_sent_gets_it() {
+        let (mut host, mut replica) = both();
+        for number in 0..3000 {
+            host.terminal.write(format!("line {number}\r\n").as_bytes());
+        }
+        let whole = host.whole(false);
+        replica.hear(whole);
+        host.settle(&mut replica);
+        let place = replica.place();
+        assert!(place.total < 1000, "{place:?}");
+        replica.scroll_to(place.total - place.rows - 20);
+        // Another without one, sent before the host heard of it.
+        let whole = host.whole(false);
+        replica.hear(whole);
+        let said = host.settle(&mut replica);
+        assert!(said.contains(&ToShell::Watch));
+        let place = replica.place();
+        assert!(place.total > 3000, "{place:?}");
+        assert_eq!(place.total - place.rows - place.first, 20);
+        replica.go_on(Instant::now());
+        assert!(replica.has_history);
+    }
+
+    #[test]
+    fn a_size_is_asked_for_only_by_the_window_that_is_used() {
+        let (mut host, mut one) = both();
+        let mut two = Replica::new().unwrap();
+        two.set_fit(fit(60));
+        two.said();
+        two.hear(host.whole(true));
+        two.go_on(Instant::now());
+        one.said();
+        two.said();
+        // Both hear of each size, and nothing comes of that by itself.
+        let mut pass = |one: &mut Replica, two: &mut Replica| {
+            let mut asked = 0;
+            for _ in 0..10 {
+                for who in 0..2 {
+                    let said = if who == 0 { one.said() } else { two.said() };
+                    for what in said {
+                        let ToShell::Fit { number, fit } = what else {
+                            continue;
+                        };
+                        asked += 1;
+                        let size = host.show(64, Display::Size(fit.grid));
+                        let own = if who == 0 { &mut *one } else { &mut *two };
+                        own.hear(FromShell::Fitted {
+                            number,
+                            is_done: true,
+                        });
+                        for replica in [&mut *one, &mut *two] {
+                            replica.hear(size.clone());
+                            replica.go_on(Instant::now());
+                        }
+                    }
+                }
+            }
+            asked
+        };
+        assert_eq!(pass(&mut one, &mut two), 0);
+        for _ in 0..5 {
+            one.focus();
+            assert_eq!(pass(&mut one, &mut two), 1);
+            assert_eq!((one.grid().0, two.grid().0), (40, 40));
+            // This one is not used, whatever becomes of its size.
+            two.set_fit(fit(61));
+            two.set_fit(fit(60));
+            assert_eq!(pass(&mut one, &mut two), 0);
+            two.typed();
+            two.typed();
+            assert_eq!(pass(&mut one, &mut two), 1);
+            assert_eq!((one.grid().0, two.grid().0), (60, 60));
+        }
+    }
+
+    #[test]
+    fn it_asks_for_one_size_at_a_time_and_then_for_the_last() {
+        let (_, mut replica) = both();
+        replica.focus();
+        for columns in 41..80 {
+            replica.set_fit(fit(columns));
+        }
+        assert_eq!(sizes(&replica.said()), [40]);
+        let answer = |number, is_done| FromShell::Fitted { number, is_done };
+        replica.hear(answer(7, true));
+        assert_eq!(replica.said(), [], "that was not asked for");
+        replica.hear(answer(1, true));
+        assert_eq!(sizes(&replica.said()), [79]);
+        replica.hear(answer(1, true));
+        assert_eq!(replica.said(), []);
+        // It cannot be had, and is not asked for again.
+        replica.hear(answer(2, false));
+        replica.focus();
+        replica.typed();
+        replica.set_fit(fit(79));
+        assert_eq!(replica.said(), []);
+        replica.set_fit(fit(78));
+        assert_eq!(sizes(&replica.said()), [78]);
+        // What is lost is asked for once more, and an answer from before does not count.
+        replica.set_fit(fit(77));
+        replica.watch();
+        assert_eq!(
+            replica.said(),
+            [
+                ToShell::Watch,
+                ToShell::Fit {
+                    number: 4,
+                    fit: fit(77)
+                }
+            ]
+        );
+        replica.set_fit(fit(76));
+        replica.hear(answer(3, true));
+        assert_eq!(replica.said(), []);
+        replica.hear(answer(4, true));
+        assert_eq!(sizes(&replica.said()), [76]);
+    }
+
+    #[test]
+    fn a_program_can_have_it_wait_but_not_for_long() {
+        let (mut host, mut replica) = both();
+        let now = Instant::now();
+        replica.hear(host.write(b"\x1b[?2026hhalf").unwrap());
+        assert_eq!(replica.go_on(now), Next::Wait);
+        assert_eq!(replica.said(), [ToShell::Ack(host.number)]);
+        assert_eq!(replica.go_on(now + MOST_HELD / 2), Next::Wait);
+        assert_eq!(lines(&replica)[0], "");
+        assert_eq!(replica.go_on(now + MOST_HELD), Next::Draw);
+        assert_eq!(lines(&replica)[0], "half");
+        replica.hear(host.write(b" done\x1b[?2026l").unwrap());
+        assert_eq!(replica.go_on(now + MOST_HELD), Next::Draw);
+        assert_eq!(lines(&replica)[0], "half done");
+    }
+
+    #[test]
+    fn colors_are_ready_to_draw() {
+        let (mut host, mut replica) = both();
+        let written = "a\x1b[7mb\x1b[0;2;31mc\x1b[0;8;44md\x1b[0;4m \x1b[0m \x1b[42m \x1b[0m日";
+        replica.hear(host.write(written.as_bytes()).unwrap());
+        replica.go_on(Instant::now());
+        let frame = replica.frame();
+        let cells: Vec<_> = (frame.cells.iter())
+            .map(|cell| (cell.x, cell.length, cell.foreground, cell.background))
+            .collect();
+        let (text, page, red) = (0xfffa_fafa, 0xff0a_0a0a, 0x8064_6464);
+        let expected = [
+            (0, 1, text, 0),
+            (1, 1, page, text),
+            (2, 1, red, 0),
+            (3, 0, text, 0xff64_6464),
+            (4, 0, text, 0),
+            (6, 0, text, 0xff64_6464),
+            (7, 3, text, 0),
+        ];
+        assert_eq!(cells, expected);
+        assert!(frame.cells[6].is_wide);
+        assert_eq!(frame.background, 0);
+        replica.hear(host.write(b"\x1b]11;#ffffff\x07").unwrap());
+        replica.go_on(Instant::now());
+        assert!(replica.frame().is_all_new);
+        assert_eq!(replica.frame().background, 0xffff_ffff);
+    }
+
+    /// Nothing that a program writes has the window do or say anything.
+    #[test]
+    fn nothing_comes_of_what_programs_ask() {
+        let (mut host, mut replica) = both();
+        let asks =
+            b"\x1b[6n\x1b[c\x1b]11;?\x07\x1b]52;c;aGk=\x07\x1b]0;title\x07\x07\x1b[?2048h\x1b[18t";
+        replica.hear(host.write(asks).unwrap());
+        assert_eq!(host.settle(&mut replica), [ToShell::Ack(host.number)]);
+    }
+}

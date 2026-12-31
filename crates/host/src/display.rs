@@ -20,6 +20,8 @@ use crate::controller::screen::ScreenId;
 pub(crate) const HISTORY: usize = 10_000;
 /// Bytes that may be on the way to a screen, or wait for it.
 const MOST_AHEAD: usize = 256 * 1024;
+/// Of a snapshot, which has to fit into an envelope ([`crate::envelope::TO_SCREEN`]) in Base64.
+const MOST_WHOLE: usize = 128 << 20;
 /// Counts for a size, as many of them could come.
 const SIZE_BYTES: usize = 64;
 /// Between what one screen is sent. What comes after a pause is sent at once.
@@ -40,6 +42,7 @@ pub(crate) enum Told {
     /// A snapshot, which takes the place of all before.
     Whole {
         snapshot: Vec<u8>,
+        /// Else there is one to be had.
         has_history: bool,
     },
     /// What programs wrote next.
@@ -158,6 +161,7 @@ pub(crate) struct Display {
     quiet_at: Instant,
     /// No snapshot can be made before more is written.
     is_stuck: bool,
+    most_whole: usize,
 }
 
 impl Display {
@@ -174,6 +178,7 @@ impl Display {
             last: 0,
             quiet_at: now,
             is_stuck: false,
+            most_whole: MOST_WHOLE,
         })
     }
 
@@ -191,8 +196,9 @@ impl Display {
         self.terminal.write(bytes)
     }
 
-    /// Returns what programs are told about that. If it cannot be had, all stays as it was.
-    pub(crate) fn fit(&mut self, fit: &Fit) -> Vec<u8> {
+    /// Returns what programs are told about that, and whether it has the size now. If it cannot be
+    /// had, that stays as it was.
+    pub(crate) fn fit(&mut self, fit: &Fit) -> (Vec<u8>, bool) {
         let mut answer = Vec::new();
         if self.size() != (fit.size, fit.cell) {
             match self.terminal.resize(fit.size, fit.cell) {
@@ -210,7 +216,7 @@ impl Display {
             Ok(told) => answer.extend(told),
             Err(error) => eprintln!("redshift: a terminal did not take its colors: {error}"),
         }
-        answer
+        (answer, self.size() == (fit.size, fit.cell))
     }
 
     /// Sends the screen all there is and then what comes, also if it watched before.
@@ -256,8 +262,8 @@ impl Display {
                 if self.is_stuck {
                     continue;
                 }
-                let has_history = due == Due::Whole;
-                let Ok(snapshot) = snapshot(&self.terminal, has_history) else {
+                let made = snapshot(&self.terminal, due == Due::Whole, self.most_whole);
+                let Some((snapshot, has_history)) = made else {
                     self.is_stuck = true;
                     continue;
                 };
@@ -283,12 +289,18 @@ impl Display {
     }
 }
 
-fn snapshot(terminal: &Terminal, has_history: bool) -> Result<Vec<u8>, Error> {
-    let mut snapshot = terminal.snapshot()?;
-    if !has_history {
-        snapshot.truncate(screen_length(&snapshot)?);
+/// Without the history if that makes it larger than `most`, which nothing can change then. Returns
+/// whether there is none to be had besides. `None` if there can be no snapshot now.
+fn snapshot(terminal: &Terminal, is_all: bool, most: usize) -> Option<(Vec<u8>, bool)> {
+    let mut snapshot = terminal.snapshot().ok()?;
+    let is_too_large = snapshot.len() > most;
+    if is_too_large {
+        eprintln!("redshift: the history of a shell is too large to show");
     }
-    Ok(snapshot)
+    if is_too_large || !is_all {
+        snapshot.truncate(screen_length(&snapshot).ok()?);
+    }
+    (snapshot.len() <= most).then_some((snapshot, is_all || is_too_large))
 }
 
 #[cfg(test)]
@@ -555,7 +567,8 @@ mod tests {
         display.take_due(now + GAP);
         // The one without columns cannot be had.
         for (columns, is_new) in [(80, false), (70, true), (0, false), (70, false), (60, true)] {
-            let answer = display.fit(&fit(columns, 24));
+            let (answer, is_done) = display.fit(&fit(columns, 24));
+            assert_eq!(is_done, columns > 0);
             assert_eq!(!answer.is_empty(), is_new, "{columns}");
         }
         assert_eq!(display.size(), (fit(60, 24).size, CELL));
@@ -565,6 +578,35 @@ mod tests {
             let expected = [70, 60].map(|columns| Told::Size(fit(columns, 24).size, CELL));
             assert!(told.map(|parcel| &parcel.what).eq(&expected));
         }
+    }
+
+    #[test]
+    fn what_is_too_large_to_send_keeps_no_screen_waiting() {
+        let mut now = Instant::now();
+        let mut display = display(now);
+        display.write(&recording().repeat(5), now);
+        let all = display.terminal.snapshot().unwrap().len();
+        let mut follower = Follower::default();
+        display.watch(WINDOW, now);
+        // The screen, and nothing is tried again when it is quiet.
+        display.most_whole = all - 1;
+        assert_eq!(pass(&mut display, &mut follower, now), 1);
+        assert!(follower.has_history);
+        assert_eq!(display.due_at(), None);
+        now += GAP;
+        display.write(b"goes on\r\n", now);
+        assert_eq!(pass(&mut display, &mut follower, now), 1);
+
+        // Not even that, until something else is there.
+        display.most_whole = 100;
+        display.watch(WINDOW, now);
+        assert_eq!(display.take_due(now), []);
+        assert_eq!(display.due_at(), None);
+        display.most_whole = all * 2;
+        now += GAP;
+        display.write(b"goes on\r\n", now);
+        assert_eq!(pass(&mut display, &mut follower, now), 1);
+        follower.assert_same(&display, "after all");
     }
 
     #[test]
@@ -621,7 +663,7 @@ mod tests {
         let mut light = fit(80, 24);
         light.colors.scheme = Scheme::Light;
         light.colors.background = Rgb([255; 3]);
-        assert_eq!(display.fit(&light), b"\x1b[?997;2n");
+        assert_eq!(display.fit(&light), (b"\x1b[?997;2n".to_vec(), true));
         assert_eq!(
             display.write(b"\x1b]11;?\x07", now),
             b"\x1b]11;rgb:ffff/ffff/ffff\x07"

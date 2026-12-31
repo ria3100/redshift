@@ -29,8 +29,8 @@ const MOST_ANSWERS: usize = 64 * 1024;
 pub(crate) enum News {
     /// With its number, for [`Line::shown`].
     Shows(u64, Told),
-    /// What was asked for with this number was done, or cannot be.
-    Fitted(u64),
+    /// Whether what was asked for with this number was done.
+    Fitted(u64, bool),
 }
 
 /// Sends a screen what it is told. It may not wait.
@@ -41,7 +41,6 @@ enum Order {
     Fit(ScreenId, u64, Fit),
     Watch(ScreenId, Tell),
     Unwatch(ScreenId),
-    Again(ScreenId),
     LetGo,
     Shown(ScreenId, u64),
 }
@@ -104,11 +103,6 @@ impl Line {
 
     pub(crate) fn unwatch(&self, screen: ScreenId) {
         self.order(Order::Unwatch(screen));
-    }
-
-    /// If the screen watches, it gets all there is once more.
-    pub(crate) fn tell_again(&self, screen: ScreenId) {
-        self.order(Order::Again(screen));
     }
 
     /// Nobody is to see the shell any more. Ends [`Carrier::stay`].
@@ -260,7 +254,7 @@ impl Carrier {
                 }
                 Order::Fit(screen, number, fit) => {
                     let before = self.display.size();
-                    let answer = self.display.fit(&fit);
+                    let (answer, is_done) = self.display.fit(&fit);
                     self.answer(answer);
                     let (size, cell) = self.display.size();
                     if (size, cell) != before
@@ -268,7 +262,7 @@ impl Carrier {
                     {
                         eprintln!("redshift: could not resize a shell: {error}");
                     }
-                    self.tell(screen, News::Fitted(number));
+                    self.tell(screen, News::Fitted(number, is_done));
                 }
                 Order::Watch(screen, tell) => {
                     self.tells.retain(|(other, _)| *other != screen);
@@ -278,11 +272,6 @@ impl Carrier {
                 Order::Unwatch(screen) => {
                     self.tells.retain(|(other, _)| *other != screen);
                     self.display.unwatch(screen);
-                }
-                Order::Again(screen) => {
-                    if self.tells.iter().any(|(other, _)| *other == screen) {
-                        self.display.watch(screen, Instant::now());
-                    }
                 }
                 Order::LetGo => self.is_let_go = true,
                 Order::Shown(screen, number) => self.display.shown(screen, number),
@@ -427,7 +416,7 @@ mod tests {
     fn told(news: News) -> Told {
         match news {
             News::Shows(_, told) => told,
-            News::Fitted(number) => panic!("{number} was not asked for"),
+            News::Fitted(number, _) => panic!("{number} was not asked for"),
         }
     }
 
@@ -437,7 +426,7 @@ mod tests {
         terminal: Terminal,
         /// What it was told that it has not taken in.
         held: Vec<(u64, Told)>,
-        fitted: Vec<u64>,
+        fitted: Vec<(u64, bool)>,
     }
 
     impl Follower {
@@ -456,7 +445,7 @@ mod tests {
         fn hear(&mut self) {
             match self.told.recv_timeout(PATIENCE).unwrap() {
                 News::Shows(number, told) => self.held.push((number, told)),
-                News::Fitted(number) => self.fitted.push(number),
+                News::Fitted(number, is_done) => self.fitted.push((number, is_done)),
             }
         }
 
@@ -524,7 +513,7 @@ mod tests {
         tried.there.write_all(b"ab\x1b[6n").unwrap();
         assert_eq!(read(&mut tried.there, 6), b"\x1b[2;3R");
         follower.follow_until(&tried.line, WINDOW, "ab");
-        assert_eq!(follower.fitted, [1, 2, 3]);
+        assert_eq!(follower.fitted, [(1, true), (2, true), (3, false)]);
         tried.end();
     }
 
@@ -553,7 +542,7 @@ mod tests {
         late.follow_until(&line, WINDOW, "last");
         line.fit(WINDOW, 1, fit(70));
         late.hear();
-        assert_eq!(late.fitted, [1]);
+        assert_eq!(late.fitted, [(1, true)]);
         assert!(!thread.is_finished());
         line.let_go();
         thread.join().unwrap();
@@ -604,11 +593,11 @@ mod tests {
         drop(there);
         for (number, columns) in [(1, 70), (2, 60), (3, 50)] {
             tried.line.fit(WINDOW, number, fit(columns));
-            while follower.fitted.last() != Some(&number) {
+            while follower.fitted.last() != Some(&(number, true)) {
                 follower.hear();
             }
         }
-        assert_eq!(follower.fitted, [1, 2, 3]);
+        assert_eq!(follower.fitted, [1, 2, 3].map(|number| (number, true)));
         let is_size = |(_, told): &(u64, Told)| matches!(told, Told::Size(..));
         assert!(!follower.held.iter().any(is_size), "it is behind");
         assert_eq!(follower.look().1, 80);
@@ -763,16 +752,9 @@ mod tests {
         let (to, told) = channel();
         line.watch(WINDOW, tell(to));
         carrier.carry(&mut here, |_, _| Ok(()));
-        line.tell_again(WINDOW);
-        line.tell_again(OTHER);
-        std::thread::sleep(LOOK / 50);
-        carrier.carry(&mut here, |_, _| Ok(()));
-        let news = told.try_iter().map(super::tests::told);
-        let wholes = news.filter(|told| matches!(told, Told::Whole { .. }));
-        assert_eq!(wholes.count(), 2);
+        assert_eq!(told.try_iter().count(), 1);
         there.write_all(b"later").unwrap();
         line.unwatch(WINDOW);
-        line.tell_again(WINDOW);
         line.fit(WINDOW, 1, fit(70));
         carrier.carry(&mut here, |_, _| Ok(()));
         assert!(told.recv().is_err());

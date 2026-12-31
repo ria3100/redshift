@@ -28,7 +28,7 @@ pub enum Change {
 /// The same as long as it is the same line, wherever it is seen.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[repr(C)]
-pub struct RowId(pub(crate) [u64; 2]);
+pub struct RowId(pub [u64; 2]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -61,6 +61,11 @@ impl Style {
     pub const INVISIBLE: Self = Self(1 << 5);
     pub const STRIKETHROUGH: Self = Self(1 << 6);
     pub const OVERLINE: Self = Self(1 << 7);
+
+    /// All of them, and from 8 on the number of the [`Underline`].
+    pub fn bits(self) -> u16 {
+        self.0
+    }
 
     pub fn has(self, other: Self) -> bool {
         self.0 & other.0 == other.0

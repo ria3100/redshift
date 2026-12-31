@@ -27,6 +27,8 @@ pub(crate) const OPT_SCROLLBACK_MAX_LINES: c_int = 29;
 pub(crate) const OPT_CONTINUATION_MAX_BYTES: c_int = 32;
 pub(crate) const OPT_MODE_DEFAULT: c_int = 34;
 
+pub(crate) const DATA_COLUMNS: c_int = 1;
+pub(crate) const DATA_ROWS: c_int = 2;
 pub(crate) const DATA_SCROLLBAR: c_int = 9;
 pub(crate) const DATA_MODE: c_int = 37;
 pub(crate) const SCROLL_BOTTOM: c_int = 1;
@@ -397,6 +399,8 @@ mod tests {
             ("TERMINAL_OPT_COLOR_FOREGROUND", OPT_COLOR_FOREGROUND),
             ("TERMINAL_OPT_COLOR_BACKGROUND", OPT_COLOR_BACKGROUND),
             ("TERMINAL_OPT_COLOR_PALETTE", OPT_COLOR_PALETTE),
+            ("TERMINAL_DATA_COLS", DATA_COLUMNS),
+            ("TERMINAL_DATA_ROWS", DATA_ROWS),
             ("TERMINAL_DATA_SCROLLBAR", DATA_SCROLLBAR),
             ("TERMINAL_DATA_MODE", DATA_MODE),
             ("TERMINAL_SCROLL_VIEWPORT_BOTTOM", SCROLL_BOTTOM),

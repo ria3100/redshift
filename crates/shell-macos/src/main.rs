@@ -11,6 +11,8 @@ mod front;
 mod link;
 mod menu;
 mod notify;
+mod replica;
+mod shells;
 mod swift_ui;
 mod updates;
 mod views;

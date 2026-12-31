@@ -5,6 +5,7 @@
 // Functions Rust exports to the Swift UI (src/swift_ui/mod.rs). Values cross as JSON in the
 // shapes of crates/host/src/contract.rs (Swift: Generated/Contract.swift).
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,3 +19,86 @@ void redshift_ui_view_closed(uint64_t view);
 /// Free the result with redshift_ui_free_string.
 char *redshift_ui_text(const char *key, const char *args);
 void redshift_ui_free_string(char *text);
+
+// Shells (src/shells.rs). Colors are alpha, red, green and blue, and 0 if there is none.
+
+/// A line on the screen. Its cells are only there if `is_new`; else it looks as the last time that a
+/// line with this ID was there.
+typedef struct {
+    uint64_t id[2];
+    /// 0 is the first that is seen. There can be one before it, and one after the last.
+    int32_t y;
+    uint32_t first;
+    uint32_t count;
+    bool is_new;
+} RedshiftShellRow;
+
+/// One that shows something. `text` and `length` say where its character is, in UTF-8.
+typedef struct {
+    uint32_t text;
+    uint32_t length;
+    uint32_t foreground;
+    uint32_t background;
+    uint32_t underline;
+    uint16_t x;
+    /// Bits: 0 bold, 1 italic, 6 struck through, 7 a line above; 8 to 10 the number of the line below:
+    /// 1 single, 2 double, 3 curly, 4 dotted, 5 dashed.
+    uint16_t style;
+    bool is_wide;
+} RedshiftShellCell;
+
+typedef struct {
+    const RedshiftShellRow *rows;
+    size_t row_count;
+    const RedshiftShellCell *cells;
+    size_t cell_count;
+    const uint8_t *text;
+    size_t text_length;
+    /// Lines of the history and of the screen, the first that is seen, and how many are.
+    uint64_t total;
+    uint64_t first;
+    uint64_t seen;
+    uint16_t columns;
+    uint16_t cursor_x;
+    uint16_t cursor_y;
+    /// 0 if there is none, 1 for a block, 2 for a bar, 3 for a line below.
+    uint8_t cursor_shape;
+    bool is_all_new;
+    uint32_t cursor_color;
+    /// If a program chose one for all.
+    uint32_t background;
+} RedshiftShellFrame;
+
+typedef struct {
+    uint16_t columns;
+    uint16_t rows;
+    /// In pixels.
+    uint32_t cell_width;
+    uint32_t cell_height;
+    bool is_dark;
+    /// Text, background, and the 16 that have names; each red, green and blue.
+    uint8_t colors[18][3];
+} RedshiftShellFit;
+
+/// Shows the shell in `view` from now on, and in no other view; `redshift_ui_shell_changed` is called
+/// when there is something new. The view stays until `redshift_shell_close`. Returns the ID for the
+/// functions below, or 0.
+uint64_t redshift_shell_open(const uint8_t *shell, size_t length, void *view);
+void redshift_shell_close(uint64_t id);
+
+/// How the view would show the shell, whenever that changes and it can be seen.
+void redshift_shell_fit(uint64_t id, const RedshiftShellFit *fit);
+
+/// The view has nothing of the lines that it drew any more, so the next frame has all of them.
+void redshift_shell_draw_anew(uint64_t id);
+
+/// The user goes on in the view.
+void redshift_shell_focus(uint64_t id);
+
+/// Has the line `first` of all be the first that is seen, or has the view follow the end.
+void redshift_shell_scroll(uint64_t id, uint64_t first);
+void redshift_shell_scroll_to_end(uint64_t id);
+
+/// Takes in what came, when the view is to draw. Returns 0 if the frame is as the last one, 1 if it is
+/// another, and 2 if the view is to ask again soon. What it points to is there until the next call.
+uint8_t redshift_shell_frame(uint64_t id, RedshiftShellFrame *frame);

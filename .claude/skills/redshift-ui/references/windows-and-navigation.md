@@ -276,6 +276,13 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   back. It says when the start was left out.
 - After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
   after what is written there. It never sends.
+- **A shell** (`Shell.swift`, `ShellLook.swift`; no tab shows one yet) is drawn in cells: the font of code in the chat, 8pt from
+  the edges, in the colors of the window, on the panel itself unless a program chooses a background. Characters of two cells lie in the
+  middle of them, one that is too wide is made smaller, and blocks (U+2580–259F) are shapes without gaps.
+- A shell stays at its end until the user scrolls up, with the same button back. New lines do not move what the user looks at. If
+  another window made it wider than this one, it is scrolled sideways.
+- The cursor is as the program wants it, but never blinks; without the focus it is an outline. For VoiceOver a shell is a text area
+  with the lines that can be seen, and new lines are read out once programs are quiet.
 - Without a run it says what will show here, also after the last tab was closed.
 
 ## 6. Settings (`Settings.swift`, `Agents.swift`)

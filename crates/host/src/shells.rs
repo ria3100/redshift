@@ -47,7 +47,7 @@ pub(crate) fn take(at: ScreenId, shell: String, what: ToShell, outlet: Outlet<To
                         number,
                         what: display(told),
                     },
-                    News::Fitted(number) => FromShell::Fitted(number),
+                    News::Fitted(number, is_done) => FromShell::Fitted { number, is_done },
                 };
                 outlet.send(ToScreen::Shell { shell, what });
             };
@@ -64,18 +64,8 @@ pub(crate) fn take(at: ScreenId, shell: String, what: ToShell, outlet: Outlet<To
     }
 }
 
-/// Something between the host and the screen was lost: it may have been an answer that a shell waits
-/// for.
-pub(crate) fn lost(at: ScreenId) {
-    for_all(|line| line.tell_again(at));
-}
-
 pub(crate) fn leave(at: ScreenId) {
-    for_all(|line| line.unwatch(at));
-}
-
-fn for_all(act: impl Fn(&Line)) {
-    LINES.with_borrow(|lines| lines.values().for_each(act));
+    LINES.with_borrow(|lines| lines.values().for_each(|line| line.unwatch(at)));
 }
 
 fn display(told: Told) -> Display {
@@ -186,9 +176,19 @@ mod tests {
         };
         ask("two", ToShell::Fit { number: 7, fit });
         go(&mut two);
-        assert_eq!(next(&heard), ("two".into(), FromShell::Fitted(7)));
+        assert_eq!(
+            next(&heard),
+            (
+                "two".into(),
+                FromShell::Fitted {
+                    number: 7,
+                    is_done: true
+                }
+            )
+        );
 
-        lost(ScreenId::WINDOW);
+        // It lost something.
+        ask("two", ToShell::Watch);
         go(&mut one);
         go(&mut two);
         // The size may have been due before.
@@ -208,7 +208,6 @@ mod tests {
         assert!(new > number);
 
         leave(ScreenId::WINDOW);
-        lost(ScreenId::WINDOW);
         go(&mut two);
         drop(host);
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));

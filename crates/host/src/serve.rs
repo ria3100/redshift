@@ -387,8 +387,8 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.
         (Some(at), Heard::Unreadable) => {
+            send(guest, ToScreen::Lost);
             controller::lost(at);
-            shells::lost(at);
         }
         (Some(at), Heard::Unsent) => controller::lost(at),
         (_, Heard::Closed) => break_off(guest),
@@ -641,10 +641,7 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::Hold => question::hold(at),
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack(number) => controller::shown(at, number),
-        FromScreen::Lost => {
-            controller::lost(at);
-            shells::lost(at);
-        }
+        FromScreen::Lost => controller::lost(at),
         FromScreen::Shell { shell, what } => {
             if let Some(outlet) = outlet(at) {
                 shells::take(at, shell, what, outlet);

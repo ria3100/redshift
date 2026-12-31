@@ -1,0 +1,584 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import AppKit
+import DesignSystem
+import RedshiftUIBridge
+import SwiftUI
+
+private let inset: CGFloat = 8
+/// Programs draw for no less.
+private let leastColumns: CGFloat = 2
+private let cursorWidth: CGFloat = 2
+/// New lines are read out once none came for this long, and no more than these.
+private let readingPause: Duration = .milliseconds(400)
+private let mostRead = 5
+
+/// What is around a terminal and changes with it.
+@Observable
+final class ShellState {
+    fileprivate(set) var follows = true
+    @ObservationIgnored fileprivate weak var view: ShellView?
+
+    func jump() { view?.jump() }
+}
+
+/// What the shell `shell` shows, with a way back to its end.
+struct ShellPane: View {
+    let shell: String
+    @State private var state = ShellState()
+
+    var body: some View {
+        ShellContent(shell: shell, state: state)
+            .id(shell)
+            .overlay(alignment: .bottomTrailing) {
+                if !state.follows {
+                    IconButton(L10n.operationOutputJump, symbol: "arrow.down", size: .toolbar) { state.jump() }
+                        .floatingGlass(.control, in: Circle())
+                        .padding(Spacing.large)
+                }
+            }
+    }
+}
+
+private struct ShellContent: NSViewRepresentable {
+    let shell: String
+    let state: ShellState
+
+    func makeNSView(context: Context) -> ShellView { ShellView(shell: shell, state: state) }
+    func updateNSView(_ view: ShellView, context: Context) {}
+    static func dismantleNSView(_ view: ShellView, coordinator: ()) { view.close() }
+}
+
+/// Rust has the terminal and says what is to be drawn, each time the display is ready for it. The
+/// scroll view is as high as all lines; only those that can be seen are there.
+final class ShellView: NSScrollView {
+    private let state: ShellState
+    private let surface: ShellSurface
+    private let page = ShellPage()
+    private var id: UInt64 = 0
+    private var link: CADisplayLink?
+    private var isChanging = false
+    /// Lines of the history and of the screen, the first that is seen, and how many are.
+    private var place: (total: UInt64, first: UInt64, seen: UInt64) = (0, 0, 0)
+    private var columns = 0
+
+    init(shell: String, state: ShellState) {
+        self.state = state
+        surface = ShellSurface()
+        super.init(frame: .zero)
+        drawsBackground = false
+        hasVerticalScroller = true
+        hasHorizontalScroller = true
+        autohidesScrollers = true
+        // The window hides the title bar, and would move the content for it.
+        automaticallyAdjustsContentInsets = false
+        horizontalScrollElasticity = .none
+        page.addSubview(surface)
+        documentView = page
+        state.view = self
+        contentView.postsBoundsChangedNotifications = true
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: contentView)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(restyle), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
+        surface.onFocus = { [weak self] in
+            guard let self else { return }
+            sendFit()
+            redshift_shell_focus(id)
+        }
+        let link = displayLink(target: self, selector: #selector(tick))
+        link.isPaused = true
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        id = Array(shell.utf8).withUnsafeBufferPointer {
+            redshift_shell_open($0.baseAddress, $0.count, Unmanaged.passUnretained(self).toOpaque())
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    isolated deinit { close() }
+
+    func close() {
+        // It keeps this view.
+        link?.invalidate()
+        link = nil
+        if id != 0 { redshift_shell_close(id) }
+        id = 0
+    }
+
+    /// There is something new.
+    fileprivate func changed() { link?.isPaused = false }
+
+    @objc private func tick() {
+        if refresh() == 0 { link?.isPaused = true }
+    }
+
+    private var isAtEnd: Bool { contentView.bounds.maxY >= page.frame.height - 1 }
+
+    /// What `body` moves was not moved by the user. It can lay the view out, and so be called within
+    /// itself.
+    private func change(_ body: () -> Void) {
+        let wasChanging = isChanging
+        isChanging = true
+        defer { isChanging = wasChanging }
+        body()
+    }
+
+    // MARK: Size and colors
+
+    override func tile() {
+        // The clip view moves in this, which is not the user.
+        change {
+            super.tile()
+            arrange()
+        }
+        if !state.follows, isAtEnd { jump() }
+        sendFit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        restyle()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        restyle()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        restyle()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        sendFit()
+    }
+
+    @objc private func restyle() {
+        guard let window else { return }
+        // Also if the size cannot be sent now: how lines look was made for the font before.
+        if surface.setFont(scale: window.backingScaleFactor), id != 0 { redshift_shell_draw_anew(id) }
+        verticalLineScroll = surface.font.cell.height
+        sendFit()
+        arrange()
+        changed()
+    }
+
+    private func sendFit() {
+        guard id != 0, let window, !isHiddenOrHasHiddenAncestor else { return }
+        let cell = surface.font.cell
+        let area = contentView.bounds.insetBy(dx: inset, dy: inset)
+        guard area.width >= cell.width * leastColumns, area.height >= cell.height else { return }
+        var fit = RedshiftShellFit()
+        fit.columns = UInt16(clamping: Int(area.width / cell.width))
+        fit.rows = UInt16(clamping: Int(area.height / cell.height))
+        fit.cell_width = UInt32(cell.width * window.backingScaleFactor)
+        fit.cell_height = UInt32(cell.height * window.backingScaleFactor)
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        fit.is_dark = isDark
+        let contrast = Fill.increasedContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let page = NSColor.windowBackgroundColor
+            let colors = [solid(.labelColor, on: page), page] + TerminalColors.named(isDark: isDark, increasedContrast: contrast)
+            withUnsafeMutableBytes(of: &fit.colors) { bytes in
+                for (index, color) in colors.enumerated() {
+                    let color = color.usingColorSpace(.sRGB) ?? .gray
+                    for (part, value) in [color.redComponent, color.greenComponent, color.blueComponent].enumerated() {
+                        bytes[index * 3 + part] = UInt8((min(max(value, 0), 1) * 255).rounded())
+                    }
+                }
+            }
+            surface.background = page.cgColor
+        }
+        redshift_shell_fit(id, &fit)
+        changed()
+    }
+
+    /// Programs know only colors without transparency.
+    private func solid(_ color: NSColor, on page: NSColor) -> NSColor {
+        guard let color = color.usingColorSpace(.sRGB) else { return color }
+        return page.usingColorSpace(.sRGB)?.blended(withFraction: color.alphaComponent, of: color.withAlphaComponent(1)) ?? color
+    }
+
+    // MARK: Drawing
+
+    /// Draws what is new. Returns what Rust says of that.
+    @discardableResult
+    private func refresh() -> UInt8 {
+        guard id != 0 else { return 0 }
+        var frame = RedshiftShellFrame()
+        let next = redshift_shell_frame(id, &frame)
+        guard next == 1 else { return next }
+        place = (frame.total, frame.first, frame.seen)
+        columns = Int(frame.columns)
+        surface.take(frame)
+        arrange()
+        return next
+    }
+
+    /// Lays the lines out, and has the ones that Rust names be seen.
+    private func arrange() {
+        let cell = surface.font.cell
+        let seen = contentView.bounds.size
+        let isWider = CGFloat(columns) * cell.width + 2 * inset > seen.width
+        let high = 2 * inset + CGFloat(place.total) * cell.height
+        // The first line of the screen is at the top, unless not all of it fits.
+        let end = CGFloat(place.total - min(place.seen, place.total)) * cell.height + seen.height
+        change {
+            page.setFrameSize(CGSize(width: isWider ? CGFloat(columns) * cell.width + 2 * inset : seen.width, height: max(high, end)))
+            var origin = contentView.bounds.origin
+            if state.follows {
+                origin.y = page.frame.height - seen.height
+            } else {
+                let beyond = (origin.y / cell.height).truncatingRemainder(dividingBy: 1) * cell.height
+                let first = CGFloat(place.first) * cell.height
+                // Rust moved it, as lines at the start are gone.
+                if abs(origin.y - first) >= cell.height { origin.y = first + max(beyond, 0) }
+            }
+            if origin != contentView.bounds.origin {
+                contentView.scroll(to: contentView.constrainBoundsRect(CGRect(origin: origin, size: seen)).origin)
+                reflectScrolledClipView(contentView)
+            }
+            placeSurface()
+        }
+    }
+
+    private func placeSurface() {
+        let seen = contentView.bounds
+        surface.frame = seen
+        surface.top = inset + CGFloat(place.first) * surface.font.cell.height - seen.minY
+        surface.left = inset - seen.minX
+    }
+
+    @objc private func scrolled() {
+        guard !isChanging, id != 0 else { return }
+        let seen = contentView.bounds
+        let isAtEnd = isAtEnd
+        if state.follows != isAtEnd { state.follows = isAtEnd }
+        if isAtEnd {
+            redshift_shell_scroll_to_end(id)
+        } else {
+            redshift_shell_scroll(id, UInt64(max(seen.minY / surface.font.cell.height, 0)))
+        }
+        if refresh() != 1 { placeSurface() }
+        changed()
+    }
+
+    func jump() {
+        guard id != 0 else { return }
+        state.follows = true
+        redshift_shell_scroll_to_end(id)
+        if refresh() != 1 { arrange() }
+        changed()
+    }
+}
+
+/// As high as all lines.
+private final class ShellPage: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// The part that can be seen.
+final class ShellSurface: NSView {
+    fileprivate private(set) var font = ShellFont(size: TextRole.caption.size, scale: 2)
+    private var scale: CGFloat = 2
+    /// Where the first line that is seen is.
+    fileprivate var top: CGFloat = 0 { didSet { if top != oldValue { needsDisplay = true } } }
+    fileprivate var left: CGFloat = 0 { didSet { if left != oldValue { needsDisplay = true } } }
+    fileprivate var background: CGColor = .clear
+    fileprivate var onFocus = {}
+
+    private struct Key: Hashable {
+        let one: UInt64
+        let two: UInt64
+    }
+
+    private struct Row: Equatable {
+        let key: Key
+        let y: Int
+    }
+
+    private struct Cursor: Equatable {
+        var x = 0
+        var y = 0
+        var shape: UInt8 = 0
+        var color: UInt32 = 0
+    }
+
+    private var rows: [Row] = []
+    private var looks: [Key: ShellRowLook] = [:]
+    private var cursor = Cursor()
+    /// If a program chose one.
+    private var ownBackground: UInt32 = 0
+    private var seen = 0
+    private var unread: [Key] = []
+    private var reading: Task<Void, Never>?
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        // Rows beyond the edges are drawn only for the part that is seen.
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    /// Returns whether it is another.
+    fileprivate func setFont(scale new: CGFloat) -> Bool {
+        guard new != scale else { return false }
+        scale = new
+        font = ShellFont(size: TextRole.caption.size, scale: new)
+        needsDisplay = true
+        return true
+    }
+
+    fileprivate func take(_ frame: RedshiftShellFrame) {
+        let cells = UnsafeBufferPointer(start: frame.cells, count: frame.cell_count)
+        let text = UnsafeBufferPointer(start: frame.text, count: frame.text_length)
+        let before = Dictionary(rows.map { ($0.key, $0.y) }, uniquingKeysWith: { first, _ in first })
+        var new: [Key: ShellRowLook] = [:]
+        rows = UnsafeBufferPointer(start: frame.rows, count: frame.row_count).map { row in
+            let key = Key(one: row.id.0, two: row.id.1)
+            if row.is_new {
+                let own = UnsafeBufferPointer(rebasing: cells[Int(row.first)..<Int(row.first + row.count)])
+                new[key] = ShellRowLook(own, text: text, font: font)
+                if row.count > 0 { note(key) }
+            } else {
+                new[key] = looks[key] ?? ShellRowLook()
+            }
+            if row.is_new || before[key] != Int(row.y) { setNeedsDisplay(rect(of: Int(row.y))) }
+            return Row(key: key, y: Int(row.y))
+        }
+        looks = new
+        seen = Int(frame.seen)
+        let now = Cursor(x: Int(frame.cursor_x), y: Int(frame.cursor_y), shape: frame.cursor_shape, color: frame.cursor_color)
+        if now != cursor {
+            setNeedsDisplay(rect(of: cursor.y))
+            setNeedsDisplay(rect(of: now.y))
+            cursor = now
+        }
+        if frame.is_all_new || ownBackground != frame.background || before.count != rows.count { needsDisplay = true }
+        ownBackground = frame.background
+        if isFocused { NSAccessibility.post(element: self, notification: .valueChanged) }
+    }
+
+    private func rect(of row: Int) -> CGRect {
+        CGRect(x: 0, y: top + CGFloat(row) * font.cell.height, width: bounds.width, height: font.cell.height)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.clear(dirtyRect)
+        if ownBackground != 0 {
+            context.setFillColor(CGColor.of(argb: ownBackground))
+            context.fill(dirtyRect)
+        }
+        for row in rows {
+            let rect = rect(of: row.y)
+            guard rect.intersects(dirtyRect), let look = looks[row.key] else { continue }
+            context.saveGState()
+            context.translateBy(x: left, y: rect.minY)
+            look.draw(in: context, font: font)
+            if cursor.shape != 0, cursor.y == row.y { drawCursor(on: look, in: context) }
+            context.restoreGState()
+        }
+    }
+
+    private func drawCursor(on look: ShellRowLook, in context: CGContext) {
+        let isWide = look.texts.contains { $0.x == cursor.x && $0.isWide }
+        let rect = CGRect(x: CGFloat(cursor.x) * font.cell.width, y: 0, width: font.cell.width * (isWide ? 2 : 1), height: font.cell.height)
+        let color = cursor.color != 0 ? CGColor.of(argb: cursor.color) : NSColor.labelColor.cgColor
+        context.setFillColor(color)
+        guard isFocused else {
+            context.setStrokeColor(color)
+            context.setLineWidth(1)
+            return context.stroke(rect.insetBy(dx: 0.5, dy: 0.5))
+        }
+        switch cursor.shape {
+        case 2: context.fill(CGRect(x: rect.minX, y: 0, width: cursorWidth, height: rect.height))
+        case 3: context.fill(CGRect(x: rect.minX, y: rect.height - cursorWidth, width: rect.width, height: cursorWidth))
+        default:
+            context.fill(rect)
+            context.clip(to: rect)
+            look.draw(in: context, font: font, color: ownBackground != 0 ? CGColor.of(argb: ownBackground) : background)
+        }
+    }
+
+    // MARK: Focus
+
+    override var acceptsFirstResponder: Bool { true }
+
+    private var isFocused: Bool { window?.firstResponder === self && window?.isKeyWindow == true }
+
+    override func becomeFirstResponder() -> Bool {
+        redrawCursor()
+        // The window names it after this.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, window?.firstResponder === self else { return }
+            redrawCursor()
+            onFocus()
+        }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        DispatchQueue.main.async { [weak self] in self?.redrawCursor() }
+        return true
+    }
+
+    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
+
+    override func viewWillMove(toWindow new: NSWindow?) {
+        super.viewWillMove(toWindow: new)
+        let center = NotificationCenter.default
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            if let window { center.removeObserver(self, name: name, object: window) }
+            if let new { center.addObserver(self, selector: #selector(keyChanged), name: name, object: new) }
+        }
+    }
+
+    @objc private func keyChanged() {
+        redrawCursor()
+        if isFocused { onFocus() }
+    }
+
+    private func redrawCursor() { setNeedsDisplay(rect(of: cursor.y)) }
+
+    // MARK: VoiceOver
+
+    /// The lines that can be seen, without what is left empty at their ends.
+    private var spoken: [String] {
+        let shown = rows.filter { $0.y >= 0 && $0.y < seen }
+        return shown.map { row in looks[row.key].map(self.text) ?? "" }
+    }
+
+    private func text(of look: ShellRowLook) -> String {
+        var (text, column) = ("", 0)
+        for part in look.texts {
+            text += String(repeating: " ", count: max(part.x - column, 0)) + part.text
+            column = part.x + (part.isWide ? 2 : 1)
+        }
+        return text
+    }
+
+    private var value: NSString { spoken.joined(separator: "\n") as NSString }
+
+    /// Of each line, in UTF-16 units and without its end.
+    private var ranges: [NSRange] {
+        var start = 0
+        return spoken.map { line in
+            defer { start += line.utf16.count + 1 }
+            return NSRange(location: start, length: line.utf16.count)
+        }
+    }
+
+    /// The cell that the character `offset` of the line `row` starts in, or the other way.
+    private func column(at offset: Int, of row: Int) -> Int {
+        var (units, column) = (0, 0)
+        for part in parts(of: row) {
+            if offset <= units + part.x - column { return column + offset - units }
+            units += part.x - column + part.text.utf16.count
+            column = part.x + (part.isWide ? 2 : 1)
+        }
+        return column + max(offset - units, 0)
+    }
+
+    private func offset(of wanted: Int, in row: Int) -> Int {
+        var (units, column) = (0, 0)
+        for part in parts(of: row) {
+            if wanted <= part.x { return units + max(wanted - column, 0) }
+            units += part.x - column + part.text.utf16.count
+            column = part.x + (part.isWide ? 2 : 1)
+        }
+        return units
+    }
+
+    private func parts(of row: Int) -> [(x: Int, text: String, isWide: Bool)] {
+        rows.first { $0.y == row }.flatMap { looks[$0.key]?.texts } ?? []
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .textArea }
+    override func accessibilityLabel() -> String? { L10n.terminalName }
+    override func accessibilityValue() -> Any? { value }
+    override func accessibilityNumberOfCharacters() -> Int { value.length }
+    override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: value.length) }
+    override func accessibilityInsertionPointLineNumber() -> Int { cursor.y }
+    override func accessibilitySelectedText() -> String? { "" }
+
+    override func accessibilitySelectedTextRange() -> NSRange {
+        let ranges = ranges
+        guard ranges.indices.contains(cursor.y) else { return NSRange(location: value.length, length: 0) }
+        return NSRange(location: ranges[cursor.y].location + offset(of: cursor.x, in: cursor.y), length: 0)
+    }
+
+    override func accessibilityString(for range: NSRange) -> String? {
+        let value = value
+        return NSMaxRange(range) <= value.length ? value.substring(with: range) : nil
+    }
+
+    override func accessibilityLine(for index: Int) -> Int {
+        ranges.lastIndex { $0.location <= index } ?? 0
+    }
+
+    override func accessibilityRange(forLine line: Int) -> NSRange {
+        let ranges = ranges
+        return ranges.indices.contains(line) ? ranges[line] : NSRange(location: NSNotFound, length: 0)
+    }
+
+    override func accessibilityFrame(for range: NSRange) -> NSRect {
+        let ranges = ranges
+        let (first, last) = (accessibilityLine(for: range.location), accessibilityLine(for: max(NSMaxRange(range) - 1, range.location)))
+        guard ranges.indices.contains(first), ranges.indices.contains(last) else { return .zero }
+        var area = rect(of: first).union(rect(of: last))
+        if first == last {
+            let start = column(at: range.location - ranges[first].location, of: first)
+            let end = column(at: NSMaxRange(range) - ranges[first].location, of: first)
+            area.origin.x = left + CGFloat(start) * font.cell.width
+            area.size.width = CGFloat(max(end - start, 1)) * font.cell.width
+        }
+        return window?.convertToScreen(convert(area.intersection(bounds), to: nil)) ?? .zero
+    }
+
+    /// Has a new line read out once programs are quiet.
+    private func note(_ key: Key) {
+        guard isFocused, NSWorkspace.shared.isVoiceOverEnabled else { return }
+        unread.removeAll { $0 == key }
+        unread.append(key)
+        if unread.count > mostRead { unread.removeFirst() }
+        reading?.cancel()
+        reading = Task { [weak self] in
+            try? await Task.sleep(for: readingPause)
+            guard !Task.isCancelled else { return }
+            self?.readOut()
+        }
+    }
+
+    private func readOut() {
+        let lines = unread.compactMap { looks[$0].map(self.text) }
+        let text = lines.filter { !$0.isEmpty }.joined(separator: "\n")
+        unread = []
+        guard !text.isEmpty else { return }
+        NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
+    }
+}
+
+/// There is something new for `view`, a `ShellView`.
+@_cdecl("redshift_ui_shell_changed")
+public func redshiftUIShellChanged(_ view: UnsafeMutableRawPointer?) {
+    guard let view else { return }
+    Unmanaged<ShellView>.fromOpaque(view).takeUnretainedValue().changed()
+}

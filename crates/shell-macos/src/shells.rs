@@ -1,0 +1,281 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The shells that views show, on the main thread. Unlike the screens, a view asks here for what it
+//! draws, each time that it is to draw (docs/ARCHITECTURE.md, “Bridge rules”).
+
+use std::cell::{Cell as Slot, RefCell};
+use std::ffi::c_void;
+use std::time::Instant;
+
+use redshift_host::message::{Fit, FromScreen, FromShell, Grid, ToShell};
+use redshift_vt::CursorShape;
+
+use crate::link;
+use crate::replica::{Cell, Next, Replica, Row, argb};
+use crate::swift_ui::{guarded, shell_changed};
+
+struct Shown {
+    id: u64,
+    shell: String,
+    replica: Replica,
+    /// The view, which closes this before it is gone.
+    view: *mut c_void,
+}
+
+thread_local! {
+    static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
+    static NEXT_ID: Slot<u64> = const { Slot::new(1) };
+}
+
+/// Only for what [`crate::swift_ui::defer_to_swift`] runs.
+pub(crate) fn hear(shell: &str, what: FromShell) {
+    let view = SHOWN.with_borrow_mut(|all| {
+        let shown = all.iter_mut().find(|shown| shown.shell == shell)?;
+        shown.replica.hear(what);
+        shown.tell();
+        Some(shown.view)
+    });
+    if let Some(view) = view {
+        shell_changed(view);
+    }
+}
+
+/// The host is another one, or something was lost on the way.
+pub(crate) fn watch_again() {
+    SHOWN.with_borrow_mut(|all| {
+        for shown in all {
+            shown.replica.watch();
+            shown.tell();
+        }
+    });
+}
+
+impl Shown {
+    fn tell(&mut self) {
+        for what in self.replica.said() {
+            say(&self.shell, what);
+        }
+    }
+}
+
+fn say(shell: &str, what: ToShell) {
+    let shell = shell.to_owned();
+    link::send(FromScreen::Shell { shell, what });
+}
+
+fn on<T>(id: u64, f: impl FnOnce(&mut Shown) -> T) -> Option<T> {
+    SHOWN.with_borrow_mut(|all| {
+        let shown = all.iter_mut().find(|shown| shown.id == id)?;
+        let done = f(shown);
+        shown.tell();
+        Some(done)
+    })
+}
+
+// Entry points Swift calls (swift/UI/Bridge/redshift_ui.h).
+
+#[repr(C)]
+pub struct ShellFit {
+    columns: u16,
+    rows: u16,
+    /// In pixels.
+    cell_width: u32,
+    cell_height: u32,
+    is_dark: bool,
+    /// Text, background, and the 16 that have names; each red, green and blue.
+    colors: [[u8; 3]; 18],
+}
+
+#[repr(C)]
+pub struct ShellFrame {
+    rows: *const Row,
+    row_count: usize,
+    cells: *const Cell,
+    cell_count: usize,
+    text: *const u8,
+    text_length: usize,
+    /// Lines of the history and of the screen, the first that is seen, and how many are.
+    total: u64,
+    first: u64,
+    seen: u64,
+    columns: u16,
+    cursor_x: u16,
+    cursor_y: u16,
+    /// 0 if there is none, 1 for a block, 2 for a bar, 3 for a line below.
+    cursor_shape: u8,
+    is_all_new: bool,
+    cursor_color: u32,
+    background: u32,
+}
+
+/// Shows the shell in `view` from now on, and in no other. Returns the ID for the other functions, or
+/// 0.
+///
+/// # Safety
+///
+/// `shell` points to `length` readable bytes, and `view` stays until `redshift_shell_close`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_open(
+    shell: *const u8,
+    length: usize,
+    view: *mut c_void,
+) -> u64 {
+    guarded("redshift_shell_open", 0, || {
+        // SAFETY: The caller passes `length` readable bytes.
+        let shell = unsafe { std::slice::from_raw_parts(shell, length) };
+        let shell = String::from_utf8_lossy(shell).into_owned();
+        let replica = match Replica::new() {
+            Ok(replica) => replica,
+            Err(error) => {
+                eprintln!("redshift: could not show a terminal: {error}");
+                return 0;
+            }
+        };
+        let id = NEXT_ID.replace(NEXT_ID.get() + 1);
+        let mut shown = Shown {
+            id,
+            shell,
+            replica,
+            view,
+        };
+        shown.tell();
+        SHOWN.with_borrow_mut(|all| {
+            all.retain(|other| other.shell != shown.shell);
+            all.push(shown);
+        });
+        id
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_close(id: u64) {
+    guarded("redshift_shell_close", (), || {
+        // It is gone already if the app ends.
+        let gone = SHOWN.try_with(|all| {
+            let mut all = all.borrow_mut();
+            let at = all.iter().position(|shown| shown.id == id)?;
+            Some(all.remove(at))
+        });
+        if let Ok(Some(shown)) = gone {
+            say(&shown.shell, ToShell::Unwatch);
+        }
+    });
+}
+
+/// How the view would show the shell, whenever that changes.
+///
+/// # Safety
+///
+/// `fit` points to one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_fit(id: u64, fit: *const ShellFit) {
+    guarded("redshift_shell_fit", (), || {
+        // SAFETY: The caller passes one.
+        let fit = unsafe { &*fit };
+        let [foreground, background, named @ ..] = fit.colors;
+        let grid = Grid {
+            columns: fit.columns,
+            rows: fit.rows,
+            cell_width: fit.cell_width,
+            cell_height: fit.cell_height,
+        };
+        let is_dark = fit.is_dark;
+        on(id, |shown| {
+            shown.replica.set_fit(Fit {
+                grid,
+                is_dark,
+                foreground,
+                background,
+                named,
+            });
+        });
+    });
+}
+
+/// The view has nothing of the lines that it drew any more.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_draw_anew(id: u64) {
+    guarded("redshift_shell_draw_anew", (), || {
+        on(id, |shown| shown.replica.draw_anew());
+    });
+}
+
+/// The user goes on in the view.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_focus(id: u64) {
+    guarded("redshift_shell_focus", (), || {
+        on(id, |shown| shown.replica.focus());
+    });
+}
+
+/// Has the line `first` of all be the first that is seen.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_scroll(id: u64, first: u64) {
+    guarded("redshift_shell_scroll", (), || {
+        on(id, |shown| shown.replica.scroll_to(first));
+    });
+}
+
+/// Has the view see the end, also of what comes later.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_scroll_to_end(id: u64) {
+    guarded("redshift_shell_scroll_to_end", (), || {
+        on(id, |shown| shown.replica.scroll_to_end());
+    });
+}
+
+/// Takes in what came, for the view to draw. Returns 0 if `frame` is as the last one, 1 if it is
+/// another, and 2 if it is as the last one but the view is to ask again soon. What it points to is
+/// there until the next call for the shell.
+///
+/// # Safety
+///
+/// `frame` points to a place for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_frame(id: u64, frame: *mut ShellFrame) -> u8 {
+    guarded("redshift_shell_frame", 0, || {
+        let taken = on(id, |shown| {
+            let next = shown.replica.go_on(Instant::now());
+            (next, flat(&shown.replica))
+        });
+        let Some((next, flat)) = taken else {
+            return 0;
+        };
+        // SAFETY: The caller has a place for it.
+        unsafe { frame.write(flat) };
+        match next {
+            Next::Same => 0,
+            Next::Draw => 1,
+            Next::Wait => 2,
+        }
+    })
+}
+
+fn flat(replica: &Replica) -> ShellFrame {
+    let (frame, place) = (replica.frame(), replica.place());
+    let cursor = frame.cursor;
+    ShellFrame {
+        rows: frame.rows.as_ptr(),
+        row_count: frame.rows.len(),
+        cells: frame.cells.as_ptr(),
+        cell_count: frame.cells.len(),
+        text: frame.text.as_ptr(),
+        text_length: frame.text.len(),
+        total: place.total,
+        first: place.first,
+        seen: place.rows,
+        columns: replica.grid().0,
+        cursor_x: cursor.map_or(0, |cursor| cursor.x),
+        cursor_y: cursor.map_or(0, |cursor| cursor.y),
+        cursor_shape: cursor.map_or(0, |cursor| match cursor.shape {
+            CursorShape::Block => 1,
+            CursorShape::Bar => 2,
+            CursorShape::Underline => 3,
+        }),
+        is_all_new: frame.is_all_new,
+        cursor_color: cursor.and_then(|cursor| cursor.color).map_or(0, argb),
+        background: frame.background,
+    }
+}

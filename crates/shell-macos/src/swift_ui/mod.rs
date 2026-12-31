@@ -133,7 +133,7 @@ fn handle(item: Queued) {
 }
 
 /// Runs `f`, turning a panic into `fallback` and a log line.
-fn guarded<R>(what: &str, fallback: R, f: impl FnOnce() -> R) -> R {
+pub(crate) fn guarded<R>(what: &str, fallback: R, f: impl FnOnce() -> R) -> R {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         eprintln!("swift_ui: a panic in {what} was caught at the boundary");
         fallback
@@ -190,6 +190,7 @@ mod ffi {
         pub(super) fn redshift_ui_let_go_of_redos(host: *mut c_void);
         pub(super) fn redshift_ui_insert_comment(host: *mut c_void, json: *const u8, len: usize);
         pub(super) fn redshift_ui_leave(chat: *mut c_void, changes: *mut c_void);
+        pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
         pub(super) fn redshift_ui_give_back_comment(host: *mut c_void, json: *const u8, len: usize);
     }
 }
@@ -265,6 +266,13 @@ pub(crate) fn give_back_comment(changes: &NSView, action: &Action) {
         // SAFETY: `changes` is the host view that Swift made, and `json` outlives the call.
         unsafe { ffi::redshift_ui_give_back_comment(pointer(changes), json.as_ptr(), json.len()) };
     });
+}
+
+/// There is something new in the shell that `view` shows, a view that `redshift_shell_open` was given
+/// and that is not closed. Only for what [`defer_to_swift`] runs.
+pub(crate) fn shell_changed(view: *mut std::ffi::c_void) {
+    // SAFETY: The view is there until it closes the shell.
+    unsafe { ffi::redshift_ui_shell_changed(view) };
 }
 
 fn with_json(value: &impl serde::Serialize, f: impl FnOnce(&[u8])) {

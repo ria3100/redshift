@@ -86,7 +86,7 @@ The system font only; monospaced only for code (`codeText()`). Set text apart by
 
 ### Color (`ColorRole`, `Fill`)
 
-Each role is a system semantic color, so it follows the theme, the accent color and Increase Contrast. Never write a color value.
+Each role is a system semantic color, so it follows the theme, the accent color and Increase Contrast. Never write a color value; only the 16 colors that programs in a terminal choose by name are values (`TerminalColors`), as the system has none that can be read as text in both themes. On the window color all have at least 4.5:1 but black in dark, and with Increase Contrast more.
 
 | Role | System color | Use |
 |---|---|---|

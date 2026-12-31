@@ -22,7 +22,7 @@ use redshift_host::serve;
 use redshift_host::socket::{self, Peer, Reached, Refusal};
 
 use crate::swift_ui::defer_to_swift;
-use crate::{app, front, views};
+use crate::{app, front, shells, views};
 
 /// Seconds until it is tried to connect again: at first, and at most.
 const FIRST_WAIT: f64 = 0.01;
@@ -345,7 +345,10 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
             on_the_way.retain(|(other, _)| *other > number);
         }),
         Heard::Message(message) => app::carry_out(message),
-        Heard::Unreadable => send(FromScreen::Lost),
+        Heard::Unreadable => {
+            send(FromScreen::Lost);
+            shells::watch_again();
+        }
         Heard::Unsent => {}
         Heard::Closed => {
             let Some(Connection {
@@ -388,6 +391,7 @@ pub(crate) fn welcomed() {
             connection.is_welcome = true;
         }
     });
+    shells::watch_again();
     let host = HOST.with_borrow(Clone::clone);
     if WELCOMED_BY.replace(host.clone()) != host {
         views::let_go_of_redos();

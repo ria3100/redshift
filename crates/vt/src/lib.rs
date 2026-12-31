@@ -16,6 +16,8 @@ pub use view::{Cell, Change, Cursor, CursorShape, Row, RowId, Style, Underline, 
 
 /// Bytes of a sequence that has not ended yet, which a snapshot can take along.
 const MOST_UNFINISHED: usize = 1 << 20;
+/// Bytes of history, for very wide lines and characters of many code points.
+const MOST_HISTORY: usize = 64 << 20;
 /// Has a joined emoji take the room of one, also for programs that do not ask for it.
 const GRAPHEME_CLUSTERS: u16 = 2027;
 /// A program changes much at once, and nothing of it is to be drawn before it is done.
@@ -170,7 +172,7 @@ impl Terminal {
         };
         // SAFETY: Each value has the type that the header names for its option, and is copied.
         unsafe {
-            self.set(sys::OPT_SCROLLBACK_MAX_BYTES, &usize::MAX)?;
+            self.set(sys::OPT_SCROLLBACK_MAX_BYTES, &MOST_HISTORY)?;
             self.set(sys::OPT_SCROLLBACK_MAX_LINES, &history)?;
             self.set(sys::OPT_CONTINUATION_MAX_BYTES, &MOST_UNFINISHED)?;
             self.set(sys::OPT_KITTY_IMAGE_STORAGE_LIMIT, &0_u64)?;
@@ -279,6 +281,16 @@ impl Terminal {
         // and leaves it.
         unsafe { self.get(sys::DATA_MODE, &mut asked) };
         asked.value
+    }
+
+    pub fn size(&self) -> Size {
+        let (mut columns, mut rows) = (0, 0);
+        // SAFETY: The values have the type that the header names, and it does not fail.
+        unsafe {
+            self.get(sys::DATA_COLUMNS, &mut columns);
+            self.get(sys::DATA_ROWS, &mut rows);
+        }
+        Size { columns, rows }
     }
 
     pub fn place(&self) -> Place {
@@ -570,11 +582,29 @@ mod tests {
     }
 
     #[test]
+    fn a_history_of_large_lines_is_shorter() {
+        let size = Size {
+            columns: 200,
+            rows: 20,
+        };
+        let mut terminal = Terminal::new(size, HISTORY).unwrap();
+        let line = format!("e{}", "\u{301}".repeat(20)).repeat(200);
+        for _ in 0..1500 {
+            terminal.write(line.as_bytes());
+            terminal.write(b"\r\n");
+        }
+        let total = terminal.place().total;
+        assert!(total > 100 && total < 1400, "{total}");
+        assert!(terminal.snapshot().unwrap().len() < MOST_HISTORY);
+    }
+
+    #[test]
     fn the_beginning_of_a_snapshot_has_the_screen() {
         let snapshot = filled().snapshot().unwrap();
         let length = screen_length(&snapshot).unwrap();
         assert!(length < snapshot.len(), "{length} of {}", snapshot.len());
         let mut screen = Terminal::restore(&snapshot[..length], HISTORY).unwrap();
+        assert_eq!(screen.size(), SIZE);
         // The answer has the place of the cursor.
         assert_eq!(screen.write(b"\x1b[6n"), b"\x1b[6;1R");
         assert_eq!(filled().write(b"\x1b[6n"), b"\x1b[6;1R");

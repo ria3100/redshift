@@ -80,7 +80,7 @@ pub enum FromScreen {
     Ack(u64),
     /// Whether the host still does its work. Answered with [`ToScreen::Pong`].
     Ping,
-    /// Something from the host could not be read.
+    /// Something from the host could not be read. The screen watches its shells anew.
     Lost,
     /// About the shell with this ID.
     Shell {
@@ -163,6 +163,9 @@ pub enum ToScreen<S = Snapshot> {
         shell: String,
         what: FromShell,
     },
+    /// Something from the screen could not be read. It is to watch its shells anew, as it may have been
+    /// something that is waited for.
+    Lost,
     /// The user stopped the host from elsewhere. Nobody is to start another by themselves; a screen
     /// says [`FromScreen::Bye`] and goes too.
     Stopped,
@@ -197,9 +200,9 @@ pub enum ToShell {
 pub enum FromShell {
     /// To be answered with [`ToShell::Ack`]. The number is higher than all before.
     Display { number: u64, what: Display },
-    /// Answers [`ToShell::Fit`] with this number, whether that could be done or not. If it changed the
-    /// size, [`Display`] tells of that, and that can come later.
-    Fitted(u64),
+    /// Answers [`ToShell::Fit`] with this number. If it changed the size, [`Display`] tells of that,
+    /// and that can come later.
+    Fitted { number: u64, is_done: bool },
 }
 
 /// What a shell shows, one after the other.
@@ -209,7 +212,8 @@ pub enum Display {
     /// A snapshot of [`redshift_vt::Terminal`], in place of all before.
     Whole {
         snapshot: Bytes,
-        /// Else [`ToShell::Watch`] gets it, or it comes once programs are quiet.
+        /// All there is to be had. Else [`ToShell::Watch`] gets it, or it comes once programs are
+        /// quiet.
         has_history: bool,
     },
     /// What programs wrote next.
@@ -511,7 +515,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "16f869c494a4115223130f101786103c15da053fae4eabb0298a7299c7ab1839",
+        "a449955eb088b33ea4eadf784240dcde948f091d53e5a35fc17734a24ac439d5",
     );
 
     /// The declarations in this file, without comments and layout.
