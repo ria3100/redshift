@@ -345,6 +345,13 @@ impl Schedule {
         });
     }
 
+    /// The run in `session` did not begin after all.
+    pub fn take_back(&mut self, cause: Cause, session: &str) {
+        self.owed |= cause == Cause::Time;
+        self.runs
+            .retain(|run| run.session.as_deref() != Some(session));
+    }
+
     /// The time passes without a run.
     pub fn skip(&mut self, why: Why, now: i64) {
         self.owed = false;
@@ -428,6 +435,15 @@ pub struct Schedules {
 impl Schedules {
     pub fn get(&self, id: &str) -> Option<&Schedule> {
         self.all.iter().find(|schedule| schedule.id == id)
+    }
+
+    /// Undoes what was not saved: the schedule is as `before`, or there is none.
+    pub fn put_back(&mut self, id: &str, before: Option<Schedule>) {
+        match (self.get_mut(id), before) {
+            (Some(schedule), Some(before)) => *schedule = before,
+            (_, None) => self.all.retain(|schedule| schedule.id != id),
+            (None, Some(_)) => {}
+        }
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Schedule> {

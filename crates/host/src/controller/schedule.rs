@@ -13,11 +13,12 @@ use redshift_agent::Standing;
 use redshift_core::agent::AgentId;
 use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
+use redshift_core::saving::Failing;
 use redshift_core::schedule::{
     Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
     Trigger, Why, is_only_a_run,
 };
-use redshift_core::store::{Store, Whose};
+use redshift_core::store::{Saved, Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
 use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
@@ -130,6 +131,8 @@ pub(super) struct Sheet {
     /// As it was when the sheet was opened.
     shown: Option<Plan>,
     refused: Option<ScheduleRefused>,
+    /// It closes once the draft is saved.
+    is_saving: bool,
 }
 
 #[derive(Default)]
@@ -258,6 +261,9 @@ impl State {
                     entry.turn(on, now());
                     let _ = self.save_schedules();
                     self.examine(&schedule, None);
+                    if !on {
+                        self.show_once_saved();
+                    }
                 }
             }
             Action::RunSchedule { schedule } if !self.is_busy(&schedule) => {
@@ -306,6 +312,9 @@ impl State {
     pub(super) fn end_left_runs(&mut self) -> bool {
         let mut found = false;
         for schedule in &mut self.scheduling.kept.all {
+            if self.scheduling.begins.contains(&schedule.id) {
+                continue;
+            }
             let Some(id) = schedule.running().and_then(|run| run.session.clone()) else {
                 continue;
             };
@@ -483,7 +492,10 @@ impl State {
             return;
         }
         let obstacle = match (obstacle, examined.bot) {
-            (None, Ok(read)) => self.begin_run(id, cause, &read).err(),
+            (None, Ok(read)) => match self.begin_run(id, cause, &read) {
+                Ok(()) => return,
+                Err(obstacle) => Some(obstacle),
+            },
             (obstacle, _) => obstacle,
         };
         self.note(id, obstacle, Some(cause));
@@ -564,7 +576,7 @@ impl State {
         }
     }
 
-    /// Begins a session for the schedule. That it runs is saved first: after a crash it is not begun
+    /// Begins a session for the schedule once it is saved that it runs: after a crash it is not begun
     /// again.
     fn begin_run(&mut self, id: &str, cause: Cause, read: &Read) -> Result<(), Obstacle> {
         let now = now();
@@ -590,28 +602,50 @@ impl State {
             .workspace
             .add_scheduled(schedule, beginning, now)
             .ok_or(Obstacle::NoProject)?;
-        let before = schedule.clone();
         if let Some(schedule) = self.scheduling.kept.get_mut(id) {
             schedule.begin(cause, &session, now);
         }
+        self.scheduling.begins.insert(id.to_owned());
         let copied = if is_copy {
             self.store
                 .save_bot_files(Whose::Session(&session), read.skill_files())
         } else {
             Ok(())
         };
-        if let Err(error) = copied.and_then(|()| self.save_schedules()) {
-            if let Some(schedule) = self.scheduling.kept.get_mut(id) {
-                *schedule = before;
-            }
-            self.workspace.remove_session(&session);
-            report_error("remove a session", self.store.remove_session(&session));
-            return Err(Obstacle::Unsaved(error.to_string()));
-        }
-        self.save_workspace();
-        self.say_for_schedule(&session, text);
-        self.put_away_read(id);
+        let saved = copied.and_then(|()| self.save_schedules());
+        let id = id.to_owned();
+        self.once_saved(
+            saved,
+            &[Saved::Schedules],
+            Failing::Drop,
+            move |state, saved| {
+                state.scheduling.begins.remove(&id);
+                let obstacle = match saved {
+                    Ok(()) => {
+                        state.save_workspace();
+                        state.say_for_schedule(&session, text);
+                        state.put_away_read(&id);
+                        None
+                    }
+                    Err(error) => {
+                        state.take_run_back(&id, cause, &session);
+                        Some(Obstacle::Unsaved(error.to_string()))
+                    }
+                };
+                state.note(&id, obstacle, Some(cause));
+            },
+        );
         Ok(())
+    }
+
+    fn take_run_back(&mut self, id: &str, cause: Cause, session: &str) {
+        if let Some(schedule) = self.scheduling.kept.get_mut(id) {
+            schedule.take_back(cause, session);
+        }
+        self.remove_session(session);
+        let _ = self.save_schedules();
+        self.save_workspace();
+        self.forget(session);
     }
 
     /// Archives the sessions of earlier runs that the user has read and that left nothing to do.
@@ -771,6 +805,7 @@ impl State {
     pub(super) fn drop_schedules(&mut self, goes: impl Fn(&Schedule) -> bool) {
         if self.scheduling.kept.remove(goes) > 0 {
             let _ = self.save_schedules();
+            self.show_once_saved();
         }
         let kept = &self.scheduling.kept;
         for screen in self.screens.iter_mut() {
@@ -787,9 +822,17 @@ impl State {
     }
 
     fn save_schedule(&mut self, at: ScreenId, draft: ScheduleDraft) {
-        let Some(language) = self.screens.get(at).map(|screen| screen.language) else {
+        let Some(screen) = self.screens.get(at) else {
             return;
         };
+        if screen
+            .schedule_sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.is_saving)
+        {
+            return;
+        }
+        let language = screen.language;
         let kept = i18n::within(language, || {
             if self.is_schedule_as_shown(at) {
                 self.keep_schedule(&draft)
@@ -797,19 +840,54 @@ impl State {
                 Err(tr!("schedules-changed"))
             }
         });
-        let Some(screen) = self.screens.get_mut(at) else {
-            return;
+        let (id, before) = match kept {
+            Ok(kept) => kept,
+            Err(problem) => return self.refuse_schedule(at, &draft.id, problem),
         };
-        match kept {
-            Ok(()) => screen.schedule_sheet = None,
-            Err(problem) => {
-                if let Some(sheet) = &mut screen.schedule_sheet {
-                    sheet.refused = Some(ScheduleRefused {
-                        draft: draft.id,
-                        problem,
-                    });
+        let sheet = self.screens.get_mut(at);
+        let sheet = sheet.and_then(|screen| screen.schedule_sheet.as_mut());
+        let shown = sheet.map(|sheet| {
+            sheet.is_saving = true;
+            sheet.id.clone()
+        });
+        let saved = self.save_schedules();
+        self.once_saved(
+            saved,
+            &[Saved::Schedules],
+            Failing::Drop,
+            move |state, saved| {
+                let screen = state.screens.get_mut(at);
+                let sheet = screen.map(|screen| &mut screen.schedule_sheet);
+                // Another one may be open by now.
+                let sheet =
+                    sheet.filter(|sheet| sheet.as_ref().map(|sheet| &sheet.id) == shown.as_ref());
+                match saved {
+                    Ok(()) => {
+                        if let Some(sheet) = sheet {
+                            *sheet = None;
+                        }
+                        state.examine(&id, None);
+                    }
+                    Err(error) => {
+                        if let Some(Some(sheet)) = sheet {
+                            sheet.is_saving = false;
+                            state.refuse_schedule(at, &draft.id, error.to_string());
+                        }
+                        state.scheduling.kept.put_back(&id, before);
+                        let _ = state.save_schedules();
+                    }
                 }
-            }
+            },
+        );
+    }
+
+    fn refuse_schedule(&mut self, at: ScreenId, draft: &str, problem: String) {
+        let screen = self.screens.get_mut(at);
+        if let Some(sheet) = screen.and_then(|screen| screen.schedule_sheet.as_mut()) {
+            sheet.refused = Some(ScheduleRefused {
+                draft: draft.to_owned(),
+                problem,
+            });
         }
     }
 
@@ -823,7 +901,11 @@ impl State {
         })
     }
 
-    fn keep_schedule(&mut self, draft: &ScheduleDraft) -> Result<(), String> {
+    /// Returns which schedule it is, and what it was before.
+    fn keep_schedule(
+        &mut self,
+        draft: &ScheduleDraft,
+    ) -> Result<(String, Option<Schedule>), String> {
         let trigger = trigger_of(&draft.trigger).filter(Trigger::is_valid);
         let agent = AgentId::from(draft.agent.clone());
         let project = self.workspace.project(&draft.project);
@@ -859,24 +941,18 @@ impl State {
             effort: draft.effort.clone(),
             mode,
         };
-        let before = self.scheduling.kept.clone();
-        let id = if let Some(id) = &draft.schedule {
+        if let Some(id) = &draft.schedule {
             let gone = || tr!("schedules-gone");
             let schedule = self.scheduling.kept.get_mut(id).ok_or_else(gone)?;
+            let before = schedule.clone();
             schedule.change(plan, now());
-            id.clone()
+            Ok((id.clone(), Some(before)))
         } else {
             let schedule = Schedule::new(plan, now());
             let id = schedule.id.clone();
             self.scheduling.kept.all.push(schedule);
-            id
-        };
-        if let Err(error) = self.save_schedules() {
-            self.scheduling.kept = before;
-            return Err(error.to_string());
+            Ok((id, None))
         }
-        self.examine(&id, None);
-        Ok(())
     }
 
     /// Shows all schedules beside the rail, or those of a bot.
@@ -916,6 +992,7 @@ impl State {
                 .and_then(|id| Some(self.scheduling.kept.get(id)?.plan.clone())),
             schedule,
             refused: None,
+            is_saving: false,
         });
         if screen.place != SidebarPlace::Schedules {
             self.show_schedules(at, None);

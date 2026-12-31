@@ -49,3 +49,4 @@ errand-from-project = Project
 errand-agree-message = This bot of { $project } can then be asked by the agent in this session. It will follow these files:
 errand-agree-again-message = This bot of { $project } has changed since you agreed to it. It will follow these files:
 errand-agree-button = Agree and Send
+errand-unsaved = The reports could not be saved: { $reason }

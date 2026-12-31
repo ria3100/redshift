@@ -482,6 +482,7 @@ pub(crate) fn chat(
             .zip(live)
             .and_then(|(session, live)| unfinished(session, live)),
         asks_to_go_on: live.is_some_and(Live::asks_to_go_on),
+        unsaved: None,
     }
 }
 

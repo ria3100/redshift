@@ -366,9 +366,10 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
             }
         }
         (Some(_), Heard::Message(FromScreen::Leave)) => {
-            controller::save_drafts();
-            send(guest, ToScreen::Parted);
-            leave(guest);
+            controller::once_drafts_saved(move || {
+                send(guest, ToScreen::Parted);
+                leave(guest);
+            });
         }
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.

@@ -4,6 +4,8 @@
 
 host-reconnecting = つなぎ直しています。入力は続けられます
 host-silent = 応答を待っています。入力は続けられます
+host-unsaved-full = 変更を保存できません。ディスクの空きを確認してください
+host-unsaved = 変更を保存できません。再試行しています
 host-silent-title = Redshift が応答していません
 host-silent-message = エージェントを動かす部分から応答がありません。待つと元に戻ることがあります。止めると、作業中のエージェントと実行中のコマンドが中断されます。会話は残りますが、最後の部分が失われることがあります。
 host-silent-shared = ほかのマシンからの接続も切れます。

@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::channel;
 
 use redshift_os::files::{Opening as _, make_folders};
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -19,7 +21,8 @@ use crate::draft::Drafts;
 use crate::errand::{Given, Record, Talk};
 use crate::id::is_valid_id;
 use crate::launched::{Keeper, Launched, LaunchedGroup, Login};
-use crate::rewind::Rewind;
+use crate::rewind::{Rewind, Stage};
+use crate::saving::{Change, Failing, Heard, Line, Pending, Told, remove_folder};
 use crate::schedule::Schedules;
 use crate::settings::Settings;
 use crate::timeline::Item;
@@ -83,106 +86,244 @@ struct Versioned<T> {
     data: T,
 }
 
+/// A file that can be waited for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved<'a> {
+    Workspace,
+    Agents,
+    Schedules,
+    Settings,
+    Items(&'a str),
+    Errand { session: &'a str, id: &'a str },
+    Drafts(&'a str),
+    Rewind(&'a str),
+}
+
+/// What is saved. With [`Store::in_line`] what saves returns at once, and a thread does it; what is
+/// read is what was saved last all the same.
 #[derive(Debug, Clone)]
 pub struct Store {
     root: PathBuf,
-}
-
-/// Also if it is gone already.
-fn remove(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    line: Option<Arc<Line>>,
 }
 
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            line: None,
+        }
+    }
+
+    /// `heard` hears when a file begins or ceases to be left unsaved, as it cannot be written. After
+    /// it begins, nothing is saved until [`Store::go_on`].
+    pub fn in_line(root: impl Into<PathBuf>, heard: Heard) -> io::Result<Self> {
+        Ok(Self {
+            root: root.into(),
+            line: Some(Arc::new(Line::begin(heard)?)),
+        })
+    }
+
+    /// Tells once `files` are as they were saved last, or that they cannot be.
+    pub fn once_saved(&self, files: &[Saved<'_>], failing: Failing, told: Told) {
+        let paths: io::Result<Vec<PathBuf>> =
+            files.iter().map(|file| self.path_of(*file)).collect();
+        match (paths, &self.line) {
+            (Err(error), _) => told(Err(error)),
+            (Ok(_), None) => told(Ok(())),
+            (Ok(paths), Some(line)) => line.once_saved(&paths, failing, told),
+        }
+    }
+
+    /// Waits until it is as it was saved last. Not for the main thread.
+    pub fn wait_for(&self, file: Saved<'_>, failing: Failing) -> io::Result<()> {
+        let (tell, told) = channel();
+        let tell = move |result| drop(tell.send(result));
+        self.once_saved(&[file], failing, Box::new(tell));
+        told.recv().map_err(io::Error::other)?
+    }
+
+    /// Whether what saves is done when it returns.
+    pub fn is_direct(&self) -> bool {
+        self.line.is_none()
+    }
+
+    /// Whether it is left unsaved, as it cannot be written.
+    pub fn is_unsaved(&self, file: Saved<'_>) -> bool {
+        let path = self.path_of(file).ok();
+        let both = self.line.as_ref().zip(path);
+        both.is_some_and(|(line, path)| line.is_aside(&path))
+    }
+
+    /// Goes on after it was heard that something is left unsaved. The workspace that was saved last
+    /// takes the place of those that still wait.
+    pub fn go_on(&self) {
+        if let Some(line) = &self.line {
+            line.go_on(&self.root.join(WORKSPACE_FILE));
+        }
+    }
+
+    /// Waits until all is saved. What saves later does so at once.
+    pub fn end(&self) {
+        if let Some(line) = &self.line {
+            line.end();
+        }
+    }
+
+    fn path_of(&self, file: Saved<'_>) -> io::Result<PathBuf> {
+        Ok(match file {
+            Saved::Workspace => self.root.join(WORKSPACE_FILE),
+            Saved::Agents => self.root.join(AGENTS_FILE),
+            Saved::Schedules => self.root.join(SCHEDULES_FILE),
+            Saved::Settings => self.root.join(SETTINGS_FILE),
+            Saved::Items(session) => self.session_file(session, "json")?,
+            Saved::Errand { session, id } => self.file_of(Whose::Errand { session, id }, "json")?,
+            Saved::Drafts(session) => self.session_file(session, DRAFT)?,
+            Saved::Rewind(session) => self.session_file(session, "rewind")?,
+        })
+    }
+
+    fn make(&self, change: Change) -> io::Result<()> {
+        self.make_after(&[], change)
+    }
+
+    /// Not while one of `files` cannot be written: a crash would then lose what is in neither.
+    fn make_after(&self, files: &[Saved<'_>], change: Change) -> io::Result<()> {
+        match &self.line {
+            Some(line) => {
+                let files: io::Result<_> = files.iter().map(|file| self.path_of(*file)).collect();
+                line.put(change, files?)
+            }
+            None => change.make(),
+        }
+    }
+
+    fn remove(&self, path: PathBuf) -> io::Result<()> {
+        self.make(removal(path))
+    }
+
+    fn write<T: Serialize>(&self, path: PathBuf, data: &T) -> io::Result<()> {
+        self.write_as(VERSION, path, data)
+    }
+
+    fn write_as<T: Serialize>(&self, version: u32, path: PathBuf, data: &T) -> io::Result<()> {
+        self.make(writing(version, path, data)?)
+    }
+
+    /// `None` when there is no such file, and an error inside when it is not what was saved.
+    fn read_as<T: DeserializeOwned>(
+        &self,
+        version: u32,
+        path: &Path,
+    ) -> io::Result<Option<Result<T, String>>> {
+        let pending = self.line.as_ref().and_then(|line| line.pending(path));
+        let bytes = match pending {
+            Some(Pending::Bytes(bytes)) => bytes.to_vec(),
+            Some(Pending::Removed) => return Ok(None),
+            None => match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            },
+        };
+        Ok(Some(match serde_json::from_slice::<Versioned<T>>(&bytes) {
+            Ok(file) if file.version == version => Ok(file.data),
+            Ok(file) => Err(format!("unknown version {}", file.version)),
+            Err(error) => Err(error.to_string()),
+        }))
+    }
+
+    fn read<T: DeserializeOwned>(&self, path: &Path) -> io::Result<Option<T>> {
+        or_aside(path, self.read_as(VERSION, path)?)
+    }
+
+    /// A file with a conversation, or part of one.
+    fn conversation(&self, path: &Path) -> io::Result<Option<Result<Value, String>>> {
+        self.read_as(CONVERSATION_VERSION, path)
     }
 
     /// `None` when nothing was saved. A file that cannot be read is renamed, so that saving does
     /// not overwrite it.
     pub fn load_workspace(&self) -> io::Result<Option<Workspace>> {
-        read(&self.root.join(WORKSPACE_FILE))
+        self.read(&self.root.join(WORKSPACE_FILE))
     }
 
     pub fn save_workspace(&self, workspace: &Workspace) -> io::Result<()> {
-        write(&self.root.join(WORKSPACE_FILE), workspace)
+        self.write(self.root.join(WORKSPACE_FILE), workspace)
     }
 
     /// The agent processes that ran when this was last saved.
     pub fn load_agents(&self) -> io::Result<Option<Vec<Launched>>> {
-        read(&self.root.join(AGENTS_FILE))
+        self.read(&self.root.join(AGENTS_FILE))
     }
 
     pub fn save_agents(&self, agents: &[Launched]) -> io::Result<()> {
-        write(&self.root.join(AGENTS_FILE), &agents)
+        self.write(self.root.join(AGENTS_FILE), &agents)
     }
 
     /// The processes of operations that ran when this was last saved.
     pub fn load_operations(&self) -> io::Result<Option<Vec<LaunchedGroup>>> {
-        read(&self.root.join(OPERATIONS_FILE))
+        self.read(&self.root.join(OPERATIONS_FILE))
     }
 
     pub fn save_operations(&self, groups: &[LaunchedGroup]) -> io::Result<()> {
-        write(&self.root.join(OPERATIONS_FILE), &groups)
+        self.write(self.root.join(OPERATIONS_FILE), &groups)
     }
 
     /// The login in which the user stopped the host, unless it started again since.
     pub fn load_rest(&self) -> io::Result<Option<Login>> {
-        read(&self.root.join(REST_FILE))
+        self.read(&self.root.join(REST_FILE))
     }
 
     pub fn save_rest(&self, login: &Login) -> io::Result<()> {
-        write(&self.root.join(REST_FILE), login)
+        self.write(self.root.join(REST_FILE), login)
     }
 
     pub fn remove_rest(&self) -> io::Result<()> {
-        remove(&self.root.join(REST_FILE))
+        self.remove(self.root.join(REST_FILE))
     }
 
     /// `None` if the user does not want one.
     pub fn load_keeper(&self) -> io::Result<Option<Keeper>> {
-        read(&self.root.join(KEEPER_FILE))
+        self.read(&self.root.join(KEEPER_FILE))
     }
 
     pub fn save_keeper(&self, keeper: &Keeper) -> io::Result<()> {
-        write(&self.root.join(KEEPER_FILE), keeper)
+        self.write(self.root.join(KEEPER_FILE), keeper)
     }
 
     pub fn remove_keeper(&self) -> io::Result<()> {
-        remove(&self.root.join(KEEPER_FILE))
+        self.remove(self.root.join(KEEPER_FILE))
     }
 
     pub fn load_settings(&self) -> io::Result<Option<Settings>> {
-        read(&self.root.join(SETTINGS_FILE))
+        self.read(&self.root.join(SETTINGS_FILE))
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
-        write(&self.root.join(SETTINGS_FILE), settings)
+        self.write(self.root.join(SETTINGS_FILE), settings)
     }
 
     /// What agents last told that can be chosen.
     pub fn load_offers(&self) -> io::Result<Option<HashMap<AgentId, Offers>>> {
-        read(&self.root.join(OFFERS_FILE))
+        self.read(&self.root.join(OFFERS_FILE))
     }
 
     pub fn save_offers(&self, offers: &HashMap<AgentId, Offers>) -> io::Result<()> {
-        write(&self.root.join(OFFERS_FILE), offers)
+        self.write(self.root.join(OFFERS_FILE), offers)
     }
 
     pub fn load_schedules(&self) -> io::Result<Option<Schedules>> {
-        read(&self.root.join(SCHEDULES_FILE))
+        self.read(&self.root.join(SCHEDULES_FILE))
     }
 
     pub fn save_schedules(&self, schedules: &Schedules) -> io::Result<()> {
-        write(&self.root.join(SCHEDULES_FILE), schedules)
+        self.write(self.root.join(SCHEDULES_FILE), schedules)
     }
 
     pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {
         let path = self.session_file(session, "json")?;
-        let read = conversation(&path)?;
+        let read = self.conversation(&path)?;
         or_aside(
             &path,
             read.map(|data| serde_json::from_value(data?).map(items).map_err(text)),
@@ -191,14 +332,14 @@ impl Store {
 
     pub fn save_items(&self, session: &str, items: &[Item]) -> io::Result<()> {
         let path = self.session_file(session, "json")?;
-        write_as(CONVERSATION_VERSION, &path, &items)
+        self.write_as(CONVERSATION_VERSION, path, &items)
     }
 
     /// What undoes that the session started over. A file that cannot be read stays, so that the
     /// next launch does not take it for none.
     pub fn load_rewind(&self, session: &str) -> io::Result<Option<Rewind>> {
         let path = self.session_file(session, "rewind")?;
-        conversation(&path)?
+        self.conversation(&path)?
             .map(|data| {
                 let mut rewind = data?;
                 let saved = serde_json::from_value(rewind["items"].take()).map_err(text)?;
@@ -216,54 +357,59 @@ impl Store {
 
     pub fn save_rewind(&self, session: &str, rewind: &Rewind) -> io::Result<()> {
         let path = self.session_file(session, "rewind")?;
-        write_as(CONVERSATION_VERSION, &path, rewind)
+        let change = writing(CONVERSATION_VERSION, path, rewind)?;
+        let after = [Saved::Items(session), Saved::Workspace];
+        let is_done = rewind.stage == Stage::Done;
+        self.make_after(if is_done { &after } else { &[] }, change)
     }
 
     pub fn remove_rewind(&self, session: &str) -> io::Result<()> {
-        let path = self.session_file(session, "rewind")?;
-        remove_file(&path)
+        let removal = removal(self.session_file(session, "rewind")?);
+        self.make_after(&[Saved::Items(session), Saved::Workspace], removal)
     }
 
     /// What is being written in the session.
     pub fn load_drafts(&self, session: &str) -> io::Result<Option<Drafts>> {
-        read(&self.session_file(session, DRAFT)?)
+        self.read(&self.session_file(session, DRAFT)?)
     }
 
+    /// What was sent goes from it only once it is in the conversation or the queue.
     pub fn save_drafts(&self, session: &str, drafts: &Drafts) -> io::Result<()> {
         let path = self.session_file(session, DRAFT)?;
-        if drafts.is_empty() {
-            remove_file(&path)
+        let change = if drafts.is_empty() {
+            removal(path)
         } else {
-            write(&path, drafts)
-        }
+            writing(VERSION, path, drafts)?
+        };
+        self.make_after(&[Saved::Items(session), Saved::Workspace], change)
     }
 
     /// Keeps what came of the tool call `id`.
     pub fn add_detail(&self, of: Whose<'_>, id: &str, detail: &Detail) -> io::Result<()> {
-        let path = self.made_for(of, "details")?;
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .private()
-            .open(path)?;
-        if file.metadata()?.len() > MAX_DETAILS {
-            return Ok(());
-        }
         let mut line = serde_json::to_vec(&DetailLine {
             id: id.to_owned(),
             detail,
         })?;
         line.push(b'\n');
-        file.write_all(&line)
+        self.make(Change::Append {
+            path: self.file_of(of, "details")?,
+            line: line.into(),
+            most: MAX_DETAILS,
+        })
     }
 
-    /// What came of the tool calls `ids`, as far as it was kept.
+    /// What came of the tool calls `ids`, as far as it was kept. Not for the main thread: it waits
+    /// for what is still to be saved of them.
     pub fn load_details(
         &self,
         of: Whose<'_>,
         ids: &HashSet<String>,
     ) -> io::Result<HashMap<String, Detail>> {
-        let file = match std::fs::File::open(self.file_of(of, "details")?) {
+        let path = self.file_of(of, "details")?;
+        if let Some(line) = &self.line {
+            line.wait_for(&path);
+        }
+        let file = match std::fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
             Err(error) => return Err(error),
@@ -296,12 +442,12 @@ impl Store {
             items: &record.items,
             talk: record.talk.as_ref(),
         };
-        write_as(CONVERSATION_VERSION, &path, &saved)
+        self.write_as(CONVERSATION_VERSION, path, &saved)
     }
 
     pub fn load_errand(&self, session: &str, id: &str) -> io::Result<Option<Record>> {
         let path = self.file_of(Whose::Errand { session, id }, "json")?;
-        let read = conversation(&path)?.map(|data| {
+        let read = self.conversation(&path)?.map(|data| {
             let saved: SavedErrand<String, Given, Vec<Value>, Talk> =
                 serde_json::from_value(data?).map_err(text)?;
             Ok(Record {
@@ -316,34 +462,25 @@ impl Store {
 
     /// Removes the errands that no conversation has any more.
     pub fn keep_errands(&self, session: &str, used: &HashSet<&str>) -> io::Result<()> {
-        let entries = match std::fs::read_dir(self.session_file(session, ERRANDS)?) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            entries => entries?,
+        let change = Change::KeepIds {
+            folder: self.session_file(session, ERRANDS)?,
+            used: used.iter().map(|id| (*id).to_owned()).collect(),
         };
-        for entry in entries {
-            let path = entry?.path();
-            let name = path.file_name().and_then(|name| name.to_str());
-            let id = name.and_then(|name| name.split('.').next());
-            if id.is_some_and(|id| used.contains(id)) {
-                continue;
-            }
-            if path.is_dir() {
-                remove_dir(&path)?;
-            } else {
-                remove_file(&path)?;
-            }
-        }
-        Ok(())
+        self.make_after(&[Saved::Items(session), Saved::Rewind(session)], change)
     }
 
     pub fn remove_session(&self, session: &str) -> io::Result<()> {
-        for extension in ["json", "log", "details", "rewind", DRAFT] {
-            remove_file(&self.session_file(session, extension)?)?;
-        }
-        for extension in ["files", "bot", ERRANDS] {
-            remove_dir(&self.session_file(session, extension)?)?;
-        }
-        Ok(())
+        let all = |extensions: &[&str]| -> io::Result<Vec<PathBuf>> {
+            let paths = extensions.iter();
+            paths
+                .map(|extension| self.session_file(session, extension))
+                .collect()
+        };
+        let change = Change::Remove {
+            files: all(&["json", "log", "details", "rewind", DRAFT])?,
+            folders: all(&["files", "bot", ERRANDS])?,
+        };
+        self.make_after(&[Saved::Workspace], change)
     }
 
     /// Where the copy of the project's bot that works in it is. It may not exist.
@@ -354,7 +491,7 @@ impl Store {
     /// Replaces that copy; the paths are relative to it. The files cannot be written afterwards.
     pub fn save_bot_files(&self, of: Whose<'_>, files: &[(String, String)]) -> io::Result<()> {
         let folder = self.bot_folder(of)?;
-        remove_dir(&folder)?;
+        remove_folder(&folder)?;
         for (path, text) in files {
             let path = folder.join(path);
             if let Some(parent) = path.parent() {
@@ -380,17 +517,17 @@ impl Store {
 
     /// Removes the images of messages that were never sent.
     pub fn keep_files(&self, session: &str, used: &HashSet<PathBuf>) -> io::Result<()> {
-        let entries = match std::fs::read_dir(self.session_file(session, "files")?) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            entries => entries?,
+        let change = Change::KeepFiles {
+            folder: self.session_file(session, "files")?,
+            used: used.clone(),
         };
-        for entry in entries {
-            let path = entry?.path();
-            if !used.contains(&path) {
-                std::fs::remove_file(path)?;
-            }
-        }
-        Ok(())
+        let after = [
+            Saved::Workspace,
+            Saved::Items(session),
+            Saved::Rewind(session),
+            Saved::Drafts(session),
+        ];
+        self.make_after(&after, change)
     }
 
     fn file_of(&self, of: Whose<'_>, extension: &str) -> io::Result<PathBuf> {
@@ -429,35 +566,16 @@ impl Store {
     }
 }
 
-fn remove_file(path: &Path) -> io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+fn removal(path: PathBuf) -> Change {
+    Change::Remove {
+        files: vec![path],
+        folders: Vec::new(),
     }
 }
 
-fn remove_dir(path: &Path) -> io::Result<()> {
-    match std::fs::remove_dir_all(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
-}
-
-/// `None` when there is no such file, and an error inside when it is not what was saved.
-fn read_as<T: DeserializeOwned>(
-    version: u32,
-    path: &Path,
-) -> io::Result<Option<Result<T, String>>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    Ok(Some(match serde_json::from_slice::<Versioned<T>>(&bytes) {
-        Ok(file) if file.version == version => Ok(file.data),
-        Ok(file) => Err(format!("unknown version {}", file.version)),
-        Err(error) => Err(error.to_string()),
-    }))
+fn writing<T: Serialize>(version: u32, path: PathBuf, data: &T) -> io::Result<Change> {
+    let bytes = serde_json::to_vec(&Versioned { version, data })?.into();
+    Ok(Change::Write { path, bytes })
 }
 
 /// Each by itself, so that one that cannot be read does not take the others with it.
@@ -472,15 +590,6 @@ fn items(saved: Vec<Value>) -> Vec<Item> {
 
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
-}
-
-fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    or_aside(path, read_as(VERSION, path)?)
-}
-
-/// A file with a conversation, or part of one.
-fn conversation(path: &Path) -> io::Result<Option<Result<Value, String>>> {
-    read_as(CONVERSATION_VERSION, path)
 }
 
 fn set_aside(path: &Path) -> io::Result<PathBuf> {
@@ -502,35 +611,13 @@ fn or_aside<T>(path: &Path, parsed: Option<Result<T, String>>) -> io::Result<Opt
     }
 }
 
-/// Writes a new file and renames it, so a crash keeps the old contents.
-fn write<T: Serialize>(path: &Path, data: &T) -> io::Result<()> {
-    write_as(VERSION, path, data)
-}
-
-fn write_as<T: Serialize>(version: u32, path: &Path, data: &T) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        make_folders(dir)?;
-    }
-    let json = serde_json::to_vec(&Versioned { version, data })?;
-    let temporary = path.with_extension("tmp");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .private()
-        .open(&temporary)?;
-    file.write_all(&json)?;
-    file.sync_all()?;
-    std::fs::rename(&temporary, path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::delegation::Delegation;
     use crate::detail::Excerpt;
     use crate::id::new_id;
-    use crate::rewind::{Halfway, Stage, Talk};
+    use crate::rewind::{Halfway, Talk};
     use crate::settings::{Choice, Notifications};
     use crate::timeline::Reason;
     use crate::workspace::Mode;
@@ -582,6 +669,27 @@ mod tests {
         assert_eq!(store.load_items("a").unwrap(), None);
         assert_eq!(store.load_rewind("a").unwrap(), None);
         std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn what_waits_in_line_is_read_as_saved() {
+        let root = store().root;
+        let line = Store::in_line(&root, Box::new(|_| {})).unwrap();
+        let items = [Item::user("hi")];
+        for number in 0..20 {
+            line.save_items(&format!("s{number}"), &items).unwrap();
+        }
+        assert_eq!(line.load_items("s19").unwrap().as_deref(), Some(&items[..]));
+        line.save_items("a", &items).unwrap();
+        line.remove_session("a").unwrap();
+        assert_eq!(line.load_items("a").unwrap(), None);
+        let saved = line.wait_for(Saved::Items("s19"), Failing::Tell);
+        saved.unwrap();
+        let direct = Store::new(&root);
+        assert!(direct.load_items("s19").unwrap().is_some());
+        line.end();
+        assert_eq!(direct.load_items("a").unwrap(), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

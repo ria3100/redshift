@@ -4,6 +4,8 @@
 
 host-reconnecting = Reconnecting… You can keep writing.
 host-silent = Waiting for a response… You can keep writing.
+host-unsaved-full = Changes can’t be saved. Check the free space on your disk.
+host-unsaved = Changes can’t be saved. Trying again.
 host-silent-title = Redshift is not responding
 host-silent-message = The part of Redshift that runs the agents does not answer. It may recover if you wait. Stopping it interrupts agents at work and running commands. The conversations are kept, but the last part may be lost.
 host-silent-shared = Connections from other machines are lost too.

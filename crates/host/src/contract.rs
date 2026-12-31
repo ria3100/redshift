@@ -1017,6 +1017,8 @@ contract! {
         departure: Option<DepartureItem>,
         /// A message reaches the agent also while an approval waits; else once its turn is over.
         hears_while_asking: bool,
+        /// That changes cannot be saved, also of other sessions.
+        unsaved: Option<String>,
     }
 
     struct DepartureItem {

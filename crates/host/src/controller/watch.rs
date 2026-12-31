@@ -118,6 +118,9 @@ impl State {
                 self.watching.views.remove(&session);
                 self.watching.rounds.hurry(&session);
                 self.look_next();
+                if !on {
+                    self.show_once_saved();
+                }
             }
             Action::ResumeWatch { session } => {
                 if let Some(watch) = self.watch_mut(&session) {
@@ -136,6 +139,9 @@ impl State {
             Action::SetAutoPush { session, on } => {
                 if let Some(watch) = self.watch_mut(&session) {
                     watch.auto_push = on;
+                }
+                if !on {
+                    self.show_once_saved();
                 }
             }
             Action::DeclineWatch { session } => {

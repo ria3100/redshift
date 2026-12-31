@@ -18,7 +18,7 @@ use crate::id::new_id;
 use crate::limit::{Limit, Stage};
 use crate::lost::Lost;
 use crate::operation::Operation;
-use crate::queue::Queue;
+use crate::queue::{Queue, Saying};
 use crate::rewind::{Cut, Halfway};
 use crate::settings::Defaults;
 use crate::watch::{News, Watch};
@@ -261,6 +261,9 @@ pub struct Session {
     /// Sent one by one, each when the turn before it is done.
     #[serde(default, skip_serializing_if = "Queue::is_empty")]
     pub queue: Queue,
+    /// The last of them, until the conversation has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saying: Option<Saying>,
     /// Stays after its pull request is merged or closed, until the user begins another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
@@ -438,6 +441,7 @@ impl Session {
             kept_after: None,
             comments: Vec::new(),
             queue: Queue::default(),
+            saying: None,
             watch: None,
             watch_answered: None,
             limit: None,

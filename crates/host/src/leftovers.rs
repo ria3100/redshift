@@ -14,7 +14,8 @@ use redshift_core::launched::{
     Found, FoundGroup, Identity, Known, Launched, LaunchedGroup, Verdict,
 };
 use redshift_core::operation::{Step, Stop};
-use redshift_core::store::Store;
+use redshift_core::saving::Failing;
+use redshift_core::store::{Saved, Store};
 use redshift_os::group::{Member, Pack, Signal, below, exists, tell};
 use redshift_os::on_main;
 use redshift_os::process::{in_group, info, program};
@@ -182,13 +183,19 @@ pub(crate) struct Kept {
     pid: i32,
 }
 
-/// To be called before the agent hears anything: without a message it ends with the app.
+/// To be called before the agent hears anything: without a message it ends with the app. Waits until
+/// that is saved, so it is not for the main thread.
 pub(crate) fn keep(session: &str, pid: u32) -> Option<Kept> {
     let kept = Kept {
         session: session.to_owned(),
         pid: i32::try_from(pid).ok()?,
     };
     kept.update();
+    let store = lock().store.clone();
+    if let Some(store) = store {
+        // A failure is told where it is saved.
+        let _ = store.wait_for(Saved::Agents, Failing::Tell);
+    }
     Some(kept)
 }
 

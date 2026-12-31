@@ -321,7 +321,7 @@ mod tests {
             let (mut state, data) = working();
             state.stop("a");
             if crashes {
-                state.save();
+                state.save_at_last();
                 state.workspace = state.store.load_workspace().unwrap().unwrap();
                 state.lives.clear();
                 state.find_cut_off();

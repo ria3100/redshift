@@ -193,6 +193,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   approval, and off until it was in view for 0.6 s.
 - **Whether to use Workers** is a menu of three with a line under each: "No Workers", "Workers when useful", "Always
   Workers". It is off while anything works, and says why. Agents that cannot have Workers have no such menu.
+- While changes cannot be saved, a line over the composer of every session says so, with what the user can do if the disk is
+  full. It goes by itself.
 - When the agent and its Workers went back and forth many times, a line over the composer asks whether to go on, with "Stop
   Here" and "Continue". The Session menu has "Stop Worker" and "Continue with Workers".
 - When the row below does not fit, the names of the place, the approval mode and the choice about Workers go (VoiceOver still reads them) and a branch is cut in

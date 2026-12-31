@@ -30,6 +30,7 @@ pub(crate) mod operation;
 pub mod question;
 mod removal;
 pub(crate) mod rewind;
+mod saving;
 pub(crate) mod schedule;
 pub mod screen;
 mod show;
@@ -59,15 +60,16 @@ use redshift_core::draft::{Drafts, Waiting};
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
 use redshift_core::limit::Limit;
-use redshift_core::queue::Queued;
-use redshift_core::rewind::{Halfway, Origin, Rewind};
+use redshift_core::queue::{Queued, Saying};
+use redshift_core::rewind::{Halfway, Moment, Origin, Rewind};
+use redshift_core::saving::Failing;
 use redshift_core::spent::Tally;
-use redshift_core::store::{Store, Whose};
+use redshift_core::store::{Saved, Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{AppEnd, Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, Comment, Look, Mode, Outcome, Place, Project, Reuse, Session, Tint, Worker,
+    Activity, AtWork, Comment, Look, Mode, Outcome, Place, Project, Reuse, Session, Tint, Worker,
     Workspace, Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
@@ -79,7 +81,7 @@ use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
 pub use self::departure::{depart, user_acted, work};
 use self::draft::Drafting;
-pub use self::draft::{give_back, save_drafts, send, write};
+pub use self::draft::{give_back, once_drafts_saved, send, write};
 use self::errand::Errands;
 use self::github::Github;
 use self::notices::Notices;
@@ -87,6 +89,7 @@ use self::operation::Operations;
 use self::question::About;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
+use self::saving::Saving;
 use self::schedule::Scheduling;
 use self::screen::{Earlier, Row, Screen, ScreenId, Screens};
 pub use self::show::{add_screen, close_screen, lost, open_screen, part_screen, shown};
@@ -152,6 +155,16 @@ pub(crate) struct Live {
     resumes_worker: bool,
     /// Messages for the agent once that is done.
     waiting: Vec<Message>,
+    /// The folder is ready. The agent hears them once it is on record that it did.
+    begins: bool,
+    /// What it hears of its errands with them.
+    reports: errand::Reports,
+    /// Said while the agent works, together with such reports, once those are on record.
+    telling: Option<Vec<Message>>,
+    /// What went on, and what was said from the queue, when that was last so. A conversation that
+    /// cannot be saved still lacks it.
+    noted: Option<AtWork>,
+    said_last: Option<Saying>,
     /// Messages of a turn that ended before the agent heard them; they go with the next one.
     unheard: Vec<Message>,
     /// The position of the first thing that the agent was told in the turn.
@@ -235,6 +248,11 @@ impl Message {
             text: parts.join("\n\n"),
             images: images.into_iter().map(|image| image.path.clone()).collect(),
         }
+    }
+
+    /// Whether what the agent does not know of its errands goes with it.
+    fn takes_reports(&self) -> bool {
+        matches!(self.from, From::User | From::Resume)
     }
 
     fn prompt(&self) -> std::io::Result<Prompt> {
@@ -327,6 +345,7 @@ struct State {
     awake: Awake,
     departing: Option<departure::Departing>,
     screens: Screens,
+    saving: Saving,
     /// Carried out once the state is not borrowed any more.
     for_screens: VecDeque<(ScreenId, ToScreen)>,
 }
@@ -381,7 +400,7 @@ fn is_only_for_this_mac(action: &Action) -> bool {
 pub fn load(carry_out: CarryOut) {
     CARRY_OUT.set(Some(carry_out));
     let mut problem = None;
-    let store = crate::profile::store();
+    let store = saving::store();
     leftovers::begin(store.clone(), |unclear| operation::tell_unclear(&unclear));
     let home = Home::Own(crate::profile::bots());
     let saved = report_error("read the workspace", store.load_workspace());
@@ -408,6 +427,11 @@ pub fn load(carry_out: CarryOut) {
         }
         if let Some(halfway) = Halfway::found(&rewind) {
             session.stop_halfway(halfway);
+        }
+        if let Some(saying) = session.saying.take() {
+            let items = report_error("read a conversation", store.load_items(&session.id));
+            let items = items.flatten().unwrap_or_default();
+            session.queue.restore(saying, &items);
         }
         if let Some(watch) = &mut session.watch {
             watch.restore();
@@ -604,8 +628,7 @@ pub fn shut_down() {
             }
         }
         state.withdraw_notifications();
-        state.save();
-        state.save_all_drafts();
+        state.save_at_last();
     });
     // Dropped while it is not borrowed. That ends the agents.
     drop(STATE.take());
@@ -751,6 +774,7 @@ impl State {
             scheduling,
             awake: Awake::default(),
             departing: None,
+            saving: Saving::default(),
             for_screens: VecDeque::new(),
         }
     }
@@ -1140,11 +1164,15 @@ impl State {
         if !self.agent_of(session).is_some_and(can) {
             return;
         }
-        if let Some(entry) = self.workspace.session_mut(session) {
-            entry.mode = mode;
-        }
+        let Some(entry) = self.workspace.session_mut(session) else {
+            return;
+        };
+        let is_narrower = mode < std::mem::replace(&mut entry.mode, mode);
         self.tell_agent(session, None, |agent| agent.set_mode(mode));
         self.tighten_errand(session);
+        if is_narrower {
+            self.show_once_saved();
+        }
     }
 
     /// `None` if this version does not know it.
@@ -1353,6 +1381,8 @@ impl State {
         self.lives.remove(session);
         self.drafts.forget(session);
         self.operations.forget(session);
+        // First, so that a crash leaves no session without its data.
+        self.save_workspace();
         report_error("remove a conversation", self.store.remove_session(session));
     }
 
@@ -1725,6 +1755,19 @@ impl State {
     }
 
     fn say_queued(&mut self, session: &str, message: Queued, denies: &[String]) {
+        self.open(session);
+        if let (Some(live), Some(entry)) = (
+            self.lives.get_mut(session),
+            self.workspace.session_mut(session),
+        ) {
+            live.said_last = None;
+            entry.saying = Some(Saying {
+                message: message.clone(),
+                at: live.exchange.timeline.items().len(),
+            });
+        }
+        // If the host ends in between, the next one finds out whether it was said.
+        self.save_workspace();
         let Queued {
             text,
             mentions,
@@ -1732,6 +1775,11 @@ impl State {
             ..
         } = message;
         self.say_as_user(session, Said { text, mentions }, attachments, denies);
+        let entry = self.workspace.session(session);
+        let said = entry.and_then(|entry| entry.saying.clone());
+        if let Some(live) = self.lives.get_mut(session) {
+            live.said_last = said;
+        }
     }
 
     fn attach_files(&mut self, at: ScreenId, session: &str, paths: Vec<String>) {
@@ -1942,8 +1990,7 @@ impl State {
         if live.preparing.is_some() {
             live.waiting.push(message);
         } else if live.working_since.is_some() {
-            live.keep_said(&message);
-            self.say(session, true, &[message]);
+            self.say_at_work(session, message);
         } else {
             live.working_since = Some(now());
             live.asked = origin.map(|origin| (item, origin));
@@ -1973,15 +2020,69 @@ impl State {
         }
     }
 
-    fn say(&mut self, session: &str, works: bool, messages: &[Message]) {
+    /// What the agent is told of its errands with it is on record first.
+    fn say_at_work(&mut self, session: &str, message: Message) {
+        let live = self.lives.get_mut(session);
+        if let Some(telling) = live.and_then(|live| live.telling.as_mut()) {
+            telling.push(message);
+            return;
+        }
+        let reports = self.bring_reports(session);
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        if reports.is_empty() {
+            live.keep_said(&message);
+            return self.say(session, true, &[message], reports);
+        }
+        live.telling = Some(vec![message]);
+        // A turn that ends before leaves them untold.
+        live.reports.add(reports);
+        let saved = self.try_save_items(session);
+        let owner = session.to_owned();
+        let files = [Saved::Items(session)];
+        self.once_saved(saved, &files, Failing::Tell, move |state, saved| {
+            state.say_with_reports(&owner, saved.is_ok());
+        });
+    }
+
+    /// The turn may have ended since, and another may be prepared.
+    fn say_with_reports(&mut self, session: &str, is_saved: bool) {
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        let messages = live.telling.take().unwrap_or_default();
+        if live.preparing.is_some() {
+            live.waiting.extend(messages);
+        } else if live.working_since.is_some() {
+            for message in &messages {
+                live.keep_said(message);
+            }
+            let mut reports = std::mem::take(&mut live.reports);
+            if !is_saved {
+                self.owe(session, &reports.ids);
+                reports = errand::Reports::default();
+            }
+            self.say(session, true, &messages, reports);
+        } else {
+            live.working_since = Some(now());
+            live.waiting = std::mem::take(&mut live.unheard);
+            live.waiting.extend(messages);
+            self.prepare(session);
+        }
+        self.save_items(session);
+    }
+
+    fn say(&mut self, session: &str, works: bool, messages: &[Message], reports: errand::Reports) {
         let prompts: std::io::Result<Vec<Prompt>> = messages.iter().map(Message::prompt).collect();
-        let takes_reports = messages
-            .iter()
-            .position(|message| matches!(message.from, From::User | From::Resume));
+        let takes_reports = messages.iter().position(Message::takes_reports);
+        if let Some(live) = self.lives.get_mut(session) {
+            live.errands.brought = reports.ids;
+        }
         let said = prompts.and_then(|mut prompts| {
             self.ensure_agent(session, works)?;
             if let Some(first) = takes_reports
-                && let Some(reports) = self.bring_reports(session)
+                && let Some(reports) = reports.text
             {
                 let material = &mut prompts[first].material;
                 let parts = [Some(reports), material.take()];
@@ -2015,6 +2116,7 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
+        live.begins = false;
         match preparation {
             Ok(preparation) => {
                 let owner = session.to_owned();
@@ -2112,14 +2214,14 @@ impl State {
             }
             return;
         };
-        live.preparing = None;
         entry.setup_owed = false;
         live.note = prepared.note;
         live.before = live.before.take().or(prepared.before);
-        let mut waiting = std::mem::take(&mut live.waiting);
-        let resumes_worker = std::mem::take(&mut live.resumes_worker);
         if prepared.problem.is_some() {
-            live.keep_unheard(waiting.clone());
+            live.preparing = None;
+            live.resumes_worker = false;
+            let waiting = std::mem::take(&mut live.waiting);
+            live.keep_unheard(waiting);
         }
         // A name given meanwhile stays.
         if let Some(better) = prepared.title.filter(|_| entry.title == title) {
@@ -2139,15 +2241,72 @@ impl State {
                 Some(Outcome::Failed),
             );
         } else {
-            // The user may have said something meanwhile, which comes first.
-            if resumes_worker && waiting.is_empty() {
-                return self.resume_worker(session);
-            }
+            self.begin_once_saved(session, serial, prepared.moment);
+        }
+    }
+
+    /// Has the agent begin once it is on record that it does.
+    fn begin_once_saved(&mut self, session: &str, serial: u64, moment: Option<Moment>) {
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        live.begins = true;
+        let mut waiting = std::mem::take(&mut live.waiting);
+        // The user may have said something meanwhile, which comes before the worker.
+        if !(live.resumes_worker && waiting.is_empty()) {
+            live.resumes_worker = false;
             self.recall(session, &mut waiting);
-            self.mark(session, prepared.moment);
+            self.mark(session, moment);
             self.turn_begins(session);
+            if waiting.iter().any(Message::takes_reports) {
+                let more = self.bring_reports(session);
+                if let Some(live) = self.lives.get_mut(session) {
+                    live.reports.add(more);
+                }
+            }
+            if let Some(live) = self.lives.get_mut(session) {
+                live.waiting = waiting;
+            }
+        }
+        let saved = self.try_save_items(session);
+        let saved = saved.and_then(|()| self.try_save_workspace());
+        let owner = session.to_owned();
+        let files = [Saved::Items(session), Saved::Workspace];
+        self.once_saved(saved, &files, Failing::Tell, move |state, saved| {
+            state.begin(&owner, serial, &saved);
+        });
+    }
+
+    fn begin(&mut self, session: &str, serial: u64, saved: &std::io::Result<()>) {
+        let is_it = |preparing: &Preparing| preparing.serial == serial;
+        let live = self.lives.get_mut(session);
+        // Stopped meanwhile.
+        let Some(live) = live.filter(|live| live.preparing.as_ref().is_some_and(is_it)) else {
+            return;
+        };
+        live.preparing = None;
+        live.begins = false;
+        let mut waiting = std::mem::take(&mut live.waiting);
+        let mut reports = std::mem::take(&mut live.reports);
+        if std::mem::take(&mut live.resumes_worker) && waiting.is_empty() {
+            return self.resume_worker(session);
+        }
+        if let Err(error) = saved
+            && !reports.is_empty()
+        {
+            eprintln!("redshift: what others answered waits, as it could not be saved: {error}");
+            self.owe(session, &reports.ids);
             self.save_items(session);
-            self.say(session, false, &waiting);
+            reports = errand::Reports::default();
+            waiting.retain(|message| message.from != From::Workers);
+            if waiting.is_empty() {
+                let notice = Notice::failed(tr!("errand-unsaved", reason = error.to_string()));
+                return self.end_turn(session, Some(notice), Some(Outcome::Failed));
+            }
+        }
+        self.say(session, false, &waiting, reports);
+        if !self.is_work_noted(session) {
+            self.save_workspace();
         }
     }
 
@@ -2716,33 +2875,6 @@ impl State {
         }
     }
 
-    fn save_workspace(&mut self) {
-        self.note_work();
-        report_error(
-            "save the workspace",
-            self.store.save_workspace(&self.workspace),
-        );
-    }
-
-    fn save_items(&self, session: &str) {
-        if let Some(live) = self.lives.get(session) {
-            report_error(
-                "save a conversation",
-                self.store
-                    .save_items(session, live.exchange.timeline.items()),
-            );
-        }
-    }
-
-    fn save(&mut self) {
-        self.save_workspace();
-        for (session, live) in &self.lives {
-            if !live.exchange.timeline.is_empty() {
-                self.save_items(session);
-            }
-        }
-    }
-
     fn sidebar(&self, screen: &Screen) -> SidebarSnapshot {
         let mut sidebar = snapshot::sidebar(
             &self.workspace,
@@ -2785,6 +2917,7 @@ impl State {
             &self.agents,
             &self.watching,
         );
+        chat.unsaved = self.saving.problem();
         if let Some(session) = &mut chat.session {
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
             session.publish = self.publish_item(&session.id);

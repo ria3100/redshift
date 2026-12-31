@@ -4,6 +4,7 @@
 
 //! What the end of the app cut off, whether it quit or crashed, and going on with it.
 
+use redshift_core::store::Saved;
 use redshift_core::timeline::{AppEnd, Item, Notice, Reason};
 use redshift_core::watch::Watch;
 use redshift_core::workspace::{Activity, AtWork, Session};
@@ -29,7 +30,7 @@ impl Live {
         let starts_over = self.redo.as_ref().is_some_and(|redo| redo.runs);
         let works = self.activity() != Activity::Idle && !starts_over;
         works.then(|| AtWork {
-            unheard: if self.preparing.is_some() {
+            unheard: if self.preparing.is_some() && !self.begins {
                 self.waiting.len()
             } else {
                 0
@@ -43,8 +44,18 @@ impl State {
     /// Keeps with each session whether something goes on there.
     pub(super) fn note_work(&mut self) {
         for session in &mut self.workspace.sessions {
-            if let Some(live) = self.lives.get(&session.id) {
-                session.at_work = live.at_work();
+            let Some(live) = self.lives.get_mut(&session.id) else {
+                continue;
+            };
+            let work = live.at_work();
+            live.noted = work.or(live.noted);
+            session.at_work = work;
+            // What is on record of the conversation is older, so it lacks how that ended.
+            if self.store.is_unsaved(Saved::Items(&session.id)) {
+                session.at_work = live.noted;
+                session.saying = live.said_last.clone().or(session.saying.take());
+            } else if live.said_last.is_some() {
+                session.saying = None;
             }
         }
     }
@@ -206,7 +217,7 @@ mod tests {
 
     /// Reads what was saved, as the next launch does after a crash.
     fn launch_again(state: &mut State) {
-        state.save();
+        state.save_at_last();
         state.workspace = state.store.load_workspace().unwrap().unwrap();
         state.lives.clear();
         state.find_cut_off();

@@ -5,6 +5,8 @@
 //! Sessions whose agent reached its usage limit: they go on after the reset if the user wants that.
 
 use redshift_core::limit::{Hit, Limit, Offer, Stage};
+use redshift_core::saving::Failing;
+use redshift_core::store::Saved;
 use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Outcome};
 use redshift_os::after;
@@ -79,11 +81,15 @@ impl State {
                     } else {
                         limit.cancel();
                     }
+                    self.show_once_saved();
                 }
             }
             Action::SetAutoResume { on } => {
                 self.agents.settings.auto_resume = on;
                 self.save_settings();
+                if !on {
+                    self.show_once_saved();
+                }
             }
             Action::ReadUsage => self.look_at_usage(super::usage::RECENT),
             _ => {}
@@ -217,19 +223,12 @@ impl State {
         }
     }
 
-    /// Returns whether the agent is told to go on.
+    /// Returns whether the agent is told to go on, as soon as that is saved.
     fn resume(&mut self, session: &str, start: Start) -> bool {
         self.open(session);
-        let can_hear = self.can_hear(session);
-        let is_ready = self.lives.get(session).is_some_and(|live| {
-            can_hear
-                && live.activity() == Activity::Idle
-                && live.redo.is_none()
-                && live.attaching == 0
-                && live.held.is_empty()
-        });
+        let is_ready = self.can_resume(session);
         let agent = self.agent_of(session).filter(|_| is_ready);
-        let (Some(agent), Some(entry)) = (agent, self.workspace.session_mut(session)) else {
+        let (Some(_), Some(entry)) = (agent, self.workspace.session_mut(session)) else {
             return false;
         };
         let Some(limit) = &mut entry.limit else {
@@ -251,13 +250,49 @@ impl State {
             limit.begin();
         }
         entry.updated_at = now();
+        let begun = *limit;
         // Without this on record it could be said again after a crash.
-        if let Err(error) = self.store.save_workspace(&self.workspace) {
+        let saved = self.try_save_workspace();
+        let owner = session.to_owned();
+        let files = [Saved::Workspace];
+        self.once_saved(saved, &files, Failing::Drop, move |state, saved| {
+            state.go_on_at_limit(&owner, start, (before, begun), &saved);
+        });
+        true
+    }
+
+    fn can_resume(&self, session: &str) -> bool {
+        let can_hear = self.can_hear(session);
+        self.lives.get(session).is_some_and(|live| {
+            can_hear
+                && live.activity() == Activity::Idle
+                && live.redo.is_none()
+                && live.attaching == 0
+                && live.held.is_empty()
+        })
+    }
+
+    fn go_on_at_limit(
+        &mut self,
+        session: &str,
+        start: Start,
+        (before, begun): (Limit, Limit),
+        saved: &std::io::Result<()>,
+    ) {
+        let is_ready = self.can_resume(session);
+        let agent = self.agent_of(session);
+        let entry = self.workspace.session_mut(session);
+        // The user may have changed it meanwhile.
+        let entry = entry.filter(|entry| entry.limit == Some(begun));
+        let (Some(agent), Some(entry)) = (agent, entry) else {
+            return;
+        };
+        if let Err(error) = saved {
             eprintln!("redshift: a session does not go on, as that could not be saved: {error}");
-            if let Some(entry) = self.workspace.session_mut(session) {
-                entry.limit = Some(before);
-            }
-            return false;
+        }
+        if saved.is_err() || !is_ready {
+            entry.limit = Some(before);
+            return self.save_workspace();
         }
         if let Some(live) = self.lives.get_mut(session) {
             live.asked_at_limit = start == Start::Tries;
@@ -284,7 +319,6 @@ impl State {
         }
         self.prepare(session);
         self.save_items(session);
-        true
     }
 
     /// Waits until a limit or a value of an allowance is over.

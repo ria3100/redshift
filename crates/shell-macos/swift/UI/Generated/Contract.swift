@@ -1154,8 +1154,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var asksToGoOn: Bool
     public var departure: DepartureItem?
     public var hearsWhileAsking: Bool
+    public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1183,6 +1184,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.asksToGoOn = asksToGoOn
         self.departure = departure
         self.hearsWhileAsking = hearsWhileAsking
+        self.unsaved = unsaved
     }
 }
 

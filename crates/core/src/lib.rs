@@ -25,6 +25,7 @@ pub mod operation;
 pub mod output;
 pub mod queue;
 pub mod rewind;
+pub mod saving;
 pub mod schedule;
 pub mod settings;
 pub mod spent;

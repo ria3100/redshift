@@ -1255,6 +1255,9 @@ private struct Composer: View {
                     }
                 }
             }
+            if let unsaved = snapshot.unsaved {
+                NoteLine(symbol: "externaldrive.badge.exclamationmark", text: unsaved) {}
+            }
             VStack(spacing: Spacing.standard) { notes }.needsHost()
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if let redo = snapshot.redo {

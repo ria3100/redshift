@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use redshift_agent::Agent;
 use redshift_core::rewind::{Commits, Cut, Facts, Moment, Moved, Obstacle, Rewind, Stage, judge};
-use redshift_core::store::Store;
+use redshift_core::saving::Failing;
+use redshift_core::store::{Saved, Store};
 use redshift_core::text::visible;
 use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
 use redshift_os::on_main;
@@ -245,6 +246,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
     record.stage = Stage::Begun;
     store
         .save_rewind(&session, &record)
+        .and_then(|()| store.wait_for(Saved::Rewind(&session), Failing::Drop))
         .map_err(|error| refused(failed(error)))?;
 
     let (Some((plan, wanted)), Ok(git)) = (ready, git) else {

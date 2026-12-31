@@ -125,6 +125,7 @@ impl State {
         !self.removals.is_empty()
             || self.clearing.is_some()
             || self.scheduling.is_beginning()
+            || self.saving.is_awaited()
             || self.lives.values().any(Live::has_other_work)
     }
 
@@ -133,7 +134,7 @@ impl State {
         self.departing.is_some()
     }
 
-    fn depart(&mut self, purpose: Departure) {
+    pub(super) fn depart(&mut self, purpose: Departure) {
         self.next_serial += 1;
         let serial = self.next_serial;
         self.departing = Some(Departing {
@@ -153,8 +154,9 @@ impl State {
         }
     }
 
-    fn look_at_departure(&mut self, now: Instant) {
-        let is_done = !self.work().goes_on() && !self.screens.has_dialog();
+    pub(super) fn look_at_departure(&mut self, now: Instant) {
+        let is_done =
+            !self.work().goes_on() && !self.screens.has_dialog() && !self.saving.is_troubled();
         let Some(departing) = &mut self.departing else {
             return;
         };
@@ -175,7 +177,7 @@ impl State {
         let work = self.work();
         let stage = if work.waiting > 0 {
             DepartureStage::Waits
-        } else if work.goes_on() {
+        } else if work.goes_on() || self.saving.is_troubled() {
             DepartureStage::Works
         } else if self.screens.has_dialog() {
             DepartureStage::Edits

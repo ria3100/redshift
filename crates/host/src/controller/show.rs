@@ -373,7 +373,10 @@ impl State {
     }
 
     /// Whether the screen can be sent something that changed. If not yet, it is later.
-    fn may_send(&mut self, at: ScreenId) -> bool {
+    pub(super) fn may_send(&mut self, at: ScreenId) -> bool {
+        if self.saving.holds_screens() {
+            return false;
+        }
         self.screens.get_mut(at).is_some_and(|screen| {
             screen.feed.is_behind |= screen.feed.is_open && screen.feed.is_waiting();
             screen.feed.is_open && !screen.feed.is_behind

@@ -21,7 +21,7 @@ use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Outcome, Session};
 
 use super::bots::Asked;
-use super::errand::{Commission, Talk};
+use super::errand::{Commission, Reports, Talk};
 use super::limit::RESUME;
 use super::{From, Live, Message, State, edits, go_on_soon, now};
 use crate::contract::Action;
@@ -462,14 +462,15 @@ impl State {
         } else {
             text.to_owned()
         };
-        let ids = errands.iter().map(|errand| errand.id.clone()).collect();
-        let told = self.send_reports(session, ids);
+        let ids: Vec<String> = errands.iter().map(|errand| errand.id.clone()).collect();
+        let told = self.send_reports(session, &ids);
         if told.is_empty() {
             return self.keep_reports(session);
         }
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
+        live.reports = Reports { ids, text: None };
         live.request.begin_turn();
         live.stirs += 1;
         live.working_since = Some(now());

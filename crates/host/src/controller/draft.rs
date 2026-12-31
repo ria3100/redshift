@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, Waiting};
 use redshift_core::errand::{Errand, Said};
 use redshift_core::id::new_id;
-use redshift_core::store::Store;
+use redshift_core::saving::Failing;
+use redshift_core::store::{Saved, Store};
 use redshift_core::workspace::{Comment, Session, Side};
 
 use super::mention::{Then, mention};
@@ -88,9 +89,9 @@ pub fn give_back(at: ScreenId, action: Action, sent: &Revision) {
     refresh_soon();
 }
 
-/// Saves all that is being written now.
-pub fn save_drafts() {
-    with(State::save_all_drafts);
+/// Saves all that is being written now, then goes on.
+pub fn once_drafts_saved(then: impl FnOnce() + Send + 'static) {
+    with(|state| state.part_once_saved(then));
 }
 
 impl Drafting {
@@ -117,6 +118,10 @@ impl Drafting {
             }
         }
         all
+    }
+
+    pub(super) fn sessions(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
     }
 
     pub(super) fn get(&self, session: &str) -> Option<&Drafts> {
@@ -276,23 +281,72 @@ impl State {
         result
     }
 
-    /// Tells the screens what is saved. What is not is tried again with the next change.
+    /// Tells the screens what is saved, once it is. What cannot be is saved again when something can.
     pub(super) fn save_drafts(&mut self, session: &str) {
         let Some(entry) = self.drafts.0.get_mut(session) else {
             return;
         };
         entry.is_save_due = false;
         let saved = self.store.save_drafts(session, &entry.drafts);
-        if report_error("save what is being written", saved).is_some() {
-            for (at, revision) in std::mem::take(&mut entry.unsaved) {
-                self.send_to(at, ToScreen::Kept(revision));
+        if let Err(error) = &saved {
+            eprintln!("redshift: could not save what is being written: {error}");
+        }
+        let count = entry.unsaved.len();
+        if count == 0 {
+            return;
+        }
+        let last = entry.unsaved[count - 1].1.clone();
+        let owner = session.to_owned();
+        let files = [Saved::Drafts(session)];
+        self.tell_once_saved(saved, &files, Failing::Wait, move |state, saved| {
+            if saved.is_ok() {
+                state.tell_kept(&owner, Some(&last));
+            }
+        });
+    }
+
+    /// Tells of the revisions up to `last`, or of all.
+    fn tell_kept(&mut self, session: &str, last: Option<&str>) {
+        let Some(entry) = self.drafts.0.get_mut(session) else {
+            return;
+        };
+        let end = match last {
+            Some(last) => {
+                let mut all = entry.unsaved.iter();
+                all.rposition(|(_, revision)| revision == last)
+                    .map_or(0, |last| last + 1)
+            }
+            None => entry.unsaved.len(),
+        };
+        let kept: Vec<_> = entry.unsaved.drain(..end).collect();
+        for (at, revision) in kept {
+            self.send_to(at, ToScreen::Kept(revision));
+        }
+    }
+
+    /// Those that a screen still waits for.
+    pub(super) fn save_unsaved_drafts(&mut self) {
+        let all = self.drafts.0.iter();
+        let unsaved: Vec<String> = all
+            .filter(|(_, entry)| !entry.unsaved.is_empty())
+            .map(|(session, _)| session.clone())
+            .collect();
+        for session in unsaved {
+            self.save_drafts(&session);
+        }
+    }
+
+    /// Nothing is being saved any more.
+    pub(super) fn tell_kept_drafts(&mut self) {
+        for session in self.drafts.sessions() {
+            if !self.store.is_unsaved(Saved::Drafts(&session)) {
+                self.tell_kept(&session, None);
             }
         }
     }
 
     pub(super) fn save_all_drafts(&mut self) {
-        let all: Vec<String> = self.drafts.0.keys().cloned().collect();
-        for session in all {
+        for session in self.drafts.sessions() {
             self.save_drafts(&session);
         }
     }

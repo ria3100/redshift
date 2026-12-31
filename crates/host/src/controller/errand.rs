@@ -241,6 +241,25 @@ impl Errands {
     }
 }
 
+/// What the agent is told of its errands with the next message.
+#[derive(Debug, Default)]
+pub(super) struct Reports {
+    pub(super) ids: Vec<String>,
+    /// `None` if a message has it already.
+    pub(super) text: Option<String>,
+}
+
+impl Reports {
+    pub(super) fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub(super) fn add(&mut self, more: Self) {
+        self.ids.extend(more.ids);
+        self.text = self.text.take().or(more.text);
+    }
+}
+
 impl State {
     pub(super) fn perform_errand(&mut self, at: ScreenId, action: Action) {
         match action {
@@ -961,20 +980,28 @@ impl State {
     }
 
     /// What the agent does not know of its errands, to go with the user's message.
-    pub(super) fn bring_reports(&mut self, session: &str) -> Option<String> {
-        let live = self.lives.get(session)?;
+    pub(super) fn bring_reports(&mut self, session: &str) -> Reports {
+        let Some(live) = self.lives.get(session) else {
+            return Reports::default();
+        };
         let owed = live.exchange.timeline.errands();
         let owed: Vec<String> = owed
             .filter(|errand| errand.is_owed && errand.state != errand::State::Running)
             .map(|errand| errand.id.clone())
             .collect();
-        let reports = self.send_reports(session, owed);
-        (!reports.is_empty()).then(|| errand::late(&reports))
+        let texts = self.send_reports(session, &owed);
+        if texts.is_empty() {
+            return Reports::default();
+        }
+        Reports {
+            text: Some(errand::late(&texts)),
+            ids: owed,
+        }
     }
 
-    /// What the agent is told of the errands `ids`. That is on record before it is said. After a crash
+    /// What the agent is told of the errands `ids`. That has to be on record before it is said. After a crash
     /// what a bot answered is not told again; what a worker reported is, as one that may be known.
-    pub(super) fn send_reports(&mut self, session: &str, ids: Vec<String>) -> Vec<String> {
+    pub(super) fn send_reports(&mut self, session: &str, ids: &[String]) -> Vec<String> {
         let reports: Vec<String> = ids
             .iter()
             .filter_map(|id| {
@@ -990,22 +1017,10 @@ impl State {
         if reports.is_empty() {
             return reports;
         }
-        self.mark_errands(session, &ids, |errand| {
+        self.mark_errands(session, ids, |errand| {
             errand.is_sent = errand.worker.is_some();
             errand.is_owed = errand.is_sent;
         });
-        let Some(live) = self.lives.get_mut(session) else {
-            return Vec::new();
-        };
-        if let Err(error) = self
-            .store
-            .save_items(session, live.exchange.timeline.items())
-        {
-            eprintln!("redshift: what others answered waits, as it could not be saved: {error}");
-            self.owe(session, &ids);
-            return Vec::new();
-        }
-        live.errands.brought = ids;
         reports
     }
 
@@ -1021,7 +1036,7 @@ impl State {
     }
 
     /// The agent did not get what it was told of them.
-    fn owe(&mut self, session: &str, ids: &[String]) {
+    pub(super) fn owe(&mut self, session: &str, ids: &[String]) {
         self.mark_errands(session, ids, |errand| {
             errand.is_owed = true;
             errand.is_sent = false;
@@ -1049,11 +1064,13 @@ impl State {
             return;
         };
         live.errands.count = 0;
+        let untold = std::mem::take(&mut live.reports).ids;
         if let Some(run) = live.errands.bot_mut() {
             run.call = None;
             // The bot may still change files.
             self.mix(session);
         }
+        self.owe(session, &untold);
         if outcome == Some(Outcome::Done) {
             self.reports_arrived(session);
         } else if let Some(live) = self.lives.get_mut(session) {
@@ -1277,8 +1294,11 @@ fn watch_time(session: String, id: String, wait: Duration) {
 #[cfg(test)]
 mod tests {
     use redshift_agent::Approval;
+    use redshift_core::store::Store;
     use redshift_core::timeline::ToolKind;
 
+    use super::super::testing::with_sessions;
+    use super::super::{From, Message};
     use super::*;
 
     fn approval() -> Approval {
@@ -1345,6 +1365,35 @@ mod tests {
         };
         goes_on(&mut live, "a", false, vec![approval()]);
         assert!(!live.works_alone(), "the agent waits for a bot that asks");
+    }
+
+    #[test]
+    fn an_answer_that_waits_to_be_told_is_not_lost_with_the_turn() {
+        let (mut state, data) = with_sessions();
+        // What goes on once that is saved does not run in a test.
+        state.store = Store::in_line(data.join("data"), Box::new(|_| {})).unwrap();
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.timeline.push(Item::user("do it"));
+        live.exchange.timeline.push(Item::Errand(Errand {
+            id: "e".into(),
+            helper: None,
+            worker: None,
+            state: errand::State::Done,
+            began: 0,
+            seconds: 0,
+            remembered: 0,
+            is_owed: true,
+            is_sent: false,
+        }));
+        live.working_since = Some(1);
+        let is_owed = |state: &State| state.errand("a", "e").unwrap().is_owed;
+        let agent = state.agent_of("a").unwrap();
+        state.say_at_work("a", Message::new(From::User, agent, "and that", &[]));
+        assert!(!is_owed(&state));
+        state.end_turn("a", Some(Notice::Interrupted), None);
+        assert!(is_owed(&state));
+        state.store.end();
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

@@ -41,3 +41,4 @@ errand-from-project = プロジェクト
 errand-agree-message = { $project } のこの Bot に、このセッションのエージェントが依頼できるようになります。Bot は次のファイルに従います。
 errand-agree-again-message = { $project } のこの Bot は、同意後に変わっています。Bot は次のファイルに従います。
 errand-agree-button = 同意して送信
+errand-unsaved = 報告を保存できませんでした: { $reason }

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use redshift_core::clearing::{Cleared, Due, Hindered, Hindrance, is_time};
 use redshift_core::operation::{Outcome, Phase};
+use redshift_core::saving::Failing;
+use redshift_core::store::Saved;
 use redshift_core::workspace::{Place, Session, Worktree};
 use redshift_os::{after, on_main};
 
@@ -261,22 +263,28 @@ fn delete(kept: &Kept) {
             entry.setup_owed = false;
             std::mem::replace(&mut entry.place, Place::Cleared(cleared.clone()))
         };
-        let saved = state.store.save_workspace(&state.workspace);
-        if report_error("save the workspace", saved).is_none() {
-            state.workspace.session_mut(&session)?.place = before;
-            return None;
-        }
-        Some((project, cleared, !has_pull))
+        let saved = state.try_save_workspace();
+        let files = [Saved::Workspace];
+        state.once_saved(saved, &files, Failing::Drop, move |state, saved| {
+            if report_error("save the workspace", saved).is_some() {
+                work::spawn(move || {
+                    let end = remove(&project, &cleared, !has_pull);
+                    on_main(move || deleted(cleared, &end));
+                });
+                return;
+            }
+            if let Some(entry) = state.workspace.session_mut(&session) {
+                entry.place = before;
+            }
+            state.save_workspace();
+            on_main(|| leave(None));
+        });
+        Some(())
     });
-    refresh_soon();
-    let Some((project, cleared, drops_branch)) = begun.flatten() else {
+    if begun.flatten().is_none() {
         leave(None);
-        return;
-    };
-    work::spawn(move || {
-        let end = remove(&project, &cleared, drops_branch);
-        on_main(move || deleted(cleared, &end));
-    });
+    }
+    refresh_soon();
 }
 
 enum End {

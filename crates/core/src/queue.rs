@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::errand::Mention;
-use crate::timeline::Attachment;
+use crate::timeline::{Attachment, Item};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
@@ -16,6 +16,25 @@ pub struct Queued {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
     pub attachments: Vec<Attachment>,
+}
+
+/// A message that went from the queue to the conversation. That is on record before the conversation
+/// has it, as the two are saved one after the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saying {
+    pub message: Queued,
+    /// How long the conversation was then.
+    pub at: usize,
+}
+
+impl Saying {
+    fn is_in(&self, items: &[Item]) -> bool {
+        let is_it = |item: &Item| match item {
+            Item::User { text, .. } => *text == self.message.text,
+            _ => false,
+        };
+        items.iter().skip(self.at).any(is_it)
+    }
 }
 
 /// A saved queue is on hold when it is read: nothing is sent unasked after a restart.
@@ -102,6 +121,14 @@ impl Queue {
         self.on_hold = !self.items.is_empty();
     }
 
+    /// As a host finds it that was started: what the conversation does not have is still to be said.
+    pub fn restore(&mut self, saying: Saying, items: &[Item]) {
+        if !saying.is_in(items) {
+            self.push_first(saying.message);
+            self.hold();
+        }
+    }
+
     pub fn resume(&mut self) {
         self.on_hold = false;
     }
@@ -158,6 +185,23 @@ mod tests {
         assert_eq!(queue.take_next().unwrap().id, "b");
         queue.hold();
         assert!(!queue.is_on_hold(), "nothing to hold");
+    }
+
+    #[test]
+    fn what_was_being_said_is_in_one_of_both() {
+        let saying = || Saying {
+            message: queue(&["a"]).take("a").unwrap(),
+            at: 1,
+        };
+        let same = Item::user("do a");
+        let mut queue = queue(&["b"]);
+        queue.restore(saying(), &[same.clone(), same.clone()]);
+        assert_eq!(queue.items().len(), 1, "it was said");
+        queue.restore(saying(), &[same]);
+        assert_eq!(queue.items()[0].id, "a", "the same was said before");
+        let mut empty = Queue::default();
+        empty.restore(saying(), &[]);
+        assert!(empty.is_on_hold());
     }
 
     #[test]
