@@ -249,7 +249,8 @@ fn it_runs_as_a_host_that_only_this_program_can_talk_to() {
 
     // This test is of the same user, but another program.
     let mut stranger = UnixStream::connect(place.data().join("host.sock")).unwrap();
-    stranger.set_read_timeout(Some(PATIENCE)).unwrap();
+    // This fails if the host has already hung up, and then nothing has to be waited for.
+    let _ = stranger.set_read_timeout(Some(PATIENCE));
     let heard = stranger.read(&mut [0]).unwrap();
     assert_eq!(heard, 0, "the host greets a stranger");
     assert!(place.log().contains("refused a process"), "{}", place.log());
