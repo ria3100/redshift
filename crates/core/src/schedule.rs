@@ -611,7 +611,6 @@ mod tests {
 
     use super::*;
     use crate::clearing::Cleared;
-    use crate::delegation::Delegation;
     use crate::errand::{Errand, Helper, State};
     use crate::timeline::Reason;
     use crate::workspace::{Look, Outcome, Worktree};
@@ -1169,16 +1168,7 @@ mod tests {
     fn a_scheduled_session_leaves_the_users_alone() {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/p"));
-        let blank = workspace
-            .new_session(
-                &project,
-                None,
-                Place::Folder,
-                &AgentId::ClaudeCode,
-                Delegation::Off,
-                0,
-            )
-            .unwrap();
+        let blank = workspace.begin(&project, None, Place::Folder, 0).unwrap();
         workspace.session_mut(&blank).unwrap().mode = Mode::Ask;
         let mut schedule = daily(MONDAY);
         schedule.plan.project.clone_from(&project);
@@ -1193,21 +1183,12 @@ mod tests {
         assert_eq!(session.bot.as_deref(), Some("review"));
         assert_eq!(session.mode, Mode::Full);
         workspace.session_mut(&blank).unwrap().title = "Mine".into();
-        let next = workspace
-            .new_session(
-                &project,
-                None,
-                Place::Folder,
-                &AgentId::ClaudeCode,
-                Delegation::Off,
-                9,
-            )
-            .unwrap();
+        let next = workspace.begin(&project, None, Place::Folder, 9).unwrap();
         let next = workspace.session(&next).unwrap();
         assert_eq!(
             (next.mode, &next.model),
-            (Mode::Ask, &None),
-            "as the user's"
+            (Mode::Auto, &None),
+            "nothing is taken from another"
         );
     }
 }

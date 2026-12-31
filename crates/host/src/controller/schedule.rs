@@ -33,9 +33,9 @@ use super::{From, Message, State, now, refresh_soon, report_error, with, worktre
 use crate::bots::{self, Found, Home, Read};
 use crate::contract::Action;
 use crate::contract::{
-    BotItem, BotSheetPurpose, EffortItem, ModelItem, RunResult, ScheduleAgent, ScheduleBot,
-    ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused,
-    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
+    BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot, ScheduleDraft,
+    ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused, ScheduleRun,
+    ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
 use crate::i18n;
 use crate::message::ToScreen;
@@ -1158,7 +1158,7 @@ impl State {
         self.workspace.projects.iter().map(of).collect()
     }
 
-    fn schedule_agents(&self) -> Vec<ScheduleAgent> {
+    pub(super) fn schedule_agents(&self) -> Vec<ScheduleAgent> {
         let known = AgentId::KNOWN.into_iter();
         known
             .filter_map(|id| {
@@ -1169,6 +1169,7 @@ impl State {
                     .or_else(|| offers.map(|offers| offers.models.clone()))
                     .unwrap_or_default();
                 let efforts = offers.into_iter().flat_map(|offers| &offers.efforts);
+                let defaults = self.agents.defaults(id.clone());
                 Some(ScheduleAgent {
                     name: agent.name().to_owned(),
                     problem: self.agent_problem(&id),
@@ -1190,16 +1191,13 @@ impl State {
                     efforts: efforts
                         .map(|(model, efforts)| ScheduleEfforts {
                             model: model.clone(),
-                            efforts: efforts
-                                .iter()
-                                .map(|effort| EffortItem {
-                                    id: effort.id.clone(),
-                                    name: visible(&effort.name).into_owned(),
-                                })
-                                .collect(),
+                            efforts: snapshot::effort_items(efforts),
                         })
                         .collect(),
                     id: id.into(),
+                    model: defaults.model,
+                    effort: defaults.effort,
+                    mode: agent_mode(defaults.mode.min(Mode::Auto)),
                 })
             })
             .collect()

@@ -26,12 +26,16 @@ struct SettingsScreen: View {
                         AgentRow(agent: agent, opens: allNeedSetup || snapshot.guides == agent.id) { rust.send($0) }
                     }
                 }
-                FormSection(L10n.settingsNewProjects) {
+                FormSection(L10n.settingsNewSessions) {
                     SettingsRow(L10n.settingsDefaultAgent, description: L10n.settingsDefaultAgentDetail) {
                         Picker(L10n.settingsDefaultAgent, selection: defaultAgent) {
                             ForEach(snapshot.agents, id: \.id) { Text($0.name).tag($0.id) }
                         }
                         .fixedSize()
+                    }
+                    DefaultModeRow(mode: snapshot.defaultMode) { rust.send($0) }
+                    ForEach(snapshot.defaultModels, id: \.agent) { item in
+                        DefaultModelRows(item: item) { rust.send($0) }
                     }
                 }
                 FormSection(L10n.delegationTitle) {
@@ -115,6 +119,80 @@ struct SettingsScreen: View {
 
     private var autoPush: Binding<Bool> {
         Binding { model.snapshot.autoPush } set: { rust.send(.setAutoPushByDefault(on: $0)) }
+    }
+}
+
+/// What new sessions may do without asking.
+private struct DefaultModeRow: View {
+    let mode: AgentMode
+    let send: (Action) -> Void
+
+    /// How often something was chosen. A menu shows what was chosen in it until it is drawn again,
+    /// and nothing else draws it if the user is asked and does not agree.
+    @State private var choices = 0
+
+    var body: some View {
+        let _ = choices
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(L10n.settingsDefaultMode, description: L10n.settingsDefaultModeDetail) {
+                Picker(L10n.settingsDefaultMode, selection: selection) {
+                    ForEach(AgentMode.all, id: \.self) { Text($0.title).tag($0) }
+                }
+                .fixedSize()
+            }
+            if mode == .full {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
+                    Image(systemName: "exclamationmark.shield")
+                        .foregroundStyle(ColorRole.warning)
+                        .accessibilityHidden(true)
+                    Text(L10n.settingsDefaultModeFull)
+                        .foregroundStyle(ColorRole.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .textRole(.caption)
+                .padding(.horizontal, Spacing.formInset)
+                .padding(.bottom, Spacing.medium)
+            }
+        }
+    }
+
+    private var selection: Binding<AgentMode> {
+        Binding {
+            mode
+        } set: {
+            choices += 1
+            send(.setDefaultMode(mode: $0))
+        }
+    }
+}
+
+/// The model that new sessions of an agent begin with, and how much it thinks.
+private struct DefaultModelRows: View {
+    let item: DefaultModel
+    let send: (Action) -> Void
+
+    var body: some View {
+        let title = L10n.settingsDefaultModel(agent: item.name)
+        SettingsRow(title, description: item.isGone ? L10n.settingsDefaultModelGone : L10n.settingsDefaultModelDetail) {
+            Picker(title, selection: Binding { item.model } set: { send(.setDefaultModel(agent: item.agent, model: $0)) }) {
+                Text(L10n.modelDefault).tag(String?.none)
+                ForEach(item.models, id: \.id) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
+                if let chosen = item.model, !item.models.contains(where: { $0.id == chosen }) {
+                    Text(verbatim: chosen).tag(String?.some(chosen))
+                }
+            }
+            .fixedSize()
+        }
+        if !item.efforts.isEmpty {
+            let title = L10n.settingsDefaultEffort(agent: item.name)
+            SettingsRow(title, description: L10n.settingsDefaultEffortDetail) {
+                Picker(title, selection: Binding { item.effort } set: { send(.setDefaultEffort(agent: item.agent, effort: $0)) }) {
+                    Text(L10n.modelDefault).tag(String?.none)
+                    ForEach(item.efforts, id: \.id) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
+                }
+                .fixedSize()
+            }
+        }
     }
 }
 

@@ -331,7 +331,6 @@ pub struct Rewind {
 mod tests {
     use super::*;
     use crate::agent::AgentId;
-    use crate::delegation::Delegation;
     use crate::queue::Queued;
     use crate::workspace::{Activity, Status, Worktree};
 
@@ -410,14 +409,7 @@ mod tests {
     fn a_message_comes_after_what_is_known_for_certain() {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/tmp/shop"));
-        let id = workspace.new_session(
-            &project,
-            None,
-            Place::Folder,
-            &AgentId::ClaudeCode,
-            Delegation::Off,
-            1,
-        );
+        let id = workspace.begin(&project, None, Place::Folder, 1);
         let session = workspace.session_mut(&id.unwrap()).unwrap();
         assert_eq!(session.origin(), Some(Origin::Start));
         session.started = true;
@@ -445,14 +437,7 @@ mod tests {
     fn an_agent_can_choose_the_id_of_a_conversation() {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/tmp/shop"));
-        let id = workspace.new_session(
-            &project,
-            None,
-            Place::Folder,
-            &AgentId::ClaudeCode,
-            Delegation::Off,
-            1,
-        );
+        let id = workspace.begin(&project, None, Place::Folder, 1);
         let session = workspace.session_mut(&id.unwrap()).unwrap();
         let own = session.conversation.clone();
         assert!(own.is_some(), "Claude Code gets it from here");
@@ -496,14 +481,7 @@ mod tests {
             Place::NewWorktree,
         ];
         let ids = places.map(|place| {
-            let id = workspace.new_session(
-                &project,
-                None,
-                Place::Folder,
-                &AgentId::ClaudeCode,
-                Delegation::Off,
-                1,
-            );
+            let id = workspace.begin(&project, None, Place::Folder, 1);
             let session = workspace.session_mut(&id.unwrap()).unwrap();
             session.title = "Work".into();
             session.place = place;

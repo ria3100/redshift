@@ -65,8 +65,8 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{AppEnd, Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, Comment, Look, Mode, Outcome, Place, Project, Session, Tint, Worker, Workspace,
-    Worktree, message_with, title_of,
+    Activity, Comment, Look, Mode, Outcome, Place, Project, Reuse, Session, Tint, Worker,
+    Workspace, Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
 use redshift_os::{after, on_main};
@@ -379,6 +379,7 @@ pub fn load(carry_out: CarryOut) {
     let home = Home::Own(crate::profile::bots());
     let saved = report_error("read the workspace", store.load_workspace());
     let nothing_saved = matches!(saved, Some(None));
+    let is_read = saved.is_some();
     let mut workspace = saved.flatten().unwrap_or_else(|| {
         let mut workspace = Workspace::default();
         let (found, first) = (read_all(&home), first_bots());
@@ -406,7 +407,10 @@ pub fn load(carry_out: CarryOut) {
         }
         session.limit = session.limit.and_then(Limit::restored);
     }
-    let agents = Agents::load(&store);
+    let mut agents = Agents::load(&store);
+    if is_read {
+        agents.carry_over(&store, &workspace.sessions);
+    }
     if workspace.date_archived(now()) {
         report_error("save the workspace", store.save_workspace(&workspace));
     }
@@ -759,7 +763,10 @@ impl State {
                     live.using = None;
                 }
                 if let Some(session) = self.workspace.session_mut(&session) {
+                    let offers = self.agents.offers_of(&session.agent);
                     session.model = model;
+                    session.effort = (session.effort.take())
+                        .filter(|effort| !offers.lacks_effort(session.model.as_deref(), effort));
                 }
             }
             Action::SetEffort { session, effort } => {
@@ -902,11 +909,14 @@ impl State {
             action @ (Action::SetAgent { .. }
             | Action::CheckAgent { .. }
             | Action::SetDefaultAgent { .. }
+            | Action::SetDefaultMode { .. }
+            | Action::SetDefaultModel { .. }
+            | Action::SetDefaultEffort { .. }
             | Action::SetDefaultDelegation { .. }
             | Action::SetWorkerModel { .. }
             | Action::SetAutoPushByDefault { .. }
             | Action::SetClearsWorktrees { .. }
-            | Action::SetKeepsAwake { .. }) => self.perform_agents(action),
+            | Action::SetKeepsAwake { .. }) => self.perform_agents(at, action),
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),
@@ -1243,11 +1253,24 @@ impl State {
         let project = project
             .map(str::to_owned)
             .or_else(|| Some(self.current_project(at)?.id.clone()))?;
-        let agent = self.agents.first();
-        let delegation = self.agents.settings.delegation;
+        let agents = &self.agents;
+        let reuse = |session: &Session| {
+            if self.drafts.awaits_saying(&session.id) {
+                Reuse::Never
+            } else if self.screens.showing(&session.id).is_empty() {
+                Reuse::Renewed
+            } else {
+                Reuse::AsItIs
+            }
+        };
+        let of_agent = |agent: Option<&AgentId>| {
+            agents.defaults(agent.cloned().unwrap_or_else(|| agents.first()))
+        };
         let new = self
             .workspace
-            .new_session(&project, worker, place, &agent, delegation, now())?;
+            .new_session(&project, worker, place, of_agent, reuse, now())?;
+        // The commands offered may be those of another agent.
+        self.screens.offer_nothing(&new);
         self.select(at, &new);
         Some(new)
     }
@@ -1843,6 +1866,7 @@ impl State {
         };
         if entry.title.is_empty() {
             entry.title = title_for(&text, &attachments);
+            entry.began_with = None;
         }
         entry.updated_at = now();
         entry.settle();

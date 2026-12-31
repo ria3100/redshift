@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use redshift_agent::{Agent, Approval, Command, Guide, Inquiry, Offers, Scope, Standing};
-use redshift_core::agent::AgentId;
+use redshift_core::agent::{AgentId, Effort};
 use redshift_core::bot::same_name;
 use redshift_core::clearing::Hindrance;
 use redshift_core::completion::rank;
@@ -18,6 +18,7 @@ use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::{self, Queued};
 use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::schedule::BotRef;
+use redshift_core::settings::Choice;
 use redshift_core::spent;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
@@ -36,14 +37,14 @@ use crate::checks::{Outcome, one_line};
 use crate::contract::{
     AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
     BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
-    CommentItem, Completing, CompletionItem, CompletionList, DelegationChoice, EffortItem,
-    ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
-    HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem, PointedBot,
-    ProgramItem, ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem,
-    QueueState, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem,
-    SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep,
-    SidebarPlace, SidebarSnapshot, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
-    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    CommentItem, Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice,
+    EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile,
+    GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
+    PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem, PullItem, PullState,
+    QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader,
+    SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind,
+    SetupStep, SidebarPlace, SidebarSnapshot, Step, StepItem, TokenCounts, TroubleKind, Unfinished,
+    WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
 };
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
@@ -196,6 +197,8 @@ pub(crate) fn settings(
         agents: agent_items(agents),
         github: github_item(github),
         default_agent: agents.first().into(),
+        default_mode: agent_mode(agents.settings.mode.unwrap_or_default()),
+        default_models: default_models(agents),
         auto_push: agents.settings.auto_push,
         auto_resume: agents.settings.auto_resume,
         clears_worktrees: !agents.settings.keep_worktrees,
@@ -205,6 +208,37 @@ pub(crate) fn settings(
         worker_models: worker_models(agents),
         sharing: crate::sharing::item(),
     }
+}
+
+fn default_models(agents: &Agents) -> Vec<DefaultModel> {
+    let known = AgentId::KNOWN.into_iter();
+    known
+        .filter_map(|id| {
+            let agent = redshift_agent::agent(&id)?;
+            let offers = agents.offers_of(&id);
+            let choice = agents.settings.choices.get(&id).cloned();
+            let Choice { model, effort } = choice.unwrap_or_default();
+            Some(DefaultModel {
+                name: agent.name().to_owned(),
+                is_gone: (model.as_deref()).is_some_and(|model| offers.lacks_model(model)),
+                efforts: effort_items(offers.efforts_of(model.as_deref())),
+                models: models(Some(agent), Some(&offers)),
+                agent: id.into(),
+                model,
+                effort,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn effort_items(efforts: &[Effort]) -> Vec<EffortItem> {
+    efforts
+        .iter()
+        .map(|effort| EffortItem {
+            id: effort.id.clone(),
+            name: visible(&effort.name).into_owned(),
+        })
+        .collect()
 }
 
 fn worker_models(agents: &Agents) -> Vec<WorkerModel> {

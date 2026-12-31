@@ -664,6 +664,11 @@ impl Drafts {
         self.waiting.push(waiting);
     }
 
+    /// Whether a message was sent that is not said yet.
+    pub fn awaits_saying(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     /// Whether it is known only from [`Drafts::restored`] whether a message was said.
     pub fn is_saying(&self) -> bool {
         self.waiting

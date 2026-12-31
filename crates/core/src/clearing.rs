@@ -147,8 +147,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::agent::AgentId;
-    use crate::delegation::Delegation;
     use crate::queue::Queued;
 
     const NOW: i64 = 1000 * DAY;
@@ -156,16 +154,7 @@ mod tests {
     fn workspace() -> Workspace {
         let mut workspace = Workspace::default();
         let project = workspace.add_project(Path::new("/shop"));
-        let id = workspace
-            .new_session(
-                &project,
-                None,
-                Place::Folder,
-                &AgentId::ClaudeCode,
-                Delegation::Off,
-                0,
-            )
-            .unwrap();
+        let id = workspace.begin(&project, None, Place::Folder, 0).unwrap();
         let session = workspace.session_mut(&id).unwrap();
         "Work".clone_into(&mut session.title);
         session.place = Place::Worktree(worktree());

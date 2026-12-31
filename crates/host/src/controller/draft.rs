@@ -132,6 +132,11 @@ impl Drafting {
         self.get(session).is_some_and(Drafts::has_message)
     }
 
+    /// A message there was sent and is not said yet, as the user has to agree to something first.
+    pub(super) fn awaits_saying(&self, session: &str) -> bool {
+        self.get(session).is_some_and(Drafts::awaits_saying)
+    }
+
     pub(super) fn forget(&mut self, session: &str) {
         self.0.remove(session);
     }

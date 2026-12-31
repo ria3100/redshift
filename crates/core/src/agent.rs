@@ -51,6 +51,18 @@ impl Offers {
             .map_or(&[], |(_, efforts)| efforts)
     }
 
+    /// Whether it is known that `model` cannot be chosen.
+    pub fn lacks_model(&self, model: &str) -> bool {
+        !self.models.is_empty() && self.models.iter().all(|known| known.id != model)
+    }
+
+    /// Whether it is known that `model` cannot think that much.
+    pub fn lacks_effort(&self, model: Option<&str>, effort: &str) -> bool {
+        let mut all = self.efforts.iter();
+        all.find(|(id, _)| id.as_deref() == model)
+            .is_some_and(|(_, efforts)| efforts.iter().all(|known| known.id != effort))
+    }
+
     pub fn set_efforts(&mut self, model: Option<&str>, efforts: Vec<Effort>) {
         self.efforts.retain(|(id, _)| id.as_deref() != model);
         self.efforts.push((model.map(str::to_owned), efforts));

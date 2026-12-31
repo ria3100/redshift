@@ -226,7 +226,7 @@ private struct Choices {
         guard let item = sheet.item else {
             project = sheet.project ?? sheet.projects.first?.id ?? ""
             bot = sheet.bot.map { Bot(folder: $0, isOfProject: sheet.isOfProject) }
-            agent = sheet.defaultAgent
+            begin(with: sheet.agents.first { $0.id == sheet.defaultAgent }, sheet.defaultAgent)
             return
         }
         project = item.project
@@ -243,6 +243,12 @@ private struct Choices {
         case let .weekly(day, at): (when, self.day, self.at) = (.weekly, day, at)
         case .unknown: break
         }
+    }
+
+    private mutating func begin(with agent: ScheduleAgent?, _ id: String) {
+        self.agent = id
+        guard let agent else { return }
+        (model, effort, mode) = (agent.model, agent.effort, agent.mode)
     }
 
     var trigger: ScheduleTrigger {
@@ -427,10 +433,12 @@ struct ScheduleEditor: View {
                 }
             }
             .onChange(of: choices.agent) {
-                (choices.model, choices.effort) = (nil, nil)
+                (choices.model, choices.effort) = (agent?.model, agent?.effort)
                 if !modes.contains(choices.mode) { choices.mode = .ask }
             }
-            .onChange(of: choices.model) { choices.effort = nil }
+            .onChange(of: choices.model) {
+                if !efforts.contains(where: { $0.id == choices.effort }) { choices.effort = nil }
+            }
             switch choices.mode {
             case .auto where refusesAuto: Problem(L10n.schedulesAutoWithBot(agent: agent?.name ?? choices.agent))
             case .ask, .acceptEdits: Note(L10n.schedulesAskWarning)

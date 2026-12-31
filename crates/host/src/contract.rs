@@ -399,7 +399,10 @@ contract! {
         agents: Vec<ProgramItem>,
         /// The command through which GitHub is asked.
         github: ProgramItem,
+        /// What new sessions begin with.
         default_agent: String,
+        default_mode: AgentMode,
+        default_models: Vec<DefaultModel>,
         /// New watches push by themselves.
         auto_push: bool,
         /// Sessions go on by themselves after a usage limit.
@@ -410,7 +413,7 @@ contract! {
         keeps_awake: bool,
         /// The agent whose steps are shown at once.
         guides: Option<String>,
-        /// What new sessions begin with.
+        /// Of new sessions.
         delegation: DelegationChoice,
         /// Those that can have workers.
         worker_models: Vec<WorkerModel>,
@@ -421,6 +424,20 @@ contract! {
     struct Sharing {
         on: bool,
         state: SharingState,
+    }
+
+    /// The model of an agent's new sessions, and how much it thinks. `None` leaves it to the agent.
+    struct DefaultModel {
+        agent: String,
+        name: String,
+        model: Option<String>,
+        effort: Option<String>,
+        /// The chosen model is not there any more, so new sessions begin without it.
+        is_gone: bool,
+        /// Empty until they are known.
+        models: Vec<ModelItem>,
+        /// How much the chosen model can think; empty if that is not known.
+        efforts: Vec<EffortItem>,
     }
 
     /// The model of an agent's workers.
@@ -733,6 +750,10 @@ contract! {
         models: Vec<ModelItem>,
         efforts: Vec<ScheduleEfforts>,
         modes: Vec<AgentMode>,
+        /// What a new schedule begins with.
+        model: Option<String>,
+        effort: Option<String>,
+        mode: AgentMode,
     }
 
     /// How much an agent can think with a model; `None` is its default one.
@@ -1573,6 +1594,10 @@ contract! {
         OpenSettings { agent: Option<String> },
         CheckAgent { agent: String },
         SetDefaultAgent { agent: String },
+        /// Asks first about full access.
+        SetDefaultMode { mode: AgentMode },
+        SetDefaultModel { agent: String, model: Option<String> },
+        SetDefaultEffort { agent: String, effort: Option<String> },
         SetDefaultDelegation { delegation: DelegationChoice },
         /// Without a model workers have that of their session.
         SetWorkerModel { agent: String, model: Option<String> },

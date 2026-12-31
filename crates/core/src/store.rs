@@ -531,7 +531,9 @@ mod tests {
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Stage, Talk};
+    use crate::settings::Choice;
     use crate::timeline::Reason;
+    use crate::workspace::Mode;
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
@@ -680,6 +682,14 @@ mod tests {
         assert_eq!(store.load_settings().unwrap(), None);
         let settings = Settings {
             agent: Some(AgentId::Antigravity),
+            mode: Some(Mode::Ask),
+            choices: HashMap::from([(
+                AgentId::ClaudeCode,
+                Choice {
+                    model: Some("m".to_owned()),
+                    effort: Some("low".to_owned()),
+                },
+            )]),
             auto_push: true,
             auto_resume: true,
             keep_worktrees: true,
@@ -713,14 +723,7 @@ mod tests {
         let kept = workspace.sessions[0].clone();
         assert_eq!(kept.agent, AgentId::Unknown("Later One".into()));
         workspace.sessions[0].title.clear();
-        let new = workspace.new_session(
-            "p",
-            None,
-            crate::workspace::Place::Folder,
-            &AgentId::ClaudeCode,
-            Delegation::Off,
-            2,
-        );
+        let new = workspace.begin("p", None, crate::workspace::Place::Folder, 2);
         assert_ne!(new.as_deref(), Some("s"), "it is not begun with another");
         assert_eq!(workspace.sessions[0].agent, AgentId::ClaudeCode);
         assert_eq!(workspace.sessions[0].model, None, "a model of the other");

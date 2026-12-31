@@ -4,9 +4,17 @@
 
 settings-title = Settings
 settings-agents = Agents
-settings-new-projects = New Projects
+settings-new-sessions = New Sessions
 settings-default-agent = Default agent
-settings-default-agent-detail = Begins in a project without sessions. Later sessions follow the latest one.
+settings-default-agent-detail = New sessions begin with this agent. You can change it until you send the first message.
+settings-default-mode = Permissions
+settings-default-mode-detail = What new sessions begin with. Each session can be changed on its own.
+settings-default-mode-full = New sessions run commands and change files without asking you. Schedules and Workers never do.
+settings-default-model = Model ({ $agent })
+settings-default-model-detail = What new sessions begin with. With Default, the agent decides.
+settings-default-model-gone = Not offered now, so new sessions begin with Default.
+settings-default-effort = Thinking ({ $agent })
+settings-default-effort-detail = Deeper thinking takes longer and can reach usage limits sooner.
 settings-watch = Pull Requests
 settings-auto-push = Push fixes automatically
 settings-auto-push-detail = For watches you begin from now on: what the agent commits goes to GitHub without asking you. Each watch can be changed on its own.

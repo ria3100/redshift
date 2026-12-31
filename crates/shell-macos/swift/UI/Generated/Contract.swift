@@ -266,6 +266,8 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var agents: [ProgramItem]
     public var github: ProgramItem
     public var defaultAgent: String
+    public var defaultMode: AgentMode
+    public var defaultModels: [DefaultModel]
     public var autoPush: Bool
     public var autoResume: Bool
     public var clearsWorktrees: Bool
@@ -275,10 +277,12 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var workerModels: [WorkerModel]
     public var sharing: Sharing?
 
-    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?) {
+    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?) {
         self.agents = agents
         self.github = github
         self.defaultAgent = defaultAgent
+        self.defaultMode = defaultMode
+        self.defaultModels = defaultModels
         self.autoPush = autoPush
         self.autoResume = autoResume
         self.clearsWorktrees = clearsWorktrees
@@ -297,6 +301,26 @@ nonisolated public struct Sharing: Codable, Hashable, Sendable {
     public init(on: Bool, state: SharingState) {
         self.on = on
         self.state = state
+    }
+}
+
+nonisolated public struct DefaultModel: Codable, Hashable, Sendable {
+    public var agent: String
+    public var name: String
+    public var model: String?
+    public var effort: String?
+    public var isGone: Bool
+    public var models: [ModelItem]
+    public var efforts: [EffortItem]
+
+    public init(agent: String, name: String, model: String?, effort: String?, isGone: Bool, models: [ModelItem], efforts: [EffortItem]) {
+        self.agent = agent
+        self.name = name
+        self.model = model
+        self.effort = effort
+        self.isGone = isGone
+        self.models = models
+        self.efforts = efforts
     }
 }
 
@@ -739,14 +763,20 @@ nonisolated public struct ScheduleAgent: Codable, Hashable, Sendable {
     public var models: [ModelItem]
     public var efforts: [ScheduleEfforts]
     public var modes: [AgentMode]
+    public var model: String?
+    public var effort: String?
+    public var mode: AgentMode
 
-    public init(id: String, name: String, problem: String?, models: [ModelItem], efforts: [ScheduleEfforts], modes: [AgentMode]) {
+    public init(id: String, name: String, problem: String?, models: [ModelItem], efforts: [ScheduleEfforts], modes: [AgentMode], model: String?, effort: String?, mode: AgentMode) {
         self.id = id
         self.name = name
         self.problem = problem
         self.models = models
         self.efforts = efforts
         self.modes = modes
+        self.model = model
+        self.effort = effort
+        self.mode = mode
     }
 }
 
@@ -3516,6 +3546,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case openSettings(agent: String?)
     case checkAgent(agent: String)
     case setDefaultAgent(agent: String)
+    case setDefaultMode(mode: AgentMode)
+    case setDefaultModel(agent: String, model: String?)
+    case setDefaultEffort(agent: String, effort: String?)
     case setDefaultDelegation(delegation: DelegationChoice)
     case setWorkerModel(agent: String, model: String?)
     case setAutoPushByDefault(on: Bool)
@@ -3755,6 +3788,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .checkAgent(agent: try container.decode(String.self, forKey: .agent))
         case "setDefaultAgent":
             self = .setDefaultAgent(agent: try container.decode(String.self, forKey: .agent))
+        case "setDefaultMode":
+            self = .setDefaultMode(mode: try container.decode(AgentMode.self, forKey: .mode))
+        case "setDefaultModel":
+            self = .setDefaultModel(agent: try container.decode(String.self, forKey: .agent), model: try container.decodeIfPresent(String.self, forKey: .model))
+        case "setDefaultEffort":
+            self = .setDefaultEffort(agent: try container.decode(String.self, forKey: .agent), effort: try container.decodeIfPresent(String.self, forKey: .effort))
         case "setDefaultDelegation":
             self = .setDefaultDelegation(delegation: try container.decode(DelegationChoice.self, forKey: .delegation))
         case "setWorkerModel":
@@ -4199,6 +4238,17 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setDefaultAgent(agent):
             try container.encode("setDefaultAgent", forKey: .type)
             try container.encode(agent, forKey: .agent)
+        case let .setDefaultMode(mode):
+            try container.encode("setDefaultMode", forKey: .type)
+            try container.encode(mode, forKey: .mode)
+        case let .setDefaultModel(agent, model):
+            try container.encode("setDefaultModel", forKey: .type)
+            try container.encode(agent, forKey: .agent)
+            try container.encodeIfPresent(model, forKey: .model)
+        case let .setDefaultEffort(agent, effort):
+            try container.encode("setDefaultEffort", forKey: .type)
+            try container.encode(agent, forKey: .agent)
+            try container.encodeIfPresent(effort, forKey: .effort)
         case let .setDefaultDelegation(delegation):
             try container.encode("setDefaultDelegation", forKey: .type)
             try container.encode(delegation, forKey: .delegation)

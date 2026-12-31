@@ -2,18 +2,21 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What is known of the agents: whether each can be used, what it offers, and which one begins in a
-//! new project.
+//! What is known of the agents: whether each can be used, what it offers, and what new sessions
+//! begin with.
 
 use std::collections::HashMap;
 
 use redshift_agent::{Agent, Health, Offers, Standing, agent};
 use redshift_core::agent::AgentId;
-use redshift_core::settings::Settings;
+use redshift_core::carry_over::carry_over;
+use redshift_core::settings::{Defaults, Settings};
 use redshift_core::store::Store;
 use redshift_core::workspace::{Mode, Session};
 use redshift_os::after;
 
+use super::question::About;
+use super::screen::ScreenId;
 use super::{Live, State, refresh_soon, report_error, with};
 use crate::check;
 use crate::contract::Action;
@@ -25,8 +28,11 @@ const PATIENCE: f64 = 10.0;
 #[derive(Default)]
 pub(crate) struct Agents {
     known: HashMap<AgentId, Known>,
+    /// Told by the agents themselves. [`Agents::offers_of`] has the models of all.
     pub(crate) offers: HashMap<AgentId, Offers>,
     pub(crate) settings: Settings,
+    /// The settings could be read, so they can be written without a loss.
+    is_read: bool,
     serial: u64,
 }
 
@@ -65,11 +71,19 @@ impl Found {
 impl Agents {
     pub(super) fn load(store: &Store) -> Self {
         let settings = report_error("read the settings", store.load_settings());
+        let is_read = settings.is_some();
         let offers = report_error("read what agents offer", store.load_offers());
         Self {
             settings: settings.flatten().unwrap_or_default(),
             offers: offers.flatten().unwrap_or_default(),
+            is_read,
             ..Self::default()
+        }
+    }
+
+    pub(super) fn carry_over(&mut self, store: &Store, sessions: &[Session]) {
+        if self.is_read && carry_over(&mut self.settings, sessions) {
+            report_error("save the settings", store.save_settings(&self.settings));
         }
     }
 
@@ -87,9 +101,25 @@ impl Agents {
         self.found(agent).is_some_and(Found::needs_setup)
     }
 
-    /// The agent of a project's first session.
+    /// The agent of new sessions.
     pub(crate) fn first(&self) -> AgentId {
         self.settings.first_agent(|agent| !self.needs_setup(agent))
+    }
+
+    /// What can be chosen for an agent, as far as it is known.
+    pub(crate) fn offers_of(&self, id: &AgentId) -> Offers {
+        let mut offers = self.offers.get(id).cloned().unwrap_or_default();
+        if let Some(models) = agent(id).and_then(Agent::models) {
+            offers.models = models;
+        }
+        offers
+    }
+
+    /// What a new session of the agent begins with, everywhere.
+    pub(crate) fn defaults(&self, id: AgentId) -> Defaults {
+        let modes = agent(&id).map_or(&[][..], |agent| agent.abilities().modes);
+        let offers = self.offers_of(&id);
+        self.settings.defaults(id, modes, &offers)
     }
 }
 
@@ -106,7 +136,7 @@ pub(crate) fn can_choose_agent(session: &Session, live: Option<&Live>) -> bool {
 }
 
 impl State {
-    pub(super) fn perform_agents(&mut self, action: Action) {
+    pub(super) fn perform_agents(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::SetAgent { session, agent } => self.set_agent(&session, agent.into()),
             Action::CheckAgent { agent } => self.check_agent(&agent.into()),
@@ -114,6 +144,31 @@ impl State {
                 let agent = AgentId::from(agent);
                 if agent.is_known() {
                     self.agents.settings.agent = Some(agent);
+                    self.save_settings();
+                }
+            }
+            Action::SetDefaultMode { mode } => match mode.into() {
+                Mode::Full if self.agents.settings.mode != Some(Mode::Full) => {
+                    self.ask_user(at, About::FullByDefault);
+                }
+                mode => self.set_default_mode(mode),
+            },
+            Action::SetDefaultModel { agent, model } => {
+                let agent = AgentId::from(agent);
+                if agent.is_known() {
+                    let offers = self.agents.offers_of(&agent);
+                    self.agents.settings.choose(agent, |choice| {
+                        choice.model = model;
+                        choice.effort = (choice.effort.take())
+                            .filter(|effort| !offers.lacks_effort(choice.model.as_deref(), effort));
+                    });
+                    self.save_settings();
+                }
+            }
+            Action::SetDefaultEffort { agent, effort } => {
+                let agent = AgentId::from(agent);
+                if agent.is_known() {
+                    (self.agents.settings).choose(agent, |choice| choice.effort = effort);
                     self.save_settings();
                 }
             }
@@ -148,17 +203,23 @@ impl State {
         }
     }
 
+    pub(super) fn set_default_mode(&mut self, mode: Mode) {
+        self.agents.settings.mode = Some(mode);
+        self.save_settings();
+    }
+
     pub(super) fn save_settings(&self) {
         let saved = self.store.save_settings(&self.agents.settings);
         report_error("save the settings", saved);
     }
 
-    /// The new agent has its own models and efforts, so those go back to its defaults.
+    /// The new agent has its own models and efforts, so those are what its new sessions begin with.
     fn set_agent(&mut self, session: &str, id: AgentId) {
         let Some(agent) = agent(&id) else { return };
         if self.agents.needs_setup(&id) {
             return;
         }
+        let Defaults { model, effort, .. } = self.agents.defaults(id.clone());
         let live = self.lives.get(session);
         let Some(entry) = self
             .workspace
@@ -169,8 +230,12 @@ impl State {
         };
         entry.conversation = id.new_conversation();
         entry.agent = id;
-        entry.model = None;
-        entry.effort = None;
+        if let Some(began) = &mut entry.began_with {
+            began.model.clone_from(&model);
+            began.effort.clone_from(&effort);
+        }
+        entry.model = model;
+        entry.effort = effort;
         if !agent.abilities().modes.contains(&entry.mode) {
             entry.mode = Mode::Ask;
         }
@@ -262,6 +327,218 @@ impl State {
         if *offers != before {
             let saved = self.store.save_offers(&self.agents.offers);
             report_error("save what an agent offers", saved);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use redshift_core::agent::{Effort, Model};
+    use redshift_core::draft::Waiting;
+    use redshift_core::errand::Said;
+
+    use super::super::question::answered;
+    use super::super::testing::with_sessions;
+    use super::super::{STATE, perform, shown};
+    use super::*;
+    use crate::contract::AgentMode;
+    use crate::message::{Answer, ToScreen};
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    /// The sessions "a", "b" and "c", of which "a" is on the screen.
+    struct App(PathBuf);
+
+    impl App {
+        fn new() -> Self {
+            let (state, data) = with_sessions();
+            STATE.set(Some(state));
+            Self(data)
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            drop(STATE.take());
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    fn new() -> String {
+        let (project, bot, in_folder) = (None, None, true);
+        perform(
+            AT,
+            Action::NewSession {
+                project,
+                bot,
+                in_folder,
+            },
+        );
+        on(|state| state.screens.selected(AT).unwrap().to_owned())
+    }
+
+    fn select(session: &str) {
+        on(|state| state.select(AT, session));
+    }
+
+    fn of(session: &str) -> Session {
+        on(|state| state.workspace.session(session).unwrap().clone())
+    }
+
+    fn settle(f: impl FnOnce(&mut Settings)) {
+        on(|state| f(&mut state.agents.settings));
+    }
+
+    fn choose(mode: AgentMode) {
+        perform(AT, Action::SetDefaultMode { mode });
+    }
+
+    fn mode() -> Option<Mode> {
+        on(|state| state.agents.settings.mode)
+    }
+
+    /// The IDs of the questions that were sent since the last time.
+    fn asked() -> Vec<String> {
+        shown(AT, u64::MAX);
+        on(|state| {
+            let all = std::mem::take(&mut state.for_screens).into_iter();
+            all.filter_map(|(_, what)| match what {
+                ToScreen::Ask { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+        })
+    }
+
+    #[test]
+    fn a_new_session_takes_nothing_from_the_one_before() {
+        let _app = App::new();
+        on(|state| {
+            let session = state.workspace.session_mut("a").unwrap();
+            session.mode = Mode::Full;
+            session.model = Some("m".into());
+            session.effort = Some("high".into());
+        });
+        settle(|settings| settings.mode = Some(Mode::AcceptEdits));
+        let session = of(&new());
+        assert_eq!(session.mode, Mode::AcceptEdits);
+        assert_eq!((session.model, session.effort), (None, None));
+    }
+
+    #[test]
+    fn a_blank_session_stays_as_it_is_only_on_the_screen() {
+        let _app = App::new();
+        let blank = new();
+        on(|state| state.workspace.session_mut(&blank).unwrap().mode = Mode::Full);
+        assert_eq!(new(), blank);
+        assert_eq!(of(&blank).mode, Mode::Full);
+        select("b");
+        assert_eq!(new(), blank);
+        assert_eq!(of(&blank).mode, Mode::Auto);
+    }
+
+    #[test]
+    fn a_session_with_a_message_that_is_not_said_yet_is_not_used_again() {
+        let _app = App::new();
+        let blank = new();
+        let waiting = Waiting::new("s".into(), Said::new("do", Vec::new()));
+        on(|state| state.change_drafts(&blank, |drafts| drafts.wait_with(waiting)));
+        assert_ne!(new(), blank);
+    }
+
+    #[test]
+    fn another_agent_brings_what_its_sessions_begin_with() {
+        let _app = App::new();
+        settle(|settings| {
+            settings.choose(AgentId::Antigravity, |choice| {
+                choice.model = Some("g".into());
+                choice.effort = Some("low".into());
+            });
+        });
+        let blank = new();
+        let agent = String::from(AgentId::Antigravity);
+        let session = blank.clone();
+        perform(AT, Action::SetAgent { session, agent });
+        let session = of(&blank);
+        assert_eq!(session.agent, AgentId::Antigravity);
+        assert_eq!(session.model.as_deref(), Some("g"));
+        assert_eq!(session.effort.as_deref(), Some("low"));
+        assert_eq!(session.mode, Mode::Auto);
+    }
+
+    #[test]
+    fn a_model_that_cannot_think_so_much_goes_back_to_its_default() {
+        let _app = App::new();
+        on(|state| {
+            let offers = state.agents.offers.entry(AgentId::Antigravity).or_default();
+            let named = |id: &str| (id.to_owned(), id.to_owned());
+            offers.models = ["g", "h"]
+                .map(|id| {
+                    let (id, name) = named(id);
+                    Model { id, name }
+                })
+                .to_vec();
+            let (id, name) = named("high");
+            offers.set_efforts(Some("g"), vec![Effort { id, name }]);
+            offers.set_efforts(Some("h"), Vec::new());
+        });
+        let agent = || String::from(AgentId::Antigravity);
+        let model = |id: &str| Action::SetDefaultModel {
+            agent: agent(),
+            model: Some(id.into()),
+        };
+        perform(AT, model("g"));
+        let effort = Some("high".into());
+        perform(
+            AT,
+            Action::SetDefaultEffort {
+                agent: agent(),
+                effort,
+            },
+        );
+        let chosen = || on(|state| state.agents.settings.choices[&AgentId::Antigravity].clone());
+        assert_eq!(chosen().effort.as_deref(), Some("high"));
+        perform(AT, model("h"));
+        assert_eq!(
+            (chosen().model.as_deref(), chosen().effort),
+            (Some("h"), None)
+        );
+    }
+
+    #[test]
+    fn full_access_for_all_new_sessions_is_asked_about() {
+        let _app = App::new();
+        choose(AgentMode::Ask);
+        assert_eq!(mode(), Some(Mode::Ask));
+        assert_eq!(asked().len(), 0);
+        choose(AgentMode::Full);
+        let first = asked().remove(0);
+        answered(AT, &first, Answer::Cancelled);
+        assert_eq!(mode(), Some(Mode::Ask));
+        choose(AgentMode::Full);
+        let second = asked().remove(0);
+        assert_eq!(mode(), Some(Mode::Ask), "not before the answer");
+        answered(AT, &second, Answer::Confirmed);
+        assert_eq!(mode(), Some(Mode::Full));
+        assert_eq!(of(&new()).mode, Mode::Full);
+        choose(AgentMode::Full);
+        assert_eq!(asked().len(), 0, "it is so already");
+    }
+
+    #[test]
+    fn a_new_schedule_never_begins_with_full_access() {
+        let _app = App::new();
+        for (settled, expected) in [(Mode::Full, AgentMode::Auto), (Mode::Ask, AgentMode::Ask)] {
+            settle(|settings| settings.mode = Some(settled));
+            let agents = on(|state| state.schedule_agents());
+            assert_eq!(agents.len(), AgentId::KNOWN.len());
+            assert!(agents.iter().all(|agent| agent.mode == expected));
         }
     }
 }

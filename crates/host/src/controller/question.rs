@@ -13,6 +13,7 @@ use redshift_core::attention::Snooze;
 use redshift_core::id::new_id;
 use redshift_core::schedule::{BotRef, Schedule};
 use redshift_core::text::visible;
+use redshift_core::workspace::Mode;
 use redshift_os::{after, time_offset};
 
 use super::removal::{Going, Tidied};
@@ -79,6 +80,8 @@ pub(super) enum About {
         project: Option<String>,
         bot: String,
     },
+    /// New sessions begin with full access.
+    FullByDefault,
 }
 
 impl About {
@@ -228,6 +231,11 @@ impl State {
                     button: tr!("rename-button"),
                 }
             }
+            About::FullByDefault => Question::Confirm {
+                title: tr!("dialog-default-full-title"),
+                message: tr!("dialog-default-full-message"),
+                button: tr!("dialog-default-full-confirm"),
+            },
             About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
@@ -419,6 +427,9 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         }
         (About::DeleteBot { project, bot }, Answer::Confirmed) => {
             super::bots::delete(at, project.as_deref(), &bot);
+        }
+        (About::FullByDefault, Answer::Confirmed) => {
+            with(|state| state.set_default_mode(Mode::Full));
         }
         (About::Snooze { session }, Answer::Time(until)) => {
             with(|state| state.snooze(&session, until));

@@ -4,9 +4,17 @@
 
 settings-title = 設定
 settings-agents = エージェント
-settings-new-projects = 新しいプロジェクト
+settings-new-sessions = 新しいセッション
 settings-default-agent = デフォルトのエージェント
-settings-default-agent-detail = セッションがまだないプロジェクトで使います。その後は最新のセッションに合わせます。
+settings-default-agent-detail = 新しいセッションはこのエージェントで始まります。最初のメッセージを送るまで変更できます。
+settings-default-mode = 権限
+settings-default-mode-detail = 新しいセッションの初期値です。セッションごとに変更できます。
+settings-default-mode-full = 新しいセッションは、確認なしでコマンドの実行とファイルの変更を行います。予定と Worker では使いません。
+settings-default-model = モデル（{ $agent }）
+settings-default-model-detail = 新しいセッションの初期値です。「デフォルト」ではエージェントに任せます。
+settings-default-model-gone = 今は選べないため、新しいセッションは「デフォルト」で始まります。
+settings-default-effort = 考える深さ（{ $agent }）
+settings-default-effort-detail = 深くするほど時間がかかり、利用上限に早く達することがあります。
 settings-watch = プルリクエスト
 settings-auto-push = 修正を自動でプッシュ
 settings-auto-push-detail = これから始める見守りで、エージェントがコミットした修正を確認なしで GitHub に送ります。見守りごとに変更できます。

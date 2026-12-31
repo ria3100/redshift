@@ -1693,6 +1693,8 @@ extension DelegationChoice {
 }
 
 extension AgentMode {
+    static let all: [Self] = [.ask, .acceptEdits, .auto, .full]
+
     var title: String {
         switch self {
         case .ask: L10n.modeAsk

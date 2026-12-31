@@ -7,11 +7,10 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-use redshift_core::agent::AgentId;
-use redshift_core::delegation::Delegation;
 use redshift_core::id::new_id;
+use redshift_core::settings::Defaults;
 use redshift_core::store::Store;
-use redshift_core::workspace::{Place, Workspace};
+use redshift_core::workspace::{Place, Reuse, Workspace};
 
 use super::agents::Agents;
 use super::bots::Bots;
@@ -29,9 +28,9 @@ pub(super) fn with_sessions() -> (State, PathBuf) {
     let mut workspace = Workspace::default();
     let project = workspace.add_project(&folder);
     for title in ["c", "b", "a"] {
-        let (agent, delegation) = (AgentId::ClaudeCode, Delegation::Off);
+        let (defaults, place) = (|_: Option<&_>| Defaults::default(), Place::Folder);
         let id = workspace
-            .new_session(&project, None, Place::Folder, &agent, delegation, now())
+            .new_session(&project, None, place, defaults, |_| Reuse::Never, now())
             .unwrap();
         let session = workspace.session_mut(&id).unwrap();
         session.id = title.into();
