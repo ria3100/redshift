@@ -5,18 +5,17 @@
 //! Launch, quit, the window, and the commands of the menu bar.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::time::Instant;
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValue,
-    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate,
-    NSMenuDidAddItemNotification, NSMenuDidChangeItemNotification, NSMenuItem, NSSplitView,
-    NSSplitViewController, NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValueOff,
+    NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuDidAddItemNotification,
+    NSMenuDidChangeItemNotification, NSMenuItem, NSSplitView, NSSplitViewController,
+    NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
@@ -25,19 +24,18 @@ use objc2_foundation::{
 };
 use redshift_i18n::tr;
 use redshift_os::after;
-use redshift_protocol::contract::{
-    Action, Decision, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step,
-};
-use redshift_protocol::message::{FromScreen, Menus, Part, Selected, Shown, Sight, ToScreen};
-use redshift_screen::app::{App, Event};
+use redshift_protocol::contract::{Action, SidePanel};
+use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
+use redshift_screen::app::Event;
 use redshift_screen::connection;
 use redshift_screen::leaving::{self, How, Reply};
+use redshift_screen::menus::Command;
 
 use crate::cocoa::{fill, keep_tab_order, keep_when_closed, menu_item};
 use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
-use crate::{front, run, views};
+use crate::{front, menu, run, views};
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -77,8 +75,6 @@ const EARLIER_SIDEBARS: [(&str, f64); 2] = [
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
-    /// The approval that the items of the open menu answer.
-    static MENU_TARGET: RefCell<Option<redshift_screen::guard::Target>> = const { RefCell::new(None) };
     /// Until the window is open.
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
@@ -201,7 +197,11 @@ define_class!(
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) {
             menu.removeAllItems();
-            for operation in selected().map_or_default(|selected| selected.operations) {
+            let operations = run::with(|app| {
+                let selected = app.menus().selected.as_ref();
+                selected.map_or_default(|selected| selected.operations.clone())
+            });
+            for operation in operations {
                 let action = Some(sel!(runOperation:));
                 let item = menu_item(self.mtm(), &operation.name, action, "");
                 // SAFETY: The item keeps the string, which is taken for one when it is chosen.
@@ -218,574 +218,350 @@ define_class!(
             refresh_window_glass();
         }
 
-        #[unsafe(method(openSettings:))]
-        fn open_settings(&self, _sender: Option<&AnyObject>) {
-            perform(Action::OpenSettings { agent: None });
-        }
-
         #[unsafe(method(appMenuDidChange:))]
         fn app_menu_did_change(&self, _notification: &NSNotification) {
-            crate::menu::app_menu_changed(self.mtm());
+            menu::app_menu_changed(self.mtm());
+        }
+
+        // The items of the menu bar. What each does is in `menu::commands`.
+
+        #[unsafe(method(openSettings:))]
+        fn open_settings(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(quitAndStop:))]
-        fn quit_and_stop(&self, _sender: Option<&AnyObject>) {
-            ENDS_ALL.set(true);
-            NSApplication::sharedApplication(self.mtm()).terminate(None);
-            // It was not asked for if that quits already.
-            ENDS_ALL.set(false);
+        fn quit_and_stop(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(openLicenses:))]
-        fn open_licenses(&self, _sender: Option<&AnyObject>) {
-            open_licenses();
+        fn open_licenses(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(newSession:))]
-        fn new_session(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::NewSession { project: None, bot: None, in_folder: false });
+        fn new_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(newSessionInFolder:))]
-        fn new_session_in_folder(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::NewSession { project: None, bot: None, in_folder: true });
+        fn new_session_in_folder(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(newSchedule:))]
-        fn new_schedule(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::EditSchedule { schedule: None });
+        fn new_schedule(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(showSessions:))]
-        fn show_sessions(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::ShowPlace { place: SidebarPlace::Sessions });
+        fn show_sessions(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(showSchedules:))]
-        fn show_schedules(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::ShowPlace { place: SidebarPlace::Schedules });
+        fn show_schedules(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(addProject:))]
-        fn add_project(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::AddProject);
+        fn add_project(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(nextWaiting:))]
-        fn next_waiting(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::NextWaiting);
+        fn next_waiting(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(findInChat:))]
-        fn find_in_chat(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            views::find(Finding::Begin);
+        fn find_in_chat(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(findNextInChat:))]
-        fn find_next_in_chat(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            views::find(Finding::Next);
+        fn find_next_in_chat(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(findPreviousInChat:))]
-        fn find_previous_in_chat(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            views::find(Finding::Previous);
+        fn find_previous_in_chat(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(allowApproval:))]
-        fn allow_approval(&self, _sender: Option<&AnyObject>) {
-            decide(Decision::Allow);
+        fn allow_approval(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(denyApproval:))]
-        fn deny_approval(&self, _sender: Option<&AnyObject>) {
-            decide(Decision::Deny);
+        fn deny_approval(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(goToWaiting:))]
-        fn go_to_waiting(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            views::show_waiting();
+        fn go_to_waiting(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(nextSession:))]
-        fn next_session(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::SelectBeside { forward: true });
+        fn next_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(previousSession:))]
-        fn previous_session(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            perform(Action::SelectBeside { forward: false });
+        fn previous_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(stopSession:))]
-        fn stop_session(&self, _sender: Option<&AnyObject>) {
-            let forces = selected().is_some_and(|selected| selected.can_force_stop);
-            on_selected(|session| {
-                if forces {
-                    Action::ForceStop { session }
-                } else {
-                    Action::Stop { session }
-                }
-            });
+        fn stop_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(resumeQueue:))]
-        fn resume_queue(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::ResumeQueue { session });
+        fn resume_queue(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(resumeAfterLimit:))]
-        fn resume_after_limit(&self, _sender: Option<&AnyObject>) {
-            let is_booked = selected().is_some_and(|selected| selected.is_booked);
-            on_selected(|session| {
-                if is_booked {
-                    Action::CancelResume { session }
-                } else {
-                    Action::ResumeAfterLimit { session }
-                }
-            });
+        fn resume_after_limit(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(tryAtLimit:))]
-        fn try_at_limit(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::TryAtLimit { session });
+        fn try_at_limit(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(continueCutOff:))]
-        fn continue_cut_off(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::ContinueCutOff { session });
+        fn continue_cut_off(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(stopWorker:))]
-        fn stop_worker(&self, _sender: Option<&AnyObject>) {
-            if let Some(Selected {
-                session,
-                worker: Some(errand),
-                ..
-            }) = selected()
-            {
-                perform(Action::StopErrand { session, errand });
-            }
+        fn stop_worker(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(continueRequest:))]
-        fn continue_request(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::ContinueRequest { session });
+        fn continue_request(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(renewConversation:))]
-        fn renew_conversation(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::RenewConversation { session });
+        fn renew_conversation(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(undoStartingOver:))]
-        fn undo_starting_over(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            on_selected(|session| Action::BeginUndo { session });
+        fn undo_starting_over(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(attachFiles:))]
-        fn attach_files(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            on_selected(|session| Action::ChooseFiles { session });
+        fn attach_files(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(commitChanges:))]
-        fn commit_changes(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::TakeStep { session, step: Step::Commit });
+        fn commit_changes(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(pushBranch:))]
-        fn push_branch(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::TakeStep { session, step: Step::Push });
+        fn push_branch(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(createPullRequest:))]
-        fn create_pull_request(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::TakeStep { session, step: Step::CreatePull });
+        fn create_pull_request(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(fixChecks:))]
-        fn fix_checks(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::TakeStep { session, step: Step::FixChecks });
+        fn fix_checks(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(resolveConflicts:))]
-        fn resolve_conflicts(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::TakeStep { session, step: Step::ResolveConflicts });
+        fn resolve_conflicts(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(openPullRequest:))]
-        fn open_pull_request(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::OpenPull { session });
+        fn open_pull_request(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(watchPullRequest:))]
-        fn watch_pull_request(&self, _sender: Option<&AnyObject>) {
-            let on = selected().is_some_and(|selected| !selected.is_watched);
-            on_selected(|session| Action::SetWatch { session, on });
+        fn watch_pull_request(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(resumeWatch:))]
-        fn resume_watch(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::ResumeWatch { session });
+        fn resume_watch(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(retryWatch:))]
-        fn retry_watch(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::RetryWatch { session });
+        fn retry_watch(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(pushAutomatically:))]
-        fn push_automatically(&self, _sender: Option<&AnyObject>) {
-            let on = selected().is_some_and(|selected| !selected.pushes_itself);
-            on_selected(|session| Action::SetAutoPush { session, on });
+        fn push_automatically(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(deleteSession:))]
-        fn delete_session(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::DeleteSession { session });
+        fn delete_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(renameSession:))]
-        fn rename_session(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::AskToRename { session });
+        fn rename_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(copyFolder:))]
-        fn copy_folder(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::CopyFolder { session });
+        fn copy_folder(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(revealSession:))]
-        fn reveal_session(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::RevealSession { session });
+        fn reveal_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(markUnread:))]
-        fn mark_unread(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::MarkUnread { session });
+        fn mark_unread(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(archiveSession:))]
-        fn archive_session(&self, _sender: Option<&AnyObject>) {
-            let on = selected().is_some_and(|selected| !selected.is_archived);
-            on_selected(|session| Action::SetArchived { session, on });
+        fn archive_session(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(snoozeForHour:))]
-        fn snooze_for_hour(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::Hour });
+        fn snooze_for_hour(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(snoozeUntilTomorrow:))]
-        fn snooze_until_tomorrow(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::Tomorrow });
+        fn snooze_until_tomorrow(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(snoozeUntilNextWeek:))]
-        fn snooze_until_next_week(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::NextWeek });
+        fn snooze_until_next_week(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(snoozeUntilChosen:))]
-        fn snooze_until_chosen(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Snooze { session, until: SnoozeUntil::Choose });
+        fn snooze_until_chosen(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(endSnooze:))]
-        fn end_snooze(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::EndSnooze { session });
+        fn end_snooze(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(toggleSessionSidebar:))]
-        fn toggle_session_sidebar(&self, _sender: Option<&AnyObject>) {
-            toggle_sidebar();
+        fn toggle_session_sidebar(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(toggleChanges:))]
-        fn toggle_changes(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            toggle(SidePanel::Changes);
+        fn toggle_changes(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(toggleTerminal:))]
-        fn toggle_terminal(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            set_terminal_shown(!is_terminal_shown());
+        fn toggle_terminal(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(runFirstOperation:))]
-        fn run_first_operation(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            let first = selected().and_then(|selected| selected.operations.into_iter().next());
-            if let Some(first) = first {
-                on_selected(|session| Action::RunOperation { session, operation: first.id });
-            }
+        fn run_first_operation(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
-        /// Of the menu that lists them.
         #[unsafe(method(runOperation:))]
-        fn run_operation(&self, sender: Option<&AnyObject>) {
-            show_window();
-            let item = sender.and_then(|sender| sender.downcast_ref::<NSMenuItem>());
-            let id = item
-                .and_then(NSMenuItem::representedObject)
-                .and_then(|id| id.downcast::<NSString>().ok());
-            if let Some(operation) = id {
-                on_selected(|session| Action::RunOperation {
-                    session,
-                    operation: operation.to_string(),
-                });
-            }
+        fn run_operation(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(newTerminal:))]
-        fn new_terminal(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            on_selected(|session| Action::NewShell { session });
+        fn new_terminal(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(stopOperations:))]
-        fn stop_operations(&self, _sender: Option<&AnyObject>) {
-            if let Some(selected) = selected() {
-                for run in selected.runs {
-                    perform(Action::StopRun { session: selected.session.clone(), run });
-                }
-            }
+        fn stop_operations(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(editCommands:))]
-        fn edit_commands(&self, _sender: Option<&AnyObject>) {
-            show_window();
-            if let Some(Selected { project, .. }) = selected() {
-                perform(Action::EditCommands { project });
-            }
+        fn edit_commands(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
         }
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            let menus = run::with(|app| app.menus().clone());
-            validate(item, &menus)
+            validate(item)
         }
     }
 );
 
-fn stop_title(selected: &Selected) -> String {
-    if selected.can_force_stop {
-        tr!("chat-force-stop")
-    } else {
-        tr!("menu-stop")
-    }
-}
-
-fn queue_title(selected: &Selected) -> String {
-    if selected.queue_awaits_reset {
-        tr!("menu-resume-queue-later")
-    } else {
-        tr!("menu-resume-queue")
-    }
-}
-
-fn limit_title(selected: &Selected) -> String {
-    match selected.limit_offer {
-        _ if selected.is_booked => tr!("limit-cancel"),
-        Some(LimitOffer::Now) => tr!("limit-resume"),
-        Some(LimitOffer::Again) => tr!("limit-try"),
-        Some(LimitOffer::AfterReset) | None => tr!("limit-book"),
-    }
-}
-
 /// Whether the item can be chosen; also gives it the title and the mark that it has now.
-fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
-    let action = item.action();
-    if !run::with(App::is_open) {
-        return action == Some(sel!(openLicenses:));
+fn validate(item: &NSMenuItem) -> bool {
+    let Some(command) = menu::command_of(item) else {
+        return true;
+    };
+    let now = run::menu_item(&command);
+    if let Some(title) = now.title {
+        item.setTitle(&NSString::from_str(&title));
     }
-    if action == Some(sel!(newSession:))
-        || action == Some(sel!(newSessionInFolder:))
-        || action == Some(sel!(newSchedule:))
-    {
-        return menus.has_projects;
-    } else if action == Some(sel!(showSessions:)) {
-        return check(item, !menus.shows_schedules);
-    } else if action == Some(sel!(showSchedules:)) {
-        return check(item, menus.shows_schedules);
-    } else if action == Some(sel!(nextWaiting:)) {
-        return menus.others_wait;
-    } else if let Some(is_on) = action.and_then(validate_waiting) {
-        return is_on;
-    } else if action == Some(sel!(nextSession:)) || action == Some(sel!(previousSession:)) {
-        return menus.has_beside;
+    if let Some(is_on) = now.is_on {
+        item.setState(if is_on {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
     }
-    // Without a session, its items are as for one that nothing can be done with.
-    let none = Selected::default();
-    let selected = menus.selected.as_ref().unwrap_or(&none);
-    if action == Some(sel!(stopSession:)) {
-        item.setTitle(&NSString::from_str(&stop_title(selected)));
-        selected.is_working && (!selected.is_stopping || selected.can_force_stop)
-    } else if action.is_some_and(finds) {
-        selected.can_find
-    } else if action == Some(sel!(resumeQueue:)) {
-        item.setTitle(&NSString::from_str(&queue_title(selected)));
-        selected.has_queue_on_hold
-    } else if action == Some(sel!(resumeAfterLimit:)) {
-        item.setTitle(&NSString::from_str(&limit_title(selected)));
-        selected.is_booked || selected.limit_offer.is_some()
-    } else if action == Some(sel!(tryAtLimit:)) {
-        selected.can_try
-    } else if action == Some(sel!(continueCutOff:)) {
-        selected.can_continue
-    } else if action == Some(sel!(stopWorker:)) {
-        selected.worker.is_some()
-    } else if action == Some(sel!(continueRequest:)) {
-        selected.asks_to_go_on
-    } else if action == Some(sel!(renewConversation:)) {
-        selected.is_lost
-    } else if action == Some(sel!(undoStartingOver:)) {
-        selected.can_undo
-    } else if action == Some(sel!(runFirstOperation:)) {
-        let first = selected.operations.first();
-        item.setTitle(&NSString::from_str(&match first {
-            Some(first) => tr!("operation-run-named", name = first.name.clone()),
-            None => tr!("operation-run"),
-        }));
-        first.is_some() && selected.can_run
-    } else if action == Some(sel!(runOperation:)) || action == Some(sel!(newTerminal:)) {
-        selected.can_run
-    } else if action == Some(sel!(stopOperations:)) {
-        !selected.runs.is_empty()
-    } else if action == Some(sel!(markUnread:)) {
-        selected.can_mark_unread
-    } else if action == Some(sel!(archiveSession:)) {
-        item.setTitle(&NSString::from_str(&archive_title(selected)));
-        selected.is_archived || selected.can_archive
-    } else if action == Some(sel!(renameSession:)) {
-        selected.can_rename
-    } else if action == Some(sel!(copyFolder:)) {
-        selected.has_folder
-    } else if action == Some(sel!(revealSession:)) {
-        selected.can_reveal
-    } else if action == Some(sel!(openPullRequest:)) {
-        selected.has_pull
-    } else if action == Some(sel!(watchPullRequest:)) {
-        item.setState(state_of(selected.is_watched));
-        selected.is_watched || selected.can_watch
-    } else if action == Some(sel!(resumeWatch:)) {
-        selected.can_resume_watch
-    } else if action == Some(sel!(retryWatch:)) {
-        selected.can_retry_watch
-    } else if action == Some(sel!(pushAutomatically:)) {
-        item.setState(state_of(selected.pushes_itself));
-        selected.is_watched
-    } else if snoozes(action) {
-        selected.can_snooze
-    } else if action == Some(sel!(endSnooze:)) {
-        selected.is_snoozed
-    } else if action == Some(sel!(deleteSession:)) {
-        selected.can_delete
-    } else if action == Some(sel!(attachFiles:)) || action == Some(sel!(editCommands:)) {
-        menus.selected.is_some()
-    } else if let Some(step) = action.and_then(step_of) {
-        selected.steps.contains(&step)
-    } else {
-        true
+    now.is_enabled
+}
+
+/// Does what an item of the menu bar is for.
+fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
+    let item = item.and_then(|item| item.downcast_ref::<NSMenuItem>());
+    let Some(command) = item.and_then(menu::command_of) else {
+        return;
+    };
+    if command.shows_window() {
+        show_window();
     }
-}
-
-fn archive_title(selected: &Selected) -> String {
-    if selected.is_archived {
-        tr!("attention-unarchive")
-    } else if selected.archive_stops {
-        tr!("attention-archive-stops")
-    } else {
-        tr!("attention-archive")
+    match command {
+        Command::OpenLicenses => open_licenses(),
+        Command::QuitAndStop => {
+            ENDS_ALL.set(true);
+            NSApplication::sharedApplication(mtm).terminate(None);
+            // It was not asked for if that quits already.
+            ENDS_ALL.set(false);
+        }
+        Command::FindInChat => views::find(Finding::Begin),
+        Command::FindNext => views::find(Finding::Next),
+        Command::FindPrevious => views::find(Finding::Previous),
+        Command::GoToWaiting => views::show_waiting(),
+        Command::ToggleSidebar => toggle_sidebar(),
+        Command::ToggleChanges => toggle(SidePanel::Changes),
+        Command::ToggleTerminal => set_terminal_shown(!is_terminal_shown()),
+        command => run::chosen(&command).into_iter().for_each(perform),
     }
-}
-
-fn state_of(on: bool) -> NSControlStateValue {
-    if on {
-        NSControlStateValueOn
-    } else {
-        NSControlStateValueOff
-    }
-}
-
-fn snoozes(action: Option<Sel>) -> bool {
-    [
-        sel!(snoozeForHour:),
-        sel!(snoozeUntilTomorrow:),
-        sel!(snoozeUntilNextWeek:),
-        sel!(snoozeUntilChosen:),
-    ]
-    .into_iter()
-    .any(|selector| action == Some(selector))
-}
-
-/// What a menu item does about the branch.
-fn step_of(action: Sel) -> Option<Step> {
-    [
-        (sel!(commitChanges:), Step::Commit),
-        (sel!(pushBranch:), Step::Push),
-        (sel!(createPullRequest:), Step::CreatePull),
-        (sel!(fixChecks:), Step::FixChecks),
-        (sel!(resolveConflicts:), Step::ResolveConflicts),
-    ]
-    .into_iter()
-    .find_map(|(selector, step)| (selector == action).then_some(step))
-}
-
-fn check(item: &NSMenuItem, on: bool) -> bool {
-    item.setState(state_of(on));
-    true
-}
-
-fn finds(action: Sel) -> bool {
-    action == sel!(findInChat:)
-        || action == sel!(findNextInChat:)
-        || action == sel!(findPreviousInChat:)
-}
-
-/// Whether an item about what waits for the user can be used. Keeps the approval that it answers.
-fn validate_waiting(action: Sel) -> Option<bool> {
-    if action == sel!(allowApproval:) || action == sel!(denyApproval:) {
-        let target = run::with(|app| app.target(Instant::now()));
-        let is_there = target.is_some();
-        MENU_TARGET.set(target);
-        Some(is_there)
-    } else {
-        (action == sel!(goToWaiting:)).then(|| run::with(App::has_waiting))
-    }
-}
-
-/// Answers the approval that was the oldest when the menu opened.
-fn decide(decision: Decision) {
-    if let Some(target) = MENU_TARGET.take() {
-        perform(target.decide(decision));
-    }
-}
-
-fn on_selected(action: impl FnOnce(String) -> Action) {
-    if let Some(selected) = selected() {
-        perform(action(selected.session));
-    }
-}
-
-/// The session that is selected in the window, with what its menus can do.
-fn selected() -> Option<Selected> {
-    run::with(|app| app.menus().selected.clone())
 }
 
 /// Runs an action from the window, its menus or the settings.
@@ -894,7 +670,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
 
 /// macOS adds an item to it when the app comes to the front.
 fn watch_app_menu(delegate: &AppDelegate) {
-    let Some(menu) = crate::menu::app_menu(delegate.mtm()) else {
+    let Some(menu) = menu::app_menu(delegate.mtm()) else {
         return;
     };
     // SAFETY: The delegate lives as long as the app; appMenuDidChange: takes the notification.

@@ -1,0 +1,999 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The commands of the menu bar: which can be chosen, with what title and mark, and what they do.
+
+use std::time::Instant;
+
+use redshift_i18n::tr;
+use redshift_protocol::contract::{Action, Decision, LimitOffer, SidebarPlace, SnoozeUntil, Step};
+use redshift_protocol::message::{Menus, Selected};
+
+use crate::guard::{Guard, Target};
+
+/// One of the app. Those that macOS answers are not here, nor is that for updates, which only the app
+/// itself knows of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    OpenLicenses,
+    OpenSettings,
+    QuitAndStop,
+    NewSession,
+    NewSessionInFolder,
+    AddProject,
+    NewSchedule,
+    FindInChat,
+    FindNext,
+    FindPrevious,
+    ToggleSidebar,
+    ShowSessions,
+    ShowSchedules,
+    ToggleChanges,
+    ToggleTerminal,
+    NextWaiting,
+    PreviousSession,
+    NextSession,
+    Allow,
+    Deny,
+    GoToWaiting,
+    Stop,
+    StopWorker,
+    ContinueRequest,
+    ResumeQueue,
+    ContinueCutOff,
+    /// Or does not after all.
+    ResumeAfterLimit,
+    TryAtLimit,
+    RenewConversation,
+    AttachFiles,
+    UndoStartingOver,
+    Take(Step),
+    OpenPull,
+    WatchPull,
+    ResumeWatch,
+    RetryWatch,
+    PushAutomatically,
+    Rename,
+    MarkUnread,
+    /// Or brings it back.
+    Archive,
+    Snooze(SnoozeUntil),
+    EndSnooze,
+    CopyFolder,
+    Reveal,
+    Delete,
+    RunFirstOperation,
+    /// One of the list, by its ID.
+    RunOperation(String),
+    NewTerminal,
+    StopOperations,
+    EditCommands,
+}
+
+/// What a menu item is to be like. `None` leaves it as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Item {
+    pub is_enabled: bool,
+    pub is_on: Option<bool>,
+    pub title: Option<String>,
+}
+
+impl Item {
+    fn enabled(is_enabled: bool) -> Self {
+        Self {
+            is_enabled,
+            ..Self::default()
+        }
+    }
+
+    fn marked(self, is_on: bool) -> Self {
+        Self {
+            is_on: Some(is_on),
+            ..self
+        }
+    }
+
+    fn titled(self, title: String) -> Self {
+        Self {
+            title: Some(title),
+            ..self
+        }
+    }
+}
+
+/// What the items depend on.
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    /// There is a connection with the host.
+    pub is_open: bool,
+    pub menus: &'a Menus,
+    pub guard: &'a Guard,
+    pub answering: &'a Answering,
+}
+
+/// The approval that the menu answers which is open: the one that waited the longest when it opened.
+/// One that comes up later is not what the user read.
+#[derive(Default)]
+pub struct Answering {
+    target: Option<Target>,
+}
+
+impl Answering {
+    pub fn opened(&mut self, guard: &Guard, now: Instant) {
+        self.target = guard.oldest_answerable(now);
+    }
+
+    /// Answers it once.
+    pub fn decide(&mut self, decision: Decision) -> Option<Action> {
+        self.target.take().map(|target| target.decide(decision))
+    }
+}
+
+pub fn item(command: &Command, seen: Seen<'_>) -> Item {
+    if !seen.is_open {
+        // Only this one is not about the host.
+        return Item::enabled(*command == Command::OpenLicenses);
+    }
+    let menus = seen.menus;
+    // Without a session, its items are as for one that nothing can be done with.
+    let none = Selected::default();
+    let selected = menus.selected.as_ref().unwrap_or(&none);
+    let is_enabled = match command {
+        Command::OpenLicenses
+        | Command::OpenSettings
+        | Command::QuitAndStop
+        | Command::AddProject
+        | Command::ToggleSidebar
+        | Command::ToggleChanges
+        | Command::ToggleTerminal => true,
+        Command::NewSession | Command::NewSessionInFolder | Command::NewSchedule => {
+            menus.has_projects
+        }
+        Command::ShowSessions => return Item::enabled(true).marked(!menus.shows_schedules),
+        Command::ShowSchedules => return Item::enabled(true).marked(menus.shows_schedules),
+        Command::NextWaiting => menus.others_wait,
+        Command::PreviousSession | Command::NextSession => menus.has_beside,
+        Command::Allow | Command::Deny => seen.answering.target.is_some(),
+        Command::GoToWaiting => seen.guard.has_waiting(),
+        Command::FindInChat | Command::FindNext | Command::FindPrevious => selected.can_find,
+        Command::Stop => {
+            let can_stop =
+                selected.is_working && (!selected.is_stopping || selected.can_force_stop);
+            return Item::enabled(can_stop).titled(stop_title(selected));
+        }
+        Command::StopWorker => selected.worker.is_some(),
+        Command::ContinueRequest => selected.asks_to_go_on,
+        Command::ResumeQueue => {
+            return Item::enabled(selected.has_queue_on_hold).titled(queue_title(selected));
+        }
+        Command::ContinueCutOff => selected.can_continue,
+        Command::ResumeAfterLimit => {
+            let can_choose = selected.is_booked || selected.limit_offer.is_some();
+            return Item::enabled(can_choose).titled(limit_title(selected));
+        }
+        Command::TryAtLimit => selected.can_try,
+        Command::RenewConversation => selected.is_lost,
+        Command::AttachFiles | Command::EditCommands => menus.selected.is_some(),
+        Command::UndoStartingOver => selected.can_undo,
+        Command::Take(step) => selected.steps.contains(step),
+        Command::OpenPull => selected.has_pull,
+        Command::WatchPull => {
+            return Item::enabled(selected.is_watched || selected.can_watch)
+                .marked(selected.is_watched);
+        }
+        Command::ResumeWatch => selected.can_resume_watch,
+        Command::RetryWatch => selected.can_retry_watch,
+        Command::PushAutomatically => {
+            return Item::enabled(selected.is_watched).marked(selected.pushes_itself);
+        }
+        Command::Rename => selected.can_rename,
+        Command::MarkUnread => selected.can_mark_unread,
+        Command::Archive => {
+            return Item::enabled(selected.is_archived || selected.can_archive)
+                .titled(archive_title(selected));
+        }
+        Command::Snooze(_) => selected.can_snooze,
+        Command::EndSnooze => selected.is_snoozed,
+        Command::CopyFolder => selected.has_folder,
+        Command::Reveal => selected.can_reveal,
+        Command::Delete => selected.can_delete,
+        Command::RunFirstOperation => {
+            let has_first = !selected.operations.is_empty();
+            return Item::enabled(has_first && selected.can_run).titled(run_title(selected));
+        }
+        Command::RunOperation(_) | Command::NewTerminal => selected.can_run,
+        Command::StopOperations => !selected.runs.is_empty(),
+    };
+    Item::enabled(is_enabled)
+}
+
+fn stop_title(selected: &Selected) -> String {
+    if selected.can_force_stop {
+        tr!("chat-force-stop")
+    } else {
+        tr!("menu-stop")
+    }
+}
+
+fn queue_title(selected: &Selected) -> String {
+    if selected.queue_awaits_reset {
+        tr!("menu-resume-queue-later")
+    } else {
+        tr!("menu-resume-queue")
+    }
+}
+
+fn limit_title(selected: &Selected) -> String {
+    match selected.limit_offer {
+        _ if selected.is_booked => tr!("limit-cancel"),
+        Some(LimitOffer::Now) => tr!("limit-resume"),
+        Some(LimitOffer::Again) => tr!("limit-try"),
+        Some(LimitOffer::AfterReset) | None => tr!("limit-book"),
+    }
+}
+
+fn archive_title(selected: &Selected) -> String {
+    if selected.is_archived {
+        tr!("attention-unarchive")
+    } else if selected.archive_stops {
+        tr!("attention-archive-stops")
+    } else {
+        tr!("attention-archive")
+    }
+}
+
+fn run_title(selected: &Selected) -> String {
+    match selected.operations.first() {
+        Some(first) => tr!("operation-run-named", name = first.name.clone()),
+        None => tr!("operation-run"),
+    }
+}
+
+impl Command {
+    /// Its result is in the window, which may be closed.
+    pub fn shows_window(&self) -> bool {
+        matches!(
+            self,
+            Self::NewSession
+                | Self::NewSessionInFolder
+                | Self::AddProject
+                | Self::NewSchedule
+                | Self::FindInChat
+                | Self::FindNext
+                | Self::FindPrevious
+                | Self::ShowSessions
+                | Self::ShowSchedules
+                | Self::ToggleChanges
+                | Self::ToggleTerminal
+                | Self::NextWaiting
+                | Self::PreviousSession
+                | Self::NextSession
+                | Self::GoToWaiting
+                | Self::AttachFiles
+                | Self::UndoStartingOver
+                | Self::RunFirstOperation
+                | Self::RunOperation(_)
+                | Self::NewTerminal
+                | Self::EditCommands
+        )
+    }
+
+    /// What the host is to do for it, in this order: nothing if the window does it itself, or if it
+    /// is about a session and none is selected.
+    pub fn actions(&self, menus: &Menus, answering: &mut Answering) -> Vec<Action> {
+        let action = match self {
+            Self::OpenSettings => Action::OpenSettings { agent: None },
+            Self::NewSession | Self::NewSessionInFolder => Action::NewSession {
+                project: None,
+                bot: None,
+                in_folder: *self == Self::NewSessionInFolder,
+            },
+            Self::AddProject => Action::AddProject,
+            Self::NewSchedule => Action::EditSchedule { schedule: None },
+            Self::ShowSessions => Action::ShowPlace {
+                place: SidebarPlace::Sessions,
+            },
+            Self::ShowSchedules => Action::ShowPlace {
+                place: SidebarPlace::Schedules,
+            },
+            Self::NextWaiting => Action::NextWaiting,
+            Self::PreviousSession | Self::NextSession => Action::SelectBeside {
+                forward: *self == Self::NextSession,
+            },
+            Self::Allow => return answering.decide(Decision::Allow).into_iter().collect(),
+            Self::Deny => return answering.decide(Decision::Deny).into_iter().collect(),
+            command => {
+                let selected = menus.selected.as_ref();
+                return selected.map_or_else(Vec::new, |selected| command.on_session(selected));
+            }
+        };
+        vec![action]
+    }
+
+    fn on_session(&self, selected: &Selected) -> Vec<Action> {
+        let session = selected.session.clone();
+        let action = match self {
+            Self::Stop if selected.can_force_stop => Action::ForceStop { session },
+            Self::Stop => Action::Stop { session },
+            Self::StopWorker => {
+                let Some(errand) = selected.worker.clone() else {
+                    return Vec::new();
+                };
+                Action::StopErrand { session, errand }
+            }
+            Self::ContinueRequest => Action::ContinueRequest { session },
+            Self::ResumeQueue => Action::ResumeQueue { session },
+            Self::ContinueCutOff => Action::ContinueCutOff { session },
+            Self::ResumeAfterLimit if selected.is_booked => Action::CancelResume { session },
+            Self::ResumeAfterLimit => Action::ResumeAfterLimit { session },
+            Self::TryAtLimit => Action::TryAtLimit { session },
+            Self::RenewConversation => Action::RenewConversation { session },
+            Self::AttachFiles => Action::ChooseFiles { session },
+            Self::UndoStartingOver => Action::BeginUndo { session },
+            Self::Take(step) => Action::TakeStep {
+                session,
+                step: *step,
+            },
+            Self::OpenPull => Action::OpenPull { session },
+            Self::WatchPull => Action::SetWatch {
+                session,
+                on: !selected.is_watched,
+            },
+            Self::ResumeWatch => Action::ResumeWatch { session },
+            Self::RetryWatch => Action::RetryWatch { session },
+            Self::PushAutomatically => Action::SetAutoPush {
+                session,
+                on: !selected.pushes_itself,
+            },
+            Self::Rename => Action::AskToRename { session },
+            Self::MarkUnread => Action::MarkUnread { session },
+            Self::Archive => Action::SetArchived {
+                session,
+                on: !selected.is_archived,
+            },
+            Self::Snooze(until) => Action::Snooze {
+                session,
+                until: until.clone(),
+            },
+            Self::EndSnooze => Action::EndSnooze { session },
+            Self::CopyFolder => Action::CopyFolder { session },
+            Self::Reveal => Action::RevealSession { session },
+            Self::Delete => Action::DeleteSession { session },
+            Self::RunFirstOperation => {
+                let Some(first) = selected.operations.first() else {
+                    return Vec::new();
+                };
+                let operation = first.id.clone();
+                Action::RunOperation { session, operation }
+            }
+            Self::RunOperation(operation) => Action::RunOperation {
+                session,
+                operation: operation.clone(),
+            },
+            Self::NewTerminal => Action::NewShell { session },
+            Self::StopOperations => {
+                let stop = |run: &String| Action::StopRun {
+                    session: session.clone(),
+                    run: run.clone(),
+                };
+                return selected.runs.iter().map(stop).collect();
+            }
+            Self::EditCommands => Action::EditCommands {
+                project: selected.project.clone(),
+            },
+            // The window does these, or `actions` did.
+            Self::OpenLicenses
+            | Self::OpenSettings
+            | Self::QuitAndStop
+            | Self::NewSession
+            | Self::NewSessionInFolder
+            | Self::AddProject
+            | Self::NewSchedule
+            | Self::FindInChat
+            | Self::FindNext
+            | Self::FindPrevious
+            | Self::ToggleSidebar
+            | Self::ShowSessions
+            | Self::ShowSchedules
+            | Self::ToggleChanges
+            | Self::ToggleTerminal
+            | Self::NextWaiting
+            | Self::PreviousSession
+            | Self::NextSession
+            | Self::Allow
+            | Self::Deny
+            | Self::GoToWaiting => return Vec::new(),
+        };
+        vec![action]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use redshift_protocol::contract::ApprovalKey;
+    use redshift_protocol::message::Operation;
+    use serde_json::json;
+
+    use super::*;
+
+    fn all() -> [Command; 57] {
+        [
+            Command::OpenLicenses,
+            Command::OpenSettings,
+            Command::QuitAndStop,
+            Command::NewSession,
+            Command::NewSessionInFolder,
+            Command::AddProject,
+            Command::NewSchedule,
+            Command::FindInChat,
+            Command::FindNext,
+            Command::FindPrevious,
+            Command::ToggleSidebar,
+            Command::ShowSessions,
+            Command::ShowSchedules,
+            Command::ToggleChanges,
+            Command::ToggleTerminal,
+            Command::NextWaiting,
+            Command::PreviousSession,
+            Command::NextSession,
+            Command::Allow,
+            Command::Deny,
+            Command::GoToWaiting,
+            Command::Stop,
+            Command::StopWorker,
+            Command::ContinueRequest,
+            Command::ResumeQueue,
+            Command::ContinueCutOff,
+            Command::ResumeAfterLimit,
+            Command::TryAtLimit,
+            Command::RenewConversation,
+            Command::AttachFiles,
+            Command::UndoStartingOver,
+            Command::Take(Step::Commit),
+            Command::Take(Step::Push),
+            Command::Take(Step::CreatePull),
+            Command::Take(Step::FixChecks),
+            Command::Take(Step::ResolveConflicts),
+            Command::OpenPull,
+            Command::WatchPull,
+            Command::ResumeWatch,
+            Command::RetryWatch,
+            Command::PushAutomatically,
+            Command::Rename,
+            Command::MarkUnread,
+            Command::Archive,
+            Command::Snooze(SnoozeUntil::Hour),
+            Command::Snooze(SnoozeUntil::Tomorrow),
+            Command::Snooze(SnoozeUntil::NextWeek),
+            Command::Snooze(SnoozeUntil::Choose),
+            Command::EndSnooze,
+            Command::CopyFolder,
+            Command::Reveal,
+            Command::Delete,
+            Command::RunFirstOperation,
+            Command::RunOperation(String::new()),
+            Command::NewTerminal,
+            Command::StopOperations,
+            Command::EditCommands,
+        ]
+    }
+
+    /// For a session that commands can run in, and if there are some.
+    const RUN: &[Command] = &[Command::RunOperation(String::new()), Command::NewTerminal];
+    const RUN_FIRST: &[Command] = &[
+        Command::RunFirstOperation,
+        Command::RunOperation(String::new()),
+        Command::NewTerminal,
+    ];
+
+    /// Those that can be chosen whenever there is a connection.
+    const ALWAYS: [Command; 9] = [
+        Command::OpenLicenses,
+        Command::OpenSettings,
+        Command::QuitAndStop,
+        Command::AddProject,
+        Command::ToggleSidebar,
+        Command::ShowSessions,
+        Command::ShowSchedules,
+        Command::ToggleChanges,
+        Command::ToggleTerminal,
+    ];
+
+    #[derive(Default)]
+    struct Trial {
+        is_closed: bool,
+        menus: Menus,
+        guard: Guard,
+        answering: Answering,
+    }
+
+    impl Trial {
+        fn with(change: impl FnOnce(&mut Selected)) -> Self {
+            let mut trial = Self::default();
+            change(trial.menus.selected.insert(Selected::default()));
+            trial
+        }
+
+        fn item(&self, command: &Command) -> Item {
+            let seen = Seen {
+                is_open: !self.is_closed,
+                menus: &self.menus,
+                guard: &self.guard,
+                answering: &self.answering,
+            };
+            item(command, seen)
+        }
+
+        fn title(&self, command: &Command) -> String {
+            self.item(command).title.unwrap()
+        }
+
+        /// Those that can be chosen besides [`ALWAYS`].
+        fn enabled(&self) -> Vec<Command> {
+            let can = |command: &Command| self.item(command).is_enabled;
+            assert!(ALWAYS.iter().all(can));
+            let mut others = all().to_vec();
+            others.retain(|command| can(command) && !ALWAYS.contains(command));
+            others
+        }
+
+        /// The chat shows these approvals, and they are in view.
+        fn wait(&mut self, approvals: &[&str], now: Instant) {
+            let items: Vec<_> = approvals.iter().map(|id| json!({ "id": id })).collect();
+            let chat = json!({
+                "session": { "id": "s" },
+                "approvals": items,
+                "inquiries": [],
+                "comments": 0,
+                "attachments": [],
+            });
+            self.guard.show(serde_json::from_value(chat).unwrap(), now);
+            for id in approvals {
+                let approval = ApprovalKey {
+                    errand: None,
+                    approval: (*id).to_owned(),
+                };
+                self.guard.see("s", approval, true, now);
+            }
+        }
+    }
+
+    fn decision(approval: &str, decision: Decision) -> Action {
+        Action::Decide {
+            session: "s".into(),
+            errand: None,
+            approval: approval.into(),
+            decision,
+        }
+    }
+
+    #[test]
+    fn without_a_connection_only_what_is_not_about_the_host_can_be_chosen() {
+        let mut trial = Trial::with(|it| {
+            it.can_find = true;
+            it.is_watched = true;
+            it.is_archived = true;
+        });
+        trial.menus.has_projects = true;
+        trial.is_closed = true;
+        for command in &all() {
+            let expected = Item::enabled(*command == Command::OpenLicenses);
+            assert_eq!(trial.item(command), expected, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_window_shows_enables_these() {
+        type Case = (fn(&mut Menus), &'static [Command]);
+        let cases: [Case; 5] = [
+            (|_| {}, &[]),
+            (
+                |it| it.has_projects = true,
+                &[
+                    Command::NewSession,
+                    Command::NewSessionInFolder,
+                    Command::NewSchedule,
+                ],
+            ),
+            (|it| it.others_wait = true, &[Command::NextWaiting]),
+            (
+                |it| it.has_beside = true,
+                &[Command::PreviousSession, Command::NextSession],
+            ),
+            (|it| it.shows_schedules = true, &[]),
+        ];
+        for (index, (change, expected)) in cases.into_iter().enumerate() {
+            let mut trial = Trial::default();
+            change(&mut trial.menus);
+            assert_eq!(trial.enabled(), expected, "case {index}");
+        }
+    }
+
+    #[test]
+    fn each_thing_that_the_session_can_do_enables_its_commands() {
+        type Case = (fn(&mut Selected), &'static [Command]);
+        let cases: [Case; 38] = [
+            (|_| {}, &[]),
+            (
+                |it| it.can_find = true,
+                &[
+                    Command::FindInChat,
+                    Command::FindNext,
+                    Command::FindPrevious,
+                ],
+            ),
+            (|it| it.is_working = true, &[Command::Stop]),
+            (|it| (it.is_working, it.is_stopping) = (true, true), &[]),
+            (
+                |it| (it.is_working, it.is_stopping, it.can_force_stop) = (true, true, true),
+                &[Command::Stop],
+            ),
+            (|it| it.can_force_stop = true, &[]),
+            (|it| it.has_queue_on_hold = true, &[Command::ResumeQueue]),
+            (|it| it.is_booked = true, &[Command::ResumeAfterLimit]),
+            (
+                |it| it.limit_offer = Some(LimitOffer::AfterReset),
+                &[Command::ResumeAfterLimit],
+            ),
+            (|it| it.can_try = true, &[Command::TryAtLimit]),
+            (|it| it.can_continue = true, &[Command::ContinueCutOff]),
+            (|it| it.worker = Some("e".into()), &[Command::StopWorker]),
+            (|it| it.asks_to_go_on = true, &[Command::ContinueRequest]),
+            (|it| it.is_lost = true, &[Command::RenewConversation]),
+            (|it| it.can_undo = true, &[Command::UndoStartingOver]),
+            (|it| it.operations = operations(), &[]),
+            (|it| it.can_run = true, RUN),
+            (
+                |it| (it.operations, it.can_run) = (operations(), true),
+                RUN_FIRST,
+            ),
+            (|it| it.runs = vec!["r".into()], &[Command::StopOperations]),
+            (|it| it.can_delete = true, &[Command::Delete]),
+            (|it| it.is_archived = true, &[Command::Archive]),
+            (|it| it.can_archive = true, &[Command::Archive]),
+            (|it| it.archive_stops = true, &[]),
+            (|it| it.can_rename = true, &[Command::Rename]),
+            (|it| it.can_mark_unread = true, &[Command::MarkUnread]),
+            (|it| it.queue_awaits_reset = true, &[]),
+            (|it| it.has_folder = true, &[Command::CopyFolder]),
+            (|it| it.can_reveal = true, &[Command::Reveal]),
+            (|it| it.is_snoozed = true, &[Command::EndSnooze]),
+            (
+                |it| it.can_snooze = true,
+                &[
+                    Command::Snooze(SnoozeUntil::Hour),
+                    Command::Snooze(SnoozeUntil::Tomorrow),
+                    Command::Snooze(SnoozeUntil::NextWeek),
+                    Command::Snooze(SnoozeUntil::Choose),
+                ],
+            ),
+            (
+                |it| it.is_watched = true,
+                &[Command::WatchPull, Command::PushAutomatically],
+            ),
+            (|it| it.can_watch = true, &[Command::WatchPull]),
+            (|it| it.pushes_itself = true, &[]),
+            (|it| it.can_resume_watch = true, &[Command::ResumeWatch]),
+            (|it| it.can_retry_watch = true, &[Command::RetryWatch]),
+            (|it| it.has_pull = true, &[Command::OpenPull]),
+            (
+                |it| it.steps = vec![Step::Commit, Step::FixChecks],
+                &[Command::Take(Step::Commit), Command::Take(Step::FixChecks)],
+            ),
+            (
+                |it| it.steps = vec![Step::Push, Step::CreatePull, Step::ResolveConflicts],
+                &[
+                    Command::Take(Step::Push),
+                    Command::Take(Step::CreatePull),
+                    Command::Take(Step::ResolveConflicts),
+                ],
+            ),
+        ];
+        for (index, (change, expected)) in cases.into_iter().enumerate() {
+            let mut enabled = Trial::with(change).enabled();
+            // Any session has these two.
+            for command in [Command::AttachFiles, Command::EditCommands] {
+                let at = enabled.iter().position(|it| *it == command);
+                enabled.remove(at.unwrap());
+            }
+            assert_eq!(enabled, expected, "case {index}");
+        }
+    }
+
+    fn operations() -> Vec<Operation> {
+        ["Test", "Build"]
+            .map(|name| Operation {
+                id: name.to_lowercase(),
+                name: name.into(),
+            })
+            .into()
+    }
+
+    #[test]
+    fn marks_show_what_is_on() {
+        let marked = |trial: &Trial| {
+            let mut marks = Vec::new();
+            for command in &all() {
+                if let Some(is_on) = trial.item(command).is_on {
+                    marks.push((command.clone(), is_on));
+                }
+            }
+            marks
+        };
+        let marks = |sessions, schedules, watch, push| {
+            [
+                (Command::ShowSessions, sessions),
+                (Command::ShowSchedules, schedules),
+                (Command::WatchPull, watch),
+                (Command::PushAutomatically, push),
+            ]
+        };
+        let mut trial = Trial::default();
+        assert_eq!(marked(&trial), marks(true, false, false, false));
+        trial.menus.shows_schedules = true;
+        assert_eq!(marked(&trial), marks(false, true, false, false));
+        let watched = Trial::with(|it| it.is_watched = true);
+        assert_eq!(marked(&watched), marks(true, false, true, false));
+        let pushes = Trial::with(|it| it.pushes_itself = true);
+        assert_eq!(marked(&pushes), marks(true, false, false, true));
+    }
+
+    #[test]
+    fn titles_say_what_the_command_does_now() {
+        type Case = (fn(&mut Selected), Command, String);
+        let run = tr!("operation-run-named", name = "Test");
+        let cases: [Case; 14] = [
+            (|_| {}, Command::Stop, tr!("menu-stop")),
+            (
+                |it| it.can_force_stop = true,
+                Command::Stop,
+                tr!("chat-force-stop"),
+            ),
+            (|_| {}, Command::ResumeQueue, tr!("menu-resume-queue")),
+            (
+                |it| it.queue_awaits_reset = true,
+                Command::ResumeQueue,
+                tr!("menu-resume-queue-later"),
+            ),
+            (|_| {}, Command::ResumeAfterLimit, tr!("limit-book")),
+            (
+                |it| it.limit_offer = Some(LimitOffer::AfterReset),
+                Command::ResumeAfterLimit,
+                tr!("limit-book"),
+            ),
+            (
+                |it| it.limit_offer = Some(LimitOffer::Now),
+                Command::ResumeAfterLimit,
+                tr!("limit-resume"),
+            ),
+            (
+                |it| it.limit_offer = Some(LimitOffer::Again),
+                Command::ResumeAfterLimit,
+                tr!("limit-try"),
+            ),
+            (
+                |it| (it.is_booked, it.limit_offer) = (true, Some(LimitOffer::Now)),
+                Command::ResumeAfterLimit,
+                tr!("limit-cancel"),
+            ),
+            (|_| {}, Command::Archive, tr!("attention-archive")),
+            (
+                |it| it.archive_stops = true,
+                Command::Archive,
+                tr!("attention-archive-stops"),
+            ),
+            (
+                |it| (it.is_archived, it.archive_stops) = (true, true),
+                Command::Archive,
+                tr!("attention-unarchive"),
+            ),
+            (|_| {}, Command::RunFirstOperation, tr!("operation-run")),
+            (
+                |it| it.operations = operations(),
+                Command::RunFirstOperation,
+                run,
+            ),
+        ];
+        for (change, command, title) in cases {
+            assert_eq!(Trial::with(change).title(&command), title);
+        }
+        let trial = Trial::default();
+        let mut titled = all().to_vec();
+        titled.retain(|command| trial.item(command).title.is_some());
+        let expected = [
+            Command::Stop,
+            Command::ResumeQueue,
+            Command::ResumeAfterLimit,
+            Command::Archive,
+            Command::RunFirstOperation,
+        ];
+        assert_eq!(titled, expected);
+    }
+
+    #[test]
+    fn a_menu_answers_only_the_approval_that_was_there_when_it_opened() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let answers = [Command::Allow, Command::Deny];
+        let mut trial = Trial::default();
+        trial.answering.opened(&trial.guard, at(0));
+        assert_eq!(trial.enabled(), []);
+
+        trial.wait(&["a"], at(0));
+        assert_eq!(trial.enabled(), [Command::GoToWaiting], "it opened before");
+        assert_eq!(trial.answering.decide(Decision::Allow), None);
+        trial.answering.opened(&trial.guard, at(599));
+        assert_eq!(trial.enabled(), [Command::GoToWaiting], "just came up");
+        trial.answering.opened(&trial.guard, at(600));
+        assert!(answers.iter().all(|it| trial.item(it).is_enabled));
+
+        // Answered elsewhere, and another came up, while the menu is open.
+        trial.wait(&["b"], at(700));
+        let answer = trial.answering.decide(Decision::Deny);
+        assert_eq!(answer, Some(decision("a", Decision::Deny)));
+        assert_eq!(trial.answering.decide(Decision::Deny), None, "only once");
+
+        trial.answering.opened(&trial.guard, at(1300));
+        let answer = trial.answering.decide(Decision::Allow);
+        assert_eq!(answer, Some(decision("b", Decision::Allow)));
+    }
+
+    #[test]
+    fn a_menu_that_opens_again_forgets_the_approval_of_before() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        let mut trial = Trial::default();
+        trial.wait(&["a"], start);
+        trial.answering.opened(&trial.guard, later);
+        trial.wait(&[], later);
+        trial.answering.opened(&trial.guard, later);
+        assert_eq!(trial.enabled(), []);
+        assert_eq!(trial.answering.decide(Decision::Allow), None);
+    }
+
+    fn acts(command: &Command, menus: &Menus) -> Vec<serde_json::Value> {
+        let actions = command.actions(menus, &mut Answering::default());
+        actions
+            .iter()
+            .map(|it| serde_json::to_value(it).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_command_does_what_its_title_and_mark_say() {
+        type Case = (fn(&mut Selected), Command, serde_json::Value);
+        let cases: [Case; 10] = [
+            (|_| {}, Command::Stop, json!({ "type": "stop" })),
+            (
+                |it| it.can_force_stop = true,
+                Command::Stop,
+                json!({ "type": "forceStop" }),
+            ),
+            (
+                |_| {},
+                Command::ResumeAfterLimit,
+                json!({ "type": "resumeAfterLimit" }),
+            ),
+            (
+                |it| it.is_booked = true,
+                Command::ResumeAfterLimit,
+                json!({ "type": "cancelResume" }),
+            ),
+            (
+                |_| {},
+                Command::WatchPull,
+                json!({ "type": "setWatch", "on": true }),
+            ),
+            (
+                |it| it.is_watched = true,
+                Command::WatchPull,
+                json!({ "type": "setWatch", "on": false }),
+            ),
+            (
+                |_| {},
+                Command::PushAutomatically,
+                json!({ "type": "setAutoPush", "on": true }),
+            ),
+            (
+                |it| it.pushes_itself = true,
+                Command::PushAutomatically,
+                json!({ "type": "setAutoPush", "on": false }),
+            ),
+            (
+                |_| {},
+                Command::Archive,
+                json!({ "type": "setArchived", "on": true }),
+            ),
+            (
+                |it| it.is_archived = true,
+                Command::Archive,
+                json!({ "type": "setArchived", "on": false }),
+            ),
+        ];
+        for (change, command, mut expected) in cases {
+            let mut trial = Trial::with(change);
+            trial.menus.selected.as_mut().unwrap().session = "s".into();
+            expected["session"] = json!("s");
+            assert_eq!(acts(&command, &trial.menus), [expected], "{command:?}");
+        }
+    }
+
+    #[test]
+    fn commands_run_and_stop_by_their_ids() {
+        let trial = Trial::with(|it| {
+            it.session = "s".into();
+            it.project = "p".into();
+            it.operations = operations();
+            it.runs = vec!["1".into(), "2".into()];
+            it.worker = Some("e".into());
+        });
+        let run = |id| json!({ "type": "runOperation", "session": "s", "operation": id });
+        let stop = |id| json!({ "type": "stopRun", "session": "s", "run": id });
+        let acts = |command| acts(&command, &trial.menus);
+        assert_eq!(acts(Command::RunFirstOperation), [run("test")]);
+        assert_eq!(acts(Command::RunOperation("build".into())), [run("build")]);
+        assert_eq!(acts(Command::StopOperations), [stop("1"), stop("2")]);
+        let stops = json!({ "type": "stopErrand", "session": "s", "errand": "e" });
+        assert_eq!(acts(Command::StopWorker), [stops]);
+        let edits = json!({ "type": "editCommands", "project": "p" });
+        assert_eq!(acts(Command::EditCommands), [edits]);
+    }
+
+    #[test]
+    fn each_command_does_something_else() {
+        let trial = Trial::with(|it| {
+            it.operations = operations();
+            it.runs = vec!["1".into()];
+            it.worker = Some("e".into());
+        });
+        let mut silent = Vec::new();
+        let mut done = Vec::new();
+        for command in all() {
+            let acts = acts(&command, &trial.menus);
+            if acts.is_empty() {
+                silent.push(command);
+            } else {
+                assert!(!done.contains(&acts), "{command:?} does {acts:?}");
+                done.push(acts);
+            }
+        }
+        // The window does these, or no approval waits.
+        let expected = [
+            Command::OpenLicenses,
+            Command::QuitAndStop,
+            Command::FindInChat,
+            Command::FindNext,
+            Command::FindPrevious,
+            Command::ToggleSidebar,
+            Command::ToggleChanges,
+            Command::ToggleTerminal,
+            Command::Allow,
+            Command::Deny,
+            Command::GoToWaiting,
+        ];
+        assert_eq!(silent, expected);
+    }
+
+    #[test]
+    fn without_a_session_nothing_is_done_to_one() {
+        let menus = Menus::default();
+        let mut others = all().to_vec();
+        others.retain(|command| !acts(command, &menus).is_empty());
+        let expected = [
+            Command::OpenSettings,
+            Command::NewSession,
+            Command::NewSessionInFolder,
+            Command::AddProject,
+            Command::NewSchedule,
+            Command::ShowSessions,
+            Command::ShowSchedules,
+            Command::NextWaiting,
+            Command::PreviousSession,
+            Command::NextSession,
+        ];
+        assert_eq!(others, expected);
+    }
+}

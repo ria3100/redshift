@@ -13,6 +13,8 @@ use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::NSString;
 use redshift_i18n::tr;
+use redshift_protocol::contract::{SnoozeUntil, Step};
+use redshift_screen::menus::Command;
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;
@@ -29,6 +31,92 @@ thread_local! {
     /// The item of macOS that is hidden, and the key it had.
     static RIVAL: RefCell<Option<(Retained<NSMenuItem>, Retained<NSString>)>> =
         const { RefCell::new(None) };
+}
+
+/// What the items are for, by the action that each sends. Without those of the list of commands to
+/// run, which name theirs.
+fn commands() -> [(Sel, Command); 56] {
+    [
+        (sel!(openSettings:), Command::OpenSettings),
+        (sel!(quitAndStop:), Command::QuitAndStop),
+        (sel!(openLicenses:), Command::OpenLicenses),
+        (sel!(newSession:), Command::NewSession),
+        (sel!(newSessionInFolder:), Command::NewSessionInFolder),
+        (sel!(newSchedule:), Command::NewSchedule),
+        (sel!(showSessions:), Command::ShowSessions),
+        (sel!(showSchedules:), Command::ShowSchedules),
+        (sel!(addProject:), Command::AddProject),
+        (sel!(nextWaiting:), Command::NextWaiting),
+        (sel!(findInChat:), Command::FindInChat),
+        (sel!(findNextInChat:), Command::FindNext),
+        (sel!(findPreviousInChat:), Command::FindPrevious),
+        (sel!(allowApproval:), Command::Allow),
+        (sel!(denyApproval:), Command::Deny),
+        (sel!(goToWaiting:), Command::GoToWaiting),
+        (sel!(nextSession:), Command::NextSession),
+        (sel!(previousSession:), Command::PreviousSession),
+        (sel!(stopSession:), Command::Stop),
+        (sel!(resumeQueue:), Command::ResumeQueue),
+        (sel!(resumeAfterLimit:), Command::ResumeAfterLimit),
+        (sel!(tryAtLimit:), Command::TryAtLimit),
+        (sel!(continueCutOff:), Command::ContinueCutOff),
+        (sel!(stopWorker:), Command::StopWorker),
+        (sel!(continueRequest:), Command::ContinueRequest),
+        (sel!(renewConversation:), Command::RenewConversation),
+        (sel!(undoStartingOver:), Command::UndoStartingOver),
+        (sel!(attachFiles:), Command::AttachFiles),
+        (sel!(commitChanges:), Command::Take(Step::Commit)),
+        (sel!(pushBranch:), Command::Take(Step::Push)),
+        (sel!(createPullRequest:), Command::Take(Step::CreatePull)),
+        (sel!(fixChecks:), Command::Take(Step::FixChecks)),
+        (
+            sel!(resolveConflicts:),
+            Command::Take(Step::ResolveConflicts),
+        ),
+        (sel!(openPullRequest:), Command::OpenPull),
+        (sel!(watchPullRequest:), Command::WatchPull),
+        (sel!(resumeWatch:), Command::ResumeWatch),
+        (sel!(retryWatch:), Command::RetryWatch),
+        (sel!(pushAutomatically:), Command::PushAutomatically),
+        (sel!(deleteSession:), Command::Delete),
+        (sel!(renameSession:), Command::Rename),
+        (sel!(copyFolder:), Command::CopyFolder),
+        (sel!(revealSession:), Command::Reveal),
+        (sel!(markUnread:), Command::MarkUnread),
+        (sel!(archiveSession:), Command::Archive),
+        (sel!(snoozeForHour:), Command::Snooze(SnoozeUntil::Hour)),
+        (
+            sel!(snoozeUntilTomorrow:),
+            Command::Snooze(SnoozeUntil::Tomorrow),
+        ),
+        (
+            sel!(snoozeUntilNextWeek:),
+            Command::Snooze(SnoozeUntil::NextWeek),
+        ),
+        (
+            sel!(snoozeUntilChosen:),
+            Command::Snooze(SnoozeUntil::Choose),
+        ),
+        (sel!(endSnooze:), Command::EndSnooze),
+        (sel!(toggleSessionSidebar:), Command::ToggleSidebar),
+        (sel!(toggleChanges:), Command::ToggleChanges),
+        (sel!(toggleTerminal:), Command::ToggleTerminal),
+        (sel!(runFirstOperation:), Command::RunFirstOperation),
+        (sel!(newTerminal:), Command::NewTerminal),
+        (sel!(stopOperations:), Command::StopOperations),
+        (sel!(editCommands:), Command::EditCommands),
+    ]
+}
+
+/// `None` for an item that macOS answers, or Sparkle.
+pub(crate) fn command_of(item: &NSMenuItem) -> Option<Command> {
+    let action = item.action()?;
+    if action == sel!(runOperation:) {
+        let id = item.representedObject()?.downcast::<NSString>().ok()?;
+        return Some(Command::RunOperation(id.to_string()));
+    }
+    let mut commands = commands().into_iter();
+    commands.find_map(|(sent, command)| (sent == action).then_some(command))
 }
 
 /// The menu named after the app.
@@ -350,4 +438,26 @@ fn submenu(
     let holder = menu_item(mtm, title, None, "");
     holder.setSubmenu(Some(&menu));
     holder
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::ClassType as _;
+
+    use super::*;
+    use crate::app::AppDelegate;
+
+    #[test]
+    fn each_action_is_answered_and_for_one_command() {
+        let commands = commands();
+        for (index, (action, command)) in commands.iter().enumerate() {
+            let is_answered = AppDelegate::class().instance_method(*action).is_some();
+            assert!(is_answered, "{action}");
+            let mut before = commands[..index].iter();
+            assert!(
+                !before.any(|(other, that)| other == action || that == command),
+                "{action}"
+            );
+        }
+    }
 }

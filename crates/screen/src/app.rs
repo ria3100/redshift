@@ -14,8 +14,8 @@ use crate::about_host;
 use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
-use crate::guard::Target;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
+use crate::menus::{self, Answering, Command, Item, Seen};
 use crate::quitting;
 use crate::screen::Screen;
 use crate::wire::Order;
@@ -134,6 +134,7 @@ impl From<Order> for Effect {
 pub struct App {
     own: Screen,
     leaving: Leaving,
+    answering: Answering,
 }
 
 impl App {
@@ -142,6 +143,7 @@ impl App {
         Self {
             own: Screen::new(language),
             leaving: Leaving::new(is_far),
+            answering: Answering::default(),
         }
     }
 
@@ -336,14 +338,23 @@ impl App {
         self.own.guard_to_show(now)
     }
 
-    /// The approval that a menu answers which opens now.
-    pub fn target(&self, now: Instant) -> Option<Target> {
-        self.own.guard().oldest_answerable(now)
+    /// What the item of `command` is to be like in a menu that opens now.
+    pub fn menu_item(&mut self, command: &Command, now: Instant) -> Item {
+        if matches!(command, Command::Allow | Command::Deny) {
+            self.answering.opened(self.own.guard(), now);
+        }
+        let seen = Seen {
+            is_open: self.is_open(),
+            menus: self.menus(),
+            guard: self.own.guard(),
+            answering: &self.answering,
+        };
+        menus::item(command, seen)
     }
 
-    /// Whether an approval or a question waits in the selected session.
-    pub fn has_waiting(&self) -> bool {
-        self.own.guard().has_waiting()
+    /// What the user did by choosing `command`. It is told as [`Event::Did`].
+    pub fn chosen(&mut self, command: &Command) -> Vec<Action> {
+        command.actions(self.own.menus(), &mut self.answering)
     }
 
     /// What the screen has of what the user writes, for a check without the window.
@@ -361,7 +372,7 @@ impl App {
 mod tests {
     use std::time::Duration;
 
-    use redshift_protocol::contract::{ComposePlace, Field};
+    use redshift_protocol::contract::{ComposePlace, Decision, Field};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
     use redshift_protocol::message::{FromScreen, PROTOCOL};
@@ -647,10 +658,14 @@ mod tests {
         assert_eq!(trial.on(showed(true, None)), ["Ack(7)"]);
         assert_eq!(trial.on(showed(false, None)), ["Lost"]);
         let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
-        assert!(!trial.app.has_waiting());
+        let goes = |trial: &mut Trial| {
+            let item = trial.app.menu_item(&Command::GoToWaiting, trial.now);
+            item.is_enabled
+        };
+        assert!(!goes(&mut trial));
         let does = trial.on(showed(true, Some(chat)));
         assert!(position(&does, "ShowGuard") < position(&does, "Ack(7)"));
-        assert!(trial.app.has_waiting());
+        assert!(goes(&mut trial));
         assert_eq!(trial.on(showed(true, Some("?")))[0], "ShowGuard");
     }
 
@@ -763,6 +778,41 @@ mod tests {
         trial.quit();
         let does = trial.on(Event::OpensTrouble(Trouble::NoHost));
         assert_eq!(does, ["ReplyToMac"]);
+    }
+
+    #[test]
+    fn the_menu_answers_an_approval_that_the_user_could_read() {
+        let mut trial = Trial::connected();
+        let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
+        trial.on(Event::Showed {
+            number: 1,
+            is_read: true,
+            chat: Some(chat.into()),
+        });
+        trial.on(Event::Did(Action::SeeApproval {
+            session: "a".into(),
+            errand: None,
+            approval: "1".into(),
+            in_view: true,
+        }));
+        let can = |trial: &mut Trial| {
+            let commands = [Command::Allow, Command::Deny];
+            commands.map(|it| trial.app.menu_item(&it, trial.now).is_enabled)
+        };
+        assert_eq!(can(&mut trial), [false, false], "it just came up");
+        assert_eq!(trial.app.chosen(&Command::Allow).len(), 0);
+        trial.now += Duration::from_secs(1);
+        assert_eq!(can(&mut trial), [true, true]);
+        let done = trial.app.chosen(&Command::Deny);
+        let decides = matches!(
+            &done[..],
+            [Action::Decide {
+                decision: Decision::Deny,
+                ..
+            }]
+        );
+        assert!(decides, "{done:?}");
+        assert_eq!(trial.app.chosen(&Command::Allow).len(), 0, "only once");
     }
 
     #[test]

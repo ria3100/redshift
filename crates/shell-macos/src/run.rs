@@ -12,11 +12,13 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
 use redshift_i18n::language;
 use redshift_os::after;
+use redshift_protocol::contract::Action;
 use redshift_protocol::message::FromScreen;
 use redshift_screen::app::{App, Effect, Event};
 use redshift_screen::connection::{self, OwnHost, User};
 use redshift_screen::drafts::is_about;
 use redshift_screen::leaving::{self, How, Reply};
+use redshift_screen::menus::{Command, Item};
 use redshift_screen::wire::{Post, Wire};
 
 use crate::swift_ui::{defer_to_swift, is_queued};
@@ -35,6 +37,16 @@ pub(crate) fn with<R>(f: impl FnOnce(&App) -> R) -> R {
 pub(crate) fn tell(event: Event) {
     let effects = APP.with_borrow_mut(|app| app.on(event, Instant::now()));
     carry_out(effects);
+}
+
+/// What the item of `command` is to be like in a menu that opens now.
+pub(crate) fn menu_item(command: &Command) -> Item {
+    APP.with_borrow_mut(|app| app.menu_item(command, Instant::now()))
+}
+
+/// What the user did by choosing `command`.
+pub(crate) fn chosen(command: &Command) -> Vec<Action> {
+    APP.with_borrow_mut(|app| app.chosen(command))
 }
 
 /// The app begins, or the user wants to try again.
