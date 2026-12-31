@@ -323,7 +323,7 @@ impl From<ToScreen<Shown>> for Said {
     fn from(message: ToScreen<Shown>) -> Self {
         match message {
             ToScreen::Greet { key } => Self::Greeting { key },
-            ToScreen::Ticket(ticket) => Self::Ticket(ticket),
+            ToScreen::Ticket { ticket } => Self::Ticket(ticket),
             ToScreen::Welcome { protocol, .. } if protocol == PROTOCOL => Self::Welcome,
             ToScreen::Welcome {
                 version, working, ..
@@ -1276,7 +1276,7 @@ mod tests {
     #[test]
     fn the_ticket_goes_before_the_hello_of_the_next_connection() {
         let mut trial = Trial::connected();
-        trial.say(ToScreen::Ticket("t".into()));
+        trial.say(ToScreen::Ticket { ticket: "t".into() });
         trial.hear(Heard::Closed);
         trial.opened();
         let said = trial.say(ToScreen::Greet { key: "l".into() });
@@ -1427,8 +1427,10 @@ mod tests {
     #[test]
     fn what_is_not_for_the_connection_goes_on() {
         let mut trial = Trial::connected();
-        let said = trial.say(ToScreen::Kept("r".into()));
-        assert_eq!(said[1..], [r#"Pass(Kept("r"))"#]);
+        let said = trial.say(ToScreen::Kept {
+            revision: "r".into(),
+        });
+        assert_eq!(said[1..], [r#"Pass(Kept { revision: "r" })"#]);
     }
 
     #[test]
@@ -1459,7 +1461,9 @@ mod tests {
         }
         for what in [
             Heard::Message(ToScreen::Pong),
-            Heard::Message(ToScreen::Kept("r".into())),
+            Heard::Message(ToScreen::Kept {
+                revision: "r".into(),
+            }),
             Heard::Part,
             Heard::Closed,
         ] {

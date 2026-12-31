@@ -163,7 +163,7 @@ impl State {
         for at in to {
             let made = self.made_for(*at, |_| self.notification(notice));
             if let Some(notification) = made.flatten() {
-                self.send_to(*at, ToScreen::Notify(notification));
+                self.send_to(*at, ToScreen::Notify { notification });
             }
         }
         self.note_sending(to, vec![notice.clone()]);
@@ -214,7 +214,7 @@ impl State {
             has_sound,
         });
         if let Some(notification) = made {
-            self.send_to(at, ToScreen::Notify(notification));
+            self.send_to(at, ToScreen::Notify { notification });
         }
         for notice in &notices {
             if let Notice::Blocked(id) = notice {
@@ -281,7 +281,7 @@ impl State {
         let mut standing: Vec<String> = self.notified.iter().cloned().collect();
         standing.extend(self.told_schedules().cloned());
         standing.extend(self.notices.several.iter().map(|_| SEVERAL.to_owned()));
-        self.send_to(at, ToScreen::Standing(standing));
+        self.send_to(at, ToScreen::Standing { ids: standing });
     }
 
     /// Takes it back once nothing that it stands for holds any more.
@@ -289,7 +289,9 @@ impl State {
         let several = self.notices.several.as_ref();
         if several.is_some_and(|all| !all.iter().any(|notice| self.holds(notice))) {
             self.notices.several = None;
-            self.send_to_all(|| ToScreen::Withdraw(vec![SEVERAL.to_owned()]));
+            self.send_to_all(|| ToScreen::Withdraw {
+                ids: vec![SEVERAL.to_owned()],
+            });
         }
     }
 
@@ -442,7 +444,7 @@ mod tests {
     fn told(at: ScreenId) -> Vec<(String, String)> {
         let sent = on(|state| take(state, at)).into_iter();
         sent.filter_map(|what| match what {
-            ToScreen::Notify(it) => Some((it.id, it.text)),
+            ToScreen::Notify { notification: it } => Some((it.id, it.text)),
             _ => None,
         })
         .collect()
@@ -451,7 +453,7 @@ mod tests {
     fn withdrawn() -> Vec<String> {
         let sent = on(|state| take(state, AT)).into_iter();
         sent.filter_map(|what| match what {
-            ToScreen::Withdraw(ids) => Some(ids),
+            ToScreen::Withdraw { ids } => Some(ids),
             _ => None,
         })
         .flatten()
@@ -509,7 +511,9 @@ mod tests {
                 on(|state| take(state, AT));
                 happens("b", alert);
                 let sent = on(|state| take(state, AT));
-                let is_told = sent.iter().any(|what| matches!(what, ToScreen::Notify(_)));
+                let is_told = sent
+                    .iter()
+                    .any(|what| matches!(what, ToScreen::Notify { .. }));
                 assert_eq!(is_told, !off.contains(&alert), "{alert:?}");
                 let calls = sent.contains(&ToScreen::CallUser);
                 let asks = matches!(alert, Alert::Approval | Alert::Question);
@@ -539,7 +543,7 @@ mod tests {
             happens("b", Alert::Done);
             let sent = on(|state| take(state, AT)).into_iter();
             let sounds = sent.filter_map(|what| match what {
-                ToScreen::Notify(it) => Some(it.has_sound),
+                ToScreen::Notify { notification: it } => Some(it.has_sound),
                 _ => None,
             });
             sounds.collect::<Vec<_>>()
@@ -752,7 +756,7 @@ mod tests {
             _ => None,
         };
         let before = sent.iter().find_map(number).expect("the next update");
-        let is_notice = |what: &ToScreen| matches!(what, ToScreen::Notify(_));
+        let is_notice = |what: &ToScreen| matches!(what, ToScreen::Notify { .. });
         let at = |is: &dyn Fn(&ToScreen) -> bool| sent.iter().position(is).unwrap();
         assert!(at(&|what| number(what).is_some()) < at(&is_notice));
         shown(AT, before);
@@ -817,7 +821,7 @@ mod tests {
         let mut standing = on(|state| take(state, AT))
             .into_iter()
             .find_map(|what| match what {
-                ToScreen::Standing(ids) => Some(ids),
+                ToScreen::Standing { ids } => Some(ids),
                 _ => None,
             })
             .expect("what stands");

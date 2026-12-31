@@ -872,7 +872,7 @@ impl State {
                 let talk = self.talk_of(&session, errand);
                 let exchange = self.exchange_mut(&session, talk.as_deref());
                 if let Some(answer) = exchange.and_then(|it| it.timeline.answer(row)) {
-                    self.send_to(at, ToScreen::Copy(answer));
+                    self.send_to(at, ToScreen::Copy { text: answer });
                 }
             }
             Action::Decide {
@@ -1022,20 +1022,28 @@ impl State {
                 return self.ask_user(at, About::Attach { session });
             }
             Action::ToggleSidebar => ToScreen::ToggleSidebar,
-            Action::ToggleChanges => ToScreen::TogglePanel(SidePanel::Changes),
+            Action::ToggleChanges => ToScreen::TogglePanel {
+                panel: SidePanel::Changes,
+            },
             Action::ToggleTerminal => ToScreen::ToggleTerminal,
             Action::ShowChanges { scope } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.changes.choose(scope, screen.selected.clone());
                     screen.changes_differ = true;
                 }
-                ToScreen::ShowPanel(SidePanel::Changes)
+                ToScreen::ShowPanel {
+                    panel: SidePanel::Changes,
+                }
             }
             action @ Action::ShowErrand { .. } => {
                 self.perform_errand(at, action);
-                ToScreen::ShowPanel(SidePanel::Errand)
+                ToScreen::ShowPanel {
+                    panel: SidePanel::Errand,
+                }
             }
-            Action::CloseErrand => ToScreen::ClosePanel(SidePanel::Errand),
+            Action::CloseErrand => ToScreen::ClosePanel {
+                panel: SidePanel::Errand,
+            },
             Action::OpenSettings { agent } => {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.guides = agent.map(AgentId::from);
@@ -1047,21 +1055,25 @@ impl State {
             }
             Action::OpenLoginItems => ToScreen::OpenLoginItems,
             Action::RevealProject { project } => match self.workspace.project(&project) {
-                Some(project) => ToScreen::Reveal(project.path.to_string_lossy().into_owned()),
+                Some(project) => ToScreen::Reveal {
+                    path: project.path.to_string_lossy().into_owned(),
+                },
                 None => return,
             },
             Action::RevealSession { session } => match self.folder_shown(at, &session) {
-                Some(folder) => ToScreen::Reveal(folder),
+                Some(folder) => ToScreen::Reveal { path: folder },
                 None => return,
             },
             Action::CopyFolder { session } => match self.folder_shown(at, &session) {
-                Some(folder) => ToScreen::Copy(folder),
+                Some(folder) => ToScreen::Copy { text: folder },
                 None => return,
             },
             Action::OpenPull { session } => {
                 let live = self.lives.get(&session);
                 match live.and_then(|live| live.publish.pull.as_ref()) {
-                    Some(pull) => ToScreen::OpenUrl(pull.url.clone()),
+                    Some(pull) => ToScreen::OpenUrl {
+                        url: pull.url.clone(),
+                    },
                     None => return,
                 }
             }

@@ -82,14 +82,16 @@ impl Tried {
 }
 
 fn key(key: Key, text: &str, modifiers: Modifiers) -> Input {
-    Input::Key(KeyEvent {
-        key,
-        action: KeyAction::Press,
-        modifiers,
-        text: text.into(),
-        alone: text.chars().next(),
-        option: OptionKey::Types,
-    })
+    Input::Key {
+        event: KeyEvent {
+            key,
+            action: KeyAction::Press,
+            modifiers,
+            text: text.into(),
+            alone: text.chars().next(),
+            option: OptionKey::Types,
+        },
+    }
 }
 
 fn a() -> Input {
@@ -127,10 +129,15 @@ fn asks(number: u64, lines: usize) -> Outcome {
 #[test]
 fn all_that_is_typed_is_read_in_order_as_the_program_wants_it() {
     let mut tried = Tried::new("\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?1004h");
-    tried.take(WINDOW, Input::Focus(true));
+    tried.take(WINDOW, Input::Focus { is_focused: true });
     tried.take(WINDOW, a());
     tried.take(WINDOW, key(Key::ArrowUp, "", Modifiers::default()));
-    tried.take(WINDOW, Input::Edit(Edit::DeleteToLineStart));
+    tried.take(
+        WINDOW,
+        Input::Edit {
+            edit: Edit::DeleteToLineStart,
+        },
+    );
     let typed = Input::Text {
         number: 1,
         text: Typed("漢字\u{1b}".into()),
@@ -144,10 +151,10 @@ fn all_that_is_typed_is_read_in_order_as_the_program_wants_it() {
         modifiers: Modifiers::default(),
         at: (2.5, 0.5),
     };
-    tried.take(WINDOW, Input::Mouse(click));
+    tried.take(WINDOW, Input::Mouse { event: click });
     let expected = "\x1b[Ia\x1bOA\x15漢字 \x1b[200~b\nc\x1b[201~\x1b[<0;3;1M";
     assert_eq!(tried.read(), expected);
-    let settled = [1, 2].map(|number| (WINDOW, Outcome::Settled(number)));
+    let settled = [1, 2].map(|number| (WINDOW, Outcome::Settled { number }));
     assert_eq!(tried.told(), settled);
 }
 
@@ -170,7 +177,7 @@ fn only_lines_that_would_run_are_asked_about() {
                 is_pasted,
             };
             tried.take(WINDOW, input);
-            let expected = lines.map_or(Outcome::Settled(5), |lines| asks(5, lines));
+            let expected = lines.map_or(Outcome::Settled { number: 5 }, |lines| asks(5, lines));
             assert_eq!(tried.told(), [(WINDOW, expected)], "{text:?}");
             assert_eq!(tried.read().is_empty(), lines.is_some(), "{text:?}");
         }
@@ -192,11 +199,14 @@ fn what_comes_while_the_user_is_asked_follows_the_text() {
     assert_eq!(tried.told(), [(WINDOW, asks(1, 2))]);
     tried.take(WINDOW, answer(1, true));
     assert_eq!(tried.read(), "one\rtwo\r");
-    let expected = [(WINDOW, Outcome::Settled(1)), (WINDOW, asks(2, 2))];
+    let expected = [
+        (WINDOW, Outcome::Settled { number: 1 }),
+        (WINDOW, asks(2, 2)),
+    ];
     assert_eq!(tried.told(), expected);
     tried.take(WINDOW, answer(2, true));
     assert_eq!(tried.read(), "three\rfoura");
-    assert_eq!(tried.told(), [(WINDOW, Outcome::Settled(2))]);
+    assert_eq!(tried.told(), [(WINDOW, Outcome::Settled { number: 2 })]);
 }
 
 #[test]
@@ -208,7 +218,7 @@ fn two_screens_are_asked_apart_also_with_the_same_number() {
     tried.take(OTHER, answer(1, true));
     tried.take(WINDOW, answer(1, false));
     assert_eq!(tried.read(), "two\r");
-    let settled = Outcome::Settled(1);
+    let settled = Outcome::Settled { number: 1 };
     assert_eq!(tried.told(), [(OTHER, settled.clone()), (WINDOW, settled)]);
 }
 
@@ -223,8 +233,8 @@ fn nothing_goes_if_the_user_does_not_want_it() {
     assert_eq!(tried.read(), "");
     let expected = [
         (WINDOW, asks(1, 1)),
-        (WINDOW, Outcome::Settled(1)),
-        (WINDOW, Outcome::Settled(2)),
+        (WINDOW, Outcome::Settled { number: 1 }),
+        (WINDOW, Outcome::Settled { number: 2 }),
     ];
     assert_eq!(tried.told(), expected);
     tried.take(WINDOW, a());
@@ -256,8 +266,13 @@ fn nothing_goes_to_another_program_than_the_user_was_asked_about() {
         assert_eq!(tried.read(), "");
         let expected = [
             (WINDOW, asks(1, 1)),
-            (WINDOW, Outcome::Dropped(Loss::Changed)),
-            (WINDOW, Outcome::Settled(1)),
+            (
+                WINDOW,
+                Outcome::Dropped {
+                    loss: Loss::Changed,
+                },
+            ),
+            (WINDOW, Outcome::Settled { number: 1 }),
         ];
         assert_eq!(tried.told(), expected);
         tried.take(WINDOW, a());
@@ -284,7 +299,7 @@ fn what_waits_for_an_answer_goes_with_the_screen_or_the_shell() {
     tried.told();
     tried.entry.close(&mut tried.outcomes);
     assert!(tried.entry.asked.is_empty() && tried.entry.is_empty());
-    let settled = |screen, number| (screen, Outcome::Settled(number));
+    let settled = |screen, number| (screen, Outcome::Settled { number });
     let expected = [settled(OTHER, 7), settled(WINDOW, 1), settled(WINDOW, 2)];
     assert_eq!(tried.told(), expected);
     // Its tab says that it ended.
@@ -301,8 +316,8 @@ fn only_so_much_is_held_while_the_user_is_asked() {
     tried.take(WINDOW, paste(2, "y".repeat(MOST_HELD)));
     let expected = [
         (WINDOW, asks(1, 1)),
-        (WINDOW, Outcome::Dropped(Loss::Asking)),
-        (WINDOW, Outcome::Settled(2)),
+        (WINDOW, Outcome::Dropped { loss: Loss::Asking }),
+        (WINDOW, Outcome::Settled { number: 2 }),
     ];
     assert_eq!(tried.told(), expected);
     for _ in 0..MOST_HELD {
@@ -319,16 +334,16 @@ fn the_largest_text_fits_and_leaves_room_for_keys() {
     let mut tried = Tried::new(BRACKETS);
     tried.take(WINDOW, paste(1, "x".repeat(MOST_TEXT)));
     tried.take(WINDOW, a());
-    assert_eq!(tried.told(), [(WINDOW, Outcome::Settled(1))]);
+    assert_eq!(tried.told(), [(WINDOW, Outcome::Settled { number: 1 })]);
     // Whole or not at all.
     tried.take(WINDOW, paste(2, "y".repeat(MOST_WAITING - MOST_TEXT)));
     tried.take(WINDOW, paste(3, "z".repeat(MOST_TEXT + 1)));
-    let dropped = |loss| (WINDOW, Outcome::Dropped(loss));
+    let dropped = |loss| (WINDOW, Outcome::Dropped { loss });
     let expected = [
         dropped(Loss::NotRead),
-        (WINDOW, Outcome::Settled(2)),
+        (WINDOW, Outcome::Settled { number: 2 }),
         dropped(Loss::TooLong),
-        (WINDOW, Outcome::Settled(3)),
+        (WINDOW, Outcome::Settled { number: 3 }),
     ];
     assert_eq!(tried.told(), expected);
     // Another screen does not hear of it.
@@ -360,7 +375,7 @@ fn answers_that_nobody_reads_leave_room_for_the_user() {
         modifiers: Modifiers::default(),
         at: (50.5, 20.5),
     };
-    tried.take(WINDOW, Input::Mouse(moves));
+    tried.take(WINDOW, Input::Mouse { event: moves });
     assert_eq!(tried.entry.length, before);
     tried.take(WINDOW, a());
     assert!(tried.read().ends_with("!a"));
@@ -423,10 +438,10 @@ fn a_program_that_has_a_key_of_its_own_for_it_is_not_interrupted() {
 #[test]
 fn the_focus_is_that_of_all_screens() {
     let mut tried = Tried::new("\x1b[?1004h");
-    tried.take(WINDOW, Input::Focus(true));
-    tried.take(OTHER, Input::Focus(true));
-    tried.take(WINDOW, Input::Focus(false));
-    tried.take(WINDOW, Input::Focus(false));
+    tried.take(WINDOW, Input::Focus { is_focused: true });
+    tried.take(OTHER, Input::Focus { is_focused: true });
+    tried.take(WINDOW, Input::Focus { is_focused: false });
+    tried.take(WINDOW, Input::Focus { is_focused: false });
     assert_eq!(tried.read(), "\x1b[I");
     tried.entry.leave(OTHER, &tried.terminal);
     tried.entry.leave(WINDOW, &tried.terminal);
@@ -435,7 +450,13 @@ fn the_focus_is_that_of_all_screens() {
 
 #[test]
 fn what_the_user_types_is_in_no_log() {
-    for input in [interrupt(), Input::Edit(Edit::LineEnd), paste(1, "secret")] {
+    for input in [
+        interrupt(),
+        Input::Edit {
+            edit: Edit::LineEnd,
+        },
+        paste(1, "secret"),
+    ] {
         let text = format!("{input:?}");
         let tells = ["secret", "\"c\"", "'c'", "C,", "Line"];
         assert!(!tells.iter().any(|part| text.contains(part)), "{text}");

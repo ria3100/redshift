@@ -36,8 +36,13 @@ impl Dialog {
             title,
             message,
             choices: vec![
-                (Choice::Cancel(tr!("dialog-cancel")), Answer::Cancel),
-                (Choice::Destructive(button), Answer::Now),
+                (
+                    Choice::Cancel {
+                        label: tr!("dialog-cancel"),
+                    },
+                    Answer::Cancel,
+                ),
+                (Choice::Destructive { label: button }, Answer::Now),
             ],
             otherwise: Answer::Cancel,
         }
@@ -112,8 +117,18 @@ impl Dialog {
                 title: tr!("update-stays-title"),
                 message,
                 choices: vec![
-                    (Choice::Safe(tr!("update-button")), Answer::Now),
-                    (Choice::Cancel(tr!("dialog-cancel")), Answer::Cancel),
+                    (
+                        Choice::Safe {
+                            label: tr!("update-button"),
+                        },
+                        Answer::Now,
+                    ),
+                    (
+                        Choice::Cancel {
+                            label: tr!("dialog-cancel"),
+                        },
+                        Answer::Cancel,
+                    ),
                 ],
                 otherwise: Answer::Cancel,
             })
@@ -136,8 +151,18 @@ impl Dialog {
             title: tr!("dialog-part-title"),
             message: tr!("dialog-part-message"),
             choices: vec![
-                (Choice::Cancel(tr!("dialog-part-wait")), Answer::Cancel),
-                (Choice::Destructive(tr!("dialog-quit-button")), Answer::Now),
+                (
+                    Choice::Cancel {
+                        label: tr!("dialog-part-wait"),
+                    },
+                    Answer::Cancel,
+                ),
+                (
+                    Choice::Destructive {
+                        label: tr!("dialog-quit-button"),
+                    },
+                    Answer::Now,
+                ),
             ],
             otherwise: Answer::Cancel,
         }
@@ -148,9 +173,11 @@ impl Dialog {
 /// not waiting.
 fn choices(when_done: String, now: String) -> [Choice; 3] {
     [
-        Choice::Safe(when_done),
-        Choice::Cancel(tr!("dialog-cancel")),
-        Choice::Destructive(now),
+        Choice::Safe { label: when_done },
+        Choice::Cancel {
+            label: tr!("dialog-cancel"),
+        },
+        Choice::Destructive { label: now },
     ]
 }
 
@@ -251,7 +278,7 @@ mod tests {
             assert_ne!(dialog.answer(0), Answer::Now, "{}", dialog.title);
             assert_eq!(dialog.answer(9), Answer::Cancel);
             for (choice, answer) in &dialog.choices {
-                let is_destructive = matches!(choice, Choice::Destructive(_));
+                let is_destructive = matches!(choice, Choice::Destructive { .. });
                 assert_eq!(is_destructive, *answer == Answer::Now);
             }
         }
@@ -277,9 +304,9 @@ mod tests {
     fn esc_cancels_and_only_the_button_stops_the_work() {
         for (at, choice) in choices("Later".into(), "Now".into()).iter().enumerate() {
             let expected = match choice {
-                Choice::Safe(_) => Answer::WhenDone,
-                Choice::Cancel(_) => Answer::Cancel,
-                Choice::Destructive(_) => Answer::Now,
+                Choice::Safe { .. } => Answer::WhenDone,
+                Choice::Cancel { .. } => Answer::Cancel,
+                Choice::Destructive { .. } => Answer::Now,
             };
             assert_eq!(chosen(at), expected);
         }

@@ -93,7 +93,7 @@ impl Line {
 
     /// What the user of the screen does there. If it watches, it can be told [`News::Input`] about it.
     pub(crate) fn enter(&self, screen: ScreenId, input: Input) {
-        if !matches!(input, Input::Mouse(_) | Input::Focus(_)) {
+        if !matches!(input, Input::Mouse { .. } | Input::Focus { .. }) {
             let mut typed = self.0.typed.lock().unwrap_or_else(PoisonError::into_inner);
             *typed = Some(Instant::now());
         }
@@ -453,17 +453,19 @@ mod tests {
     }
 
     fn interrupt() -> Input {
-        Input::Key(KeyEvent {
-            key: Key::C,
-            action: KeyAction::Press,
-            modifiers: Modifiers {
-                control: true,
-                ..Modifiers::default()
+        Input::Key {
+            event: KeyEvent {
+                key: Key::C,
+                action: KeyAction::Press,
+                modifiers: Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+                text: "c".into(),
+                alone: Some('c'),
+                option: OptionKey::Types,
             },
-            text: "c".into(),
-            alone: Some('c'),
-            option: OptionKey::Types,
-        })
+        }
     }
 
     /// A screen that shows what it is told at once.

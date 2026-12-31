@@ -268,7 +268,7 @@ fn status(form: Form) -> i32 {
         },
         Found::Host(asked) => {
             asked.link.send(FromScreen::AskReport);
-            let Some(ToScreen::Report(report)) = asked.next() else {
+            let Some(ToScreen::Report { report }) = asked.next() else {
                 return no_answer();
             };
             Status {
@@ -402,7 +402,7 @@ fn is_free() -> bool {
 fn start_with(asked: &Asked) -> i32 {
     complain(&tr!("settings-sharing-preparing"));
     asked.link.send(FromScreen::Share);
-    let Some(ToScreen::Report(report)) = asked.next_within(SHARE_PATIENCE) else {
+    let Some(ToScreen::Report { report }) = asked.next_within(SHARE_PATIENCE) else {
         return no_answer();
     };
     match report.sharing.map(|sharing| sharing.state) {
@@ -521,7 +521,7 @@ fn stop_found(found: Found, now: bool) -> i32 {
         Found::Host(asked) => {
             asked.link.send(FromScreen::Stop { now });
             match asked.next() {
-                Some(ToScreen::Report(report)) => {
+                Some(ToScreen::Report { report }) => {
                     let work = report.work;
                     if work.agents > 0 {
                         complain(&tr!("host-stop-working", count = work.agents));

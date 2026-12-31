@@ -54,16 +54,28 @@ mod tests {
             (Action::ToggleSidebar, ToScreen::ToggleSidebar),
             (
                 Action::ToggleChanges,
-                ToScreen::TogglePanel(SidePanel::Changes),
+                ToScreen::TogglePanel {
+                    panel: SidePanel::Changes,
+                },
             ),
             (Action::ToggleTerminal, ToScreen::ToggleTerminal),
             (
                 Action::ShowChanges { scope },
-                ToScreen::ShowPanel(SidePanel::Changes),
+                ToScreen::ShowPanel {
+                    panel: SidePanel::Changes,
+                },
             ),
-            (Action::CloseErrand, ToScreen::ClosePanel(SidePanel::Errand)),
+            (
+                Action::CloseErrand,
+                ToScreen::ClosePanel {
+                    panel: SidePanel::Errand,
+                },
+            ),
             (Action::OpenSettings { agent: None }, ToScreen::ShowSettings),
-            (Action::RevealProject { project }, ToScreen::Reveal(folder)),
+            (
+                Action::RevealProject { project },
+                ToScreen::Reveal { path: folder },
+            ),
         ] {
             state.perform(other, action);
             assert_eq!(state.for_screens.pop_front(), Some((other, expected)));
@@ -105,8 +117,8 @@ mod tests {
         assert_eq!(
             state.for_screens.drain(..).collect::<Vec<_>>(),
             [
-                (other, ToScreen::Copy(path.clone())),
-                (ScreenId::WINDOW, ToScreen::Reveal(path.clone())),
+                (other, ToScreen::Copy { text: path.clone() }),
+                (ScreenId::WINDOW, ToScreen::Reveal { path: path.clone() }),
             ]
         );
 
@@ -146,7 +158,12 @@ mod tests {
         }
         assert_eq!(
             state.for_screens.drain(..).collect::<Vec<_>>(),
-            [(other, ToScreen::Copy("**Done**".into()))]
+            [(
+                other,
+                ToScreen::Copy {
+                    text: "**Done**".into()
+                }
+            )]
         );
         let _ = std::fs::remove_dir_all(data);
     }
@@ -179,7 +196,7 @@ mod tests {
             take(&mut state, at)
                 .into_iter()
                 .find_map(|what| match what {
-                    ToScreen::Menus(menus) => Some(menus),
+                    ToScreen::Menus { menus } => Some(menus),
                     _ => None,
                 })
         };
@@ -218,7 +235,7 @@ mod tests {
                     };
                     words.push((at, button));
                 }
-                ToScreen::Notify(notification) => words.push((at, notification.text)),
+                ToScreen::Notify { notification } => words.push((at, notification.text)),
                 other => panic!("{other:?}"),
             }
         }

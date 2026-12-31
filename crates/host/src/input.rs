@@ -138,13 +138,15 @@ impl Entry {
             Input::Answer { number, goes } => {
                 self.answered(from, (number, goes), terminal, cell, outcomes);
             }
-            Input::Focus(has_focus) => self.focus(from, has_focus, terminal),
+            Input::Focus {
+                is_focused: has_focus,
+            } => self.focus(from, has_focus, terminal),
             input if self.is_asked(from) => self.hold(from, input, outcomes),
-            Input::Key(event) => {
+            Input::Key { event } => {
                 let bytes = self.keyboard.encode(terminal, &event);
                 self.type_key(from, bytes, outcomes);
             }
-            Input::Edit(edit) => {
+            Input::Edit { edit } => {
                 let bytes = self.keyboard.edit(terminal, edit);
                 self.type_key(from, bytes, outcomes);
             }
@@ -178,9 +180,9 @@ impl Entry {
                 } else {
                     self.paste(from, &text, terminal, outcomes);
                 }
-                outcomes.push((from, Outcome::Settled(number)));
+                outcomes.push((from, Outcome::Settled { number }));
             }
-            Input::Mouse(event) => {
+            Input::Mouse { event } => {
                 let bytes = self.mouse.encode(terminal, cell, event);
                 self.report(bytes);
             }
@@ -236,7 +238,7 @@ impl Entry {
 
     fn hold(&mut self, from: ScreenId, input: Input, outcomes: &mut Outcomes) {
         // Where the mouse was means nothing later.
-        if matches!(input, Input::Mouse(_)) {
+        if matches!(input, Input::Mouse { .. }) {
             return;
         }
         let Some(asked) = self.asked.iter_mut().find(|asked| asked.screen == from) else {
@@ -244,7 +246,7 @@ impl Entry {
         };
         let cost = HELD_COST
             + match &input {
-                Input::Key(event) => event.text.len(),
+                Input::Key { event } => event.text.len(),
                 Input::Text { text, .. } => text.0.len(),
                 _ => 0,
             };
@@ -279,7 +281,7 @@ impl Entry {
             return;
         }
         self.paste(from, &asked.text, terminal, outcomes);
-        outcomes.push((from, Outcome::Settled(number)));
+        outcomes.push((from, Outcome::Settled { number }));
         for input in asked.held {
             self.take(from, input, terminal, cell, outcomes);
         }
@@ -348,7 +350,7 @@ impl Entry {
         if !self.dropped.contains(&from) {
             self.dropped.push(from);
         }
-        outcomes.push((from, Outcome::Dropped(loss)));
+        outcomes.push((from, Outcome::Dropped { loss }));
     }
 
     /// The program hears of the first screen that gets the focus and the last that loses it.
@@ -366,7 +368,12 @@ impl Entry {
 
 impl Asked {
     fn settle(self, outcomes: &mut Outcomes) {
-        outcomes.push((self.screen, Outcome::Settled(self.number)));
+        outcomes.push((
+            self.screen,
+            Outcome::Settled {
+                number: self.number,
+            },
+        ));
         for input in &self.held {
             settle(self.screen, input, outcomes);
         }
@@ -376,7 +383,7 @@ impl Asked {
 /// `input` is never going to be read.
 fn settle(from: ScreenId, input: &Input, outcomes: &mut Outcomes) {
     if let Input::Text { number, .. } = input {
-        outcomes.push((from, Outcome::Settled(*number)));
+        outcomes.push((from, Outcome::Settled { number: *number }));
     }
 }
 

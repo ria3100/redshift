@@ -140,7 +140,7 @@ impl Screen {
 
     fn hear(&mut self, message: ToScreen<Shown>, does: &mut Vec<Effect>) -> Option<leaving::Event> {
         match message {
-            ToScreen::Kept(id) => self.drafts.kept(&id),
+            ToScreen::Kept { revision: id } => self.drafts.kept(&id),
             ToScreen::Draft {
                 session,
                 writing,
@@ -163,7 +163,7 @@ impl Screen {
                     does.push(Effect::Later(Box::new(opens)));
                 }
             }
-            ToScreen::Menus(menus) => {
+            ToScreen::Menus { menus } => {
                 does.push(Effect::ShowShared(menus.is_shared));
                 self.menus = *menus;
             }
@@ -173,7 +173,7 @@ impl Screen {
             ToScreen::Parted => return Some(leaving::Event::Parted),
             // Only a command gets a report. After the last the connection ends, and the host soon
             // after.
-            ToScreen::Pong | ToScreen::Report(_) | ToScreen::Ended => {}
+            ToScreen::Pong | ToScreen::Report { .. } | ToScreen::Ended => {}
             message => does.push(Effect::Pass(Box::new(message))),
         }
         None
@@ -363,7 +363,7 @@ impl Screen {
         }
         does.push(
             Order::Send(if is_read {
-                FromScreen::Ack(number)
+                FromScreen::Ack { number }
             } else {
                 FromScreen::Lost
             })

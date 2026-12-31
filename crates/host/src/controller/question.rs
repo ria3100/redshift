@@ -405,7 +405,9 @@ pub fn answered(at: ScreenId, id: &str, answer: Answer) {
 /// Does what the user decided, if that is still about the same.
 fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
     // What comes of it goes by how the command is by now.
-    if let (About::Cleanup { removal, run, runs }, Answer::Chosen(chosen)) = (&about, &answer) {
+    if let (About::Cleanup { removal, run, runs }, Answer::Chosen { index: chosen }) =
+        (&about, &answer)
+    {
         removal::decide(removal, run, *chosen, *runs);
         return;
     }
@@ -477,10 +479,10 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         (About::PushToMain { session, step, .. }, Answer::Confirmed) => {
             with(|state| state.go_step(at, &session, step));
         }
-        (About::Snooze { session }, Answer::Time(until)) => {
+        (About::Snooze { session }, Answer::Time { seconds: until }) => {
             with(|state| state.snooze(&session, until));
         }
-        (About::Rename { session }, Answer::Text(name)) => {
+        (About::Rename { session }, Answer::Text { text: name }) => {
             // An automatic name that the user left as it was is not theirs.
             let is_same = matches!(asked, Question::Text { text, .. } if *text == name);
             with(|state| {
@@ -490,12 +492,12 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
                 }
             });
         }
-        (About::AddProject, Answer::Paths(paths)) => {
+        (About::AddProject, Answer::Paths { paths }) => {
             if let Some(folder) = paths.first() {
                 with(|state| state.add_project(at, Path::new(folder)));
             }
         }
-        (About::Attach { session }, Answer::Paths(paths)) => {
+        (About::Attach { session }, Answer::Paths { paths }) => {
             with(|state| state.attach_files(at, &session, paths));
         }
         _ => {}
@@ -959,7 +961,13 @@ mod tests {
             })
         };
         snooze("b");
-        answered(AT, &asked().0, Answer::Time(now() + 600));
+        answered(
+            AT,
+            &asked().0,
+            Answer::Time {
+                seconds: now() + 600,
+            },
+        );
         assert!(is_snoozed("b"));
 
         snooze("a");
@@ -974,13 +982,25 @@ mod tests {
             session_scope: Vec::new(),
         };
         on(|state| state.happened("a", Event::ApprovalRequested(approval)));
-        answered(AT, &id, Answer::Time(now() + 600));
+        answered(
+            AT,
+            &id,
+            Answer::Time {
+                seconds: now() + 600,
+            },
+        );
         assert!(!is_snoozed("a"), "it waits for the user by now");
 
         snooze("c");
         let (id, _) = asked();
         drop_session("c");
-        answered(AT, &id, Answer::Time(now() + 600));
+        answered(
+            AT,
+            &id,
+            Answer::Time {
+                seconds: now() + 600,
+            },
+        );
         assert!(!has_session("c"));
     }
 
@@ -996,7 +1016,7 @@ mod tests {
             };
             (id, text)
         };
-        let answer = |id: &str, name: &str| answered(AT, id, Answer::Text(name.into()));
+        let answer = |id: &str, name: &str| answered(AT, id, Answer::Text { text: name.into() });
         let given = || on(|state| state.workspace.session("b").unwrap().given_name.clone());
         let automatic = on(|state| state.workspace.session("b").unwrap().title.clone());
 
@@ -1038,7 +1058,9 @@ mod tests {
             let session = "a".into();
             perform(AT, Action::ChooseFiles { session });
         };
-        let paths = || Answer::Paths(vec!["/etc/hosts".into()]);
+        let paths = || Answer::Paths {
+            paths: vec!["/etc/hosts".into()],
+        };
         choose();
         answered(AT, &asked().0, paths());
         assert_eq!(on(|state| state.lives["a"].attaching), 1);
@@ -1060,7 +1082,9 @@ mod tests {
         answered(AT, &asked().0, Answer::Cancelled);
         assert_eq!(on(|state| state.workspace.projects.len()), 1);
         perform(AT, Action::AddProject);
-        let paths = Answer::Paths(vec![folder.to_string_lossy().into_owned()]);
+        let paths = Answer::Paths {
+            paths: vec![folder.to_string_lossy().into_owned()],
+        };
         answered(AT, &asked().0, paths);
         assert_eq!(on(|state| state.workspace.projects.len()), 2);
         assert_eq!(on(|state| state.workspace.sessions.len()), 4);
@@ -1350,7 +1374,8 @@ mod tests {
         }
         assert_eq!(sent(far), Vec::new());
         on(|state| {
-            let reveals = |(_, what): &(ScreenId, ToScreen)| matches!(what, ToScreen::Reveal(_));
+            let reveals =
+                |(_, what): &(ScreenId, ToScreen)| matches!(what, ToScreen::Reveal { .. });
             assert!(!state.for_screens.iter().any(reveals));
             assert_eq!(state.lives["a"].attaching, 0);
         });

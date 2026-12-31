@@ -629,7 +629,9 @@ impl State {
             self.scheduling.obstacles.remove(id);
             let old = notification_of(id);
             if self.scheduling.notified.remove(&old) {
-                self.send_to_all(|| ToScreen::Withdraw(vec![old.clone()]));
+                self.send_to_all(|| ToScreen::Withdraw {
+                    ids: vec![old.clone()],
+                });
             }
             if was_told {
                 let _ = self.save_schedules();
@@ -1020,7 +1022,7 @@ impl State {
         }
         let old: Vec<String> = self.scheduling.notified.drain().collect();
         if !old.is_empty() {
-            self.send_to_all(|| ToScreen::Withdraw(old.clone()));
+            self.send_to_all(|| ToScreen::Withdraw { ids: old.clone() });
         }
         self.saw_schedules();
         self.look_at_schedules();
@@ -1501,7 +1503,9 @@ mod tests {
     fn told(at: ScreenId) -> Vec<String> {
         let sent = on(|state| take(state, at)).into_iter();
         sent.filter_map(|what| match what {
-            ToScreen::Notify(notice) => Some(notice.text),
+            ToScreen::Notify {
+                notification: notice,
+            } => Some(notice.text),
             _ => None,
         })
         .collect()

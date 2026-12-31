@@ -86,7 +86,7 @@ impl State {
                 .then(|| url.clone())
         };
         if let Some(url) = url() {
-            self.send_to(at, ToScreen::OpenUrl(url));
+            self.send_to(at, ToScreen::OpenUrl { url });
         }
     }
 

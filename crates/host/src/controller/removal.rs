@@ -804,7 +804,9 @@ impl State {
         if !self.is_removal(id) || state.course.is_active() != runs {
             return None;
         }
-        let go_on_anyway = Choice::Destructive(tr!("removal-go-on"));
+        let go_on_anyway = Choice::Destructive {
+            label: tr!("removal-go-on"),
+        };
         let output = end_of(&state.output);
         Some(if runs {
             Question::Choose {
@@ -812,10 +814,14 @@ impl State {
                 message: tr!("removal-long-message"),
                 output,
                 choices: vec![
-                    Choice::Safe(tr!("removal-wait")),
+                    Choice::Safe {
+                        label: tr!("removal-wait"),
+                    },
                     go_on_anyway,
                     // Not `Cancel`: that could be taken for waiting as well.
-                    Choice::Safe(tr!("removal-leave")),
+                    Choice::Safe {
+                        label: tr!("removal-leave"),
+                    },
                 ],
             }
         } else {
@@ -824,7 +830,12 @@ impl State {
                 title: tr!("removal-failed-title"),
                 message: tr!("removal-failed-message", result = result),
                 output,
-                choices: vec![Choice::Cancel(tr!("removal-leave")), go_on_anyway],
+                choices: vec![
+                    Choice::Cancel {
+                        label: tr!("removal-leave"),
+                    },
+                    go_on_anyway,
+                ],
             }
         })
     }
@@ -929,13 +940,13 @@ mod tests {
         ask(&cleaning.removal, &cleaning.run);
         let (id, choices) = asked().unwrap();
         assert_eq!(choices.len(), 3, "it still runs");
-        let cancels = |choice: &Choice| matches!(choice, Choice::Cancel(_));
+        let cancels = |choice: &Choice| matches!(choice, Choice::Cancel { .. });
         assert!(!choices.iter().any(cancels), "Esc decides nothing");
         cleaning.wait();
         run_changed(&cleaning.run);
         assert!(is_there(), "the dialog is open");
         // To wait longer.
-        answered(AT, &id, Answer::Chosen(0));
+        answered(AT, &id, Answer::Chosen { index: 0 });
         assert!(
             on(|state| state.removals[0].cleanup.is_none()),
             "it is done"
@@ -950,12 +961,12 @@ mod tests {
         let (id, _) = asked().unwrap();
         cleaning.wait();
         run_changed(&cleaning.run);
-        answered(AT, &id, Answer::Chosen(0));
+        answered(AT, &id, Answer::Chosen { index: 0 });
         let (id, choices) = asked().unwrap();
-        let [Choice::Cancel(_), Choice::Destructive(_)] = &choices[..] else {
+        let [Choice::Cancel { .. }, Choice::Destructive { .. }] = &choices[..] else {
             panic!("it failed, and Esc leaves the worktree: {choices:?}");
         };
-        answered(AT, &id, Answer::Chosen(0));
+        answered(AT, &id, Answer::Chosen { index: 0 });
         assert!(is_there());
         assert!(on(|state| state.removals.is_empty()), "it was left");
     }

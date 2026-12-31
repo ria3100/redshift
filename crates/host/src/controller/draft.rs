@@ -325,7 +325,7 @@ impl State {
         };
         let kept: Vec<_> = entry.unsaved.drain(..end).collect();
         for (at, revision) in kept {
-            self.send_to(at, ToScreen::Kept(revision));
+            self.send_to(at, ToScreen::Kept { revision });
         }
     }
 
@@ -449,7 +449,12 @@ impl State {
         self.open(session);
         let is_gone = !self.lives.contains_key(session);
         if is_gone {
-            self.send_to(at, ToScreen::Kept(revision.to_owned()));
+            self.send_to(
+                at,
+                ToScreen::Kept {
+                    revision: revision.to_owned(),
+                },
+            );
         }
         is_gone
     }
@@ -704,7 +709,7 @@ impl State {
             if entry.is_save_due {
                 entry.unsaved.push((at, kept));
             } else {
-                new.push(ToScreen::Kept(kept));
+                new.push(ToScreen::Kept { revision: kept });
             }
         }
         for what in new {
@@ -864,7 +869,7 @@ mod tests {
                     };
                     texts.push((text, heard));
                 }
-                ToScreen::Kept(id) => kept.push(id),
+                ToScreen::Kept { revision: id } => kept.push(id),
                 _ => {}
             }
         }

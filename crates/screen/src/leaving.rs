@@ -288,7 +288,10 @@ impl Leaving {
             Event::Departs(wish) => self.depart(wish, does),
             Event::Stays => {
                 self.quitting.forget_wish();
-                does.extend([Effect::ForgetUpdate, Effect::Send(FromScreen::Depart(None))]);
+                does.extend([
+                    Effect::ForgetUpdate,
+                    Effect::Send(FromScreen::Depart { wish: None }),
+                ]);
             }
             Event::WantsNow { own, work } => self.wants_now(own, &work, does),
             Event::DepartsNow | Event::Answered(About::Loss, Answer::Now) => {
@@ -336,7 +339,9 @@ impl Leaving {
             Timer::Update => self.quitting.set_agreed(None),
             Timer::Use => match self.quitting.look_at_use(is_busy) {
                 Use::Goes => self.wait(Timer::Use, USE_POLL, does),
-                Use::Ended(wish) => does.push(Effect::Send(FromScreen::Depart(Some(wish)))),
+                Use::Ended(wish) => {
+                    does.push(Effect::Send(FromScreen::Depart { wish: Some(wish) }));
+                }
                 Use::Moot => {}
             },
         }
@@ -347,7 +352,7 @@ impl Leaving {
             Greeting::End => return does.push(Effect::Send(FromScreen::Bye)),
             Greeting::Part => return self.part(does),
             Greeting::Go(None) => {}
-            Greeting::Go(wish) => does.push(Effect::Send(FromScreen::Depart(wish))),
+            Greeting::Go(wish) => does.push(Effect::Send(FromScreen::Depart { wish })),
         }
         does.push(Effect::TellWindow);
     }
@@ -372,7 +377,7 @@ impl Leaving {
 
     fn depart(&mut self, wish: Wish, does: &mut Vec<Effect>) {
         self.quitting.wish_for(wish.clone());
-        does.push(Effect::Send(FromScreen::Depart(Some(wish))));
+        does.push(Effect::Send(FromScreen::Depart { wish: Some(wish) }));
     }
 
     fn wants_now(&mut self, own: OwnHost, work: &Work, does: &mut Vec<Effect>) {
@@ -532,7 +537,7 @@ mod tests {
 
     fn brief(effect: &Effect) -> String {
         match effect {
-            Effect::Send(FromScreen::Depart(wish)) => match wish {
+            Effect::Send(FromScreen::Depart { wish }) => match wish {
                 Some(wish) => format!("Depart {:?}", wish.purpose),
                 None => "Depart None".into(),
             },

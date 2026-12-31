@@ -161,7 +161,7 @@ pub(crate) fn meaning(event: KeyEvent, is_full_screen: bool) -> Meaning {
     };
     let none = Modifiers::default();
     if event.action == KeyAction::Release {
-        return Meaning::Enter(Input::Key(event));
+        return Meaning::Enter(Input::Key { event });
     }
     let option = Modifiers {
         option: true,
@@ -180,7 +180,7 @@ pub(crate) fn meaning(event: KeyEvent, is_full_screen: bool) -> Meaning {
         _ => None,
     };
     if let Some(edit) = edit {
-        return Meaning::Enter(Input::Edit(edit));
+        return Meaning::Enter(Input::Edit { edit });
     }
     if held.command {
         return Meaning::Other;
@@ -198,7 +198,7 @@ pub(crate) fn meaning(event: KeyEvent, is_full_screen: bool) -> Meaning {
             _ => {}
         }
     }
-    Meaning::Enter(Input::Key(event))
+    Meaning::Enter(Input::Key { event })
 }
 
 /// By the virtual key code that macOS has for it (`kVK_…`).
@@ -401,7 +401,7 @@ mod tests {
             };
             for modifiers in [modifiers, caps] {
                 let meaning = meaning(event(key, modifiers), true);
-                assert_eq!(meaning, Meaning::Enter(Input::Edit(wanted)));
+                assert_eq!(meaning, Meaning::Enter(Input::Edit { edit: wanted }));
             }
         }
     }
@@ -426,7 +426,9 @@ mod tests {
             (Key::PageUp, CONTROL),
         ] {
             let event = event(key, modifiers);
-            let wanted = Meaning::Enter(Input::Key(event.clone()));
+            let wanted = Meaning::Enter(Input::Key {
+                event: event.clone(),
+            });
             assert_eq!(meaning(event, false), wanted, "{key:?}");
         }
         for (key, modifiers) in [
@@ -449,7 +451,9 @@ mod tests {
         ] {
             let event = event(key, SHIFT);
             assert_eq!(meaning(event.clone(), false), Meaning::Scroll(wanted));
-            let enters = Meaning::Enter(Input::Key(event.clone()));
+            let enters = Meaning::Enter(Input::Key {
+                event: event.clone(),
+            });
             assert_eq!(meaning(event, true), enters);
         }
     }

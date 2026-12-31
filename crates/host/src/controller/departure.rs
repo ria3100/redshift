@@ -559,7 +559,7 @@ mod tests {
         assert!(act.is_by_user());
         assert!(FromScreen::Activated.is_by_user());
         for own in [
-            FromScreen::Ack(1),
+            FromScreen::Ack { number: 1 },
             FromScreen::Ping,
             FromScreen::CameForward,
         ] {

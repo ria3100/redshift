@@ -618,7 +618,7 @@ mod tests {
         assert!(trial.on(answers)[0].starts_with("Answered"));
         assert_eq!(trial.hear(1, asks()), ["later q"]);
         trial.quit();
-        assert_eq!(trial.on(opens()), [r#"Unasked("q")"#]);
+        assert_eq!(trial.on(opens()), [r#"Unasked { id: "q" }"#]);
     }
 
     #[test]
@@ -655,7 +655,7 @@ mod tests {
             is_read,
             chat: chat.map(Into::into),
         };
-        assert_eq!(trial.on(showed(true, None)), ["Ack(7)"]);
+        assert_eq!(trial.on(showed(true, None)), ["Ack { number: 7 }"]);
         assert_eq!(trial.on(showed(false, None)), ["Lost"]);
         let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
         let goes = |trial: &mut Trial| {
@@ -664,7 +664,7 @@ mod tests {
         };
         assert!(!goes(&mut trial));
         let does = trial.on(showed(true, Some(chat)));
-        assert!(position(&does, "ShowGuard") < position(&does, "Ack(7)"));
+        assert!(position(&does, "ShowGuard") < position(&does, "Ack { number: 7 }"));
         assert!(goes(&mut trial));
         assert_eq!(trial.on(showed(true, Some("?")))[0], "ShowGuard");
     }
@@ -821,7 +821,12 @@ mod tests {
         let tell = |trial: &mut Trial, agents| {
             let mut menus = Menus::default();
             menus.work.agents = agents;
-            trial.hear(1, ToScreen::Menus(Box::new(menus)))
+            trial.hear(
+                1,
+                ToScreen::Menus {
+                    menus: Box::new(menus),
+                },
+            )
         };
         assert_eq!(tell(&mut trial, 1), ["ShowShared(false)"]);
         assert!(matches!(trial.quit().0, Reply::Ask(_)));
@@ -833,7 +838,7 @@ mod tests {
     fn the_user_can_stop_waiting_for_the_work() {
         let mut trial = Trial::connected();
         let does = trial.on(Event::Did(Action::CancelDeparture));
-        assert!(does.contains(&"Depart(None)".into()), "{does:?}");
+        assert!(does.contains(&"Depart { wish: None }".into()), "{does:?}");
         assert!(does.contains(&"ForgetUpdate".into()), "{does:?}");
     }
 }

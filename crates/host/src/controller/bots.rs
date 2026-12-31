@@ -378,7 +378,12 @@ impl State {
             Action::RevealBot { project, bot } => {
                 let home = self.home(project.as_deref());
                 if let Some(path) = home.and_then(|home| bots::place(&home, &bot)) {
-                    self.send_to(at, ToScreen::Reveal(path.to_string_lossy().into_owned()));
+                    self.send_to(
+                        at,
+                        ToScreen::Reveal {
+                            path: path.to_string_lossy().into_owned(),
+                        },
+                    );
                 }
             }
             Action::UseProjectBot { project, bot } => {

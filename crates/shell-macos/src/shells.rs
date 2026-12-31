@@ -112,8 +112,12 @@ fn ask(id: u64, number: u64, lines: usize) {
         &tr!("terminal-paste-message"),
         "",
         &[
-            Choice::Cancel(tr!("dialog-cancel")),
-            Choice::Safe(tr!("terminal-paste")),
+            Choice::Cancel {
+                label: tr!("dialog-cancel"),
+            },
+            Choice::Safe {
+                label: tr!("terminal-paste"),
+            },
         ],
     ) == 1;
     if is_open() {
@@ -144,7 +148,7 @@ pub(crate) fn watch_again() {
             shown.replica.watch();
             // A host that has just been reached knows nothing of it.
             if shown.has_focus {
-                shown.enter(Input::Focus(true));
+                shown.enter(Input::Focus { is_focused: true });
             }
             shown.tell();
         }
@@ -198,7 +202,7 @@ impl Shown {
         self.held.retain(|other| *other != key);
         match keys::meaning(event, self.replica.is_full_screen()) {
             Meaning::Enter(input) => {
-                let is_key = matches!(input, Input::Key(_));
+                let is_key = matches!(input, Input::Key { .. });
                 let is_heard = self.enter(input);
                 if action == KeyAction::Release || !is_heard {
                     return KeyDone::Nothing;
@@ -483,7 +487,9 @@ pub extern "C" fn redshift_shell_focus(id: u64, has_focus: bool) {
             }
             shown.has_focus = has_focus;
             shown.held.clear();
-            shown.enter(Input::Focus(has_focus));
+            shown.enter(Input::Focus {
+                is_focused: has_focus,
+            });
         });
     });
 }

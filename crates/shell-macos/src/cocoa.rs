@@ -318,12 +318,14 @@ pub(crate) fn choose(
     alert.setInformativeText(&NSString::from_str(message));
     let mut cancel = None;
     for choice in choices {
-        let (Choice::Safe(name) | Choice::Cancel(name) | Choice::Destructive(name)) = choice;
+        let (Choice::Safe { label: name }
+        | Choice::Cancel { label: name }
+        | Choice::Destructive { label: name }) = choice;
         let button = alert.addButtonWithTitle(&NSString::from_str(name));
         match choice {
-            Choice::Safe(_) => {}
-            Choice::Cancel(_) => cancel = Some(button),
-            Choice::Destructive(_) => {
+            Choice::Safe { .. } => {}
+            Choice::Cancel { .. } => cancel = Some(button),
+            Choice::Destructive { .. } => {
                 button.setHasDestructiveAction(true);
                 button.setKeyEquivalent(&NSString::from_str(""));
             }

@@ -268,7 +268,7 @@ impl State {
             .extract_if(|id| wanted.iter().all(|session| session.id != *id))
             .collect();
         if !old.is_empty() {
-            self.send_to_all(|| ToScreen::Withdraw(old.clone()));
+            self.send_to_all(|| ToScreen::Withdraw { ids: old.clone() });
         }
     }
 }

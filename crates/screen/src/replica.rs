@@ -168,8 +168,8 @@ impl Entered {
     fn hear(&mut self, outcome: &Outcome) {
         match *outcome {
             Outcome::Asks { number, lines } => self.question = Some((number, lines)),
-            Outcome::Settled(number) => self.texts.retain(|other| *other != number),
-            Outcome::Dropped(loss) => {
+            Outcome::Settled { number } => self.texts.retain(|other| *other != number),
+            Outcome::Dropped { loss } => {
                 self.miss = Some(Miss::Dropped(loss));
                 self.awaits_taken = true;
             }
@@ -185,9 +185,9 @@ impl Entered {
 
 fn is_typed(input: &Input) -> bool {
     match input {
-        Input::Key(event) => event.action != KeyAction::Release,
-        Input::Edit(_) | Input::Text { .. } => true,
-        Input::Answer { .. } | Input::Mouse(_) | Input::Focus(_) => false,
+        Input::Key { event } => event.action != KeyAction::Release,
+        Input::Edit { .. } | Input::Text { .. } => true,
+        Input::Answer { .. } | Input::Mouse { .. } | Input::Focus { .. } => false,
     }
 }
 
@@ -234,7 +234,7 @@ impl Replica {
             FromShell::Fitted { number, is_done } => {
                 self.said.extend(self.asks.answered(number, is_done));
             }
-            FromShell::Input(outcome) => self.entered.hear(&outcome),
+            FromShell::Input { outcome } => self.entered.hear(&outcome),
             FromShell::Display { number, what } => {
                 if self.answer == Answer::Awaited {
                     if !matches!(what, Display::Whole { .. }) {
@@ -291,7 +291,7 @@ impl Replica {
         if let Input::Text { number, .. } = &input {
             self.entered.texts.push(*number);
         }
-        self.said.push(ToShell::Input(input));
+        self.said.push(ToShell::Input { input });
     }
 
     /// The same without a host that takes it. It is not kept: later it could do something else.
@@ -514,8 +514,13 @@ impl Replica {
                     },
                     _,
                 ) => self.replace(&snapshot, has_history),
-                (Display::Bytes(Bytes(bytes)), Some(terminal)) => terminal.follow(&bytes),
-                (Display::Size(grid), Some(terminal)) => {
+                (
+                    Display::Bytes {
+                        bytes: Bytes(bytes),
+                    },
+                    Some(terminal),
+                ) => terminal.follow(&bytes),
+                (Display::Size { grid }, Some(terminal)) => {
                     let (size, cell) = grid.into();
                     if let Err(error) = terminal.resize(size, cell) {
                         eprintln!("redshift: could not resize a terminal: {error}");
@@ -525,7 +530,8 @@ impl Replica {
                 (_, None) => {}
             }
         }
-        self.said.extend(shown.map(ToShell::Ack));
+        self.said
+            .extend(shown.map(|number| ToShell::Ack { number }));
         // What is copied is what was chosen.
         if selected.is_some()
             && self.watched() != selected
@@ -803,17 +809,19 @@ impl Asks {
 
 /// Stops a program, as Control-C does.
 pub fn interrupt() -> Input {
-    Input::Key(KeyEvent {
-        key: Key::C,
-        action: KeyAction::Press,
-        modifiers: Modifiers {
-            control: true,
-            ..Modifiers::default()
+    Input::Key {
+        event: KeyEvent {
+            key: Key::C,
+            action: KeyAction::Press,
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            text: "c".into(),
+            alone: Some('c'),
+            option: OptionKey::Types,
         },
-        text: "c".into(),
-        alone: Some('c'),
-        option: OptionKey::Types,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -884,7 +892,14 @@ mod tests {
             self.terminal.write(bytes);
             let ahead: usize = self.on_way.iter().map(|(_, cost)| cost).sum();
             self.is_behind |= ahead + bytes.len() > MOST_AHEAD;
-            (!self.is_behind).then(|| self.show(bytes.len(), Display::Bytes(Bytes(bytes.into()))))
+            (!self.is_behind).then(|| {
+                self.show(
+                    bytes.len(),
+                    Display::Bytes {
+                        bytes: Bytes(bytes.into()),
+                    },
+                )
+            })
         }
 
         fn take(&mut self, said: ToShell) -> Vec<FromShell> {
@@ -893,7 +908,7 @@ mod tests {
                     self.on_way.clear();
                     vec![self.whole(true)]
                 }
-                ToShell::Ack(number) => {
+                ToShell::Ack { number } => {
                     self.on_way.retain(|(other, _)| *other > number);
                     let is_due = self.is_behind && self.on_way.is_empty();
                     is_due.then(|| self.whole(false)).into_iter().collect()
@@ -904,11 +919,11 @@ mod tests {
                     let is_done = self.terminal.resize(size, cell).is_ok();
                     let mut told = vec![FromShell::Fitted { number, is_done }];
                     if is_done && is_new && !self.is_behind {
-                        told.push(self.show(64, Display::Size(fit.grid)));
+                        told.push(self.show(64, Display::Size { grid: fit.grid }));
                     }
                     told
                 }
-                ToShell::Unwatch | ToShell::Input(_) => Vec::new(),
+                ToShell::Unwatch | ToShell::Input { .. } => Vec::new(),
             }
         }
 
@@ -1003,7 +1018,12 @@ mod tests {
         }
         assert_eq!(replica.said(), [], "nothing is shown yet");
         assert_eq!(replica.go_on(Instant::now()), Next::Draw);
-        assert_eq!(replica.said(), [ToShell::Ack(host.number)]);
+        assert_eq!(
+            replica.said(),
+            [ToShell::Ack {
+                number: host.number
+            }]
+        );
         assert_eq!(lines(&replica)[..2], ["one", "two"]);
         assert_eq!(replica.go_on(Instant::now()), Next::Same);
         assert_eq!(replica.said(), []);
@@ -1146,7 +1166,12 @@ mod tests {
         assert_eq!(replica.go_on(Instant::now()), Next::Same);
         assert_eq!(
             host.settle(&mut replica),
-            [ToShell::Watch, ToShell::Ack(host.number)]
+            [
+                ToShell::Watch,
+                ToShell::Ack {
+                    number: host.number
+                }
+            ]
         );
         assert_eq!(lines(&replica)[0], "lost");
         assert_eq!(replica.terminal.unwrap().place(), host.terminal.place());
@@ -1165,7 +1190,12 @@ mod tests {
         // What programs write is taken in as long as there is no gap.
         let more = host.write(b"more\r\n").unwrap();
         replica.hear(more);
-        assert_eq!(host.settle(&mut replica), [ToShell::Ack(host.number)]);
+        assert_eq!(
+            host.settle(&mut replica),
+            [ToShell::Ack {
+                number: host.number
+            }]
+        );
         assert_eq!(replica.place().first, 100);
         // It falls behind: a snapshot would take away what the user looks at.
         for _ in 0..100 {
@@ -1248,7 +1278,7 @@ mod tests {
                             continue;
                         };
                         asked += 1;
-                        let size = host.show(64, Display::Size(fit.grid));
+                        let size = host.show(64, Display::Size { grid: fit.grid });
                         let own = if who == 0 { &mut *one } else { &mut *two };
                         own.hear(FromShell::Fitted {
                             number,
@@ -1285,18 +1315,20 @@ mod tests {
         replica.hear(host.write("line\r\n".repeat(50).as_bytes()).unwrap());
         host.settle(&mut replica);
         let release = || {
-            let Input::Key(event) = interrupt() else {
+            let Input::Key { event } = interrupt() else {
                 unreachable!()
             };
-            Input::Key(redshift_vt::KeyEvent {
-                action: KeyAction::Release,
-                ..event
-            })
+            Input::Key {
+                event: redshift_vt::KeyEvent {
+                    action: KeyAction::Release,
+                    ..event
+                },
+            }
         };
         replica.scroll_to(3);
-        for input in [release(), Input::Focus(true)] {
+        for input in [release(), Input::Focus { is_focused: true }] {
             replica.enter(input.clone());
-            assert_eq!(replica.said(), [ToShell::Input(input)]);
+            assert_eq!(replica.said(), [ToShell::Input { input }]);
             assert_eq!(replica.place().first, 3);
         }
         replica.enter(interrupt());
@@ -1305,7 +1337,12 @@ mod tests {
         let said = replica.said();
         assert!(matches!(
             said[..],
-            [ToShell::Fit { .. }, ToShell::Input(Input::Key(_))]
+            [
+                ToShell::Fit { .. },
+                ToShell::Input {
+                    input: Input::Key { .. }
+                }
+            ]
         ));
 
         assert!(!replica.is_full_screen());
@@ -1317,7 +1354,9 @@ mod tests {
     #[test]
     fn the_user_is_told_what_did_not_arrive_until_something_does() {
         let (_, mut replica) = both();
-        let dropped = |loss| FromShell::Input(Outcome::Dropped(loss));
+        let dropped = |loss| FromShell::Input {
+            outcome: Outcome::Dropped { loss },
+        };
         replica.enter(interrupt());
         assert_eq!(replica.missed(), None);
         replica.hear(dropped(Loss::NotRead));
@@ -1325,18 +1364,20 @@ mod tests {
         // Sent is not taken.
         replica.enter(interrupt());
         assert_eq!(replica.missed(), Some(Miss::Dropped(Loss::NotRead)));
-        replica.hear(FromShell::Input(Outcome::Taken));
+        replica.hear(FromShell::Input {
+            outcome: Outcome::Taken,
+        });
         assert_eq!(replica.missed(), None);
         replica.hear(dropped(Loss::NotRead));
         replica.forget_miss();
         assert_eq!(replica.missed(), None);
 
         // The host cannot tell of these.
-        replica.miss(&Input::Focus(true));
+        replica.miss(&Input::Focus { is_focused: true });
         assert_eq!(replica.missed(), None);
         replica.miss(&interrupt());
         assert_eq!(replica.missed(), Some(Miss::NotConnected));
-        replica.enter(Input::Focus(true));
+        replica.enter(Input::Focus { is_focused: true });
         assert_eq!(replica.missed(), Some(Miss::NotConnected));
         replica.enter(interrupt());
         assert_eq!(replica.missed(), None);
@@ -1362,15 +1403,19 @@ mod tests {
             number
         };
         let first = paste(&mut replica);
-        let asks = FromShell::Input(Outcome::Asks {
-            number: first,
-            lines: 2,
-        });
+        let asks = FromShell::Input {
+            outcome: Outcome::Asks {
+                number: first,
+                lines: 2,
+            },
+        };
         replica.hear(asks.clone());
         assert_eq!(replica.question(), Some((first, 2)));
         assert_eq!(replica.question(), None, "it is asked once");
         assert!(replica.awaits_answer(first));
-        replica.hear(FromShell::Input(Outcome::Settled(first)));
+        replica.hear(FromShell::Input {
+            outcome: Outcome::Settled { number: first },
+        });
         assert!(!replica.awaits_answer(first));
         replica.lost();
         assert_eq!(replica.missed(), None);
@@ -1405,7 +1450,7 @@ mod tests {
         replica.focus();
         replica.enter(interrupt());
         replica.set_fit(fit(79));
-        assert_eq!(replica.said(), [ToShell::Input(interrupt())]);
+        assert_eq!(replica.said(), [ToShell::Input { input: interrupt() }]);
         replica.set_fit(fit(78));
         assert_eq!(sizes(&replica.said()), [78]);
         // What is lost is asked for once more, and an answer from before does not count.
@@ -1434,7 +1479,12 @@ mod tests {
         let now = Instant::now();
         replica.hear(host.write(b"\x1b[?2026hhalf").unwrap());
         assert_eq!(replica.go_on(now), Next::Wait);
-        assert_eq!(replica.said(), [ToShell::Ack(host.number)]);
+        assert_eq!(
+            replica.said(),
+            [ToShell::Ack {
+                number: host.number
+            }]
+        );
         assert_eq!(replica.go_on(now + MOST_HELD / 2), Next::Wait);
         assert_eq!(lines(&replica)[0], "");
         assert_eq!(replica.go_on(now + MOST_HELD), Next::Draw);
@@ -1537,7 +1587,12 @@ mod tests {
         let asks =
             b"\x1b[6n\x1b[c\x1b]11;?\x07\x1b]52;c;aGk=\x07\x1b]0;title\x07\x07\x1b[?2048h\x1b[18t";
         replica.hear(host.write(asks).unwrap());
-        assert_eq!(host.settle(&mut replica), [ToShell::Ack(host.number)]);
+        assert_eq!(
+            host.settle(&mut replica),
+            [ToShell::Ack {
+                number: host.number
+            }]
+        );
     }
 
     #[test]

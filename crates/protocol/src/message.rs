@@ -70,31 +70,45 @@ pub enum FromScreen {
         now: bool,
     },
     /// How the user has the screen before them changed.
-    Seen(Sight),
+    Seen {
+        sight: Sight,
+    },
     /// The user came back to the app.
     Activated,
     /// The window can be seen again, or an alert over it closed.
     CameForward,
-    SidebarShown(bool),
-    PanelShown(Option<SidePanel>),
-    TerminalShown(bool),
+    SidebarShown {
+        is_shown: bool,
+    },
+    PanelShown {
+        panel: Option<SidePanel>,
+    },
+    TerminalShown {
+        is_shown: bool,
+    },
     /// Their window was opened before.
     SettingsShown,
     /// The user chose the notification with this ID.
-    OpenNotified(String),
+    OpenNotified {
+        id: String,
+    },
     /// The user answered the question `id`, or closed what they were told.
     Answered {
         id: String,
         answer: Answer,
     },
     /// The question with this ID did not open, as the user is asked whether to quit.
-    Unasked(String),
+    Unasked {
+        id: String,
+    },
     /// The user is asked whether to quit; nothing else is to be asked.
     Hold,
     /// They do not quit.
     GoOn,
     /// The update with this number, and all before it, are shown.
-    Ack(u64),
+    Ack {
+        number: u64,
+    },
     /// Whether the host still does its work. Answered with [`ToScreen::Pong`].
     Ping,
     /// Something from the host could not be read. The screen watches its shells anew.
@@ -108,7 +122,9 @@ pub enum FromScreen {
     Leave,
     /// The app is to be told once the work is done ([`ToScreen::Done`]), for this, or not any more. If
     /// it was asked for before, the wait begins anew.
-    Depart(Option<Wish>),
+    Depart {
+        wish: Option<Wish>,
+    },
     /// The app was told that ([`ToScreen::Done`]), but the user is in a sheet or a menu that only it
     /// knows of. [`Self::Depart`] comes again once they are not.
     InUse,
@@ -124,10 +140,10 @@ impl FromScreen {
             | Self::Write { .. }
             | Self::GiveBack { .. }
             | Self::Activated
-            | Self::OpenNotified(_)
+            | Self::OpenNotified { .. }
             | Self::Answered { .. } => true,
             Self::Shell { what, .. } => {
-                matches!(what, ToShell::Input(input) if !matches!(input, Input::Focus(_)))
+                matches!(what, ToShell::Input { input } if !matches!(input, Input::Focus { .. }))
             }
             _ => false,
         }
@@ -171,7 +187,9 @@ pub enum ToScreen<S = Snapshot> {
     },
     /// With this the app gets its screen back if the connection breaks off, once and for a while. It
     /// is a secret of the two.
-    Ticket(String),
+    Ticket {
+        ticket: String,
+    },
     /// Another screen is open already, that of the process `app`. Nothing follows.
     Taken {
         app: i32,
@@ -180,7 +198,9 @@ pub enum ToScreen<S = Snapshot> {
     ComeForward,
     Pong,
     /// The [`Revision`] with this ID is saved. If it came with something that was sent, so is that.
-    Kept(String),
+    Kept {
+        revision: String,
+    },
     /// How a field is now that the screen has otherwise. It comes before a snapshot that shows it,
     /// and [`ToScreen::Kept`] follows.
     Draft {
@@ -204,21 +224,33 @@ pub enum ToScreen<S = Snapshot> {
         question: Question,
     },
     /// In the browser.
-    OpenUrl(String),
+    OpenUrl {
+        url: String,
+    },
     /// The settings of macOS, at what starts at login.
     OpenLoginItems,
     /// Among the files of its folder.
-    Reveal(String),
+    Reveal {
+        path: String,
+    },
     /// Text for the clipboard.
-    Copy(String),
+    Copy {
+        text: String,
+    },
     ToggleSidebar,
     /// It may be shown already.
     ShowSidebar,
-    TogglePanel(SidePanel),
+    TogglePanel {
+        panel: SidePanel,
+    },
     /// It may be open already.
-    ShowPanel(SidePanel),
+    ShowPanel {
+        panel: SidePanel,
+    },
     /// Only if it is the one that is open.
-    ClosePanel(SidePanel),
+    ClosePanel {
+        panel: SidePanel,
+    },
     ToggleTerminal,
     /// It may be open already.
     ShowTerminal {
@@ -227,15 +259,25 @@ pub enum ToScreen<S = Snapshot> {
     },
     /// Their snapshot comes too, if it did not before.
     ShowSettings,
-    Notify(Notification),
+    Notify {
+        notification: Notification,
+    },
     /// Takes back the notifications with these IDs.
-    Withdraw(Vec<String>),
+    Withdraw {
+        ids: Vec<String>,
+    },
     /// Takes back all notifications but those with these IDs, which may not show.
-    Standing(Vec<String>),
+    Standing {
+        ids: Vec<String>,
+    },
     /// Draws attention if another app is in front.
     CallUser,
-    Menus(Box<Menus>),
-    Report(Report),
+    Menus {
+        menus: Box<Menus>,
+    },
+    Report {
+        report: Report,
+    },
     /// From the shell with this ID, which the screen watches.
     Shell {
         shell: String,
@@ -264,7 +306,9 @@ pub enum ToShell {
     Watch,
     Unwatch,
     /// What the user does there.
-    Input(Input),
+    Input {
+        input: Input,
+    },
     /// How the screen that the user works in shows it. If that watches, it is answered with
     /// [`FromShell::Fitted`].
     Fit {
@@ -272,7 +316,9 @@ pub enum ToShell {
         fit: Fit,
     },
     /// What had this number, and all before it, is shown.
-    Ack(u64),
+    Ack {
+        number: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,15 +330,19 @@ pub enum FromShell {
     /// and that can come later.
     Fitted { number: u64, is_done: bool },
     /// What came of [`ToShell::Input`].
-    Input(Outcome),
+    Input { outcome: Outcome },
 }
 
 /// What the user does in a shell. The host knows what the program there is to read of it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Input {
-    Key(KeyEvent),
-    Edit(Edit),
+    Key {
+        event: KeyEvent,
+    },
+    Edit {
+        edit: Edit,
+    },
     /// From an input method or pasted, if it [fits](Typed::fits). Answered with [`Outcome::Settled`]
     /// and this number, which the screen has used for no other.
     Text {
@@ -305,9 +355,13 @@ pub enum Input {
         number: u64,
         goes: bool,
     },
-    Mouse(MouseEvent),
+    Mouse {
+        event: MouseEvent,
+    },
     /// Whether the user can type in the shell now.
-    Focus(bool),
+    Focus {
+        is_focused: bool,
+    },
 }
 
 /// Only the screen that the input came from is told.
@@ -319,9 +373,9 @@ pub enum Outcome {
     /// [`Input::Answer`].
     Asks { number: u64, lines: usize },
     /// Nothing waits for the text with this number any more: the program gets it, or never will.
-    Settled(u64),
+    Settled { number: u64 },
     /// Something was dropped, which the user is told until [`Self::Taken`].
-    Dropped(Loss),
+    Dropped { loss: Loss },
     /// The first that was taken after something was dropped.
     Taken,
 }
@@ -387,9 +441,9 @@ pub enum Display {
         has_history: bool,
     },
     /// What programs wrote next.
-    Bytes(Bytes),
+    Bytes { bytes: Bytes },
     /// It has this size from here on.
-    Size(Grid),
+    Size { grid: Grid },
 }
 
 /// In Base64.
@@ -594,14 +648,14 @@ impl<S> Sent for ToScreen<S> {
 
 /// What a part of the screen shows from now on, without what it has already.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "part", content = "body", rename_all = "camelCase")]
+#[serde(tag = "part", rename_all = "camelCase")]
 pub enum Snapshot {
-    Sidebar(Box<SidebarSnapshot>),
-    Chat(Box<ChatSnapshot>),
-    Changes(ChangesSnapshot),
-    Terminal(TerminalSnapshot),
-    Errands(ErrandsSnapshot),
-    Settings(SettingsSnapshot),
+    Sidebar { body: Box<SidebarSnapshot> },
+    Chat { body: Box<ChatSnapshot> },
+    Changes { body: ChangesSnapshot },
+    Terminal { body: TerminalSnapshot },
+    Errands { body: ErrandsSnapshot },
+    Settings { body: SettingsSnapshot },
 }
 
 /// A [`Snapshot`] as a screen gets it: `body` goes on to the part as it is.
@@ -685,10 +739,16 @@ pub enum Question {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Choice {
-    Safe(String),
+    Safe {
+        label: String,
+    },
     /// A safe one that Esc and ⌘. stand for. Without it they do nothing.
-    Cancel(String),
-    Destructive(String),
+    Cancel {
+        label: String,
+    },
+    Destructive {
+        label: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,11 +758,19 @@ pub enum Answer {
     Cancelled,
     Confirmed,
     /// The position of the choice.
-    Chosen(usize),
+    Chosen {
+        index: usize,
+    },
     /// Seconds since 1970.
-    Time(i64),
-    Text(String),
-    Paths(Vec<String>),
+    Time {
+        seconds: i64,
+    },
+    Text {
+        text: String,
+    },
+    Paths {
+        paths: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -806,7 +874,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "27cc9dd3e998e8d01e20f4f1ae89f6dd4b09567a1d1e887637e72f2b7619502b",
+        "363f839243734ef1131491f9b1a746385720b77636a94667596ee304e029977b",
     );
 
     /// The declarations in this file.
@@ -825,21 +893,32 @@ mod tests {
     /// Of the types that are not declared here.
     fn samples() -> String {
         let modifiers = Modifiers::default();
-        let key = Input::Key(KeyEvent {
-            key: Key::A,
-            action: KeyAction::Press,
-            modifiers,
-            text: "a".into(),
-            alone: Some('a'),
-            option: OptionKey::Types,
-        });
-        let mouse = Input::Mouse(MouseEvent {
-            action: MouseAction::Press,
-            button: Some(MouseButton::Left),
-            modifiers,
-            at: (0.5, 0.5),
-        });
-        serde_json::to_string(&[key, mouse, Input::Edit(Edit::WordLeft)]).unwrap()
+        let key = Input::Key {
+            event: KeyEvent {
+                key: Key::A,
+                action: KeyAction::Press,
+                modifiers,
+                text: "a".into(),
+                alone: Some('a'),
+                option: OptionKey::Types,
+            },
+        };
+        let mouse = Input::Mouse {
+            event: MouseEvent {
+                action: MouseAction::Press,
+                button: Some(MouseButton::Left),
+                modifiers,
+                at: (0.5, 0.5),
+            },
+        };
+        serde_json::to_string(&[
+            key,
+            mouse,
+            Input::Edit {
+                edit: Edit::WordLeft,
+            },
+        ])
+        .unwrap()
     }
 
     /// The host lets go of the connection with these, so they wait for what goes beside too.

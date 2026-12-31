@@ -436,7 +436,7 @@ impl State {
         self.refresh_menus(at);
         self.refresh_settings(at);
         if let Some(output) = self.new_output(at) {
-            self.add(at, Snapshot::Terminal(output));
+            self.add(at, Snapshot::Terminal { body: output });
         }
         self.refresh_errands(at);
         self.refresh_chat(at);
@@ -473,16 +473,30 @@ impl State {
             screen.find_in(&mut sent.chat);
             screen.leave_out_earlier(&mut sent.chat);
         }
-        let settings = sent.settings.clone().map(Snapshot::Settings);
+        let settings = sent
+            .settings
+            .clone()
+            .map(|body| Snapshot::Settings { body });
         let parts = [
-            Snapshot::Sidebar(Box::new(sent.sidebar.clone())),
-            Snapshot::Chat(Box::new(sent.chat.clone())),
-            Snapshot::Changes(changes),
-            Snapshot::Terminal(output),
-            Snapshot::Errands(sent.errands.clone()),
+            Snapshot::Sidebar {
+                body: Box::new(sent.sidebar.clone()),
+            },
+            Snapshot::Chat {
+                body: Box::new(sent.chat.clone()),
+            },
+            Snapshot::Changes { body: changes },
+            Snapshot::Terminal { body: output },
+            Snapshot::Errands {
+                body: sent.errands.clone(),
+            },
         ];
         self.refresh_drafts(at);
-        self.send_to(at, ToScreen::Menus(Box::new(sent.menus.clone())));
+        self.send_to(
+            at,
+            ToScreen::Menus {
+                menus: Box::new(sent.menus.clone()),
+            },
+        );
         if let Some(screen) = self.screens.get_mut(at) {
             screen.changes_differ = false;
             screen.feed.sent = Some(Box::new(sent));
@@ -512,7 +526,12 @@ impl State {
             && sidebar != sent.sidebar
         {
             sent.sidebar = sidebar.clone();
-            self.add(at, Snapshot::Sidebar(Box::new(sidebar)));
+            self.add(
+                at,
+                Snapshot::Sidebar {
+                    body: Box::new(sidebar),
+                },
+            );
         }
     }
 
@@ -523,7 +542,12 @@ impl State {
             && menus != sent.menus
         {
             sent.menus = menus.clone();
-            self.send_to(at, ToScreen::Menus(Box::new(menus)));
+            self.send_to(
+                at,
+                ToScreen::Menus {
+                    menus: Box::new(menus),
+                },
+            );
         }
     }
 
@@ -536,7 +560,7 @@ impl State {
             && sent.settings.as_ref() != Some(&new)
         {
             sent.settings = Some(new.clone());
-            self.add(at, Snapshot::Settings(new));
+            self.add(at, Snapshot::Settings { body: new });
         }
     }
 
@@ -548,7 +572,12 @@ impl State {
             return;
         };
         if errands.shown.is_none() {
-            self.send_to(at, ToScreen::ClosePanel(SidePanel::Errand));
+            self.send_to(
+                at,
+                ToScreen::ClosePanel {
+                    panel: SidePanel::Errand,
+                },
+            );
         }
         if let Some(sent) = self.sent(at)
             && errands != sent.errands
@@ -559,13 +588,15 @@ impl State {
             let rows = Rows::between(rows, &errands.rows);
             self.add(
                 at,
-                Snapshot::Errands(ErrandsSnapshot {
-                    keep: rows.keep,
-                    grows: rows.grows,
-                    rows: rows.between,
-                    keep_end: rows.keep_end,
-                    ..errands
-                }),
+                Snapshot::Errands {
+                    body: ErrandsSnapshot {
+                        keep: rows.keep,
+                        grows: rows.grows,
+                        rows: rows.between,
+                        keep_end: rows.keep_end,
+                        ..errands
+                    },
+                },
             );
         }
     }
@@ -587,13 +618,15 @@ impl State {
             let rows = Rows::between(rows, &chat.rows);
             self.add(
                 at,
-                Snapshot::Chat(Box::new(ChatSnapshot {
-                    keep: rows.keep,
-                    grows: rows.grows,
-                    rows: rows.between,
-                    keep_end: rows.keep_end,
-                    ..chat
-                })),
+                Snapshot::Chat {
+                    body: Box::new(ChatSnapshot {
+                        keep: rows.keep,
+                        grows: rows.grows,
+                        rows: rows.between,
+                        keep_end: rows.keep_end,
+                        ..chat
+                    }),
+                },
             );
         }
     }
@@ -607,7 +640,7 @@ impl State {
             if let Some(screen) = self.screens.get_mut(at) {
                 screen.changes_differ = false;
             }
-            self.add(at, Snapshot::Changes(changes));
+            self.add(at, Snapshot::Changes { body: changes });
         }
     }
 }
@@ -953,7 +986,9 @@ mod tests {
         loop {
             let sent = take(&mut state, far);
             let mut chats = snapshots(&sent).filter_map(|snapshot| match snapshot {
-                Snapshot::Chat(chat) => Some((chat.earlier, chat.rows.len(), chat.keep_end)),
+                Snapshot::Chat { body: chat } => {
+                    Some((chat.earlier, chat.rows.len(), chat.keep_end))
+                }
                 _ => None,
             });
             let Some(chat) = chats.next() else {
@@ -989,7 +1024,7 @@ mod tests {
         loop {
             let sent = take(state, at);
             let chats = snapshots(&sent).filter_map(|snapshot| match snapshot {
-                Snapshot::Chat(chat) => {
+                Snapshot::Chat { body: chat } => {
                     let place = chat.find.as_ref().and_then(|find| find.at.as_ref());
                     let rows = chat.rows.len();
                     Some((place.map(|at| (at.number, at.row)), chat.earlier, rows))
@@ -1133,7 +1168,7 @@ mod tests {
     fn titles(sent: &[ToScreen]) -> Vec<&str> {
         let mut titles = Vec::new();
         for snapshot in snapshots(sent) {
-            if let Snapshot::Sidebar(sidebar) = snapshot {
+            if let Snapshot::Sidebar { body: sidebar } = snapshot {
                 titles.push(&*sidebar.projects[0].sessions[0].title);
             }
         }
@@ -1199,13 +1234,13 @@ mod tests {
             rename(state, "two");
             let (session, kept) = ("a".into(), None);
             state.ask_user(AT, About::DeleteSession { session, kept });
-            state.send_to(AT, ToScreen::OpenUrl("url".into()));
+            state.send_to(AT, ToScreen::OpenUrl { url: "url".into() });
         });
         assert_eq!(on(|state| take(state, AT)), [], "they wait too");
         shown(AT, *numbers(&first).last().unwrap());
         let next = on(|state| take(state, AT));
         assert_eq!(titles(&next), ["two"]);
-        let [.., ToScreen::Ask { question, .. }, ToScreen::OpenUrl(_)] = &next[..] else {
+        let [.., ToScreen::Ask { question, .. }, ToScreen::OpenUrl { .. }] = &next[..] else {
             panic!("{next:?}");
         };
         let Question::Confirm { title, .. } = question else {

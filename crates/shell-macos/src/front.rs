@@ -154,15 +154,16 @@ pub(crate) fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
             message,
             output,
             choices,
-        } => Answer::Chosen(choose(mtm, title, message, output, choices)),
+        } => Answer::Chosen {
+            index: choose(mtm, title, message, output, choices),
+        },
         Question::Time {
             title,
             button,
             first,
             suggested,
-        } => {
-            ask_time(mtm, title, button, *first, *suggested).map_or(Answer::Cancelled, Answer::Time)
-        }
+        } => ask_time(mtm, title, button, *first, *suggested)
+            .map_or(Answer::Cancelled, |seconds| Answer::Time { seconds }),
         Question::Text {
             title,
             message,
@@ -170,7 +171,7 @@ pub(crate) fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
             text,
             button,
         } => ask_text(mtm, title, message, label, text, button)
-            .map_or(Answer::Cancelled, Answer::Text),
+            .map_or(Answer::Cancelled, |text| Answer::Text { text }),
         Question::Files => {
             let panel = NSOpenPanel::openPanel(mtm);
             panel.setCanChooseDirectories(true);
@@ -199,7 +200,9 @@ fn paths_of(panel: &NSOpenPanel) -> Answer {
     }
     let urls = panel.URLs();
     let paths = urls.iter().filter_map(|url| Some(url.path()?.to_string()));
-    Answer::Paths(paths.collect())
+    Answer::Paths {
+        paths: paths.collect(),
+    }
 }
 
 /// Opens a page or a mail. The address can be from what others wrote.

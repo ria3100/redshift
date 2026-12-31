@@ -46,20 +46,20 @@ pub(crate) fn take(at: ScreenId, shell: String, what: ToShell, outlet: Outlet<To
                         what: display(told),
                     },
                     News::Fitted(number, is_done) => FromShell::Fitted { number, is_done },
-                    News::Input(outcome) => FromShell::Input(outcome),
+                    News::Input(outcome) => FromShell::Input { outcome },
                 };
                 outlet.send(ToScreen::Shell { shell, what });
             };
             line.watch(at, Box::new(tell));
         }
         ToShell::Unwatch => line.unwatch(at),
-        ToShell::Input(input) => line.enter(at, input),
+        ToShell::Input { input } => line.enter(at, input),
         ToShell::Fit { number, fit } => {
             let (size, cell) = fit.grid.into();
             let colors = fit.colors();
             line.fit(at, number, Fit { size, cell, colors });
         }
-        ToShell::Ack(number) => line.shown(at, number),
+        ToShell::Ack { number } => line.shown(at, number),
     }
 }
 
@@ -76,8 +76,12 @@ fn display(told: Told) -> Display {
             snapshot: Bytes(snapshot),
             has_history,
         },
-        Told::Bytes(bytes) => Display::Bytes(Bytes(bytes)),
-        Told::Size(size, cell) => Display::Size((size, cell).into()),
+        Told::Bytes(bytes) => Display::Bytes {
+            bytes: Bytes(bytes),
+        },
+        Told::Size(size, cell) => Display::Size {
+            grid: (size, cell).into(),
+        },
     }
 }
 
@@ -174,7 +178,7 @@ mod tests {
                 ..
             }
         ));
-        ask("two", ToShell::Ack(number));
+        ask("two", ToShell::Ack { number });
         let fit = message::Fit {
             grid: Grid {
                 columns: 60,
@@ -206,7 +210,7 @@ mod tests {
         let new = loop {
             match next(&heard).1 {
                 FromShell::Display {
-                    what: Display::Size(grid),
+                    what: Display::Size { grid },
                     ..
                 } => assert_eq!(grid.columns, 60),
                 FromShell::Display {
@@ -235,11 +239,13 @@ mod tests {
     }
 
     fn paste(number: u64, text: &str) -> ToShell {
-        ToShell::Input(Input::Text {
-            number,
-            text: Typed(text.into()),
-            is_pasted: true,
-        })
+        ToShell::Input {
+            input: Input::Text {
+                number,
+                text: Typed(text.into()),
+                is_pasted: true,
+            },
+        }
     }
 
     #[test]
@@ -277,7 +283,11 @@ mod tests {
             number: 1,
             lines: 2,
         };
-        while next(&heard).1 != FromShell::Input(asks.clone()) {}
+        while next(&heard).1
+            != (FromShell::Input {
+                outcome: asks.clone(),
+            })
+        {}
 
         // As when the connection breaks off.
         drop(host);
@@ -297,10 +307,12 @@ mod tests {
         );
         // It was asked on the other connection.
         ask(
-            ToShell::Input(Input::Answer {
-                number: 1,
-                goes: true,
-            }),
+            ToShell::Input {
+                input: Input::Answer {
+                    number: 1,
+                    goes: true,
+                },
+            },
             &host,
         );
         ask(paste(1, "new"), &host);
@@ -325,7 +337,15 @@ mod tests {
             number,
             is_done: true,
         };
-        assert_eq!(told, [fitted, FromShell::Input(Outcome::Settled(1))]);
+        assert_eq!(
+            told,
+            [
+                fitted,
+                FromShell::Input {
+                    outcome: Outcome::Settled { number: 1 }
+                }
+            ]
+        );
         let terminal = Terminal::restore(&snapshot.unwrap(), 100).unwrap();
         assert_eq!(terminal.size().columns, 60);
         assert_eq!(shown(terminal), ["before", "meanwhile"]);

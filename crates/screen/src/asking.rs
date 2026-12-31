@@ -29,7 +29,7 @@ impl Asking {
     pub fn refuse(&mut self, id: &str, quits: Quits) -> Option<FromScreen> {
         (quits != Quits::No).then(|| {
             self.asked = None;
-            FromScreen::Unasked(id.to_owned())
+            FromScreen::Unasked { id: id.to_owned() }
         })
     }
 
@@ -63,7 +63,7 @@ mod tests {
         for quits in [Quits::Begins, Quits::Ends, Quits::Leaves] {
             let mut asking = Asking::default();
             assert!(asking.came("1"));
-            let unasked = Some(FromScreen::Unasked("1".into()));
+            let unasked = Some(FromScreen::Unasked { id: "1".into() });
             assert_eq!(asking.refuse("1", quits), unasked);
             assert!(asking.came("1"), "the user may stay after all");
         }

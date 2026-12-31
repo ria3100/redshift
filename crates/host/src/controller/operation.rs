@@ -207,7 +207,7 @@ impl State {
                     entry.session == session && addresses.contains(&address)
                 });
                 if is_known {
-                    self.send_to(at, ToScreen::OpenUrl(address));
+                    self.send_to(at, ToScreen::OpenUrl { url: address });
                 }
             }
             Action::StopRun { session, run } => {

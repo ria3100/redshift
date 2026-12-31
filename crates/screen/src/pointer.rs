@@ -57,7 +57,9 @@ impl Pointer {
             (MouseAction::Move, None) => gives() && terminal.gives_all_moves(),
             (MouseAction::Press | MouseAction::Release, None) => false,
         };
-        is_told.then(|| Input::Mouse(within(terminal, event)))
+        is_told.then(|| Input::Mouse {
+            event: within(terminal, event),
+        })
     }
 
     /// What the program is to be told. `None` if the view is to scroll.
@@ -86,15 +88,17 @@ impl Pointer {
             } else {
                 MouseButton::WheelDown
             };
-            Input::Mouse(within(
-                terminal,
-                MouseEvent {
-                    action: MouseAction::Press,
-                    button: Some(button),
-                    modifiers: turn.modifiers,
-                    at: turn.at,
-                },
-            ))
+            Input::Mouse {
+                event: within(
+                    terminal,
+                    MouseEvent {
+                        action: MouseAction::Press,
+                        button: Some(button),
+                        modifiers: turn.modifiers,
+                        at: turn.at,
+                    },
+                ),
+            }
         };
         #[expect(
             clippy::cast_possible_truncation,
@@ -125,14 +129,16 @@ fn within(terminal: &Terminal, event: MouseEvent) -> MouseEvent {
 }
 
 fn arrow(is_up: bool) -> Input {
-    Input::Key(KeyEvent {
-        key: if is_up { Key::ArrowUp } else { Key::ArrowDown },
-        action: KeyAction::Press,
-        modifiers: Modifiers::default(),
-        text: String::new(),
-        alone: None,
-        option: OptionKey::Types,
-    })
+    Input::Key {
+        event: KeyEvent {
+            key: if is_up { Key::ArrowUp } else { Key::ArrowDown },
+            action: KeyAction::Press,
+            modifiers: Modifiers::default(),
+            text: String::new(),
+            alone: None,
+            option: OptionKey::Types,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -194,7 +200,7 @@ mod tests {
         );
         // Shift that is pressed later makes no difference.
         for event in [press, held(drag), held(release)] {
-            assert_eq!(pointer.go(&terminal, event), Some(Input::Mouse(event)));
+            assert_eq!(pointer.go(&terminal, event), Some(Input::Mouse { event }));
         }
         for event in [release, drag, held(press), drag, release] {
             assert_eq!(pointer.go(&terminal, event), None);
@@ -228,7 +234,7 @@ mod tests {
                 at,
                 ..mouse(MouseAction::Press, LEFT)
             };
-            let Some(Input::Mouse(event)) = pointer.go(&terminal, press) else {
+            let Some(Input::Mouse { event }) = pointer.go(&terminal, press) else {
                 panic!("{at:?}");
             };
             #[expect(clippy::cast_possible_truncation, reason = "a cell")]
@@ -263,10 +269,12 @@ mod tests {
         let up = pointer.turn(&terminal, turn(true, 1.0)).unwrap();
         assert!(matches!(
             up[..],
-            [Input::Mouse(MouseEvent {
-                button: Some(MouseButton::WheelUp),
-                ..
-            })]
+            [Input::Mouse {
+                event: MouseEvent {
+                    button: Some(MouseButton::WheelUp),
+                    ..
+                }
+            }]
         ));
         // It ended, and another began.
         terminal.write(b"\x1b[?1000l\x1b[?1049h");

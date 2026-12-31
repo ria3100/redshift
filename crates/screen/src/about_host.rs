@@ -84,8 +84,18 @@ fn missing(trouble: &Trouble, pid: Option<i32>) -> Dialog<Answer> {
         title: tr!("host-missing-title"),
         message,
         choices: vec![
-            (Choice::Safe(tr!("host-retry")), Answer::TriesAgain),
-            (Choice::Safe(tr!("dialog-quit-button")), Answer::Quits),
+            (
+                Choice::Safe {
+                    label: tr!("host-retry"),
+                },
+                Answer::TriesAgain,
+            ),
+            (
+                Choice::Safe {
+                    label: tr!("dialog-quit-button"),
+                },
+                Answer::Quits,
+            ),
         ],
         otherwise: Answer::Quits,
     }
@@ -102,9 +112,24 @@ fn other(program: &Path) -> Dialog<Answer> {
         title: tr!("host-other-title"),
         message: tr!("host-other-message", program = shown),
         choices: vec![
-            (Choice::Safe(tr!("host-retry")), Answer::TriesAgain),
-            (Choice::Destructive(tr!("host-other-end")), Answer::Ends),
-            (Choice::Safe(tr!("dialog-quit-button")), Answer::Quits),
+            (
+                Choice::Safe {
+                    label: tr!("host-retry"),
+                },
+                Answer::TriesAgain,
+            ),
+            (
+                Choice::Destructive {
+                    label: tr!("host-other-end"),
+                },
+                Answer::Ends,
+            ),
+            (
+                Choice::Safe {
+                    label: tr!("dialog-quit-button"),
+                },
+                Answer::Quits,
+            ),
         ],
         otherwise: Answer::Quits,
     }
@@ -127,9 +152,16 @@ fn ending(trouble: &Trouble, running: usize) -> Dialog<Answer> {
         title: tr!("host-other-end-title"),
         message,
         choices: vec![
-            (Choice::Cancel(tr!("dialog-cancel")), Answer::Returns),
             (
-                Choice::Destructive(tr!("host-other-end-button")),
+                Choice::Cancel {
+                    label: tr!("dialog-cancel"),
+                },
+                Answer::Returns,
+            ),
+            (
+                Choice::Destructive {
+                    label: tr!("host-other-end-button"),
+                },
                 Answer::Agrees,
             ),
         ],
@@ -146,9 +178,16 @@ fn silence(is_shared: bool) -> Dialog<Answer> {
         title: tr!("host-silent-title"),
         message,
         choices: vec![
-            (Choice::Cancel(tr!("host-silent-wait")), Answer::Waits),
             (
-                Choice::Destructive(tr!("host-silent-restart")),
+                Choice::Cancel {
+                    label: tr!("host-silent-wait"),
+                },
+                Answer::Waits,
+            ),
+            (
+                Choice::Destructive {
+                    label: tr!("host-silent-restart"),
+                },
                 Answer::Restarts,
             ),
         ],
@@ -247,7 +286,7 @@ mod tests {
             assert!(!ends.contains(&dialog.answer(0)), "{question:?}");
             assert!(!ends.contains(&dialog.answer(9)), "{question:?}");
             for (choice, answer) in &dialog.choices {
-                let is_destructive = matches!(choice, Choice::Destructive(_));
+                let is_destructive = matches!(choice, Choice::Destructive { .. });
                 assert_eq!(is_destructive, ends.contains(answer));
             }
         }

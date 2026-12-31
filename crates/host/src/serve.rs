@@ -412,7 +412,12 @@ fn far_screen(guest: u64) -> Option<ScreenId> {
         .or_else(|| take_back(&returns?))
         .or_else(controller::add_screen)?;
     let ticket = new_id();
-    send(guest, ToScreen::Ticket(ticket.clone()));
+    send(
+        guest,
+        ToScreen::Ticket {
+            ticket: ticket.clone(),
+        },
+    );
     with_guest(guest, |guest| guest.ticket = Some(ticket));
     Some(screen)
 }
@@ -440,7 +445,7 @@ fn obey(guest: u64, message: &FromScreen) {
             send(guest, ToScreen::Stopped);
             stop();
         }
-        FromScreen::AskReport | FromScreen::Stop { .. } => send(guest, ToScreen::Report(report)),
+        FromScreen::AskReport | FromScreen::Stop { .. } => send(guest, ToScreen::Report { report }),
         _ => {}
     }
 }
@@ -461,7 +466,7 @@ fn report_once_shared(guest: u64) {
             }
         });
     } else {
-        send(guest, ToScreen::Report(report()));
+        send(guest, ToScreen::Report { report: report() });
         set_waits(guest, false);
         forget_if_unused_later(guest);
     }
@@ -583,21 +588,21 @@ fn take(at: ScreenId, message: FromScreen) {
             revision,
         } => controller::write(at, &session, writing, &revision),
         FromScreen::GiveBack { action, sent } => controller::give_back(at, *action, &sent),
-        FromScreen::Seen(sight) => attention::seen(at, sight),
+        FromScreen::Seen { sight } => attention::seen(at, sight),
         FromScreen::Activated => controller::activated(),
         FromScreen::CameForward => controller::window_came_forward(),
-        FromScreen::SidebarShown(shown) => controller::set_sidebar_shown(at, shown),
-        FromScreen::PanelShown(panel) => controller::set_panel(at, panel),
-        FromScreen::TerminalShown(shown) => controller::set_terminal_shown(at, shown),
+        FromScreen::SidebarShown { is_shown: shown } => controller::set_sidebar_shown(at, shown),
+        FromScreen::PanelShown { panel } => controller::set_panel(at, panel),
+        FromScreen::TerminalShown { is_shown: shown } => controller::set_terminal_shown(at, shown),
         FromScreen::SettingsShown => controller::show_settings(at),
-        FromScreen::OpenNotified(id) => controller::open_notified(at, id),
+        FromScreen::OpenNotified { id } => controller::open_notified(at, id),
         FromScreen::Answered { id, answer } => question::answered(at, &id, answer),
-        FromScreen::Unasked(id) => question::unasked(at, &id),
-        FromScreen::Depart(wish) => controller::depart(at, wish),
+        FromScreen::Unasked { id } => question::unasked(at, &id),
+        FromScreen::Depart { wish } => controller::depart(at, wish),
         FromScreen::InUse => controller::in_use(at),
         FromScreen::Hold => question::hold(at),
         FromScreen::GoOn => question::go_on_asking(at),
-        FromScreen::Ack(number) => controller::shown(at, number),
+        FromScreen::Ack { number } => controller::shown(at, number),
         FromScreen::Lost => controller::lost(at),
         FromScreen::Shell { shell, what } => {
             if let Some(outlet) = outlet(at) {

@@ -584,8 +584,10 @@ pub(crate) fn perform(action: Action) {
 pub(crate) fn tell_window() {
     tell_sight();
     if let Some(shown) = is_sidebar_shown() {
-        run::send(FromScreen::SidebarShown(shown));
-        run::send(FromScreen::PanelShown(shown_panel()));
+        run::send(FromScreen::SidebarShown { is_shown: shown });
+        run::send(FromScreen::PanelShown {
+            panel: shown_panel(),
+        });
     }
     if SETTINGS.with(|settings| settings.get().is_some()) {
         settings_shown();
@@ -616,19 +618,19 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             });
         }
         ToScreen::ComeForward => show_window(),
-        ToScreen::OpenUrl(url) => front::open_url(&url),
+        ToScreen::OpenUrl { url } => front::open_url(&url),
         ToScreen::OpenLoginItems => redshift_os::login_item::open_login_items(),
-        ToScreen::Reveal(path) => front::reveal(&path),
-        ToScreen::Copy(text) => front::copy(&text),
+        ToScreen::Reveal { path } => front::reveal(&path),
+        ToScreen::Copy { text } => front::copy(&text),
         ToScreen::ToggleSidebar => toggle_sidebar(),
         ToScreen::ShowSidebar => {
             if is_sidebar_shown() == Some(false) {
                 toggle_sidebar();
             }
         }
-        ToScreen::TogglePanel(panel) => toggle(panel),
-        ToScreen::ShowPanel(panel) => show(Some(panel)),
-        ToScreen::ClosePanel(panel) => {
+        ToScreen::TogglePanel { panel } => toggle(panel),
+        ToScreen::ShowPanel { panel } => show(Some(panel)),
+        ToScreen::ClosePanel { panel } => {
             if shown_panel() == Some(panel) {
                 show(None);
             }
@@ -641,9 +643,9 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             }
         }
         ToScreen::ShowSettings => show_settings(),
-        ToScreen::Notify(notification) => crate::notify::post(notification),
-        ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
-        ToScreen::Standing(ids) => crate::notify::withdraw_others(&ids),
+        ToScreen::Notify { notification } => crate::notify::post(notification),
+        ToScreen::Withdraw { ids: old } => crate::notify::withdraw(&old),
+        ToScreen::Standing { ids } => crate::notify::withdraw_others(&ids),
         ToScreen::CallUser => front::call_user(),
         ToScreen::Done => {
             let is_busy = run::user().is_busy;
@@ -653,17 +655,17 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         // `App` takes these in.
         ToScreen::Greet { .. }
         | ToScreen::Welcome { .. }
-        | ToScreen::Ticket(_)
-        | ToScreen::Menus(_)
+        | ToScreen::Ticket { .. }
+        | ToScreen::Menus { .. }
         | ToScreen::Taken { .. }
         | ToScreen::Pong
-        | ToScreen::Kept(_)
+        | ToScreen::Kept { .. }
         | ToScreen::Draft { .. }
         | ToScreen::Ask { .. }
         | ToScreen::Lost
         | ToScreen::Stopped
         | ToScreen::Parted
-        | ToScreen::Report(_)
+        | ToScreen::Report { .. }
         | ToScreen::Ended => {}
     }
 }
@@ -889,7 +891,7 @@ fn open_window(delegate: &AppDelegate, views: Views) {
             );
     }
     if let Some(shown) = is_sidebar_shown() {
-        run::send(FromScreen::SidebarShown(shown));
+        run::send(FromScreen::SidebarShown { is_shown: shown });
     }
     show_window();
     tell_sight();
@@ -1066,7 +1068,7 @@ fn tell_sight() {
         })
     });
     if let Some(sight) = sight {
-        run::send(FromScreen::Seen(sight));
+        run::send(FromScreen::Seen { sight });
     }
 }
 
@@ -1076,7 +1078,7 @@ pub(crate) fn open_notified(id: String) {
         NSApplication::sharedApplication(mtm).activate();
     }
     show_window();
-    run::send(FromScreen::OpenNotified(id));
+    run::send(FromScreen::OpenNotified { id });
 }
 
 fn is_sidebar_shown() -> Option<bool> {
@@ -1091,7 +1093,7 @@ fn toggle_sidebar() {
         Some(!collapse)
     });
     if let Some(shown) = shown {
-        run::send(FromScreen::SidebarShown(shown));
+        run::send(FromScreen::SidebarShown { is_shown: shown });
     }
 }
 
@@ -1129,7 +1131,7 @@ fn show(panel: Option<SidePanel>) {
             }
         }
     });
-    run::send(FromScreen::PanelShown(panel));
+    run::send(FromScreen::PanelShown { panel });
 }
 
 fn is_terminal_shown() -> bool {
@@ -1157,7 +1159,7 @@ fn set_terminal_shown(shown: bool) {
             split.setPosition_ofDividerAtIndex(split.frame().size.height - TERMINAL_HEIGHT, 0);
         }
     });
-    run::send(FromScreen::TerminalShown(shown));
+    run::send(FromScreen::TerminalShown { is_shown: shown });
 }
 
 #[cfg(test)]

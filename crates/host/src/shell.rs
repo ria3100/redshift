@@ -690,7 +690,7 @@ pub(crate) mod tests {
             alone: None,
             option: OptionKey::Types,
         };
-        shell.line().enter(ScreenId::WINDOW, Input::Key(event));
+        shell.line().enter(ScreenId::WINDOW, Input::Key { event });
     }
 
     /// Has a shell without a terminal do it. That would make the end of a line of what Return sends.
