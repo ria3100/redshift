@@ -95,6 +95,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   sessions there are and whether the list is expanded.
 - **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen
   in an alert with a date field.
+- **Mark as Unread** is in the same two menus, before Archive. It gives a row its Done or Failed back, also while the
+  session is on the screen; a click on the row takes it away. It is off unless the last request ended by itself, and
+  while the row says something else.
 - Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply. Archiving the
   selected session selects its neighbour, as deleting does. While commands run there, the
   item is called Archive and Stop Commands, and so is the button after a merge.

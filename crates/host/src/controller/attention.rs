@@ -52,6 +52,14 @@ impl State {
                     }
                 }
             }
+            Action::MarkUnread { session } => {
+                let activity = activity_of(&self.lives, &session);
+                if let Some(session) = self.workspace.session_mut(&session)
+                    && session.can_be_marked_unread(activity)
+                {
+                    session.mark_unread();
+                }
+            }
             Action::SetArchiveExpanded { project, on } => {
                 if let Some(project) = self.workspace.project_mut(&project) {
                     project.archive_expanded = on;
@@ -171,13 +179,13 @@ impl State {
             .any(|screen| screen.sight.in_view && screen.shows(session))
     }
 
-    /// Nothing in a selected session is new once the user sees it.
+    /// Nothing in a selected session is new once the user sees it, but for what they marked as unread.
     pub(super) fn settle_selected(&mut self) {
         for selected in self.screens.all_selected() {
             if self.sees(&selected)
                 && let Some(session) = self.workspace.session_mut(&selected)
             {
-                session.settle();
+                session.stay_seen();
             }
         }
     }

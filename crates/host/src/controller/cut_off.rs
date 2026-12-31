@@ -103,6 +103,7 @@ impl State {
         let last = live.exchange.timeline.last_reason();
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.cut_off = !goes_on_with_watch(entry, last);
+            entry.ended = None;
         }
         self.save_items(session);
     }

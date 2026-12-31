@@ -496,6 +496,8 @@ private struct SessionMenu: View {
     var body: some View {
         Button(L10n.menuRenameSession) { rust.send(.askToRename(session: session.id)) }
             .disabled(!session.canRename)
+        Button(L10n.attentionMarkUnread) { rust.send(.markUnread(session: session.id)) }
+            .disabled(!session.canMarkUnread)
         if session.archived {
             Button(L10n.attentionUnarchive) { rust.send(.setArchived(session: session.id, on: false)) }
         } else {

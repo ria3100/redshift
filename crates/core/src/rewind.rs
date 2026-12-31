@@ -97,6 +97,7 @@ impl Session {
         self.cut = talk.cut;
         self.last = talk.last;
         self.lost = talk.lost;
+        self.ended = None;
     }
 
     /// The agent has the conversation from now on. `chosen` is its ID if the agent chose it. Without

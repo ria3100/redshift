@@ -217,6 +217,13 @@ pub struct Session {
     pub updated_at: i64,
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
+    /// The user marked it as unread, so it stays that while a screen goes on showing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marked_unread: bool,
+    /// How the last request ended. `None` if the user stopped it, if the app ended, and if the
+    /// conversation is not where that left it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Outcome>,
     /// The app ended while something went on there, and the user has not looked since.
     pub cut_off: bool,
     /// What goes on there. If a launch finds it, the app ended meanwhile without a word.
@@ -425,6 +432,8 @@ impl Session {
             last: None,
             updated_at: now,
             unseen: None,
+            marked_unread: false,
+            ended: None,
             cut_off: false,
             at_work: None,
             archived: false,

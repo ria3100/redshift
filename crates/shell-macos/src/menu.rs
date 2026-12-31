@@ -302,6 +302,7 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             item(&tr!("watch-auto-push"), sel!(pushAutomatically:), ""),
             line(),
             item(&tr!("menu-rename-session"), sel!(renameSession:), ""),
+            item(&tr!("attention-mark-unread"), sel!(markUnread:), ""),
             item(&tr!("attention-archive"), sel!(archiveSession:), ""),
             submenu(
                 mtm,

@@ -88,6 +88,7 @@ redshift_shape::contract! {
         status: SessionStatus,
         /// `None` if the row says nothing of the state.
         meaning: Option<StateMeaning>,
+        can_mark_unread: bool,
         can_archive: bool,
         can_snooze: bool,
         /// What the agent asks to do, while it waits.
@@ -1407,6 +1408,8 @@ redshift_shape::contract! {
         RevealSession { session: String },
         /// Copies the path of the folder it works in.
         CopyFolder { session: String },
+        /// It stays unread until the user selects it again.
+        MarkUnread { session: String },
         SetArchived { session: String, on: bool },
         SetArchiveExpanded { project: String, on: bool },
         SetInactiveExpanded { project: String, on: bool },

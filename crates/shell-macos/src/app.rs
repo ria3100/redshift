@@ -495,6 +495,11 @@ define_class!(
             on_selected(|session| Action::RevealSession { session });
         }
 
+        #[unsafe(method(markUnread:))]
+        fn mark_unread(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::MarkUnread { session });
+        }
+
         #[unsafe(method(archiveSession:))]
         fn archive_session(&self, _sender: Option<&AnyObject>) {
             let on = selected().is_some_and(|selected| !selected.is_archived);
@@ -682,14 +687,10 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
         selected.can_run
     } else if action == Some(sel!(stopOperations:)) {
         !selected.runs.is_empty()
+    } else if action == Some(sel!(markUnread:)) {
+        selected.can_mark_unread
     } else if action == Some(sel!(archiveSession:)) {
-        item.setTitle(&NSString::from_str(&if selected.is_archived {
-            tr!("attention-unarchive")
-        } else if selected.archive_stops {
-            tr!("attention-archive-stops")
-        } else {
-            tr!("attention-archive")
-        }));
+        item.setTitle(&NSString::from_str(&archive_title(selected)));
         selected.is_archived || selected.can_archive
     } else if action == Some(sel!(renameSession:)) {
         selected.can_rename
@@ -721,6 +722,16 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
         selected.steps.contains(&step)
     } else {
         true
+    }
+}
+
+fn archive_title(selected: &Selected) -> String {
+    if selected.is_archived {
+        tr!("attention-unarchive")
+    } else if selected.archive_stops {
+        tr!("attention-archive-stops")
+    } else {
+        tr!("attention-archive")
     }
 }
 

@@ -96,6 +96,19 @@ impl Session {
             && self.halfway.is_none()
     }
 
+    /// Only where its last request ended by itself and its row says nothing else.
+    pub fn can_be_marked_unread(&self, activity: Activity) -> bool {
+        !self.archived
+            && self.ended.is_some()
+            && !self.queue.goes_on()
+            && self.status(activity) == Status::Idle
+    }
+
+    pub fn mark_unread(&mut self) {
+        self.unseen = self.ended;
+        self.marked_unread = self.unseen.is_some();
+    }
+
     /// Nothing happened there for a day, and nothing goes on, waits or is new, as far as it itself
     /// tells.
     fn is_inactive(&self, activity: Activity, now: i64) -> bool {
@@ -137,9 +150,18 @@ impl Session {
         self.snoozed_until = None;
     }
 
-    /// The user saw it, so nothing in it is new.
+    /// It is still before the user, so nothing in it is new but what they marked as unread.
+    pub fn stay_seen(&mut self) {
+        let marked = self.unseen.filter(|_| self.marked_unread);
+        self.settle();
+        self.unseen = marked;
+        self.marked_unread = marked.is_some();
+    }
+
+    /// The user came to it, or did something there, so nothing in it is new.
     pub fn settle(&mut self) {
         self.unseen = None;
+        self.marked_unread = false;
         self.cut_off = false;
         self.returned = false;
         self.operation_failed = false;
@@ -154,6 +176,7 @@ impl Session {
             self.queue.hold();
         }
         self.unseen = outcome.filter(|_| !seen && !self.queue.goes_on());
+        self.marked_unread = false;
         let alert = match self.unseen? {
             Outcome::Done => Alert::Done,
             Outcome::Failed if self.limit.is_some() => Alert::Limit,
@@ -602,6 +625,52 @@ mod tests {
         assert_eq!(failed, Some(Alert::Failed));
         assert!(session.queue.is_on_hold(), "nothing goes on after that");
         assert_eq!(session.end_turn(done, false), Some(Alert::Done));
+    }
+
+    #[test]
+    fn what_was_marked_as_unread_is_so_until_the_user_comes_to_it() {
+        let mut workspace = workspace(&["a"]);
+        let session = workspace.session_mut("a").unwrap();
+        assert!(!session.can_be_marked_unread(Activity::Idle), "nothing ran");
+        for (outcome, status) in [
+            (Outcome::Done, Status::Done),
+            (Outcome::Failed, Status::Failed),
+        ] {
+            session.ended = Some(outcome);
+            session.end_turn(Some(outcome), true);
+            assert!(!session.can_be_marked_unread(Activity::Working));
+            assert!(session.can_be_marked_unread(Activity::Idle));
+            session.mark_unread();
+            assert_eq!(session.status(Activity::Idle), status);
+            assert!(!session.can_be_marked_unread(Activity::Idle), "it is");
+            session.operation_failed = true;
+            session.stay_seen();
+            assert_eq!(session.status(Activity::Idle), status);
+            assert!(!session.operation_failed, "that was seen");
+            session.settle();
+            session.stay_seen();
+            assert_eq!(session.status(Activity::Idle), Status::Idle);
+        }
+        session.mark_unread();
+        session.end_turn(Some(Outcome::Done), true);
+        session.stay_seen();
+        assert_eq!(session.unseen, None, "the user saw what came after");
+        session.end_turn(Some(Outcome::Done), false);
+        session.stay_seen();
+        assert_eq!(session.unseen, None, "nobody marked it");
+
+        let cannot: [(&str, Change<'_>); 5] = [
+            ("stopped", &|session| session.ended = None),
+            ("archived", &|session| session.archive(0)),
+            ("snoozed", &|session| session.snoozed_until = Some(9)),
+            ("queue", &|session| session.queue.push(message())),
+            ("taken back", &|session| session.set_talk(session.talk())),
+        ];
+        for (name, change) in cannot {
+            let mut session = session.clone();
+            change(&mut session);
+            assert!(!session.can_be_marked_unread(Activity::Idle), "{name}");
+        }
     }
 
     #[test]

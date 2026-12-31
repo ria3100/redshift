@@ -536,6 +536,9 @@ impl State {
         self.save_items(session);
         self.settle_limit(session, outcome);
         self.end_run(session, outcome, began);
+        if let Some(entry) = self.workspace.session_mut(session) {
+            entry.ended = outcome;
+        }
         let is_told = self.end_watch_turn(session, outcome);
         let seen = self.sees(session);
         if let Some(entry) = self.workspace.session_mut(session)

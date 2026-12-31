@@ -1109,6 +1109,7 @@ impl State {
                 }
             }
             action @ (Action::SetArchived { .. }
+            | Action::MarkUnread { .. }
             | Action::SetArchiveExpanded { .. }
             | Action::SetInactiveExpanded { .. }
             | Action::KeepSession { .. }

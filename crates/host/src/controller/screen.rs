@@ -490,6 +490,59 @@ mod tests {
     }
 
     #[test]
+    fn what_is_marked_as_unread_stays_so_until_a_screen_selects_it_again() {
+        let mut app = App::new();
+        let unread = [SessionStatus::Done, SessionStatus::Done];
+        let read = [SessionStatus::Idle, SessionStatus::Idle];
+        for at in [ONE, app.other] {
+            app.state.screens.get_mut(at).unwrap().sight = Sight {
+                is_active: true,
+                in_view: true,
+            };
+        }
+        let end = |app: &mut App, outcome| {
+            app.state.lives.get_mut("a").unwrap().working_since = Some(0);
+            app.state.end_turn("a", None, outcome);
+        };
+        let mark = |app: &mut App| {
+            let session = "a".into();
+            app.state.perform(ONE, Action::MarkUnread { session });
+            app.state.settle_selected();
+        };
+        let can_mark = |app: &App| {
+            let menus = app.state.menus(app.screen(ONE)).selected.unwrap();
+            let sidebar = app.state.sidebar(app.screen(ONE));
+            let item = &sidebar.projects[0].sessions[0];
+            assert_eq!(item.can_mark_unread, menus.can_mark_unread);
+            menus.can_mark_unread
+        };
+        assert!(!can_mark(&app), "nothing ran");
+        end(&mut app, None);
+        assert!(!can_mark(&app), "the user stopped it");
+        mark(&mut app);
+        assert_eq!(app.statuses("a"), read);
+
+        end(&mut app, Some(Outcome::Done));
+        assert_eq!(app.statuses("a"), read, "it ended in view");
+        assert!(can_mark(&app));
+        mark(&mut app);
+        assert_eq!(app.statuses("a"), unread, "both still show it");
+        assert!(!can_mark(&app));
+        app.select(ONE, "b");
+        app.state.settle_selected();
+        assert_eq!(app.statuses("a"), unread, "the other goes on showing it");
+        app.select(ONE, "a");
+        assert_eq!(app.statuses("a"), read);
+
+        mark(&mut app);
+        app.select(app.other, "a");
+        assert_eq!(app.statuses("a"), read, "on whichever screen");
+        mark(&mut app);
+        end(&mut app, Some(Outcome::Done));
+        assert_eq!(app.statuses("a"), read, "something new ended in view");
+    }
+
+    #[test]
     fn the_next_that_waits_comes_after_the_one_on_the_screen() {
         let mut app = App::new();
         for (session, at) in [("a", 3), ("b", 2), ("c", 1)] {

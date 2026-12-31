@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 attention-title = 対応待ち
+attention-mark-unread = 未読に戻す
 attention-archive = セッションを片付ける
 attention-archive-stops = 片付けてコマンドを停止
 attention-archive-title = ターミナルで「{ $names }」が動いています。セッションを片付けますか？

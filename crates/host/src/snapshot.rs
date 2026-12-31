@@ -125,6 +125,7 @@ pub(crate) fn sidebar(
             title: session.name().to_owned(),
             meaning: meaning(&status),
             status,
+            can_mark_unread: session.can_be_marked_unread(activity),
             can_archive: session.can_be_archived(activity),
             can_snooze: session.can_be_snoozed(activity),
             waiting_for: live.and_then(|live| asks_to_do(live, workspace.folder_of(session))),

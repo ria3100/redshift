@@ -765,6 +765,7 @@ pub struct Selected {
     pub runs: Vec<String>,
     /// Neither is it being deleted, nor does it start over just now.
     pub can_delete: bool,
+    pub can_mark_unread: bool,
     pub is_archived: bool,
     pub can_archive: bool,
     /// Commands run there, which archiving it stops.

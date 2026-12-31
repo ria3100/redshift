@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 attention-title = Needs Attention
+attention-mark-unread = Mark as Unread
 attention-archive = Archive Session
 attention-archive-stops = Archive and Stop Commands
 attention-archive-title = Archive the session with “{ $names }” running in the terminal?

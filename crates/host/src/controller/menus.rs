@@ -68,6 +68,7 @@ impl State {
             can_run: obstacle.is_none(),
             runs: self.active_runs(id),
             can_delete: self.can_delete(id),
+            can_mark_unread: session.can_be_marked_unread(activity),
             is_archived: session.archived,
             can_archive: session.can_be_archived(activity),
             archive_stops: self.archive_stops(id),
