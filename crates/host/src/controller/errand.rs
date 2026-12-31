@@ -306,7 +306,7 @@ impl State {
         }
     }
 
-    /// Ends one bot or worker with all that it runs. The agent goes on and hears of it.
+    /// Ends one bot or worker. The agent goes on and hears of it.
     fn stop_errand(&mut self, session: &str, id: &str) {
         let errand = self.errand(session, id);
         let Some(errand) = errand.filter(|errand| self.can_stop_errand(session, errand)) else {
@@ -318,10 +318,6 @@ impl State {
         };
         if is_worker {
             live.request.bar();
-        }
-        if let Some(talk) = live.errands.talks.get_mut(&talk) {
-            // The agent goes on in the same folder.
-            talk.exchange.agent.take().and_then(Running::force_end);
         }
         let notice = Some(Notice::Interrupted);
         self.end_errand(session, &talk, errand::State::Stopped, notice);
@@ -964,7 +960,11 @@ impl State {
         if let Some(Talk { exchange, .. }) = live.errands.talks.get_mut(of) {
             exchange.settle();
             exchange.timeline.end_turn(seconds, notice);
-            exchange.agent = None;
+            let agent = exchange.agent.take();
+            if state == errand::State::Stopped {
+                // What it runs is not to go on, also if it leaves that.
+                agent.and_then(Running::force_end);
+            }
         }
         if let Some(errand) = live.exchange.timeline.errand_mut(&id) {
             errand.state = state;
@@ -1363,8 +1363,8 @@ mod tests {
     use super::super::{From, Message};
     use super::*;
     use crate::agent::testing::caller;
-    use crate::process::Process;
     use crate::process::testing::{idle, ids, process, until_gone};
+    use crate::process::{Process, settle};
     use redshift_protocol::contract::{ChatRow, SessionProgress, StopItem};
 
     fn approval() -> Approval {
@@ -1568,9 +1568,15 @@ mod tests {
         assert_eq!(told(&bot).1, PROMPT);
     }
 
-    /// A bot that runs a program which it leaves when it ends, and the IDs of both.
-    fn with_program() -> (Process, [i32; 2]) {
-        let (process, child) = process("/bin/sleep 60 & echo $!; wait");
+    /// Ends at once, and leaves what it runs.
+    const LEAVES: &str = "/bin/sleep 60 & echo $!; wait";
+    /// Tells what it runs to end, which does not listen, and ends at once.
+    const LEAVES_DEAF: &str = "trap 'kill $!; exit' TERM; \
+        (trap '' TERM; exec /bin/sleep 60) & echo $!; wait";
+
+    /// A bot that runs a program, and the IDs of both.
+    fn with_program(script: &str) -> (Process, [i32; 2]) {
+        let (process, child) = process(script);
         let ids = ids(&process, child);
         (process, ids)
     }
@@ -1625,7 +1631,7 @@ mod tests {
     #[test]
     fn a_bot_is_stopped_alone_with_what_it_runs_and_the_agent_hears_of_it() {
         let (mut state, data) = with_sessions();
-        let (bot, ids) = with_program();
+        let (bot, ids) = with_program(LEAVES);
         let heard = asked(&mut state, bot);
         assert_eq!(can_stop(&state), [true; 2]);
         stop_alone(&mut state);
@@ -1649,7 +1655,7 @@ mod tests {
     #[test]
     fn an_agent_that_waits_no_more_hears_with_the_next_message_that_its_bot_was_stopped() {
         let (mut state, data) = with_sessions();
-        let (bot, ids) = with_program();
+        let (bot, ids) = with_program(LEAVES);
         let heard = asked(&mut state, bot);
         state.withdraw_errand_call("a", "c");
         stop_alone(&mut state);
@@ -1673,6 +1679,21 @@ mod tests {
             (errand::State::Stopped, false)
         );
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn nothing_that_a_bot_runs_goes_on_once_it_is_stopped() {
+        for script in [LEAVES, LEAVES_DEAF] {
+            for stop in [stop_alone, |state: &mut State| state.stop("a")] {
+                let (mut state, data) = with_sessions();
+                let (bot, ids) = with_program(script);
+                let _heard = asked(&mut state, bot);
+                stop(&mut state);
+                settle();
+                until_gone(ids, script);
+                std::fs::remove_dir_all(data).unwrap();
+            }
+        }
     }
 
     #[test]
