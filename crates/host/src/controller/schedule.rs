@@ -1867,6 +1867,9 @@ mod tests {
         on(|state| state.needs_room().is_some())
     }
 
+    /// However long a test takes. It ends with the program of the tests at the latest.
+    const UNTIL_STOPPED: &str = "while kill -0 $PPID; do sleep 1; done";
+
     #[test]
     fn the_oldest_run_that_changed_nothing_makes_room() {
         let runs = Runs::new(MOST_WORKTREES);
@@ -1891,7 +1894,7 @@ mod tests {
         });
         git(&runs.folder("r7"), &["switch", "-q", "--detach"]);
         let command = on(|state| {
-            state.workspace.projects[0].cleanup = "sleep 60".into();
+            state.workspace.projects[0].cleanup = UNTIL_STOPPED.into();
             let command = state.start_cleanup("r8").unwrap();
             state.workspace.projects[0].cleanup.clear();
             state.operations.run(&command).unwrap().clone()
@@ -1901,7 +1904,11 @@ mod tests {
         runs.examined(Some(Cause::Time));
         assert!(waits() && !runs.is_full());
         finish(|_| {});
-        assert!(command.is_active());
+        {
+            let command = command.state();
+            let (course, problem) = (command.course, &command.problem);
+            assert!(course.is_active(), "{course:?}, {problem:?}");
+        }
         command.stop();
         command.wait();
         assert_eq!(runs.gone(), ["r9"]);
