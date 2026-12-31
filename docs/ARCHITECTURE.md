@@ -83,6 +83,7 @@ The host keeps it by session in `sessions/<id>.draft`: the message with its file
 - **Sending.** `Send`, `Queue`, `Redo` and `SaveComment` go with a revision and with the text, and leave the field empty; a message to start over with stays until the session has started over. The host remembers the last 16, so none counts twice. If the connection breaks before `Kept`, the app does not send it again but says `GiveBack`: if it did not arrive, the text goes back to its field.
 - A message that waits for its files to be read, or for the user to agree to a bot, is saved as waiting. Before one goes into the conversation or the queue, that is noted, so that a host that starts after a crash can tell whether it is there. A message that goes from the queue to the conversation is noted in the same way (`Session::saying`).
 - A host that starts puts what has no place any more into the message: what was changed to start over with, messages that waited, and the user's own words among the answers, each after its question. The same goes for questions that go away unanswered. If the keyboard was in the field for an answer, it goes to the end of the message.
+- What the user said before comes back into an empty message with ↑ and ↓ (`Action::Recall`, `core/recall.rs`). The screen knows only whether the key would leave the text; the host has the whole conversation and decides which message that is, as long as what it brought back was not changed. The comments that a message was sent with are told from its words by their form (`words_of`).
 
 ### Saving
 

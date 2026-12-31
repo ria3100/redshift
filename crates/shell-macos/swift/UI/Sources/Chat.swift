@@ -1515,7 +1515,14 @@ private struct Composer: View {
 
     private func press(_ key: CompletionKey) -> Bool {
         let items = completions
-        guard !items.isEmpty else { return key == .cancel && leaveRedo() }
+        guard !items.isEmpty else {
+            return switch key {
+            case .cancel: leaveRedo()
+            case .up: recall(earlier: true)
+            case .down: recall(earlier: false)
+            case .accept, .submit, .close: false
+            }
+        }
         let current = min(highlighted, items.count - 1)
         switch key {
         case .up: highlight((current + items.count - 1) % items.count, of: items)
@@ -1527,6 +1534,13 @@ private struct Composer: View {
             if items[current].kind.bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
             take(items[current])
         }
+        return true
+    }
+
+    /// ↑ and ↓ go through what the user said, from an empty message on.
+    private func recall(earlier: Bool) -> Bool {
+        guard model.draft.text.isEmpty || model.snapshot.isRecalled, model.editor.recalls(earlier: earlier) else { return false }
+        rust.send(.recall(session: session.id, earlier: earlier))
         return true
     }
 

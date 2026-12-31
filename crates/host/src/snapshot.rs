@@ -480,6 +480,7 @@ pub(crate) fn chat(
             .and_then(|(session, live)| unfinished(session, live)),
         asks_to_go_on: live.is_some_and(Live::asks_to_go_on),
         takes_message: false,
+        is_recalled: false,
         can_send_queued: false,
         stop: None,
         unsaved: None,

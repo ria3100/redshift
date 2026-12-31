@@ -938,6 +938,7 @@ impl State {
             | Action::SendQueued { .. }
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
+            | Action::Recall { .. }
             | Action::ResumeQueue { .. }) => self.compose(at, action),
             action @ (Action::Send { .. }
             | Action::Queue { .. }
@@ -1829,6 +1830,7 @@ impl State {
                     message.attachments.into_iter().for_each(discard);
                 }
             }
+            Action::Recall { session, earlier } => self.bring_back(at, &session, earlier),
             Action::ResumeQueue { session } => {
                 if let Some(entry) = self.workspace.session_mut(&session) {
                     entry.resume_queue(now());
@@ -3115,6 +3117,7 @@ impl State {
             });
             self.offer_stop(&session.id, errands);
             chat.takes_message = self.takes_message(&session.id);
+            chat.is_recalled = self.recalled(&session.id).is_some();
             chat.can_send_queued = self.can_send_queued(&session.id);
             chat.stop = self.stop_item(&session.id);
             if let Some(redo) = &mut chat.redo {

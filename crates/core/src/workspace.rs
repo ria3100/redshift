@@ -362,6 +362,31 @@ pub fn message_with(text: &str, comments: &[Comment]) -> String {
     parts.join("\n\n")
 }
 
+/// What the user wrote in a message made by [`message_with`], without the comments.
+pub fn words_of(message: &str) -> &str {
+    let starts = std::iter::once(0).chain(message.match_indices("\n\n").map(|(at, _)| at + 2));
+    for start in starts {
+        if begins_comment(&message[start..]) {
+            return message[..start].trim_end_matches('\n');
+        }
+    }
+    message
+}
+
+/// Whether it begins with a place in a file and a line quoted from there.
+fn begins_comment(text: &str) -> bool {
+    let Some((place, rest)) = text.split_once('\n') else {
+        return false;
+    };
+    let place = place.strip_suffix(" (before the change)").unwrap_or(place);
+    let is_number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let is_place = place.rsplit_once(':').is_some_and(|(path, lines)| {
+        let (first, last) = lines.split_once('-').unwrap_or((lines, "0"));
+        !path.is_empty() && is_number(first) && is_number(last)
+    });
+    is_place && rest.starts_with("> ")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Outcome {
@@ -1096,6 +1121,28 @@ mod tests {
             ("--", ""),
         ] {
             assert_eq!(monogram(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_message_are_told_from_its_comments() {
+        let comment = |side, last, text: &str| Comment {
+            id: "c".into(),
+            path: "src/a b.rs".into(),
+            side,
+            first: 3,
+            last,
+            excerpt: "let a = 1;\n\nlet b = 2;".into(),
+            text: text.into(),
+        };
+        let comments = [
+            comment(Side::New, 3, "Why?\n\nReally"),
+            comment(Side::Old, 5, "No"),
+        ];
+        for words in ["Fix it", "Fix\n\nb.rs:3\n\n> quoted", "a.rs:x\n> b", ""] {
+            assert_eq!(words_of(&message_with(words, &comments)), words);
+            assert_eq!(words_of(&message_with(words, &comments[1..])), words);
+            assert_eq!(words_of(words), words);
         }
     }
 

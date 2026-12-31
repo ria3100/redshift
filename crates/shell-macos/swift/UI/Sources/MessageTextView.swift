@@ -39,6 +39,18 @@ final class MessageTextView: NSTextView {
         }
     }
 
+    /// Whether the insertion point is on the first line, or on the last, as the lines are shown.
+    func isAtEdge(first: Bool) -> Bool {
+        let selected = selectedRange()
+        guard selected.length == 0, !hasMarkedText() else { return false }
+        let length = (string as NSString).length
+        let edge = first ? 0 : length
+        if selected.location == edge { return true }
+        let line = { (location: Int) in self.firstRect(forCharacterRange: NSRange(location: location, length: 0), actualRange: nil) }
+        let (own, other) = (line(selected.location), line(edge))
+        return abs(own.midY - other.midY) < own.height / 2
+    }
+
     /// Ends what an input method composes, as text.
     func accept() {
         guard hasMarkedText() else { return }

@@ -875,6 +875,9 @@ redshift_shape::contract! {
         departure: Option<DepartureItem>,
         /// A message reaches the agent also while an approval waits; else once its turn is over.
         hears_while_asking: bool,
+        /// What is in the message field is what the user said before, and [`Action::Recall`] goes on
+        /// from it.
+        is_recalled: bool,
         /// That changes cannot be saved, also of other sessions.
         unsaved: Option<String>,
     }
@@ -1558,6 +1561,9 @@ redshift_shape::contract! {
         /// Puts a queued message back into the field.
         EditQueued { session: String, id: String },
         RemoveQueued { session: String, id: String },
+        /// Puts what the user said before into the message field, if nothing else is there: the
+        /// message before the one that is there, or the one after it.
+        Recall { session: String, earlier: bool },
         ResumeQueue { session: String },
         Stop { session: String },
         /// Ends an agent that does not answer that.

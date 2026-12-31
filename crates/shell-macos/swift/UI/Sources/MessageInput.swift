@@ -77,7 +77,10 @@ struct MessageInput: NSViewRepresentable {
             view.setMarks(mentions.wrappedValue)
             view.undoManager?.removeAllActions(withTarget: view)
         }
-        editor?.shown = focus
+        if let editor, editor.shown != focus {
+            editor.shown = focus
+            editor.recall = .none
+        }
         view.setAccessibilityLabel(label)
         if context.coordinator.focused != focus {
             context.coordinator.focused = focus
@@ -114,13 +117,19 @@ struct MessageInput: NSViewRepresentable {
 
         @objc private func undone(_ notification: Notification) {
             guard let view, notification.object as? UndoManager === view.undoManager else { return }
-            read(view)
+            changed(view)
         }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView, parent.editor?.isShowing != true else { return }
             if !view.hasMarkedText() { view.trimMarks() }
+            changed(view)
+        }
+
+        /// The user did it.
+        private func changed(_ view: NSTextView) {
             parent.editor?.goesOn = false
+            parent.editor?.recall = .none
             read(view)
         }
 
@@ -139,7 +148,9 @@ struct MessageInput: NSViewRepresentable {
         func textDidEndEditing(_: Notification) { parent.onTyping(nil) }
 
         private func report(_ view: NSTextView) {
-            parent.onTyping(view.window?.firstResponder === view ? view.typed?.what : nil)
+            // A name at the end of what was brought back is not being typed.
+            let isTyped = view.window?.firstResponder === view && parent.editor?.recall != .shown
+            parent.onTyping(isTyped ? view.typed?.what : nil)
         }
 
         func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -181,6 +192,9 @@ final class MessageEditor {
     fileprivate var isShowing = false
     /// A text is about to come that the user goes on with.
     fileprivate var goesOn = false
+    /// What the user said before is about to come, or is there and was not changed.
+    fileprivate enum Recall { case none, asked, shown }
+    fileprivate var recall = Recall.none
     /// That of the chat.
     fileprivate static weak var chat: NSTextView?
 
@@ -206,7 +220,11 @@ final class MessageEditor {
             storage.replaceCharacters(in: change.range, with: NSAttributedString(string: change.text, attributes: view.typingAttributes))
             view.didChangeText()
             view.breakUndoCoalescing()
-            if goesOn || self.goesOn {
+            if goesOn, recall != .none {
+                recall = .shown
+                view.setSelectedRange(NSRange(location: storage.length, length: 0))
+                view.scrollRangeToVisible(view.selectedRange())
+            } else if goesOn || self.goesOn {
                 self.goesOn = false
                 view.setSelectedRange(NSRange(location: change.end, length: 0))
                 view.scrollRangeToVisible(view.selectedRange())
@@ -216,6 +234,14 @@ final class MessageEditor {
             }
         }
         view.setMarks(draft.mentions)
+    }
+
+    /// Whether ↑ or ↓ would leave the text, so that it can bring up another one. The one that comes
+    /// is shown from its end.
+    func recalls(earlier: Bool) -> Bool {
+        guard let view, view.isAtEdge(first: earlier) else { return false }
+        if recall == .none { recall = .asked }
+        return true
     }
 
     /// Ends what an input method composes there, as text.

@@ -212,6 +212,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the folder and where not. No key equivalents; no input until its buttons were in view for 0.6 s. That of a bot on an errand has the bot's
   name, that of a Worker "Worker" and its title, and the menu covers only the errand. The texts for Workers are keys of
   their own, since Japanese has no space after the title.
+- **What was said before**: ↑ in an empty composer brings back the last message, ↑ again the one before, ↓ the one after and
+  at last the empty field. In a text of several lines ↑ and ↓ move first, and go on from its first and last line. A change ends it, and what
+  the user writes is never replaced. The list of completions and an input method have the keys first, and a name at the end of
+  what came back opens no list. Files and comments do not come back, and with either in the composer, or a question that waits,
+  nothing does.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, whether to use Workers, who
   works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,

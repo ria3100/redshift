@@ -1240,9 +1240,10 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var stop: StopItem?
     public var departure: DepartureItem?
     public var hearsWhileAsking: Bool
+    public var isRecalled: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1274,6 +1275,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.stop = stop
         self.departure = departure
         self.hearsWhileAsking = hearsWhileAsking
+        self.isRecalled = isRecalled
         self.unsaved = unsaved
     }
 }
@@ -4289,6 +4291,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case sendQueued(session: String, id: String, denies: [String])
     case editQueued(session: String, id: String)
     case removeQueued(session: String, id: String)
+    case recall(session: String, earlier: Bool)
     case resumeQueue(session: String)
     case stop(session: String)
     case forceStop(session: String)
@@ -4397,7 +4400,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4471,6 +4474,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .editQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
         case "removeQueued":
             self = .removeQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+        case "recall":
+            self = .recall(session: try container.decode(String.self, forKey: .session), earlier: try container.decode(Bool.self, forKey: .earlier))
         case "resumeQueue":
             self = .resumeQueue(session: try container.decode(String.self, forKey: .session))
         case "stop":
@@ -4823,6 +4828,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("removeQueued", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(id, forKey: .id)
+        case let .recall(session, earlier):
+            try container.encode("recall", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(earlier, forKey: .earlier)
         case let .resumeQueue(session):
             try container.encode("resumeQueue", forKey: .type)
             try container.encode(session, forKey: .session)

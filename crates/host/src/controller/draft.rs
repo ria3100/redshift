@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, Waiting};
 use redshift_core::errand::{Errand, Said};
 use redshift_core::id::new_id;
+use redshift_core::recall::Recalled;
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
 use redshift_core::workspace::{Comment, Session, Side};
@@ -31,6 +32,8 @@ struct Entry {
     is_save_due: bool,
     /// Revisions that are told of once they are saved.
     unsaved: Vec<(ScreenId, String)>,
+    /// What the user brought back into the message.
+    recalled: Option<Recalled>,
 }
 
 /// By session.
@@ -387,6 +390,60 @@ impl State {
         }
     }
 
+    /// Whether only words can be in the message, and they go to the agent as one.
+    fn can_recall(&self, session: &str) -> bool {
+        let is_plain = self
+            .drafts
+            .get(session)
+            .is_none_or(|drafts| drafts.again.is_none() && drafts.attachments.is_empty());
+        let entry = self.workspace.session(session);
+        let live = self.lives.get(session);
+        is_plain
+            && entry.is_some_and(|entry| entry.comments.is_empty())
+            && live.is_some_and(|live| live.attaching == 0 && live.exchange.inquiries.is_empty())
+            && !self.is_removing(session)
+    }
+
+    /// What was brought back, as long as the user changes nothing in it.
+    pub(super) fn recalled(&self, session: &str) -> Option<&Recalled> {
+        let entry = self.drafts.0.get(session)?;
+        let text = &entry.drafts.message.value().text;
+        let recalled = entry.recalled.as_ref()?;
+        let items = self.lives.get(session)?.exchange.timeline.items();
+        let is_there = recalled.said.text == *text && recalled.is_in(items);
+        (is_there && self.can_recall(session)).then_some(recalled)
+    }
+
+    /// Goes through what the user said in the session, from an empty message on and back to it.
+    pub(super) fn bring_back(&mut self, at: ScreenId, session: &str, earlier: bool) {
+        self.open(session);
+        if !self.can_recall(session) {
+            return;
+        }
+        let drafts = self.drafts.get(session);
+        let is_empty = drafts.is_none_or(|drafts| drafts.message.value().text.is_empty());
+        let items = self.lives.get(session);
+        let items = items.map_or(&[][..], |live| live.exchange.timeline.items());
+        let next = match self.recalled(session) {
+            // After the last one the message is empty again.
+            Some(now) if !earlier => Some(now.later(items)),
+            Some(now) => now.earlier(items).map(Some),
+            None if earlier && is_empty => Recalled::last(items).map(Some),
+            None => None,
+        };
+        let Some(next) = next else {
+            return;
+        };
+        let said = next.as_ref().map(|next| next.said.clone());
+        self.change_drafts(session, |drafts| {
+            drafts.message.change(said.unwrap_or_default());
+        });
+        if let Some(entry) = self.drafts.0.get_mut(session) {
+            entry.recalled = next;
+        }
+        self.goes_on_writing(at, session);
+    }
+
     /// Whether there is nothing to write in. The screen is not to ask again for that.
     fn is_gone(&mut self, at: ScreenId, session: &str, revision: &str) -> bool {
         self.open(session);
@@ -704,7 +761,7 @@ mod tests {
     use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
     use redshift_core::rewind::{Origin, Point};
-    use redshift_core::timeline::{Attachment, Item};
+    use redshift_core::timeline::{Attachment, Item, Timeline};
 
     use super::super::mention::Asking;
     use super::super::removal::Removal;
@@ -926,6 +983,86 @@ mod tests {
         save();
         app.start_again();
         assert_eq!(text(), "hello\n\nnext");
+    }
+
+    fn recall(at: ScreenId, earlier: bool) -> (String, bool) {
+        let session = "a".into();
+        on(|state| state.perform(at, Action::Recall { session, earlier }));
+        let is_recalled = on(|state| state.chat(state.screens.get(at).unwrap()).is_recalled);
+        let text = on(|state| {
+            let drafts = state.drafts.get("a");
+            drafts.map_or_default(|drafts| drafts.message.value().text.clone())
+        });
+        (text, is_recalled)
+    }
+
+    fn say(texts: &[&str]) {
+        on(|state| {
+            let timeline = &mut state.lives.get_mut("a").unwrap().exchange.timeline;
+            for text in texts {
+                timeline.push(Item::user(*text));
+            }
+        });
+    }
+
+    #[test]
+    fn what_was_said_before_comes_back_into_an_empty_message() {
+        let _app = App::new();
+        assert_eq!(recall(AT, true), (String::new(), false), "nothing was said");
+        say(&["one", "two"]);
+        assert_eq!(recall(AT, false), (String::new(), false));
+        assert_eq!(recall(AT, true), ("two".into(), true));
+        assert_eq!(goes_on(AT).last(), Some(&true));
+        assert_eq!(recall(AT, true), ("one".into(), true));
+        assert_eq!(recall(AT, true), ("one".into(), true), "the first");
+        assert_eq!(recall(AT, false), ("two".into(), true));
+        assert_eq!(recall(AT, false), (String::new(), false));
+    }
+
+    #[test]
+    fn what_the_user_writes_is_never_replaced_by_what_they_said() {
+        let _app = App::new();
+        say(&["one", "two"]);
+        on(|state| state.write(AT, "a", message("new"), &revision("1", &[""])));
+        for earlier in [true, false] {
+            assert_eq!(recall(AT, earlier), ("new".into(), false));
+        }
+        on(|state| state.write(AT, "a", message(""), &revision("2", &["1"])));
+        assert_eq!(recall(AT, true), ("two".into(), true));
+        let has = drafts(|drafts| drafts.message.revision().to_owned());
+        on(|state| state.write(AT, "a", message("two!"), &revision("3", &[&has])));
+        for earlier in [true, false] {
+            assert_eq!(recall(AT, earlier), ("two!".into(), false));
+        }
+        // Typed while the message was on its way to the screen.
+        on(|state| state.write(AT, "a", message(""), &revision("4", &["3"])));
+        recall(AT, true);
+        on(|state| state.write(AT, "a", message("x"), &revision("5", &["4"])));
+        assert_eq!(text(), "two\n\nx");
+    }
+
+    #[test]
+    fn nothing_comes_back_beside_what_goes_with_the_message() {
+        let app = App::new();
+        say(&["one"]);
+        let file = image(&app, "own.png");
+        on(|state| state.change_drafts("a", |drafts| drafts.attachments.push(file)));
+        assert_eq!(recall(AT, true), (String::new(), false));
+        on(|state| state.change_drafts("a", |drafts| drafts.attachments.clear()));
+        assert_eq!(recall(AT, true), ("one".into(), true));
+        on(|state| state.removals.push(Removal::begun("a")));
+        assert_eq!(recall(AT, false), ("one".into(), false));
+    }
+
+    #[test]
+    fn a_message_that_was_brought_back_and_is_gone_from_the_conversation_stays() {
+        let _app = App::new();
+        say(&["one"]);
+        assert_eq!(recall(AT, true), ("one".into(), true));
+        on(|state| state.lives.get_mut("a").unwrap().exchange.timeline = Timeline::default());
+        for earlier in [true, false] {
+            assert_eq!(recall(AT, earlier), ("one".into(), false));
+        }
     }
 
     #[test]

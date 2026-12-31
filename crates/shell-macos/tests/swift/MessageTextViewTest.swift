@@ -30,7 +30,36 @@ private enum Test {
         check("the keys go elsewhere", ["on", "text にほ", "off"]) { $0.window?.makeFirstResponder(nil) }
         check("the field goes away", ["on", "text にほ", "off"]) { $0.removeFromSuperview() }
         check("what it is in goes away", ["on", "text にほ", "off"]) { $0.superview?.removeFromSuperview() }
+        edges()
         print("ok")
+    }
+
+    /// Where ↑ and ↓ would leave the text.
+    static func edges() {
+        let view = MessageTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 200))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView!.addSubview(view)
+        let wrapped = String(repeating: "word ", count: 20)
+        for (text, location, expected) in [
+            ("", 0, [true, true]), ("one", 1, [true, true]),
+            ("one\ntwo\nthree", 1, [true, false]), ("one\ntwo\nthree", 5, [false, false]), ("one\ntwo\nthree", 10, [false, true]),
+            ("one\n", 4, [false, true]), ("one\n", 1, [true, false]),
+            (wrapped, 2, [true, false]), (wrapped, 50, [false, false]), (wrapped, 97, [false, true]),
+        ] {
+            view.string = text
+            view.setSelectedRange(NSRange(location: location, length: 0))
+            let found = [true, false].map(view.isAtEdge)
+            guard found == expected else {
+                print("\(text.debugDescription) at \(location): \(found), not \(expected)")
+                exit(1)
+            }
+        }
+        view.setSelectedRange(NSRange(location: 0, length: 2))
+        guard !view.isAtEdge(first: true) else {
+            print("something is selected")
+            exit(1)
+        }
     }
 
     static let nowhere = NSRange(location: NSNotFound, length: 0)
