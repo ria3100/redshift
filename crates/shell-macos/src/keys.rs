@@ -21,10 +21,6 @@ pub(crate) enum Meaning {
     /// For the program.
     Enter(Input),
     Scroll(Scroll),
-    /// To the next control of the window, or to the one before. Tab alone is for the program.
-    Leave {
-        is_back: bool,
-    },
     /// Not for the shell.
     Other,
 }
@@ -145,11 +141,6 @@ pub(crate) fn meaning(event: KeyEvent, is_full_screen: bool) -> Meaning {
     let none = Modifiers::default();
     if event.action == KeyAction::Release {
         return Meaning::Enter(Input::Key(event));
-    }
-    if event.key == Key::Tab && held.control && !held.option && !held.command {
-        return Meaning::Leave {
-            is_back: held.shift,
-        };
     }
     let option = Modifiers {
         option: true,
@@ -431,10 +422,6 @@ mod tests {
             (Key::Tab, both(COMMAND, CONTROL)),
         ] {
             assert_eq!(meaning(event(key, modifiers), false), Meaning::Other);
-        }
-        for (modifiers, is_back) in [(CONTROL, false), (both(CONTROL, SHIFT), true)] {
-            let meaning = meaning(event(Key::Tab, modifiers), true);
-            assert_eq!(meaning, Meaning::Leave { is_back });
         }
     }
 

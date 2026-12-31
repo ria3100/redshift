@@ -180,8 +180,6 @@ final class ShellView: NSScrollView {
         case .pageDown: scroll(to: contentView.bounds.minY + page)
         case .start: scroll(to: 0)
         case .end: jump()
-        case .next: window?.selectKeyView(following: surface)
-        case .previous: window?.selectKeyView(preceding: surface)
         case .discard: surface.discard()
         }
         return true
@@ -615,6 +613,15 @@ final class ShellSurface: NSView, NSMenuItemValidation {
 
     private func press(_ event: NSEvent) {
         if !onKey(event) { super.keyDown(with: event) }
+    }
+
+    /// The window takes Control-Tab before any view gets it as a key, and asks along the responders
+    /// for this. The focus stays until the word is entered, as with the other keys.
+    @objc private func selectNextKeyView(_ sender: Any?) { leave(by: #selector(NSWindow.selectNextKeyView(_:)), sender) }
+    @objc private func selectPreviousKeyView(_ sender: Any?) { leave(by: #selector(NSWindow.selectPreviousKeyView(_:)), sender) }
+
+    private func leave(by selector: Selector, _ sender: Any?) {
+        if composed == nil { nextResponder?.tryToPerform(selector, with: sender) }
     }
 
     override func keyUp(with event: NSEvent) {

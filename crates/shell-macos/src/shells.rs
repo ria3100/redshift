@@ -162,8 +162,6 @@ impl Shown {
             Meaning::Scroll(Scroll::PageDown) => KeyDone::PageDown,
             Meaning::Scroll(Scroll::Start) => KeyDone::Start,
             Meaning::Scroll(Scroll::End) => KeyDone::End,
-            Meaning::Leave { is_back: false } => KeyDone::Next,
-            Meaning::Leave { is_back: true } => KeyDone::Previous,
             Meaning::Other => KeyDone::Other,
         }
     }
@@ -393,8 +391,6 @@ pub enum KeyDone {
     PageDown,
     Start,
     End,
-    Next,
-    Previous,
     /// The word that is not entered yet goes.
     Discard,
 }

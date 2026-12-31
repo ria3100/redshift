@@ -118,9 +118,6 @@ typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
     RedshiftShellKeyPageDown,
     RedshiftShellKeyStart,
     RedshiftShellKeyEnd,
-    /// The focus goes to the next control of the window, or to the one before.
-    RedshiftShellKeyNext,
-    RedshiftShellKeyPrevious,
     /// The word that is not entered yet goes.
     RedshiftShellKeyDiscard,
 } RedshiftShellKey;
