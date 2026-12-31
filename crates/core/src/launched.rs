@@ -49,8 +49,11 @@ pub struct Login {
 /// The keeper as macOS is to start it at login. It is kept as long as the user wants that.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keeper {
-    /// `None` if that failed or was not finished.
+    /// `None` until it was seen to run.
     pub registered: Option<Registered>,
+    /// Which attempt to register it is the last.
+    #[serde(default)]
+    pub attempt: Option<String>,
 }
 
 /// The app that a keeper was registered for. macOS does not start it for another.

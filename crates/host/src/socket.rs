@@ -9,7 +9,7 @@
 use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Result};
 use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ fn is_private(folder: &Path) -> Result<bool> {
 /// Held as long as this process is the host of the data. The system lets go of it when the process
 /// ends in whatever way.
 pub(crate) struct Lock {
-    _file: File,
+    file: File,
 }
 
 impl Lock {
@@ -115,16 +115,27 @@ impl Lock {
 
     /// Waits for as long as another process has it.
     pub(crate) fn wait(data: &Path) -> Result<Self> {
-        let file = Self::open(data)?;
+        Self::wait_for(data, LOCK)
+    }
+
+    /// Of another file in the data.
+    pub(crate) fn wait_for(data: &Path, name: &str) -> Result<Self> {
+        let file = Self::open(data, name)?;
         loop {
             match file.lock() {
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                result => return result.map(|()| Self { _file: file }),
+                result => return result.map(|()| Self { file }),
             }
         }
     }
 
-    fn open(data: &Path) -> Result<File> {
+    /// Replaces what the file says.
+    pub(crate) fn write(&self, text: &[u8]) -> Result<()> {
+        self.file.set_len(0)?;
+        self.file.write_all_at(text, 0)
+    }
+
+    fn open(data: &Path, name: &str) -> Result<File> {
         make_folder(data)?;
         // Closed in what this process starts, as it would hold the lock too.
         File::options()
@@ -132,15 +143,15 @@ impl Lock {
             .truncate(false)
             .write(true)
             .mode(0o600)
-            .open(data.join(LOCK))
+            .open(data.join(name))
     }
 
     fn take_within(data: &Path, patience: Duration) -> Result<Option<Self>> {
-        let file = Self::open(data)?;
+        let file = Self::open(data, LOCK)?;
         let start = Instant::now();
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(Self { _file: file })),
+                Ok(()) => return Ok(Some(Self { file })),
                 Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
                     std::thread::sleep(LOCK_POLL);
                 }

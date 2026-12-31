@@ -64,7 +64,8 @@ While `host.rest` counts, the keeper starts nothing and looks again every 3 s. A
 macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). Nothing in the app does that yet; a debug test build can with `--registration on`, `off` and `status`.
 
 - If the app is replaced or moved, macOS cannot start the keeper any more, but still says that it is enabled, and registering it once more does nothing. So `host.keeper` in the data folder notes the hash of the signature and the place that it was registered for. A host that starts and has another of either takes the registration away and makes a new one, which ends the keeper but not the host. Without that file, macOS is not asked at all.
-- The note is taken back first and written last. So if something fails or ends in between, the next host does it again.
+- An app without a certificate that took the place of another is not started right after that either: macOS goes on asking for the signature of the one before until the start failed twice, about 10 s apart. So a keeper has the lock of `keeper.lock` as long as it runs, also while it leaves the host alone, and says there which app it is of. It counts as registered once that is this app. If none comes within 15 s, it is registered again, three times at most. One that the user has to allow first is not waited for.
+- The note is taken back first and written last. So if something fails or ends in between, the next host does it again. All this is on a thread of its own, and who waits has no lock: if the user turns the keeper off meanwhile, or another attempt began, this one ends.
 - Only the usual data gets a keeper, or that of `REDSHIFT_DATA` with a test build, whose ID is its own.
 
 ### From a terminal
