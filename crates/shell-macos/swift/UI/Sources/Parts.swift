@@ -234,6 +234,23 @@ extension BotSymbol {
         case .brush: "paintbrush"
         }
     }
+
+    var title: String {
+        switch self {
+        case .sparkles: L10n.botsSymbolSparkles
+        case .glasses: L10n.botsSymbolGlasses
+        case .beacon: L10n.botsSymbolBeacon
+        case .hammer: L10n.botsSymbolHammer
+        case .ladybug: L10n.botsSymbolLadybug
+        case .checklist: L10n.botsSymbolChecklist
+        case .document: L10n.botsSymbolDocument
+        case .shield: L10n.botsSymbolShield
+        case .wand: L10n.botsSymbolWand
+        case .magnifier: L10n.botsSymbolMagnifier
+        case .box: L10n.botsSymbolBox
+        case .brush: L10n.botsSymbolBrush
+        }
+    }
 }
 
 /// A time with its day: "Tomorrow at 9:00", or with the date when it is further away.

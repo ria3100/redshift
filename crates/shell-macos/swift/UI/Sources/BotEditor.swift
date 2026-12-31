@@ -55,7 +55,7 @@ struct BotEditor: View {
             part(L10n.botsEditorSymbol) {
                 HStack(spacing: Spacing.small) {
                     ForEach(BotSymbol.all, id: \.self) { symbol in
-                        IconButton(symbol.name, symbol: symbol.name, isOn: draft.symbol == symbol, size: .toolbar) { draft.symbol = symbol }
+                        IconButton(symbol.title, symbol: symbol.name, isOn: draft.symbol == symbol, size: .toolbar) { draft.symbol = symbol }
                     }
                 }
             }
