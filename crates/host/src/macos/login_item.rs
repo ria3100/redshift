@@ -26,6 +26,12 @@ impl Agent {
     }
 }
 
+/// Opens the settings of macOS where the user allows what starts at login.
+pub fn open_login_items() {
+    // SAFETY: Takes no arguments and returns nothing.
+    let () = unsafe { msg_send![class!(SMAppService), openSystemSettingsLoginItems] };
+}
+
 impl Service for Agent {
     fn state(&self) -> State {
         // SAFETY: Takes no arguments and returns an integer.

@@ -254,8 +254,9 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var guides: String?
     public var delegation: DelegationChoice
     public var workerModels: [WorkerModel]
+    public var sharing: Sharing?
 
-    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel]) {
+    public init(agents: [AgentItem], defaultAgent: String, autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?) {
         self.agents = agents
         self.defaultAgent = defaultAgent
         self.autoPush = autoPush
@@ -265,6 +266,17 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
         self.guides = guides
         self.delegation = delegation
         self.workerModels = workerModels
+        self.sharing = sharing
+    }
+}
+
+nonisolated public struct Sharing: Codable, Hashable, Sendable {
+    public var on: Bool
+    public var state: SharingState
+
+    public init(on: Bool, state: SharingState) {
+        self.on = on
+        self.state = state
     }
 }
 
@@ -1285,6 +1297,57 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
         self.state = state
         self.files = files
         self.comments = comments
+    }
+}
+
+nonisolated public enum SharingState: Codable, Hashable, Sendable {
+    case ready
+    case preparing
+    case needsApproval
+    case failed
+    case kept
+    case missing
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "ready":
+            self = .ready
+        case "preparing":
+            self = .preparing
+        case "needsApproval":
+            self = .needsApproval
+        case "failed":
+            self = .failed
+        case "kept":
+            self = .kept
+        case "missing":
+            self = .missing
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .ready:
+            try container.encode("ready", forKey: .type)
+        case .preparing:
+            try container.encode("preparing", forKey: .type)
+        case .needsApproval:
+            try container.encode("needsApproval", forKey: .type)
+        case .failed:
+            try container.encode("failed", forKey: .type)
+        case .kept:
+            try container.encode("kept", forKey: .type)
+        case .missing:
+            try container.encode("missing", forKey: .type)
+        }
     }
 }
 
@@ -3103,6 +3166,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setClearsWorktrees(on: Bool)
     case setKeepsAwake(on: Bool)
     case setSharing(on: Bool)
+    case openLoginItems
     case leave(messages: [Insertion], comments: [WrittenComment])
     case resumeAfterLimit(session: String)
     case cancelResume(session: String)
@@ -3333,6 +3397,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setKeepsAwake(on: try container.decode(Bool.self, forKey: .on))
         case "setSharing":
             self = .setSharing(on: try container.decode(Bool.self, forKey: .on))
+        case "openLoginItems":
+            self = .openLoginItems
         case "leave":
             self = .leave(messages: try container.decode([Insertion].self, forKey: .messages), comments: try container.decode([WrittenComment].self, forKey: .comments))
         case "resumeAfterLimit":
@@ -3754,6 +3820,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setSharing(on):
             try container.encode("setSharing", forKey: .type)
             try container.encode(on, forKey: .on)
+        case .openLoginItems:
+            try container.encode("openLoginItems", forKey: .type)
         case let .leave(messages, comments):
             try container.encode("leave", forKey: .type)
             try container.encode(messages, forKey: .messages)

@@ -75,6 +75,11 @@ struct SettingsScreen: View {
                         Toggle(L10n.settingsClearsWorktrees, isOn: clearsWorktrees).formSwitch()
                     }
                 }
+                if let sharing = snapshot.sharing {
+                    FormSection(L10n.settingsMachines) {
+                        SharingRow(sharing: sharing) { rust.send($0) }
+                    }
+                }
             }
             .padding(Spacing.section)
             .frame(maxWidth: Sizing.formWidth)
@@ -109,6 +114,58 @@ struct SettingsScreen: View {
 
     private var autoPush: Binding<Bool> {
         Binding { model.snapshot.autoPush } set: { rust.send(.setAutoPushByDefault(on: $0)) }
+    }
+}
+
+/// Whether other machines can connect, and what is in the way of that.
+private struct SharingRow: View {
+    let sharing: Sharing
+    let send: (Action) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(L10n.settingsSharing, description: L10n.settingsSharingDetail) {
+                Toggle(L10n.settingsSharing, isOn: Binding { sharing.on } set: { send(.setSharing(on: $0)) }).formSwitch()
+            }
+            if let note = sharing.state.note {
+                HStack(spacing: Spacing.standard) {
+                    if sharing.state == .preparing {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(sharing.state == .needsApproval ? ColorRole.warning : ColorRole.danger)
+                            .accessibilityHidden(true)
+                    }
+                    Text(note).textRole(.caption).foregroundStyle(ColorRole.text)
+                    if sharing.state == .needsApproval {
+                        Spacer(minLength: 0)
+                        Button(L10n.settingsSharingOpen) { send(.openLoginItems) }
+                            .buttonStyle(.normal)
+                    }
+                }
+                .padding(.horizontal, Spacing.formInset)
+                .padding(.bottom, Spacing.medium)
+            }
+        }
+        .onChange(of: sharing.state) { old, new in
+            // The note is not where VoiceOver is.
+            if let note = new.note ?? (old != .ready && sharing.on ? L10n.settingsSharingReady : nil) {
+                AccessibilityNotification.Announcement(note).post()
+            }
+        }
+    }
+}
+
+extension SharingState {
+    fileprivate var note: String? {
+        switch self {
+        case .ready: nil
+        case .preparing: L10n.settingsSharingPreparing
+        case .needsApproval: L10n.settingsSharingApproval
+        case .failed: L10n.settingsSharingFailed
+        case .kept: L10n.settingsSharingKept
+        case .missing: L10n.settingsSharingMissing
+        }
     }
 }
 

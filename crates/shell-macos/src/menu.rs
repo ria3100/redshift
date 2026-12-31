@@ -5,6 +5,8 @@
 //! The menu bar, which lists every action. Commands of the app are answered by the app delegate,
 //! at the end of the responder chain.
 
+use std::cell::RefCell;
+
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
@@ -23,24 +25,76 @@ const COMMAND_OPTION: NSEventModifierFlags =
 const COMMAND_CONTROL: NSEventModifierFlags =
     NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Control.0);
 
+thread_local! {
+    /// The item of macOS that is hidden, and the key it had.
+    static RIVAL: RefCell<Option<(Retained<NSMenuItem>, Retained<NSString>)>> =
+        const { RefCell::new(None) };
+}
+
+/// The menu named after the app.
+pub(crate) fn app_menu(mtm: MainThreadMarker) -> Option<Retained<NSMenu>> {
+    let main = NSApplication::sharedApplication(mtm).mainMenu()?;
+    main.itemAtIndex(0)?.submenu()
+}
+
 /// Quitting only closes the window while the host is shared, so another item ends all.
 pub(crate) fn set_shared(mtm: MainThreadMarker, on: bool) {
-    let main = NSApplication::sharedApplication(mtm).mainMenu();
-    let app = main.and_then(|main| main.itemAtIndex(0)?.submenu());
-    let Some(app) = app else {
+    let Some(menu) = app_menu(mtm) else {
         return;
     };
-    let mut items = app.itemArray().into_iter();
-    let item = items.find(|item| item.action() == Some(sel!(quitAndStop:)));
-    if !on {
-        if let Some(item) = item {
-            app.removeItem(&item);
+    match (own_item(&menu), on) {
+        (None, true) => {
+            // Before the shortcut is there twice.
+            hide_rival(&menu);
+            let item = menu_item(mtm, &tr!("menu-quit-all"), Some(sel!(quitAndStop:)), "q");
+            item.setKeyEquivalentModifierMask(COMMAND_OPTION);
+            menu.addItem(&item);
         }
-    } else if item.is_none() {
-        let item = menu_item(mtm, &tr!("menu-quit-all"), Some(sel!(quitAndStop:)), "q");
-        item.setKeyEquivalentModifierMask(COMMAND_OPTION);
-        app.addItem(&item);
+        (Some(item), false) => {
+            menu.removeItem(&item);
+            if let Some((rival, key)) = RIVAL.take() {
+                if !key.is_empty() {
+                    rival.setKeyEquivalent(&key);
+                }
+                rival.setHidden(false);
+            }
+        }
+        _ => {}
     }
+}
+
+/// macOS may have added an item.
+pub(crate) fn app_menu_changed(mtm: MainThreadMarker) {
+    if let Some(menu) = app_menu(mtm)
+        && own_item(&menu).is_some()
+    {
+        hide_rival(&menu);
+    }
+}
+
+/// macOS adds an item of its own with ⌥⌘Q after Quit, the last one here. Of two items with the same
+/// shortcut in a menu, only the first one has it.
+fn hide_rival(menu: &NSMenu) {
+    let items = menu.itemArray().into_iter();
+    let after_quit = items
+        .skip_while(|item| item.action() != Some(sel!(terminate:)))
+        .skip(1);
+    for item in after_quit {
+        if item.action() != Some(sel!(quitAndStop:)) && !item.isHidden() {
+            let key = item.keyEquivalent();
+            // Each of these tells of a change of the menu.
+            item.setHidden(true);
+            if !key.is_empty() {
+                item.setKeyEquivalent(&NSString::new());
+            }
+            RIVAL.set(Some((item, key)));
+        }
+    }
+}
+
+fn own_item(menu: &NSMenu) -> Option<Retained<NSMenuItem>> {
+    let mut items = menu.itemArray().into_iter();
+    items.find(|item| item.action() == Some(sel!(quitAndStop:)))
 }
 
 /// `lister` fills the menu of operations each time it opens.

@@ -338,9 +338,9 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
         .ok()
 }
 
-/// Whether the action names or chooses files, or shows them, which only works on the Mac that has
-/// them.
-fn is_about_files_there(action: &Action) -> bool {
+/// Whether the action only works on the Mac that the host runs on, such as one that chooses or shows
+/// files.
+fn is_only_for_this_mac(action: &Action) -> bool {
     matches!(
         action,
         Action::AddProject
@@ -348,6 +348,7 @@ fn is_about_files_there(action: &Action) -> bool {
             | Action::Attach { .. }
             | Action::RevealProject { .. }
             | Action::RevealBot { .. }
+            | Action::OpenLoginItems
     )
 }
 
@@ -596,6 +597,7 @@ pub fn show_settings(at: ScreenId) {
         }
         state.refresh();
     });
+    crate::sharing::settings_shown();
 }
 
 /// Shows what a notification that was clicked is about.
@@ -612,7 +614,7 @@ pub fn open_notified(at: ScreenId, id: String) {
 
 /// Runs an action from a screen or its menus.
 pub fn perform(at: ScreenId, action: Action) {
-    if at.is_far() && is_about_files_there(&action) {
+    if at.is_far() && is_only_for_this_mac(&action) {
         return;
     }
     match action {
@@ -912,6 +914,7 @@ impl State {
                 self.check_agents();
                 ToScreen::ShowSettings
             }
+            Action::OpenLoginItems => ToScreen::OpenLoginItems,
             Action::RevealProject { project } => match self.workspace.project(&project) {
                 Some(project) => ToScreen::Reveal(project.path.to_string_lossy().into_owned()),
                 None => return,
@@ -1028,6 +1031,7 @@ impl State {
             | Action::ShowErrand { .. }
             | Action::CloseErrand
             | Action::OpenSettings { .. }
+            | Action::OpenLoginItems
             | Action::RevealProject { .. }
             | Action::OpenPull { .. }
             | Action::OpenRemark { .. }) => self.show(at, action),

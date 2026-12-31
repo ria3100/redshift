@@ -62,7 +62,7 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 While `host.rest` counts, the keeper starts nothing and looks again every 3 s. A host that it started ends if the mark came meanwhile, where one that an app started removes it. `redshift host stop` makes the mark also if no host runs. It may be in another login than the keeper, so it names none; the keeper that waits by then puts in its own, and one that starts later removes it.
 
-macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). A debug test build can do it with `--registration on`, `off` and `status`. Without macOS, `REDSHIFT_DEBUG_REGISTRATION=<file>` has it pretend what the file says: `enabled`, `needsApproval` or `broken`.
+macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). A debug test build can do it with `--registration on`, `off` and `status`. Without macOS, `REDSHIFT_DEBUG_REGISTRATION=<file>` has it pretend what the file says: `enabled`, `needsApproval`, `broken` or `stuck`, which cannot be taken away.
 
 - If the app is replaced or moved, macOS cannot start the keeper any more, but still says that it is enabled, and registering it once more does nothing. So `host.keeper` in the data folder notes the hash of the signature and the place that it was registered for. A host that starts and has another of either takes the registration away and makes a new one, which ends the keeper but not the host. Without that file, macOS is not asked at all.
 - An app without a certificate that took the place of another is not started right after that either: macOS goes on asking for the signature of the one before until the start failed twice, about 10 s apart. So a keeper has the lock of `keeper.lock` as long as it runs, also while it leaves the host alone, and says there which app it is of. It counts as registered once that is this app. If none comes within 15 s, it is registered again, three times at most. One that the user has to allow first is not waited for.
@@ -71,11 +71,12 @@ macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bund
 
 ### A shared host
 
-The host is shared while `host.keeper` is in the data folder: the user lets other machines connect (`Action::SetSharing`, taken by debug builds only, and not in the settings yet). `sharing.rs` keeps track of it. It counts as soon as the user wants it, also while the keeper is being registered.
+The host is shared while `host.keeper` is in the data folder: the user lets other machines connect (`Action::SetSharing`; only debug builds take it, and have it in the settings). `sharing.rs` keeps track of it. It counts as soon as the user wants it, also while the keeper is being registered.
 
-- It goes on without a window and without work. **Quit** closes only the window and asks nothing. **Quit and Stop All Work** (⌥⌘Q), which is in the menu only then, does what Quit does else.
+- It goes on without a window and without work. **Quit** closes only the window and asks nothing. **Quit and Stop All Work** (⌥⌘Q), which is in the menu only then, does what Quit does else. macOS puts an item of its own with that shortcut in the menu of an app in front; it is hidden for as long as ours is there.
 - The app then sends `Action::Leave` with the messages and comments that the user is writing. The host has all that came before it by then, keeps the text in memory for the next window, and answers `Parted`; only then the app quits. If the connection is lost before, the app connects again first. If no answer comes for 10 s, the user is asked whether to wait. What is typed in a sheet, or as an answer to a question, is lost as with any quit.
 - The host looks every 60 s, and when it starts before it registers anything, whether the user took the permission away in the settings of macOS. If the keeper had run (`has_run`), sharing ends: the keeper is taken away, work goes on, and without a window the host waits its 60 s. If it had not run since it was registered, for the first time or after an update, macOS may be the one that asks, and sharing stays.
+- It looks also when the settings are opened, or the app comes to the front with them open. The settings show where the registration stands (`Sharing`). If the keeper could not be registered after an update, the host tries again once for each app that opens its window, but not when that only connects again.
 - If the app is not in its place for 10 min, a host without a window ends once no agent works. `redshift host stop` and `SIGTERM` end it as any host.
 
 ### From a terminal

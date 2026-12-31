@@ -195,6 +195,7 @@ pub(crate) fn settings(agents: &Agents, guides: Option<&AgentId>) -> SettingsSna
         guides: guides.cloned().map(String::from),
         delegation: delegation(agents.settings.delegation),
         worker_models: worker_models(agents),
+        sharing: crate::sharing::item(),
     }
 }
 

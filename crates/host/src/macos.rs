@@ -8,6 +8,7 @@
 pub(crate) mod code;
 pub(crate) mod image;
 pub(crate) mod login_item;
+pub use login_item::open_login_items;
 pub(crate) mod power;
 pub(crate) mod process;
 

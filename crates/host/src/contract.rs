@@ -397,6 +397,13 @@ contract! {
         delegation: DelegationChoice,
         /// Those that can have workers.
         worker_models: Vec<WorkerModel>,
+        /// Whether other machines can connect; `None` where that is not offered.
+        sharing: Option<Sharing>,
+    }
+
+    struct Sharing {
+        on: bool,
+        state: SharingState,
     }
 
     /// The model of an agent's workers.
@@ -1063,6 +1070,20 @@ contract! {
     }
     }
     enums {
+    enum SharingState {
+        /// There is nothing to tell.
+        Ready,
+        Preparing,
+        /// The user has to allow it in the settings of macOS.
+        NeedsApproval,
+        /// It could not be turned on.
+        Failed,
+        /// It could not be turned off.
+        Kept,
+        /// It is on, but does not start by itself at login.
+        Missing,
+    }
+
     enum BotSheetPurpose {
         /// The user has to agree to the files before they are used.
         Agree,
@@ -1437,6 +1458,8 @@ contract! {
         SetKeepsAwake { on: bool },
         /// Lets other machines connect, for which the host goes on without a window.
         SetSharing { on: bool },
+        /// Opens the settings of macOS where the user allows it.
+        OpenLoginItems,
         /// The window closes, but the host goes on. It keeps what was being written for the next window.
         Leave { messages: Vec<Insertion>, comments: Vec<WrittenComment> },
         /// Lets the session go on once its usage limit is reset, or now if it was.

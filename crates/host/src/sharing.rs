@@ -9,8 +9,10 @@ use std::cell::Cell;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::contract::{Sharing, SharingState};
 use crate::macos::process::own_program;
 use crate::macos::{after, soon};
+use crate::registration::Standing;
 use crate::{controller, registration, serve};
 
 /// Seconds between looks at what may change outside of the host.
@@ -20,21 +22,63 @@ const GONE: Duration = Duration::from_secs(600);
 
 thread_local! {
     static IS_ON: Cell<bool> = const { Cell::new(false) };
+    static STATE: Cell<State> = const { Cell::new(State::Ready) };
+    /// The number of the work on another thread that was begun last. Only what comes of that counts.
+    static WORK: Cell<u64> = const { Cell::new(0) };
+    static IS_AT_WORK: Cell<bool> = const { Cell::new(false) };
     static LOOKS: Cell<bool> = const { Cell::new(false) };
     /// Since when the app is not in its place.
     static GONE_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The app whose window came last.
+    static WINDOW: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// There is nothing to tell.
+    Ready,
+    Preparing,
+    NeedsApproval,
+    /// It could not be turned on, and is off.
+    Failed,
+    /// It could not be turned off, and is still on.
+    Kept,
+    /// It is on, but macOS does not start the host at login.
+    Missing,
+}
+
+/// What another thread does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    TurnOn,
+    TurnOff,
+    Renew,
+    Look,
 }
 
 pub(crate) fn is_on() -> bool {
     IS_ON.get()
 }
 
+/// For the settings, which have it only in debug builds.
+pub(crate) fn item() -> Option<Sharing> {
+    cfg!(debug_assertions).then(|| Sharing {
+        on: is_on(),
+        state: match STATE.get() {
+            State::Ready => SharingState::Ready,
+            State::Preparing => SharingState::Preparing,
+            State::NeedsApproval => SharingState::NeedsApproval,
+            State::Failed => SharingState::Failed,
+            State::Kept => SharingState::Kept,
+            State::Missing => SharingState::Missing,
+        },
+    })
+}
+
 /// For a host that starts. It goes on meanwhile.
 pub(crate) fn start() {
     if registration::is_wanted() {
-        IS_ON.set(true);
-        apart(registration::renew_own);
-        look_later();
+        renew();
     }
 }
 
@@ -43,40 +87,110 @@ pub(crate) fn set(on: bool) {
     if !cfg!(debug_assertions) {
         return;
     }
-    settle(on);
-    apart(move || registration::turn_own(on));
+    settle(on, if on { State::Preparing } else { State::Ready });
+    apart(if on { Work::TurnOn } else { Work::TurnOff });
 }
 
 /// Whether the host stays though nobody has a window.
 pub(crate) fn holds() -> bool {
-    settle(registration::is_wanted());
+    // What is noted may be about to change.
+    if !IS_AT_WORK.get() {
+        let on = registration::is_wanted();
+        if on != is_on() {
+            settle(on, State::Ready);
+        }
+    }
     is_on()
 }
 
-fn settle(on: bool) {
-    if IS_ON.replace(on) != on {
-        controller::refresh_soon();
-        if !on {
-            serve::await_screen();
-        }
-    }
-    if on {
-        look_later();
+/// The user may come from the settings of macOS.
+pub(crate) fn settings_shown() {
+    if !IS_AT_WORK.get() && holds() {
+        apart(Work::Look);
     }
 }
 
-/// macOS is asked on another thread. What is noted then counts.
-fn apart(work: impl FnOnce() -> Result<(), String> + Send + 'static) {
+/// The app with the process `pid` has the window. What failed is tried again once for each app, but
+/// not when it only connects again.
+pub(crate) fn window_came(pid: i32) {
+    if WINDOW.replace(Some(pid)) != Some(pid) && STATE.get() == State::Missing && holds() {
+        renew();
+    }
+}
+
+fn renew() {
+    settle(true, State::Preparing);
+    apart(Work::Renew);
+}
+
+fn settle(on: bool, state: State) {
+    let was_on = IS_ON.replace(on);
+    if STATE.replace(state) != state || was_on != on {
+        controller::refresh_soon();
+    }
+    if on {
+        look_later();
+    } else if was_on {
+        serve::await_screen();
+    }
+}
+
+/// macOS is asked on another thread. Where the registration stands then counts.
+fn apart(work: Work) {
+    let number = WORK.get() + 1;
+    WORK.set(number);
+    IS_AT_WORK.set(true);
     let started = std::thread::Builder::new()
         .name("registration".into())
         .spawn(move || {
-            if let Err(error) = work() {
-                eprintln!("redshift: the registration of the keeper: {error}");
-            }
-            soon(|| settle(registration::is_wanted()));
+            let done = match work {
+                Work::TurnOn => registration::turn_own(true),
+                Work::TurnOff => registration::turn_own(false),
+                Work::Renew => registration::renew_own(),
+                Work::Look => registration::follow_own(),
+            };
+            let failed = done.inspect_err(|error| complain(error)).is_err();
+            let standing = registration::own_standing().inspect_err(|error| complain(error));
+            soon(move || worked(number, work, failed, standing.ok()));
         });
     if let Err(error) = started {
-        eprintln!("redshift: the registration of the keeper: {error}");
+        complain(&error.to_string());
+        worked(number, work, true, None);
+    }
+}
+
+fn complain(error: &str) {
+    eprintln!("redshift: the registration of the keeper: {error}");
+}
+
+fn worked(number: u64, work: Work, failed: bool, standing: Option<Standing>) {
+    if WORK.get() != number {
+        return;
+    }
+    IS_AT_WORK.set(false);
+    let standing = standing.unwrap_or_else(|| {
+        if registration::is_wanted() {
+            Standing::Missing
+        } else {
+            Standing::Off
+        }
+    });
+    let (on, state) = outcome(STATE.get(), work, failed, standing);
+    settle(on, state);
+}
+
+/// Whether it is on and what to tell, after `work` that began in `state`. What the user has to know
+/// for it to work goes before what could not be done.
+fn outcome(state: State, work: Work, failed: bool, standing: Standing) -> (bool, State) {
+    match standing {
+        Standing::Off if failed && work == Work::TurnOn => (false, State::Failed),
+        Standing::Off => (false, State::Ready),
+        Standing::Missing => (true, State::Missing),
+        Standing::NeedsApproval => (true, State::NeedsApproval),
+        Standing::Done if failed && work == Work::TurnOff => (true, State::Kept),
+        // It is told until the user tries again.
+        Standing::Done if state == State::Kept && work == Work::Look => (true, State::Kept),
+        Standing::Done => (true, State::Ready),
     }
 }
 
@@ -93,14 +207,68 @@ fn look() {
     if !holds() {
         return;
     }
+    look_later();
     if own_program().is_ok_and(Path::exists) {
         GONE_SINCE.set(None);
-        apart(registration::follow_own);
+        if !IS_AT_WORK.get() {
+            apart(Work::Look);
+        }
         return;
     }
     let since = GONE_SINCE.get().unwrap_or_else(Instant::now);
     GONE_SINCE.set(Some(since));
     if since.elapsed() >= GONE {
         serve::end_if_unused();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_comes_of_it_is_told() {
+        use State::{Failed, Kept, Missing, NeedsApproval, Preparing, Ready};
+        use Work::{Look, Renew, TurnOff, TurnOn};
+        for (state, work, failed, standing, expected) in [
+            (Preparing, TurnOn, false, Standing::Done, (true, Ready)),
+            (
+                Preparing,
+                TurnOn,
+                false,
+                Standing::NeedsApproval,
+                (true, NeedsApproval),
+            ),
+            (Preparing, TurnOn, true, Standing::Off, (false, Failed)),
+            (Ready, TurnOff, false, Standing::Off, (false, Ready)),
+            (Ready, TurnOff, true, Standing::Done, (true, Kept)),
+            (
+                Ready,
+                TurnOff,
+                true,
+                Standing::NeedsApproval,
+                (true, NeedsApproval),
+            ),
+            (Ready, TurnOff, true, Standing::Missing, (true, Missing)),
+            // It is not forgotten with the next look, but once something else is to be told.
+            (Kept, Look, false, Standing::Done, (true, Kept)),
+            (Kept, Look, true, Standing::Done, (true, Kept)),
+            (
+                Kept,
+                Look,
+                false,
+                Standing::NeedsApproval,
+                (true, NeedsApproval),
+            ),
+            (Kept, Look, false, Standing::Off, (false, Ready)),
+            // The permission was given, or taken away.
+            (NeedsApproval, Look, false, Standing::Done, (true, Ready)),
+            (Ready, Look, false, Standing::Off, (false, Ready)),
+            // After an update.
+            (Preparing, Renew, true, Standing::Missing, (true, Missing)),
+        ] {
+            let came = outcome(state, work, failed, standing);
+            assert_eq!(came, expected, "{state:?} {work:?} {failed} {standing:?}");
+        }
     }
 }

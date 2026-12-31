@@ -402,6 +402,9 @@ fn welcome(guest: u64, protocol: u32, language: &str) {
     GUESTS.with_borrow_mut(|guests| {
         if let Some(guest) = guests.iter_mut().find(|other| other.id == guest) {
             guest.screen = Some(at);
+            if at == ScreenId::WINDOW {
+                sharing::window_came(guest.pid);
+            }
         }
     });
     controller::open_screen(at, language);

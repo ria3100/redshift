@@ -12,14 +12,15 @@ use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, s
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSApplication, NSApplicationDelegate,
     NSApplicationTerminateReply, NSBackingStoreType, NSColor, NSControlStateValue,
-    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate, NSMenuItem, NSSplitView,
+    NSControlStateValueOff, NSControlStateValueOn, NSMenu, NSMenuDelegate,
+    NSMenuDidAddItemNotification, NSMenuDidChangeItemNotification, NSMenuItem, NSSplitView,
     NSSplitViewController, NSSplitViewItem, NSView, NSViewController, NSWindow, NSWindowDelegate,
     NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
-    NSUserDefaults, ns_string,
+    NSBundle, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil};
 use redshift_host::macos::after;
@@ -126,6 +127,7 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _notification: &NSNotification) {
             crate::notify::start();
+            watch_app_menu(self);
             DELEGATE.set(Some(self.retain()));
             link::connect();
         }
@@ -134,6 +136,10 @@ define_class!(
         fn did_become_active(&self, _notification: &NSNotification) {
             tell_sight();
             link::send(FromScreen::Activated);
+            // The user may come from the settings of macOS.
+            if SETTINGS.with(|settings| settings.get().is_some_and(|window| window.isVisible())) {
+                link::send(FromScreen::SettingsShown);
+            }
         }
 
         #[unsafe(method(applicationDidResignActive:))]
@@ -274,6 +280,11 @@ define_class!(
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             perform(Action::OpenSettings { agent: None });
+        }
+
+        #[unsafe(method(appMenuDidChange:))]
+        fn app_menu_did_change(&self, _notification: &NSNotification) {
+            crate::menu::app_menu_changed(self.mtm());
         }
 
         #[unsafe(method(quitAndStop:))]
@@ -844,6 +855,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::InsertComment(comment) => views::insert_comment(&comment),
         ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
+        ToScreen::OpenLoginItems => redshift_host::macos::open_login_items(),
         ToScreen::Reveal(path) => front::reveal(&path),
         ToScreen::ToggleSidebar => toggle_sidebar(),
         ToScreen::ShowSidebar => {
@@ -877,6 +889,27 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         // The link takes in the first two, and only a command gets a report. After the last the
         // connection ends, and the host soon after.
         ToScreen::Greet { .. } | ToScreen::Took(_) | ToScreen::Report(_) | ToScreen::Ended => {}
+    }
+}
+
+/// macOS adds an item to it when the app comes to the front.
+fn watch_app_menu(delegate: &AppDelegate) {
+    let Some(menu) = crate::menu::app_menu(delegate.mtm()) else {
+        return;
+    };
+    // SAFETY: The delegate lives as long as the app; appMenuDidChange: takes the notification.
+    unsafe {
+        for name in [
+            NSMenuDidAddItemNotification,
+            NSMenuDidChangeItemNotification,
+        ] {
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                delegate,
+                sel!(appMenuDidChange:),
+                Some(name),
+                Some(&menu),
+            );
+        }
     }
 }
 
@@ -1088,6 +1121,7 @@ fn show_settings() {
     });
     AWAITS_SETTINGS.set(window.is_none());
     if let Some(window) = window {
+        link::send(FromScreen::SettingsShown);
         if crate::debug::reads_actions() {
             window.orderBack(None);
         } else {

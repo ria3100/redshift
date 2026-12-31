@@ -38,7 +38,8 @@ const PATIENCE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(250);
 
 /// Names a file for a debug test build that says what macOS would do with its keeper, which is not
-/// registered then: `enabled`, `needsApproval` or `broken`.
+/// registered then: `enabled`, `needsApproval`, `broken` or `stuck`, which cannot
+/// be taken away.
 const PRETENDED: Option<&str> = if cfg!(debug_assertions) {
     Some("REDSHIFT_DEBUG_REGISTRATION")
 } else {
@@ -254,6 +255,27 @@ fn follow(service: &dyn Service, data: &Path, own: &Registered) -> Result<(), St
     }
 }
 
+/// Where the registration stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// The user wants no keeper.
+    Off,
+    /// They want one, but it could not be registered for this app.
+    Missing,
+    NeedsApproval,
+    Done,
+}
+
+fn standing(service: &dyn Service, data: &Path) -> Result<Standing, String> {
+    let _lock = lock(data)?;
+    Ok(match load(&Store::new(data))? {
+        None => Standing::Off,
+        Some(keeper) if keeper.registered.is_none() => Standing::Missing,
+        Some(_) if service.state() == State::NeedsApproval => Standing::NeedsApproval,
+        Some(_) => Standing::Done,
+    })
+}
+
 /// What a keeper of this app is registered for.
 pub(crate) fn own_app() -> Result<Registered, String> {
     Ok(Registered {
@@ -302,6 +324,10 @@ pub(crate) fn turn_own(on: bool) -> Result<(), String> {
     }
 }
 
+pub(crate) fn own_standing() -> Result<Standing, String> {
+    with_own(|service, data, _| standing(service, data))
+}
+
 /// Stands in for macOS as the file says, and notes beside it whether the keeper is registered.
 struct Pretended(PathBuf);
 
@@ -331,6 +357,9 @@ impl Service for Pretended {
     }
 
     fn unregister(&self) -> Result<(), String> {
+        if self.says("stuck") {
+            return Err("it is stuck".into());
+        }
         std::fs::remove_file(self.mark()).map_err(|error| error.to_string())
     }
 
@@ -700,6 +729,23 @@ mod tests {
             look(&fake);
             assert_eq!(fake.noted(), None);
         }
+    }
+
+    #[test]
+    fn it_is_told_where_the_registration_stands() {
+        let (own, new) = (app("a", "/A"), app("b", "/A"));
+        let stands = |fake: &Fake| standing(fake, &fake.data).unwrap();
+        let fake = Fake::new(State::NotFound);
+        assert_eq!(stands(&fake), Standing::Off);
+        fake.turn_on(&own).unwrap();
+        assert_eq!(stands(&fake), Standing::Done);
+        fake.state.set(State::NeedsApproval);
+        assert_eq!(stands(&fake), Standing::NeedsApproval);
+        // Registered for the app before, but this one does not start.
+        let fake = Fake::kept(&own);
+        fake.leads_to.set(State::NotFound);
+        assert!(fake.renew(&new).is_err());
+        assert_eq!(stands(&fake), Standing::Missing);
     }
 
     #[test]

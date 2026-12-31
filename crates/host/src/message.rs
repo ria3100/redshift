@@ -112,6 +112,8 @@ pub enum ToScreen<S = Snapshot> {
     InsertComment(WrittenComment),
     /// In the browser.
     OpenUrl(String),
+    /// The settings of macOS, at what starts at login.
+    OpenLoginItems,
     /// Among the files of its folder.
     Reveal(String),
     ToggleSidebar,
@@ -351,7 +353,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "2576fe04b4089049b49c9fb9b2ce5814a19cf36a9753e3dc7283af1c2f58f133",
+        "237360743160feb66f114b5eedd103d397d90314a436855556b12cc4cddeba2f",
     );
 
     /// The declarations in this file, without comments and layout.
