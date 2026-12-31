@@ -269,6 +269,10 @@ pub(crate) fn choose(
             }
         }
     }
+    // One that is named Cancel only gets Esc by itself.
+    if let Some(first) = alert.buttons().firstObject() {
+        first.setKeyEquivalent(&NSString::from_str("\r"));
+    }
     if !output.is_empty() {
         let scroll = NSTextView::scrollableTextView(mtm);
         scroll.setFrameSize(OUTPUT_SIZE);

@@ -180,22 +180,30 @@ final class ShellView: NSScrollView {
         return true
     }
 
+    /// The view moves by exactly what it is told. The scroll view itself leaves out some of it, and
+    /// then stops before the end, where the program would not get the mouse.
     override func scrollWheel(with event: NSEvent) {
         let (at, line) = (surface.cell(at: event), surface.font.cell.height)
         let isTaken = redshift_shell_wheel(id, Unmanaged.passUnretained(event).toOpaque(), Float(at.x), Float(at.y), line)
-        if isTaken {
-            // Arrows are typed.
-            changed()
-        } else if event.modifierFlags.contains(.shift), !event.hasPreciseScrollingDeltas, event.scrollingDeltaY == 0 {
+        // Arrows are typed.
+        if isTaken { return changed() }
+        var (x, y) = (event.scrollingDeltaX, event.scrollingDeltaY)
+        if !event.hasPreciseScrollingDeltas {
             // With Shift, a wheel with notches turns sideways.
-            scroll(to: contentView.bounds.minY - event.scrollingDeltaX * line)
-        } else {
-            super.scrollWheel(with: event)
+            if y == 0, event.modifierFlags.contains(.shift) { (x, y) = (0, x) }
+            (x, y) = (x * line, y * line)
         }
+        // A finger never goes quite straight.
+        if abs(x) > abs(y) { y = 0 } else { x = 0 }
+        guard x != 0 || y != 0 else { return }
+        scroll(to: CGPoint(x: contentView.bounds.minX - x, y: contentView.bounds.minY - y))
+        flashScrollers()
     }
 
-    private func scroll(to y: CGFloat) {
-        let wanted = CGRect(origin: CGPoint(x: contentView.bounds.minX, y: y), size: contentView.bounds.size)
+    private func scroll(to y: CGFloat) { scroll(to: CGPoint(x: contentView.bounds.minX, y: y)) }
+
+    private func scroll(to origin: CGPoint) {
+        let wanted = backingAlignedRect(CGRect(origin: origin, size: contentView.bounds.size), options: .alignAllEdgesNearest)
         contentView.scroll(to: contentView.constrainBoundsRect(wanted).origin)
         reflectScrolledClipView(contentView)
     }
@@ -385,6 +393,8 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate var onMouse: (NSEvent) -> Bool = { _ in false }
     /// As `onFocus` was told last.
     private var hasFocus = false
+    /// Where moves of the mouse are told.
+    private var moves: NSTrackingArea?
 
     private struct Key: Hashable {
         let one: UInt64
@@ -555,8 +565,11 @@ final class ShellSurface: NSView, NSMenuItemValidation {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        guard trackingAreas.isEmpty else { return }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+        // It follows the size by itself.
+        guard moves == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        moves = area
     }
 
     override func mouseDown(with event: NSEvent) {
