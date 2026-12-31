@@ -5,29 +5,22 @@
 //! How far a session's work has come on its way to GitHub: commits, pushes and the pull request.
 //! Git and the `gh` command are asked on a thread.
 
-use std::collections::BTreeMap;
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use redshift_core::watch::Watch;
 use redshift_git::{Destination, Known, Publication, PullBranch};
 use serde_json::Value;
 
-use crate::login_path::login_path;
+use crate::checks::{self, Check, Outcome};
+use crate::contract::Step;
+use crate::github::{Output, Trouble, gh, is_github};
 use crate::macos::on_main;
-use crate::message::Step;
-use crate::process::find_program;
 
-const GH_LIMIT: Duration = Duration::from_secs(20);
-/// Bytes of what `gh` says about an error that are kept.
-const MOST_ERROR: u64 = 64 * 1024;
-const POLL: Duration = Duration::from_millis(50);
 const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,\
     statusCheckRollup";
-/// Characters of a check's name or address that are passed on.
-const MAX_CHECK_TEXT: usize = 200;
+/// Answers that have to fail to come before that is shown: the network is often gone for a moment.
+const FAILURES: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PullState {
@@ -35,19 +28,6 @@ pub(crate) enum PullState {
     Open,
     Merged,
     Closed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Outcome {
-    Passed,
-    Pending,
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Check {
-    pub(crate) name: String,
-    pub(crate) url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,17 +45,6 @@ pub(crate) struct Pull {
     /// The worst of its checks; `None` without checks.
     pub(crate) checks: Option<Outcome>,
     pub(crate) failed: Vec<Check>,
-}
-
-impl Step {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Commit,
-        Self::Push,
-        Self::CreatePull,
-        Self::FixChecks,
-        Self::ResolveConflicts,
-        Self::OpenPull,
-    ];
 }
 
 impl Pull {
@@ -102,6 +71,10 @@ pub(crate) struct Publish {
     pub(crate) pull: Option<Pull>,
     /// GitHub has answered whether there is a pull request.
     on_github: bool,
+    /// GitHub has answered about this folder, whatever the branch was.
+    answered: bool,
+    /// Why GitHub gave no answer the last time, and how often in a row.
+    trouble: Option<(Trouble, u32)>,
     pub(crate) pushing: bool,
     progress: Progress,
 }
@@ -113,6 +86,8 @@ impl Publish {
         if self.folder != folder {
             folder.clone_into(&mut self.folder);
             self.local = None;
+            self.answered = false;
+            self.trouble = None;
             self.forget_pull();
         }
         let begins = self.progress == Progress::Idle;
@@ -138,7 +113,7 @@ impl Publish {
                     }
                     self.local = local;
                 }
-                Reading::Pull(Ok(pull)) => {
+                Reading::Pull(pull) => {
                     // A branch begun from another one that has a pull request is not that one.
                     self.pull = pull.filter(|pull| {
                         !matches!(
@@ -147,10 +122,21 @@ impl Publish {
                         )
                     });
                     self.on_github = true;
+                    self.answered = true;
+                    self.trouble = None;
                 }
                 // Without an answer, what was known stays.
-                Reading::Pull(Err(_)) => {}
-                Reading::NoPull => self.forget_pull(),
+                Reading::NoAnswer {
+                    trouble,
+                    is_on_github,
+                } => {
+                    let before = self.trouble.take().map_or(0, |(_, times)| times);
+                    self.trouble = (is_on_github || self.answered).then_some((trouble, before + 1));
+                }
+                Reading::NoPull => {
+                    self.trouble = None;
+                    self.forget_pull();
+                }
             }
         }
         ends && std::mem::take(&mut self.progress) == Progress::ReadingOld
@@ -167,24 +153,42 @@ impl Publish {
             .is_some_and(|local| local.destination != Destination::Nowhere && local.unpushed > 0)
     }
 
-    /// Whether `step` makes sense now. The agent takes some of them, which it cannot while it
-    /// works.
-    pub(crate) fn can_take(&self, step: Step, agent_is_idle: bool) -> bool {
+    /// Why nothing is known of GitHub, if the user should know.
+    pub(crate) fn trouble(&self) -> Option<&Trouble> {
+        let (trouble, times) = self.trouble.as_ref()?;
+        let is_certain = !matches!(trouble, Trouble::NoAnswer(_));
+        (is_certain || *times >= FAILURES).then_some(trouble)
+    }
+
+    /// Whether GitHub is asked again before anything happens here.
+    pub(crate) fn is_looked_at(&self) -> bool {
+        self.trouble.is_some() || self.pull.as_ref().is_some_and(Pull::is_open)
+    }
+
+    /// What the user can do about the branch, the next step first.
+    pub(crate) fn steps(&self) -> Vec<Step> {
         let Some(local) = &self.local else {
-            return false;
+            return Vec::new();
         };
-        let pull = self.pull.as_ref();
-        let open = pull.filter(|pull| pull.is_open());
-        match step {
-            Step::Commit => agent_is_idle && local.uncommitted > 0,
-            Step::Push => self.can_push() && !self.pushing,
-            Step::CreatePull => agent_is_idle && self.can_create_pull(),
-            Step::FixChecks => {
-                agent_is_idle && open.is_some_and(|pull| pull.checks == Some(Outcome::Failed))
-            }
-            Step::ResolveConflicts => agent_is_idle && open.is_some_and(|pull| pull.conflicts),
-            Step::OpenPull => pull.is_some(),
-        }
+        let open = self.pull.as_ref().filter(|pull| pull.is_open());
+        let has_conflicts = open.is_some_and(|pull| pull.conflicts);
+        let has_failed = open.is_some_and(|pull| pull.checks == Some(Outcome::Failed));
+        let creates = self.can_create_pull();
+        let pushes = self.can_push();
+        // What was committed may be what solves it.
+        let pushes_first = pushes && (has_conflicts || has_failed);
+        let steps = [
+            (Step::Push, pushes_first),
+            (Step::Commit, local.uncommitted > 0),
+            // Creating a pull request pushes too.
+            (Step::Push, pushes && !pushes_first && !creates),
+            (Step::ResolveConflicts, has_conflicts),
+            (Step::FixChecks, has_failed),
+            (Step::CreatePull, creates),
+            (Step::Push, pushes && creates),
+        ];
+        let steps = steps.into_iter().filter(|(_, makes_sense)| *makes_sense);
+        steps.map(|(step, _)| step).collect()
     }
 
     /// The pull request in the terms of Git.
@@ -198,26 +202,9 @@ impl Publish {
         let local = self.local.as_ref()?;
         let pull = self.pull.as_ref().filter(|pull| pull.is_open())?;
         let host = pull.url.strip_prefix("https://")?.split('/').next()?;
-        Some(Watch {
-            pull: pull.number,
-            host: host.to_owned(),
-            repository: self.pull_branch()?.repository,
-            branch: local.branch.clone(),
-            remote_branch: pull.head.clone(),
-            auto_push: false,
-            records: Vec::new(),
-            awaits_push: false,
-            paused: false,
-            rewound: false,
-            ended: None,
-            news: None,
-            checked_at: None,
-        })
-    }
-
-    /// GitHub has said that there is no pull request.
-    pub(crate) fn has_no_pull(&self) -> bool {
-        self.on_github && self.pull.is_none()
+        let repository = self.pull_branch()?.repository;
+        let place = (host, repository.as_str());
+        Some(Watch::new(pull.number, place, &local.branch, &pull.head))
     }
 
     pub(crate) fn can_create_pull(&self) -> bool {
@@ -247,8 +234,13 @@ fn pull_branch(branch: &str, pull: &Pull) -> Option<PullBranch> {
 /// `Local` comes first, and once more if there is a pull request; then one of the others.
 pub(crate) enum Reading {
     Local(Option<Publication>),
-    /// An error leaves open whether there is a pull request.
-    Pull(io::Result<Option<Pull>>),
+    Pull(Option<Pull>),
+    /// That leaves open whether there is a pull request.
+    NoAnswer {
+        trouble: Trouble,
+        /// A remote is on GitHub, so there should have been one.
+        is_on_github: bool,
+    },
     /// The branch is not one that a pull request is made from.
     NoPull,
 }
@@ -274,7 +266,11 @@ pub(crate) fn read(
             local.filter(|local| local.destination != Destination::Nowhere && !local.is_main);
         let last = match asked {
             Some(local) => {
-                let pull = pull(&folder);
+                let pull = pull(gh(
+                    &folder,
+                    &["pr", "view", "--json", PULL_FIELDS],
+                    u64::MAX,
+                ));
                 if let Ok(Some(pull)) = &pull {
                     // It tells where the branch began and what is on GitHub.
                     let found = pull_branch(&local.branch, pull);
@@ -283,7 +279,15 @@ pub(crate) fn read(
                         tell(Reading::Local(look(&known)));
                     }
                 }
-                Reading::Pull(pull)
+                match pull {
+                    Ok(pull) => Reading::Pull(pull),
+                    Err(trouble) => Reading::NoAnswer {
+                        trouble,
+                        is_on_github: crate::work::repository(&folder)
+                            .and_then(|repository| repository.addresses().ok())
+                            .is_some_and(|all| all.iter().any(|address| is_github(address))),
+                    },
+                }
             }
             None => Reading::NoPull,
         };
@@ -306,82 +310,17 @@ pub(crate) fn push(
     });
 }
 
-/// The pull request of the current branch.
-fn pull(folder: &Path) -> io::Result<Option<Pull>> {
-    let output = gh(folder, &["pr", "view", "--json", PULL_FIELDS], u64::MAX)?;
-    if output.succeeded {
-        let value: Value = serde_json::from_slice(&output.stdout)?;
-        return parse(&value)
-            .map(Some)
-            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData));
-    }
+/// The pull request of the current branch, from what `gh` said.
+fn pull(output: Result<Output, Trouble>) -> Result<Option<Pull>, Trouble> {
+    let output = output?;
     if output.stderr.contains("no pull requests found") {
-        Ok(None)
-    } else {
-        Err(io::Error::other(output.stderr.trim().to_owned()))
+        return Ok(None);
     }
-}
-
-pub(crate) struct Output {
-    pub(crate) succeeded: bool,
-    pub(crate) stdout: Vec<u8>,
-    pub(crate) stderr: String,
-}
-
-/// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.
-pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> io::Result<Output> {
-    let gh = find_program("gh", &[]).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    let mut command = Command::new(gh);
-    command
-        .args(args)
-        .current_dir(folder)
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command.env("PATH", login_path());
-    let mut child = command.spawn()?;
-    // One byte more tells that there is more.
-    let output = reader(child.stdout.take(), most.saturating_add(1));
-    let error = reader(child.stderr.take(), MOST_ERROR);
-    let began = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if began.elapsed() > GH_LIMIT {
-            child.kill()?;
-            child.wait()?;
-            return Err(io::Error::from(io::ErrorKind::TimedOut));
-        }
-        std::thread::sleep(POLL);
-    };
-    let stdout = output.join().unwrap_or_default();
-    if stdout.len() as u64 > most {
-        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    let value: Value = serde_json::from_slice(&output.answer()?)?;
+    match parse(&value) {
+        Some(pull) => Ok(Some(pull)),
+        None => Err(io::Error::from(io::ErrorKind::InvalidData).into()),
     }
-    Ok(Output {
-        succeeded: status.success(),
-        stdout,
-        stderr: String::from_utf8_lossy(&error.join().unwrap_or_default()).into_owned(),
-    })
-}
-
-/// Reads on a thread, so that neither pipe fills up while the other is read.
-fn reader(
-    pipe: Option<impl io::Read + Send + 'static>,
-    most: u64,
-) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            // What was read before an error is still of use.
-            let _ = pipe.take(most).read_to_end(&mut bytes);
-        }
-        bytes
-    })
 }
 
 fn parse(value: &Value) -> Option<Pull> {
@@ -393,22 +332,9 @@ fn parse(value: &Value) -> Option<Pull> {
         _ => PullState::Open,
     };
     let checks = value["statusCheckRollup"].as_array().into_iter().flatten();
-    let latest = latest_checks(checks, |check| {
+    let checks = checks::read(checks, |check| {
         check["workflowName"].as_str().unwrap_or_default()
     });
-    let failed = latest
-        .iter()
-        .filter(|check| outcome(check) == Outcome::Failed)
-        .map(|check| Check {
-            name: one_line(name_of(check)),
-            url: one_line(
-                check["detailsUrl"]
-                    .as_str()
-                    .or_else(|| check["targetUrl"].as_str())
-                    .unwrap_or_default(),
-            ),
-        })
-        .collect();
     Some(Pull {
         number: u32::try_from(value["number"].as_u64()?).ok()?,
         title: text("title")?,
@@ -418,67 +344,21 @@ fn parse(value: &Value) -> Option<Pull> {
         head: text("headRefName")?,
         commit: text("headRefOid")?,
         conflicts: value["mergeable"] == "CONFLICTING",
-        checks: latest.iter().map(|check| outcome(check)).max(),
-        failed,
+        checks: checks.iter().map(|check| check.outcome).max(),
+        failed: checks
+            .into_iter()
+            .filter(|check| check.outcome == Outcome::Failed)
+            .collect(),
     })
-}
-
-/// A check that ran again is listed with each of its runs; only the last one counts.
-pub(crate) fn latest_checks<'a>(
-    checks: impl Iterator<Item = &'a Value>,
-    workflow: impl Fn(&'a Value) -> &'a str,
-) -> Vec<&'a Value> {
-    let mut latest: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
-    for check in checks {
-        let key = (workflow(check), name_of(check));
-        let is_later = latest
-            .get(&key)
-            .is_none_or(|other| check["startedAt"].as_str() >= other["startedAt"].as_str());
-        if is_later {
-            latest.insert(key, check);
-        }
-    }
-    latest.into_values().collect()
-}
-
-/// GitHub lists runs of Actions and results that other services report, in two shapes.
-pub(crate) fn name_of(check: &Value) -> &str {
-    check["name"]
-        .as_str()
-        .or_else(|| check["context"].as_str())
-        .unwrap_or_default()
-}
-
-/// `None` while a run has none.
-pub(crate) fn result_of(check: &Value) -> Option<&str> {
-    check["state"].as_str().or_else(|| {
-        (check["status"] == "COMPLETED")
-            .then(|| check["conclusion"].as_str())
-            .flatten()
-    })
-}
-
-fn outcome(check: &Value) -> Outcome {
-    match result_of(check) {
-        Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => Outcome::Passed,
-        None | Some("PENDING" | "EXPECTED") => Outcome::Pending,
-        Some(_) => Outcome::Failed,
-    }
-}
-
-/// Others choose these texts, and they end up in a message to the agent.
-pub(crate) fn one_line(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(MAX_CHECK_TEXT)
-        .collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::github::tests::output;
 
-    fn pull(checks: &str) -> Pull {
+    /// Pull request 12 with conflicts and these checks.
+    pub(crate) fn pull(checks: &str) -> Pull {
         let json = format!(
             r#"{{"number":12,"title":"Add zip","url":"https://github.com/o/r/pull/12","state":"OPEN","isDraft":false,"mergeable":"CONFLICTING","baseRefName":"main","headRefName":"work","headRefOid":"abc","statusCheckRollup":[{checks}]}}"#
         );
@@ -496,22 +376,15 @@ mod tests {
             pull(&format!("{passed},{runs}")).checks,
             Some(Outcome::Pending)
         );
+        let cancelled = r#"{"name":"old","status":"COMPLETED","conclusion":"CANCELLED"}"#;
+        let held = pull(&format!("{passed},{cancelled}"));
+        assert_eq!(held.checks, Some(Outcome::Held));
+        assert!(held.failed.is_empty(), "no change of the code solves it");
         let all = pull(&format!("{passed},{runs},{failed}"));
         assert_eq!(all.checks, Some(Outcome::Failed));
         assert_eq!(all.failed.len(), 1);
         assert_eq!(all.failed[0].name, "deploy");
         assert!(all.conflicts && all.is_open());
-    }
-
-    #[test]
-    fn only_the_latest_run_of_a_check_counts() {
-        let run = |conclusion: &str, hour: u32| {
-            format!(
-                r#"{{"name":"test","workflowName":"CI","status":"COMPLETED","conclusion":"{conclusion}","startedAt":"2026-01-01T0{hour}:00:00Z"}}"#
-            )
-        };
-        let pull = pull(&format!("{},{}", run("SUCCESS", 2), run("FAILURE", 1)));
-        assert_eq!(pull.checks, Some(Outcome::Passed));
     }
 
     #[test]
@@ -532,11 +405,111 @@ mod tests {
         assert!(!publish.can_create_pull(), "it is open");
         publish.pull.as_mut().unwrap().state = PullState::Merged;
         assert!(!publish.can_create_pull(), "nothing new since");
-        assert!(publish.can_take(Step::OpenPull, false));
-        assert!(!publish.can_take(Step::ResolveConflicts, true), "merged");
+        assert_eq!(publish.steps(), [], "merged");
         publish.pull.as_mut().unwrap().state = PullState::Open;
-        assert!(publish.can_take(Step::ResolveConflicts, true));
-        assert!(!publish.can_take(Step::ResolveConflicts, false), "it works");
+        assert_eq!(publish.steps(), [Step::ResolveConflicts]);
+    }
+
+    #[test]
+    fn the_next_step_comes_first() {
+        const FAILED: &str = r#"{"context":"deploy","state":"FAILURE"}"#;
+        let steps = |uncommitted, unpushed, pull: Option<Pull>| {
+            let local = Publication {
+                destination: to("work"),
+                ahead: 1,
+                uncommitted,
+                unpushed,
+                ..Publication::default()
+            };
+            let publish = Publish {
+                local: Some(local),
+                on_github: true,
+                pull,
+                ..Publish::default()
+            };
+            publish.steps()
+        };
+        assert_eq!(steps(0, 0, None), [Step::CreatePull]);
+        let all = [Step::Commit, Step::CreatePull, Step::Push];
+        assert_eq!(steps(1, 1, None), all, "creating one pushes too");
+        let sound = || Pull {
+            conflicts: false,
+            ..pull("")
+        };
+        assert_eq!(steps(0, 0, Some(sound())), []);
+        assert_eq!(steps(1, 1, Some(sound())), [Step::Commit, Step::Push]);
+        let (resolve, fix) = (Step::ResolveConflicts, Step::FixChecks);
+        assert_eq!(steps(0, 0, Some(pull(FAILED))), [resolve, fix]);
+        let resolve = Step::ResolveConflicts;
+        let fixed = [Step::Push, Step::Commit, resolve, Step::FixChecks];
+        assert_eq!(steps(1, 1, Some(pull(FAILED))), fixed, "it may be solved");
+    }
+
+    #[test]
+    fn what_gh_says_of_a_pull_request_is_read() {
+        let none = output(1, "", "no pull requests found for branch \"work\"");
+        assert_eq!(super::pull(Ok(none)), Ok(None));
+        let signed_out = super::pull(Ok(output(4, "", "")));
+        assert_eq!(signed_out, Err(Trouble::SignedOut));
+        assert!(matches!(
+            super::pull(Ok(output(0, "{}", ""))),
+            Err(Trouble::NoAnswer(_))
+        ));
+        assert_eq!(super::pull(Err(Trouble::Missing)), Err(Trouble::Missing));
+    }
+
+    fn no_answer(trouble: Trouble, is_on_github: bool) -> Reading {
+        Reading::NoAnswer {
+            trouble,
+            is_on_github,
+        }
+    }
+
+    fn offline() -> Trouble {
+        Trouble::NoAnswer("error connecting to api.github.com".to_owned())
+    }
+
+    #[test]
+    fn what_keeps_github_from_answering_is_shown() {
+        let folder = Path::new("/project");
+        let hear = |publish: &mut Publish, reading| {
+            publish.begin(folder);
+            publish.heard(folder, on_branch("work"));
+            publish.heard(folder, reading);
+        };
+        for trouble in [Trouble::Missing, Trouble::SignedOut] {
+            let mut publish = Publish::default();
+            hear(&mut publish, no_answer(trouble.clone(), true));
+            assert_eq!(publish.trouble(), Some(&trouble), "at once");
+            hear(&mut publish, Reading::Pull(None));
+            assert_eq!(publish.trouble(), None);
+        }
+        let mut publish = Publish::default();
+        hear(&mut publish, no_answer(offline(), true));
+        assert_eq!(publish.trouble(), None, "it may be back in a moment");
+        assert!(publish.is_looked_at());
+        hear(&mut publish, no_answer(offline(), true));
+        assert_eq!(publish.trouble(), Some(&offline()));
+        publish.begin(Path::new("/other"));
+        assert_eq!(publish.trouble(), None);
+    }
+
+    #[test]
+    fn a_repository_elsewhere_has_no_trouble_with_github() {
+        let folder = Path::new("/project");
+        let mut publish = Publish::default();
+        publish.begin(folder);
+        publish.heard(folder, on_branch("work"));
+        publish.heard(folder, no_answer(Trouble::Missing, false));
+        assert_eq!(publish.trouble(), None);
+        assert!(!publish.is_looked_at());
+        // On a company's server, which the address does not tell.
+        publish.begin(folder);
+        publish.heard(folder, Reading::Pull(None));
+        publish.begin(folder);
+        publish.heard(folder, on_branch("other"));
+        publish.heard(folder, no_answer(Trouble::SignedOut, false));
+        assert_eq!(publish.trouble(), Some(&Trouble::SignedOut));
     }
 
     fn to(branch: &str) -> Destination {
@@ -559,13 +532,13 @@ mod tests {
             }))
         };
         publish.heard(folder, local("work"));
-        publish.heard(folder, Reading::Pull(Ok(Some(pull("")))));
+        publish.heard(folder, Reading::Pull(Some(pull(""))));
         let known = publish.pull_branch().unwrap();
         assert_eq!(known.branch, "alice/main");
         assert_eq!(known.repository, "o/r");
         publish.begin(folder);
         publish.heard(folder, local("alice/main"));
-        publish.heard(folder, Reading::Pull(Ok(Some(pull("")))));
+        publish.heard(folder, Reading::Pull(Some(pull(""))));
         assert!(publish.pull.is_none());
     }
 
@@ -586,22 +559,22 @@ mod tests {
         assert!(!publish.heard(old, on_branch("old")));
         assert!(!publish.begin(new), "one reading at a time");
         assert!(publish.local.is_none(), "it was of the old folder");
-        assert!(publish.heard(old, Reading::Pull(Ok(Some(pull(""))))));
+        assert!(publish.heard(old, Reading::Pull(Some(pull("")))));
         assert!(publish.pull.is_none() && !publish.on_github);
         assert!(publish.begin(new));
         assert!(!publish.heard(new, on_branch("new")));
-        assert!(!publish.heard(new, Reading::Pull(Ok(None))));
+        assert!(!publish.heard(new, Reading::Pull(None)));
         assert!(publish.can_create_pull());
     }
 
     #[test]
     fn a_pull_request_stays_known_only_for_its_branch() {
         let folder = Path::new("/project");
-        let failed = || Reading::Pull(Err(io::Error::from(io::ErrorKind::TimedOut)));
+        let failed = || no_answer(offline(), true);
         let mut publish = Publish::default();
         publish.begin(folder);
         publish.heard(folder, on_branch("a"));
-        publish.heard(folder, Reading::Pull(Ok(Some(pull("")))));
+        publish.heard(folder, Reading::Pull(Some(pull(""))));
         publish.begin(folder);
         publish.heard(folder, on_branch("a"));
         publish.heard(folder, failed());

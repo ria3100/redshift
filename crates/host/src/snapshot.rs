@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Agent, Approval, Command, Inquiry, Offers, Scope, Standing};
+use redshift_agent::{Agent, Approval, Command, Guide, Inquiry, Offers, Scope, Standing};
 use redshift_core::agent::AgentId;
 use redshift_core::bot::same_name;
 use redshift_core::clearing::Hindrance;
@@ -31,26 +31,29 @@ use redshift_git::{Change, FileDiff, LineKind};
 
 use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
+use crate::checks::{Outcome, one_line};
 use crate::contract::{
-    AgentItem, AgentMode, AgentState, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry,
-    BotItem, BotMention, BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot,
-    ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionList,
-    DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem,
-    GivenFile, GivenItem, HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem,
-    PointedBot, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem, RedoFile,
-    RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress,
-    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
-    TokenCounts, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus,
-    WorkerModel,
+    AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
+    BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
+    CommentItem, Completing, CompletionItem, CompletionList, DelegationChoice, EffortItem,
+    ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
+    HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem, PointedBot, ProgramItem,
+    ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem,
+    RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace,
+    SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace,
+    SidebarSnapshot, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark,
+    WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
 };
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::delegation::can_have_workers;
+use crate::controller::github::Github;
 use crate::controller::rewind::{Purpose, Redo};
 use crate::controller::screen::Screen;
 use crate::controller::watch::{View, Watching};
 use crate::exchange::{Exchange, Opened};
+use crate::github::{self, Trouble};
 use crate::macos::short_time;
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
@@ -184,9 +187,14 @@ pub(crate) fn sidebar(
 }
 
 /// `guides` is the agent whose commands are shown.
-pub(crate) fn settings(agents: &Agents, guides: Option<&AgentId>) -> SettingsSnapshot {
+pub(crate) fn settings(
+    agents: &Agents,
+    github: &Github,
+    guides: Option<&AgentId>,
+) -> SettingsSnapshot {
     SettingsSnapshot {
         agents: agent_items(agents),
+        github: github_item(github),
         default_agent: agents.first().into(),
         auto_push: agents.settings.auto_push,
         auto_resume: agents.settings.auto_resume,
@@ -228,50 +236,94 @@ fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<ModelItem> 
 }
 
 /// The agents that this version works with.
-fn agent_items(agents: &Agents) -> Vec<AgentItem> {
+fn agent_items(agents: &Agents) -> Vec<ProgramItem> {
     let known = AgentId::KNOWN.into_iter();
     known
         .filter_map(|id| {
             let agent = redshift_agent::agent(&id)?;
-            let guide = agent.guide();
-            let step = |kind, command: &str| SetupStep {
-                kind,
-                command: command.to_owned(),
-            };
-            let (install, sign_in) = (
-                step(SetupKind::Install, guide.install),
-                step(SetupKind::SignIn, guide.sign_in),
-            );
-            let found = agents.found(&id);
-            let mut needed = None;
-            let (state, steps) = match found.map(Found::standing) {
-                None => (AgentState::Unknown, Vec::new()),
-                Some(None) => (AgentState::Missing, vec![install, sign_in]),
-                Some(Some(Standing::Usable)) => (AgentState::Usable, Vec::new()),
-                Some(Some(Standing::SignedOut)) => (AgentState::SignedOut, vec![sign_in]),
-                Some(Some(Standing::Unclear)) => (AgentState::Unclear, Vec::new()),
-                Some(Some(Standing::TooOld { needed: oldest })) => {
-                    needed = Some(oldest.to_owned());
-                    let update = step(SetupKind::Update, guide.update);
-                    (AgentState::TooOld, vec![update])
-                }
-            };
-            Some(AgentItem {
-                name: agent.name().to_owned(),
-                state,
-                version: match found {
-                    Some(Found::There(health)) => health.version.as_deref(),
-                    _ => None,
-                }
-                .map(|version| visible(version).into_owned()),
-                needed,
-                is_checked: agents.is_checked(&id),
-                steps,
-                page: guide.page.to_owned(),
-                id: id.into(),
-            })
+            let (found, is_checked) = (agents.found(&id), agents.is_checked(&id));
+            let (name, guide) = (agent.name(), agent.guide());
+            Some(program_item(id.into(), name, guide, found, is_checked))
         })
         .collect()
+}
+
+fn github_item(known: &Github) -> ProgramItem {
+    let found = known.found.as_ref();
+    let id = "gh".to_owned();
+    program_item(id, github::NAME, github::GUIDE, found, known.is_checked)
+}
+
+fn program_item(
+    id: String,
+    name: &str,
+    guide: Guide,
+    found: Option<&Found>,
+    is_checked: bool,
+) -> ProgramItem {
+    let mut needed = None;
+    let (state, steps) = match found.map(Found::standing) {
+        None => (ProgramState::Unknown, Vec::new()),
+        Some(None) => (ProgramState::Missing, steps_to_install(guide)),
+        Some(Some(Standing::Usable)) => (ProgramState::Usable, Vec::new()),
+        Some(Some(Standing::SignedOut)) => (ProgramState::SignedOut, steps_to_sign_in(guide)),
+        Some(Some(Standing::Unclear)) => (ProgramState::Unclear, Vec::new()),
+        Some(Some(Standing::TooOld { needed: oldest })) => {
+            needed = Some(oldest.to_owned());
+            let update = setup_step(SetupKind::Update, guide.update);
+            (ProgramState::TooOld, vec![update])
+        }
+    };
+    ProgramItem {
+        id,
+        name: name.to_owned(),
+        state,
+        version: match found {
+            Some(Found::There(health)) => health.version.as_deref(),
+            _ => None,
+        }
+        .map(|version| visible(version).into_owned()),
+        needed,
+        is_checked,
+        steps,
+        page: guide.page.to_owned(),
+    }
+}
+
+fn setup_step(kind: SetupKind, command: &str) -> SetupStep {
+    SetupStep {
+        kind,
+        command: command.to_owned(),
+    }
+}
+
+fn steps_to_install(guide: Guide) -> Vec<SetupStep> {
+    let mut steps = vec![setup_step(SetupKind::Install, guide.install)];
+    steps.extend(steps_to_sign_in(guide));
+    steps
+}
+
+fn steps_to_sign_in(guide: Guide) -> Vec<SetupStep> {
+    vec![setup_step(SetupKind::SignIn, guide.sign_in)]
+}
+
+fn trouble_item(trouble: &Trouble) -> GithubTrouble {
+    let guide = github::GUIDE;
+    let (kind, steps, said) = match trouble {
+        Trouble::Missing => (TroubleKind::Missing, steps_to_install(guide), None),
+        Trouble::SignedOut => (TroubleKind::SignedOut, steps_to_sign_in(guide), None),
+        Trouble::NoAnswer(said) => {
+            let said = one_line(&visible(said));
+            let said = Some(said).filter(|said| !said.is_empty());
+            (TroubleKind::NoAnswer, Vec::new(), said)
+        }
+    };
+    GithubTrouble {
+        kind,
+        steps,
+        page: guide.page.to_owned(),
+        said,
+    }
 }
 
 pub(crate) fn activity_of(lives: &HashMap<String, Live>, session: &str) -> Activity {
@@ -621,6 +673,9 @@ fn header(
     let offers: Option<&Offers> = agents.offers.get(&session.agent);
     let works = live.is_some_and(|live| live.working_since.is_some());
     let project = workspace.project(&session.project)?;
+    let can_watch = live
+        .and_then(|live| live.publish.watch())
+        .map(|watch| watch.pull);
     Some(SessionHeader {
         id: session.id.clone(),
         title: session.title.clone(),
@@ -668,15 +723,10 @@ fn header(
                 name: visible(&effort.name).into_owned(),
             })
             .collect(),
-        publish: live
-            .filter(|_| !matches!(session.place, Place::NewWorktree | Place::Cleared(_)))
-            .and_then(|live| publish_item(&live.publish)),
+        publish: None,
         watch: None,
-        can_watch: live
-            .and_then(|live| live.publish.watch())
-            .map(|watch| watch.pull),
-        offers_watch: live.is_some_and(|live| live.offers_watch.is_some())
-            && !session.watch.as_ref().is_some_and(Watch::is_on),
+        can_watch,
+        offers_watch: can_watch.filter(|pull| session.offers_watch(*pull)),
         archived: session.archived,
         worktree_note: worktree_note(session, live),
         snoozed_until: session.snoozed_until.map(seconds),
@@ -731,8 +781,12 @@ fn watch_item(session: &Session, live: Option<&Live>, view: Option<&View>) -> Op
         mark,
         state,
         checked_at: watch.checked_at.map(seconds),
-        failed: view.is_some_and(|view| view.failed),
+        trouble: view
+            .and_then(|view| view.trouble.as_ref())
+            .map(trouble_item),
+        push_problem: watch.push_problem.clone(),
         given_up,
+        can_retry: watch.can_retry(),
         others: view.map_or_else(Vec::new, |view| {
             view.others.iter().map(remark_item).collect()
         }),
@@ -789,6 +843,10 @@ fn watch_state(
         Some(Wait::Unpushed) => tr!("watch-wait-unpushed"),
         Some(Wait::Checks) => tr!("publish-checks-pending"),
         None | Some(Wait::Paused) if is_stuck => tr!("watch-state-stuck"),
+        None | Some(Wait::Paused) if watch.awaits_run() => tr!("watch-state-unchanged"),
+        None | Some(Wait::Paused) if view.is_some_and(|view| view.checks_held) => {
+            tr!("watch-state-held")
+        }
         None | Some(Wait::Paused) => tr!("watch-state-quiet"),
     };
     let mark = if is_stuck {
@@ -799,13 +857,17 @@ fn watch_state(
     (mark, state)
 }
 
-fn publish_item(publish: &Publish) -> Option<PublishItem> {
+/// `steps` are those there are, and whether each can be taken now.
+pub(crate) fn publish_item(publish: &Publish, steps: Vec<(Step, bool)>) -> Option<PublishItem> {
     let local = publish.local.as_ref()?;
     Some(PublishItem {
         uncommitted: count(local.uncommitted),
         unpushed: count(local.unpushed),
-        can_push: publish.can_push(),
-        can_create_pull: publish.can_create_pull(),
+        steps: steps
+            .into_iter()
+            .map(|(step, can_take)| StepItem { step, can_take })
+            .collect(),
+        trouble: publish.trouble().map(trouble_item),
         pushing: publish.pushing,
         pull: publish.pull.as_ref().map(|pull| PullItem {
             number: pull.number,
@@ -818,9 +880,10 @@ fn publish_item(publish: &Publish) -> Option<PublishItem> {
             },
             checks: match pull.checks {
                 None => ChecksState::None,
-                Some(publish::Outcome::Pending) => ChecksState::Pending,
-                Some(publish::Outcome::Passed) => ChecksState::Passed,
-                Some(publish::Outcome::Failed) => ChecksState::Failed,
+                Some(Outcome::Pending) => ChecksState::Pending,
+                Some(Outcome::Passed) => ChecksState::Passed,
+                Some(Outcome::Held) => ChecksState::Held,
+                Some(Outcome::Failed) => ChecksState::Failed,
             },
             conflicts: pull.conflicts,
         }),

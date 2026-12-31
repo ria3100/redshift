@@ -61,6 +61,7 @@ struct SettingsScreen: View {
                     }
                 }
                 FormSection(L10n.settingsWatch) {
+                    ProgramRow(program: snapshot.github, opens: false, unclear: L10n.githubUnclear) { rust.send(.checkGithub) }
                     SettingsRow(L10n.settingsAutoPush, description: L10n.settingsAutoPushDetail) {
                         Toggle(L10n.settingsAutoPush, isOn: autoPush).formSwitch()
                     }

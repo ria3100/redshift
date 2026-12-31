@@ -483,6 +483,16 @@ impl Repository {
         self.run(&args).map(drop)
     }
 
+    /// The addresses of its remotes, as Git uses them.
+    pub fn addresses(&self) -> io::Result<Vec<String>> {
+        let remotes = self.run(&["remote", "-v"])?;
+        let addresses = remotes
+            .lines()
+            .filter_map(|line| line.split_once('\t')?.1.rsplit_once(" (fetch)"))
+            .map(|(address, _)| address.to_owned());
+        Ok(addresses.collect())
+    }
+
     /// The commit that is checked out.
     pub fn head(&self) -> io::Result<String> {
         self.commit("HEAD")
@@ -1080,6 +1090,15 @@ pub(crate) mod tests {
             fixture.repository.publish().unwrap();
             (fixture, origin)
         }
+    }
+
+    #[test]
+    fn each_remote_has_its_address() {
+        let (fixture, origin) = Fixture::with_origin();
+        let repository = &fixture.repository;
+        let other = "git@github.com:o/r.git";
+        repository.run(&["remote", "add", "other", other]).unwrap();
+        assert_eq!(repository.addresses().unwrap(), [&*origin, other]);
     }
 
     #[test]

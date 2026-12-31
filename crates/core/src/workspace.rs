@@ -238,6 +238,9 @@ pub struct Session {
     /// Stays after its pull request is merged or closed, until the user begins another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
+    /// The pull request about whose watching the user was asked last and decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_answered: Option<u32>,
     /// The agent reached its usage limit, and nothing was said since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
@@ -382,6 +385,7 @@ impl Session {
             comments: Vec::new(),
             queue: Queue::default(),
             watch: None,
+            watch_answered: None,
             limit: None,
             lost: None,
             halfway: None,

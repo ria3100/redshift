@@ -15,6 +15,7 @@ pub(crate) mod bots;
 mod clearing;
 pub(crate) mod delegation;
 pub(crate) mod errand;
+pub(crate) mod github;
 pub(crate) mod limit;
 pub(crate) mod lost;
 mod mention;
@@ -68,6 +69,7 @@ use self::awake::Awake;
 use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
 use self::errand::Errands;
+use self::github::Github;
 use self::mention::Then;
 use self::operation::Operations;
 use self::question::About;
@@ -93,7 +95,7 @@ use crate::contract::{
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
 use crate::macos::{after, on_main};
-use crate::message::{self, Step, ToScreen};
+use crate::message::{self, ToScreen};
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading};
@@ -161,8 +163,6 @@ pub(crate) struct Live {
     pub(crate) redo: Option<Redo>,
     /// Undoes the last time the session started over.
     pub(crate) rewind: Option<Rewind>,
-    /// A pull request was created that could be watched.
-    pub(crate) offers_watch: Option<u32>,
     /// What is different in the worktree that was made again.
     pub(crate) note: Option<String>,
     /// The model that the agent says it works with.
@@ -294,6 +294,7 @@ struct State {
     /// The end of the next snooze is being waited for.
     awaits_snooze: bool,
     watching: Watching,
+    github: Github,
     allowances: Allowances,
     /// Counts the waits for a limit or an allowance; the last one counts.
     clock: u64,
@@ -414,7 +415,8 @@ pub fn load(carry_out: CarryOut) {
     clearing::start();
 }
 
-/// Keeps looking at the pull requests of the selected sessions while they are open and the app is in front.
+/// Keeps looking at the pull requests of the selected sessions while they are open or GitHub does not
+/// answer, and the app is in front.
 fn watch_pull() {
     after(PULL_INTERVAL, || {
         with(|state| {
@@ -422,7 +424,8 @@ fn watch_pull() {
                 return;
             }
             for selected in state.screens.all_selected() {
-                if state.pull_of(&selected).is_some_and(publish::Pull::is_open) {
+                let live = state.lives.get(&selected);
+                if live.is_some_and(|live| live.publish.is_looked_at()) {
                     state.read_publish(&selected);
                 }
             }
@@ -488,6 +491,7 @@ pub fn activated() {
         state.read_all_changes();
         state.read_bots();
         state.check_agents_to_set_up();
+        state.check_github_to_set_up();
         state.look_at_usage(usage::STALE);
         state.look_at_schedules();
         for screen in state.screens.iter_mut() {
@@ -704,6 +708,7 @@ impl State {
             notified: HashSet::new(),
             awaits_snooze: false,
             watching: Watching::default(),
+            github: Github::default(),
             allowances: Allowances::default(),
             clock: 0,
             operations: Operations::default(),
@@ -873,6 +878,7 @@ impl State {
             }
             action @ (Action::SetWatch { .. }
             | Action::ResumeWatch { .. }
+            | Action::RetryWatch { .. }
             | Action::SetAutoPush { .. }
             | Action::DeclineWatch { .. }
             | Action::SetDrafting { .. }) => self.perform_watch(at, action),
@@ -924,6 +930,7 @@ impl State {
                     screen.shows_settings = true;
                 }
                 self.check_agents();
+                self.check_github();
                 ToScreen::ShowSettings
             }
             Action::OpenLoginItems => ToScreen::OpenLoginItems,
@@ -951,30 +958,14 @@ impl State {
         self.new_session(at, Some(&project), None, Place::NewWorktree);
     }
 
-    /// Whether the user can do `step` about the session's branch now.
-    fn can_take(&self, session: &Session, step: Step) -> bool {
-        let has_folder = !matches!(session.place, Place::NewWorktree | Place::Cleared(_));
-        let live = self.lives.get(&session.id).filter(|_| has_folder);
-        live.is_some_and(|live| {
-            let is_idle = live.activity() == Activity::Idle;
-            live.publish.can_take(step, is_idle)
-        })
-    }
-
     /// Changes what a project or a session keeps for later.
     fn edit(&mut self, at: ScreenId, action: Action) {
         match action {
-            Action::Commit { session } => self.ask(&session, &tr!("publish-ask-commit")),
-            Action::CreatePull { session } => self.ask_for_pull(&session),
-            Action::FixChecks { session } => self.ask_to_fix(&session),
-            Action::ResolveConflicts { session } => {
-                if let Some(pull) = self.pull_of(&session) {
-                    let text = tr!(
-                        "publish-ask-conflicts",
-                        number = pull.number.to_string(),
-                        base = pull.base.clone()
-                    );
-                    self.ask(&session, &text);
+            Action::TakeStep { session, step } => self.take_step(at, &session, step),
+            Action::CheckGithub => {
+                self.check_github();
+                for selected in self.screens.all_selected() {
+                    self.read_publish(&selected);
                 }
             }
             action @ (Action::SetArchived { .. }
@@ -983,7 +974,6 @@ impl State {
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
             | Action::EndSnooze { .. }) => self.put_away(at, action),
-            Action::Push { session } => self.push(at, &session),
             Action::SetPlace { session, in_folder } => {
                 if let Some(session) = self.workspace.session_mut(&session)
                     && !session.has_begun()
@@ -1316,19 +1306,25 @@ impl State {
         self.ask(session, &text);
     }
 
-    fn push(&mut self, at: ScreenId, session: &str) {
-        if self.is_closed(session) {
+    fn ask_to_resolve(&mut self, session: &str) {
+        let Some(pull) = self.pull_of(session) else {
             return;
-        }
+        };
+        let text = tr!(
+            "publish-ask-conflicts",
+            number = pull.number.to_string(),
+            base = pull.base.clone()
+        );
+        self.ask(session, &text);
+    }
+
+    fn push(&mut self, at: ScreenId, session: &str) {
         let Some(folder) = self.folder(session) else {
             return;
         };
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
-        if live.publish.pushing || !live.publish.can_push() {
-            return;
-        }
         let Some(local) = live.publish.local.clone() else {
             return;
         };
@@ -1402,11 +1398,7 @@ impl State {
             return;
         };
         let before = live.publish.pull_branch();
-        let had_none = live.publish.has_no_pull();
         let again = live.publish.heard(folder, reading);
-        if had_none && let Some(watch) = live.publish.watch() {
-            live.offers_watch = Some(watch.pull);
-        }
         // The pull request says what the branch is compared with.
         if live.publish.pull_branch() != before {
             let compares = |screen: &Screen| {
@@ -2665,6 +2657,7 @@ impl State {
         );
         if let Some(session) = &mut chat.session {
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
+            session.publish = self.publish_item(&session.id);
             session.stops = self.stops(&session.id);
             session.usage = self.usage_item(&session.id);
             session.limit = self.limit_item(&session.id);
@@ -2682,7 +2675,7 @@ impl State {
     }
 
     fn settings(&self, screen: &Screen) -> SettingsSnapshot {
-        snapshot::settings(&self.agents, screen.guides.as_ref())
+        snapshot::settings(&self.agents, &self.github, screen.guides.as_ref())
     }
 }
 

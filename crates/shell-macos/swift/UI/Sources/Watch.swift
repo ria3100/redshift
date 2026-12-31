@@ -96,12 +96,18 @@ private struct WatchPanel: View {
                 Text(watch.state)
                     .textRole(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                if watch.on, watch.failed { caption(L10n.watchCheckedFailed) }
+                if watch.on, let problem = watch.pushProblem {
+                    caption(L10n.watchPushProblem)
+                    caption(problem).textSelection(.enabled)
+                }
+                if watch.on, let trouble = watch.trouble { caption(trouble.title) }
                 if let time = watch.checkedAt { caption(L10n.watchChecked(time: shortTime(time, in: .middleOfSentence))) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if watch.mark == .paused {
                 Button(L10n.watchResume) { send(.resumeWatch(session: session)) }.buttonStyle(.normal)
+            } else if watch.canRetry {
+                Button(L10n.watchRetry) { send(.retryWatch(session: session)) }.buttonStyle(.normal)
             }
         }
         .padding(Spacing.medium)

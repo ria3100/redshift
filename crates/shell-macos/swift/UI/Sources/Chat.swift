@@ -269,7 +269,7 @@ struct ChatScreen: View {
             if let session = model.snapshot.session {
                 RunControls(session: session, size: isTight ? .tight : barWidth < compactBar ? .compact : .full) { rust.send($0) }
                 if let publish = session.publish {
-                    PublishControls(publish: publish, session: session.id, works: model.snapshot.workingSince != nil) { rust.send($0) }
+                    PublishControls(publish: publish, session: session.id) { rust.send($0) }
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
                 if barWidth >= compactBar {
@@ -1080,7 +1080,7 @@ private struct PutAwayNote: View {
                 Button(L10n.attentionMergedArchive) { send(.setArchived(session: session.id, on: true)) }
                 IconButton(L10n.attentionMergedKeep, symbol: "xmark") { send(.keepSession(session: session.id, pull: pull)) }
             }
-        } else if session.offersWatch, let pull = session.canWatch {
+        } else if let pull = session.offersWatch {
             note("eye", L10n.watchOffer(number: String(pull))) {
                 Button(L10n.watchOfferYes) { send(.setWatch(session: session.id, on: true)) }
                 IconButton(L10n.watchOfferNo, symbol: "xmark") { send(.declineWatch(session: session.id)) }

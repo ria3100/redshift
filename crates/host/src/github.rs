@@ -1,0 +1,298 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `gh` command, through which GitHub is asked: whether it can be used, and what kept it from
+//! answering.
+
+use std::io::{self, Read as _};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use redshift_agent::{Guide, Health, Standing};
+
+use crate::login_path::login_path;
+use crate::process::find_program;
+
+pub(crate) const NAME: &str = "GitHub CLI";
+/// Commands that the user runs in a terminal, as its documentation has them.
+pub(crate) const GUIDE: Guide = Guide {
+    install: "brew install gh",
+    update: "brew upgrade gh",
+    sign_in: "gh auth login",
+    page: "https://cli.github.com",
+};
+
+const LIMIT: Duration = Duration::from_secs(20);
+/// Bytes of what `gh` says about an error that are kept.
+const MOST_ERROR: u64 = 64 * 1024;
+const POLL: Duration = Duration::from_millis(50);
+/// What `gh` ends with when it knows no account.
+const NO_ACCOUNT: i32 = 4;
+
+/// Why there is no answer of GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Trouble {
+    /// `gh` was not found.
+    Missing,
+    SignedOut,
+    /// It may answer the next time. What was said about it, if anything was.
+    NoAnswer(String),
+}
+
+impl Trouble {
+    /// GitHub was asked too much.
+    pub(crate) fn is_limit(&self) -> bool {
+        matches!(self, Self::NoAnswer(said) if said.to_lowercase().contains("rate limit"))
+    }
+}
+
+impl From<io::Error> for Trouble {
+    fn from(error: io::Error) -> Self {
+        Self::NoAnswer(error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for Trouble {
+    fn from(error: serde_json::Error) -> Self {
+        Self::NoAnswer(error.to_string())
+    }
+}
+
+/// How `gh` ended.
+#[derive(Debug)]
+pub(crate) struct Output {
+    /// `None` if a signal ended it.
+    code: Option<i32>,
+    stdout: Vec<u8>,
+    pub(crate) stderr: String,
+}
+
+impl Output {
+    /// What it wrote, if it succeeded.
+    pub(crate) fn answer(self) -> Result<Vec<u8>, Trouble> {
+        if self.code == Some(0) {
+            return Ok(self.stdout);
+        }
+        let knows_no_account = self.code == Some(NO_ACCOUNT)
+            || self.stderr.contains("HTTP 401")
+            // Of a remote on GitHub it says this when it has only accounts elsewhere.
+            || self.stderr.contains("point to a known GitHub host");
+        Err(if knows_no_account {
+            Trouble::SignedOut
+        } else {
+            Trouble::NoAnswer(self.stderr.trim().to_owned())
+        })
+    }
+}
+
+/// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.
+pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> Result<Output, Trouble> {
+    let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
+    Ok(run(&gh, folder, args, most)?)
+}
+
+fn run(gh: &Path, folder: &Path, args: &[&str], most: u64) -> io::Result<Output> {
+    let mut command = Command::new(gh);
+    command
+        .args(args)
+        .current_dir(folder)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command.env("PATH", login_path());
+    let mut child = command.spawn()?;
+    // One byte more tells that there is more.
+    let output = reader(child.stdout.take(), most.saturating_add(1));
+    let error = reader(child.stderr.take(), MOST_ERROR);
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if began.elapsed() > LIMIT {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
+        std::thread::sleep(POLL);
+    };
+    let stdout = output.join().unwrap_or_default();
+    if stdout.len() as u64 > most {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    }
+    Ok(Output {
+        code: status.code(),
+        stdout,
+        stderr: String::from_utf8_lossy(&error.join().unwrap_or_default()).into_owned(),
+    })
+}
+
+/// Reads on a thread, so that neither pipe fills up while the other is read.
+fn reader(
+    pipe: Option<impl io::Read + Send + 'static>,
+    most: u64,
+) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            // What was read before an error is still of use.
+            let _ = pipe.take(most).read_to_end(&mut bytes);
+        }
+        bytes
+    })
+}
+
+/// Asks `gh` about itself. `None` if it is not there.
+pub(crate) fn health() -> Option<Health> {
+    let folder = std::env::temp_dir();
+    health_by(&mut |args| gh(&folder, args, MOST_ERROR))
+}
+
+fn health_by(ask: &mut dyn FnMut(&[&str]) -> Result<Output, Trouble>) -> Option<Health> {
+    let mut answer = |args: &[&str]| ask(args).and_then(Output::answer);
+    let version = match answer(&["--version"]) {
+        Ok(said) => version(&String::from_utf8_lossy(&said)),
+        Err(Trouble::Missing) => return None,
+        Err(Trouble::SignedOut | Trouble::NoAnswer(_)) => None,
+    };
+    let standing = match answer(&["api", "user", "--silent"]) {
+        Ok(_) => Standing::Usable,
+        Err(Trouble::Missing) => return None,
+        Err(Trouble::SignedOut) => Standing::SignedOut,
+        Err(Trouble::NoAnswer(_)) => Standing::Unclear,
+    };
+    Some(Health { version, standing })
+}
+
+/// Of `gh version 2.106.0 (2026-11-25)`.
+fn version(said: &str) -> Option<String> {
+    let version = said
+        .strip_prefix("gh version ")?
+        .split_whitespace()
+        .next()?;
+    Some(version.to_owned())
+}
+
+/// Whether a remote's address is on GitHub, as far as the address tells: a company's own server can
+/// have any name.
+pub(crate) fn is_github(address: &str) -> bool {
+    let host = match address.split_once("://") {
+        Some((_, rest)) => rest.split('/').next(),
+        // As in `git@github.com:owner/name`.
+        None => address.split_once(':').map(|(host, _)| host),
+    };
+    let host = host.unwrap_or_default().to_lowercase();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    ["github.com", "ssh.github.com"].contains(&host) || host.ends_with(".ghe.com")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use redshift_core::id::new_id;
+
+    use super::*;
+
+    pub(crate) fn output(code: i32, stdout: &str, stderr: &str) -> Output {
+        Output {
+            code: Some(code),
+            stdout: stdout.into(),
+            stderr: stderr.to_owned(),
+        }
+    }
+
+    const NO_NETWORK: &str = "error connecting to api.github.com";
+
+    #[test]
+    fn what_kept_gh_from_answering_is_told_apart() {
+        let trouble = |code, stderr: &str| output(code, "", stderr).answer().unwrap_err();
+        for (code, stderr) in [
+            (
+                4,
+                "To get started with GitHub CLI, please run:  gh auth login",
+            ),
+            (
+                1,
+                "HTTP 401: Bad credentials (https://api.github.com/graphql)",
+            ),
+            (1, "gh: Bad credentials (HTTP 401)"),
+            (
+                1,
+                "none of the git remotes configured for this repository point to a known GitHub host.",
+            ),
+        ] {
+            assert_eq!(trouble(code, stderr), Trouble::SignedOut, "{stderr}");
+        }
+        assert_eq!(trouble(1, NO_NETWORK), Trouble::NoAnswer(NO_NETWORK.into()));
+        assert!(trouble(1, "API rate limit exceeded").is_limit());
+        assert!(!trouble(1, NO_NETWORK).is_limit());
+        assert_eq!(output(0, "yes", "a warning").answer().unwrap(), b"yes");
+    }
+
+    #[test]
+    fn the_command_is_run_to_its_end() {
+        let folder = std::env::temp_dir().join(format!("redshift-gh-{}", new_id()));
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join("gh");
+        std::fs::write(&program, "#!/bin/sh\necho \"$1\"; echo why >&2; exit 4\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ran = run(&program, &folder, &["word"], 100).unwrap();
+        assert_eq!((ran.code, &*ran.stdout), (Some(4), &b"word\n"[..]));
+        assert_eq!(ran.stderr, "why\n");
+        let error = run(&program, &folder, &["word"], 2).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn its_state_is_told_as_that_of_an_agent() {
+        let found = |user: fn() -> Result<Output, Trouble>| {
+            health_by(&mut |args| match args {
+                ["--version"] => Ok(output(0, "gh version 2.106.0 (2026-11-25)\nmore\n", "")),
+                _ => user(),
+            })
+        };
+        let standing = |user| found(user).map(|health| health.standing);
+        assert_eq!(standing(|| Ok(output(0, "", ""))), Some(Standing::Usable));
+        assert_eq!(
+            standing(|| Ok(output(4, "", ""))),
+            Some(Standing::SignedOut)
+        );
+        assert_eq!(
+            standing(|| Ok(output(1, "", NO_NETWORK))),
+            Some(Standing::Unclear)
+        );
+        let health = found(|| Ok(output(0, "", ""))).unwrap();
+        assert_eq!(health.version.as_deref(), Some("2.106.0"));
+        assert_eq!(health_by(&mut |_| Err(Trouble::Missing)), None);
+    }
+
+    #[test]
+    fn github_is_told_by_the_address() {
+        for address in [
+            "https://github.com/o/r.git",
+            "https://me@GitHub.com/o/r",
+            "git@github.com:o/r.git",
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "https://shop.ghe.com/o/r",
+        ] {
+            assert!(is_github(address), "{address}");
+        }
+        for address in [
+            "https://gitlab.com/github.com/r",
+            "https://github.com.example.com/o/r",
+            "git@example.com:github.com/r",
+            "/Users/me/github.com/r",
+            "",
+        ] {
+            assert!(!is_github(address), "{address}");
+        }
+    }
+}

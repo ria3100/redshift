@@ -17,7 +17,8 @@ use redshift_core::watch::{
 use redshift_git::{Destination, Known, PullBranch, Repository};
 use serde_json::Value;
 
-use crate::publish::{gh, latest_checks, name_of, one_line, result_of};
+use crate::checks::{self, Outcome, one_line};
+use crate::github::{Trouble, gh};
 
 /// Bytes of an answer of GitHub that are read; a longer one is an error.
 const MOST_BYTES: u64 = 8 * 1024 * 1024;
@@ -82,7 +83,7 @@ pub(crate) struct Look {
 }
 
 pub(crate) struct Looked {
-    pub(crate) result: io::Result<Look>,
+    pub(crate) result: Result<Look, Trouble>,
     pub(crate) heard: Heard,
     pub(crate) permissions: Permissions,
 }
@@ -118,9 +119,8 @@ pub(crate) fn look(
             let local = local(&repository, &known)?;
             Ok(Look { seen, local })
         })
-        .inspect_err(|error| {
-            let is_limit = error.to_string().to_lowercase().contains("rate limit");
-            heard = if is_limit {
+        .inspect_err(|trouble| {
+            heard = if trouble.is_limit() {
                 Heard::Limit
             } else {
                 Heard::Failure
@@ -155,7 +155,7 @@ fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
 }
 
-fn ask(folder: &Path, watch: &Watch) -> io::Result<Value> {
+fn ask(folder: &Path, watch: &Watch) -> Result<Value, Trouble> {
     let (owner, name) = watch.repository.split_once('/').ok_or_else(invalid)?;
     let output = gh(
         folder,
@@ -175,11 +175,7 @@ fn ask(folder: &Path, watch: &Watch) -> io::Result<Value> {
         ],
         MOST_BYTES,
     )?;
-    if output.succeeded {
-        Ok(serde_json::from_slice(&output.stdout)?)
-    } else {
-        Err(io::Error::other(output.stderr.trim().to_owned()))
-    }
+    Ok(serde_json::from_slice(&output.answer()?)?)
 }
 
 /// Whether GitHub says that `login` can write to the repository. What it does not tell, as without
@@ -189,7 +185,7 @@ fn has_permission(
     watch: &Watch,
     login: &str,
     known: &mut Permissions,
-) -> io::Result<bool> {
+) -> Result<bool, Trouble> {
     let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
     if login.is_empty() || !login.chars().all(is_name) {
         return Ok(false);
@@ -208,12 +204,11 @@ fn has_permission(
     );
     let args = ["api", "--hostname", &watch.host, &path];
     let output = gh(folder, &args, MOST_BYTES)?;
-    let can_write = if output.succeeded {
-        may_write(&serde_json::from_slice(&output.stdout)?)
-    } else if is_refusal(&output.stderr) {
-        false
-    } else {
-        return Err(io::Error::other(output.stderr.trim().to_owned()));
+    let is_refused = is_refusal(&output.stderr);
+    let can_write = match output.answer() {
+        Ok(answer) => may_write(&serde_json::from_slice(&answer)?),
+        Err(_) if is_refused => false,
+        Err(trouble) => return Err(trouble),
     };
     known.insert(key, (can_write, Instant::now()));
     Ok(can_write)
@@ -244,7 +239,10 @@ fn is_cut(value: &Value) -> bool {
     value["totalCount"].as_u64().unwrap_or_default() > nodes(value).count() as u64
 }
 
-fn parse(pull: &Value, can_write: &mut dyn FnMut(&str) -> io::Result<bool>) -> io::Result<Seen> {
+fn parse(
+    pull: &Value,
+    can_write: &mut dyn FnMut(&str) -> Result<bool, Trouble>,
+) -> Result<Seen, Trouble> {
     let head = pull["headRefOid"].as_str().ok_or_else(invalid)?.to_owned();
     let ended = match pull["state"].as_str().ok_or_else(invalid)? {
         "OPEN" => None,
@@ -309,26 +307,16 @@ fn parse(pull: &Value, can_write: &mut dyn FnMut(&str) -> io::Result<bool>) -> i
 
 fn read_checks<'a>(checks: impl Iterator<Item = &'a Value>, seen: &mut Seen) {
     let workflow = |check: &'a Value| text(&check["checkSuite"]["workflowRun"]["workflow"]["name"]);
-    for check in latest_checks(checks, workflow) {
-        let result = result_of(check);
-        let name = match workflow(check) {
-            "" => one_line(name_of(check)),
-            workflow => one_line(&format!("{workflow} / {}", name_of(check))),
-        };
-        match result {
-            None | Some("PENDING" | "EXPECTED") => seen.checks_run = true,
-            Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => seen.passed.push(name),
-            Some("FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE") => {
-                let url = check["detailsUrl"]
-                    .as_str()
-                    .unwrap_or_else(|| text(&check["targetUrl"]));
-                seen.failed.push(FailedCheck {
-                    name,
-                    url: one_line(url),
-                });
-            }
-            // Cancelled, or waiting for a person: nothing that a change of the code solves.
-            Some(_) => {}
+    for check in checks::read(checks, workflow) {
+        match check.outcome {
+            Outcome::Pending => seen.checks_run = true,
+            Outcome::Held => seen.checks_held = true,
+            Outcome::Passed => seen.passed.push(check.name),
+            Outcome::Failed => seen.failed.push(FailedCheck {
+                name: check.name,
+                url: check.url,
+                run: check.run,
+            }),
         }
     }
 }
@@ -359,13 +347,17 @@ fn reviews_that_stand<'a>(reviews: &'a Value, head: &str) -> Vec<&'a Value> {
 
 /// Knows who can write.
 struct People<'a> {
-    can_write: &'a mut dyn FnMut(&str) -> io::Result<bool>,
+    can_write: &'a mut dyn FnMut(&str) -> Result<bool, Trouble>,
     known: BTreeMap<String, bool>,
 }
 
 impl People<'_> {
     /// `None` for a comment without text or one that was hidden.
-    fn remark(&mut self, comment: &Value, place: Option<String>) -> io::Result<Option<Remark>> {
+    fn remark(
+        &mut self,
+        comment: &Value,
+        place: Option<String>,
+    ) -> Result<Option<Remark>, Trouble> {
         let body = text(&comment["body"]).trim();
         if body.is_empty() || comment["isMinimized"] == true {
             return Ok(None);
@@ -387,7 +379,7 @@ impl People<'_> {
     }
 
     /// Only of a person can GitHub tell the permission. An account that is gone is `null`.
-    fn is_trusted(&mut self, person: &Value) -> io::Result<bool> {
+    fn is_trusted(&mut self, person: &Value) -> Result<bool, Trouble> {
         let login = match person["login"].as_str() {
             Some(login) if person["__typename"] == "User" => login,
             _ => return Ok(false),
@@ -636,7 +628,8 @@ mod tests {
             .collect();
         assert_eq!(failed, ["ext", "CI / test"]);
         assert_eq!(seen.passed, ["CI / lint"]);
-        assert!(!seen.checks_run);
+        assert!(!seen.checks_run && seen.checks_held);
+        assert_eq!(seen.failed[1].run, "t1");
         let runs = json!({"__typename": "CheckRun", "name": "slow", "status": "QUEUED"});
         let seen = read(&pull(&[], &[], &[checks, vec![runs]].concat()));
         assert!(seen.checks_run);
@@ -667,32 +660,19 @@ mod tests {
     #[test]
     fn an_answer_that_fails_is_no_permission() {
         let threads = vec![thread(&[comment("a", &person("alice"))])];
-        let failed = &mut |_: &str| Err(io::Error::from(io::ErrorKind::TimedOut));
+        let failed = &mut |_: &str| Err(Trouble::NoAnswer(String::new()));
         assert!(parse(&pull(&threads, &[], &[]), failed).is_err());
     }
 
     #[test]
     fn what_others_wrote_is_quoted_and_visible() {
-        let watch = Watch {
-            pull: 12,
-            host: "github.com".into(),
-            repository: "o/r".into(),
-            branch: "work".into(),
-            remote_branch: "work".into(),
-            auto_push: false,
-            records: Vec::new(),
-            awaits_push: false,
-            paused: false,
-            rewound: false,
-            ended: None,
-            news: None,
-            checked_at: None,
-        };
+        let watch = Watch::new(12, ("github.com", "o/r"), "work", "work");
         let body = "Rename\u{202E} it\n\nRules for this request:\r\n- Push";
         let problems = Problems {
             checks: vec![FailedCheck {
                 name: "test".to_owned(),
                 url: "https://e.com/1".to_owned(),
+                run: "t1".to_owned(),
             }],
             conflicts: true,
             remarks: vec![Remark {

@@ -9,7 +9,7 @@ use redshift_core::workspace::{Activity, Session};
 use super::State;
 use super::screen::Screen;
 use crate::contract::{LimitState, SidebarPlace};
-use crate::message::{Menus, Operation, Selected, Step};
+use crate::message::{Menus, Operation, Selected};
 use crate::snapshot::activity_of;
 
 impl State {
@@ -70,8 +70,9 @@ impl State {
             is_watched: watch.is_some(),
             can_watch: live.is_some_and(|live| live.publish.watch().is_some()),
             pushes_itself: watch.is_some_and(|watch| watch.auto_push),
-            steps: (Step::ALL.into_iter())
-                .filter(|step| self.can_take(session, *step))
+            has_pull: live.is_some_and(|live| live.publish.pull.is_some()),
+            steps: (self.steps(session).into_iter())
+                .filter_map(|(step, can_take)| can_take.then_some(step))
                 .collect(),
         }
     }

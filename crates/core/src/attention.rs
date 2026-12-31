@@ -285,21 +285,7 @@ mod tests {
     }
 
     fn watching() -> Watch {
-        Watch {
-            pull: 1,
-            host: "github.com".into(),
-            repository: "me/shop".into(),
-            branch: "work".into(),
-            remote_branch: "work".into(),
-            auto_push: false,
-            records: Vec::new(),
-            awaits_push: false,
-            paused: false,
-            rewound: false,
-            ended: None,
-            news: None,
-            checked_at: None,
-        }
+        Watch::new(1, ("github.com", "me/shop"), "work", "work")
     }
 
     fn message() -> Queued {

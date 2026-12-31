@@ -59,6 +59,9 @@ enum Progress {
     Trying,
     /// The agent did what it could; GitHub tells whether that was enough.
     Handled,
+    /// The agent found nothing to change, as for a check that failed by chance. Only another run of
+    /// the check tells whether that is so.
+    Unchanged,
     /// The turn failed, so nothing is known to have been done.
     Failed,
     GivenUp,
@@ -73,8 +76,22 @@ pub struct Record {
     /// What makes it another problem: the base's commit for a conflict, the time of the last edit
     /// for a comment.
     version: String,
+    /// The run of a check that was worked on.
+    run: Option<String>,
     tries: u32,
     progress: Progress,
+}
+
+impl Record {
+    /// The problem is there after the agent worked on it: `run` is the check's failed run, and `head`
+    /// the last commit of the pull request.
+    fn is_back(&self, head: &str, run: Option<&str>) -> bool {
+        match self.progress {
+            Progress::Handled => self.head != head,
+            Progress::Unchanged => self.head != head || self.run.as_deref() != run,
+            Progress::Trying | Progress::Failed | Progress::GivenUp => false,
+        }
+    }
 }
 
 /// A session's watch over one pull request.
@@ -97,6 +114,8 @@ pub struct Watch {
     pub records: Vec<Record>,
     /// There are commits made for the watch that the user has to push.
     pub awaits_push: bool,
+    /// Why the app could not push them by itself, in Git's words.
+    pub push_problem: Option<String>,
     /// The user stopped the agent while it worked for the watch.
     pub paused: bool,
     /// It is paused because the session started over, and the user has not resumed it.
@@ -111,6 +130,8 @@ pub struct Watch {
 pub struct FailedCheck {
     pub name: String,
     pub url: String,
+    /// What sets this run of the check apart from the others.
+    pub run: String,
 }
 
 /// A comment of a review that is not resolved.
@@ -142,6 +163,8 @@ pub struct Seen {
     pub conflicts: Option<bool>,
     /// Not all checks have a result.
     pub checks_run: bool,
+    /// Checks were cancelled or wait for a person, which no change of the code solves.
+    pub checks_held: bool,
     pub failed: Vec<FailedCheck>,
     /// Names of checks that passed.
     pub passed: Vec<String>,
@@ -274,8 +297,39 @@ pub struct Target {
 }
 
 impl Watch {
+    /// One that begins, over pull request `pull` of `repository` at `host`.
+    pub fn new(
+        pull: u32,
+        (host, repository): (&str, &str),
+        branch: &str,
+        remote_branch: &str,
+    ) -> Self {
+        Self {
+            pull,
+            host: host.to_owned(),
+            repository: repository.to_owned(),
+            branch: branch.to_owned(),
+            remote_branch: remote_branch.to_owned(),
+            auto_push: false,
+            records: Vec::new(),
+            awaits_push: false,
+            push_problem: None,
+            paused: false,
+            rewound: false,
+            ended: None,
+            news: None,
+            checked_at: None,
+        }
+    }
+
     pub fn is_on(&self) -> bool {
         self.ended.is_none()
+    }
+
+    /// Nothing made for the watch has to be pushed any more.
+    pub fn pushed(&mut self) {
+        self.awaits_push = false;
+        self.push_problem = None;
     }
 
     /// As it goes on after a restart: a turn that was cut off failed, and may have left commits.
@@ -318,13 +372,27 @@ impl Watch {
         self.rewound = false;
     }
 
+    /// Whether the user can have what was given up worked on again.
+    pub fn can_retry(&self) -> bool {
+        self.is_on() && !self.paused && self.given_up().next().is_some()
+    }
+
+    /// The agent works on what was given up as if it were new. What the user chose stays.
+    pub fn retry(&mut self) {
+        if self.can_retry() {
+            self.records
+                .retain(|record| record.progress != Progress::GivenUp);
+            self.news = None;
+        }
+    }
+
     /// Takes in what GitHub says. Returns whether a problem turned out to stay.
     pub fn observe(&mut self, seen: &Seen, now: i64) -> bool {
         self.checked_at = Some(now);
         if let Some(ended) = seen.ended {
             self.ended = Some(ended);
             self.news = Some(News::Ended);
-            self.awaits_push = false;
+            self.pushed();
             return false;
         }
         self.records.retain(|record| match &record.subject {
@@ -334,16 +402,17 @@ impl Watch {
         });
         let mut stuck = false;
         for record in &mut self.records {
+            let run = match &record.subject {
+                Subject::Check(name) => seen.failed.iter().find(|check| check.name == *name),
+                Subject::Conflict | Subject::Comment(_) => None,
+            }
+            .map(|check| check.run.as_str());
             let is_there = match &record.subject {
-                Subject::Check(name) => seen.failed.iter().any(|check| check.name == *name),
+                Subject::Check(_) => run.is_some(),
                 Subject::Conflict => seen.conflicts == Some(true) && record.version == seen.base,
                 Subject::Comment(_) => false,
             };
-            if is_there
-                && record.progress == Progress::Handled
-                && record.head != seen.head
-                && record.tries >= MOST_TRIES
-            {
+            if is_there && record.is_back(&seen.head, run) && record.tries >= MOST_TRIES {
                 record.progress = Progress::GivenUp;
                 stuck = true;
             }
@@ -358,22 +427,23 @@ impl Watch {
     /// at once.
     pub fn problems(&self, seen: &Seen, most: usize) -> Problems {
         let record = |subject: &Subject| self.records.iter().find(|r| r.subject == *subject);
-        let again = |record: &Record| match record.progress {
-            Progress::Failed => true,
-            Progress::Handled => record.head != seen.head,
-            Progress::Trying | Progress::GivenUp => false,
+        let again = |record: &Record, run: Option<&str>| {
+            record.progress == Progress::Failed || record.is_back(&seen.head, run)
         };
         Problems {
             checks: seen
                 .failed
                 .iter()
-                .filter(|check| record(&Subject::Check(check.name.clone())).is_none_or(again))
+                .filter(|check| {
+                    record(&Subject::Check(check.name.clone()))
+                        .is_none_or(|record| again(record, Some(&check.run)))
+                })
                 .take(most)
                 .cloned()
                 .collect(),
             conflicts: seen.conflicts == Some(true)
                 && record(&Subject::Conflict)
-                    .is_none_or(|record| record.version != seen.base || again(record)),
+                    .is_none_or(|record| record.version != seen.base || again(record, None)),
             remarks: seen
                 .remarks
                 .iter()
@@ -393,14 +463,18 @@ impl Watch {
     /// The agent begins to work on `problems`.
     pub fn begin(&mut self, problems: &Problems, seen: &Seen) {
         let checks = problems.checks.iter();
-        let checks = checks.map(|check| (Subject::Check(check.name.clone()), String::new()));
+        let checks = checks.map(|check| {
+            let subject = Subject::Check(check.name.clone());
+            (subject, String::new(), Some(check.run.clone()))
+        });
         let conflict = problems
             .conflicts
-            .then(|| (Subject::Conflict, seen.base.clone()));
-        let remarks = problems.remarks.iter();
-        let remarks =
-            remarks.map(|remark| (Subject::Comment(remark.id.clone()), remark.written.clone()));
-        for (subject, version) in checks.chain(conflict).chain(remarks) {
+            .then(|| (Subject::Conflict, seen.base.clone(), None));
+        let remarks = problems.remarks.iter().map(|remark| {
+            let subject = Subject::Comment(remark.id.clone());
+            (subject, remark.written.clone(), None)
+        });
+        for (subject, version, run) in checks.chain(conflict).chain(remarks) {
             let old = self.records.iter().position(|r| r.subject == subject);
             let tries = old
                 .map(|index| self.records.swap_remove(index))
@@ -410,6 +484,7 @@ impl Watch {
                 subject,
                 head: seen.head.clone(),
                 version,
+                run,
                 tries: tries + 1,
                 progress: Progress::Trying,
             });
@@ -429,7 +504,10 @@ impl Watch {
                 TurnResult::NoCommit if matches!(record.subject, Subject::Comment(_)) => {
                     Progress::Handled
                 }
-                // The same question about the same commit has the same answer.
+                TurnResult::NoCommit if matches!(record.subject, Subject::Check(_)) => {
+                    Progress::Unchanged
+                }
+                // Only a commit solves a conflict, and asking again has the same answer.
                 TurnResult::NoCommit => Progress::GivenUp,
                 TurnResult::Failed => after_failure(record.tries),
                 TurnResult::Stopped | TurnResult::Hindered => {
@@ -444,6 +522,12 @@ impl Watch {
         }
         self.paused |= result == TurnResult::Stopped;
         stuck
+    }
+
+    /// Checks have to run again to tell whether the agent was right to change nothing.
+    pub fn awaits_run(&self) -> bool {
+        let mut records = self.records.iter();
+        records.any(|record| record.progress == Progress::Unchanged)
     }
 
     /// The problems that the agent does not work on any more.
@@ -485,6 +569,27 @@ fn after_failure(tries: u32) -> Progress {
 }
 
 impl Session {
+    /// Whether to ask the user about watching the open pull request `pull`: once for each.
+    pub fn offers_watch(&self, pull: u32) -> bool {
+        self.watch_answered != Some(pull)
+            && self
+                .watch
+                .as_ref()
+                .is_none_or(|watch| !watch.is_on() && watch.pull != pull)
+    }
+
+    pub fn begin_watch(&mut self, watch: Watch) {
+        self.watch_answered = Some(watch.pull);
+        self.watch = Some(watch);
+    }
+
+    /// Ends the watch and forgets what it did.
+    pub fn end_watch(&mut self) {
+        if let Some(watch) = self.watch.take() {
+            self.watch_answered = Some(watch.pull);
+        }
+    }
+
     /// What the end of a turn for the watch that was not done says of the problem.
     pub fn undone_result(&self, outcome: Option<Outcome>) -> TurnResult {
         if self.limit.is_some() || self.is_lost() {
@@ -625,21 +730,7 @@ mod tests {
     use crate::workspace::{Place, Status, Workspace};
 
     fn watch() -> Watch {
-        Watch {
-            pull: 12,
-            host: "github.com".into(),
-            repository: "o/r".into(),
-            branch: "work".into(),
-            remote_branch: "work".into(),
-            auto_push: false,
-            records: Vec::new(),
-            awaits_push: false,
-            paused: false,
-            rewound: false,
-            ended: None,
-            news: None,
-            checked_at: None,
-        }
+        Watch::new(12, ("github.com", "o/r"), "work", "work")
     }
 
     fn seen(head: &str, failed: &[&str]) -> Seen {
@@ -652,6 +743,7 @@ mod tests {
                 .map(|name| FailedCheck {
                     name: (*name).to_owned(),
                     url: String::new(),
+                    run: "r1".to_owned(),
                 })
                 .collect(),
             ..Seen::default()
@@ -737,15 +829,110 @@ mod tests {
         );
     }
 
+    /// The same checks failed once more on the same commit.
+    fn ran_again(seen: &Seen, run: &str) -> Seen {
+        let mut seen = seen.clone();
+        for check in &mut seen.failed {
+            check.run = run.to_owned();
+        }
+        seen
+    }
+
     #[test]
-    fn a_check_that_the_agent_did_nothing_about_is_told_at_once() {
+    fn a_check_that_failed_by_chance_does_not_end_the_watch() {
         let mut watch = watch();
-        assert!(work(
-            &mut watch,
-            &seen("c1", &["test"]),
-            TurnResult::NoCommit
-        ));
-        assert!(watch.problems(&seen("c1", &["test"]), 10).is_empty());
+        let first = seen("c1", &["test"]);
+        assert!(!work(&mut watch, &first, TurnResult::NoCommit));
+        assert_eq!((watch.news, watch.given_up().count()), (None, 0));
+        assert!(!watch.observe(&first, 1));
+        assert!(watch.problems(&first, 10).is_empty(), "the same run");
+        assert!(watch.awaits_run());
+        let mut passed = seen("c1", &[]);
+        passed.passed.push("test".to_owned());
+        watch.observe(&passed, 2);
+        assert!(!watch.awaits_run(), "it was by chance");
+    }
+
+    #[test]
+    fn a_check_without_a_change_is_given_up_when_it_fails_after_two_tries() {
+        let mut watch = watch();
+        let first = seen("c1", &["test"]);
+        work(&mut watch, &first, TurnResult::NoCommit);
+        let second = ran_again(&first, "r2");
+        assert!(!watch.observe(&second, 1), "one try is left");
+        assert!(!work(&mut watch, &second, TurnResult::NoCommit));
+        assert!(!watch.observe(&second, 2), "it did not run again");
+        let third = ran_again(&first, "r3");
+        assert!(watch.observe(&third, 3));
+        assert!(watch.problems(&third, 10).is_empty());
+        assert_eq!(watch.news, Some(News::Stuck));
+    }
+
+    #[test]
+    fn a_conflict_that_the_agent_did_nothing_about_is_told_at_once() {
+        let mut watch = watch();
+        let conflict = Seen {
+            conflicts: Some(true),
+            ..seen("c1", &[])
+        };
+        assert!(work(&mut watch, &conflict, TurnResult::NoCommit));
+        assert_eq!(watch.given_up().count(), 1);
+    }
+
+    #[test]
+    fn what_was_given_up_can_be_tried_again() {
+        let mut watch = watch();
+        watch.auto_push = true;
+        assert!(!watch.can_retry());
+        let seen = seen("c1", &["test"]);
+        work(&mut watch, &seen, TurnResult::Failed);
+        assert!(work(&mut watch, &seen, TurnResult::Failed));
+        watch.paused = true;
+        assert!(!watch.can_retry(), "it is to be resumed first");
+        watch.paused = false;
+        assert!(watch.can_retry());
+        watch.retry();
+        assert!(watch.auto_push && !watch.can_retry());
+        assert_eq!(watch.news, None);
+        assert!(!work(&mut watch, &seen, TurnResult::Failed), "the first");
+        assert!(work(&mut watch, &seen, TurnResult::Failed), "the second");
+    }
+
+    #[test]
+    fn a_watch_saved_before_is_read() {
+        let mut watch = watch();
+        let seen = seen("c1", &["test"]);
+        work(&mut watch, &seen, TurnResult::Committed);
+        let mut saved = serde_json::to_value(&watch).unwrap();
+        saved.as_object_mut().unwrap().remove("push_problem");
+        let record = saved["records"][0].as_object_mut().unwrap();
+        record.remove("run");
+        let read: Watch = serde_json::from_value(saved).unwrap();
+        assert_eq!(read.push_problem, None);
+        assert_eq!(read.problems(&seen, 10).checks.len(), 0);
+        let moved = super::Seen {
+            head: "c2".to_owned(),
+            ..seen
+        };
+        assert_eq!(read.problems(&moved, 10).checks.len(), 1);
+    }
+
+    #[test]
+    fn watching_is_offered_until_the_user_answers() {
+        let mut session = Session::new("p", &AgentId::ClaudeCode, 0);
+        assert!(session.offers_watch(12));
+        session.begin_watch(watch());
+        assert!(!session.offers_watch(12) && !session.offers_watch(13));
+        session.watch.as_mut().unwrap().ended = Some(Ended::Closed);
+        assert!(!session.offers_watch(12), "it was watched");
+        assert!(session.offers_watch(13), "that is another one");
+        session.end_watch();
+        assert!(!session.offers_watch(12), "it was turned off");
+        session.watch_answered = Some(13);
+        assert!(!session.offers_watch(13), "it was declined");
+        let saved = serde_json::to_string(&session).unwrap();
+        let session: Session = serde_json::from_str(&saved).unwrap();
+        assert!(!session.offers_watch(13), "also after a restart");
     }
 
     #[test]

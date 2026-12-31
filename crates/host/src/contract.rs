@@ -360,10 +360,11 @@ contract! {
         selected: Option<String>,
     }
 
-    struct AgentItem {
+    /// An agent, or another program that Redshift relies on.
+    struct ProgramItem {
         id: String,
         name: String,
-        state: AgentState,
+        state: ProgramState,
         version: Option<String>,
         /// The oldest version that can be used, if this one is older.
         needed: Option<String>,
@@ -381,7 +382,9 @@ contract! {
     }
 
     struct SettingsSnapshot {
-        agents: Vec<AgentItem>,
+        agents: Vec<ProgramItem>,
+        /// The command through which GitHub is asked.
+        github: ProgramItem,
         default_agent: String,
         /// New watches push by themselves.
         auto_push: bool,
@@ -430,10 +433,29 @@ contract! {
     struct PublishItem {
         uncommitted: u32,
         unpushed: u32,
-        can_push: bool,
-        can_create_pull: bool,
+        /// Those that make sense now, the next one first.
+        steps: Vec<StepItem>,
         pushing: bool,
         pull: Option<PullItem>,
+        /// Why nothing new is known of the pull request.
+        trouble: Option<GithubTrouble>,
+    }
+
+    struct StepItem {
+        step: Step,
+        /// It can be taken now, not only once the agent is done.
+        can_take: bool,
+    }
+
+    /// What keeps GitHub from being asked.
+    struct GithubTrouble {
+        kind: TroubleKind,
+        /// What the user runs in a terminal about it.
+        steps: Vec<SetupStep>,
+        /// The page with that.
+        page: String,
+        /// What was said about it.
+        said: Option<String>,
     }
 
     struct PullItem {
@@ -454,10 +476,14 @@ contract! {
         state: String,
         /// Seconds since 1970.
         checked_at: Option<f64>,
-        /// The last look had no answer.
-        failed: bool,
+        /// Why the last look had no answer.
+        trouble: Option<GithubTrouble>,
+        /// Why the app could not push by itself, in Git's words.
+        push_problem: Option<String>,
         /// What the agent could not solve.
         given_up: Vec<String>,
+        /// The user can have that worked on again.
+        can_retry: bool,
         /// Comments that the agent does not work on, because their authors cannot write to the
         /// repository.
         others: Vec<RemarkItem>,
@@ -511,8 +537,8 @@ contract! {
         watch: Option<WatchItem>,
         /// The open pull request that can be watched.
         can_watch: Option<u32>,
-        /// It was just created.
-        offers_watch: bool,
+        /// The same, if the user was not asked about it yet.
+        offers_watch: Option<u32>,
         archived: bool,
         /// That its worktree was deleted, or why it was not.
         worktree_note: Option<String>,
@@ -864,7 +890,7 @@ contract! {
     /// this session; `rows` follow them.
     struct ChatSnapshot {
         has_projects: bool,
-        agents: Vec<AgentItem>,
+        agents: Vec<ProgramItem>,
         session: Option<SessionHeader>,
         /// The first rows that are as before.
         keep: u32,
@@ -1162,10 +1188,17 @@ contract! {
 
     enum PullState { Draft, Open, Merged, Closed }
 
-    enum ChecksState { None, Pending, Passed, Failed }
+    /// `Held` is for checks that were cancelled or wait for a person.
+    enum ChecksState { None, Pending, Passed, Held, Failed }
 
-    /// What is known about an agent.
-    enum AgentState { Unknown, Usable, Missing, TooOld, SignedOut, Unclear }
+    /// What the user can do about a branch.
+    #[derive(Copy, Eq)]
+    enum Step { Commit, Push, CreatePull, FixChecks, ResolveConflicts }
+
+    enum TroubleKind { Missing, SignedOut, NoAnswer }
+
+    /// What is known about a program.
+    enum ProgramState { Unknown, Usable, Missing, TooOld, SignedOut, Unclear }
 
     enum SetupKind { Install, Update, SignIn }
 
@@ -1425,18 +1458,18 @@ contract! {
         /// Lets the agent hear of its workers again after it did many times.
         ContinueRequest { session: String },
         /// Asks the agent to commit, and so on.
-        Commit { session: String },
-        CreatePull { session: String },
-        FixChecks { session: String },
-        ResolveConflicts { session: String },
-        Push { session: String },
+        TakeStep { session: String, step: Step },
+        /// Looks again whether GitHub can be asked.
+        CheckGithub,
         /// In the browser.
         OpenPull { session: String },
         /// Begins or ends watching the session's pull request.
         SetWatch { session: String, on: bool },
         ResumeWatch { session: String },
+        /// Works again on what was given up.
+        RetryWatch { session: String },
         SetAutoPush { session: String, on: bool },
-        /// Does not watch the pull request that was just created.
+        /// Does not watch the pull request, and is not asked about it again.
         DeclineWatch { session: String },
         /// In the browser.
         OpenRemark { session: String, remark: String },

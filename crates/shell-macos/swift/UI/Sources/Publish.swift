@@ -5,36 +5,33 @@
 import DesignSystem
 import SwiftUI
 
+private let troubleWidth: CGFloat = 340
+
 /// The pull request, the next step on the way to it, and the other steps in a menu.
 struct PublishControls: View {
     let publish: PublishItem
     let session: String
-    /// The agent works, so nothing can be asked of it now.
-    let works: Bool
     let send: (Action) -> Void
-
-    private enum Step: Hashable {
-        case commit, push, conflicts, fix, create
-    }
 
     var body: some View {
         HStack(spacing: Spacing.small) {
+            if let trouble = publish.trouble { TroubleButton(trouble: trouble) { send(.checkGithub) } }
             if let pull = publish.pull { chip(pull) }
             if publish.pushing {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.publishPushing).help(L10n.publishPushing)
-            } else if let next = steps.first {
-                Button { perform(next) } label: {
-                    Text(next == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next)).materialInk()
+            } else if let next = publish.steps.first {
+                Button { take(next) } label: {
+                    Text(next.step == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next.step)).materialInk()
                 }
                     .monospacedDigit()
                     .buttonStyle(.normal)
-                    .disabled(!isAvailable(next))
-                    .help(help(next))
+                    .disabled(!next.canTake)
+                    .help(help(next.step))
             }
-            if steps.count > 1 {
+            if publish.steps.count > 1 {
                 Menu {
-                    ForEach(steps, id: \.self) { step in
-                        Button(title(step)) { perform(step) }.disabled(!isAvailable(step))
+                    ForEach(publish.steps, id: \.step) { item in
+                        Button(title(item.step)) { take(item) }.disabled(!item.canTake)
                     }
                 } label: {
                     Image(systemName: "chevron.down").textRole(.caption).padding(Spacing.small)
@@ -50,33 +47,13 @@ struct PublishControls: View {
         .fixedSize()
     }
 
-    /// The steps that make sense now, the next one first.
-    private var steps: [Step] {
-        let pull = publish.pull.flatMap { $0.state == .open || $0.state == .draft ? $0 : nil }
-        var steps: [Step] = []
-        if publish.uncommitted > 0 { steps.append(.commit) }
-        // Without a pull request, creating one pushes too.
-        if publish.canPush, pull != nil || !publish.canCreatePull { steps.append(.push) }
-        if let pull {
-            if pull.conflicts { steps.append(.conflicts) }
-            if pull.checks == .failed { steps.append(.fix) }
-        }
-        if publish.canCreatePull { steps.append(.create) }
-        if publish.canPush, !steps.contains(.push) { steps.append(.push) }
-        return steps
-    }
-
-    private func isAvailable(_ step: Step) -> Bool {
-        step == .push ? !publish.pushing : !works
-    }
-
     private func title(_ step: Step) -> String {
         switch step {
         case .commit: L10n.publishCommit
         case .push: L10n.publishPush
-        case .conflicts: L10n.publishConflicts
-        case .fix: L10n.publishFix
-        case .create: L10n.publishCreate
+        case .resolveConflicts: L10n.publishConflicts
+        case .fixChecks: L10n.publishFix
+        case .createPull: L10n.publishCreate
         }
     }
 
@@ -84,21 +61,13 @@ struct PublishControls: View {
         switch step {
         case .commit: L10n.publishCommitHelp(count: Int(publish.uncommitted))
         case .push: L10n.publishPushHelp(count: Int(publish.unpushed))
-        case .conflicts: L10n.publishConflictsHelp
-        case .fix: L10n.publishFixHelp
-        case .create: L10n.publishCreateHelp
+        case .resolveConflicts: L10n.publishConflictsHelp
+        case .fixChecks: L10n.publishFixHelp
+        case .createPull: L10n.publishCreateHelp
         }
     }
 
-    private func perform(_ step: Step) {
-        switch step {
-        case .commit: send(.commit(session: session))
-        case .push: send(.push(session: session))
-        case .conflicts: send(.resolveConflicts(session: session))
-        case .fix: send(.fixChecks(session: session))
-        case .create: send(.createPull(session: session))
-        }
-    }
+    private func take(_ item: StepItem) { send(.takeStep(session: session, step: item.step)) }
 
     private func chip(_ pull: PullItem) -> some View {
         let state = state(pull)
@@ -125,8 +94,64 @@ struct PublishControls: View {
         return switch pull.checks {
         case .failed: ("xmark.circle.fill", ColorRole.danger, L10n.publishChecksFailed)
         case .pending: ("clock", nil, L10n.publishChecksPending)
+        case .held: ("pause.circle.fill", ColorRole.warning, L10n.publishChecksHeld)
         case .passed: ("checkmark.circle.fill", ColorRole.success, L10n.publishChecksPassed)
         case .none: ("arrow.triangle.pull", nil, pull.state == .draft ? L10n.publishDraft : nil)
         }
+    }
+}
+
+extension GithubTrouble {
+    var title: String {
+        switch kind {
+        case .missing: L10n.githubMissing
+        case .signedOut: L10n.githubSignedOut
+        case .noAnswer: L10n.githubNoAnswer
+        }
+    }
+}
+
+/// Stands where the pull request would, and tells what to do so that it shows.
+private struct TroubleButton: View {
+    let trouble: GithubTrouble
+    let check: () -> Void
+    @State private var isShown = false
+
+    var body: some View {
+        Button { isShown.toggle() } label: {
+            HStack(spacing: Spacing.small) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .symbolOnGlass(ColorRole.warning)
+                    .accessibilityHidden(true)
+                Text(L10n.githubTrouble).materialInk()
+            }
+        }
+        .buttonStyle(.normal)
+        .help(trouble.title)
+        .accessibilityLabel(trouble.title)
+        .popover(isPresented: $isShown, arrowEdge: .bottom) { guide }
+    }
+
+    private var guide: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Text(trouble.title).textRole(.body, weight: .semibold)
+                if trouble.kind != .noAnswer { caption(L10n.githubNeeded) }
+                if let said = trouble.said { caption(said).textSelection(.enabled) }
+            }
+            if !trouble.steps.isEmpty {
+                SetupGuide(steps: trouble.steps, name: L10n.githubName, page: trouble.page)
+            }
+            Button(L10n.agentCheckAgain, action: check).buttonStyle(.normal)
+        }
+        .padding(Spacing.large)
+        .frame(width: troubleWidth, alignment: .leading)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(verbatim: text)
+            .textRole(.caption)
+            .foregroundStyle(ColorRole.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

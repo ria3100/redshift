@@ -9,7 +9,7 @@ import SwiftUI
 private let spinnerSide: CGFloat = 12
 private let guideWidth: CGFloat = 460
 
-extension AgentItem {
+extension ProgramItem {
     /// It cannot be used before the user did something.
     var needsSetup: Bool {
         switch state {
@@ -47,55 +47,58 @@ extension AgentItem {
     }
 }
 
-/// An agent with its state, and the commands that make it usable.
-struct AgentRow: View {
-    let agent: AgentItem
+/// A program with its state, and the commands that make it usable.
+struct ProgramRow: View {
+    let program: ProgramItem
     /// The commands show without being asked for.
     let opens: Bool
-    let send: (Action) -> Void
+    /// What is said if it is not known whether it can be used.
+    let unclear: String
+    let check: () -> Void
     /// What the user chose, in place of `opens`.
     @State private var isOpen: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             HStack(spacing: Spacing.standard) {
-                Image(systemName: agent.symbol)
-                    .foregroundStyle(agent.color)
+                Image(systemName: program.symbol)
+                    .foregroundStyle(program.color)
                     .frame(width: Sizing.icon)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
-                        Text(agent.name).textRole(.body).foregroundStyle(ColorRole.text)
-                        if let version = agent.version {
+                        Text(program.name).textRole(.body).foregroundStyle(ColorRole.text)
+                        if let version = program.version {
                             Text(verbatim: version).textRole(.caption).foregroundStyle(ColorRole.secondaryText).lineLimit(1)
                         }
                     }
-                    Text(agent.stateText).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
+                    Text(program.stateText).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
-                if agent.isChecked {
+                if program.isChecked {
                     ProgressView().controlSize(.small).frame(width: spinnerSide, height: spinnerSide)
                         .accessibilityLabel(L10n.agentStateUnknown)
                         .frame(width: Sizing.iconButton, height: Sizing.iconButton)
                 } else {
-                    IconButton(L10n.agentCheckAgainNamed(agent: agent.name), symbol: "arrow.clockwise", tooltip: L10n.agentCheckAgain) {
-                        send(.checkAgent(agent: agent.id))
+                    IconButton(L10n.agentCheckAgainNamed(agent: program.name), symbol: "arrow.clockwise", tooltip: L10n.agentCheckAgain) {
+                        check()
                     }
                 }
             }
-            if agent.state == .unclear {
+            if program.state == .unclear {
                 VStack(alignment: .leading, spacing: Spacing.small) {
-                    Text(L10n.agentSetupUnclear).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
-                    page
+                    Text(unclear).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
+                    SetupGuide(steps: [], name: program.name, page: program.page)
                 }
                 .padding(.leading, textInset)
-            } else if !agent.steps.isEmpty {
+            } else if !program.steps.isEmpty {
                 DisclosureGroup(isExpanded: Binding(get: { isOpen ?? opens }, set: { isOpen = $0 })) {
-                    steps.padding(.top, Spacing.standard)
+                    SetupGuide(steps: program.steps, name: program.name, page: program.page)
+                        .padding(.top, Spacing.standard)
                 } label: {
                     Text(L10n.agentSetupShow).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
-                        .accessibilityLabel(L10n.agentSetupShowNamed(agent: agent.name))
+                        .accessibilityLabel(L10n.agentSetupShowNamed(agent: program.name))
                 }
                 .padding(.leading, textInset)
             }
@@ -107,26 +110,30 @@ struct AgentRow: View {
     }
 
     private var textInset: CGFloat { Sizing.icon + Spacing.standard }
+}
 
-    private var steps: some View {
+/// Commands to run in a terminal, and the page with them.
+struct SetupGuide: View {
+    let steps: [SetupStep]
+    let name: String
+    let page: String
+
+    var body: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
-            ForEach(agent.steps, id: \.self) { step in
+            ForEach(steps, id: \.self) { step in
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     Text(step.kind.title).textRole(.caption, weight: .semibold).foregroundStyle(ColorRole.text)
                     CommandLine(command: step.command)
                 }
             }
-            Text(L10n.agentSetupHint).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
-            page
-        }
-    }
-
-    @ViewBuilder
-    private var page: some View {
-        if let url = URL(string: agent.page) {
-            Link(L10n.agentSetupPage(agent: agent.name), destination: url)
-                .textRole(.caption)
-                .help(agent.page)
+            if !steps.isEmpty {
+                Text(L10n.agentSetupHint).textRole(.caption).foregroundStyle(ColorRole.secondaryText)
+            }
+            if let url = URL(string: page) {
+                Link(L10n.agentSetupPage(agent: name), destination: url)
+                    .textRole(.caption)
+                    .help(page)
+            }
         }
     }
 }
@@ -163,9 +170,21 @@ private struct CommandLine: View {
     }
 }
 
+/// An agent as a program that is or is not ready.
+struct AgentRow: View {
+    let agent: ProgramItem
+    /// The commands show without being asked for.
+    let opens: Bool
+    let send: (Action) -> Void
+
+    var body: some View {
+        ProgramRow(program: agent, opens: opens, unclear: L10n.agentSetupUnclear) { send(.checkAgent(agent: agent.id)) }
+    }
+}
+
 /// The agents on the page without projects. It never keeps the user from going on.
 struct AgentGuide: View {
-    let agents: [AgentItem]
+    let agents: [ProgramItem]
     let send: (Action) -> Void
 
     var body: some View {

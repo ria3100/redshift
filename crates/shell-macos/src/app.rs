@@ -22,10 +22,10 @@ use objc2_foundation::{
     NSBundle, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
-use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil};
+use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil, Step};
 use redshift_host::macos::after;
 use redshift_host::message::{
-    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, Step, ToScreen,
+    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen,
 };
 use redshift_host::{serve, tr};
 
@@ -418,27 +418,27 @@ define_class!(
 
         #[unsafe(method(commitChanges:))]
         fn commit_changes(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Commit { session });
+            on_selected(|session| Action::TakeStep { session, step: Step::Commit });
         }
 
         #[unsafe(method(pushBranch:))]
         fn push_branch(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Push { session });
+            on_selected(|session| Action::TakeStep { session, step: Step::Push });
         }
 
         #[unsafe(method(createPullRequest:))]
         fn create_pull_request(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::CreatePull { session });
+            on_selected(|session| Action::TakeStep { session, step: Step::CreatePull });
         }
 
         #[unsafe(method(fixChecks:))]
         fn fix_checks(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::FixChecks { session });
+            on_selected(|session| Action::TakeStep { session, step: Step::FixChecks });
         }
 
         #[unsafe(method(resolveConflicts:))]
         fn resolve_conflicts(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::ResolveConflicts { session });
+            on_selected(|session| Action::TakeStep { session, step: Step::ResolveConflicts });
         }
 
         #[unsafe(method(openPullRequest:))]
@@ -618,6 +618,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
             tr!("attention-archive")
         }));
         selected.is_archived || selected.can_archive
+    } else if action == Some(sel!(openPullRequest:)) {
+        selected.has_pull
     } else if action == Some(sel!(watchPullRequest:)) {
         item.setState(state_of(selected.is_watched));
         selected.is_watched || selected.can_watch
@@ -667,7 +669,6 @@ fn step_of(action: Sel) -> Option<Step> {
         (sel!(createPullRequest:), Step::CreatePull),
         (sel!(fixChecks:), Step::FixChecks),
         (sel!(resolveConflicts:), Step::ResolveConflicts),
-        (sel!(openPullRequest:), Step::OpenPull),
     ]
     .into_iter()
     .find_map(|(selector, step)| (selector == action).then_some(step))

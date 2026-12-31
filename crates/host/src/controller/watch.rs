@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use redshift_core::attention::Alert;
+use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason};
 use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
 use redshift_core::workspace::{Activity, Outcome, Place, Session};
@@ -16,9 +17,11 @@ use redshift_core::workspace::{Activity, Outcome, Place, Session};
 use super::screen::ScreenId;
 use super::{From, Message, State, now, refresh_soon, with};
 use crate::contract::Action;
+use crate::github::Trouble;
 use crate::leftovers;
 use crate::macos::{after, on_main};
 use crate::message::ToScreen;
+use crate::process::tail_of;
 use crate::snapshot::activity_of;
 use crate::watch::{self, Left, Look, Looked, Permissions};
 
@@ -33,8 +36,10 @@ const MOST_SHOWN: usize = 30;
 #[derive(Default)]
 pub(crate) struct View {
     pub(crate) wait: Option<Wait>,
-    /// The last look had no answer.
-    pub(crate) failed: bool,
+    /// Why the last look had no answer.
+    pub(crate) trouble: Option<Trouble>,
+    /// Checks were cancelled or wait for a person.
+    pub(crate) checks_held: bool,
     /// Comments of people who cannot write to the repository, or of whom that is not known.
     pub(crate) others: Vec<Remark>,
     /// There is more than was read.
@@ -97,22 +102,16 @@ impl State {
     pub(super) fn perform_watch(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::SetWatch { session, on } => {
-                let new = self
-                    .lives
-                    .get_mut(&session)
-                    .filter(|_| on)
-                    .and_then(|live| {
-                        live.offers_watch = None;
-                        live.publish.watch()
-                    });
+                let live = self.lives.get(&session).filter(|_| on);
+                let new = live.and_then(|live| live.publish.watch());
                 let Some(entry) = self.workspace.session_mut(&session) else {
                     return;
                 };
                 if !on {
-                    entry.watch = None;
+                    entry.end_watch();
                 } else if let Some(mut new) = new {
                     new.auto_push = self.agents.settings.auto_push;
-                    entry.watch = Some(new);
+                    entry.begin_watch(new);
                 } else {
                     return;
                 }
@@ -127,14 +126,25 @@ impl State {
                     self.look_next();
                 }
             }
+            Action::RetryWatch { session } => {
+                if let Some(watch) = self.watch_mut(&session) {
+                    watch.retry();
+                    self.watching.rounds.hurry(&session);
+                    self.look_next();
+                }
+            }
             Action::SetAutoPush { session, on } => {
                 if let Some(watch) = self.watch_mut(&session) {
                     watch.auto_push = on;
                 }
             }
             Action::DeclineWatch { session } => {
-                if let Some(live) = self.lives.get_mut(&session) {
-                    live.offers_watch = None;
+                let live = self.lives.get(&session);
+                let offered = live.and_then(|live| live.publish.watch());
+                if let Some(entry) = self.workspace.session_mut(&session)
+                    && let Some(offered) = offered
+                {
+                    entry.watch_answered = Some(offered.pull);
                 }
             }
             Action::SetDrafting { session, on } => {
@@ -206,17 +216,17 @@ impl State {
         };
         let Look { seen, local } = match looked.result {
             Ok(look) => look,
-            Err(error) => {
-                eprintln!("redshift: could not look at a pull request: {error}");
+            Err(trouble) => {
+                eprintln!("redshift: could not look at a pull request: {trouble:?}");
                 self.watching.rounds.heard(session, looked.heard, now());
                 let view = self.watching.views.entry(session.to_owned()).or_default();
-                view.failed = true;
+                view.trouble = Some(trouble);
                 return;
             }
         };
         let stuck = watch.observe(&seen, now());
         if local.unpushed == 0 && local.branch == watch.branch && unchanged {
-            watch.awaits_push = false;
+            watch.pushed();
         }
         self.watching.rounds.heard(session, looked.heard, now());
         self.view(session, &seen);
@@ -237,7 +247,8 @@ impl State {
 
     fn view(&mut self, session: &str, seen: &Seen) {
         let view = self.watching.views.entry(session.to_owned()).or_default();
-        view.failed = false;
+        view.trouble = None;
+        view.checks_held = seen.checks_held;
         view.cut = seen.cut;
         view.others = seen
             .remarks
@@ -502,11 +513,15 @@ impl State {
                 match result {
                     Ok(()) => {
                         if let Some(watch) = state.watch_mut(&owner) {
-                            watch.awaits_push = false;
+                            watch.pushed();
                         }
                     }
                     Err(error) => {
                         eprintln!("redshift: could not push for the watch: {error}");
+                        if let Some(watch) = state.watch_mut(&owner) {
+                            let said = tail_of(error.to_string().as_bytes());
+                            watch.push_problem = Some(visible(&said).into_owned());
+                        }
                         state.tell(&owner, Alert::Push);
                     }
                 }

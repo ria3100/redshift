@@ -53,10 +53,12 @@ mod agent;
 mod bots;
 mod changes;
 mod check;
+mod checks;
 mod controller;
 #[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 mod display;
 mod exchange;
+mod github;
 #[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 mod input;
 mod leftovers;

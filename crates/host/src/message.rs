@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, SettingsSnapshot, Sharing,
-    SidePanel, SidebarSnapshot, TerminalSnapshot, WrittenComment,
+    SidePanel, SidebarSnapshot, Step, TerminalSnapshot, WrittenComment,
 };
 
 /// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
@@ -575,6 +575,8 @@ pub struct Selected {
     pub is_watched: bool,
     pub can_watch: bool,
     pub pushes_itself: bool,
+    /// Its branch has a pull request, open or not.
+    pub has_pull: bool,
     /// What can be done about its branch now.
     pub steps: Vec<Step>,
 }
@@ -584,18 +586,6 @@ pub struct Selected {
 pub struct Operation {
     pub id: String,
     pub name: String,
-}
-
-/// What the user can do about a branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Step {
-    Commit,
-    Push,
-    CreatePull,
-    FixChecks,
-    ResolveConflicts,
-    OpenPull,
 }
 
 #[cfg(test)]
@@ -609,7 +599,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "242f3c04700813aadee0398c9b79d3d051fc219d4c463d5b5150b23c149fa3e9",
+        "9f0b51a67cda90c41e4e663dbdebaae41b9548e3fa4a09f45532516c5fea03ba",
     );
 
     /// The declarations in this file, without comments and layout.

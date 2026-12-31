@@ -198,16 +198,20 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions; its history opens them.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
-  triangle (conflicts), red cross (checks failed), clock (running), green check mark (passed), merged, closed. Its title
+  triangle (conflicts), red cross (checks failed), clock (running), orange pause (cancelled or waiting for a person),
+  green check mark (passed), merged, closed. Its title
   and state are the tooltip. Then one button for the next step, and a menu when there are more: Commit, Push, Resolve
   Conflicts, Fix Checks, Create Pull Request. The number of commits stands in the Push button, that
-  of files in the tooltip. All steps are in the Session menu too, without keys, since they make work public.
+  of files in the tooltip. All steps are in the Session menu too, without keys, since they make work public. The host sends
+  the steps in their order and whether each can be taken.
+- When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
+  popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
 - Steps the agent does are off while it works; what they ask appears as the user's message. A push that fails shows an
   alert with the end of Git's own words.
 - **Watch** (`Watch.swift`): an eye after those steps while there is a pull request to watch; filled while it is watched,
   with a warning triangle when something could not be solved, and what goes on in its tooltip. It opens a popover with the
-  switch, what the watch does or waits for and when it last looked, the switch for pushing automatically, what was not
-  solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches are in the
+  switch, what the watch does or waits for and when it last looked, with Resume or Try Again beside it, why pushing
+  automatically failed, the switch for that, what was not solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches are in the
   Session menu too. In the sidebar, a blue arrow means that fixes wait to be pushed, a red eye that something was not
   solved, a blue crossed-out eye that the watch is paused because the
   session started over, a gray merge mark that the pull request is merged or closed.
@@ -235,8 +239,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   It shows the name it was saved with, has no menus for the approval mode and the model, and cannot send.
 - "Next → ⌘J" over the composer appears while other sessions need attention.
 - One line over the composer says that the session is archived or snoozed, with a button that ends it, or that its pull
-  request is merged, with Archive and a cross that keeps it in the list for good, or that one was just created,
-  with Watch and a cross that declines. A second line with the branch symbol says that the session's old worktree was deleted
+  request is merged, with Archive and a cross that keeps it in the list for good, or it asks whether to
+  watch an open pull request, with Watch and a cross that declines for good. A second line with the branch symbol says that the session's old worktree was deleted
   and comes back with a message, why one was kept, or that its branch has changed since. No button is needed for any of them.
 
 ## 4. Changes (`Changes.swift`)
@@ -293,7 +297,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 - A window of its own (⌘,), 560pt wide and high at first, with one page of `FormSection`s: the agents, the agent of
   new projects, whether new sessions use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
-- **An agent** (`AgentRow`) has a symbol and a word for its state (never the color alone), its version, and a button that checks
+- **An agent**, and the GitHub CLI under Pull Requests (`ProgramRow`), has a symbol and a word for its state (never the color alone), its version, and a button that checks
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.
 - **Other machines** (`SharingRow`): a switch, and under its text a note while something is in the way, with a symbol and words: getting
