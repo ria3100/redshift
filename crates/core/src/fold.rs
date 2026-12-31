@@ -89,13 +89,22 @@ impl Folded {
 
 /// Where `wanted` is in `whole`, in UTF-16 units. There are as many as [`Folded::places`] has.
 pub fn ranges(wanted: &str, whole: &str) -> Vec<Range<usize>> {
+    ranges_in(wanted, whole, char::len_utf16)
+}
+
+/// The same in UTF-8.
+pub fn byte_ranges(wanted: &str, whole: &str) -> Vec<Range<usize>> {
+    ranges_in(wanted, whole, char::len_utf8)
+}
+
+fn ranges_in(wanted: &str, whole: &str, length: fn(char) -> usize) -> Vec<Range<usize>> {
     let mut starts = Vec::with_capacity(whole.len());
     let folded = Folded::with(whole, |start| starts.push(start));
     let mut units = Vec::with_capacity(starts.len() + 1);
     let mut unit = 0;
     units.push(unit);
     for character in whole.chars() {
-        unit += character.len_utf16();
+        unit += length(character);
         units.push(unit);
     }
     let wanted = Folded::new(wanted);

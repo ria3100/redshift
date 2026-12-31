@@ -56,6 +56,27 @@ redshift_shape::contract! {
             named: [[u8; 3]; 16],
         }
 
+        /// Of a text that is looked for in a shell.
+        #[derive(Eq)]
+        struct Found {
+            /// What was looked for.
+            text: String,
+            total: u32,
+            /// Where the user is. `None` if there is nothing.
+            at: Option<FoundAt>,
+            /// The user asked to be taken there.
+            goes: bool,
+        }
+
+        #[derive(Eq)]
+        struct FoundAt {
+            /// Counts all from 1.
+            number: u32,
+            /// The rows that are below the one where it begins.
+            below: u64,
+            column: u16,
+        }
+
         /// What goes on in the host.
         #[derive(Default)]
         struct Report {
@@ -224,6 +245,17 @@ redshift_shape::contract! {
             Ack {
                 number: u64,
             },
+            /// To be told of the places where `text` is, with [`Display::Found`] now and whenever that
+            /// is another. It begins with the last one that is no less than `below` rows above the last
+            /// row. Without a text it ends.
+            Find {
+                text: String,
+                below: u64,
+            },
+            /// Goes to the next place, or to the one before.
+            FindBeside {
+                forward: bool,
+            },
         }
 
         #[derive(Eq)]
@@ -295,6 +327,9 @@ redshift_shape::contract! {
             Bytes { bytes: Bytes },
             /// It has this size from here on.
             Size { grid: Grid },
+            /// What there is of [`ToShell::Find`] in what was told before this, with the history that
+            /// [`Self::Whole`] may have left out.
+            Found { found: Found },
         }
 
         /// What a part of the screen shows from now on, without what it has already.

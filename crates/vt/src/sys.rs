@@ -358,6 +358,17 @@ unsafe extern "C" {
         point: Point,
         place: *mut GridRef,
     ) -> c_int;
+    pub(crate) fn ghostty_terminal_grid_ref_track(
+        terminal: Handle,
+        point: Point,
+        mark: *mut Handle,
+    ) -> c_int;
+    pub(crate) fn ghostty_tracked_grid_ref_free(mark: Handle);
+    pub(crate) fn ghostty_tracked_grid_ref_point(
+        mark: Handle,
+        tag: c_int,
+        at: *mut Coordinate,
+    ) -> c_int;
     pub(crate) fn ghostty_terminal_point_from_grid_ref(
         terminal: Handle,
         place: *const GridRef,

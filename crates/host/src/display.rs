@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 
 use redshift_vt::{CellSize, Colors, Error, Size, Terminal, screen_length};
 
+use redshift_protocol::message::Found;
+
 use crate::controller::screen::ScreenId;
+use crate::seek::Seek;
 
 /// Lines that left the screen.
 pub(crate) const HISTORY: usize = 10_000;
@@ -49,6 +52,8 @@ pub(crate) enum Told {
     Bytes(Vec<u8>),
     /// It has this size now, between what programs wrote before and after.
     Size(Size, CellSize),
+    /// What the user of the screen looks for, in all that it was told before.
+    Found(Found),
 }
 
 impl Told {
@@ -57,7 +62,7 @@ impl Told {
             // Another one has to wait until this one is shown.
             Self::Whole { .. } => 0,
             Self::Bytes(bytes) => bytes.len(),
-            Self::Size(..) => SIZE_BYTES,
+            Self::Size(..) | Self::Found(_) => SIZE_BYTES,
         }
     }
 }
@@ -91,6 +96,8 @@ struct Watcher {
     on_way: VecDeque<(u64, usize)>,
     /// Nothing is sent before.
     free_at: Instant,
+    /// What its user looks for.
+    seek: Option<Seek>,
 }
 
 impl Watcher {
@@ -102,6 +109,7 @@ impl Watcher {
             waits: Vec::new(),
             on_way: VecDeque::new(),
             free_at: now,
+            seek: None,
         }
     }
 
@@ -148,6 +156,12 @@ impl Watcher {
             }
             None => None,
         }
+    }
+
+    /// The same for what its user looks for. What it lacks comes first.
+    fn seek_at(&self, quiet_at: Instant) -> Option<Instant> {
+        let seek = self.seek.as_ref().filter(|_| self.lacks.is_none())?;
+        seek.due(quiet_at, self.on_way.is_empty())
     }
 }
 
@@ -197,7 +211,15 @@ impl Display {
         for watcher in &mut self.watchers {
             watcher.tell_bytes(bytes);
         }
-        self.terminal.write(bytes)
+        let answer = self.terminal.write(bytes);
+        self.changed();
+        answer
+    }
+
+    fn changed(&mut self) {
+        for seek in self.watchers.iter_mut().filter_map(|it| it.seek.as_mut()) {
+            seek.wrote(&mut self.terminal);
+        }
     }
 
     /// Returns what programs are told about that, and whether it has the size now. If it cannot be
@@ -212,6 +234,7 @@ impl Display {
                     for watcher in &mut self.watchers {
                         watcher.tell_size(self.size, self.cell);
                     }
+                    self.changed();
                 }
                 Err(error) => eprintln!("redshift: a terminal did not take its size: {error}"),
             }
@@ -223,14 +246,53 @@ impl Display {
         (answer, self.size() == (fit.size, fit.cell))
     }
 
-    /// Sends the screen all there is and then what comes, also if it watched before.
+    /// Sends the screen all there is and then what comes, also if it watched before. Its user goes on
+    /// with what they look for.
     pub(crate) fn watch(&mut self, screen: ScreenId, now: Instant) {
-        self.unwatch(screen);
-        self.watchers.push(Watcher::new(screen, now));
+        let seek = self.take(screen);
+        self.watchers.push(Watcher {
+            seek,
+            ..Watcher::new(screen, now)
+        });
     }
 
     pub(crate) fn unwatch(&mut self, screen: ScreenId) {
-        self.watchers.retain(|watcher| watcher.screen != screen);
+        if let Some(seek) = self.take(screen) {
+            seek.release(&mut self.terminal);
+        }
+    }
+
+    /// The screen does not watch any more. Returns its search.
+    fn take(&mut self, screen: ScreenId) -> Option<Seek> {
+        let at = self.watchers.iter().position(|it| it.screen == screen)?;
+        self.watchers.remove(at).seek
+    }
+
+    /// Its user looks for `text`, from `below` rows above the last on, or for nothing any more if that
+    /// is empty. One that does not watch is not told.
+    pub(crate) fn find(&mut self, screen: ScreenId, text: String, below: u64, now: Instant) {
+        let Some(watcher) = self.watchers.iter_mut().find(|it| it.screen == screen) else {
+            return;
+        };
+        match &mut watcher.seek {
+            Some(seek) if seek.text() == text => seek.ask(),
+            seek => {
+                if let Some(old) = seek.take() {
+                    old.release(&mut self.terminal);
+                }
+                if !text.is_empty() {
+                    *seek = Some(Seek::new(text, below, &mut self.terminal, now));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn find_beside(&mut self, screen: ScreenId, forward: bool) {
+        let mut watchers = self.watchers.iter_mut();
+        let watcher = watchers.find(|watcher| watcher.screen == screen);
+        if let Some(seek) = watcher.and_then(|watcher| watcher.seek.as_mut()) {
+            seek.turn(forward);
+        }
     }
 
     /// The screen shows the parcel `number`, and all before it.
@@ -244,11 +306,12 @@ impl Display {
 
     /// When [`Self::take_due`] has something, if nothing else happens before.
     pub(crate) fn due_at(&self) -> Option<Instant> {
-        self.watchers
-            .iter()
+        let due = (self.watchers.iter())
             .filter_map(|watcher| watcher.due(self.quiet_at))
             .filter(|(_, due)| !self.is_stuck || *due == Due::Next)
-            .map(|(at, _)| at)
+            .map(|(at, _)| at);
+        let seeks = self.watchers.iter();
+        due.chain(seeks.filter_map(|it| it.seek_at(self.quiet_at)))
             .min()
     }
 
@@ -257,27 +320,39 @@ impl Display {
         let mut parcels = Vec::new();
         for watcher in &mut self.watchers {
             let due = watcher.due(self.quiet_at).filter(|(at, _)| *at <= now);
-            let Some((_, due)) = due else {
-                continue;
-            };
-            let next = if due == Due::Next {
-                std::mem::take(&mut watcher.waits)
-            } else {
-                if self.is_stuck {
-                    continue;
+            let mut next = match due {
+                None => Vec::new(),
+                Some((_, Due::Next)) => std::mem::take(&mut watcher.waits),
+                Some(_) if self.is_stuck => Vec::new(),
+                Some((_, due)) => {
+                    let made = snapshot(&self.terminal, due == Due::Whole, self.most_whole);
+                    if let Some((snapshot, has_history)) = made {
+                        watcher.lacks = None;
+                        watcher.lacks_history = !has_history;
+                        // Where it was told that something is says nothing there.
+                        if let Some(seek) = &mut watcher.seek {
+                            seek.ask();
+                        }
+                        vec![Told::Whole {
+                            snapshot,
+                            has_history,
+                        }]
+                    } else {
+                        self.is_stuck = true;
+                        Vec::new()
+                    }
                 }
-                let made = snapshot(&self.terminal, due == Due::Whole, self.most_whole);
-                let Some((snapshot, has_history)) = made else {
-                    self.is_stuck = true;
-                    continue;
-                };
-                watcher.lacks = None;
-                watcher.lacks_history = !has_history;
-                vec![Told::Whole {
-                    snapshot,
-                    has_history,
-                }]
             };
+            if (watcher.seek_at(self.quiet_at)).is_some_and(|at| at <= now)
+                && let Some(seek) = &mut watcher.seek
+                && let Some(found) = seek.go_on(&mut self.terminal, now)
+            {
+                next.append(&mut watcher.waits);
+                next.push(Told::Found(found));
+            }
+            if next.is_empty() {
+                continue;
+            }
             watcher.free_at = now + GAP;
             for what in next {
                 self.last += 1;
@@ -309,6 +384,7 @@ fn snapshot(terminal: &Terminal, is_all: bool, most: usize) -> Option<(Vec<u8>, 
 
 #[cfg(test)]
 mod tests {
+    use redshift_core::fold::byte_ranges;
     use redshift_vt::{Rgb, Scheme};
 
     use super::*;
@@ -362,6 +438,7 @@ mod tests {
         shown: u64,
         has_history: bool,
         wholes: usize,
+        found: Vec<Found>,
     }
 
     impl Follower {
@@ -383,6 +460,16 @@ mod tests {
                 (Told::Bytes(bytes), Some(terminal)) => terminal.follow(&bytes),
                 (Told::Size(size, cell), Some(terminal)) => {
                     terminal.resize(size, cell).unwrap();
+                }
+                (Told::Found(found), Some(terminal)) => {
+                    if let Some(at) = found.at.as_ref().filter(|_| self.has_history) {
+                        let row = terminal.place().total - 1 - at.below;
+                        let line = terminal.read_line(row, row + 9).unwrap();
+                        let places = byte_ranges(&found.text, line.part());
+                        let mut cells = places.iter().map(|place| line.cell(place.start));
+                        assert!(cells.any(|cell| cell == Some((row, at.column))));
+                    }
+                    self.found.push(found);
                 }
                 (what, None) => panic!("{what:?} before there is anything"),
             }
@@ -558,6 +645,89 @@ mod tests {
         // One from before says nothing about what is on the way now.
         display.shown(WINDOW, old[0].number);
         assert_eq!(display.watchers[0].on_way.len(), 1);
+    }
+
+    /// Passes on what is due until nothing is for a while.
+    fn settle(display: &mut Display, follower: &mut Follower, now: &mut Instant) {
+        *now += 2 * QUIET;
+        while display.due_at().is_some_and(|at| at <= *now) {
+            pass(display, follower, *now);
+            *now += GAP;
+        }
+    }
+
+    #[test]
+    fn a_screen_is_told_where_a_text_is_in_all_that_it_has() {
+        let mut now = Instant::now();
+        let mut display = display(now);
+        let mut follower = Follower::default();
+        display.find(WINDOW, "line".into(), 0, now);
+        display.watch(WINDOW, now);
+        display.write(&recording(), now);
+        settle(&mut display, &mut follower, &mut now);
+        assert_eq!(follower.found, [], "nobody watched yet");
+        display.find(WINDOW, "LINE".into(), 0, now);
+        display.write(b"one more line\r\n", now);
+        settle(&mut display, &mut follower, &mut now);
+        let told = |follower: &mut Follower| {
+            let found = std::mem::take(&mut follower.found).pop().unwrap();
+            (found.total, found.at.unwrap().number, found.goes)
+        };
+        let all = 400 + 8 * 20 + 1;
+        assert_eq!(told(&mut follower), (all, all, true));
+        assert_eq!(display.due_at(), None);
+
+        display.find_beside(WINDOW, false);
+        display.find(OTHER, "line".into(), 0, now);
+        settle(&mut display, &mut follower, &mut now);
+        assert_eq!(told(&mut follower), (all, all - 1, true));
+        display.write(b"line\r\n", now);
+        display.fit(&fit(50, 20));
+        settle(&mut display, &mut follower, &mut now);
+        assert_eq!(told(&mut follower), (all + 1, all - 1, false));
+
+        // It does not keep up, and what it missed has the text too.
+        for _ in 0..8 {
+            display.write(&b"line\r\n".repeat(CHUNK / 6), now);
+        }
+        assert_eq!(display.watchers[0].lacks, Some(Due::Screen));
+        display.find_beside(WINDOW, true);
+        settle(&mut display, &mut follower, &mut now);
+        assert!(follower.has_history);
+        let rows = u32::try_from(display.terminal.place().total).unwrap();
+        assert_eq!(told(&mut follower), (rows - 1, 2, true));
+
+        display.watch(WINDOW, now);
+        settle(&mut display, &mut follower, &mut now);
+        assert_eq!(told(&mut follower), (rows - 1, 2, false));
+        display.find(WINDOW, String::new(), 0, now);
+        display.write(b"line\r\n", now);
+        settle(&mut display, &mut follower, &mut now);
+        assert_eq!(follower.found, []);
+        assert_eq!(display.due_at(), None);
+    }
+
+    /// Programs that never stop keep neither the search nor the screen waiting.
+    #[test]
+    fn a_text_is_looked_for_while_programs_write() {
+        let mut now = Instant::now();
+        let mut display = display(now);
+        let mut follower = Follower::default();
+        display.watch(WINDOW, now);
+        display.write(&b"line\r\n".repeat(1000), now);
+        pass(&mut display, &mut follower, now);
+        display.find(WINDOW, "line".into(), 0, now);
+        let mut times = Vec::new();
+        for _ in 0..3000 {
+            now += MOMENT;
+            display.write(b"another line\r\n", now);
+            pass(&mut display, &mut follower, now);
+            if !follower.found.is_empty() {
+                times.push((now, std::mem::take(&mut follower.found).remove(0).total));
+            }
+        }
+        assert!((3..=5).contains(&times.len()), "{times:?}");
+        assert!(times.is_sorted_by_key(|(_, total)| *total), "{times:?}");
     }
 
     #[test]

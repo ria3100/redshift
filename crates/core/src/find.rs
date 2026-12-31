@@ -7,6 +7,7 @@
 //! texts are the same.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -43,38 +44,32 @@ struct Known {
     count: u32,
 }
 
-/// The search in one conversation.
+/// The rows that have the text, and where the user is among the places.
 #[derive(Debug, Default)]
-pub struct Search {
-    text: String,
-    needle: Folded,
-    /// The last row that the user saw as they began.
-    near: u32,
-    at: Option<Place>,
-    known: HashMap<u32, Known>,
-    /// The rows that have the text, in their order, and how often.
+pub struct Places {
+    /// In the order of the rows, with how often each has it.
     counts: Vec<(u32, u32)>,
+    at: Option<Place>,
 }
 
-impl Search {
-    pub fn text(&self) -> &str {
-        &self.text
+impl Places {
+    /// The row `row`, which is after all others, has the text `count` times.
+    pub fn add(&mut self, row: u32, count: u32) {
+        if count > 0 {
+            self.counts.push((row, count));
+        }
     }
 
-    /// Looks for `text` from now on, upwards from the row `near`. Another search for the same stays
-    /// where it is.
-    pub fn look_for(&mut self, text: String, near: u32) {
-        if text == self.text {
-            return;
+    /// The same for one that is before all others.
+    pub fn add_first(&mut self, row: u32, count: u32) {
+        if count > 0 {
+            self.counts.insert(0, (row, count));
         }
-        self.needle = Folded::new(&text);
-        self.text = text;
-        self.near = near;
-        self.at = None;
-        self.counts.clear();
-        for known in self.known.values_mut() {
-            known.count = count(&known.blocks, &self.needle);
-        }
+    }
+
+    /// Only these rows are still there as they were. The user stays where they are.
+    pub fn keep(&mut self, rows: Range<u32>) {
+        self.counts.retain(|(row, _)| rows.contains(row));
     }
 
     /// Goes to the next one, or the one before, and round at the end.
@@ -110,39 +105,12 @@ impl Search {
         };
     }
 
-    /// Looks through the rows, which are in their order. Where the user is stays as long as that is
-    /// there.
-    pub fn look<'a>(&mut self, rows: impl Iterator<Item = (u32, Said<'a>)>) -> Found {
-        let mut before = std::mem::take(&mut self.known);
-        self.counts.clear();
-        for (row, said) in rows {
-            let (Said::Plain(text) | Said::Markdown(text)) = said;
-            let known = before
-                .remove(&row)
-                .filter(|known| known.said == text)
-                .unwrap_or_else(|| {
-                    let blocks: Vec<_> = match said {
-                        Said::Plain(text) => vec![Folded::new(text)],
-                        Said::Markdown(text) => {
-                            blocks(text).iter().map(|it| Folded::new(it)).collect()
-                        }
-                    };
-                    Known {
-                        said: text.to_owned(),
-                        count: count(&blocks, &self.needle),
-                        blocks,
-                    }
-                });
-            if known.count > 0 {
-                self.counts.push((row, known.count));
-            }
-            self.known.insert(row, known);
-        }
-        let from = self.at.unwrap_or(Place {
-            row: self.near,
-            nth: u32::MAX,
-        });
+    /// The user is at `from`, or at the last place before it, else at the first after it.
+    pub fn settle(&mut self, from: Place) {
         self.at = self.nearest(from);
+    }
+
+    pub fn found(&self) -> Found {
         Found {
             total: self.counts.iter().map(|(_, count)| count).sum(),
             at: self.at.map(|at| (self.number(at), at)),
@@ -168,6 +136,77 @@ impl Search {
     fn number(&self, at: Place) -> u32 {
         let before = self.counts.iter().take_while(|(row, _)| *row < at.row);
         before.map(|(_, count)| count).sum::<u32>() + at.nth + 1
+    }
+}
+
+/// The search in one conversation.
+#[derive(Debug, Default)]
+pub struct Search {
+    text: String,
+    needle: Folded,
+    /// The last row that the user saw as they began.
+    near: u32,
+    places: Places,
+    known: HashMap<u32, Known>,
+}
+
+impl Search {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Looks for `text` from now on, upwards from the row `near`. Another search for the same stays
+    /// where it is.
+    pub fn look_for(&mut self, text: String, near: u32) {
+        if text == self.text {
+            return;
+        }
+        self.needle = Folded::new(&text);
+        self.text = text;
+        self.near = near;
+        self.places = Places::default();
+        for known in self.known.values_mut() {
+            known.count = count(&known.blocks, &self.needle);
+        }
+    }
+
+    /// Goes to the next one, or the one before, and round at the end.
+    pub fn go(&mut self, forward: bool) {
+        self.places.go(forward);
+    }
+
+    /// Looks through the rows, which are in their order. Where the user is stays as long as that is
+    /// there.
+    pub fn look<'a>(&mut self, rows: impl Iterator<Item = (u32, Said<'a>)>) -> Found {
+        let mut before = std::mem::take(&mut self.known);
+        self.places.keep(0..0);
+        for (row, said) in rows {
+            let (Said::Plain(text) | Said::Markdown(text)) = said;
+            let known = before
+                .remove(&row)
+                .filter(|known| known.said == text)
+                .unwrap_or_else(|| {
+                    let blocks: Vec<_> = match said {
+                        Said::Plain(text) => vec![Folded::new(text)],
+                        Said::Markdown(text) => {
+                            blocks(text).iter().map(|it| Folded::new(it)).collect()
+                        }
+                    };
+                    Known {
+                        said: text.to_owned(),
+                        count: count(&blocks, &self.needle),
+                        blocks,
+                    }
+                });
+            self.places.add(row, known.count);
+            self.known.insert(row, known);
+        }
+        let from = self.places.at.unwrap_or(Place {
+            row: self.near,
+            nth: u32::MAX,
+        });
+        self.places.settle(from);
+        self.places.found()
     }
 }
 

@@ -527,7 +527,7 @@ impl Replica {
                     }
                     self.see_size();
                 }
-                (_, None) => {}
+                (Display::Found { .. }, _) | (_, None) => {}
             }
         }
         self.said
@@ -923,7 +923,10 @@ mod tests {
                     }
                     told
                 }
-                ToShell::Unwatch | ToShell::Input { .. } => Vec::new(),
+                ToShell::Unwatch
+                | ToShell::Input { .. }
+                | ToShell::Find { .. }
+                | ToShell::FindBeside { .. } => Vec::new(),
             }
         }
 

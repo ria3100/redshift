@@ -11,6 +11,8 @@ use crate::{Error, Terminal, check, sys};
 
 /// Rows of one line that are read, before and after the one that is asked about.
 const MOST_ROWS: u64 = 64;
+/// Rows after which [`Terminal::passage`] counts the rest of a line as another one.
+pub const LONGEST_LINE: u64 = 256;
 
 /// Cells side by side in a row, which is counted from the first that is seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,15 @@ struct Cell {
     row: u64,
     x: u16,
     is_wide: bool,
+}
+
+/// Lines one below the other.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Passage {
+    /// Each with its first row, and without what is blank at its end.
+    pub lines: Vec<(u64, String)>,
+    /// The row after the last line.
+    pub end: u64,
 }
 
 /// The line that has a certain cell.
@@ -52,6 +63,24 @@ impl Line {
     /// Where in the text the cell is.
     pub fn at(&self) -> usize {
         self.cells[self.at].start
+    }
+
+    /// The text that is there, without what is blank at its end, if it is only a part of the line too.
+    pub fn part(&self) -> &str {
+        self.text.trim_end_matches(' ')
+    }
+
+    /// Its first row and the last of what is there.
+    pub fn rows(&self) -> (u64, u64) {
+        let row = |cell: Option<&Cell>| cell.map_or(0, |cell| cell.row);
+        (row(self.cells.first()), row(self.cells.last()))
+    }
+
+    /// The row and the column where the character at a place in the text is.
+    pub fn cell(&self, at: usize) -> Option<(u64, u16)> {
+        let next = self.cells.partition_point(|cell| cell.start <= at);
+        let cell = self.cells.get(next.checked_sub(1)?)?;
+        Some((cell.row, cell.x))
     }
 
     /// Where a program says that the cell leads, whatever the text there is, and what else beside it
@@ -83,6 +112,7 @@ fn spans(cells: &[Cell], seen: u64) -> Vec<Span> {
 }
 
 /// A row of the terminal. Only good until that changes.
+#[derive(Clone, Copy)]
 struct Row {
     place: sys::GridRef,
     /// The line goes on in the next.
@@ -110,45 +140,102 @@ impl Terminal {
             reason = "it is within the cells"
         )]
         let (x, at) = (x as u16, seen + y as u64);
-        let mut first = at;
-        while self.row(first)?.began && first > 0 && at - first < MOST_ROWS {
+        let first = self.start_of(at, MOST_ROWS)?;
+        let mut line = self.read_line(first, at + MOST_ROWS)?;
+        line.at = (line.cells).partition_point(|cell| (cell.row, cell.x) <= (at, x));
+        line.at = line.at.saturating_sub(1);
+        if line.cells.is_empty() {
+            return Ok(None);
+        }
+        line.link = self.link_in(&line)?;
+        Ok(Some(line))
+    }
+
+    /// The first row of the line that `row` is in, or one that is `most` rows before it.
+    ///
+    /// # Errors
+    ///
+    /// There is no such row.
+    pub fn start_of(&self, row: u64, most: u64) -> Result<u64, Error> {
+        let mut first = row;
+        while first > 0 && row - first < most && self.row(first)?.began {
             first -= 1;
         }
+        Ok(first)
+    }
+
+    /// Whether the line that `row` is in began before it.
+    ///
+    /// # Errors
+    ///
+    /// There is no such row.
+    pub fn goes_on_at(&self, row: u64) -> Result<bool, Error> {
+        Ok(self.row(row)?.began)
+    }
+
+    /// The line from the row `first` to its end, or to the row `last`.
+    ///
+    /// # Errors
+    ///
+    /// The library refuses to read it.
+    pub fn read_line(&self, first: u64, last: u64) -> Result<Line, Error> {
+        let place = self.place();
+        let last = last.min(place.total.saturating_sub(1));
+        let columns = self.size().columns;
         let mut line = Line {
             text: String::new(),
             cells: Vec::new(),
             at: 0,
             is_whole: !self.row(first)?.began,
             link: None,
-            seen,
+            seen: place.first,
         };
-        let mut number = first;
-        loop {
+        for number in first..=last {
             let row = self.row(number)?;
-            for column in 0..size.columns {
-                let place = sys::GridRef {
-                    x: column,
-                    ..row.place
-                };
-                line.read(&place, number, column)?;
-                if (number, column) == (at, x) {
-                    line.at = line.cells.len().saturating_sub(1);
-                }
+            for x in 0..columns {
+                line.read(&sys::GridRef { x, ..row.place }, number, x)?;
             }
             if !row.goes_on {
                 break;
             }
-            if number >= at + MOST_ROWS {
-                line.is_whole = false;
-                break;
+            line.is_whole &= number < last;
+        }
+        Ok(line)
+    }
+
+    /// Lines from the row `first` on, until they have `rows` rows or `bytes` bytes. The first row begins
+    /// a line, also if it goes on with one.
+    ///
+    /// # Errors
+    ///
+    /// There is no such row, or no memory.
+    pub fn passage(&self, first: u64, rows: u64, bytes: usize) -> Result<Passage, Error> {
+        let total = self.place().total;
+        let last_column = self.size().columns.saturating_sub(1);
+        let mut lines = Vec::new();
+        let (mut end, mut length) = (first, 0);
+        while lines.is_empty() || end < total && end - first < rows && length < bytes {
+            let start = end;
+            let begin = self.row(start)?;
+            let mut last = begin;
+            end += 1;
+            while last.goes_on && end < total && end - start < LONGEST_LINE {
+                last = self.row(end)?;
+                end += 1;
             }
-            number += 1;
+            let part = sys::Selection {
+                start: begin.place,
+                end: sys::GridRef {
+                    x: last_column,
+                    ..last.place
+                },
+                ..sys::Selection::default()
+            };
+            let text = self.text_of(&part)?;
+            length += text.len();
+            lines.push((start, text));
         }
-        if line.cells.is_empty() {
-            return Ok(None);
-        }
-        line.link = self.link_in(&line)?;
-        Ok(Some(line))
+        Ok(Passage { lines, end })
     }
 
     fn link_in(&self, line: &Line) -> Result<Option<(String, Range<usize>)>, Error> {

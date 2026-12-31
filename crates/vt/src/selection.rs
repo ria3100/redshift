@@ -260,10 +260,17 @@ impl Terminal {
         let Some(selection) = self.selection() else {
             return Ok(None);
         };
+        let text = self.text_of(&selection)?;
+        Ok((!text.is_empty()).then_some(text))
+    }
+
+    /// The text of a part, with a line that only did not fit as one. Nothing is left of blank lines at
+    /// the end, nor of what is blank at the end of a line.
+    pub(crate) fn text_of(&self, part: &sys::Selection) -> Result<String, Error> {
         let mut formatter = null_mut();
         let (mut bytes, mut length) = (null_mut(), 0);
         // SAFETY: The handles are valid, the values have the types that the header names, and the
-        // selection is of this moment. What the library made is given back once, as what it is.
+        // part is of this moment. What the library made is given back once, as what it is.
         unsafe {
             check(sys::ghostty_formatter_terminal_new(
                 null(),
@@ -280,7 +287,7 @@ impl Terminal {
                 check(sys::ghostty_formatter_set(
                     formatter,
                     sys::FORMATTER_SELECTION,
-                    (&raw const selection).cast(),
+                    std::ptr::from_ref(part).cast(),
                 ))
             })
             .and_then(|()| {
@@ -294,12 +301,12 @@ impl Terminal {
             sys::ghostty_formatter_free(formatter);
             made?;
             if bytes.is_null() {
-                return Ok(None);
+                return Ok(String::new());
             }
             let text = std::slice::from_raw_parts(bytes, length);
             let text = String::from_utf8_lossy(text).into_owned();
             sys::ghostty_free(null(), bytes, length);
-            Ok((!text.is_empty()).then_some(text))
+            Ok(text)
         }
     }
 }

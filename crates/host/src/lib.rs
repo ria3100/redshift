@@ -29,6 +29,7 @@ mod keep;
 mod profile;
 mod registration;
 mod relay;
+mod seek;
 mod serve;
 mod sharing;
 

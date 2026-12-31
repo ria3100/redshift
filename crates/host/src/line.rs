@@ -40,6 +40,8 @@ enum Order {
     Unwatch(ScreenId),
     LetGo,
     Shown(ScreenId, u64),
+    Find(ScreenId, String, u64),
+    FindBeside(ScreenId, bool),
 }
 
 struct Shared {
@@ -123,6 +125,16 @@ impl Line {
     /// The screen shows what had this number, and all before it.
     pub(crate) fn shown(&self, screen: ScreenId, number: u64) {
         self.order(Order::Shown(screen, number));
+    }
+
+    /// Has the screen, if it watches, be told where `text` is, from `below` rows above the last on.
+    /// Without a text that ends.
+    pub(crate) fn find(&self, screen: ScreenId, text: String, below: u64) {
+        self.order(Order::Find(screen, text, below));
+    }
+
+    pub(crate) fn find_beside(&self, screen: ScreenId, forward: bool) {
+        self.order(Order::FindBeside(screen, forward));
     }
 
     fn order(&self, order: Order) {
@@ -302,6 +314,10 @@ impl Carrier {
                 }
                 Order::LetGo => self.is_let_go = true,
                 Order::Shown(screen, number) => self.display.shown(screen, number),
+                Order::Find(screen, text, below) => {
+                    self.display.find(screen, text, below, Instant::now());
+                }
+                Order::FindBeside(screen, forward) => self.display.find_beside(screen, forward),
             }
         }
     }
@@ -508,6 +524,7 @@ mod tests {
                     }
                     Told::Bytes(bytes) => self.terminal.follow(&bytes),
                     Told::Size(size, cell) => drop(self.terminal.resize(size, cell).unwrap()),
+                    Told::Found(found) => panic!("nobody looks for {found:?}"),
                 }
                 line.shown(screen, number);
             }

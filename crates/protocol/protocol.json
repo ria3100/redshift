@@ -993,6 +993,9 @@
         "bytes": {
           "bytes": "Bytes"
         },
+        "found": {
+          "found": "Found"
+        },
         "size": {
           "grid": "Grid"
         },
@@ -1099,6 +1102,21 @@
         "grid": "Grid",
         "isDark": "bool",
         "named": "[[u8; 3]; 16]"
+      }
+    },
+    "Found": {
+      "fields": {
+        "at": "FoundAt?",
+        "goes": "bool",
+        "text": "text",
+        "total": "u32"
+      }
+    },
+    "FoundAt": {
+      "fields": {
+        "below": "u64",
+        "column": "u16",
+        "number": "u32"
       }
     },
     "FromScreen": {
@@ -2336,6 +2354,13 @@
       "oneOf": {
         "ack": {
           "number": "u64"
+        },
+        "find": {
+          "below": "u64",
+          "text": "text"
+        },
+        "findBeside": {
+          "forward": "bool"
         },
         "fit": {
           "fit": "Fit",

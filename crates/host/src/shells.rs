@@ -60,6 +60,8 @@ pub(crate) fn take(at: ScreenId, shell: String, what: ToShell, outlet: Outlet<To
             line.fit(at, number, Fit { size, cell, colors });
         }
         ToShell::Ack { number } => line.shown(at, number),
+        ToShell::Find { text, below } => line.find(at, text, below),
+        ToShell::FindBeside { forward } => line.find_beside(at, forward),
     }
 }
 
@@ -82,6 +84,7 @@ fn display(told: Told) -> Display {
         Told::Size(size, cell) => Display::Size {
             grid: (size, cell).into(),
         },
+        Told::Found(found) => Display::Found { found },
     }
 }
 

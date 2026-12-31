@@ -7,6 +7,7 @@
 
 mod input;
 mod line;
+mod mark;
 mod selection;
 mod sys;
 mod view;
@@ -19,7 +20,9 @@ pub use input::{
     Edit, Key, KeyAction, KeyEvent, Keyboard, Modifiers, Mouse, MouseAction, MouseButton,
     MouseEvent, OptionKey, Wheel, declared, typed,
 };
-pub use line::{Line, Span};
+pub use line::{LONGEST_LINE, Line, Passage, Span};
+pub use mark::Mark;
+use mark::Marks;
 use selection::Gesture;
 pub use selection::Unit;
 pub use view::{Cell, Change, Cursor, CursorShape, Row, RowId, Style, Underline, View};
@@ -129,6 +132,7 @@ pub struct Terminal {
     scheme: Option<Scheme>,
     /// From the first press of the mouse on.
     gesture: Option<Gesture>,
+    marks: Marks,
 }
 
 // SAFETY: The library keeps nothing about threads; only one may use a terminal at a time, which
@@ -175,6 +179,7 @@ impl Terminal {
             handle,
             scheme: None,
             gesture: None,
+            marks: Marks::default(),
         })
     }
 
@@ -403,6 +408,7 @@ impl Drop for Terminal {
         if let Some(gesture) = self.gesture.take() {
             gesture.free(self.handle.as_ptr());
         }
+        self.marks.free();
         // SAFETY: The handle is valid, and not used after this.
         unsafe { sys::ghostty_terminal_free(self.handle.as_ptr()) };
     }

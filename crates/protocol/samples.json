@@ -348,7 +348,8 @@
   "Display": [
     {"snapshot":"YQ==","hasHistory":true,"type":"whole"},
     {"bytes":"YQ==","type":"bytes"},
-    {"grid":{"columns":7,"rows":7,"cellWidth":7,"cellHeight":7},"type":"size"}
+    {"grid":{"columns":7,"rows":7,"cellWidth":7,"cellHeight":7},"type":"size"},
+    {"found":{"text":"a","total":7,"at":null,"goes":true},"type":"found"}
   ],
   "Edit": [
     "wordLeft",
@@ -398,6 +399,12 @@
   ],
   "Fit": [
     {"grid":{"columns":7,"rows":7,"cellWidth":7,"cellHeight":7},"isDark":true,"foreground":[7,7,7],"background":[7,7,7],"named":[[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7]]}
+  ],
+  "Found": [
+    {"text":"a","total":7,"at":{"number":7,"below":7,"column":7},"goes":true}
+  ],
+  "FoundAt": [
+    {"number":7,"below":7,"column":7}
   ],
   "FromScreen": [
     {"protocol":7,"version":"a","language":"a","key":"a","type":"hello"},
@@ -1040,7 +1047,9 @@
     {"type":"unwatch"},
     {"input":{"event":{"key":"unidentified","action":"press","modifiers":{"shift":true,"control":true,"option":true,"command":true,"capsLock":true},"text":"a","alone":null,"option":"types"},"type":"key"},"type":"input"},
     {"number":7,"fit":{"grid":{"columns":7,"rows":7,"cellWidth":7,"cellHeight":7},"isDark":true,"foreground":[7,7,7],"background":[7,7,7],"named":[[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7],[7,7,7]]},"type":"fit"},
-    {"number":7,"type":"ack"}
+    {"number":7,"type":"ack"},
+    {"text":"a","below":7,"type":"find"},
+    {"forward":true,"type":"findBeside"}
   ],
   "TokenCounts": [
     {"short":"a","total":7,"input":7,"cacheWritten":7,"cacheRead":7,"output":7}
