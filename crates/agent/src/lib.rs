@@ -492,8 +492,7 @@ pub enum Event {
     Spent(Option<Tokens>),
     TurnEnded {
         how: TurnEnd,
-        /// The agent's ID of the last message of the turn, to cut the conversation there.
-        last: Option<String>,
+        last: Last,
     },
     /// After a turn that ended with something to come ([`Onward`]), nothing comes any more.
     Settled,
@@ -512,6 +511,23 @@ pub struct Image {
     pub kind: &'static str,
     /// In Base64.
     pub data: String,
+}
+
+/// Where the conversation is after a turn, to cut it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Last {
+    /// The agent's ID of the last message.
+    At(String),
+    /// It may have gone on, but not known to where.
+    Unknown,
+    /// Where it was before: the turn did not begin, and nothing of it is in the conversation.
+    AsBefore,
+}
+
+impl From<Option<String>> for Last {
+    fn from(id: Option<String>) -> Self {
+        id.map_or(Self::Unknown, Self::At)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -51,7 +51,7 @@ pub(crate) fn claude_reset(info: &Value) -> Option<i64> {
 /// `RateLimitSnapshot` of Codex. `None` if it is about an allowance for some models only, or names no
 /// window of a known length.
 pub(crate) fn codex(limits: &Value) -> Option<Usage> {
-    if limits["limitId"].as_str().is_some_and(|id| id != CODEX) {
+    if !is_codex_main(limits) {
         return None;
     }
     let windows = codex_windows(limits).filter_map(|window| {
@@ -78,6 +78,11 @@ pub(crate) fn codex(limits: &Value) -> Option<Usage> {
             windows,
         }],
     })
+}
+
+/// Whether it is about the allowance for all models. An ID that is not told is that one.
+pub(crate) fn is_codex_main(limits: &Value) -> bool {
+    limits["limitId"].as_str().is_none_or(|id| id == CODEX)
 }
 
 /// The allowance for all models in `GetAccountRateLimitsResponse`.

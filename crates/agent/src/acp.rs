@@ -494,7 +494,7 @@ impl Acp {
         self.stopping = false;
         self.begun = false;
         self.failure = None;
-        let last = self.last.take();
+        let last = self.last.take().into();
         let spent = Event::Spent(std::mem::take(&mut self.spent).total());
         output
             .events

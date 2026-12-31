@@ -1354,7 +1354,7 @@ fn watch_time(session: String, id: String, wait: Duration) {
 mod tests {
     use std::sync::mpsc::Receiver;
 
-    use redshift_agent::Approval;
+    use redshift_agent::{Approval, Last};
     use redshift_core::store::Store;
     use redshift_core::timeline::ToolKind;
 
@@ -1481,7 +1481,14 @@ mod tests {
                 resets_at,
                 text: "limit".into(),
             };
-            state.settle_errand("a", "e", Event::TurnEnded { how, last: None });
+            state.settle_errand(
+                "a",
+                "e",
+                Event::TurnEnded {
+                    how,
+                    last: Last::Unknown,
+                },
+            );
             let items = state.lives["a"].errands.talks["e"]
                 .exchange
                 .timeline

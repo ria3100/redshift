@@ -17,8 +17,8 @@ use super::rules::rules;
 use super::*;
 use crate::health::tests::program;
 use crate::{
-    Answer, Answered, Approval, Connection, Context, Effort, Image, Onward, Output, Reply, Role,
-    Scope, TurnEnd,
+    Answer, Answered, Approval, Connection, Context, Effort, Image, Last, Onward, Output, Reply,
+    Role, Scope, TurnEnd,
 };
 
 const OWN: &str = "ses_1";
@@ -236,7 +236,7 @@ fn verdict(output: &Output) -> Value {
 }
 
 fn ended(how: TurnEnd, last: Option<&str>) -> Vec<Event> {
-    let last = last.map(str::to_owned);
+    let last = last.map(str::to_owned).into();
     vec![Event::Spent(None), Event::TurnEnded { how, last }]
 }
 
@@ -648,7 +648,7 @@ fn text_and_tools_are_told_in_their_order() {
         cache_read: 8,
         cache_written: 10,
     };
-    let last = Some("msg_2".to_owned());
+    let last = Last::At("msg_2".into());
     let over = Event::TurnEnded {
         how: TurnEnd::Done,
         last,

@@ -472,7 +472,7 @@ fn a_turn_is_over_when_no_message_waits() {
     assert_eq!(events, [Event::TextEnd, Event::Text("banana".into())]);
     let ended = |how: TurnEnd, last: Option<&str>| Event::TurnEnded {
         how,
-        last: last.map(str::to_owned),
+        last: last.map(str::to_owned).into(),
     };
     let both = Tokens {
         input: 6,

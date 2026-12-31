@@ -653,7 +653,7 @@ impl Talk {
         self.end_text(output);
         self.works = false;
         self.stopping = false;
-        let last = self.last.take();
+        let last = self.last.take().into();
         output.events.extend([
             Event::Spent(self.spent.take()),
             Event::TurnEnded { how, last },

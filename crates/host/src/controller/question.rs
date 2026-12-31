@@ -556,7 +556,7 @@ pub fn go_on_asking(at: ScreenId) {
 mod tests {
     use std::path::PathBuf;
 
-    use redshift_agent::{Approval, Event, TurnEnd};
+    use redshift_agent::{Approval, Event, Last, TurnEnd};
     use redshift_core::agent::AgentId;
     use redshift_core::operation::{Kind, Operation};
     use redshift_core::schedule::{Plan, Trigger};
@@ -693,7 +693,7 @@ mod tests {
     }
 
     fn end_turn(session: &str) {
-        let (how, last) = (TurnEnd::Done, None);
+        let (how, last) = (TurnEnd::Done, Last::Unknown);
         on(|state| state.happened(session, Event::TurnEnded { how, last }));
     }
 

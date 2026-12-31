@@ -52,7 +52,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use redshift_agent::{
-    Agent, Answer, Call, Command, Edits, Event, Image, Launch, Onward, Question, Reply, Role,
+    Agent, Answer, Call, Command, Edits, Event, Image, Last, Launch, Onward, Question, Reply, Role,
     Trouble, TurnEnd, Wanted,
 };
 use redshift_core::agent::AgentId;
@@ -194,6 +194,8 @@ pub(crate) struct Live {
     epoch: u64,
     /// The message that begins the turn, and what it comes after, until the folder is ready.
     asked: Option<(usize, Origin)>,
+    /// Where the conversation was when the agent was last asked to begin a turn.
+    left: Option<String>,
     /// What the user prepares: to start over from a message, or to undo that.
     pub(crate) redo: Option<Redo>,
     /// Undoes the last time the session started over.
@@ -2434,7 +2436,7 @@ impl State {
             live.resumes_worker = false;
             self.recall(session, &mut waiting);
             self.mark(session, moment);
-            self.turn_begins(session);
+            self.turn_asked(session);
             if waiting.iter().any(Message::takes_reports) {
                 let more = self.bring_reports(session);
                 if let Some(live) = self.lives.get_mut(session) {
@@ -2773,8 +2775,13 @@ impl State {
             },
             Event::Withdrawn { id } => self.withdraw_errand_call(session, &id),
             Event::TurnEnded { how, last } => {
+                let left = live.left.take();
                 if let Some(entry) = self.workspace.session_mut(session) {
-                    entry.last = last;
+                    match last {
+                        Last::At(id) => entry.last = Some(id),
+                        Last::Unknown => entry.last = None,
+                        Last::AsBefore => entry.last = entry.last.take().or(left),
+                    }
                 }
                 self.turn_ended(session, how);
             }
@@ -2820,6 +2827,15 @@ impl State {
             }
         };
         self.end_turn(session, notice, outcome);
+    }
+
+    /// It may be that none begins, and the conversation stays where it is.
+    fn turn_asked(&mut self, session: &str) {
+        let last = self.workspace.session(session).and_then(|e| e.last.clone());
+        if let Some(live) = self.lives.get_mut(session) {
+            live.left = last;
+        }
+        self.turn_begins(session);
     }
 
     /// Where the conversation is cut is not certain until the turn ends, also after a crash.

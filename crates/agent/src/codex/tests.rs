@@ -17,8 +17,8 @@ use redshift_core::timeline::ToolKind;
 use super::*;
 use crate::health::tests::program;
 use crate::{
-    Answer, Answered, Approval, Connection, Context, Effort, Image, Onward, Output, Reply, Role,
-    Scope, TurnEnd,
+    Answer, Answered, Approval, Connection, Context, Effort, Image, Last, Onward, Output, Reply,
+    Role, Scope, TurnEnd,
 };
 
 fn host() -> Host {
@@ -185,7 +185,7 @@ fn decision(output: &Output) -> Value {
 }
 
 fn ended(how: TurnEnd, last: Option<&str>) -> Vec<Event> {
-    let last = last.map(str::to_owned);
+    let last = last.map_or(Last::AsBefore, |turn| Last::At(turn.to_owned()));
     vec![Event::Spent(None), Event::TurnEnded { how, last }]
 }
 
@@ -408,12 +408,15 @@ fn a_conversation_that_starts_over_is_a_copy_up_to_a_turn() {
         "approvalsReviewer": "auto_review", "sandbox": "read-only",
     });
     assert_eq!(request["params"], expected);
-    // It has a record already.
-    assert!(matches!(&events[0], Event::Ready { conversation: Some(id) } if id == "t"));
+    assert_eq!(events, [Event::Using("gpt-6.1-sol".into())]);
     let first = &sent(&talk.prompt(None, "Go", &[]))[0];
     assert_eq!(first["method"], "turn/start");
     assert_eq!(first["params"]["threadId"], "t");
-    assert_eq!(hear(&mut talk, &begun("u8")).events, [Event::TurnStarted]);
+    let ready = Event::Ready {
+        conversation: Some("t".into()),
+    };
+    let begins = hear(&mut talk, &begun("u8")).events;
+    assert_eq!(begins, [ready, Event::TurnStarted]);
 
     // Once it is known the copy itself goes on.
     let resumed = Launch {
@@ -474,14 +477,37 @@ fn a_cut_is_tried_first_and_leaves_nothing() {
 }
 
 #[test]
-fn a_turn_that_does_not_begin_leaves_the_last_one_as_it_was() {
-    let mut talk = working(Mode::Ask);
-    hear(&mut talk, &over("u1", "completed", &Value::Null));
-    let request = &sent(&talk.prompt(None, "More", &[]))[0];
-    let error = json!({ "code": -32600, "message": "no" });
-    let output = hear(&mut talk, &json!({ "id": request["id"], "error": error }));
-    let failed = TurnEnd::Failed("no".into());
-    assert_eq!(output.events, ended(failed, Some("u1")));
+fn a_turn_that_does_not_begin_leaves_the_conversation_where_it_was() {
+    let new = launch(Mode::Ask);
+    let resumed = Launch {
+        conversation: Some("t".into()),
+        resume: true,
+        ..new.clone()
+    };
+    let copied = Launch {
+        cut: Some(cut()),
+        ..new.clone()
+    };
+    for (launch, is_ready) in [(new, false), (resumed, true), (copied, false)] {
+        let mut talk = Talk::new(&launch, &host());
+        let (_, events) = open(&mut talk);
+        let ready = |event: &Event| matches!(event, Event::Ready { .. });
+        assert_eq!(events.iter().any(ready), is_ready);
+        let request = &sent(&talk.prompt(None, "Go", &[]))[0];
+        let error = json!({ "code": -32600, "message": "no" });
+        let output = hear(&mut talk, &json!({ "id": request["id"], "error": error }));
+        let failed = TurnEnd::Failed("no".into());
+        assert_eq!(output.events, ended(failed, None));
+        // The same process goes on.
+        assert_eq!(
+            sent(&talk.prompt(None, "Go", &[]))[0]["method"],
+            "turn/start"
+        );
+        let begins = hear(&mut talk, &begun("u1")).events;
+        assert_eq!(begins.iter().any(ready), !is_ready);
+        let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+        assert_eq!(output.events, ended(TurnEnd::Done, Some("u1")));
+    }
 }
 
 #[test]
@@ -1593,6 +1619,33 @@ fn a_turn_ends_at_a_limit_that_waiting_ends() {
     talk.interrupt();
     let stopped = ended(TurnEnd::Interrupted, Some("u1"));
     assert_eq!(hear(&mut talk, &answer(id, 100)).events[1..], stopped);
+
+    // Which models another limit is for is not known, so the one for all comes first.
+    let other = |used: i64| {
+        let mut other = limits(used);
+        other["limitId"] = json!("codex_other");
+        other["primary"]["resetsAt"] = json!(700);
+        updated(&other)
+    };
+    for used in [30, 100] {
+        let mut talk = working(Mode::Ask);
+        hear(&mut talk, &updated(&limits(100)));
+        hear(&mut talk, &other(used));
+        assert_eq!(hear(&mut talk, &at_limit()).events, limited());
+    }
+    for (all, resets_at) in [(100, 500), (30, 700)] {
+        let mut talk = working(Mode::Ask);
+        hear(&mut talk, &other(100));
+        let id = sent(&hear(&mut talk, &at_limit()))[0]["id"]
+            .as_u64()
+            .unwrap();
+        let how = TurnEnd::Limited {
+            resets_at,
+            text: "Used up".into(),
+        };
+        let output = hear(&mut talk, &answer(id, all));
+        assert_eq!(output.events[1..], ended(how, Some("u1")));
+    }
 
     // What is said meanwhile comes after it.
     let (mut talk, id) = asks();

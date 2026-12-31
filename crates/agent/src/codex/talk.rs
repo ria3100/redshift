@@ -27,8 +27,8 @@ use crate::health::{capitalized, numbers};
 use crate::places::Places;
 use crate::quota;
 use crate::{
-    Answer, Approval, Choice, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch,
-    Model, Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
+    Answer, Approval, Choice, Connection, Context, Effort, Event, Host, Image, Inquiry, Last,
+    Launch, Model, Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
 };
 
 const METHOD_NOT_FOUND: i32 = -32601;
@@ -141,8 +141,10 @@ pub(super) struct Talk {
     count: Count,
     /// As last told.
     allowance: Option<Usage>,
-    /// When the limit that was told in this turn is over.
+    /// When the limit for all models that was told in this turn is over.
     reset: Option<i64>,
+    /// As that, of one for some models. Which ones is not told.
+    other_reset: Option<i64>,
     /// Why the turn failed at a limit, while Codex is asked when that is over.
     limited: Option<String>,
     /// Edits in the session's folder are allowed for the session.
@@ -191,6 +193,7 @@ impl Talk {
             count: Count::default(),
             allowance: None,
             reset: None,
+            other_reset: None,
             limited: None,
             edits: false,
         }
@@ -408,15 +411,15 @@ impl Talk {
             self.breaks(Trouble::Refused("no thread".to_owned()), output);
             return;
         };
-        // A copy is recorded at once.
-        self.recorded = self.resumes().is_some() || self.cut().is_some();
+        // The same goes for a copy: until a turn begins, it is still known where it is cut.
+        self.recorded = self.resumes().is_some();
         self.thread = Some(id.to_owned());
         self.stage = Stage::Open;
         if self.recorded {
             output.events.push(Event::Ready {
                 conversation: self.thread.clone(),
             });
-        } else {
+        } else if self.cut().is_none() {
             self.count.begins_at_nothing();
         }
         self.model = result["model"].as_str().map(str::to_owned);
@@ -475,6 +478,7 @@ impl Talk {
         }
         self.turn = Some(turn.to_owned());
         self.reset = None;
+        self.other_reset = None;
         self.forget(|sent| matches!(sent, Sent::Begin));
         if !std::mem::replace(&mut self.recorded, true) {
             output.events.push(Event::Ready {
@@ -553,7 +557,7 @@ impl Talk {
         let Some(text) = self.limited.take() else {
             return;
         };
-        let how = match self.reset {
+        let how = match self.reset.or(self.other_reset) {
             _ if self.stopping => TurnEnd::Interrupted,
             Some(resets_at) => TurnEnd::Limited { resets_at, text },
             None => TurnEnd::Failed(text),
@@ -564,7 +568,12 @@ impl Talk {
 
     /// The same is told again with each answer of the model, and may be old by then.
     fn allowance_told(&mut self, limits: &Value, output: &mut Output) {
-        self.reset = quota::codex_reset(limits);
+        let reset = quota::codex_reset(limits);
+        if quota::is_codex_main(limits) {
+            self.reset = reset;
+        } else {
+            self.other_reset = reset;
+        }
         let usage = quota::codex(limits);
         if usage.is_some() && usage != self.allowance {
             self.allowance.clone_from(&usage);
@@ -581,11 +590,13 @@ impl Talk {
         if self.rerouted.take().is_some() {
             output.events.extend(self.model.clone().map(Event::Using));
         }
-        // Without a turn the one before is still the last.
-        if let Some(last) = last {
-            self.ended = Some(last.to_owned());
-        }
-        let last = self.ended.clone();
+        let last = match last {
+            Some(turn) => {
+                self.ended = Some(turn.to_owned());
+                Last::At(turn.to_owned())
+            }
+            None => Last::AsBefore,
+        };
         // What was not answered to the end is not counted.
         let spent = self.count.turn_ended().filter(|_| how == TurnEnd::Done);
         output

@@ -552,7 +552,7 @@ impl Claude {
         {
             self.assistant(&refusal, output);
         }
-        let last = self.last.take();
+        let last = self.last.take().into();
         let spent = Event::Spent(self.count.result(message, subagents));
         output
             .events
@@ -1159,6 +1159,7 @@ mod tests {
 
     use super::*;
     use crate::Answered;
+    use crate::Last;
     use crate::health::tests::{answering, program};
     use redshift_core::timeline::ToolKind;
 
@@ -1183,7 +1184,10 @@ mod tests {
     }
 
     fn ended(how: TurnEnd) -> Event {
-        Event::TurnEnded { how, last: None }
+        Event::TurnEnded {
+            how,
+            last: Last::Unknown,
+        }
     }
 
     fn approval_line() -> String {
@@ -1426,7 +1430,7 @@ mod tests {
                 resets_at: 100,
                 text: text.clone(),
             },
-            last: Some("u".into()),
+            last: Last::At("u".into()),
         };
         let lines = limit_lines(&rejected, "rate_limit");
         assert_eq!(hear(&mut claude, &lines), std::slice::from_ref(&limited));
@@ -1440,7 +1444,7 @@ mod tests {
             Event::TextEnd,
             Event::TurnEnded {
                 how: TurnEnd::Failed(text),
-                last: Some("u".into()),
+                last: Last::At("u".into()),
             },
         ];
         for (info, error) in [
@@ -1632,8 +1636,8 @@ mod tests {
             Some(Event::TurnEnded { last, .. }) => last,
             other => panic!("the end of a turn: {other:?}"),
         };
-        assert_eq!(last().as_deref(), Some("b"));
-        assert_eq!(last(), None, "a turn without a message");
+        assert_eq!(last(), Last::At("b".into()));
+        assert_eq!(last(), Last::Unknown, "a turn without a message");
     }
 
     fn bot(instructions: &str, memory: &str) -> BotLaunch {
@@ -2001,7 +2005,7 @@ mod tests {
     const OF_TASK: Option<&str> = Some("task-notification");
     const DONE: Event = Event::TurnEnded {
         how: TurnEnd::Done,
-        last: None,
+        last: Last::Unknown,
     };
 
     fn asked() -> Claude {

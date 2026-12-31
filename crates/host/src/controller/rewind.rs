@@ -621,8 +621,10 @@ pub(super) fn sent_files<'a>(
 
 #[cfg(test)]
 mod tests {
+    use redshift_agent::{Event, Last, TurnEnd};
     use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
+    use redshift_core::rewind::Cut;
 
     use super::super::removal::Removal;
     use super::super::screen::ScreenId;
@@ -676,6 +678,37 @@ mod tests {
         state.lose_talk("a");
         assert!(!state.can_hear("a"));
         assert_eq!(shown(&state), (true, None));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_turn_that_did_not_begin_leaves_where_the_conversation_is_cut() {
+        let (mut state, data) = with_sessions();
+        let cut = |at: &str| {
+            Some(Origin::After(Cut {
+                conversation: "t".into(),
+                at: at.into(),
+            }))
+        };
+        let end = |state: &mut State, last| {
+            state.turn_asked("a");
+            let during = state.workspace.session("a").unwrap();
+            assert_eq!(during.last, None, "not certain, also after a crash");
+            let how = TurnEnd::Failed("no".into());
+            state.happened("a", Event::TurnEnded { how, last });
+            state.workspace.session("a").unwrap().origin()
+        };
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.talk_copied("t".into(), "u1".into());
+        assert_eq!(end(&mut state, Last::AsBefore), cut("u1"));
+        assert_eq!(end(&mut state, Last::At("u2".into())), cut("u2"));
+        assert_eq!(end(&mut state, Last::Unknown), None, "not an older one");
+        assert_eq!(end(&mut state, Last::AsBefore), None, "nor later");
+
+        // Its copy has no turn yet.
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.talk_from(cut("u1").unwrap());
+        assert_eq!(end(&mut state, Last::AsBefore), cut("u1"));
         std::fs::remove_dir_all(data).unwrap();
     }
 
