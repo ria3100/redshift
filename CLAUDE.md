@@ -44,7 +44,7 @@ scripts/update.sh             # puts the last commit of main into /Applications 
 
 - Keep comments few and short. Do not restate what names and code already say. Comment only on what the current code does or why, when that is not obvious from the code.
 - Never record history in comments (what it used to be, what it was changed from, what it was modeled on). That belongs in commit messages.
-- Give every unsafe block a `// SAFETY:` comment stating its preconditions. For Apple APIs whose preconditions are guaranteed by the types alone, add a safe wrapper function to `crates/shell-macos/src/cocoa.rs`, or to `crates/host/src/macos.rs` for what the host needs.
+- Give every unsafe block a `// SAFETY:` comment stating its preconditions. For Apple APIs whose preconditions are guaranteed by the types alone, add a safe wrapper function to `crates/shell-macos/src/cocoa.rs`, or to `crates/os` for what the host needs.
 - To suppress a lint, put `#[expect(clippy::name, reason = "…")]` on the smallest possible scope (do not use `allow`).
 - Inside `define_class!` methods, do not return a bool or an object early.
 - Put values such as sizes, durations and opacities at the top of the module as `const`. Add a doc comment only when the name is not self-explanatory.
