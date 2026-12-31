@@ -25,6 +25,7 @@ agent-state-missing = Not found
 agent-state-too-old = Too old: { $needed } or later is needed
 agent-state-signed-out = Sign-in needed
 agent-state-unclear = Could not be checked
+agent-state-no-bots = Cannot work as a bot
 agent-state-named = { $agent }: { $state }
 agent-check-again = Check Again
 agent-check-again-named = Check { $agent } again

@@ -106,6 +106,17 @@ impl Agents {
         self.settings.first_agent(|agent| !self.needs_setup(agent))
     }
 
+    /// The agent of new sessions with a bot: the same, unless it cannot work as one.
+    pub(crate) fn first_bot(&self) -> AgentId {
+        let first = self.first();
+        if can_be_bot(&first) {
+            return first;
+        }
+        let able = || AgentId::KNOWN.into_iter().filter(can_be_bot);
+        let ready = able().find(|agent| !self.needs_setup(agent));
+        ready.or_else(|| able().next()).unwrap_or(first)
+    }
+
     /// What can be chosen for an agent, as far as it is known.
     pub(crate) fn offers_of(&self, id: &AgentId) -> Offers {
         let mut offers = self.offers.get(id).cloned().unwrap_or_default();
@@ -135,6 +146,10 @@ impl Agents {
         let offers = self.offers_of(&id);
         self.settings.defaults(id, modes, &offers)
     }
+}
+
+pub(crate) fn can_be_bot(id: &AgentId) -> bool {
+    agent(id).is_some_and(|agent| agent.abilities().instructions)
 }
 
 /// Nothing was said in the session yet, and nothing brings back a conversation it had.
@@ -241,12 +256,36 @@ impl State {
         report_error("save the settings", saved);
     }
 
-    /// The new agent has its own models and efforts, so those are what its new sessions begin with.
     fn set_agent(&mut self, session: &str, id: AgentId) {
-        let Some(agent) = agent(&id) else { return };
-        if self.agents.needs_setup(&id) {
+        let has_bot = self
+            .workspace
+            .session(session)
+            .is_some_and(Session::has_bot);
+        if self.agents.needs_setup(&id) || (has_bot && !can_be_bot(&id)) {
             return;
         }
+        self.change_agent(session, id);
+    }
+
+    /// A session that got a bot has an agent that can work as one. That is no choice of the user, so
+    /// it does not stay when the session comes up as a new one without the bot.
+    pub(super) fn find_agent_for_bot(&mut self, session: &str) {
+        let entry = self.workspace.session(session);
+        if entry.is_none_or(|entry| !entry.has_bot() || can_be_bot(&entry.agent)) {
+            return;
+        }
+        let id = self.agents.first_bot();
+        self.change_agent(session, id.clone());
+        if let Some(entry) = self.workspace.session_mut(session)
+            && let Some(began) = entry.began_with.as_mut().filter(|_| entry.agent == id)
+        {
+            began.agent = id;
+        }
+    }
+
+    /// The new agent has its own models and efforts, so those are what its new sessions begin with.
+    fn change_agent(&mut self, session: &str, id: AgentId) {
+        let Some(agent) = agent(&id) else { return };
         let Defaults { model, effort, .. } = self.agents.defaults(id.clone());
         let live = self.lives.get(session);
         let Some(entry) = self
@@ -366,7 +405,7 @@ mod tests {
     use redshift_core::agent::{Effort, Model};
     use redshift_core::draft::Waiting;
     use redshift_core::errand::Said;
-    use redshift_core::workspace::{Bot, Place};
+    use redshift_core::workspace::{Bot, Place, Worker};
 
     use super::super::question::answered;
     use super::super::testing::with_sessions;
@@ -596,6 +635,64 @@ mod tests {
         assert_eq!(shown(AgentId::ClaudeCode), (AcceptedWork::Edits, true));
         let folder = (AcceptedWork::EditsInFolder, true);
         assert_eq!(shown(AgentId::Antigravity), folder);
+    }
+
+    #[test]
+    fn a_bot_gets_only_an_agent_that_can_work_as_one() {
+        let _app = App::new();
+        let set = |session: &str, id: AgentId| {
+            let (session, agent) = (session.to_owned(), String::from(id));
+            perform(AT, Action::SetAgent { session, agent });
+        };
+        let begin = |bot: Option<&str>| {
+            let worker = bot.map(|bot| Worker::Bot(bot.into()));
+            on(|state| state.new_session(AT, None, worker, None).unwrap())
+        };
+        let refused = || {
+            let chat = on(|state| state.chat(state.screens.get(AT).unwrap()));
+            let refused = chat.agents.into_iter().filter(|it| it.refusal.is_some());
+            refused.map(|it| it.id).collect::<Vec<_>>()
+        };
+        settle(|settings| settings.agent = Some(AgentId::Codex));
+        let session = begin(None);
+        assert_eq!(of(&session).agent, AgentId::Codex);
+        assert_eq!(refused(), [""; 0], "no bot is there");
+
+        // The session is on the screen, and gets the bot as it is.
+        assert_eq!(begin(Some("checker")), session);
+        assert_eq!(of(&session).agent, AgentId::ClaudeCode);
+        assert_eq!(refused(), [String::from(AgentId::Codex)]);
+        set(&session, AgentId::Codex);
+        assert_eq!(of(&session).agent, AgentId::ClaudeCode, "refused");
+        set(&session, AgentId::Antigravity);
+        assert_eq!(of(&session).agent, AgentId::Antigravity);
+        set(&session, AgentId::ClaudeCode);
+
+        select("a");
+        assert_eq!(begin(None), session, "used again");
+        assert_eq!(of(&session).agent, AgentId::Codex, "the user's choice");
+        select("a");
+        assert_eq!(begin(Some("checker")), session);
+        assert_eq!(of(&session).agent, AgentId::ClaudeCode);
+    }
+
+    #[test]
+    fn a_bot_begins_with_the_first_agent_that_is_ready() {
+        let _app = App::new();
+        let first = || on(|state| state.agents.first_bot());
+        settle(|settings| settings.agent = Some(AgentId::Antigravity));
+        assert_eq!(first(), AgentId::Antigravity);
+        settle(|settings| settings.agent = Some(AgentId::Codex));
+        on(|state| {
+            let known = &mut state.agents.known;
+            known.entry(AgentId::ClaudeCode).or_default().found = Some(Found::Missing);
+        });
+        assert_eq!(first(), AgentId::Antigravity);
+        on(|state| {
+            let known = &mut state.agents.known;
+            known.entry(AgentId::Antigravity).or_default().found = Some(Found::Missing);
+        });
+        assert_eq!(first(), AgentId::ClaudeCode, "it says what it needs");
     }
 
     #[test]

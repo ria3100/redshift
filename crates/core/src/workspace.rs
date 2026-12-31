@@ -511,6 +511,10 @@ impl Session {
         self.given_name = Some(title_of(&words.join(" "))).filter(|name| !name.is_empty());
     }
 
+    pub fn has_bot(&self) -> bool {
+        self.bot.is_some() || self.project_bot.is_some()
+    }
+
     fn set_worker(&mut self, worker: Option<Worker>) {
         (self.bot, self.project_bot) = match worker {
             Some(Worker::Bot(folder)) => (Some(folder), None),

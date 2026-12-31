@@ -35,7 +35,7 @@ use crate::bots::{FOLDER, Found as FoundBot};
 use crate::changes::Changes;
 use crate::checks::{Outcome, one_line};
 use crate::controller::Live;
-use crate::controller::agents::{Agents, Found, can_choose_agent};
+use crate::controller::agents::{Agents, Found, can_be_bot, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
 use crate::controller::delegation::can_have_workers;
 use crate::controller::github::Github;
@@ -174,7 +174,7 @@ pub(crate) fn settings(
     guides: Option<&AgentId>,
 ) -> SettingsSnapshot {
     SettingsSnapshot {
-        agents: agent_items(agents, guides),
+        agents: agent_items(agents, guides, false),
         github: github_item(github),
         default_agent: agents.first().into(),
         default_mode: agent_mode(agents.settings.mode.unwrap_or_default()),
@@ -274,8 +274,9 @@ fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<ModelItem> 
 }
 
 /// The agents that this version works with. With one that can be used there is nothing to do, so
-/// steps show by themselves only if all need some, or for the agent in `guides`.
-fn agent_items(agents: &Agents, guides: Option<&AgentId>) -> Vec<ProgramItem> {
+/// steps show by themselves only if all need some, or for the agent in `guides`. With `for_bot`, they
+/// are to work as one.
+fn agent_items(agents: &Agents, guides: Option<&AgentId>, for_bot: bool) -> Vec<ProgramItem> {
     let all_need_setup = AgentId::KNOWN.iter().all(|id| agents.needs_setup(id));
     let known = AgentId::KNOWN.into_iter();
     known
@@ -285,6 +286,7 @@ fn agent_items(agents: &Agents, guides: Option<&AgentId>) -> Vec<ProgramItem> {
             let (name, guide) = (agent.name(), agent.guide());
             Some(ProgramItem {
                 shows_steps: all_need_setup || guides == Some(&id),
+                refusal: (for_bot && !can_be_bot(&id)).then(|| tr!("agent-state-no-bots")),
                 ..program_item(id.clone().into(), name, guide, found, is_checked)
             })
         })
@@ -322,6 +324,7 @@ fn program_item(
         name: name.to_owned(),
         state,
         needs_setup: found.is_some_and(Found::needs_setup),
+        refusal: None,
         version: match found {
             Some(Found::There(health)) => health.version.as_deref(),
             _ => None,
@@ -399,7 +402,7 @@ pub(crate) fn chat(
     ChatSnapshot {
         departure: None,
         has_projects: !workspace.projects.is_empty(),
-        agents: agent_items(agents, None),
+        agents: agent_items(agents, None, session.is_some_and(Session::has_bot)),
         session: session.and_then(|session| {
             let mut header = header(workspace, session, branches, bots, agents, live)?;
             let view = watching.views.get(&session.id);

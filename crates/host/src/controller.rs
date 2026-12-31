@@ -77,7 +77,7 @@ use redshift_core::workspace::{
 use redshift_git::{Destination, Known};
 use redshift_os::{after, on_main};
 
-use self::agents::Agents;
+use self::agents::{Agents, can_be_bot};
 use self::awake::Awake;
 use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
@@ -1346,12 +1346,19 @@ impl State {
                 Reuse::AsItIs
             }
         };
+        let has_bot = worker.is_some();
         let of_agent = |agent: Option<&AgentId>| {
-            agents.defaults(agent.cloned().unwrap_or_else(|| agents.first()))
+            let chosen = agent.filter(|agent| !has_bot || can_be_bot(agent)).cloned();
+            agents.defaults(match chosen {
+                Some(agent) => agent,
+                None if has_bot => agents.first_bot(),
+                None => agents.first(),
+            })
         };
         let new = self
             .workspace
             .new_session(&project, worker, place, of_agent, reuse, now())?;
+        self.find_agent_for_bot(&new);
         // The commands offered may be those of another agent.
         self.screens.offer_nothing(&new);
         self.select(at, &new);

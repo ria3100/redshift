@@ -27,7 +27,7 @@ use redshift_core::workspace::{
 };
 use redshift_os::{after, on_main, time_offset, time_offset_in, time_zone};
 
-use super::agents::Found as FoundAgent;
+use super::agents::{Found as FoundAgent, can_be_bot};
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
 use super::clearing::{count_there, make_room_soon};
 use super::looking::Group;
@@ -600,14 +600,19 @@ impl State {
         }
     }
 
-    /// What the user has to do before the agent can be used.
+    /// Why the agent cannot work as the bot of a schedule: it never can, or the user has to do
+    /// something first.
     fn agent_problem(&self, id: &AgentId) -> Option<String> {
         let agent = agent_name(id);
-        let state = match self.agents.found(id).map(FoundAgent::standing)? {
-            None => tr!("agent-state-missing"),
-            Some(Standing::SignedOut) => tr!("agent-state-signed-out"),
-            Some(Standing::TooOld { needed }) => tr!("agent-state-too-old", needed = needed),
-            Some(Standing::Usable | Standing::Unclear) => return None,
+        let state = if can_be_bot(id) {
+            match self.agents.found(id).map(FoundAgent::standing)? {
+                None => tr!("agent-state-missing"),
+                Some(Standing::SignedOut) => tr!("agent-state-signed-out"),
+                Some(Standing::TooOld { needed }) => tr!("agent-state-too-old", needed = needed),
+                Some(Standing::Usable | Standing::Unclear) => return None,
+            }
+        } else {
+            tr!("agent-state-no-bots")
         };
         Some(tr!("agent-state-named", agent = agent, state = state))
     }
@@ -980,6 +985,9 @@ impl State {
         if mode == Mode::Full {
             return Err(tr!("schedules-no-full"));
         }
+        if !can_be_bot(&agent) {
+            return Err(tr!("agent-no-bots", agent = known.name()));
+        }
         if !known.abilities().modes.contains(&mode) {
             return Err(tr!("schedules-incomplete"));
         }
@@ -1195,7 +1203,7 @@ impl State {
             bot: only.map(|(_, bot)| bot.clone()),
             projects: self.schedule_projects(),
             agents: self.schedule_agents(),
-            default_agent: self.agents.first().into(),
+            default_agent: self.agents.first_bot().into(),
             refused: sheet.refused.clone(),
         })
     }
@@ -1414,7 +1422,7 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
     use super::*;
-    use redshift_protocol::contract::Departure;
+    use redshift_protocol::contract::{AgentMode, Departure};
     use redshift_protocol::message::Sight;
     use redshift_protocol::message::Wish;
 
@@ -1541,6 +1549,40 @@ mod tests {
                 assert_eq!(session.title, title);
             });
         }
+    }
+
+    #[test]
+    fn an_agent_that_cannot_be_a_bot_gets_no_schedule() {
+        let app = App::new();
+        on(|state| {
+            state.agents.settings.agent = Some(AgentId::Codex);
+            assert_eq!(state.agents.first_bot(), AgentId::ClaudeCode);
+            let agents = state.schedule_agents().into_iter();
+            let barred: Vec<_> = agents.filter(|it| it.problem.is_some()).collect();
+            let [codex] = &*barred else {
+                panic!("{barred:?}");
+            };
+            assert_eq!(codex.id, String::from(AgentId::Codex));
+
+            let plan = state.scheduling.kept.get(&app.schedule).unwrap();
+            let mut draft = ScheduleDraft {
+                id: "d".into(),
+                schedule: Some(app.schedule.clone()),
+                bot: "checker".into(),
+                is_of_project: false,
+                project: plan.plan.project.clone(),
+                instruction: "Look".into(),
+                trigger: ScheduleTrigger::Hourly { minute: 0 },
+                agent: codex.id.clone(),
+                model: None,
+                effort: None,
+                mode: AgentMode::Ask,
+            };
+            let refused = tr!("agent-no-bots", agent = "Codex");
+            assert_eq!(state.keep_schedule(&draft).unwrap_err(), refused);
+            draft.agent = AgentId::ClaudeCode.into();
+            assert!(state.keep_schedule(&draft).is_ok());
+        });
     }
 
     #[test]

@@ -241,6 +241,7 @@ nonisolated public struct ProgramItem: Codable, Hashable, Sendable {
     public var name: String
     public var state: ProgramState
     public var needsSetup: Bool
+    public var refusal: String?
     public var version: String?
     public var needed: String?
     public var isChecked: Bool
@@ -248,11 +249,12 @@ nonisolated public struct ProgramItem: Codable, Hashable, Sendable {
     public var showsSteps: Bool
     public var page: String
 
-    public init(id: String, name: String, state: ProgramState, needsSetup: Bool, version: String?, needed: String?, isChecked: Bool, steps: [SetupStep], showsSteps: Bool, page: String) {
+    public init(id: String, name: String, state: ProgramState, needsSetup: Bool, refusal: String?, version: String?, needed: String?, isChecked: Bool, steps: [SetupStep], showsSteps: Bool, page: String) {
         self.id = id
         self.name = name
         self.state = state
         self.needsSetup = needsSetup
+        self.refusal = refusal
         self.version = version
         self.needed = needed
         self.isChecked = isChecked

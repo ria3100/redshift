@@ -1513,6 +1513,7 @@
         "needed": "text?",
         "needsSetup": "bool",
         "page": "text",
+        "refusal": "text?",
         "showsSteps": "bool",
         "state": "ProgramState",
         "steps": "[SetupStep]",

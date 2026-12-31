@@ -12,7 +12,15 @@ use redshift_core::text::plain_output;
 use redshift_core::timeline::ToolKind;
 use serde_json::Value;
 
+use super::shell::without_shell;
 use crate::patch::{hunks, unified};
+
+/// What the tools are called that Codex has no name for in its items: as Claude Code calls its own.
+const COMMAND: &str = "Bash";
+const EDIT: &str = "Edit";
+const READ: &str = "Read";
+const WEB_SEARCH: &str = "WebSearch";
+const AGENT: &str = "Agent";
 
 /// A `ThreadItem`.
 pub(super) struct Item<'a>(pub(super) &'a Value);
@@ -35,19 +43,18 @@ impl<'a> Item<'a> {
 
     /// `None` if it is no call of a tool.
     pub(super) fn call(&self) -> Option<Shown> {
-        let name = self.kind();
-        let (name, kind, detail) = match name {
+        let (name, kind, detail) = match self.kind() {
             "commandExecution" => {
                 let command = without_shell(self.text("command"));
-                (name.to_owned(), ToolKind::Command, command.to_owned())
+                (COMMAND.to_owned(), ToolKind::Command, command)
             }
             "fileChange" => {
                 let path = self.paths().first().map(|path| path.to_string_lossy());
                 let path = path.unwrap_or_default().into_owned();
-                (name.to_owned(), ToolKind::Edit, path)
+                (EDIT.to_owned(), ToolKind::Edit, path)
             }
             "mcpToolCall" => {
-                let name = format!("{}.{}", self.text("server"), self.text("tool"));
+                let name = format!("mcp__{}__{}", self.text("server"), self.text("tool"));
                 (name, ToolKind::Other, compact(&self.0["arguments"]))
             }
             "dynamicToolCall" => {
@@ -55,16 +62,19 @@ impl<'a> Item<'a> {
                 (self.text("tool").to_owned(), ToolKind::Other, detail)
             }
             "collabAgentToolCall" => {
-                let detail = self.text("prompt").to_owned();
-                (self.text("tool").to_owned(), ToolKind::Other, detail)
+                let detail = match self.text("prompt") {
+                    "" => self.text("tool"),
+                    prompt => prompt,
+                };
+                (AGENT.to_owned(), ToolKind::Other, detail.to_owned())
             }
             "webSearch" => {
                 let query = self.text("query").to_owned();
-                (name.to_owned(), ToolKind::Search, query)
+                (WEB_SEARCH.to_owned(), ToolKind::Search, query)
             }
             "imageView" => {
                 let path = self.text("path").to_owned();
-                (name.to_owned(), ToolKind::Read, path)
+                (READ.to_owned(), ToolKind::Read, path)
             }
             _ => return None,
         };
@@ -142,22 +152,6 @@ fn changed(change: &Value) -> Vec<PatchHunk> {
     }
 }
 
-/// Codex runs most commands as `/bin/zsh -lc '…'`. Only where nothing in it is written in another
-/// way for the shell, the command itself is returned.
-fn without_shell(command: &str) -> &str {
-    let inner = ["/bin/zsh", "/bin/bash", "/bin/sh"]
-        .iter()
-        .filter_map(|shell| command.strip_prefix(shell))
-        .find_map(|rest| {
-            rest.strip_prefix(" -lc ")
-                .or_else(|| rest.strip_prefix(" -c "))
-        });
-    let inner = inner.and_then(|inner| inner.strip_prefix('\'')?.strip_suffix('\''));
-    inner
-        .filter(|inner| !inner.contains('\''))
-        .unwrap_or(command)
-}
-
 fn compact(value: &Value) -> String {
     if value.is_null() {
         String::new()
@@ -180,9 +174,9 @@ pub(super) fn command(params: &Value, folder: &Path) -> Option<(Shown, String)> 
     let (shown, mut text) = if network.is_null() {
         let command = command?;
         let shown = Shown {
-            name: "commandExecution".to_owned(),
+            name: COMMAND.to_owned(),
             kind: ToolKind::Command,
-            detail: without_shell(command).to_owned(),
+            detail: without_shell(command),
         };
         (shown, command.to_owned())
     } else {

@@ -21,6 +21,11 @@ extension ProgramItem {
         }
     }
 
+    /// Why it cannot be chosen, or used if it was.
+    var problem: String? {
+        refusal ?? (needsSetup ? stateText : nil)
+    }
+
     fileprivate var symbol: String {
         switch state {
         case .unknown: "ellipsis.circle"

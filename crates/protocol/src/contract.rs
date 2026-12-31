@@ -172,6 +172,8 @@ redshift_shape::contract! {
         state: ProgramState,
         /// It cannot be used before the user did something.
         needs_setup: bool,
+        /// Why it cannot be chosen for this session, whether it can be used or not.
+        refusal: Option<String>,
         version: Option<String>,
         /// The oldest version that can be used, if this one is older.
         needed: Option<String>,
@@ -584,7 +586,7 @@ redshift_shape::contract! {
     struct ScheduleAgent {
         id: String,
         name: String,
-        /// What it needs before it can be used.
+        /// Why it cannot be chosen: it cannot work as a bot, or needs something first.
         problem: Option<String>,
         models: Vec<ModelItem>,
         efforts: Vec<ScheduleEfforts>,

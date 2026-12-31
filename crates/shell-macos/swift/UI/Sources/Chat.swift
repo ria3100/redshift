@@ -1820,27 +1820,32 @@ private struct Composer: View {
     private var agentMenu: some View {
         let current = model.snapshot.agents.first { $0.id == session.agentId }
         let needsSetup = current?.needsSetup ?? false
+        let problem = current?.problem
         return Menu {
             Section(L10n.agentTitle) {
                 ForEach(model.snapshot.agents, id: \.id) { agent in
                     Toggle(isOn: Binding(get: { agent.id == session.agentId }, set: { _ in rust.send(.setAgent(session: session.id, agent: agent.id)) })) {
                         Text(agent.name)
-                        if agent.state != .usable { Text(agent.stateText) }
+                        if let refusal = agent.refusal {
+                            Text(refusal)
+                        } else if agent.state != .usable {
+                            Text(agent.stateText)
+                        }
                     }
-                    .disabled(agent.needsSetup)
+                    .disabled(agent.problem != nil)
                 }
             }
             Divider()
             Button(L10n.agentSettings) { rust.send(.openSettings(agent: needsSetup ? session.agentId : nil)) }
         } label: {
-            Label(session.agent, systemImage: needsSetup ? "exclamationmark.triangle" : "sparkle")
-                .foregroundStyle(needsSetup ? ColorRole.warning : ColorRole.secondaryText)
+            Label(session.agent, systemImage: problem == nil ? "sparkle" : "exclamationmark.triangle")
+                .foregroundStyle(problem != nil ? ColorRole.warning : ColorRole.secondaryText)
         }
         .menuStyle(.bare())
         .fixedSize()
-        .help(needsSetup ? L10n.agentStateNamed(agent: session.agent, state: current?.stateText ?? "") : L10n.agentTitle)
+        .help(problem.map { L10n.agentStateNamed(agent: session.agent, state: $0) } ?? L10n.agentTitle)
         .accessibilityLabel(L10n.agentTitle)
-        .accessibilityValue(needsSetup ? L10n.agentStateNamed(agent: session.agent, state: current?.stateText ?? "") : session.agent)
+        .accessibilityValue(problem.map { L10n.agentStateNamed(agent: session.agent, state: $0) } ?? session.agent)
     }
 
     private var modelMenu: some View {

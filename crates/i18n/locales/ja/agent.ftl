@@ -25,6 +25,7 @@ agent-state-missing = 見つかりません
 agent-state-too-old = 古い（{ $needed } 以降が必要）
 agent-state-signed-out = ログインが必要
 agent-state-unclear = 確認できません
+agent-state-no-bots = Bot として動かせません
 agent-state-named = { $agent }: { $state }
 agent-check-again = もう一度調べる
 agent-check-again-named = { $agent } をもう一度調べる

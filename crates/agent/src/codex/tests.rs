@@ -438,7 +438,7 @@ fn text_and_tools_are_told_in_their_order() {
     });
     let started = Event::ToolStarted {
         id: "i".into(),
-        name: "commandExecution".into(),
+        name: "Bash".into(),
         kind: ToolKind::Command,
         detail: "ls -a".into(),
     };
@@ -470,6 +470,37 @@ fn text_and_tools_are_told_in_their_order() {
     );
     let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
     assert_eq!(output.events, ended(TurnEnd::Done, Some("u1")));
+}
+
+#[test]
+fn a_tool_is_called_what_other_agents_call_it() {
+    let shown = |tool: &Value| {
+        let mut talk = working(Mode::Ask);
+        let mut events = hear(&mut talk, &item("started", "t", tool)).events;
+        match events.pop() {
+            Some(Event::ToolStarted {
+                name, kind, detail, ..
+            }) => Some((name, kind, detail)),
+            _ => None,
+        }
+    };
+    let call = |name: &str, kind, detail: &str| Some((name.to_owned(), kind, detail.to_owned()));
+    let search = json!({ "type": "webSearch", "id": "i", "query": "q" });
+    assert_eq!(shown(&search), call("WebSearch", ToolKind::Search, "q"));
+    let image = json!({ "type": "imageView", "id": "i", "path": "/w/a.png" });
+    assert_eq!(shown(&image), call("Read", ToolKind::Read, "/w/a.png"));
+    let edit = json!({ "type": "fileChange", "id": "i", "changes": [{ "path": "/w/a" }] });
+    assert_eq!(shown(&edit), call("Edit", ToolKind::Edit, "/w/a"));
+    let server = json!({
+        "type": "mcpToolCall", "id": "i", "server": "s", "tool": "t", "arguments": { "a": 1 },
+    });
+    let expected = call("mcp__s__t", ToolKind::Other, "{\"a\":1}");
+    assert_eq!(shown(&server), expected);
+    let mut agent = json!({ "type": "collabAgentToolCall", "id": "i", "tool": "wait" });
+    assert_eq!(shown(&agent), call("Agent", ToolKind::Other, "wait"));
+    agent["prompt"] = json!("Look");
+    assert_eq!(shown(&agent), call("Agent", ToolKind::Other, "Look"));
+    assert_eq!(shown(&json!({ "type": "later", "id": "i" })), None);
 }
 
 /// `FileChangeThreadItem`

@@ -6,6 +6,7 @@
 //! output, a message a line.
 
 mod item;
+mod shell;
 mod talk;
 
 use redshift_core::rewind::Cut;
