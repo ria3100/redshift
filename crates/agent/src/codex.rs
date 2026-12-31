@@ -14,7 +14,7 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use self::talk::Talk;
-use crate::health::{offered, version};
+use crate::health::{offered, tried, version};
 use crate::{
     Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers,
     Program, Standing, Start, Trouble,
@@ -42,7 +42,7 @@ impl Agent for Codex {
 
     fn abilities(&self) -> Abilities {
         Abilities {
-            starts_over: false,
+            starts_over: true,
             steering: true,
             denial: Denial::GoesOn,
             images: true,
@@ -119,12 +119,12 @@ impl Agent for Codex {
         None
     }
 
-    fn trial(&self, _cut: &Cut, _host: &Host) -> Option<Start> {
-        None
+    fn trial(&self, cut: &Cut, host: &Host) -> Option<Start> {
+        Some(start(Talk::try_cut(cut, host)))
     }
 
-    fn can_cut(&self, _heard: &[Event]) -> Result<Option<String>, Trouble> {
-        Ok(None)
+    fn can_cut(&self, heard: &[Event]) -> Result<Option<String>, Trouble> {
+        tried(heard)
     }
 }
 

@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use redshift_core::rewind::Cut;
 use redshift_core::timeline::ToolKind;
 use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
@@ -41,6 +42,8 @@ enum Purpose {
     Talk(Box<Conversation>),
     /// Only to find out whether it can be used, and what it offers.
     Look(Vec<Listed>),
+    /// Only to find out whether a conversation can be cut there. It leaves nothing behind.
+    Try(Cut, Host),
 }
 
 struct Conversation {
@@ -142,6 +145,10 @@ impl Talk {
 
     pub(super) fn look() -> Self {
         Self::with(Purpose::Look(Vec::new()))
+    }
+
+    pub(super) fn try_cut(cut: &Cut, host: &Host) -> Self {
+        Self::with(Purpose::Try(cut.clone(), host.clone()))
     }
 
     fn with(purpose: Purpose) -> Self {
@@ -262,7 +269,7 @@ impl Talk {
             return;
         }
         match &self.purpose {
-            Purpose::Talk(_) => self.open(output),
+            Purpose::Talk(_) | Purpose::Try(..) => self.open(output),
             Purpose::Look(_) if needs_account.is_none() => self.breaks(Trouble::NoAnswer, output),
             Purpose::Look(_) => self.list(None, output),
         }
@@ -299,22 +306,32 @@ impl Talk {
     }
 
     fn open(&mut self, output: &mut Output) {
-        let Purpose::Talk(talk) = &self.purpose else {
-            return;
+        let (host, mode, model) = match &self.purpose {
+            Purpose::Talk(talk) => (&talk.host, talk.launch.mode, talk.launch.model.as_ref()),
+            Purpose::Try(_, host) => (host, Mode::Ask, None),
+            Purpose::Look(_) => return,
         };
-        let mode = talk.launch.mode;
         let rules = rules(mode);
         let mut params = json!({
-            "cwd": talk.host.folder,
+            "cwd": host.folder,
             "approvalPolicy": rules.approval,
             "approvalsReviewer": rules.reviewer,
             "sandbox": rules.opening,
         });
-        if let Some(model) = &talk.launch.model {
+        if let Some(model) = model {
             params["model"] = json!(model);
         }
-        let method = if talk.launch.resume {
-            params["threadId"] = json!(talk.launch.conversation);
+        let method = if let Some(cut) = self.cut() {
+            params["threadId"] = json!(cut.conversation);
+            // It is the last one of the copy.
+            params["lastTurnId"] = json!(cut.at);
+            params["excludeTurns"] = json!(true);
+            if matches!(self.purpose, Purpose::Try(..)) {
+                params["ephemeral"] = json!(true);
+            }
+            "thread/fork"
+        } else if let Some(conversation) = self.resumes() {
+            params["threadId"] = json!(conversation);
             params["excludeTurns"] = json!(true);
             "thread/resume"
         } else {
@@ -323,10 +340,28 @@ impl Talk {
         self.request(Sent::Open(mode), method, &params, output);
     }
 
+    /// Where the conversation begins as a copy of another one.
+    fn cut(&self) -> Option<&Cut> {
+        match &self.purpose {
+            Purpose::Talk(talk) => talk.launch.cut.as_ref().filter(|_| !talk.launch.resume),
+            Purpose::Try(cut, _) => Some(cut),
+            Purpose::Look(_) => None,
+        }
+    }
+
+    fn resumes(&self) -> Option<&str> {
+        match &self.purpose {
+            Purpose::Talk(talk) if talk.launch.resume => talk.launch.conversation.as_deref(),
+            _ => None,
+        }
+    }
+
     fn opened(&mut self, result: &Value, mode: Mode, output: &mut Output) {
-        let Purpose::Talk(talk) = &self.purpose else {
+        if matches!(self.purpose, Purpose::Try(..)) {
+            self.is_over();
+            output.events.push(Event::Ready { conversation: None });
             return;
-        };
+        }
         if let Some(problem) = other_rules(result, mode) {
             self.breaks(Trouble::Refused(problem), output);
             return;
@@ -335,7 +370,8 @@ impl Talk {
             self.breaks(Trouble::Refused("no thread".to_owned()), output);
             return;
         };
-        self.recorded = talk.launch.resume;
+        // A copy is recorded at once.
+        self.recorded = self.resumes().is_some() || self.cut().is_some();
         self.thread = Some(id.to_owned());
         self.stage = Stage::Open;
         if self.recorded {
@@ -429,7 +465,7 @@ impl Talk {
             status => {
                 let model = match &self.purpose {
                     Purpose::Talk(talk) => talk.launch.model.clone(),
-                    Purpose::Look(_) => None,
+                    Purpose::Look(_) | Purpose::Try(..) => None,
                 };
                 let trouble = match (error["codexErrorInfo"].as_str(), model) {
                     (Some("unauthorized"), _) => Some(Trouble::SignedOut),
@@ -463,8 +499,11 @@ impl Talk {
         if self.rerouted.take().is_some() {
             output.events.extend(self.model.clone().map(Event::Using));
         }
-        let last = last.map(str::to_owned);
-        self.ended.clone_from(&last);
+        // Without a turn the one before is still the last.
+        if let Some(last) = last {
+            self.ended = Some(last.to_owned());
+        }
+        let last = self.ended.clone();
         output
             .events
             .extend([Event::Spent(None), Event::TurnEnded { how, last }]);

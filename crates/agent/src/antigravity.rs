@@ -24,7 +24,7 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use crate::acp::{Acp, Call, Dialect};
-use crate::health::{listed, numbers, version};
+use crate::health::{listed, numbers, tried, version};
 use crate::quota;
 use crate::{
     Abilities, Accepts, Agent, Ask, Denial, Event, Gate, Guide, Health, Host, Launch, Model,
@@ -172,15 +172,7 @@ impl Agent for Antigravity {
     }
 
     fn can_cut(&self, heard: &[Event]) -> Result<Option<String>, Trouble> {
-        let mut trouble = Trouble::NoAnswer;
-        for event in heard {
-            match event {
-                Event::Ready { conversation } => return Ok(conversation.clone()),
-                Event::Broken(reason) => trouble = reason.clone(),
-                _ => {}
-            }
-        }
-        Err(trouble)
+        tried(heard)
     }
 }
 

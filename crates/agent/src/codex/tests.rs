@@ -70,7 +70,7 @@ fn plus() -> Value {
     account(&json!({ "type": "chatgpt", "email": "someone@example.com", "planType": "plus" }))
 }
 
-/// `ThreadStartResponse` and `ThreadResumeResponse`, as far as they are read.
+/// `ThreadStartResponse`, `ThreadResumeResponse` and `ThreadForkResponse`, as far as they are read.
 fn thread(params: &Value) -> Value {
     json!({
         "thread": { "id": "t" }, "model": "gpt-6.1-sol", "modelProvider": "openai", "cwd": "/w",
@@ -93,7 +93,7 @@ fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
         let result = match request["method"].as_str().unwrap() {
             "initialize" => hello("0.180.0"),
             "account/read" => plus(),
-            "thread/start" | "thread/resume" => thread(&request["params"]),
+            "thread/start" | "thread/resume" | "thread/fork" => thread(&request["params"]),
             _ => continue,
         };
         let output = hear(talk, &json!({ "id": request["id"], "result": result }));
@@ -380,6 +380,106 @@ fn a_conversation_goes_on_after_a_restart() {
     assert_eq!(gone, [Event::Broken(Trouble::NoConversation)]);
     let other = fails("disk full");
     assert_eq!(other, [Event::Broken(Trouble::Refused("disk full".into()))]);
+}
+
+fn cut() -> Cut {
+    Cut {
+        conversation: "old".into(),
+        at: "u7".into(),
+    }
+}
+
+#[test]
+fn a_conversation_that_starts_over_is_a_copy_up_to_a_turn() {
+    let again = Launch {
+        cut: Some(cut()),
+        ..launch(Mode::Auto)
+    };
+    let mut talk = Talk::new(&again, &host());
+    let (all, events) = open(&mut talk);
+    // `ThreadForkParams`
+    let request = all.last().unwrap();
+    assert_eq!(request["method"], "thread/fork");
+    let expected = json!({
+        "threadId": "old", "lastTurnId": "u7", "excludeTurns": true, "cwd": "/w",
+        "model": "gpt-6.1-sol", "approvalPolicy": "on-request",
+        "approvalsReviewer": "auto_review", "sandbox": "read-only",
+    });
+    assert_eq!(request["params"], expected);
+    // It has a record already.
+    assert!(matches!(&events[0], Event::Ready { conversation: Some(id) } if id == "t"));
+    let first = &sent(&talk.prompt(None, "Go", &[]))[0];
+    assert_eq!(first["method"], "turn/start");
+    assert_eq!(first["params"]["threadId"], "t");
+    assert_eq!(hear(&mut talk, &begun("u8")).events, [Event::TurnStarted]);
+
+    // Once it is known the copy itself goes on.
+    let resumed = Launch {
+        conversation: Some("t".into()),
+        resume: true,
+        ..again
+    };
+    let (all, _) = open(&mut Talk::new(&resumed, &host()));
+    assert_eq!(all.last().unwrap()["method"], "thread/resume");
+}
+
+#[test]
+fn a_cut_is_tried_first_and_leaves_nothing() {
+    let tried = |answers: &[Value]| {
+        let mut talk = Codex.trial(&cut(), &host()).unwrap().connection;
+        let mut all = talk.start();
+        for (id, answer) in (1..).zip(answers) {
+            let mut answer = answer.clone();
+            answer["id"] = json!(id);
+            let output = talk.handle(&answer.to_string());
+            all.events.extend(output.events);
+            all.send.extend(output.send);
+        }
+        let waits = talk.awaits().is_some();
+        (Codex.can_cut(&all.events), sent(&all), waits)
+    };
+    let greeting = json!({ "result": hello("0.180.0") });
+    let known = json!({ "result": plus() });
+    let copied = json!({ "result": { "thread": { "id": "t", "ephemeral": true } } });
+    let (outcome, all, waits) = tried(&[greeting.clone(), known.clone(), copied]);
+    assert_eq!(outcome, Ok(None), "the copy is made later");
+    assert!(!waits, "so that the program ends");
+    let request = all.last().unwrap();
+    assert_eq!(request["method"], "thread/fork", "and no turn begins");
+    let params = &request["params"];
+    assert_eq!(
+        (
+            &params["ephemeral"],
+            &params["excludeTurns"],
+            &params["sandbox"]
+        ),
+        (&json!(true), &json!(true), &json!("read-only"))
+    );
+    assert_eq!(
+        (&params["threadId"], &params["lastTurnId"]),
+        (&json!("old"), &json!("u7"))
+    );
+
+    let gone = json!({ "error": { "code": -32600, "message": "turn not found" } });
+    let refused = Err(Trouble::Refused("turn not found".into()));
+    assert_eq!(tried(&[greeting.clone(), known.clone(), gone]).0, refused);
+    let (outcome, _, waits) = tried(&[greeting.clone(), known]);
+    assert_eq!((outcome, waits), (Err(Trouble::NoAnswer), true));
+    let signed_out = json!({ "result": account(&Value::Null) });
+    let old = json!({ "result": json!({ "userAgent": "redshift/0.155.9 x" }) });
+    assert!(matches!(tried(&[old]).0, Err(Trouble::TooOld { .. })));
+    assert_eq!(tried(&[greeting, signed_out]).0, Err(Trouble::SignedOut));
+}
+
+#[test]
+fn a_turn_that_does_not_begin_leaves_the_last_one_as_it_was() {
+    let mut talk = working(Mode::Ask);
+    hear(&mut talk, &over("u1", "completed", &Value::Null));
+    let request = &sent(&talk.prompt(None, "More", &[]))[0];
+    let error = json!({ "code": -32600, "message": "no" });
+    let output = hear(&mut talk, &json!({ "id": request["id"], "error": error }));
+    let failed = TurnEnd::Failed("no".into());
+    assert_eq!(output.events, ended(failed, Some("u1")));
 }
 
 #[test]

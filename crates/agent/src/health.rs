@@ -7,7 +7,7 @@
 
 use redshift_core::agent::{Effort, Model, Offers};
 
-use crate::{Event, Start};
+use crate::{Event, Start, Trouble};
 
 /// How an agent's program answered a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -95,6 +95,20 @@ pub(crate) fn offered(heard: &[Event]) -> Option<Offers> {
         }
     }
     (!offers.models.is_empty()).then_some(offers)
+}
+
+/// What a connection told that only tried to cut a conversation, as [`crate::Agent::can_cut`]
+/// returns it.
+pub(crate) fn tried(heard: &[Event]) -> Result<Option<String>, Trouble> {
+    let mut trouble = Trouble::NoAnswer;
+    for event in heard {
+        match event {
+            Event::Ready { conversation } => return Ok(conversation.clone()),
+            Event::Broken(reason) => trouble = reason.clone(),
+            _ => {}
+        }
+    }
+    Err(trouble)
 }
 
 /// The name of an effort that has only an ID.
