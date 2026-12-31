@@ -56,7 +56,7 @@ fn postpones(mtm: MainThreadMarker, install: &DynBlock<dyn Fn()>) -> bool {
         if let Some(stays) = stays(&work) {
             tell(mtm, &tr!("update-stays-title"), &stays);
         }
-        app::agree_to_quit();
+        app::agree_to_update();
         return false;
     }
     let message = format!("{}\n\n{}", lines(&work).join("\n"), tr!("update-quits"));
@@ -65,7 +65,7 @@ fn postpones(mtm: MainThreadMarker, install: &DynBlock<dyn Fn()>) -> bool {
         Choice::Destructive(tr!("update-now")),
     ];
     if choose(mtm, &tr!("update-title"), &message, "", &choices) == 1 {
-        app::agree_to_quit();
+        app::agree_to_update();
         return false;
     }
     WAITING.set(Some(install.copy()));

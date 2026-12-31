@@ -33,13 +33,15 @@ use redshift_host::{serve, tr};
 use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
-use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, lines};
+use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, Use, lines};
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
 use crate::{drafts, front, guard, link, views};
 
 /// Seconds that the host has to end its work. It may have to put files back that it was changing.
 const END_PATIENCE: f64 = 60.0;
+/// Seconds between looks whether the user still is in a dialog.
+const USE_POLL: f64 = 1.0;
 const END_POLL: f64 = 0.01;
 /// That a shared host has to take what the user is writing, before they are asked whether to wait.
 const PART_PATIENCE: f64 = 10.0;
@@ -823,13 +825,13 @@ fn reply_with(reply: &Reply) -> NSApplicationTerminateReply {
     }
 }
 
-/// The next time that the app is to quit, the user is not asked about the work, and the host ends
-/// too.
-pub(crate) fn agree_to_quit() {
-    with_quitting(|quitting| quitting.set_agreed(true));
+/// The next time that the app is to quit, it is for the update: the user is not asked about the work,
+/// and the host ends too.
+pub(crate) fn agree_to_update() {
+    with_quitting(|quitting| quitting.set_agreed(Some(Departure::Update)));
     // It may not come to that.
     after(END_PATIENCE, || {
-        with_quitting(|quitting| quitting.set_agreed(false));
+        with_quitting(|quitting| quitting.set_agreed(None));
     });
 }
 
@@ -861,9 +863,29 @@ fn work_is_done() {
     let is_busy = front::is_busy(mtm);
     match with_quitting(|quitting| quitting.work_is_done(is_busy)) {
         Done::Nothing => {}
-        Done::Again(purpose) => link::send(FromScreen::Depart(Some(purpose))),
+        Done::InUse { is_new } => {
+            link::send(FromScreen::InUse);
+            if is_new {
+                look_at_use();
+            }
+        }
         Done::Go(purpose) => go(&purpose),
     }
+}
+
+/// Has the host wait anew once the user closed what kept the app from quitting.
+fn look_at_use() {
+    after(USE_POLL, || {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let is_busy = front::is_busy(mtm);
+        match with_quitting(|quitting| quitting.look_at_use(is_busy)) {
+            Use::Goes => look_at_use(),
+            Use::Ended(purpose) => link::send(FromScreen::Depart(Some(purpose))),
+            Use::Moot => {}
+        }
+    });
 }
 
 /// Goes on with what waited for the work. The user agreed to it.
@@ -875,7 +897,7 @@ fn go(purpose: &Departure) {
             }
         }),
         Departure::Update => {
-            agree_to_quit();
+            agree_to_update();
             crate::updates::go_on();
         }
     }

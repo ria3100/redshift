@@ -382,6 +382,21 @@ mod tests {
         [i32::try_from(id).unwrap(), child]
     }
 
+    /// One that ended has its ID until its parent waited for it, which others do here.
+    fn until_gone(all: [i32; 2], script: &str) {
+        let began = std::time::Instant::now();
+        while all.map(exists) != [false; 2] {
+            if began.elapsed().as_secs() >= 2 {
+                let ids = all.map(|pid| pid.to_string()).join(",");
+                let mut look = Command::new("/bin/ps");
+                look.args(["-o", "pid,ppid,state,lstart,command", "-p", &ids]);
+                let found = look.output().unwrap().stdout;
+                panic!("{script}\n{}", String::from_utf8_lossy(&found));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn a_process_that_does_not_listen_is_ended_with_what_it_started() {
         for script in [
@@ -393,7 +408,7 @@ mod tests {
             let (process, child) = process(script);
             let all = ids(&process, child);
             process.force_end().unwrap().join().unwrap();
-            assert_eq!(all.map(exists), [false; 2], "{script}");
+            until_gone(all, script);
         }
     }
 
@@ -406,11 +421,8 @@ mod tests {
         drop(process);
         assert_eq!(all.map(exists), [true; 2], "it is asked first");
         settle();
-        // It is gone once it was waited for, which its own thread does.
-        while all.map(exists) != [false; 2] {
-            assert!(began.elapsed().as_secs() < 15);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        assert!(began.elapsed().as_secs() < 15);
+        until_gone(all, "one that is let go");
     }
 
     #[test]

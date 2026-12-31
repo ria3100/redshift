@@ -313,7 +313,8 @@ fn left_of(saved: &LaunchedGroup) -> Pack {
     Pack::found(has_group.then_some(saved.group), members)
 }
 
-/// Ends all of them: they are asked to, and killed if they do not. Not for the main thread.
+/// Ends all of them: they are asked to, and killed if they do not. One that ended and was not waited
+/// for yet does not count: it does nothing any more. Not for the main thread.
 pub(crate) fn end_packs(packs: &mut [Pack]) {
     let mut stop = Stop::default();
     let began = Instant::now();
@@ -326,7 +327,13 @@ pub(crate) fn end_packs(packs: &mut [Pack]) {
             Step::Terminate => packs.iter().for_each(|pack| pack.tell(Signal::End)),
             Step::Kill => packs.iter().for_each(|pack| pack.tell(Signal::Kill)),
             Step::Wait => std::thread::sleep(POLL),
-            Step::Ended | Step::GiveUp => break,
+            Step::Ended => break,
+            Step::GiveUp => {
+                let left = packs.iter().flat_map(|pack| &pack.members);
+                let left: Vec<i32> = left.map(|member| member.pid).collect();
+                eprintln!("redshift: processes that were killed are still there: {left:?}");
+                break;
+            }
         }
     }
 }

@@ -10,7 +10,7 @@ use redshift_core::workspace::{Activity, Session};
 use redshift_os::after;
 
 use super::schedule::is_booked;
-use super::screen::{Screen, ScreenId, Screens};
+use super::screen::{Screen, ScreenId};
 use super::{Live, State, now, refresh_soon, with};
 use crate::contract::{Departure, DepartureItem, DepartureStage};
 use crate::message::{ToScreen, Work};
@@ -31,6 +31,8 @@ pub(super) struct Departing {
     quiet_since: Option<Instant>,
     /// The app was told to quit.
     is_told: bool,
+    /// The user is in a dialog that only the app knows of.
+    is_in_use: bool,
 }
 
 /// What would be cut off if the host ended now.
@@ -47,6 +49,19 @@ pub fn depart(at: ScreenId, purpose: Option<Departure>) {
     with(|state| match purpose {
         Some(purpose) => state.depart(purpose),
         None => state.stay(),
+    });
+    refresh_soon();
+}
+
+/// The app cannot quit now, as the user is in a dialog of its own.
+pub fn in_use(at: ScreenId) {
+    if at.is_far() {
+        return;
+    }
+    with(|state| {
+        if let Some(departing) = &mut state.departing {
+            departing.is_in_use = true;
+        }
     });
     refresh_soon();
 }
@@ -142,6 +157,7 @@ impl State {
             purpose,
             quiet_since: None,
             is_told: false,
+            is_in_use: false,
         });
         look_later(serial);
     }
@@ -155,8 +171,7 @@ impl State {
     }
 
     pub(super) fn look_at_departure(&mut self, now: Instant) {
-        let is_done =
-            !self.work().goes_on() && !self.screens.has_dialog() && !self.saving.is_troubled();
+        let is_done = !self.work().goes_on() && !self.has_dialog() && !self.saving.is_troubled();
         let Some(departing) = &mut self.departing else {
             return;
         };
@@ -172,6 +187,13 @@ impl State {
         }
     }
 
+    /// The user has a dialog or a sheet before them, whose text or answer would be lost.
+    fn has_dialog(&self) -> bool {
+        let departing = self.departing.as_ref();
+        departing.is_some_and(|departing| departing.is_in_use)
+            || self.screens.iter().any(Screen::has_dialog)
+    }
+
     pub(super) fn departure_item(&self, screen: &Screen) -> Option<DepartureItem> {
         let departing = self.departing.as_ref()?;
         let work = self.work();
@@ -179,7 +201,7 @@ impl State {
             DepartureStage::Waits
         } else if work.goes_on() || self.saving.is_troubled() {
             DepartureStage::Works
-        } else if self.screens.has_dialog() {
+        } else if self.has_dialog() {
             DepartureStage::Edits
         } else {
             DepartureStage::Ending
@@ -208,13 +230,6 @@ impl Live {
             || !self.held.is_empty()
             || self.publish.pushing
             || self.redo.as_ref().is_some_and(|redo| redo.runs)
-    }
-}
-
-impl Screens {
-    /// The user has a dialog or a sheet before them, whose text or answer would be lost.
-    fn has_dialog(&self) -> bool {
-        self.iter().any(Screen::has_dialog)
     }
 }
 
@@ -417,11 +432,18 @@ mod tests {
         assert!(!app.passes(10), "the user did something");
         assert!(app.passes(1));
         assert!(!app.passes(60), "once");
+    }
+
+    #[test]
+    fn a_dialog_that_only_the_app_knows_of_is_waited_for_too() {
+        let mut app = App::new();
+        assert!(app.passes(11));
+        app.state.departing.as_mut().unwrap().is_in_use = true;
+        assert_eq!(app.stage(), DepartureStage::Edits);
+        assert!(!app.passes(60));
         app.state.depart(Departure::Quit);
-        assert!(
-            app.passes(11),
-            "asked anew, as a dialog of the app was open"
-        );
+        assert_eq!(app.stage(), DepartureStage::Ending, "it is closed");
+        assert!(app.passes(11));
     }
 
     #[test]

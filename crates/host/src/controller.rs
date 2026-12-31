@@ -79,7 +79,7 @@ use self::agents::Agents;
 use self::awake::Awake;
 use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
-pub use self::departure::{depart, user_acted, work};
+pub use self::departure::{depart, in_use, user_acted, work};
 use self::draft::Drafting;
 pub use self::draft::{give_back, once_drafts_saved, send, write};
 use self::errand::Errands;

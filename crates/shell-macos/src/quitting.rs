@@ -30,8 +30,10 @@ pub(crate) struct Quitting {
     stage: Stage,
     /// What the app does once the work is done. The host waits for that.
     wish: Option<Departure>,
-    /// The user has said that work may be stopped for what quits the app next.
-    is_agreed: bool,
+    /// The user has said that the app may do this next, also if work is stopped for it.
+    agreed: Option<Departure>,
+    /// The host was told that the user is in a dialog.
+    is_in_use: bool,
 }
 
 /// What comes next when the app was asked to quit.
@@ -65,9 +67,22 @@ pub(crate) enum Answer {
 pub(crate) enum Done {
     /// The user changed their mind, or is about to.
     Nothing,
-    /// The app is in use, so the host waits anew.
-    Again(Departure),
+    /// The user is in a dialog. The host is told, and if that `is_new`, the app looks from now on
+    /// whether they still are.
+    InUse {
+        is_new: bool,
+    },
     Go(Departure),
+}
+
+/// Whether the user still is in a dialog that the host was told of.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Use {
+    Goes,
+    /// The host waits anew.
+    Ended(Departure),
+    /// Nothing waits for it any more.
+    Moot,
 }
 
 /// What a host is told that lets the app in. One that is new does not know of it.
@@ -101,15 +116,17 @@ impl Quitting {
     /// macOS asks the app to quit. `parts` is whether the host goes on without it, else
     /// `work` would be cut off.
     pub(crate) fn asked(&mut self, parts: bool, work: &Work) -> Reply {
+        let agreed = self.agreed.take();
         let (stage, step) = match self.stage {
             Stage::Ends | Stage::Parts => return Reply::Wait,
             Stage::Stops | Stage::Leaves => return Reply::Quit,
-            _ if std::mem::take(&mut self.is_agreed) => (Stage::Ends, Reply::End),
+            // The new app needs a host of its own.
+            _ if agreed == Some(Departure::Update) => (Stage::Ends, Reply::End),
             _ if parts => {
                 self.wish = None;
                 (Stage::Parts, Reply::Part)
             }
-            _ if work.goes_on() => (Stage::Asks, Reply::Ask),
+            _ if work.goes_on() && agreed.is_none() => (Stage::Asks, Reply::Ask),
             _ => (Stage::Ends, Reply::End),
         };
         self.stage = stage;
@@ -143,14 +160,16 @@ impl Quitting {
         self.wish = None;
     }
 
-    pub(crate) fn set_agreed(&mut self, is_agreed: bool) {
-        self.is_agreed = is_agreed;
+    pub(crate) fn set_agreed(&mut self, agreed: Option<Departure>) {
+        self.agreed = agreed;
     }
 
     /// The host says that the work is done. `is_busy` is whether the user is in a dialog or a menu.
     pub(crate) fn work_is_done(&mut self, is_busy: bool) -> Done {
         match self.wish.clone() {
-            Some(purpose) if self.stage == Stage::No && is_busy => Done::Again(purpose),
+            Some(_) if self.stage == Stage::No && is_busy => Done::InUse {
+                is_new: !std::mem::replace(&mut self.is_in_use, true),
+            },
             Some(purpose) if self.stage == Stage::No => {
                 self.go();
                 Done::Go(purpose)
@@ -159,11 +178,23 @@ impl Quitting {
         }
     }
 
+    /// Whether the user, who was in a dialog as the work was done, still is.
+    pub(crate) fn look_at_use(&mut self, is_busy: bool) -> Use {
+        let Some(purpose) = self.wish.clone() else {
+            self.is_in_use = false;
+            return Use::Moot;
+        };
+        if is_busy || self.stage != Stage::No {
+            return Use::Goes;
+        }
+        self.is_in_use = false;
+        Use::Ended(purpose)
+    }
+
     /// Goes on with what was wished for. The user is not asked again.
     pub(crate) fn go(&mut self) -> Option<Departure> {
-        let purpose = self.wish.take();
-        self.is_agreed |= purpose.is_some();
-        purpose
+        self.agreed = self.wish.take();
+        self.agreed.clone()
     }
 
     /// The user stopped the host from elsewhere. Returns whether the app did not know yet that it
@@ -266,13 +297,49 @@ mod tests {
         for purpose in [Departure::Quit, Departure::Update] {
             let mut quitting = Quitting::default();
             quitting.wish_for(purpose.clone());
-            let again = Done::Again(purpose.clone());
-            assert_eq!(quitting.work_is_done(true), again, "a dialog is open");
             assert_eq!(quitting.work_is_done(false), Done::Go(purpose));
             assert_eq!(quitting.work_is_done(false), Done::Nothing, "once");
-            // Something may have begun just now, and the host may be shared.
-            assert_eq!(quitting.asked(true, &works()), Reply::End);
+            // Something may have begun just now.
+            assert_eq!(quitting.asked(false, &works()), Reply::End);
         }
+    }
+
+    #[test]
+    fn a_host_that_is_shared_by_then_stays_unless_the_app_updates() {
+        for (purpose, is_shared, reply) in [
+            (Departure::Quit, true, Reply::Part),
+            (Departure::Quit, false, Reply::End),
+            (Departure::Update, true, Reply::End),
+            (Departure::Update, false, Reply::End),
+        ] {
+            // Once the work is done, or as the user does not wait for that.
+            for is_now in [false, true] {
+                let mut quitting = Quitting::default();
+                quitting.wish_for(purpose.clone());
+                if is_now {
+                    assert_eq!(quitting.go().as_ref(), Some(&purpose));
+                } else {
+                    assert_eq!(quitting.work_is_done(false), Done::Go(purpose.clone()));
+                }
+                let name = format!("{purpose:?} {is_shared}");
+                assert_eq!(quitting.asked(is_shared, &works()), reply, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_dialog_of_the_app_is_waited_for() {
+        let mut quitting = Quitting::default();
+        quitting.wish_for(Departure::Quit);
+        assert_eq!(quitting.work_is_done(true), Done::InUse { is_new: true });
+        let still = Done::InUse { is_new: false };
+        assert_eq!(quitting.work_is_done(true), still, "a new host asks too");
+        assert_eq!(quitting.look_at_use(true), Use::Goes);
+        let ended = Use::Ended(Departure::Quit);
+        assert_eq!(quitting.look_at_use(false), ended);
+        assert_eq!(quitting.work_is_done(true), Done::InUse { is_new: true });
+        quitting.forget_wish();
+        assert_eq!(quitting.look_at_use(true), Use::Moot);
     }
 
     #[test]

@@ -109,6 +109,9 @@ pub enum FromScreen {
     /// The app is to be told once the work is done ([`ToScreen::Done`]), for this, or not any more. If
     /// it was asked for before, the wait begins anew.
     Depart(Option<Departure>),
+    /// The app was told that ([`ToScreen::Done`]), but the user is in a sheet or a menu that only it
+    /// knows of. [`Self::Depart`] comes again once they are not.
+    InUse,
     /// The user quits, and all work ends.
     Bye,
 }
@@ -742,7 +745,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "6121e0656130f4c301691a1445614f8d4db81d42f3d3776451c94a147155d8fe",
+        "0d3fbd534d624cdfd2657c2dd3fffe28a2cc0a99aa2cb2aa87d84473db974412",
     );
 
     /// The declarations in this file, without comments and layout.

@@ -642,6 +642,7 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::Answered { id, answer } => question::answered(at, &id, answer),
         FromScreen::Unasked(id) => question::unasked(at, &id),
         FromScreen::Depart(purpose) => controller::depart(at, purpose),
+        FromScreen::InUse => controller::in_use(at),
         FromScreen::Hold => question::hold(at),
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack(number) => controller::shown(at, number),
