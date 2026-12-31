@@ -979,6 +979,8 @@ contract! {
         asks_to_go_on: bool,
         /// The app quits once the work is done.
         departure: Option<DepartureItem>,
+        /// A message reaches the agent also while an approval waits; else once its turn is over.
+        hears_while_asking: bool,
     }
 
     struct DepartureItem {
@@ -990,6 +992,28 @@ contract! {
         can_go_to: bool,
         /// The user decides about it here.
         can_change: bool,
+    }
+
+    /// An approval, and the errand it is asked on.
+    struct ApprovalKey {
+        errand: Option<String>,
+        approval: String,
+    }
+
+    /// What the app lets the user do about approvals of the selected session, so that nothing is
+    /// answered by a press that was meant for something else.
+    struct GuardState {
+        session: Option<String>,
+        /// Their buttons can be pressed.
+        answerable: Vec<ApprovalKey>,
+        /// What a message denies or closes, by when the user began to write it.
+        denies: Vec<String>,
+        /// What the user can know of by now: a queued message denies it, and one that the user has
+        /// deny what came while they wrote.
+        settled: Vec<String>,
+        /// The approval that waits the longest of those out of view.
+        out_of_view: Option<ApprovalKey>,
+        note: Option<SendNote>,
     }
 
     /// Starting over from a message, or undoing that, before it is done.
@@ -1451,6 +1475,19 @@ contract! {
         Answers { errand: Option<String>, inquiry: String, answers: Vec<WrittenAnswer> },
     }
 
+    /// What sending does to what waits for the user, said over the message field.
+    enum SendNote {
+        /// It denies `count` approvals. Others came too late for that and go on waiting.
+        Denies { count: u32, others: u32 },
+        /// The message is the answer to the questions.
+        Answers,
+        /// They came while the user was writing, and go on waiting.
+        LeavesApprovals { count: u32 },
+        LeavesQuestions,
+        /// Nothing is written, and approvals are out of view.
+        OutOfView { count: u32 },
+    }
+
     enum Decision { Allow, AllowForSession, Deny }
 
     /// What a screen asks Rust to do. It names what it acts on, which may be gone by then.
@@ -1495,11 +1532,13 @@ contract! {
         SaveMemory { sheet: String, pages: Vec<MemoryPage> },
         CloseMemory { sheet: String },
         /// While an approval or questions wait, the text is said instead of answering them.
-        Send { session: String, text: String, mentions: Vec<BotMention> },
+        /// `denies` has the approvals that it denies and the questions that it closes; others go on
+        /// waiting.
+        Send { session: String, text: String, mentions: Vec<BotMention>, denies: Vec<String> },
         /// Sends the text when the agent is done with what it does and what was queued before.
         Queue { session: String, text: String, mentions: Vec<BotMention> },
         /// Sends a queued message now.
-        SendQueued { session: String, id: String },
+        SendQueued { session: String, id: String, denies: Vec<String> },
         /// Puts a queued message back into the field.
         EditQueued { session: String, id: String },
         RemoveQueued { session: String, id: String },
@@ -1534,6 +1573,8 @@ contract! {
         /// Copies what the agent said at the end of the turn that ended at `row`.
         CopyAnswer { session: String, errand: Option<String>, row: u32 },
         Decide { session: String, errand: Option<String>, approval: String, decision: Decision },
+        /// The answers to an approval came into view or went out of it. Only for the app.
+        SeeApproval { session: String, errand: Option<String>, approval: String, in_view: bool },
         /// Asks for `completion`; without `of`, ends it.
         Complete { session: String, of: Option<Completing> },
         /// Lets the user choose files.

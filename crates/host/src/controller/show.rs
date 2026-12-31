@@ -9,7 +9,8 @@ use super::operation::SentOutput;
 use super::screen::{Earlier, Row, Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::contract::{
-    ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel, SidebarSnapshot,
+    Asker, ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel,
+    SidebarSnapshot,
 };
 use crate::i18n;
 use crate::message::{Menus, Sight, Snapshot, ToScreen};
@@ -61,6 +62,30 @@ pub(super) struct Feed {
     held: Vec<ToScreen>,
     /// The screen was sent all, and did not show it yet.
     is_unsure: bool,
+    /// What waited for the user in the last update that it showed.
+    seen: Seen,
+}
+
+/// The approvals and questions that a screen showed. Only these can be answered from there.
+#[derive(Default)]
+struct Seen {
+    session: Option<String>,
+    /// Each with the errand it is asked on.
+    ids: Vec<(Option<String>, String)>,
+}
+
+impl Seen {
+    fn of(chat: &ChatSnapshot) -> Self {
+        let errand = |asker: &Option<Asker>| asker.as_ref().map(|asker| asker.errand.clone());
+        let approvals = chat.approvals.iter();
+        let approvals = approvals.map(|item| (errand(&item.asker), item.id.clone()));
+        let inquiries = chat.inquiries.iter();
+        let inquiries = inquiries.map(|item| (errand(&item.asker), item.id.clone()));
+        Self {
+            session: chat.session.as_ref().map(|session| session.id.clone()),
+            ids: approvals.chain(inquiries).collect(),
+        }
+    }
 }
 
 /// The user of a screen that is there now reads `language`.
@@ -115,7 +140,7 @@ pub fn shown(at: ScreenId, number: u64) {
         }
         feed.shown = number.min(feed.last);
         if !feed.is_waiting() {
-            feed.is_unsure = false;
+            feed.showed_all();
             state.catch_up(at);
         }
     });
@@ -148,7 +173,15 @@ impl Feed {
     #[cfg(test)]
     pub(super) fn shows(&mut self) {
         self.shown = self.last;
+        self.showed_all();
+    }
+
+    /// The screen shows the last update.
+    fn showed_all(&mut self) {
         self.is_unsure = false;
+        if let Some(sent) = &self.sent {
+            self.seen = Seen::of(&sent.chat);
+        }
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -173,6 +206,30 @@ impl Feed {
         if let Some(sent) = &mut self.sent {
             sent.output = Some(output);
         }
+    }
+}
+
+impl State {
+    /// Whether the screen showed this approval or question.
+    pub(super) fn has_seen(
+        &self,
+        at: ScreenId,
+        session: &str,
+        errand: Option<&str>,
+        id: &str,
+    ) -> bool {
+        self.screens.get(at).is_some_and(|screen| {
+            let seen = &screen.feed.seen;
+            let mut ids = seen.ids.iter();
+            seen.session.as_deref() == Some(session)
+                && ids.any(|(on, seen)| on.as_deref() == errand && seen == id)
+        })
+    }
+
+    /// Those of the session's agent that the screen showed.
+    pub(super) fn seen(&self, at: ScreenId, session: &str, mut ids: Vec<String>) -> Vec<String> {
+        ids.retain(|id| self.has_seen(at, session, None, id));
+        ids
     }
 }
 
@@ -584,13 +641,15 @@ fn growth(before: &ChatRow, after: &ChatRow) -> Option<Growth> {
 mod tests {
     use std::path::PathBuf;
 
-    use redshift_core::timeline::{Item, Timeline};
+    use redshift_agent::{Approval, Inquiry};
+    use redshift_core::agent::AgentId;
+    use redshift_core::timeline::{Item, Timeline, ToolKind};
 
     use super::super::question::About;
     use super::super::testing::{open, shows, take, with_sessions};
     use super::super::{Activity, STATE};
     use super::*;
-    use crate::contract::Interruption;
+    use crate::contract::{Action, Decision, Interruption};
     use crate::message::{Part, Question, Shown};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -671,6 +730,95 @@ mod tests {
             ..Rows::default()
         };
         assert_eq!(Rows::between(&old, &changed), expected);
+    }
+
+    fn approval(id: &str) -> Approval {
+        Approval {
+            id: id.into(),
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            detail: String::new(),
+            text: String::new(),
+            reason: None,
+            session_scope: Vec::new(),
+        }
+    }
+
+    /// The approvals and the questions that wait in "a".
+    fn waiting(state: &State) -> (Vec<&str>, Vec<&str>) {
+        let exchange = &state.lives["a"].exchange;
+        let approvals = exchange.approvals.iter().map(|it| it.id.as_str());
+        let inquiries = exchange.inquiries.iter().map(|it| it.id.as_str());
+        (approvals.collect(), inquiries.collect())
+    }
+
+    fn ask(state: &mut State, approvals: &[&str], questions: &[&str]) {
+        let exchange = &mut state.lives.get_mut("a").unwrap().exchange;
+        exchange
+            .approvals
+            .extend(approvals.iter().map(|id| approval(id)));
+        let inquiries = questions.iter().map(|id| Inquiry {
+            id: (*id).into(),
+            questions: Vec::new(),
+        });
+        exchange.inquiries.extend(inquiries);
+    }
+
+    #[test]
+    fn an_approval_is_answered_only_from_a_screen_that_showed_it() {
+        let (mut state, data) = with_sessions();
+        let decide = |state: &mut State, session: &str, approval: &str| {
+            let action = Action::Decide {
+                session: session.into(),
+                errand: None,
+                approval: approval.into(),
+                decision: Decision::Deny,
+            };
+            state.perform(AT, action);
+        };
+        ask(&mut state, &["x"], &[]);
+        decide(&mut state, "a", "x");
+        assert_eq!(waiting(&state).0, ["x"], "it was not sent yet");
+        state.refresh();
+        decide(&mut state, "a", "x");
+        assert_eq!(waiting(&state).0, ["x"], "the screen may not show it");
+        shows(&mut state, AT);
+        ask(&mut state, &["y"], &[]);
+        state.refresh();
+        decide(&mut state, "a", "y");
+        decide(&mut state, "b", "x");
+        assert_eq!(waiting(&state).0, ["x", "y"]);
+        decide(&mut state, "a", "x");
+        assert_eq!(waiting(&state).0, ["y"], "it still shows that");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_message_denies_only_what_it_names() {
+        let (mut state, data) = with_sessions();
+        // A denial ends its turn, so what is sent waits for that.
+        state.workspace.session_mut("a").unwrap().agent = AgentId::Antigravity;
+        let send = |state: &mut State, denies: &[&str]| {
+            let action = Action::Send {
+                session: "a".into(),
+                text: "no".into(),
+                mentions: Vec::new(),
+                denies: denies.iter().map(|id| (*id).to_owned()).collect(),
+            };
+            state.send_by_itself(AT, action);
+        };
+        ask(&mut state, &["x", "y"], &["p", "q"]);
+        state.refresh();
+        shows(&mut state, AT);
+        ask(&mut state, &["z"], &[]);
+        send(&mut state, &[]);
+        assert_eq!(waiting(&state), (vec!["x", "y", "z"], vec!["p", "q"]));
+        send(&mut state, &["x", "p", "z"]);
+        let left = (vec!["y", "z"], vec!["q"]);
+        assert_eq!(waiting(&state), left, "nobody could see the last one");
+        let queue = &state.workspace.session("a").unwrap().queue;
+        assert_eq!(queue.items().len(), 2, "both messages wait for the turn");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

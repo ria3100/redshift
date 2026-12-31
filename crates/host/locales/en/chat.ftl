@@ -86,3 +86,35 @@ chat-preparing = Preparing the worktree, { $time }
 chat-remembered = Remembered
 chat-not-remembered = Could not be remembered
 chat-memory = Show Memory
+
+# Over the message field, about approvals that wait
+chat-send-denies =
+    { $count ->
+        [one] Sending denies { $count } pending approval
+       *[other] Sending denies { $count } pending approvals
+    }
+chat-send-denies-some =
+    { $count ->
+        [one] Sending denies { $count } pending approval. Still waiting after that: { $others }
+       *[other] Sending denies { $count } pending approvals. Still waiting after that: { $others }
+    }
+chat-send-answers = Sending answers the question in your own words
+chat-send-leaves =
+    { $count ->
+        [one] { $count } approval arrived. Sending leaves it waiting
+       *[other] { $count } approvals arrived. Sending leaves them waiting
+    }
+chat-send-leaves-later =
+    { $count ->
+        [one] { $count } approval arrived. Sending leaves it waiting, and your message arrives after this work
+       *[other] { $count } approvals arrived. Sending leaves them waiting, and your message arrives after this work
+    }
+chat-send-leaves-question = A question arrived. Sending leaves it waiting
+chat-send-leaves-question-later = A question arrived. Sending leaves it waiting, and your message arrives after this work
+chat-send-deny = Deny and Send
+chat-waiting =
+    { $count ->
+        [one] { $count } pending approval
+       *[other] { $count } pending approvals
+    }
+chat-waiting-show = Show

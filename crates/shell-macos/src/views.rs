@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
-use redshift_host::contract::{Action, SidePanel, Writing};
+use redshift_host::contract::{Action, GuardState, SidePanel, Writing};
 use redshift_host::message::{Part, Shown};
 
 use crate::link::Silence;
@@ -70,6 +70,19 @@ pub(crate) fn show_draft(session: &str, writing: Writing) -> bool {
     };
     let view = VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));
     view.is_some_and(|view| crate::swift_ui::show_draft(&view, session, writing))
+}
+
+/// What the user can do about approvals now. Returns `false` if there is no chat yet.
+pub(crate) fn show_guard(state: &GuardState) -> bool {
+    let chat = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone()));
+    chat.is_some_and(|chat| crate::swift_ui::show_guard(&chat, state))
+}
+
+/// Scrolls the chat to what waits for the user.
+pub(crate) fn show_waiting() {
+    if let Some(chat) = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone())) {
+        crate::swift_ui::show_waiting(chat);
+    }
 }
 
 /// Makes the views of the window once there is something to show in each, which send what the user

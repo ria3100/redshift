@@ -20,7 +20,7 @@ use crate::snapshot;
 use crate::work::spawn;
 
 /// What is done with a message.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Then {
     Say(When),
     /// The session starts over with it.
@@ -148,7 +148,7 @@ impl State {
         let asking = |sheet| Asking {
             session: session.to_owned(),
             waiting: waiting.clone(),
-            then,
+            then: then.clone(),
             sheet,
         };
         for (bot, read) in bots {

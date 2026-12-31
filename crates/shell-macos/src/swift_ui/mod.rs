@@ -26,7 +26,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_host::contract::{Action, Writing};
+use redshift_host::contract::{Action, GuardState, Writing};
 use redshift_host::message::Part;
 
 /// Identifies one Swift view, so its actions reach its handler.
@@ -208,6 +208,12 @@ mod ffi {
             json: *const u8,
             len: usize,
         ) -> bool;
+        pub(super) fn redshift_ui_show_guard(
+            host: *mut c_void,
+            json: *const u8,
+            len: usize,
+        ) -> bool;
+        pub(super) fn redshift_ui_show_waiting(host: *mut c_void);
         pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
     }
 }
@@ -259,6 +265,26 @@ pub(crate) fn show_draft(view: &NSView, session: &str, writing: Writing) -> bool
             false
         }
     }
+}
+
+/// What the user can do about approvals in the chat now. Returns whether the view could show it.
+pub(crate) fn show_guard(chat: &NSView, state: &GuardState) -> bool {
+    match serde_json::to_vec(state) {
+        // SAFETY: `chat` is the host view that Swift made, and `json` outlives the call.
+        Ok(json) => unsafe {
+            ffi::redshift_ui_show_guard(pointer(chat), json.as_ptr(), json.len())
+        },
+        Err(error) => {
+            eprintln!("swift_ui: could not write what guards approvals: {error}");
+            false
+        }
+    }
+}
+
+/// Scrolls the chat to what waits for the user.
+pub(crate) fn show_waiting(chat: Retained<NSView>) {
+    // SAFETY: `chat` is the host view that Swift made, and is kept until then.
+    defer_to_swift(move || unsafe { ffi::redshift_ui_show_waiting(pointer(&chat)) });
 }
 
 /// There is something new in the shell that `view` shows, a view that `redshift_shell_open` was given

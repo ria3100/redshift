@@ -264,6 +264,11 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             item(&tr!("menu-previous-session"), sel!(previousSession:), "{"),
             item(&tr!("menu-next-session"), sel!(nextSession:), "}"),
             line(),
+            // No keys: what is allowed is to be read before.
+            item(&tr!("approval-allow"), sel!(allowApproval:), ""),
+            item(&tr!("approval-deny"), sel!(denyApproval:), ""),
+            item(&tr!("menu-go-to-waiting"), sel!(goToWaiting:), ""),
+            line(),
             item(&tr!("menu-stop"), sel!(stopSession:), "."),
             item(&tr!("delegation-stop-menu"), sel!(stopWorker:), ""),
             item(&tr!("delegation-continue-menu"), sel!(continueRequest:), ""),

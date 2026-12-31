@@ -11,9 +11,8 @@ private let columnWidth: CGFloat = 760
 private let userInset: CGFloat = 80
 /// How far from the end still counts as at the end.
 private let endSlack: CGFloat = 24
-/// A new question takes no press for this long, so a press meant for something else does not
-/// answer it.
-private let approvalDelay: Duration = .milliseconds(600)
+/// How much of the answers to an approval has to show for them to be in view.
+private let answersInView = 0.9
 private let sendSide: CGFloat = 28
 /// The end of a conversation.
 private let end = "end"
@@ -38,6 +37,8 @@ final class ChatModel {
     private var redrafts: [String: Draft] = [:]
     /// Answers not yet given, by session and inquiry.
     fileprivate var answers: [String: [AnswerDraft]] = [:]
+    /// What can be done about approvals now, as Rust has it.
+    private var guardState: GuardState?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
 
@@ -78,6 +79,29 @@ final class ChatModel {
             return false
         }
         return true
+    }
+
+    fileprivate func show(_ state: GuardState) {
+        guardState = state
+    }
+
+    /// That of the session that shows.
+    fileprivate var guarded: GuardState? {
+        guardState.flatMap { $0.session == snapshot.session?.id ? $0 : nil }
+    }
+
+    fileprivate func canAnswer(_ approval: ApprovalItem) -> Bool {
+        guarded?.answerable.contains { $0.errand == approval.asker?.errand && $0.approval == approval.id } == true
+    }
+
+    /// Scrolls to what waits for the user: an approval out of view, or else the first of all.
+    fileprivate func showWaiting() {
+        let snapshot = snapshot
+        let hidden = guarded?.outOfView.flatMap { wanted in
+            snapshot.approvals.first { $0.asker?.errand == wanted.errand && $0.id == wanted.approval }
+        }
+        guard let first = (hidden ?? snapshot.approvals.first)?.key ?? snapshot.inquiries.first?.key else { return }
+        list.show(snapshot.approvals.count + snapshot.inquiries.count > 1 ? first : nil)
     }
 
     /// What the user starts over from, if that has a text.
@@ -491,6 +515,18 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 }
                 .onAppear {
                     list.check = check
+                    list.show = { card in
+                        list.wish = nil
+                        state.follows = true
+                        toEnd()
+                        guard let card else { return }
+                        // The rows at the end have to be there first.
+                        DispatchQueue.main.async {
+                            state.follows = false
+                            state.goal = nil
+                            reader.scrollTo(card, anchor: .bottom)
+                        }
+                    }
                     list.ask = { rust.send(.showEarlier(session: session, row: $0, toStart: $1)) }
                     list.moved = {
                         if state.follows { toEnd() } else if let goal = state.goal { position.scrollTo(y: goal) }
@@ -649,8 +685,10 @@ private struct Conversation: View {
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     if !model.list.rows.isEmpty { RowsView(list: model.list, actions: actions).equatable() }
                     ForEach(snapshot.approvals, id: \.key) { approval in
-                        ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent) {
+                        ApprovalCard(approval: approval, agent: session.bot?.name ?? session.agent, isReady: model.canAnswer(approval)) {
                             rust.send(.decide(session: session.id, errand: approval.asker?.errand, approval: approval.id, decision: $0))
+                        } see: {
+                            rust.send(.seeApproval(session: session.id, errand: approval.asker?.errand, approval: approval.id, inView: $0))
                         }
                     }
                     ForEach(snapshot.inquiries, id: \.key) { inquiry in
@@ -1031,8 +1069,10 @@ extension WorkingRow {
 private struct ApprovalCard: View {
     let approval: ApprovalItem
     let agent: String
+    /// It was in view for long enough that a press is about it.
+    let isReady: Bool
     let decide: (Decision) -> Void
-    @State private var ready = false
+    let see: (Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
@@ -1080,15 +1120,13 @@ private struct ApprovalCard: View {
                 }
             }
             .controlSize(.large)
-            .disabled(!ready)
+            .disabled(!isReady)
+            .onScrollVisibilityChange(threshold: answersInView, see)
+            .onDisappear { see(false) }
         }
         .padding(Spacing.large)
         .surface(.card, in: RoundedRectangle.rounded(Radius.floating))
         .accessibilityElement(children: .contain)
-        .task {
-            try? await Task.sleep(for: approvalDelay)
-            ready = true
-        }
     }
 
     private var title: String {
@@ -1293,11 +1331,41 @@ private struct Composer: View {
         }
         if let reason = session.cannotGoOn {
             Caution(text: reason).frame(maxWidth: .infinity, alignment: .leading)
+        } else if snapshot.redo == nil, let note = model.guarded?.note {
+            sendNote(note)
         }
     }
 
+    /// What sending does to what waits for the user.
+    @ViewBuilder
+    private func sendNote(_ note: SendNote) -> some View {
+        let hears = model.snapshot.hearsWhileAsking
+        switch note {
+        case let .denies(count, others):
+            NoteLine(symbol: "exclamationmark.shield", text: others == 0 ? L10n.chatSendDenies(count: Int(count)) : L10n.chatSendDeniesSome(count: Int(count), others: String(others))) {}
+        case .answers:
+            NoteLine(symbol: "questionmark.bubble", text: L10n.chatSendAnswers) {}
+        case let .leavesApprovals(count):
+            NoteLine(symbol: "exclamationmark.shield", text: hears ? L10n.chatSendLeaves(count: Int(count)) : L10n.chatSendLeavesLater(count: Int(count))) {
+                let denies = model.guarded?.settled ?? []
+                Button(L10n.chatSendDeny) { send(denying: denies) }.disabled(!canSend || denies.isEmpty)
+            }
+        case .leavesQuestions:
+            NoteLine(symbol: "questionmark.bubble", text: hears ? L10n.chatSendLeavesQuestion : L10n.chatSendLeavesQuestionLater) {}
+        case let .outOfView(count):
+            NoteLine(symbol: "exclamationmark.shield", text: L10n.chatWaiting(count: Int(count))) {
+                Button(L10n.chatWaitingShow) { model.showWaiting() }
+            }
+        }
+    }
+
+    private var sendingDenies: Bool {
+        if model.snapshot.redo == nil, case .denies = model.guarded?.note { return true }
+        return false
+    }
+
     private var input: some View {
-        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: send, onSubmitLater: sendLater) {
+        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: { send() }, onSubmitLater: sendLater) {
             typed = $0
         } onKey: {
             press($0)
@@ -1394,8 +1462,9 @@ private struct Composer: View {
     }
 
     private var queue: some View {
-        QueueList(items: model.snapshot.queue, state: model.snapshot.queueState) {
-            rust.send(.sendQueued(session: session.id, id: $0.id))
+        let denies = model.guarded?.settled ?? []
+        return QueueList(items: model.snapshot.queue, state: model.snapshot.queueState, denies: !denies.isEmpty && model.snapshot.approvals.contains { $0.asker == nil && denies.contains($0.id) }) {
+            rust.send(.sendQueued(session: session.id, id: $0.id, denies: denies))
         } edit: {
             rust.send(.editQueued(session: session.id, id: $0.id))
         } remove: {
@@ -1407,8 +1476,8 @@ private struct Composer: View {
 
     private var sendMenu: some View {
         Menu {
-            Button(action: send) {
-                Text(L10n.queueSendNow)
+            Button { send() } label: {
+                Text(sendingDenies ? L10n.chatSendDeny : L10n.queueSendNow)
                 Text(verbatim: "↩")
             }
             Button(action: sendLater) {
@@ -1438,7 +1507,7 @@ private struct Composer: View {
         let stops = model.snapshot.workingSince != nil && isBlank && !redoes && model.snapshot.progress != .removing
         let forces = stops && model.snapshot.progress == .stopIsLate
         let isStopping = stops && model.snapshot.progress == .stopping
-        let label = forces ? L10n.chatForceStop : isStopping ? L10n.chatStopping : stops ? L10n.chatStop : redoes ? L10n.rewindSend : L10n.chatSend
+        let label = forces ? L10n.chatForceStop : isStopping ? L10n.chatStopping : stops ? L10n.chatStop : redoes ? L10n.rewindSend : sendingDenies ? L10n.chatSendDeny : L10n.chatSend
         return Button {
             if forces { rust.send(.forceStop(session: session.id)) } else if stops { rust.send(.stop(session: session.id)) } else { send() }
         } label: {
@@ -1645,14 +1714,15 @@ private struct Composer: View {
         model.draft = Draft()
     }
 
-    private func send() {
+    /// Denies what the user was told, or `denying` if they chose that.
+    private func send(denying: [String]? = nil) {
         guard canSend else { return }
         if let redo = model.snapshot.redo {
             // The text stays until it is sent: it may turn out that something else would change.
             rust.send(.redo(session: session.id, redo: redo.id, text: model.draft.text, mentions: model.draft.mentions))
             return
         }
-        rust.send(.send(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
+        rust.send(.send(session: session.id, text: model.draft.text, mentions: model.draft.mentions, denies: denying ?? model.guarded?.denies ?? []))
         model.draft = Draft()
     }
 }
@@ -1732,6 +1802,20 @@ public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ 
         return true
     }, content: { ChatScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
+}
+
+/// Shows a JSON `GuardState` in the chat `host` is. Returns whether it could be read.
+@_cdecl("redshift_ui_show_guard")
+public func redshiftUIShowGuard(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool {
+    guard let state = decode(GuardState.self, json, len), let chat = model(ChatModel.self, of: host) else { return false }
+    chat.show(state)
+    return true
+}
+
+/// Scrolls the chat `host` is to what waits for the user.
+@_cdecl("redshift_ui_show_waiting")
+public func redshiftUIShowWaiting(_ host: UnsafeMutableRawPointer?) {
+    model(ChatModel.self, of: host)?.showWaiting()
 }
 
 /// Shows the writing of a JSON `Action.write` in the chat or the changes panel `host` is. Returns

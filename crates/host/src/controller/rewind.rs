@@ -521,7 +521,7 @@ impl State {
                 live.rewind = Some(record);
             }
             let again = self.change_drafts(session, |drafts| drafts.end_again_with(&said));
-            self.say_as_user(session, said, again);
+            self.say_as_user(session, said, again, &[]);
             self.save_drafts(session);
         } else {
             report_error("forget an undo", self.store.remove_rewind(session));

@@ -413,6 +413,9 @@ pub(crate) fn chat(
             offer_redo(&mut rows, session, live);
             rows
         }),
+        hears_while_asking: session
+            .and_then(|session| redshift_agent::agent(&session.agent))
+            .is_some_and(|agent| agent.abilities().hears(Activity::NeedsApproval)),
         approvals: live.map_or_else(Vec::new, |live| {
             let approvals = live.exchanges().flat_map(|(asker, talk)| {
                 let approvals = talk.approvals.iter();

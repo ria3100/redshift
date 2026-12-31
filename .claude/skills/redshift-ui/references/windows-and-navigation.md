@@ -178,7 +178,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
-  the folder and where not. No key equivalents; no input for its first 0.6 s. That of a bot on an errand has the bot's
+  the folder and where not. No key equivalents; no input until its buttons were in view for 0.6 s. That of a bot on an errand has the bot's
   name, that of a Worker "Worker" and its title, and the menu covers only the errand. The texts for Workers are keys of
   their own, since Japanese has no space after the title.
 - **Composer**: grows with its text. Return sends, ⇧Return breaks the line, and keys never act on text an input method
@@ -186,6 +186,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,
   and who works is a menu of the agents. One that needs setup is off in it, with the reason under its name; the last item opens the settings.
   If the chosen agent needs setup, its name has the orange warning triangle. A model the agent no longer lists shows its ID.
+- **What sending does to approvals** stands in one line over the composer, also when it has text: that it denies them (the
+  button is then "Deny and Send"), that it answers the question, or that something came while the user wrote and stays,
+  with "Deny and Send" in the line. Without text, the line counts the approvals out of view, with "Show". The meaning never changes with time.
+  The Session menu has Allow, Deny and "Go to Approval or Question", without shortcuts; the first two are for the oldest
+  approval, and off until it was in view for 0.6 s.
 - **Whether to use Workers** is a menu of three with a line under each: "No Workers", "Workers when useful", "Always
   Workers". It is off while anything works, and says why. Agents that cannot have Workers have no such menu.
 - When the agent and its Workers went back and forth many times, a line over the composer asks whether to go on, with "Stop

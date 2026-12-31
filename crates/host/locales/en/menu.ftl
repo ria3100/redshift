@@ -25,6 +25,7 @@ menu-paste = Paste
 menu-select-all = Select All
 menu-session = Session
 menu-next-waiting = Next Session That Needs Attention
+menu-go-to-waiting = Go to Approval or Question
 menu-previous-session = Previous Session
 menu-next-session = Next Session
 menu-rename-session = Rename…

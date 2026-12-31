@@ -185,9 +185,10 @@ pub(crate) struct Live {
 }
 
 /// When the agent hears a message.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum When {
-    Now,
+    /// It takes the place of an answer to these approvals and questions.
+    Now(Vec<String>),
     /// After what it does, and after the messages queued before.
     Done,
 }
@@ -843,6 +844,9 @@ impl State {
                     Decision::AllowForSession => Answer::AllowForSession,
                     Decision::Deny => Answer::Deny,
                 };
+                if !self.has_seen(at, &session, errand.as_deref(), &approval) {
+                    return;
+                }
                 let talk = self.talk_of(&session, errand);
                 self.answer(&session, talk.as_deref(), &approval, &answer);
             }
@@ -1355,7 +1359,7 @@ impl State {
             .is_some_and(|live| live.activity() == Activity::Idle)
             && self.can_hear(session)
         {
-            self.say_as_user(session, Said::new(text, Vec::new()), Vec::new());
+            self.say_as_user(session, Said::new(text, Vec::new()), Vec::new(), &[]);
         }
     }
 
@@ -1565,15 +1569,17 @@ impl State {
             return true;
         }
         match when {
-            When::Now if hears => self.say_as_user(session, Said { text, mentions }, attachments),
-            When::Now => {
+            When::Now(denies) if hears => {
+                self.say_as_user(session, Said { text, mentions }, attachments, &denies);
+            }
+            When::Now(denies) => {
                 entry.queue.push_first(Queued {
                     id,
                     text,
                     mentions,
                     attachments,
                 });
-                self.turn_down(session);
+                self.turn_down(session, &denies);
             }
             When::Done => {
                 entry.bring_back();
@@ -1614,12 +1620,17 @@ impl State {
                 self.answer_questions(&session, talk.as_deref(), &inquiry, answers.as_deref());
                 self.end_answers(&session, talk, inquiry);
             }
-            Action::SendQueued { session, id } => {
+            Action::SendQueued {
+                session,
+                id,
+                denies,
+            } => {
+                let denies = self.seen(at, &session, denies);
                 if self.can_hear(&session)
                     && self.hears(&session)
                     && let Some(message) = self.take_queued(&session, &id)
                 {
-                    self.say_queued(&session, message);
+                    self.say_queued(&session, message, &denies);
                 }
             }
             Action::EditQueued { session, id } => {
@@ -1677,19 +1688,19 @@ impl State {
             }
         });
         if let Some(message) = next {
-            self.say_queued(session, message);
+            self.say_queued(session, message, &[]);
             self.save_workspace();
         }
     }
 
-    fn say_queued(&mut self, session: &str, message: Queued) {
+    fn say_queued(&mut self, session: &str, message: Queued, denies: &[String]) {
         let Queued {
             text,
             mentions,
             attachments,
             ..
         } = message;
-        self.say_as_user(session, Said { text, mentions }, attachments);
+        self.say_as_user(session, Said { text, mentions }, attachments, denies);
     }
 
     fn attach_files(&mut self, at: ScreenId, session: &str, paths: Vec<String>) {
@@ -1851,7 +1862,14 @@ impl State {
 
     /// The agent takes it into account at once when it works. What waits for approval is denied, and
     /// questions are closed.
-    fn say_as_user(&mut self, session: &str, said: Said, attachments: Vec<Attachment>) {
+    /// Afterwards denies and closes what `denies` names.
+    fn say_as_user(
+        &mut self,
+        session: &str,
+        said: Said,
+        attachments: Vec<Attachment>,
+        denies: &[String],
+    ) {
         let Said { text, mentions } = said;
         self.open(session);
         self.mix(session);
@@ -1902,27 +1920,20 @@ impl State {
             live.waiting.push(message);
             self.prepare(session);
         }
-        self.turn_down(session);
+        self.turn_down(session, denies);
         self.save_items(session);
     }
 
-    /// Denies what waits for approval and closes the questions.
-    fn turn_down(&mut self, session: &str) {
+    /// Denies the approvals and closes the questions of the session's agent that `ids` names.
+    fn turn_down(&mut self, session: &str, ids: &[String]) {
         let Some(live) = self.lives.get(session) else {
             return;
         };
-        let approvals = live
-            .exchange
-            .approvals
-            .iter()
-            .map(|approval| approval.id.clone());
-        let denied: Vec<String> = approvals.collect();
-        let inquiries = live
-            .exchange
-            .inquiries
-            .iter()
-            .map(|inquiry| inquiry.id.clone());
-        let closed: Vec<String> = inquiries.collect();
+        let is_meant = |id: &&String| ids.contains(id);
+        let approvals = live.exchange.approvals.iter().map(|approval| &approval.id);
+        let denied: Vec<String> = approvals.filter(is_meant).cloned().collect();
+        let inquiries = live.exchange.inquiries.iter().map(|inquiry| &inquiry.id);
+        let closed: Vec<String> = inquiries.filter(is_meant).cloned().collect();
         for approval in denied {
             self.answer(session, None, &approval, &Answer::Deny);
         }

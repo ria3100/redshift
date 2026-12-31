@@ -14,7 +14,7 @@ use redshift_host::message::{FromScreen, Revision};
 use redshift_os::after;
 
 use crate::swift_ui::{defer_to_swift, is_queued};
-use crate::{link, views};
+use crate::{guard, link, views};
 
 /// Between two messages about a text that is typed.
 const PAUSE: Duration = Duration::from_millis(300);
@@ -266,6 +266,7 @@ fn with<R>(f: impl FnOnce(&mut Drafts) -> R) -> R {
 
 /// The user changed something that they are writing.
 pub(crate) fn write(session: &str, writing: Writing) {
+    guard::write(session, &writing);
     with(|drafts| drafts.write(session, writing));
     look_soon();
 }
@@ -300,7 +301,15 @@ fn tell(all: bool) {
 
 /// For an action that sends what the user wrote. It is given back if it does not arrive.
 pub(crate) fn send(action: &Action) -> Option<Revision> {
-    with(|drafts| drafts.send(action, Instant::now()))
+    let sent = with(|drafts| drafts.send(action, Instant::now()));
+    if let Some((session, Field::Message)) = action.sends() {
+        let nothing = Writing::Message {
+            text: String::new(),
+            mentions: Vec::new(),
+        };
+        guard::write(&session, &nothing);
+    }
+    sent
 }
 
 pub(crate) fn kept(id: &str) {
@@ -321,7 +330,8 @@ fn show() {
             other => other.sends().as_ref() == Some(&key),
         };
         // The user has already changed it.
-        if !is_queued(is_same) && views::show_draft(&key.0, writing) {
+        if !is_queued(is_same) && views::show_draft(&key.0, writing.clone()) {
+            guard::write(&key.0, &writing);
             with(|drafts| drafts.shown(&key));
         }
     }
@@ -364,6 +374,7 @@ mod tests {
             session: "a".into(),
             text: text.into(),
             mentions: Vec::new(),
+            denies: Vec::new(),
         }
     }
 

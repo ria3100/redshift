@@ -1104,8 +1104,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var unfinished: Unfinished?
     public var asksToGoOn: Bool
     public var departure: DepartureItem?
+    public var hearsWhileAsking: Bool
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1131,6 +1132,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.unfinished = unfinished
         self.asksToGoOn = asksToGoOn
         self.departure = departure
+        self.hearsWhileAsking = hearsWhileAsking
     }
 }
 
@@ -1147,6 +1149,34 @@ nonisolated public struct DepartureItem: Codable, Hashable, Sendable {
         self.waiting = waiting
         self.canGoTo = canGoTo
         self.canChange = canChange
+    }
+}
+
+nonisolated public struct ApprovalKey: Codable, Hashable, Sendable {
+    public var errand: String?
+    public var approval: String
+
+    public init(errand: String?, approval: String) {
+        self.errand = errand
+        self.approval = approval
+    }
+}
+
+nonisolated public struct GuardState: Codable, Hashable, Sendable {
+    public var session: String?
+    public var answerable: [ApprovalKey]
+    public var denies: [String]
+    public var settled: [String]
+    public var outOfView: ApprovalKey?
+    public var note: SendNote?
+
+    public init(session: String?, answerable: [ApprovalKey], denies: [String], settled: [String], outOfView: ApprovalKey?, note: SendNote?) {
+        self.session = session
+        self.answerable = answerable
+        self.denies = denies
+        self.settled = settled
+        self.outOfView = outOfView
+        self.note = note
     }
 }
 
@@ -3494,6 +3524,56 @@ nonisolated public enum Writing: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum SendNote: Codable, Hashable, Sendable {
+    case denies(count: UInt32, others: UInt32)
+    case answers
+    case leavesApprovals(count: UInt32)
+    case leavesQuestions
+    case outOfView(count: UInt32)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, count, others
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "denies":
+            self = .denies(count: try container.decode(UInt32.self, forKey: .count), others: try container.decode(UInt32.self, forKey: .others))
+        case "answers":
+            self = .answers
+        case "leavesApprovals":
+            self = .leavesApprovals(count: try container.decode(UInt32.self, forKey: .count))
+        case "leavesQuestions":
+            self = .leavesQuestions
+        case "outOfView":
+            self = .outOfView(count: try container.decode(UInt32.self, forKey: .count))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .denies(count, others):
+            try container.encode("denies", forKey: .type)
+            try container.encode(count, forKey: .count)
+            try container.encode(others, forKey: .others)
+        case .answers:
+            try container.encode("answers", forKey: .type)
+        case let .leavesApprovals(count):
+            try container.encode("leavesApprovals", forKey: .type)
+            try container.encode(count, forKey: .count)
+        case .leavesQuestions:
+            try container.encode("leavesQuestions", forKey: .type)
+        case let .outOfView(count):
+            try container.encode("outOfView", forKey: .type)
+            try container.encode(count, forKey: .count)
+        }
+    }
+}
+
 nonisolated public enum Decision: Codable, Hashable, Sendable {
     case allow
     case allowForSession
@@ -3559,9 +3639,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case showSessionMemory(session: String, errand: String?)
     case saveMemory(sheet: String, pages: [MemoryPage])
     case closeMemory(sheet: String)
-    case send(session: String, text: String, mentions: [BotMention])
+    case send(session: String, text: String, mentions: [BotMention], denies: [String])
     case queue(session: String, text: String, mentions: [BotMention])
-    case sendQueued(session: String, id: String)
+    case sendQueued(session: String, id: String, denies: [String])
     case editQueued(session: String, id: String)
     case removeQueued(session: String, id: String)
     case resumeQueue(session: String)
@@ -3581,6 +3661,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case showResult(session: String, errand: String?, tool: String, full: Bool)
     case copyAnswer(session: String, errand: String?, row: UInt32)
     case decide(session: String, errand: String?, approval: String, decision: Decision)
+    case seeApproval(session: String, errand: String?, approval: String, inView: Bool)
     case complete(session: String, of: Completing?)
     case chooseFiles(session: String)
     case attach(session: String, paths: [String])
@@ -3661,7 +3742,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, draft, effort, errand, file, first, forward, full, id, inFolder, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, redo, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, redo, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3724,11 +3805,11 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "closeMemory":
             self = .closeMemory(sheet: try container.decode(String.self, forKey: .sheet))
         case "send":
-            self = .send(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
+            self = .send(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions), denies: try container.decode([String].self, forKey: .denies))
         case "queue":
             self = .queue(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
         case "sendQueued":
-            self = .sendQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
+            self = .sendQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id), denies: try container.decode([String].self, forKey: .denies))
         case "editQueued":
             self = .editQueued(session: try container.decode(String.self, forKey: .session), id: try container.decode(String.self, forKey: .id))
         case "removeQueued":
@@ -3767,6 +3848,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .copyAnswer(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), row: try container.decode(UInt32.self, forKey: .row))
         case "decide":
             self = .decide(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), approval: try container.decode(String.self, forKey: .approval), decision: try container.decode(Decision.self, forKey: .decision))
+        case "seeApproval":
+            self = .seeApproval(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), approval: try container.decode(String.self, forKey: .approval), inView: try container.decode(Bool.self, forKey: .inView))
         case "complete":
             self = .complete(session: try container.decode(String.self, forKey: .session), of: try container.decodeIfPresent(Completing.self, forKey: .of))
         case "chooseFiles":
@@ -4037,20 +4120,22 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .closeMemory(sheet):
             try container.encode("closeMemory", forKey: .type)
             try container.encode(sheet, forKey: .sheet)
-        case let .send(session, text, mentions):
+        case let .send(session, text, mentions, denies):
             try container.encode("send", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(text, forKey: .text)
             try container.encode(mentions, forKey: .mentions)
+            try container.encode(denies, forKey: .denies)
         case let .queue(session, text, mentions):
             try container.encode("queue", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(text, forKey: .text)
             try container.encode(mentions, forKey: .mentions)
-        case let .sendQueued(session, id):
+        case let .sendQueued(session, id, denies):
             try container.encode("sendQueued", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(id, forKey: .id)
+            try container.encode(denies, forKey: .denies)
         case let .editQueued(session, id):
             try container.encode("editQueued", forKey: .type)
             try container.encode(session, forKey: .session)
@@ -4128,6 +4213,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encodeIfPresent(errand, forKey: .errand)
             try container.encode(approval, forKey: .approval)
             try container.encode(decision, forKey: .decision)
+        case let .seeApproval(session, errand, approval, inView):
+            try container.encode("seeApproval", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(errand, forKey: .errand)
+            try container.encode(approval, forKey: .approval)
+            try container.encode(inView, forKey: .inView)
         case let .complete(session, of):
             try container.encode("complete", forKey: .type)
             try container.encode(session, forKey: .session)

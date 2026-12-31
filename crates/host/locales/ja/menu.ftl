@@ -25,6 +25,7 @@ menu-paste = ペースト
 menu-select-all = すべてを選択
 menu-session = セッション
 menu-next-waiting = 次の対応待ちセッション
+menu-go-to-waiting = 許可または質問へ移動
 menu-previous-session = 前のセッション
 menu-next-session = 次のセッション
 menu-rename-session = 名前を変更…

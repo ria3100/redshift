@@ -23,7 +23,8 @@ use objc2_foundation::{
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_host::contract::{
-    Action, Departure, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step,
+    Action, ApprovalKey, Decision, Departure, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil,
+    Step,
 };
 use redshift_host::message::{
     Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen, Work,
@@ -35,7 +36,7 @@ use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu
 use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, lines};
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
-use crate::{front, link, views};
+use crate::{front, guard, link, views};
 
 /// Seconds that the host has to end its work. It may have to put files back that it was changing.
 const END_PATIENCE: f64 = 60.0;
@@ -82,6 +83,8 @@ thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
     static MENUS: RefCell<Menus> = RefCell::default();
+    /// The approval that the items of the open menu answer.
+    static MENU_TARGET: RefCell<Option<guard::Target>> = const { RefCell::new(None) };
     /// Until the window is open.
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
@@ -291,6 +294,22 @@ define_class!(
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
             show_window();
             perform(Action::NextWaiting);
+        }
+
+        #[unsafe(method(allowApproval:))]
+        fn allow_approval(&self, _sender: Option<&AnyObject>) {
+            decide(Decision::Allow);
+        }
+
+        #[unsafe(method(denyApproval:))]
+        fn deny_approval(&self, _sender: Option<&AnyObject>) {
+            decide(Decision::Deny);
+        }
+
+        #[unsafe(method(goToWaiting:))]
+        fn go_to_waiting(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            views::show_waiting();
         }
 
         #[unsafe(method(nextSession:))]
@@ -572,6 +591,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
         return check(item, menus.shows_schedules);
     } else if action == Some(sel!(nextWaiting:)) {
         return menus.others_wait;
+    } else if let Some(is_on) = action.and_then(validate_waiting) {
+        return is_on;
     } else if action == Some(sel!(nextSession:)) || action == Some(sel!(previousSession:)) {
         return menus.has_beside;
     }
@@ -693,6 +714,25 @@ fn check(item: &NSMenuItem, on: bool) -> bool {
     true
 }
 
+/// Whether an item about what waits for the user can be used. Keeps the approval that it answers.
+fn validate_waiting(action: Sel) -> Option<bool> {
+    if action == sel!(allowApproval:) || action == sel!(denyApproval:) {
+        let target = guard::target();
+        let is_there = target.is_some();
+        MENU_TARGET.set(target);
+        Some(is_there)
+    } else {
+        (action == sel!(goToWaiting:)).then(guard::has_waiting)
+    }
+}
+
+/// Answers the approval that was the oldest when the menu opened.
+fn decide(decision: Decision) {
+    if let Some(target) = MENU_TARGET.take() {
+        perform(target.decide(decision));
+    }
+}
+
 fn on_selected(action: impl FnOnce(String) -> Action) {
     if let Some(selected) = selected() {
         perform(action(selected.session));
@@ -723,6 +763,12 @@ pub(crate) fn perform(action: Action) {
                 go(&purpose);
             }
         }
+        Action::SeeApproval {
+            session,
+            errand,
+            approval,
+            in_view,
+        } => guard::see(&session, ApprovalKey { errand, approval }, in_view),
         action => link::act(action),
     }
 }
@@ -963,10 +1009,17 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         }
         ToScreen::Show { number, snapshots } => {
             let mut is_read = true;
+            let mut chat = None;
             for snapshot in snapshots {
                 let part = snapshot.part;
+                if part == Part::Chat {
+                    chat = Some(snapshot.body.clone());
+                }
                 is_read &= views::show(snapshot);
                 open_what_came(part);
+            }
+            if let Some(chat) = chat {
+                guard::show(chat.get());
             }
             link::send(if is_read {
                 FromScreen::Ack(number)
@@ -1066,6 +1119,7 @@ fn open_what_came(part: Part) {
         && let Some(delegate) = DELEGATE.take()
     {
         open_window(&delegate, views);
+        guard::look();
         if !crate::debug::reads_actions() {
             NSApplication::sharedApplication(delegate.mtm()).activate();
         }

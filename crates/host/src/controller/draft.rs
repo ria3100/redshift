@@ -437,7 +437,15 @@ impl State {
 
     fn do_written(&mut self, at: ScreenId, session: &str, action: Action, id: &str) {
         let (text, mentions, then) = match action {
-            Action::Send { text, mentions, .. } => (text, mentions, Then::Say(When::Now)),
+            Action::Send {
+                text,
+                mentions,
+                denies,
+                ..
+            } => {
+                let denies = self.seen(at, session, denies);
+                (text, mentions, Then::Say(When::Now(denies)))
+            }
             Action::Queue { text, mentions, .. } => (text, mentions, Then::Say(When::Done)),
             Action::Redo {
                 redo,
@@ -684,6 +692,7 @@ mod tests {
             session: "a".into(),
             text: text.into(),
             mentions: Vec::new(),
+            denies: Vec::new(),
         }
     }
 
@@ -861,7 +870,7 @@ mod tests {
                 state.write(AT, "a", message("later"), &revision("1", &[""]));
                 let waiting = Waiting::new("s".into(), Said::new("@bot do", Vec::new()));
                 state.change_drafts("a", |drafts| drafts.wait_with(waiting.clone()));
-                let asking = Asking::new("a", waiting, Then::Say(When::Now), "sheet");
+                let asking = Asking::new("a", waiting, Then::Say(When::Now(Vec::new())), "sheet");
                 state.screens.get_mut(app.other).unwrap().asking = Some(asking);
             });
             if screen_closes {

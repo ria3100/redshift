@@ -10,6 +10,7 @@ mod contrast;
 mod debug;
 mod drafts;
 mod front;
+mod guard;
 mod keys;
 mod link;
 mod menu;

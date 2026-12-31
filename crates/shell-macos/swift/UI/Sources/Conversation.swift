@@ -197,6 +197,8 @@ final class RowList {
     @ObservationIgnored private(set) var isMoving = false
     /// They have, so that what shows has to be scrolled to stay where it is.
     @ObservationIgnored var moved: () -> Void = {}
+    /// Scrolls to a card after the rows, or to the end.
+    @ObservationIgnored var show: (_ card: String?) -> Void = { _ in }
     /// The keys go to the conversation.
     @ObservationIgnored var isFocused = false { didSet { if isFocused != oldValue { mark() } } }
     /// The rows that show.

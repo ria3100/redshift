@@ -54,3 +54,15 @@ chat-preparing = worktree を準備中 { $time }
 chat-remembered = 覚えました
 chat-not-remembered = 覚えられませんでした
 chat-memory = 記憶を表示
+
+# Over the message field, about approvals that wait
+chat-send-denies = 送信すると、許可待ち { $count } 件を拒否します
+chat-send-denies-some = 送信すると、許可待ち { $count } 件を拒否します。ほかの { $others } 件は残ります
+chat-send-answers = 送信すると、質問への答えとして伝えます
+chat-send-leaves = 許可待ちが { $count } 件届きました。送信しても残ります
+chat-send-leaves-later = 許可待ちが { $count } 件届きました。送信しても残り、文はこの作業の後に届きます
+chat-send-leaves-question = 質問が届きました。送信しても残ります
+chat-send-leaves-question-later = 質問が届きました。送信しても残り、文はこの作業の後に届きます
+chat-send-deny = 拒否して送信
+chat-waiting = 許可待ち { $count } 件
+chat-waiting-show = 表示
