@@ -356,10 +356,12 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 
 - A window of its own (⌘,), 560pt wide and high at first, with one page of `FormSection`s: the agents, what
-  new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
+  new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, which notifications come, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
 - **New sessions**: the agent, the approval mode, and for each agent its model and, once it is known, how much that can think.
   Choosing full access asks first; while it is chosen, a note with a warning symbol says what that means. A chosen model that
   the agent does not offer now stays chosen, and the text of its row says that sessions begin with the default.
+- **Notifications** (`Notifications.swift`): a switch for each of three kinds and one for the sound, which is disabled without any
+  kind. If macOS lets none through, a line with a warning symbol above them says so and opens the settings of macOS.
 - **An agent**, and the GitHub CLI under Pull Requests (`ProgramRow`), has a symbol and a word for its state (never the color alone), its version, and a button that checks
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.

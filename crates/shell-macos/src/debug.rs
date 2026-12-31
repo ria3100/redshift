@@ -31,7 +31,8 @@ pub(crate) fn is_far() -> bool {
     AS_FAR.is_some_and(|far| std::env::args_os().any(|argument| argument == far))
 }
 
-/// Whether `REDSHIFT_DEBUG_ACCESSIBILITY` asks to look as with `setting` on (`opaque`, `contrast`).
+/// Whether `REDSHIFT_DEBUG_ACCESSIBILITY` asks to look as with `setting` on (`opaque`, `contrast`),
+/// or `silenced`, when macOS lets no notifications through.
 pub(crate) fn previews(setting: &str) -> bool {
     static LIST: LazyLock<String> =
         LazyLock::new(|| std::env::var("REDSHIFT_DEBUG_ACCESSIBILITY").unwrap_or_default());

@@ -531,7 +531,7 @@ mod tests {
     use crate::detail::Excerpt;
     use crate::id::new_id;
     use crate::rewind::{Halfway, Stage, Talk};
-    use crate::settings::Choice;
+    use crate::settings::{Choice, Notifications};
     use crate::timeline::Reason;
     use crate::workspace::Mode;
 
@@ -696,6 +696,11 @@ mod tests {
             keeps_awake: false,
             delegation: Delegation::Always,
             worker_models: HashMap::from([(AgentId::ClaudeCode, "m".to_owned())]),
+            notifications: Notifications {
+                answers: false,
+                sound: false,
+                ..Notifications::default()
+            },
         };
         store.save_settings(&settings).unwrap();
         assert_eq!(store.load_settings().unwrap(), Some(settings));

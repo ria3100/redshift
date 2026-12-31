@@ -135,7 +135,7 @@ define_class!(
             link::send(FromScreen::Activated);
             // The user may come from the settings of macOS.
             if SETTINGS.with(|settings| settings.get().is_some_and(|window| window.isVisible())) {
-                link::send(FromScreen::SettingsShown);
+                settings_shown();
             }
         }
 
@@ -757,6 +757,7 @@ pub(crate) fn perform(action: Action) {
                 front::ask_about_silence();
             }
         }
+        Action::OpenNotificationSettings => crate::notify::open_settings(),
         Action::CancelDeparture => stay(),
         Action::DepartNow => {
             if let Some(purpose) = with_quitting(Quitting::go) {
@@ -993,7 +994,7 @@ fn welcomed() {
         link::send(FromScreen::PanelShown(shown_panel()));
     }
     if SETTINGS.with(|settings| settings.get().is_some()) {
-        link::send(FromScreen::SettingsShown);
+        settings_shown();
     }
 }
 
@@ -1436,6 +1437,12 @@ fn show_window() {
     });
 }
 
+/// The user may look at the settings, so what they say of macOS has to be so.
+fn settings_shown() {
+    link::send(FromScreen::SettingsShown);
+    crate::notify::look();
+}
+
 /// Makes the settings window the first time.
 fn show_settings() {
     let Some(mtm) = MainThreadMarker::new() else {
@@ -1451,7 +1458,7 @@ fn show_settings() {
     });
     AWAITS_SETTINGS.set(window.is_none());
     if let Some(window) = window {
-        link::send(FromScreen::SettingsShown);
+        settings_shown();
         if crate::debug::reads_actions() {
             window.orderBack(None);
         } else {

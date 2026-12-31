@@ -7,6 +7,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
+use std::ptr::NonNull;
 
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
@@ -14,12 +15,17 @@ use objc2::runtime::{Bool, ProtocolObject};
 use objc2::{AnyThread, define_class, msg_send};
 use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 use redshift_host::message::Notification;
 use redshift_os::on_main;
+
+use crate::views;
+
+const SETTINGS: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension";
 
 thread_local! {
     /// The center holds its delegate weakly.
@@ -57,9 +63,11 @@ pub(crate) fn post(notification: Notification) {
                 title,
                 project,
                 text,
+                has_sound,
                 ..
             } = notification;
-            eprintln!("redshift: notification: {title} | {project} | {text}");
+            let silent = if has_sound { "" } else { " | silent" };
+            eprintln!("redshift: notification: {title} | {project} | {text}{silent}");
         }
         return;
     };
@@ -90,13 +98,42 @@ fn show(notification: &Notification) {
     content.setTitle(&NSString::from_str(&notification.title));
     content.setSubtitle(&NSString::from_str(&notification.project));
     content.setBody(&NSString::from_str(&notification.text));
-    content.setSound(Some(&UNNotificationSound::defaultSound()));
+    if notification.has_sound {
+        content.setSound(Some(&UNNotificationSound::defaultSound()));
+    }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
         &NSString::from_str(&notification.id),
         &content,
         None,
     );
     center.addNotificationRequest_withCompletionHandler(&request, None);
+}
+
+/// Has the settings say whether macOS lets notifications through. The user is not asked for that.
+pub(crate) fn look() {
+    let Some(center) = center() else {
+        return views::set_notifications_blocked(crate::debug::previews("silenced"));
+    };
+    let heard = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+        // SAFETY: macOS passes settings that are there during the call.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        on_main(move || {
+            views::set_notifications_blocked(status == UNAuthorizationStatus::Denied);
+        });
+    });
+    center.getNotificationSettingsWithCompletionHandler(&heard);
+}
+
+/// Opens the settings of macOS for the app's notifications.
+pub(crate) fn open_settings() {
+    let id = NSBundle::mainBundle().bundleIdentifier();
+    let id = id.map_or_default(|id| format!("?id={id}"));
+    let url = format!("{SETTINGS}{id}");
+    if crate::debug::reads_actions() {
+        eprintln!("redshift: settings: {url}");
+    } else {
+        crate::front::open_url(&url);
+    }
 }
 
 pub(crate) fn withdraw_others(standing: &[String]) {

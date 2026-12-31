@@ -18,7 +18,7 @@ use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::{self, Queued};
 use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::schedule::BotRef;
-use redshift_core::settings::Choice;
+use redshift_core::settings::{Choice, Notifications};
 use redshift_core::spent;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
@@ -40,11 +40,12 @@ use crate::contract::{
     CommentItem, Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice,
     EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile,
     GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
-    PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem, PullItem, PullState,
-    QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader,
-    SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind,
-    SetupStep, SidebarPlace, SidebarSnapshot, Step, StepItem, TokenCounts, TroubleKind, Unfinished,
-    WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
+    PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
+    RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
+    SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Step, StepItem,
+    TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult,
+    WorkStatus, WorkerModel,
 };
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
@@ -210,6 +211,17 @@ pub(crate) fn settings(
         delegation: delegation(agents.settings.delegation),
         worker_models: worker_models(agents),
         sharing: crate::sharing::item(),
+        notifications: notifications(&agents.settings.notifications),
+    }
+}
+
+fn notifications(settings: &Notifications) -> NotificationSettings {
+    NotificationSettings {
+        answers: settings.answers,
+        done: settings.done,
+        failures: settings.failures,
+        sound: settings.sound,
+        can_sound: settings.answers || settings.done || settings.failures,
     }
 }
 

@@ -33,6 +33,25 @@ pub enum Alert {
     Limit,
 }
 
+/// What the user can turn the notifications of on and off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Something waits for the user.
+    Answer,
+    Done,
+    Failure,
+}
+
+impl Alert {
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Approval | Self::Question | Self::Push => Kind::Answer,
+            Self::Done => Kind::Done,
+            Self::Failed | Self::Limit | Self::Stuck | Self::Operation => Kind::Failure,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Snooze {
     Hour,

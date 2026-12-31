@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentId, Offers};
+use crate::attention::Kind;
 use crate::delegation::Delegation;
 use crate::workspace::Mode;
 
@@ -39,6 +40,40 @@ pub struct Settings {
     /// The model of workers for each agent. Without one they have that of their session.
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub worker_models: HashMap<AgentId, String>,
+    pub notifications: Notifications,
+}
+
+/// Which notifications the user wants, on every screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[expect(clippy::struct_excessive_bools, reason = "each is another setting")]
+pub struct Notifications {
+    pub answers: bool,
+    pub done: bool,
+    pub failures: bool,
+    /// They make a sound.
+    pub sound: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            answers: true,
+            done: true,
+            failures: true,
+            sound: true,
+        }
+    }
+}
+
+impl Notifications {
+    pub fn wants(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Answer => self.answers,
+            Kind::Done => self.done,
+            Kind::Failure => self.failures,
+        }
+    }
 }
 
 /// The model of an agent and how much it thinks. `None` is the agent's default.
@@ -74,6 +109,7 @@ impl Default for Settings {
             keeps_awake: true,
             delegation: Delegation::Auto,
             worker_models: HashMap::new(),
+            notifications: Notifications::default(),
         }
     }
 }
@@ -183,6 +219,9 @@ mod tests {
         assert_eq!(later.agent, Some(AgentId::Antigravity));
         assert!(later.auto_push && later.keeps_awake);
         assert_eq!(later.delegation, Delegation::Auto);
+        assert_eq!(later.notifications, Notifications::default());
+        let quiet = read(r#"{"notifications":{"done":false}}"#).notifications;
+        assert!(!quiet.done && quiet.answers && quiet.failures && quiet.sound);
         assert_eq!(read(r#"{"delegation":"off"}"#).delegation, Delegation::Off);
     }
 }

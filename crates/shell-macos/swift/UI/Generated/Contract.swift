@@ -280,8 +280,9 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var delegation: DelegationChoice
     public var workerModels: [WorkerModel]
     public var sharing: Sharing?
+    public var notifications: NotificationSettings
 
-    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?) {
+    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?, notifications: NotificationSettings) {
         self.agents = agents
         self.github = github
         self.defaultAgent = defaultAgent
@@ -295,6 +296,23 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
         self.delegation = delegation
         self.workerModels = workerModels
         self.sharing = sharing
+        self.notifications = notifications
+    }
+}
+
+nonisolated public struct NotificationSettings: Codable, Hashable, Sendable {
+    public var answers: Bool
+    public var done: Bool
+    public var failures: Bool
+    public var sound: Bool
+    public var canSound: Bool
+
+    public init(answers: Bool, done: Bool, failures: Bool, sound: Bool, canSound: Bool) {
+        self.answers = answers
+        self.done = done
+        self.failures = failures
+        self.sound = sound
+        self.canSound = canSound
     }
 }
 
@@ -2589,6 +2607,47 @@ nonisolated public enum AgentMode: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum NotificationSetting: Codable, Hashable, Sendable {
+    case answers
+    case done
+    case failures
+    case sound
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "answers":
+            self = .answers
+        case "done":
+            self = .done
+        case "failures":
+            self = .failures
+        case "sound":
+            self = .sound
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .answers:
+            try container.encode("answers", forKey: .type)
+        case .done:
+            try container.encode("done", forKey: .type)
+        case .failures:
+            try container.encode("failures", forKey: .type)
+        case .sound:
+            try container.encode("sound", forKey: .type)
+        }
+    }
+}
+
 nonisolated public enum DelegationChoice: Codable, Hashable, Sendable {
     case off
     case auto
@@ -3811,6 +3870,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setAutoResume(on: Bool)
     case setClearsWorktrees(on: Bool)
     case setKeepsAwake(on: Bool)
+    case setNotifications(setting: NotificationSetting, on: Bool)
+    case openNotificationSettings
     case setSharing(on: Bool)
     case openLoginItems
     case restartHost
@@ -3820,7 +3881,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setup, sheet, side, start, step, symbol, text, tint, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, side, start, step, symbol, text, tint, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4074,6 +4135,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setClearsWorktrees(on: try container.decode(Bool.self, forKey: .on))
         case "setKeepsAwake":
             self = .setKeepsAwake(on: try container.decode(Bool.self, forKey: .on))
+        case "setNotifications":
+            self = .setNotifications(setting: try container.decode(NotificationSetting.self, forKey: .setting), on: try container.decode(Bool.self, forKey: .on))
+        case "openNotificationSettings":
+            self = .openNotificationSettings
         case "setSharing":
             self = .setSharing(on: try container.decode(Bool.self, forKey: .on))
         case "openLoginItems":
@@ -4558,6 +4623,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setKeepsAwake(on):
             try container.encode("setKeepsAwake", forKey: .type)
             try container.encode(on, forKey: .on)
+        case let .setNotifications(setting, on):
+            try container.encode("setNotifications", forKey: .type)
+            try container.encode(setting, forKey: .setting)
+            try container.encode(on, forKey: .on)
+        case .openNotificationSettings:
+            try container.encode("openNotificationSettings", forKey: .type)
         case let .setSharing(on):
             try container.encode("setSharing", forKey: .type)
             try container.encode(on, forKey: .on)

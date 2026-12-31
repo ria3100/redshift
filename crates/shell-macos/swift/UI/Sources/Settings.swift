@@ -70,6 +70,9 @@ struct SettingsScreen: View {
                         Toggle(L10n.settingsAutoPush, isOn: autoPush).formSwitch()
                     }
                 }
+                FormSection(L10n.settingsNotifications) {
+                    NotificationRows(settings: snapshot.notifications) { rust.send($0) }
+                }
                 FormSection(L10n.settingsSleep) {
                     SettingsRow(L10n.settingsKeepsAwake, description: L10n.settingsKeepsAwakeDetail) {
                         Toggle(L10n.settingsKeepsAwake, isOn: keepsAwake).formSwitch()

@@ -4,7 +4,7 @@
 
 //! What the user has something to do about, notifications of it, and putting sessions away.
 
-use redshift_core::attention::{Alert, Snooze};
+use redshift_core::attention::{Alert, Kind, Snooze};
 use redshift_core::workspace::Session;
 use redshift_os::{after, time_offset};
 
@@ -196,7 +196,9 @@ impl State {
         if self.sees(session) {
             return;
         }
-        self.send_to_all(|| ToScreen::CallUser);
+        if self.agents.settings.notifications.wants(Kind::Answer) {
+            self.send_to_all(|| ToScreen::CallUser);
+        }
         if let Some(alert) = alert {
             self.notify(session, alert);
         }

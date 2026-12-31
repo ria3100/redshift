@@ -203,6 +203,7 @@ mod ffi {
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_set_connected(on: bool);
         pub(super) fn redshift_ui_set_silence(silence: u8);
+        pub(super) fn redshift_ui_set_notifications_blocked(on: bool);
         pub(super) fn redshift_ui_show_draft(
             host: *mut c_void,
             json: *const u8,
@@ -250,6 +251,12 @@ pub(crate) fn set_connected(on: bool) {
 pub(crate) fn set_silence(silence: crate::link::Silence) {
     // SAFETY: Takes a value and is called on the main thread.
     unsafe { ffi::redshift_ui_set_silence(silence as u8) };
+}
+
+/// Whether macOS lets no notifications of the app through, for the settings to tell.
+pub(crate) fn set_notifications_blocked(on: bool) {
+    // SAFETY: Takes a value and is called on the main thread.
+    unsafe { ffi::redshift_ui_set_notifications_blocked(on) };
 }
 
 /// Shows what the user is writing. Returns whether the view could.

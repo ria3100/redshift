@@ -61,6 +61,11 @@ pub(crate) fn set_silence(silence: Silence) {
     crate::swift_ui::set_silence(silence);
 }
 
+/// Whether macOS lets no notifications of the app through.
+pub(crate) fn set_notifications_blocked(on: bool) {
+    crate::swift_ui::set_notifications_blocked(on);
+}
+
 /// Shows what the user is writing in the place of what they had there. Returns `false` if that is not
 /// possible now, as while an input method composes a text.
 pub(crate) fn show_draft(session: &str, writing: Writing) -> bool {

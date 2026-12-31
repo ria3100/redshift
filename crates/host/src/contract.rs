@@ -423,6 +423,18 @@ contract! {
         worker_models: Vec<WorkerModel>,
         /// Whether other machines can connect; `None` where that is not offered.
         sharing: Option<Sharing>,
+        notifications: NotificationSettings,
+    }
+
+    /// Which notifications the user gets.
+    struct NotificationSettings {
+        answers: bool,
+        done: bool,
+        failures: bool,
+        /// They make a sound.
+        sound: bool,
+        /// There is one that can.
+        can_sound: bool,
     }
 
     struct Sharing {
@@ -1346,6 +1358,8 @@ contract! {
 
     enum AgentMode { Ask, AcceptEdits, Auto, Full }
 
+    enum NotificationSetting { Answers, Done, Failures, Sound }
+
     /// Whether a session's agent leaves work to workers.
     enum DelegationChoice { Off, Auto, Always }
 
@@ -1722,6 +1736,9 @@ contract! {
         SetAutoResume { on: bool },
         SetClearsWorktrees { on: bool },
         SetKeepsAwake { on: bool },
+        SetNotifications { setting: NotificationSetting, on: bool },
+        /// Opens the settings of macOS where the user allows notifications. The app does it.
+        OpenNotificationSettings,
         /// Lets other machines connect, for which the host goes on without a window.
         SetSharing { on: bool },
         /// Opens the settings of macOS where the user allows it.

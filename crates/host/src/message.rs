@@ -578,6 +578,7 @@ pub struct Notification {
     pub title: String,
     pub project: String,
     pub text: String,
+    pub has_sound: bool,
 }
 
 /// What a dialog shows.
@@ -739,7 +740,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "6b4af1f41753b7864e8093019fd9a81b79518ee3acf6ee6f5b845abb93fd654d",
+        "4cfd4beb211b5a27e5b10881031cdb117a2c296e97bb9931384fed6bf9cf2231",
     );
 
     /// The declarations in this file, without comments and layout.

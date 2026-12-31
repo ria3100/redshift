@@ -19,7 +19,7 @@ use super::question::About;
 use super::screen::ScreenId;
 use super::{Live, State, refresh_soon, report_error, with};
 use crate::check;
-use crate::contract::Action;
+use crate::contract::{Action, NotificationSetting};
 
 /// Seconds after which an agent that has not answered counts as one that cannot be told about. Its
 /// answer still counts when it comes.
@@ -193,6 +193,16 @@ impl State {
             }
             Action::SetKeepsAwake { on } => {
                 self.agents.settings.keeps_awake = on;
+                self.save_settings();
+            }
+            Action::SetNotifications { setting, on } => {
+                let notifications = &mut self.agents.settings.notifications;
+                *match setting {
+                    NotificationSetting::Answers => &mut notifications.answers,
+                    NotificationSetting::Done => &mut notifications.done,
+                    NotificationSetting::Failures => &mut notifications.failures,
+                    NotificationSetting::Sound => &mut notifications.sound,
+                } = on;
                 self.save_settings();
             }
             Action::SetAutoPushByDefault { on } => {

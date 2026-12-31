@@ -915,7 +915,8 @@ impl State {
             | Action::SetWorkerModel { .. }
             | Action::SetAutoPushByDefault { .. }
             | Action::SetClearsWorktrees { .. }
-            | Action::SetKeepsAwake { .. }) => self.perform_agents(at, action),
+            | Action::SetKeepsAwake { .. }
+            | Action::SetNotifications { .. }) => self.perform_agents(at, action),
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),

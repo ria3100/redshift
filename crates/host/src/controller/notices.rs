@@ -6,7 +6,7 @@
 //! to every screen that is there. If there is none, or the connection ends before a screen is known
 //! to have it, it waits, and the first screen that comes gets what still holds by then.
 
-use redshift_core::attention::Alert;
+use redshift_core::attention::{Alert, Kind};
 use redshift_core::schedule::Schedule;
 use redshift_core::text::visible;
 
@@ -37,6 +37,13 @@ impl Notice {
         match self {
             Self::Session(session, _) => session.clone(),
             Self::Blocked(id) | Self::GaveUp(id) => schedule::notification_of(id),
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Session(_, alert) => alert.kind(),
+            Self::Blocked(_) | Self::GaveUp(_) => Kind::Failure,
         }
     }
 
@@ -83,12 +90,20 @@ pub(super) fn is_several(id: &str) -> bool {
 
 impl State {
     pub(super) fn give_notice(&mut self, notice: Notice) {
+        if !self.wants(&notice) {
+            return;
+        }
         let there = self.open_screens();
         if there.is_empty() {
             self.keep_untold(notice);
         } else {
             self.send_notice(&there, &notice);
         }
+    }
+
+    /// The user has not turned its kind off.
+    fn wants(&self, notice: &Notice) -> bool {
+        self.agents.settings.notifications.wants(notice.kind())
     }
 
     fn open_screens(&self) -> Vec<ScreenId> {
@@ -111,7 +126,10 @@ impl State {
         }
         let mut hold: Vec<Notice> = Vec::new();
         for notice in std::mem::take(&mut self.notices.untold).into_iter().rev() {
-            if self.holds(&notice) && hold.iter().all(|later| later.id() != notice.id()) {
+            if self.wants(&notice)
+                && self.holds(&notice)
+                && hold.iter().all(|later| later.id() != notice.id())
+            {
                 hold.push(notice);
             }
         }
@@ -181,16 +199,19 @@ impl State {
             title,
             project: project.map_or_else(String::new, |it| visible(&it.name).into_owned()),
             text: notice.text(),
+            has_sound: self.agents.settings.notifications.sound,
         })
     }
 
     fn send_several(&mut self, at: ScreenId, notices: Vec<Notice>) {
         let count = notices.len();
+        let has_sound = self.agents.settings.notifications.sound;
         let made = self.made_for(at, |_| Notification {
             id: SEVERAL.to_owned(),
             title: tr!("attention-several-title", count = count),
             project: String::new(),
             text: tr!("attention-several"),
+            has_sound,
         });
         if let Some(notification) = made {
             self.send_to(at, ToScreen::Notify(notification));
@@ -319,6 +340,7 @@ mod tests {
     use super::super::testing::{shows, take, with_sessions};
     use super::super::{STATE, add_screen, open_notified, open_screen, part_screen, shown, with};
     use super::*;
+    use crate::contract::NotificationSetting;
     use crate::message::Sight;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -460,6 +482,71 @@ mod tests {
             state.scheduling.kept.all.push(schedule);
             state.give_notice(Notice::GaveUp(id));
         });
+    }
+
+    fn set(setting: NotificationSetting, is_on: bool) {
+        let action = Action::SetNotifications { setting, on: is_on };
+        on(|state| state.perform(AT, action));
+    }
+
+    #[test]
+    fn a_kind_that_is_off_is_not_told_and_the_rest_is() {
+        for (setting, off) in [
+            (
+                NotificationSetting::Answers,
+                &[Alert::Approval, Alert::Question, Alert::Push][..],
+            ),
+            (NotificationSetting::Done, &[Alert::Done]),
+            (
+                NotificationSetting::Failures,
+                &[Alert::Failed, Alert::Limit, Alert::Stuck, Alert::Operation],
+            ),
+        ] {
+            for alert in ALL {
+                let _app = App::new();
+                connect(AT, false);
+                set(setting.clone(), false);
+                on(|state| take(state, AT));
+                happens("b", alert);
+                let sent = on(|state| take(state, AT));
+                let is_told = sent.iter().any(|what| matches!(what, ToScreen::Notify(_)));
+                assert_eq!(is_told, !off.contains(&alert), "{alert:?}");
+                let calls = sent.contains(&ToScreen::CallUser);
+                let asks = matches!(alert, Alert::Approval | Alert::Question);
+                assert_eq!(calls, asks && is_told, "{alert:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_waited_for_a_screen_is_not_told_once_its_kind_is_off() {
+        let _app = App::new();
+        happens("b", Alert::Failed);
+        happens("c", Alert::Done);
+        block_schedule();
+        set(NotificationSetting::Failures, false);
+        connect(AT, false);
+        assert_eq!(told(AT), [of("c", Alert::Done)]);
+        block_schedule();
+        assert_eq!(told(AT), [], "a schedule fails too");
+    }
+
+    #[test]
+    fn without_the_sound_they_come_silently() {
+        let _app = App::new();
+        connect(AT, false);
+        let sounds = || {
+            happens("b", Alert::Done);
+            let sent = on(|state| take(state, AT)).into_iter();
+            let sounds = sent.filter_map(|what| match what {
+                ToScreen::Notify(it) => Some(it.has_sound),
+                _ => None,
+            });
+            sounds.collect::<Vec<_>>()
+        };
+        assert_eq!(sounds(), [true]);
+        set(NotificationSetting::Sound, false);
+        assert_eq!(sounds(), [false]);
     }
 
     #[test]
