@@ -134,12 +134,13 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var operation: OperationMark?
     public var workers: UInt32
     public var archived: Bool
+    public var canDelete: Bool
     public var archiveStops: Bool
     public var canRename: Bool
     public var hasFolder: Bool
     public var canReveal: Bool
 
-    public init(id: String, title: String, status: SessionStatus, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
+    public init(id: String, title: String, status: SessionStatus, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
         self.id = id
         self.title = title
         self.status = status
@@ -155,6 +156,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.operation = operation
         self.workers = workers
         self.archived = archived
+        self.canDelete = canDelete
         self.archiveStops = archiveStops
         self.canRename = canRename
         self.hasFolder = hasFolder
@@ -184,8 +186,9 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var archived: [SessionItem]
     public var archiveExpanded: Bool
     public var checksWorktrees: Bool
+    public var canRemove: Bool
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool) {
+    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool, canRemove: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
@@ -197,6 +200,7 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
         self.archived = archived
         self.archiveExpanded = archiveExpanded
         self.checksWorktrees = checksWorktrees
+        self.canRemove = canRemove
     }
 }
 
@@ -1099,8 +1103,9 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var redo: RedoItem?
     public var unfinished: Unfinished?
     public var asksToGoOn: Bool
+    public var departure: DepartureItem?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1125,6 +1130,23 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.redo = redo
         self.unfinished = unfinished
         self.asksToGoOn = asksToGoOn
+        self.departure = departure
+    }
+}
+
+nonisolated public struct DepartureItem: Codable, Hashable, Sendable {
+    public var purpose: Departure
+    public var stage: DepartureStage
+    public var waiting: UInt32
+    public var canGoTo: Bool
+    public var canChange: Bool
+
+    public init(purpose: Departure, stage: DepartureStage, waiting: UInt32, canGoTo: Bool, canChange: Bool) {
+        self.purpose = purpose
+        self.stage = stage
+        self.waiting = waiting
+        self.canGoTo = canGoTo
+        self.canChange = canChange
     }
 }
 
@@ -3041,6 +3063,78 @@ nonisolated public enum SessionPlace: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum Departure: Codable, Hashable, Sendable {
+    case quit
+    case update
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "quit":
+            self = .quit
+        case "update":
+            self = .update
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .quit:
+            try container.encode("quit", forKey: .type)
+        case .update:
+            try container.encode("update", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum DepartureStage: Codable, Hashable, Sendable {
+    case works
+    case waits
+    case edits
+    case ending
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "works":
+            self = .works
+        case "waits":
+            self = .waits
+        case "edits":
+            self = .edits
+        case "ending":
+            self = .ending
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .works:
+            try container.encode("works", forKey: .type)
+        case .waits:
+            try container.encode("waits", forKey: .type)
+        case .edits:
+            try container.encode("edits", forKey: .type)
+        case .ending:
+            try container.encode("ending", forKey: .type)
+        }
+    }
+}
+
 nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case agent
     case preparing
@@ -3540,6 +3634,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case deleteComment(session: String, id: String)
     case deleteComments(session: String)
     case nextWaiting
+    case nextAsking
+    case cancelDeparture
+    case departNow
     case selectBeside(forward: Bool)
     case toggleSidebar
     case showPlace(place: SidebarPlace)
@@ -3776,6 +3873,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .deleteComments(session: try container.decode(String.self, forKey: .session))
         case "nextWaiting":
             self = .nextWaiting
+        case "nextAsking":
+            self = .nextAsking
+        case "cancelDeparture":
+            self = .cancelDeparture
+        case "departNow":
+            self = .departNow
         case "selectBeside":
             self = .selectBeside(forward: try container.decode(Bool.self, forKey: .forward))
         case "toggleSidebar":
@@ -4221,6 +4324,12 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
         case .nextWaiting:
             try container.encode("nextWaiting", forKey: .type)
+        case .nextAsking:
+            try container.encode("nextAsking", forKey: .type)
+        case .cancelDeparture:
+            try container.encode("cancelDeparture", forKey: .type)
+        case .departNow:
+            try container.encode("departNow", forKey: .type)
         case let .selectBeside(forward):
             try container.encode("selectBeside", forKey: .type)
             try container.encode(forward, forKey: .forward)

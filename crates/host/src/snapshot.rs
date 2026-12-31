@@ -124,12 +124,7 @@ pub(crate) fn sidebar(
             status: status_of(session, live, activity),
             can_archive: session.can_be_archived(activity),
             can_snooze: session.can_be_snoozed(activity),
-            waiting_for: live
-                .and_then(|live| {
-                    live.exchanges()
-                        .find_map(|(_, talk)| talk.approvals.first())
-                })
-                .map(|approval| headline(approval, workspace.folder_of(session))),
+            waiting_for: live.and_then(|live| asks_to_do(live, workspace.folder_of(session))),
             question: live.and_then(asked_in),
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
@@ -139,6 +134,7 @@ pub(crate) fn sidebar(
             operation: None,
             workers: count(live.map_or(0, Live::workers)),
             archived: session.archived,
+            can_delete: true,
             archive_stops: false,
             can_rename: session.can_be_renamed(),
             has_folder,
@@ -166,6 +162,7 @@ pub(crate) fn sidebar(
             archived: items(listed.archived),
             archive_expanded: project.archive_expanded,
             checks_worktrees: false,
+            can_remove: true,
         }
     };
     SidebarSnapshot {
@@ -185,6 +182,12 @@ pub(crate) fn sidebar(
             .collect(),
         selected: screen.selected.clone(),
     }
+}
+
+fn asks_to_do(live: &Live, folder: Option<&Path>) -> Option<String> {
+    let mut talks = live.exchanges();
+    let approval = talks.find_map(|(_, talk)| talk.approvals.first())?;
+    Some(headline(approval, folder))
 }
 
 /// `guides` is the agent whose commands are shown.
@@ -387,6 +390,7 @@ pub(crate) fn chat(
         .filter(|other| session.is_none_or(|session| session.id != other.id))
         .count();
     ChatSnapshot {
+        departure: None,
         has_projects: !workspace.projects.is_empty(),
         agents: agent_items(agents),
         session: session.and_then(|session| {

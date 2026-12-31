@@ -15,6 +15,7 @@ pub(crate) mod bots;
 mod clearing;
 mod cut_off;
 pub(crate) mod delegation;
+mod departure;
 mod draft;
 pub(crate) mod errand;
 pub(crate) mod github;
@@ -75,6 +76,7 @@ use self::agents::Agents;
 use self::awake::Awake;
 use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
+pub use self::departure::{depart, user_acted, work};
 use self::draft::Drafting;
 pub use self::draft::{give_back, save_drafts, send, write};
 use self::errand::Errands;
@@ -319,6 +321,7 @@ struct State {
     cleared_at: Option<i64>,
     scheduling: Scheduling,
     awake: Awake,
+    departing: Option<departure::Departing>,
     screens: Screens,
     /// Carried out once the state is not borrowed any more.
     for_screens: VecDeque<(ScreenId, ToScreen)>,
@@ -609,18 +612,11 @@ pub fn works_alone() -> bool {
     with(|state| state.works_alone()).unwrap_or_default()
 }
 
-/// How many sessions an agent works in, also if it waits for the user.
-pub fn working() -> usize {
-    with(|state| state.working()).unwrap_or_default()
-}
-
 /// What would be stopped with the host, for `screens` that are open.
 pub fn report(screens: usize) -> message::Report {
     with(|state| message::Report {
         screens,
-        working: state.working(),
-        runs: state.operations.active_that_end(),
-        stays: state.operations.active_that_stay(),
+        work: state.work(),
         sharing: crate::sharing::item(),
     })
     .unwrap_or_default()
@@ -747,6 +743,7 @@ impl State {
             cleared_at: None,
             scheduling,
             awake: Awake::default(),
+            departing: None,
             for_screens: VecDeque::new(),
         }
     }
@@ -864,15 +861,7 @@ impl State {
                 project,
                 bot,
                 in_folder,
-            } => {
-                let bot = bot.filter(|bot| self.bots.own(bot).is_some());
-                self.new_session(
-                    at,
-                    project.as_deref(),
-                    bot.map(Worker::Bot),
-                    place(in_folder),
-                );
-            }
+            } => self.begin_session(at, project.as_deref(), bot, in_folder),
             action @ (Action::DeleteBot { .. }
             | Action::RevealBot { .. }
             | Action::UseProjectBot { .. }
@@ -932,6 +921,7 @@ impl State {
             | Action::ContinueRequest { .. }) => self.perform_delegation(action),
             Action::SetSharing { on } => crate::sharing::set(on),
             Action::NextWaiting => self.go_to(at, self.next_waiting(at)),
+            Action::NextAsking => self.go_to(at, self.next_asking(at)),
             Action::SelectBeside { forward } => self.go_to(at, self.beside(at, forward)),
             action @ (Action::SetWatch { .. }
             | Action::ResumeWatch { .. }
@@ -955,6 +945,17 @@ impl State {
             | Action::KeepUnfinished { .. }) => self.perform_rewind(action),
             other => self.edit(at, other),
         }
+    }
+
+    fn begin_session(
+        &mut self,
+        at: ScreenId,
+        project: Option<&str>,
+        bot: Option<String>,
+        in_folder: bool,
+    ) {
+        let bot = bot.filter(|bot| self.bots.own(bot).is_some());
+        self.new_session(at, project, bot.map(Worker::Bot), place(in_folder));
     }
 
     /// Shows something on the screen, or outside of the app; for some of it the user is asked first.
@@ -2713,6 +2714,11 @@ impl State {
         for item in &mut sidebar.projects {
             let group = looking::Group::Project(item.id.clone());
             item.checks_worktrees = self.looking.is_told(&group);
+            item.can_remove = self.can_remove(&item.id);
+            let sessions = item.sessions.iter_mut().chain(&mut item.inactive);
+            for session in sessions.chain(&mut item.archived) {
+                session.can_delete = self.can_delete(&session.id);
+            }
         }
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
@@ -2755,6 +2761,7 @@ impl State {
             }
         }
         chat.commands = self.commands_shown(screen);
+        chat.departure = self.departure_item(screen);
         let drafts = screen.selected.as_deref();
         if let Some(drafts) = drafts.and_then(|session| self.drafts.get(session)) {
             chat.attachments = drafts

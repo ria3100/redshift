@@ -145,7 +145,7 @@ fn has_typed() -> bool {
 }
 
 /// Whether the user is in a dialog, a sheet or a menu, or in the middle of a word.
-fn is_busy(mtm: MainThreadMarker) -> bool {
+pub(crate) fn is_busy(mtm: MainThreadMarker) -> bool {
     let app = NSApplication::sharedApplication(mtm);
     let windows = app.windows();
     let has_sheet = || {

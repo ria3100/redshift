@@ -1,0 +1,349 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! How the app comes to quit: what follows from what the user, macOS and the host say. Doing it is
+//! up to `app.rs`.
+
+use redshift_host::contract::Departure;
+use redshift_host::message::Work;
+use redshift_host::tr;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    No,
+    /// The user is asked.
+    Asks,
+    /// The host ends all work.
+    Ends,
+    /// The host is to keep what is written in the window, and goes on.
+    Parts,
+    /// So it does, but the user asked for it elsewhere.
+    Stops,
+    /// There is nothing to end.
+    Leaves,
+}
+
+#[derive(Default)]
+pub(crate) struct Quitting {
+    stage: Stage,
+    /// What the app does once the work is done. The host waits for that.
+    wish: Option<Departure>,
+    /// The user has said that work may be stopped for what quits the app next.
+    is_agreed: bool,
+}
+
+/// What comes next when the app was asked to quit.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// It quits.
+    Quit,
+    /// It quits once the host has answered.
+    Wait,
+    /// The host is told that the app leaves it to its work.
+    Part,
+    /// The user is asked.
+    Ask,
+    /// The host is told to end.
+    End,
+    /// It does not quit now, but once the work is done.
+    Depart,
+    Stay,
+}
+
+/// What the user says to the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    WhenDone,
+    Now,
+    Cancel,
+}
+
+/// What follows from the end of the work.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Done {
+    /// The user changed their mind, or is about to.
+    Nothing,
+    /// The app is in use, so the host waits anew.
+    Again(Departure),
+    Go(Departure),
+}
+
+/// What a host is told that lets the app in. One that is new does not know of it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Greeting {
+    End,
+    Part,
+    Go(Option<Departure>),
+}
+
+impl Quitting {
+    /// No dialog of the host may open.
+    pub(crate) fn has_begun(&self) -> bool {
+        self.stage != Stage::No
+    }
+
+    /// The user quits, and the host is to end.
+    pub(crate) fn is_ending(&self) -> bool {
+        self.stage == Stage::Ends
+    }
+
+    pub(crate) fn is_parting(&self) -> bool {
+        self.stage == Stage::Parts
+    }
+
+    /// The app quits, whatever becomes of the host.
+    pub(crate) fn is_leaving(&self) -> bool {
+        matches!(self.stage, Stage::Stops | Stage::Leaves)
+    }
+
+    /// macOS asks the app to quit. `parts` is whether the host goes on without it, else
+    /// `work` would be cut off.
+    pub(crate) fn asked(&mut self, parts: bool, work: &Work) -> Reply {
+        let (stage, step) = match self.stage {
+            Stage::Ends | Stage::Parts => return Reply::Wait,
+            Stage::Stops | Stage::Leaves => return Reply::Quit,
+            _ if std::mem::take(&mut self.is_agreed) => (Stage::Ends, Reply::End),
+            _ if parts => {
+                self.wish = None;
+                (Stage::Parts, Reply::Part)
+            }
+            _ if work.goes_on() => (Stage::Asks, Reply::Ask),
+            _ => (Stage::Ends, Reply::End),
+        };
+        self.stage = stage;
+        step
+    }
+
+    pub(crate) fn answered(&mut self, answer: Answer) -> Reply {
+        match self.stage {
+            // The host was stopped meanwhile.
+            Stage::Stops | Stage::Leaves => return Reply::Quit,
+            Stage::Ends | Stage::Parts => return Reply::Wait,
+            Stage::No | Stage::Asks => {}
+        }
+        self.stage = Stage::No;
+        match answer {
+            Answer::WhenDone => Reply::Depart,
+            Answer::Now => {
+                self.stage = Stage::Ends;
+                Reply::End
+            }
+            // What was wished before stays.
+            Answer::Cancel => Reply::Stay,
+        }
+    }
+
+    pub(crate) fn wish_for(&mut self, purpose: Departure) {
+        self.wish = Some(purpose);
+    }
+
+    pub(crate) fn forget_wish(&mut self) {
+        self.wish = None;
+    }
+
+    pub(crate) fn set_agreed(&mut self, is_agreed: bool) {
+        self.is_agreed = is_agreed;
+    }
+
+    /// The host says that the work is done. `is_busy` is whether the user is in a dialog or a menu.
+    pub(crate) fn work_is_done(&mut self, is_busy: bool) -> Done {
+        match self.wish.clone() {
+            Some(purpose) if self.stage == Stage::No && is_busy => Done::Again(purpose),
+            Some(purpose) if self.stage == Stage::No => {
+                self.go();
+                Done::Go(purpose)
+            }
+            _ => Done::Nothing,
+        }
+    }
+
+    /// Goes on with what was wished for. The user is not asked again.
+    pub(crate) fn go(&mut self) -> Option<Departure> {
+        let purpose = self.wish.take();
+        self.is_agreed |= purpose.is_some();
+        purpose
+    }
+
+    /// The user stopped the host from elsewhere. Returns whether the app did not know yet that it
+    /// quits.
+    pub(crate) fn host_stopped(&mut self) -> bool {
+        let is_new = !self.is_ending() && !self.is_leaving();
+        if is_new {
+            self.stage = Stage::Stops;
+        }
+        is_new
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.stage = Stage::Leaves;
+    }
+
+    pub(crate) fn welcomed(&self) -> Greeting {
+        match self.stage {
+            Stage::Ends => Greeting::End,
+            Stage::Parts => Greeting::Part,
+            _ => Greeting::Go(self.wish.clone()),
+        }
+    }
+}
+
+/// What goes on, and what becomes of it, in lines for the user.
+pub(crate) fn lines(work: &Work) -> Vec<String> {
+    let mut lines = Vec::new();
+    if work.agents > 0 {
+        lines.push(tr!("dialog-quit-agents", count = work.agents));
+    }
+    if work.waiting > 0 {
+        lines.push(tr!("dialog-quit-waiting", count = work.waiting));
+    }
+    if !work.runs.is_empty() {
+        lines.push(tr!("dialog-quit-runs", names = work.runs.join(", ")));
+    }
+    if work.has_others {
+        lines.push(tr!("dialog-quit-others"));
+    }
+    lines.extend(stays(work));
+    if work.booked > 0 {
+        lines.push(tr!("dialog-quit-booked", count = work.booked));
+    }
+    lines
+}
+
+/// The commands that do not end by themselves, if there are any.
+pub(crate) fn stays(work: &Work) -> Option<String> {
+    (!work.stays.is_empty()).then(|| tr!("dialog-quit-stays", names = work.stays.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn works() -> Work {
+        Work {
+            agents: 1,
+            ..Work::default()
+        }
+    }
+
+    fn asking() -> Quitting {
+        let mut quitting = Quitting::default();
+        assert_eq!(quitting.asked(false, &works()), Reply::Ask);
+        assert!(quitting.has_begun());
+        quitting
+    }
+
+    #[test]
+    fn the_user_is_asked_only_if_something_would_be_cut_off() {
+        let mut quitting = Quitting::default();
+        assert_eq!(quitting.asked(false, &Work::default()), Reply::End);
+        assert!(quitting.is_ending());
+        assert_eq!(
+            quitting.asked(false, &works()),
+            Reply::Wait,
+            "it quits already"
+        );
+    }
+
+    #[test]
+    fn each_answer_has_its_way() {
+        let mut quitting = asking();
+        assert_eq!(quitting.answered(Answer::Now), Reply::End);
+        assert!(quitting.is_ending());
+
+        let mut quitting = asking();
+        assert_eq!(quitting.answered(Answer::Cancel), Reply::Stay);
+        assert!(!quitting.has_begun() && quitting.wish.as_ref().is_none());
+
+        let mut quitting = asking();
+        assert_eq!(quitting.answered(Answer::WhenDone), Reply::Depart);
+        assert!(!quitting.has_begun(), "the window can be used");
+    }
+
+    #[test]
+    fn the_wish_leads_to_the_end_without_another_question() {
+        for purpose in [Departure::Quit, Departure::Update] {
+            let mut quitting = Quitting::default();
+            quitting.wish_for(purpose.clone());
+            let again = Done::Again(purpose.clone());
+            assert_eq!(quitting.work_is_done(true), again, "a dialog is open");
+            assert_eq!(quitting.work_is_done(false), Done::Go(purpose));
+            assert_eq!(quitting.work_is_done(false), Done::Nothing, "once");
+            // Something may have begun just now, and the host may be shared.
+            assert_eq!(quitting.asked(true, &works()), Reply::End);
+        }
+    }
+
+    #[test]
+    fn a_second_question_leaves_the_wish_unless_it_is_answered_otherwise() {
+        let mut quitting = Quitting::default();
+        quitting.wish_for(Departure::Update);
+        assert_eq!(quitting.asked(false, &works()), Reply::Ask);
+        assert_eq!(quitting.work_is_done(false), Done::Nothing, "it is open");
+        assert_eq!(quitting.answered(Answer::Cancel), Reply::Stay);
+        assert_eq!(quitting.wish.as_ref(), Some(&Departure::Update));
+        quitting.asked(false, &works());
+        assert_eq!(quitting.answered(Answer::WhenDone), Reply::Depart);
+        quitting.forget_wish();
+        assert_eq!(
+            quitting.work_is_done(false),
+            Done::Nothing,
+            "it crossed that"
+        );
+        assert_eq!(
+            quitting.asked(false, &works()),
+            Reply::Ask,
+            "nothing was agreed to"
+        );
+    }
+
+    #[test]
+    fn a_question_within_a_question_quits_only_if_the_user_said_so() {
+        let mut quitting = asking();
+        assert_eq!(quitting.asked(false, &works()), Reply::Ask);
+        assert_eq!(quitting.answered(Answer::Cancel), Reply::Stay);
+        assert_eq!(quitting.answered(Answer::Cancel), Reply::Stay);
+    }
+
+    #[test]
+    fn a_host_that_is_stopped_elsewhere_goes_before_all() {
+        let mut quitting = asking();
+        assert!(quitting.host_stopped());
+        assert_eq!(quitting.answered(Answer::WhenDone), Reply::Quit);
+        assert!(quitting.is_leaving() && !quitting.host_stopped());
+
+        let mut quitting = Quitting::default();
+        quitting.wish_for(Departure::Quit);
+        assert!(quitting.host_stopped());
+        assert_eq!(quitting.work_is_done(false), Done::Nothing);
+    }
+
+    #[test]
+    fn a_new_host_hears_of_the_wish() {
+        let mut quitting = Quitting::default();
+        assert_eq!(quitting.welcomed(), Greeting::Go(None));
+        quitting.wish_for(Departure::Quit);
+        assert_eq!(quitting.welcomed(), Greeting::Go(Some(Departure::Quit)));
+        assert_eq!(quitting.asked(true, &works()), Reply::Part);
+        assert_eq!(quitting.welcomed(), Greeting::Part);
+        assert_eq!(quitting.wish, None, "the host goes on");
+    }
+
+    #[test]
+    fn the_question_says_what_goes_on() {
+        assert_eq!(lines(&Work::default()), [""; 0]);
+        let work = Work {
+            agents: 2,
+            waiting: 1,
+            runs: vec!["Test".into(), "Build".into()],
+            stays: vec!["Server".into()],
+            has_others: true,
+            booked: 1,
+        };
+        let lines = lines(&work);
+        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert!(lines[2].contains("Test, Build"));
+        assert_eq!(stays(&work).as_ref(), Some(&lines[4]));
+    }
+}

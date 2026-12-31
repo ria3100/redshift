@@ -118,14 +118,19 @@ impl Operations {
         self.runs.iter().map(|entry| &entry.run)
     }
 
-    pub(super) fn active_that_end(&self) -> usize {
-        self.active(Kind::Ends).count()
+    /// The names of those that end by themselves.
+    pub(super) fn active_that_end(&self) -> Vec<String> {
+        self.names(Kind::Ends)
     }
 
-    /// Their names.
+    /// The names of those that do not.
     pub(super) fn active_that_stay(&self) -> Vec<String> {
-        let names = self.active(Kind::Stays);
-        names.map(|entry| entry.operation.name.clone()).collect()
+        self.names(Kind::Stays)
+    }
+
+    fn names(&self, kind: Kind) -> Vec<String> {
+        let active = self.active(kind);
+        active.map(|entry| entry.operation.name.clone()).collect()
     }
 
     fn active(&self, kind: Kind) -> impl Iterator<Item = &Entry> {
@@ -1051,5 +1056,23 @@ mod tests {
         assert!(asked().is_some(), "the user is told");
         end("sleep 60");
         assert_eq!(tabs(), ["sleep 60"]);
+    }
+
+    #[test]
+    fn only_a_command_that_ends_by_itself_is_waited_for() {
+        let _app = App::new(&["sleep 30", "sleep 31"]);
+        on(|state| state.workspace.projects[0].operations[1].kind = Kind::Stays);
+        start("sleep 31");
+        let work = on(|state| state.work());
+        assert_eq!(
+            (&work.stays[..], work.goes_on()),
+            (&["sleep 31".to_owned()][..], false)
+        );
+        start("sleep 30");
+        let work = on(|state| state.work());
+        assert_eq!(
+            (&work.runs[..], work.goes_on()),
+            (&["sleep 30".to_owned()][..], true)
+        );
     }
 }

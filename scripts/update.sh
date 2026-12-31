@@ -13,8 +13,8 @@
 # From the moment Redshift is asked to quit, the update goes on even if what started it ends, such as
 # an agent in Redshift.
 #
-# If Redshift allows connections from other machines and has no window, this waits until no agent
-# works, for as long as that takes, and says how to give up or not to wait. Started by such an agent
+# If Redshift allows connections from other machines and has no window, this waits until the work is
+# done, for as long as that takes, and says how to give up or not to wait. Started by such an agent
 # itself, it goes on in the background then.
 #
 # REDSHIFT_UPDATE_TEST=<folder> tries it with a test build (<ID>.test), and with the app, the one kept
@@ -183,7 +183,7 @@ end_shared_host() {
         waits="$(cat "$data/host.waits" 2>/dev/null || true)"
         if [[ -n "$waits" && "$waits" != "$last" ]]; then
             if ((waits > 0)); then
-                say "Waiting for the agents that are working: $waits."
+                say "Waiting for what is still at work: $waits."
                 if [[ -z "$last" ]]; then
                     say "To give up the update:         kill $$"
                     say "To stop them and update now:   kill $host"
@@ -227,14 +227,14 @@ quit() {
             # A window that was not there is its question.
             question="$(windows "$pid" shown | grep -vxF -e "$before" | head -n 1 || true)"
             if [[ -n "$question" ]]; then
-                say "$name asks whether to stop the agents that are working. Waiting for the answer (${QUIT_SECONDS} s)…"
+                say "$name asks whether to stop the work that goes on. Waiting for the answer (${QUIT_SECONDS} s)…"
                 open "$2"
             fi
         elif windows "$pid" all | grep -qxF "$question"; then
             answered=0
         else
             ((answered)) || answered=$SECONDS
-            ((SECONDS - answered < ANSWERED_SECONDS)) || fail "quitting was cancelled in $name; the app was not replaced."
+            ((SECONDS - answered < ANSWERED_SECONDS)) || fail "$name did not quit yet. If you chose “Quit When Done”, run this again after it has quit. The app was not replaced."
         fi
         ((SECONDS < end)) || fail "$name did not quit within ${QUIT_SECONDS} s; the app was not replaced, and will not be if it quits later."
         sleep 0.3

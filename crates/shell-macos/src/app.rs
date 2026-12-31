@@ -22,14 +22,17 @@ use objc2_foundation::{
     NSBundle, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
-use redshift_host::contract::{Action, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step};
+use redshift_host::contract::{
+    Action, Departure, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step,
+};
 use redshift_host::message::{
-    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen,
+    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen, Work,
 };
 use redshift_host::{serve, tr};
 use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
+use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, lines};
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
 use crate::{front, link, views};
@@ -83,38 +86,11 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
     static AWAITS_SETTINGS: Cell<bool> = const { Cell::new(false) };
-    /// The user has said that agents may be stopped for what quits the app next.
-    static AGREED: Cell<bool> = const { Cell::new(false) };
     /// The user wants all work to end with the app, also if the host is shared.
     static ENDS_ALL: Cell<bool> = const { Cell::new(false) };
     /// macOS waits to hear whether the app quits.
     static IS_AWAITED: Cell<bool> = const { Cell::new(false) };
-    static QUITTING: Cell<Quitting> = const { Cell::new(Quitting::No) };
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Quitting {
-    No,
-    /// The user is asked.
-    Asks,
-    /// The host ends all work.
-    Ends,
-    /// The host is to keep what is written in the window, and goes on.
-    Parts,
-    /// So it does, but the user asked for it elsewhere.
-    Stops,
-    /// There is nothing to end.
-    Leaves,
-}
-
-/// What goes on in the host.
-#[derive(Default)]
-pub(crate) struct Work {
-    pub(crate) agents: usize,
-    /// Commands that end by themselves.
-    pub(crate) runs: usize,
-    /// The names of those that do not.
-    pub(crate) stays: Vec<String>,
+    static QUITTING: RefCell<Quitting> = RefCell::default();
 }
 
 struct MainWindow {
@@ -174,62 +150,19 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            match QUITTING.get() {
-                Quitting::Ends | Quitting::Parts => {
-                    return NSApplicationTerminateReply::TerminateLater;
-                }
-                Quitting::Stops | Quitting::Leaves => {
-                    return NSApplicationTerminateReply::TerminateNow;
-                }
-                Quitting::No | Quitting::Asks => {}
-            }
-            if crate::debug::is_far() {
-                QUITTING.set(Quitting::Leaves);
+            if crate::debug::is_far() && !is_quitting() {
+                with_quitting(Quitting::leave);
                 link::send(FromScreen::Bye);
-                return NSApplicationTerminateReply::TerminateNow;
             }
-            if !ENDS_ALL.take() && serve::is_shared() && !serve::is_updated() {
-                QUITTING.set(Quitting::Parts);
-                IS_AWAITED.set(true);
-                // Else with the next connection.
-                if link::is_welcome() {
-                    part();
-                }
-                return NSApplicationTerminateReply::TerminateLater;
-            }
-            QUITTING.set(Quitting::Asks);
-            link::send(FromScreen::Hold);
-            let working = if link::is_host_running() {
-                MENUS.with_borrow(|menus| menus.working)
+            let parts = !ENDS_ALL.take() && serve::is_shared() && !serve::is_updated();
+            let work = work();
+            let reply = with_quitting(|quitting| quitting.asked(parts, &work));
+            let reply = if reply == Reply::Ask {
+                self.ask_whether_to_quit(&work)
             } else {
-                0
+                reply
             };
-            let sure = working == 0
-                || AGREED.take()
-                || confirm(
-                    self.mtm(),
-                    &tr!("dialog-quit-title", count = working),
-                    &tr!("dialog-quit-message"),
-                    &tr!("dialog-quit-button"),
-                );
-            if QUITTING.get() != Quitting::Asks {
-                // The host was stopped meanwhile.
-                return NSApplicationTerminateReply::TerminateNow;
-            }
-            if !sure {
-                QUITTING.set(Quitting::No);
-                link::send(FromScreen::GoOn);
-                return NSApplicationTerminateReply::TerminateCancel;
-            }
-            QUITTING.set(Quitting::Ends);
-            if !link::is_host_running() {
-                return NSApplicationTerminateReply::TerminateNow;
-            }
-            // Without a connection it goes with the next one.
-            link::send(FromScreen::Bye);
-            end_host_in_time();
-            IS_AWAITED.set(true);
-            NSApplicationTerminateReply::TerminateLater
+            reply_with(&reply)
         }
     }
 
@@ -712,10 +645,9 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
         selected.can_snooze
     } else if action == Some(sel!(endSnooze:)) {
         selected.is_snoozed
-    } else if action == Some(sel!(deleteSession:))
-        || action == Some(sel!(attachFiles:))
-        || action == Some(sel!(editCommands:))
-    {
+    } else if action == Some(sel!(deleteSession:)) {
+        selected.can_delete
+    } else if action == Some(sel!(attachFiles:)) || action == Some(sel!(editCommands:)) {
         menus.selected.is_some()
     } else if let Some(step) = action.and_then(step_of) {
         selected.steps.contains(&step)
@@ -785,42 +717,135 @@ pub(crate) fn perform(action: Action) {
                 front::ask_about_silence();
             }
         }
+        Action::CancelDeparture => stay(),
+        Action::DepartNow => {
+            if let Some(purpose) = with_quitting(Quitting::go) {
+                go(&purpose);
+            }
+        }
         action => link::act(action),
     }
 }
 
-/// What would be stopped if the app quit now.
+/// What would be cut off if the app quit now.
 pub(crate) fn work() -> Work {
-    if !link::is_host_running() {
-        return Work::default();
+    if link::is_host_running() {
+        MENUS.with_borrow(|menus| menus.work.clone())
+    } else {
+        Work::default()
     }
-    MENUS.with_borrow(|menus| Work {
-        agents: menus.working,
-        runs: menus.runs,
-        stays: menus.stays.clone(),
-    })
 }
 
-/// The next time that the app is to quit, the user is not asked about agents.
+/// Never holds it while something else runs.
+fn with_quitting<R>(f: impl FnOnce(&mut Quitting) -> R) -> R {
+    QUITTING.with_borrow_mut(f)
+}
+
+/// Does what follows from being asked to quit, and answers macOS.
+fn reply_with(reply: &Reply) -> NSApplicationTerminateReply {
+    match reply {
+        Reply::Quit => NSApplicationTerminateReply::TerminateNow,
+        Reply::Wait => NSApplicationTerminateReply::TerminateLater,
+        Reply::Part => {
+            crate::updates::forget();
+            IS_AWAITED.set(true);
+            // Else with the next connection.
+            if link::is_welcome() {
+                part();
+            }
+            NSApplicationTerminateReply::TerminateLater
+        }
+        Reply::End if !link::is_host_running() => NSApplicationTerminateReply::TerminateNow,
+        Reply::End => {
+            // Without a connection it goes with the next one.
+            link::send(FromScreen::Bye);
+            end_host_in_time();
+            IS_AWAITED.set(true);
+            NSApplicationTerminateReply::TerminateLater
+        }
+        Reply::Depart => {
+            link::send(FromScreen::GoOn);
+            quit_when_done();
+            NSApplicationTerminateReply::TerminateCancel
+        }
+        Reply::Ask | Reply::Stay => {
+            link::send(FromScreen::GoOn);
+            NSApplicationTerminateReply::TerminateCancel
+        }
+    }
+}
+
+/// The next time that the app is to quit, the user is not asked about the work, and the host ends
+/// too.
 pub(crate) fn agree_to_quit() {
-    AGREED.set(true);
+    with_quitting(|quitting| quitting.set_agreed(true));
     // It may not come to that.
-    after(END_PATIENCE, || AGREED.set(false));
+    after(END_PATIENCE, || {
+        with_quitting(|quitting| quitting.set_agreed(false));
+    });
+}
+
+/// The app is to quit once the work is done, also if it was to update.
+pub(crate) fn quit_when_done() {
+    with_quitting(|quitting| quitting.wish_for(Departure::Quit));
+    crate::updates::forget();
+    link::send(FromScreen::Depart(Some(Departure::Quit)));
+}
+
+/// The app is to update once the work is done.
+pub(crate) fn update_when_done() {
+    with_quitting(|quitting| quitting.wish_for(Departure::Update));
+    link::send(FromScreen::Depart(Some(Departure::Update)));
+}
+
+/// The app does not quit once the work is done.
+fn stay() {
+    with_quitting(Quitting::forget_wish);
+    crate::updates::forget();
+    link::send(FromScreen::Depart(None));
+}
+
+/// The host says that nothing goes on any more.
+fn work_is_done() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let is_busy = front::is_busy(mtm);
+    match with_quitting(|quitting| quitting.work_is_done(is_busy)) {
+        Done::Nothing => {}
+        Done::Again(purpose) => link::send(FromScreen::Depart(Some(purpose))),
+        Done::Go(purpose) => go(&purpose),
+    }
+}
+
+/// Goes on with what waited for the work. The user agreed to it.
+fn go(purpose: &Departure) {
+    match purpose {
+        Departure::Quit => after(0.0, || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+        }),
+        Departure::Update => {
+            agree_to_quit();
+            crate::updates::go_on();
+        }
+    }
 }
 
 /// No dialog of the host may open.
 pub(crate) fn is_quitting() -> bool {
-    QUITTING.get() != Quitting::No
+    with_quitting(|quitting| quitting.has_begun())
 }
 
 /// The user quits, and the host is to end.
 pub(crate) fn is_ending() -> bool {
-    QUITTING.get() == Quitting::Ends
+    with_quitting(|quitting| quitting.is_ending())
 }
 
 /// The app quits, whatever becomes of the host.
 pub(crate) fn is_leaving() -> bool {
-    matches!(QUITTING.get(), Quitting::Stops | Quitting::Leaves)
+    with_quitting(|quitting| quitting.is_leaving())
 }
 
 fn end_host_in_time() {
@@ -834,8 +859,7 @@ fn end_host_in_time() {
 /// The user stopped the host from elsewhere. Without the app nobody starts another.
 pub(crate) fn stop_with_host() {
     link::send(FromScreen::Bye);
-    if !is_ending() && !is_leaving() {
-        QUITTING.set(Quitting::Stops);
+    if with_quitting(Quitting::host_stopped) {
         end_host_in_time();
         quit_once_gone();
     }
@@ -852,7 +876,7 @@ pub(crate) fn quit_once_gone() {
 
 /// Quits an app that has no part in what the host does.
 pub(crate) fn quit_without_host() {
-    QUITTING.set(Quitting::Leaves);
+    with_quitting(Quitting::leave);
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
         if IS_AWAITED.take() {
@@ -864,7 +888,7 @@ pub(crate) fn quit_without_host() {
 }
 
 fn is_parting() -> bool {
-    QUITTING.get() == Quitting::Parts
+    with_quitting(|quitting| quitting.is_parting())
 }
 
 /// Tells the host, after what the user did before. It answers `Parted`.
@@ -911,12 +935,11 @@ fn ask_to_wait() {
 fn welcomed() {
     link::welcomed();
     front::watch_for_older();
-    if is_ending() {
-        link::send(FromScreen::Bye);
-        return;
-    }
-    if is_parting() {
-        return part();
+    match with_quitting(|quitting| quitting.welcomed()) {
+        Greeting::End => return link::send(FromScreen::Bye),
+        Greeting::Part => return part(),
+        Greeting::Go(None) => {}
+        Greeting::Go(wish) => link::send(FromScreen::Depart(wish)),
     }
     tell_sight();
     if let Some(shown) = is_sidebar_shown() {
@@ -994,8 +1017,8 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
                 crate::menu::set_shared(mtm, menus.is_shared);
             }
             MENUS.set(*menus);
-            crate::updates::go_on_if_idle();
         }
+        ToScreen::Done => work_is_done(),
         ToScreen::Stopped => stop_with_host(),
         ToScreen::Parted => quit_without_host(),
         ToScreen::Shell { shell, what } => crate::shells::hear(&shell, what),
@@ -1117,6 +1140,41 @@ fn with_gap(mut rect: NSRect, drawn: NSRect, is_vertical: bool) -> NSRect {
 }
 
 impl AppDelegate {
+    /// Nothing else is asked until the user has answered. That is told once it is clear what follows.
+    fn ask_whether_to_quit(&self, work: &Work) -> Reply {
+        link::send(FromScreen::Hold);
+        let mut parts = lines(work);
+        parts.push(tr!("dialog-quit-message"));
+        let message = parts.join("\n");
+        // It would hold up macOS to wait for the work.
+        let answer = if crate::cocoa::ends_login() {
+            let title = tr!("dialog-quit-title-now");
+            if confirm(self.mtm(), &title, &message, &tr!("dialog-quit-now")) {
+                Answer::Now
+            } else {
+                Answer::Cancel
+            }
+        } else {
+            let choices = [
+                Choice::Safe(tr!("dialog-quit-when-done")),
+                Choice::Cancel(tr!("dialog-cancel")),
+                Choice::Destructive(tr!("dialog-quit-now")),
+            ];
+            match choose(
+                self.mtm(),
+                &tr!("dialog-quit-title"),
+                &message,
+                "",
+                &choices,
+            ) {
+                0 => Answer::WhenDone,
+                2 => Answer::Now,
+                _ => Answer::Cancel,
+            }
+        };
+        with_quitting(|quitting| quitting.answered(answer))
+    }
+
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         // SAFETY: NSObject's designated initializer.

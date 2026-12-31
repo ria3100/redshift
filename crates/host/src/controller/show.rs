@@ -247,8 +247,12 @@ impl State {
         self.take_back_notices(at);
     }
 
-    fn close_screen(&mut self, at: ScreenId) {
+    pub(super) fn close_screen(&mut self, at: ScreenId) {
         self.part_screen(at);
+        if !at.is_far() {
+            // Nobody would quit. An app that comes back soon asks for it again, so nothing is hurried.
+            self.departing = None;
+        }
         if let Some(mut gone) = self.screens.remove(at) {
             if let Some(asking) = gone.asking.take() {
                 self.give_back(asking);
@@ -993,7 +997,7 @@ mod tests {
     #[test]
     fn the_menus_say_how_much_goes_on() {
         let _app = App::new();
-        let working = |state: &State| state.menus(state.screens.get(AT).unwrap()).working;
+        let working = |state: &State| state.menus(state.screens.get(AT).unwrap()).work.agents;
         assert_eq!(on(|state| working(state)), 0);
         on(|state| {
             state.lives.get_mut("b").unwrap().working_since = Some(1);

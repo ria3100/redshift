@@ -11,14 +11,16 @@ use std::ptr::{self, NonNull};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSAccessibility as _, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSButton,
     NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask,
     NSEventModifierFlags, NSFont, NSFontWeightRegular, NSMenuItem, NSPasteboard,
     NSPasteboardTypeString, NSTextField, NSTextInputClient as _, NSTextView, NSView, NSWindow,
 };
-use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSDate, NSRange, NSSize, NSString,
+};
 use redshift_host::message::Choice;
 use redshift_host::tr;
 use redshift_os::after;
@@ -29,6 +31,17 @@ use crate::shells;
 const TIME_ROOM: f64 = 24.0;
 const TEXT_WIDTH: f64 = 260.0;
 const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
+/// The name under which macOS says why an app is to quit (`kAEQuitReason`).
+const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
+/// The reasons of a logout, a restart and a shutdown (`kAELogOut` and those after it).
+const ENDS_OF_LOGIN: [u32; 6] = [
+    u32::from_be_bytes(*b"logo"),
+    u32::from_be_bytes(*b"rlgo"),
+    u32::from_be_bytes(*b"rrst"),
+    u32::from_be_bytes(*b"rsdn"),
+    u32::from_be_bytes(*b"rest"),
+    u32::from_be_bytes(*b"shut"),
+];
 const TAB: u16 = 48;
 const ESCAPE: u16 = 53;
 
@@ -48,6 +61,22 @@ pub(crate) fn menu_item(
             &NSString::from_str(key),
         )
     }
+}
+
+/// Whether the app is asked to quit as the user logs out, restarts the Mac or shuts it down.
+pub(crate) fn ends_login() -> bool {
+    let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
+    event.is_some_and(|event| says_end_of_login(&event))
+}
+
+fn says_end_of_login(event: &NSAppleEventDescriptor) -> bool {
+    // SAFETY: Takes a keyword, which is a `u32`, and returns a descriptor or nil.
+    let reason: Option<Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![event, attributeDescriptorForKeyword: QUIT_REASON] };
+    reason.is_some_and(|reason| {
+        ENDS_OF_LOGIN.contains(&reason.typeCodeValue())
+            || ENDS_OF_LOGIN.contains(&reason.enumCodeValue())
+    })
 }
 
 pub(crate) fn copy(text: &str) {
@@ -333,6 +362,7 @@ pub(crate) fn choose(
 
 #[cfg(test)]
 mod tests {
+    use objc2::ClassType as _;
     use objc2_app_kit::NSEventType;
     use objc2_foundation::NSPoint;
 
@@ -372,5 +402,37 @@ mod tests {
             .unwrap();
             assert_eq!(cancels(&key), expected, "{code} {characters:?} {plain:?}");
         }
+    }
+
+    #[test]
+    fn a_logout_is_told_from_the_user_quitting() {
+        let event = |reason: Option<&[u8; 4]>| {
+            let (class, quit) = (u32::from_be_bytes(*b"aevt"), u32::from_be_bytes(*b"quit"));
+            // SAFETY: The types are those of the method, and it takes an event without a target.
+            let event: Retained<NSAppleEventDescriptor> = unsafe {
+                msg_send![
+                    NSAppleEventDescriptor::class(),
+                    appleEventWithEventClass: class,
+                    eventID: quit,
+                    targetDescriptor: None::<&NSAppleEventDescriptor>,
+                    returnID: -1_i16,
+                    transactionID: 0_i32,
+                ]
+            };
+            if let Some(reason) = reason {
+                let reason = u32::from_be_bytes(*reason);
+                let reason = NSAppleEventDescriptor::descriptorWithEnumCode(reason);
+                // SAFETY: Takes a descriptor and a keyword, which is a `u32`.
+                unsafe {
+                    let () = msg_send![&event, setAttributeDescriptor: &*reason, forKeyword: QUIT_REASON];
+                }
+            }
+            event
+        };
+        for reason in [b"logo", b"rlgo", b"rrst", b"rsdn", b"rest", b"shut"] {
+            assert!(says_end_of_login(&event(Some(reason))));
+        }
+        assert!(!says_end_of_login(&event(None)), "the Dock or a script");
+        assert!(!says_end_of_login(&event(Some(b"quia"))), "all apps quit");
     }
 }

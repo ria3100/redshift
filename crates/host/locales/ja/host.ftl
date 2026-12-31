@@ -58,4 +58,5 @@ host-stop-done = Redshift を止めました。
 host-stop-working = { $count } 件のエージェントが作業中のため、何も止めていません。それでも止めるには --now を付けてください。
 host-stop-running = { $count } 件のエージェントが起動していて、作業中の可能性があるため、何も止めていません。それでも止めるには --now を付けてください。
 host-stop-runs = { $count } 件のコマンドが実行中のため、何も止めていません。それでも止めるには --now を付けてください。
+host-stop-others = 削除などの処理が続いているため、何も止めていません。それでも止めるには --now を付けてください。
 host-stop-slow = Redshift はまだ作業を終えている途中です。

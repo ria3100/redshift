@@ -111,7 +111,7 @@ impl State {
         });
     }
 
-    fn stop_is_late(&mut self, session: &str, serial: u64) {
+    pub(super) fn stop_is_late(&mut self, session: &str, serial: u64) {
         let live = self.lives.get_mut(session);
         let stopping = live.and_then(|live| live.stopping.as_mut());
         if let Some(stopping) = stopping.filter(|stop| stop.serial == serial) {

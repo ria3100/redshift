@@ -48,6 +48,7 @@ fn tick() {
     let begins = with(|state| {
         let begins = !state.agents.settings.keep_worktrees
             && state.clearing.is_none()
+            && !state.is_departing()
             && is_time(state.cleared_at, now());
         if begins {
             state.cleared_at = Some(now());
@@ -88,6 +89,11 @@ fn put_right() {
 fn next(mut sessions: Vec<String>) {
     let begun = with(|state| {
         state.clearing = None;
+        if state.is_departing() && !sessions.is_empty() {
+            // They are looked for again after that.
+            state.cleared_at = None;
+            return None;
+        }
         while !sessions.is_empty() {
             let id = sessions.remove(0);
             let entry = state.workspace.session(&id);

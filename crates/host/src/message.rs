@@ -15,8 +15,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, LimitOffer, SettingsSnapshot, Sharing,
-    SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
+    Action, ChangesSnapshot, ChatSnapshot, Departure, ErrandsSnapshot, LimitOffer,
+    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
 };
 use crate::link::{Sent, Way};
 
@@ -106,8 +106,29 @@ pub enum FromScreen {
     },
     /// The window closes, but the host goes on. Answered with [`ToScreen::Parted`].
     Leave,
+    /// The app is to be told once the work is done ([`ToScreen::Done`]), for this, or not any more. If
+    /// it was asked for before, the wait begins anew.
+    Depart(Option<Departure>),
     /// The user quits, and all work ends.
     Bye,
+}
+
+impl FromScreen {
+    /// The user did something, so they may want more.
+    pub(crate) fn is_by_user(&self) -> bool {
+        match self {
+            Self::Act { .. }
+            | Self::Write { .. }
+            | Self::GiveBack { .. }
+            | Self::Activated
+            | Self::OpenNotified(_)
+            | Self::Answered { .. } => true,
+            Self::Shell { what, .. } => {
+                matches!(what, ToShell::Input(input) if !matches!(input, Input::Focus(_)))
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The name that a screen gives to how a field is from now on.
@@ -220,6 +241,8 @@ pub enum ToScreen<S = Snapshot> {
     Stopped,
     /// The host has all that came before [`FromScreen::Leave`], and goes on without the window.
     Parted,
+    /// The work is done after [`FromScreen::Depart`].
+    Done,
     /// All work ended after [`FromScreen::Bye`], and everything is saved.
     Ended,
 }
@@ -447,19 +470,34 @@ impl Fit {
 pub struct Report {
     /// That are connected.
     pub screens: usize,
-    /// Sessions that an agent works in.
-    pub working: usize,
-    /// Commands that run and end by themselves.
-    pub runs: usize,
-    /// The names of those that do not.
-    pub stays: Vec<String>,
+    pub work: Work,
     /// Whether other machines can connect; `None` where that is not offered.
     pub sharing: Option<Sharing>,
 }
 
-impl Report {
-    pub(crate) fn is_at_work(&self) -> bool {
-        self.working > 0 || self.runs > 0
+/// What would be cut off if the host ended now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Work {
+    /// Sessions that an agent works in, also if it waits for the user.
+    pub agents: usize,
+    /// Those of them where it waits for the user.
+    pub waiting: usize,
+    /// The names of the commands that run and end by themselves.
+    pub runs: Vec<String>,
+    /// The names of those that do not.
+    pub stays: Vec<String>,
+    /// Something else goes on, such as a deletion.
+    pub has_others: bool,
+    /// Sessions that go on by themselves once a usage limit is reset.
+    pub booked: usize,
+}
+
+impl Work {
+    /// Whether there is something that ends by itself or once the user answered.
+    #[must_use]
+    pub fn goes_on(&self) -> bool {
+        self.agents > 0 || !self.runs.is_empty() || self.has_others
     }
 }
 
@@ -612,12 +650,7 @@ pub enum Answer {
     reason = "each is about another menu item"
 )]
 pub struct Menus {
-    /// Sessions that an agent works in.
-    pub working: usize,
-    /// Commands that run and end by themselves.
-    pub runs: usize,
-    /// The names of those that do not.
-    pub stays: Vec<String>,
+    pub work: Work,
     /// The host goes on without the window.
     pub is_shared: bool,
     pub has_projects: bool,
@@ -664,6 +697,8 @@ pub struct Selected {
     pub can_run: bool,
     /// The runs that can be stopped.
     pub runs: Vec<String>,
+    /// Neither is it being deleted, nor does it start over just now.
+    pub can_delete: bool,
     pub is_archived: bool,
     pub can_archive: bool,
     /// Commands run there, which archiving it stops.
@@ -704,7 +739,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "d6f584cc22d821bc3bd860b9f74d81b6c7e73a8d4aae60a1c5cf95dbd9945e91",
+        "d41387c1ec28788056aa702cf376595b50f9b8589d53325b26f9470ffebfe9ed",
     );
 
     /// The declarations in this file, without comments and layout.

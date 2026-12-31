@@ -5,7 +5,8 @@
 //! For checking the app without its window in front: with `REDSHIFT_DEBUG_ACTIONS` set, a debug
 //! build stays in the background and runs each line of its standard input as an action of a
 //! screen (the JSON of `Action`). `write` also shows what it writes, as if typed. The line
-//! `drafts` prints what the screen has of what the user is writing, and `quit` quits.
+//! `drafts` prints what the screen has of what the user is writing, `quit` quits, and `quit when
+//! done` does that once the work is done.
 
 use std::sync::LazyLock;
 
@@ -45,6 +46,10 @@ pub(crate) fn start() {
             match line.as_str() {
                 "drafts" => {
                     on_main(|| eprintln!("drafts {}", crate::drafts::debug()));
+                    continue;
+                }
+                "quit when done" => {
+                    on_main(crate::app::quit_when_done);
                     continue;
                 }
                 "quit" => {

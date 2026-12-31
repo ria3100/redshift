@@ -162,8 +162,8 @@ impl State {
         }
     }
 
-    fn look_next(&mut self) {
-        if self.watching.looks {
+    pub(super) fn look_next(&mut self) {
+        if self.watching.looks || self.is_departing() {
             return;
         }
         let watched: Vec<&str> = self
@@ -229,7 +229,7 @@ impl State {
         } else if stuck {
             self.tell(session, Alert::Stuck);
         }
-        if unchanged {
+        if unchanged && !self.is_departing() {
             self.begin_for_watch(session, &seen, &local);
         } else {
             // What was read is of before; the next look is not long in coming.
@@ -532,6 +532,7 @@ mod tests {
 
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::contract::Departure;
 
     fn look(state: &mut State) {
         let seen = Seen {
@@ -600,6 +601,25 @@ mod tests {
         assert_eq!(in_menu(&state), (false, false), "the agent still works");
         state.lives.get_mut("a").unwrap().watch_turn = None;
         assert_eq!(in_menu(&state), (true, false));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn no_turn_begins_for_a_watch_before_the_app_quits() {
+        let (state, data) = with_sessions();
+        super::super::STATE.set(Some(state));
+        super::super::depart(ScreenId::WINDOW, Some(Departure::Quit));
+        with(|state| {
+            let watch = Watch::new(12, ("github.com", "o/r"), "work", "work");
+            state.workspace.session_mut("a").unwrap().begin_watch(watch);
+            state.look_next();
+            assert!(!state.watching.looks);
+            look(state);
+            assert!(!state.lives["a"].works_for_watch());
+            state.stay();
+            look(state);
+            assert!(state.lives["a"].works_for_watch());
+        });
         std::fs::remove_dir_all(data).unwrap();
     }
 }

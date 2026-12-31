@@ -320,6 +320,8 @@ contract! {
         /// How many workers work.
         workers: u32,
         archived: bool,
+        /// Neither is it being deleted, nor does it start over just now.
+        can_delete: bool,
         /// Commands run there, which archiving it stops.
         archive_stops: bool,
         can_rename: bool,
@@ -351,6 +353,8 @@ contract! {
         archive_expanded: bool,
         /// Its worktrees are looked at before the user is asked whether to remove it, which takes long.
         checks_worktrees: bool,
+        /// All of its sessions can be deleted.
+        can_remove: bool,
     }
 
     struct SidebarSnapshot {
@@ -973,6 +977,19 @@ contract! {
         /// The agent and its workers went back and forth many times, and go on only when the user
         /// says so.
         asks_to_go_on: bool,
+        /// The app quits once the work is done.
+        departure: Option<DepartureItem>,
+    }
+
+    struct DepartureItem {
+        purpose: Departure,
+        stage: DepartureStage,
+        /// Sessions where an agent waits for the user.
+        waiting: u32,
+        /// One of them is another than the selected one.
+        can_go_to: bool,
+        /// The user decides about it here.
+        can_change: bool,
     }
 
     /// Starting over from a message, or undoing that, before it is done.
@@ -1357,6 +1374,20 @@ contract! {
 
     enum SessionPlace { Folder, NewWorktree, Worktree }
 
+    /// What the app does once the work is done.
+    enum Departure { Quit, Update }
+
+    enum DepartureStage {
+        /// Something goes on.
+        Works,
+        /// So it does, and an agent waits for the user.
+        Waits,
+        /// Only a dialog or a sheet is open.
+        Edits,
+        /// Nothing goes on, and the app is about to quit.
+        Ending,
+    }
+
     /// What a session that works is at.
     enum SessionProgress {
         Agent,
@@ -1586,6 +1617,12 @@ contract! {
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
         NextWaiting,
+        /// The next session that an agent waits for the user in.
+        NextAsking,
+        /// Does not quit once the work is done. The app does it.
+        CancelDeparture,
+        /// Quits before the work is done. The app does it.
+        DepartNow,
         /// The next session that the sidebar shows, or the one before.
         SelectBeside { forward: bool },
         ToggleSidebar,

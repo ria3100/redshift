@@ -17,9 +17,7 @@ use crate::snapshot::{activity_of, can_resume_watch};
 impl State {
     pub(super) fn menus(&self, screen: &Screen) -> Menus {
         Menus {
-            working: self.working(),
-            runs: self.operations.active_that_end(),
-            stays: self.operations.active_that_stay(),
+            work: self.work(),
             is_shared: crate::sharing::is_on(),
             has_projects: !self.workspace.projects.is_empty(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
@@ -31,13 +29,6 @@ impl State {
                 .and_then(|selected| self.workspace.session(selected))
                 .map(|session| self.menus_of(screen, session)),
         }
-    }
-
-    pub(super) fn working(&self) -> usize {
-        let lives = self.lives.values();
-        lives
-            .filter(|live| live.activity() != Activity::Idle)
-            .count()
     }
 
     fn menus_of(&self, screen: &Screen, session: &Session) -> Selected {
@@ -76,6 +67,7 @@ impl State {
                 .collect(),
             can_run: obstacle.is_none(),
             runs: self.active_runs(id),
+            can_delete: self.can_delete(id),
             is_archived: session.archived,
             can_archive: session.can_be_archived(activity),
             archive_stops: self.archive_stops(id),

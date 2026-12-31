@@ -62,7 +62,7 @@ impl State {
         if !self.agents.settings.keeps_awake {
             return self.awake.let_go();
         }
-        let works = self.works_alone() || self.operations.active_that_end() > 0;
+        let works = self.works_alone() || !self.operations.active_that_end().is_empty();
         if let Some(ended) = self.awake.look(works) {
             after(GRACE, move || {
                 with(|state| state.awake.rest(ended));

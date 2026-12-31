@@ -162,6 +162,17 @@ impl Screen {
         }
     }
 
+    /// Something is open before the user that waits for them.
+    pub(super) fn has_dialog(&self) -> bool {
+        self.feed.is_open()
+            && (self.questions.are_open()
+                || self.bot_sheet.is_some()
+                || self.memory.is_some()
+                || self.asking.is_some()
+                || self.command_sheet.is_some()
+                || self.schedule_sheet.is_some())
+    }
+
     pub(super) fn shows(&self, session: &str) -> bool {
         self.selected.as_deref() == Some(session)
     }

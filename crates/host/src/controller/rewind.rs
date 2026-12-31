@@ -52,7 +52,7 @@ pub(crate) enum Purpose {
 }
 
 impl Redo {
-    fn new(purpose: Purpose, wanted: Option<Moment>, files: bool) -> Self {
+    pub(super) fn new(purpose: Purpose, wanted: Option<Moment>, files: bool) -> Self {
         Self {
             id: new_id(),
             purpose,

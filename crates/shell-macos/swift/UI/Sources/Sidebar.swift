@@ -405,7 +405,7 @@ private struct ProjectGroup: View {
             Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
             Divider()
             Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
-                .disabled(project.checksWorktrees)
+                .disabled(project.checksWorktrees || !project.canRemove)
         }
     }
 
@@ -521,6 +521,7 @@ private struct SessionMenu: View {
             .disabled(!session.canReveal)
         Divider()
         Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
+            .disabled(!session.canDelete)
     }
 
     private func snooze(_ title: String, _ until: SnoozeUntil) -> some View {

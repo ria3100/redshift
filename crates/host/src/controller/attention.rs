@@ -158,9 +158,12 @@ impl State {
 
     /// The next session after the one selected on the screen that wants attention.
     pub(super) fn next_waiting(&self, at: ScreenId) -> Option<String> {
-        let found = self
-            .workspace
-            .attention(|session| activity_of(&self.lives, session));
+        let found = (self.workspace).attention(|session| activity_of(&self.lives, session));
+        self.after_selected(at, &found)
+    }
+
+    /// The first of `found` after the session selected on the screen, and never that one.
+    pub(super) fn after_selected(&self, at: ScreenId, found: &[&Session]) -> Option<String> {
         let selected = self.screens.selected(at);
         let is_selected = |session: &&Session| Some(session.id.as_str()) == selected;
         let start = found.iter().position(is_selected).map_or(0, |at| at + 1);

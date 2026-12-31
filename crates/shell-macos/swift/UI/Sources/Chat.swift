@@ -197,6 +197,12 @@ struct ChatScreen: View {
         VStack(spacing: 0) {
             topBar.needsHost()
             VStack(spacing: 0) {
+                if let departure = model.snapshot.departure {
+                    DepartureNote(departure: departure) { rust.send($0) }
+                        .padding(.horizontal, Spacing.section)
+                        .padding(.vertical, Spacing.standard)
+                        .frame(maxWidth: columnWidth)
+                }
                 if let session = model.snapshot.session {
                     VStack(spacing: 0) {
                         Conversation(model: model, session: session, rust: rust)

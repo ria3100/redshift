@@ -105,6 +105,12 @@ pub(super) struct Questions {
     on_hold: bool,
 }
 
+impl Questions {
+    pub(super) fn are_open(&self) -> bool {
+        self.asked.is_some() || !self.waiting.is_empty() || self.on_hold
+    }
+}
+
 struct Asked {
     id: String,
     about: About,
@@ -239,7 +245,7 @@ impl State {
             About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
-                if self.is_rewinding(session) || self.is_removing(session) {
+                if !self.can_delete(session) {
                     return None;
                 }
                 let losses = match kept {

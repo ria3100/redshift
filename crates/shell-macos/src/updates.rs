@@ -16,22 +16,17 @@ use objc2_foundation::{NSBundle, ns_string};
 use redshift_host::message::Choice;
 use redshift_host::tr;
 
-use crate::app::{self, Work};
+use crate::app;
 use crate::cocoa::{choose, menu_item, tell};
+use crate::quitting::{lines, stays};
 
 thread_local! {
     /// Sparkle's `SPUStandardUpdaterController`, if the app has it.
     static CONTROLLER: OnceCell<Option<Retained<AnyObject>>> = const { OnceCell::new() };
     /// Sparkle does not keep it.
     static DELEGATE: OnceCell<Retained<UpdaterDelegate>> = const { OnceCell::new() };
-    static WAITING: RefCell<Option<Waiting>> = const { RefCell::new(None) };
-}
-
-/// An update that is ready and goes on once nothing works.
-struct Waiting {
-    install: RcBlock<dyn Fn()>,
-    /// The commands that the user knows will be stopped.
-    told: Vec<String>,
+    /// Installs an update that is ready and waits for the work to be done.
+    static WAITING: RefCell<Option<RcBlock<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 define_class!(
@@ -54,31 +49,17 @@ define_class!(
     }
 );
 
-impl Work {
-    fn ends_by_itself(&self) -> bool {
-        self.agents > 0 || self.runs > 0
-    }
-}
-
 fn postpones(mtm: MainThreadMarker, install: &DynBlock<dyn Fn()>) -> bool {
     let work = app::work();
-    if !work.ends_by_itself() {
-        tell_of_stays(mtm, &work.stays);
+    if !work.goes_on() {
+        // The user has to know which commands are stopped.
+        if let Some(stays) = stays(&work) {
+            tell(mtm, &tr!("update-stays-title"), &stays);
+        }
+        app::agree_to_quit();
         return false;
     }
-    let mut message = Vec::new();
-    if work.agents > 0 {
-        message.push(tr!("update-agents", count = work.agents));
-    }
-    if work.runs > 0 {
-        message.push(tr!("update-runs", count = work.runs));
-    }
-    message.push(tr!("update-quits"));
-    if !work.stays.is_empty() {
-        message.push(String::new());
-        message.push(tr!("update-stays", names = work.stays.join("\n")));
-    }
-    let message = message.join("\n");
+    let message = format!("{}\n\n{}", lines(&work).join("\n"), tr!("update-quits"));
     let choices = [
         Choice::Cancel(tr!("update-later")),
         Choice::Destructive(tr!("update-now")),
@@ -87,41 +68,21 @@ fn postpones(mtm: MainThreadMarker, install: &DynBlock<dyn Fn()>) -> bool {
         app::agree_to_quit();
         return false;
     }
-    WAITING.set(Some(Waiting {
-        install: install.copy(),
-        told: work.stays,
-    }));
-    // The work may have ended while the user was asked.
-    redshift_os::after(0.0, go_on_if_idle);
+    WAITING.set(Some(install.copy()));
+    app::update_when_done();
     true
 }
 
-/// Commands that do not end by themselves are stopped, and the user has to know which.
-fn tell_of_stays(mtm: MainThreadMarker, names: &[String]) {
-    if !names.is_empty() {
-        let message = tr!("update-stays", names = names.join("\n"));
-        tell(mtm, &tr!("update-stays-title"), &message);
+/// The work is done, or the user does not wait for that.
+pub(crate) fn go_on() {
+    if let Some(install) = WAITING.take() {
+        redshift_os::after(0.0, move || install.call(()));
     }
 }
 
-/// Installs an update that waited for the work to end.
-pub(crate) fn go_on_if_idle() {
-    if app::is_quitting() || WAITING.with_borrow(Option::is_none) {
-        return;
-    }
-    let work = app::work();
-    if work.ends_by_itself() {
-        return;
-    }
-    let Some((mtm, waiting)) = MainThreadMarker::new().zip(WAITING.take()) else {
-        return;
-    };
-    let mut names = work.stays;
-    names.retain(|name| !waiting.told.contains(name));
-    redshift_os::after(0.0, move || {
-        tell_of_stays(mtm, &names);
-        waiting.install.call(());
-    });
+/// Sparkle installs the update when the app quits the next time.
+pub(crate) fn forget() {
+    WAITING.take();
 }
 
 /// Runs `action` with the controller; `None` for an app without Sparkle.

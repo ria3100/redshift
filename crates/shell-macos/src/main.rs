@@ -15,6 +15,7 @@ mod link;
 mod menu;
 mod notify;
 mod pointer;
+mod quitting;
 mod replica;
 mod shells;
 mod swift_ui;

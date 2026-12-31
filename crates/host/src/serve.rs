@@ -249,7 +249,7 @@ fn stop() {
     }
 }
 
-/// Ends once no agent works, also none that waits for the user, unless the update is given up. A
+/// Ends once the work is done, also that which waits for the user, unless the update is given up. A
 /// window is left to the script, as it would start another host.
 fn make_way() {
     if STOPS.get() {
@@ -261,11 +261,13 @@ fn make_way() {
         update::end_wait(&data);
         return;
     }
-    let working = controller::working().max(usize::from(controller::works_alone()));
-    if working == 0 && !has_screen() {
+    let work = controller::work();
+    // What else goes on is waited for too, but only agents are counted.
+    let waits = work.agents.max(usize::from(work.goes_on()));
+    if waits == 0 && !has_screen() {
         end();
     }
-    update::wait_for(&data, working);
+    update::wait_for(&data, waits);
     after(UPDATE_POLL, make_way);
 }
 
@@ -481,7 +483,7 @@ fn obey(guest: u64, message: &FromScreen) {
     }
     let report = report();
     match message {
-        FromScreen::Stop { now } if *now || !report.is_at_work() => {
+        FromScreen::Stop { now } if *now || !report.work.goes_on() => {
             send(guest, ToScreen::Stopped);
             stop();
         }
@@ -537,7 +539,7 @@ fn welcome(guest: u64, protocol: u32, language: &str) {
         ToScreen::Welcome {
             protocol: PROTOCOL,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            working: controller::working(),
+            working: controller::work().agents,
         },
     );
     let at = match role_of(guest) {
@@ -604,6 +606,9 @@ fn send(guest: u64, what: ToScreen) {
 }
 
 fn take(at: ScreenId, message: FromScreen) {
+    if message.is_by_user() {
+        controller::user_acted();
+    }
     match message {
         // Heard before.
         FromScreen::Hello { .. }
@@ -635,6 +640,7 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::OpenNotified(id) => controller::open_notified(at, id),
         FromScreen::Answered { id, answer } => question::answered(at, &id, answer),
         FromScreen::Unasked(id) => question::unasked(at, &id),
+        FromScreen::Depart(purpose) => controller::depart(at, purpose),
         FromScreen::Hold => question::hold(at),
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack(number) => controller::shown(at, number),

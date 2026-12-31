@@ -148,6 +148,11 @@ pub(super) struct Scheduling {
 }
 
 impl Scheduling {
+    /// Folders are looked at for a run that is about to begin.
+    pub(super) fn is_beginning(&self) -> bool {
+        !self.begins.is_empty()
+    }
+
     pub(super) fn load(store: &Store, workspace: &Workspace) -> Self {
         let read = store.load_schedules();
         let is_lost = read.is_err();
@@ -198,7 +203,7 @@ fn ending_of(outcome: Option<Outcome>) -> Ending {
 }
 
 /// The session goes on by itself when its limit is reset, and so does its run.
-fn is_booked(session: &Session) -> bool {
+pub(super) fn is_booked(session: &Session) -> bool {
     let stage = session.limit.map(|limit| limit.stage);
     matches!(stage, Some(Stage::Booked { .. }))
 }
@@ -269,7 +274,7 @@ impl State {
     }
 
     /// Finds out which times have come, and begins what is to be done.
-    fn look_at_clock(&mut self) {
+    pub(super) fn look_at_clock(&mut self) {
         let now = now();
         let scheduling = &mut self.scheduling;
         if scheduling.looked_at != 0 && now - scheduling.looked_at > SLEPT {
@@ -324,7 +329,8 @@ impl State {
 
     /// Returns whether a time passed without a run.
     fn begin_what_is_owed(&mut self, now: i64) -> bool {
-        if now < self.scheduling.not_before {
+        // What is owed stays so, also until the next launch.
+        if now < self.scheduling.not_before || self.is_departing() {
             return false;
         }
         let owed = self.scheduling.kept.all.iter().filter(|s| s.on && s.owed);
@@ -461,8 +467,9 @@ impl State {
         let Some(schedule) = self.scheduling.kept.get(id) else {
             return;
         };
-        // Turned off meanwhile.
-        let cause = cause.filter(|cause| *cause == Cause::Hand || (schedule.on && schedule.owed));
+        // Turned off meanwhile, or nothing is to begin by itself any more.
+        let may_begin = schedule.on && schedule.owed && !self.is_departing();
+        let cause = cause.filter(|cause| *cause == Cause::Hand || may_begin);
         let obstacle = self.obstacle(schedule, &examined);
         let Some(cause) = cause else {
             self.note(id, obstacle, None);
@@ -1264,6 +1271,7 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
     use super::*;
+    use crate::contract::Departure;
     use crate::message::Sight;
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -1471,5 +1479,18 @@ mod tests {
         app.block();
         connect(AT);
         assert_eq!(told(AT), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_time_that_comes_before_the_app_quits_stays_owed() {
+        let app = App::new();
+        on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
+        app.edit(|entry| entry.owed = true);
+        let runs = || app.edit(|entry| (entry.owed, entry.runs.len()));
+        super::super::depart(AT, Some(Departure::Quit));
+        on(State::look_at_clock);
+        assert_eq!(runs(), (true, 1), "neither begun nor skipped");
+        super::super::depart(AT, None);
+        assert_eq!(runs(), (false, 2), "the last run still goes on");
     }
 }

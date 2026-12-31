@@ -18,12 +18,29 @@ dialog-delete-session-message = The conversation is deleted from Redshift. Chang
 dialog-delete-bot-title = Move the bot’s folder “{ $folder }” to the Trash?
 dialog-delete-bot-message = What the bot remembers goes with it. Its sessions stay and go on without its instructions.
 dialog-delete-project-bot-message = The bot’s sessions keep its instructions and skills. Nothing is committed.
-dialog-quit-title =
+dialog-quit-title = Quit when the work is done?
+dialog-quit-title-now = Stop the work and quit?
+dialog-quit-agents =
     { $count ->
-        [one] An agent is still working. Quit anyway?
-       *[other] { $count } agents are still working. Quit anyway?
+        [one] An agent is working.
+       *[other] { $count } agents are working.
     }
-dialog-quit-message = Their current work is stopped. The conversations are kept.
+dialog-quit-waiting =
+    { $count ->
+        [one] One is waiting for you.
+       *[other] { $count } are waiting for you.
+    }
+dialog-quit-runs = Running commands: { $names }
+dialog-quit-others = Something else, such as a deletion, is not finished.
+dialog-quit-stays = Commands that stop when you quit: { $names }
+dialog-quit-booked =
+    { $count ->
+        [one] One session is waiting for its usage limit to reset. If you quit, you are asked about it next time.
+       *[other] { $count } sessions are waiting for their usage limits to reset. If you quit, you are asked about them next time.
+    }
+dialog-quit-message = If you quit now, the work is stopped. The conversations are kept.
+dialog-quit-when-done = Quit When Done
+dialog-quit-now = Quit Now
 dialog-quit-button = Quit
 dialog-part-title = Redshift does not answer
 dialog-part-message = If you quit now, what you are writing or have just sent may be lost.

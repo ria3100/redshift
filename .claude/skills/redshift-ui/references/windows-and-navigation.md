@@ -19,7 +19,13 @@
   beside that of the changes open and close it; in a bar below 640pt that button is in the run menu instead. The chat
   keeps 300pt under the window's title bar, so the terminal gives way first.
 - The message field grows to 10 lines, or to as many as the chat has room for, and scrolls beyond that.
-- Closing the window keeps agents working; the Dock icon brings it back. Quitting while agents work asks first.
+- Closing the window keeps agents working; the Dock icon brings it back. Quitting while work goes on asks first. Return
+  stands for quitting once it is done, and “Quit Now” is red and has no key. At a logout only “Quit Now” and Cancel are
+  there, and Return cancels.
+- While the app waits for that, a line at the top of the chat's panel says so (`Departure.swift`), whatever is selected. It
+  says too if a session waits for the user, with a button that goes round those, or if a dialog is open. The same line is
+  there for an update.
+- Delete and Remove from Redshift are disabled while the session, or one of the project's, is being deleted or starts over.
 - Without the host (`Connection.swift`), what shows is dimmed and disabled after half a second (`.needsHost()`), and a line
   above the field says that it connects again. The field stays as it is, but does not send. Text that may have been sent
   is back in its field, with a line that says so until it is closed or something is sent. In a panel only the content is

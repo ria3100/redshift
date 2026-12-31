@@ -319,7 +319,13 @@ impl State {
         is_gone
     }
 
-    fn write(&mut self, at: ScreenId, session: &str, writing: Writing, revision: &Revision) {
+    pub(super) fn write(
+        &mut self,
+        at: ScreenId,
+        session: &str,
+        writing: Writing,
+        revision: &Revision,
+    ) {
         if self.is_gone(at, session, &revision.id) {
             return;
         }

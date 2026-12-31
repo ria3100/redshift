@@ -78,4 +78,5 @@ host-stop-runs =
         [one] A command is running.
        *[other] { $count } commands are running.
     } Nothing was stopped. To stop anyway, add --now.
+host-stop-others = Something else, such as a deletion, is not finished. Nothing was stopped. To stop anyway, add --now.
 host-stop-slow = Redshift is still ending its work.

@@ -273,9 +273,9 @@ fn status(form: Form) -> i32 {
                 sharing: report.sharing.as_ref().map(Shared::told),
                 report: Some(Counts {
                     screens: report.screens,
-                    working: report.working,
-                    runs: report.runs,
-                    stays: report.stays,
+                    working: report.work.agents,
+                    runs: report.work.runs.len(),
+                    stays: report.work.stays,
                 }),
                 ..Status::default()
             }
@@ -509,11 +509,15 @@ fn stop_found(found: Found, now: bool) -> i32 {
             asked.link.send(FromScreen::Stop { now });
             match asked.next() {
                 Some(ToScreen::Report(report)) => {
-                    if report.working > 0 {
-                        complain(&tr!("host-stop-working", count = report.working));
+                    let work = report.work;
+                    if work.agents > 0 {
+                        complain(&tr!("host-stop-working", count = work.agents));
                     }
-                    if report.runs > 0 {
-                        complain(&tr!("host-stop-runs", count = report.runs));
+                    if !work.runs.is_empty() {
+                        complain(&tr!("host-stop-runs", count = work.runs.len()));
+                    }
+                    if work.has_others {
+                        complain(&tr!("host-stop-others"));
                     }
                     FAILED
                 }

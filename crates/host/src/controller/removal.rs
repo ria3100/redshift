@@ -135,6 +135,16 @@ impl State {
         self.removing_since(session).is_some()
     }
 
+    /// The one rule for it, which the menus go by too.
+    pub(super) fn can_delete(&self, session: &str) -> bool {
+        !self.is_rewinding(session) && !self.is_removing(session)
+    }
+
+    pub(super) fn can_remove(&self, project: &str) -> bool {
+        let mut sessions = self.workspace.sessions_of(project);
+        sessions.all(|session| self.can_delete(&session.id))
+    }
+
     /// Since when the session, or only its worktree, is being deleted.
     pub(super) fn removing_since(&self, session: &str) -> Option<i64> {
         if let Some(since) = self.clearing_since(session) {
@@ -191,11 +201,10 @@ impl State {
     /// What goes with the project now. `None` if it cannot be removed.
     fn goes_with(&self, project: &str) -> Option<Has> {
         self.workspace.project(project)?;
-        let mut sessions: Vec<_> = self.workspace.sessions_of(project).map(member).collect();
-        let is_busy = |id: &String| self.is_rewinding(id) || self.is_removing(id);
-        if sessions.iter().any(|(session, _)| is_busy(session)) {
+        if !self.can_remove(project) {
             return None;
         }
+        let mut sessions: Vec<_> = self.workspace.sessions_of(project).map(member).collect();
         sessions.sort_by(|(one, _), (other, _)| one.cmp(other));
         Some(Has {
             sessions,
@@ -285,8 +294,8 @@ pub(super) fn begin_project(at: ScreenId, project: String, going: &Going) {
 /// Looks at the session's worktree first, to say what would be lost.
 pub(super) fn delete_session(at: ScreenId, session: &str) {
     let place = with(|state| {
-        let is_busy = state.is_rewinding(session) || state.is_removing(session);
-        let entry = state.workspace.session(session).filter(|_| !is_busy)?;
+        let can_go = state.can_delete(session);
+        let entry = state.workspace.session(session).filter(|_| can_go)?;
         Some(worktree_of(&entry.place))
     });
     let Some(worktree) = place.flatten() else {
@@ -350,7 +359,7 @@ fn begin(at: ScreenId, subject: Subject, then: Vec<Tidied>) {
     let id = new_id();
     let begun = with(|state| {
         let going = state.going(&subject);
-        let is_busy = |id: &String| state.is_rewinding(id) || state.is_removing(id);
+        let is_busy = |id: &String| !state.can_delete(id);
         if going.iter().any(|(session, _)| is_busy(session)) {
             return None;
         }
@@ -1007,5 +1016,28 @@ mod tests {
             "Git forgets those that are gone"
         );
         assert_eq!(clean.about_worktrees().len(), 1);
+    }
+
+    #[test]
+    fn what_is_being_deleted_cannot_be_deleted_again() {
+        let cleaning = Cleaning::new("sleep 0.1");
+        let can = || {
+            on(|state| {
+                let screen = state.screens.get(AT).unwrap();
+                let project = &state.sidebar(screen).projects[0];
+                let sessions: Vec<_> = project.sessions.iter().map(|it| it.can_delete).collect();
+                let selected = state.menus(screen).selected.unwrap().can_delete;
+                (
+                    sessions,
+                    selected,
+                    project.can_remove,
+                    state.work().goes_on(),
+                )
+            })
+        };
+        assert_eq!(can(), (vec![false, true, true], false, false, true));
+        cleaning.wait();
+        on(|state| state.removals.clear());
+        assert_eq!(can(), (vec![true; 3], true, true, false));
     }
 }
