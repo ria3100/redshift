@@ -4,6 +4,7 @@
 
 //! What is known of the `gh` command, and what the user can do about a branch on its way to GitHub.
 
+use redshift_core::queue::Goal;
 use redshift_core::text::visible;
 use redshift_core::workspace::{Activity, Place, Session};
 use redshift_git::{Destination, Publication};
@@ -84,7 +85,8 @@ impl State {
     }
 
     /// What keeps `step` from being taken now, whatever the branch is like. The agent takes all steps
-    /// but the push, which it cannot while anything goes on.
+    /// but the push. While anything goes on, it cannot, but what still makes sense after that waits in
+    /// the queue, once each.
     fn obstacle_now(&self, session: &str, step: Step) -> Option<StepObstacle> {
         if step == Step::Push {
             let is_pushing = (self.lives.get(session)).is_some_and(|live| live.publish.pushing);
@@ -94,10 +96,23 @@ impl State {
                 self.is_closed(session).then_some(StepObstacle::Closed)
             };
         }
-        if snapshot::activity_of(&self.lives, session) != Activity::Idle {
-            return Some(StepObstacle::Working);
+        if !self.can_hear(session) {
+            return Some(StepObstacle::Closed);
         }
-        (!self.can_hear(session)).then_some(StepObstacle::Closed)
+        if snapshot::activity_of(&self.lives, session) == Activity::Idle {
+            return None;
+        }
+        let goal = match step {
+            Step::Commit => Goal::Commit,
+            Step::CommitAndPush => Goal::CommitAndPush,
+            Step::CommitAndCreatePull => Goal::CommitAndCreatePull,
+            Step::PushAndCreatePull | Step::CreatePull => Goal::CreatePull,
+            Step::Push | Step::FixChecks | Step::ResolveConflicts => {
+                return Some(StepObstacle::Working);
+            }
+        };
+        let entry = self.workspace.session(session)?;
+        entry.queue.asks_for(goal).then_some(StepObstacle::Queued)
     }
 
     /// Whether the user can take `step` now.
@@ -177,8 +192,12 @@ impl State {
 
     pub(super) fn go_step(&mut self, at: ScreenId, session: &str, step: Step) {
         match step {
-            Step::Commit => self.ask(session, &tr!("publish-ask-commit")),
-            Step::CommitAndPush => self.ask_to_push(session),
+            Step::Commit => {
+                self.ask_in_turn(session, Goal::Commit, |_| tr!("publish-ask-commit"));
+            }
+            Step::CommitAndPush => self.ask_in_turn(session, Goal::CommitAndPush, |branch| {
+                tr!("publish-ask-push", branch = branch.to_owned())
+            }),
             Step::CommitAndCreatePull => self.ask_for_pull(session, true),
             Step::Push => self.push(at, session),
             Step::PushAndCreatePull | Step::CreatePull => self.ask_for_pull(session, false),
@@ -200,6 +219,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
+    use redshift_core::timeline::{Item, NotAsked, Notice};
     use redshift_core::watch::Ended;
 
     use super::super::testing::with_sessions;
@@ -239,7 +259,7 @@ mod tests {
     fn said_to_agent(state: &State) -> Vec<String> {
         let items = state.lives["a"].exchange.timeline.items().iter();
         let said = items.filter_map(|item| match item {
-            redshift_core::timeline::Item::User { text, .. } => Some(text.clone()),
+            Item::User { text, .. } => Some(text.clone()),
             _ => None,
         });
         said.collect()
@@ -260,13 +280,18 @@ mod tests {
         assert_eq!(next, Some(item(Step::CommitAndPush, None)));
         assert_eq!(each, all(None, None, unknown));
         state.lives.get_mut("a").unwrap().working_since = Some(1);
-        let working = Some(StepObstacle::Working);
         let (next, each) = offered(&state);
-        assert_eq!(next, Some(item(Step::CommitAndPush, working)));
-        assert_eq!(each, all(working, None, unknown), "a push needs no agent");
-        state.take_step(ScreenId::WINDOW, "a", Step::Commit);
+        assert_eq!(next, Some(item(Step::CommitAndPush, None)));
+        assert_eq!(each, all(None, None, unknown));
+        for _ in 0..2 {
+            state.take_step(ScreenId::WINDOW, "a", Step::Commit);
+        }
+        let queued = Some(StepObstacle::Queued);
+        assert_eq!(offered(&state).1, all(queued, None, unknown));
+        let queue = &state.workspace.session("a").unwrap().queue;
+        assert_eq!(queue.items().len(), 1, "once");
         let live = state.lives.get_mut("a").unwrap();
-        assert!(live.exchange.timeline.is_empty(), "nothing was asked");
+        assert!(live.exchange.timeline.is_empty(), "nothing was asked yet");
         live.working_since = None;
         live.publish.pushing = true;
         let pushing = Some(StepObstacle::Pushing);
@@ -279,6 +304,22 @@ mod tests {
         );
         state.take_step(ScreenId::WINDOW, "a", Step::FixChecks);
         assert!(state.lives["a"].exchange.timeline.is_empty());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn what_would_be_out_of_date_does_not_wait() {
+        const FAILED: &str = r#"{"context":"deploy","state":"FAILURE"}"#;
+        let (mut state, data) = with_changes();
+        let live = state.lives.get_mut("a").unwrap();
+        live.publish.pull = Some(pull(FAILED));
+        live.working_since = Some(1);
+        for step in [Step::FixChecks, Step::ResolveConflicts] {
+            let wanted = item(step, Some(StepObstacle::Working));
+            assert!(offered(&state).1.contains(&wanted));
+            state.take_step(ScreenId::WINDOW, "a", step);
+        }
+        assert!(state.workspace.session("a").unwrap().queue.is_empty());
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -502,6 +543,11 @@ mod tests {
             let folder = self.state.folder("a").unwrap();
             let publish = &mut self.state.lives.get_mut("a").unwrap().publish;
             assert!(publish.begin(&folder));
+            self.hear(hub);
+        }
+
+        fn hear(&mut self, hub: &Hub) {
+            let folder = self.state.folder("a").unwrap();
             let head = std::fs::read_to_string(folder.join(".git/HEAD")).unwrap();
             let branch = head.trim().strip_prefix("ref: refs/heads/").unwrap();
             let readings = RefCell::new(Vec::new());
@@ -513,6 +559,34 @@ mod tests {
             for reading in readings.into_inner() {
                 self.state.publish_read("a", &folder, reading);
             }
+        }
+
+        /// The agent works, and the user presses the button for `step` meanwhile.
+        fn press_at_work(&mut self, step: Step) {
+            self.state.lives.get_mut("a").unwrap().working_since = Some(1);
+            self.state.take_step(ScreenId::WINDOW, "a", step);
+            assert_eq!(self.session().queue.items().len(), 1);
+        }
+
+        /// The agent is done, and the branch is read while the queue is to go on.
+        fn finish(&mut self, hub: &Hub) {
+            let folder = self.state.folder("a").unwrap();
+            let live = self.state.lives.get_mut("a").unwrap();
+            live.working_since = None;
+            assert!(live.publish.begin(&folder));
+            self.state.go_on("a");
+            assert_eq!(self.session().queue.items().len(), 1, "not known yet");
+            self.hear(hub);
+            assert!(self.session().queue.is_empty());
+        }
+
+        fn not_asked(&self) -> Vec<NotAsked> {
+            let items = self.state.lives["a"].exchange.timeline.items().iter();
+            let whys = items.filter_map(|item| match item {
+                Item::Notice(Notice::NotAsked { why }) => Some(*why),
+                _ => None,
+            });
+            whys.collect()
         }
 
         fn publish(&self) -> &Publish {
@@ -626,6 +700,72 @@ mod tests {
         assert!(!desk.publish().expects_new);
         desk.read(&both);
         assert_eq!(desk.shown(), Some(13), "it is remembered");
+    }
+
+    #[test]
+    fn a_pull_request_that_waited_is_expected_once_it_is_asked_for() {
+        let closed = Hub::new(&[(12, "work", "CLOSED")]);
+        let mut desk = Desk::new();
+        desk.read(&closed);
+        desk.press_at_work(Step::PushAndCreatePull);
+        assert!(!desk.publish().expects_new, "the agent does something else");
+        // As it is after a restart.
+        let saved = serde_json::to_string(desk.session()).unwrap();
+        *desk.session() = serde_json::from_str(&saved).unwrap();
+        desk.session().queue.resume();
+        desk.finish(&closed);
+        assert_eq!(said_to_agent(&desk.state).len(), 1);
+        assert!(desk.publish().expects_new && desk.state.lives["a"].working_since.is_some());
+        desk.state.lives.get_mut("a").unwrap().working_since = None;
+        desk.read(&Hub::new(&[(12, "work", "OPEN"), (13, "work", "OPEN")]));
+        assert_eq!(desk.shown(), Some(13));
+    }
+
+    #[test]
+    fn what_makes_no_sense_any_more_is_not_asked() {
+        let none = Hub::new(&[]);
+        let open = Hub::new(&[(12, "work", "OPEN")]);
+        let begin = |hub: &Hub, step| {
+            let mut desk = Desk::new();
+            std::fs::write(desk.state.folder("a").unwrap().join("new.txt"), "x").unwrap();
+            desk.read(hub);
+            desk.press_at_work(step);
+            desk
+        };
+        let commit = |desk: &Desk| {
+            desk.project.git(&["add", "."]);
+            desk.project.git(&["commit", "-q", "-m", "by the agent"]);
+        };
+
+        let mut desk = begin(&none, Step::Commit);
+        commit(&desk);
+        desk.finish(&none);
+        assert_eq!(desk.not_asked(), [NotAsked::Done], "it is committed");
+        assert_eq!(said_to_agent(&desk.state), [""; 0]);
+
+        let mut desk = begin(&none, Step::CommitAndCreatePull);
+        commit(&desk);
+        desk.finish(&open);
+        assert_eq!(desk.not_asked(), [NotAsked::Done], "it is there");
+        assert!(!desk.publish().expects_new);
+
+        let mut desk = begin(&open, Step::CommitAndPush);
+        commit(&desk);
+        desk.finish(&open);
+        assert_eq!(said_to_agent(&desk.state).len(), 1, "it is not pushed");
+
+        let mut desk = begin(&open, Step::CommitAndPush);
+        desk.switch("other");
+        desk.finish(&none);
+        assert_eq!(desk.not_asked(), [NotAsked::OtherBranch]);
+
+        let mut desk = begin(&none, Step::CommitAndCreatePull);
+        let silent = Hub {
+            refuses_branches: Some(OFFLINE),
+            ..Hub::default()
+        };
+        desk.finish(&silent);
+        assert_eq!(said_to_agent(&desk.state).len(), 1, "the agent will see");
     }
 
     #[test]

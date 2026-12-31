@@ -1265,6 +1265,8 @@ redshift_shape::contract! {
         Unknown,
         Pushing,
         Working,
+        /// It waits in the queue already.
+        Queued,
         /// The agent would not hear it.
         Closed,
     }
@@ -1305,6 +1307,8 @@ redshift_shape::contract! {
         /// `file` is the page of the bot's memory that has more, if there is more.
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
+        /// What waited in the queue was not said to the agent.
+        NotAsked { id: u32, text: String },
         /// `tokens` only if all that the request took is known.
         TurnEnd { id: u32, seconds: u32, tokens: Option<TokenCounts>, changes: Option<ChangeCounts>, has_answer: bool },
         /// Something was here that this version cannot read.
@@ -1717,6 +1721,7 @@ impl ChatRow {
             | Self::Renewed { id, .. }
             | Self::Remembered { id, .. }
             | Self::NotRemembered { id, .. }
+            | Self::NotAsked { id, .. }
             | Self::TurnEnd { id, .. }
             | Self::Unreadable { id, .. } => *id,
         }

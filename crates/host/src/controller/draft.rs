@@ -1123,6 +1123,7 @@ mod tests {
                 text: "two".into(),
                 mentions: Vec::new(),
                 attachments: vec![file.clone()],
+                asks: None,
             });
             let (session, id) = ("a".into(), "q".into());
             state.perform(AT, Action::EditQueued { session, id });
@@ -1153,6 +1154,7 @@ mod tests {
             text: id.into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         };
         on(|state| {
             let queue = &mut state.workspace.session_mut("a").unwrap().queue;

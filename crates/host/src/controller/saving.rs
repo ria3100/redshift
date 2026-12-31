@@ -285,6 +285,7 @@ mod tests {
                 text: "do it".into(),
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                asks: None,
             });
         let live = state.lives.get_mut("a").unwrap();
         live.working_since = Some(now());

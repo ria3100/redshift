@@ -2768,6 +2768,7 @@ nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
     case unknown
     case pushing
     case working
+    case queued
     case closed
 
     private enum CodingKeys: String, CodingKey {
@@ -2795,6 +2796,8 @@ nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
             self = .pushing
         case "working":
             self = .working
+        case "queued":
+            self = .queued
         case "closed":
             self = .closed
         case let other:
@@ -2823,6 +2826,8 @@ nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
             try container.encode("pushing", forKey: .type)
         case .working:
             try container.encode("working", forKey: .type)
+        case .queued:
+            try container.encode("queued", forKey: .type)
         case .closed:
             try container.encode("closed", forKey: .type)
         }
@@ -3169,6 +3174,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case renewed(id: UInt32, text: String, turns: UInt32)
     case remembered(id: UInt32, note: String, file: String?)
     case notRemembered(id: UInt32, note: String, reason: String)
+    case notAsked(id: UInt32, text: String)
     case turnEnd(id: UInt32, seconds: UInt32, tokens: TokenCounts?, changes: ChangeCounts?, hasAnswer: Bool)
     case unreadable(id: UInt32)
 
@@ -3201,6 +3207,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .remembered(id: try container.decode(UInt32.self, forKey: .id), note: try container.decode(String.self, forKey: .note), file: try container.decodeIfPresent(String.self, forKey: .file))
         case "notRemembered":
             self = .notRemembered(id: try container.decode(UInt32.self, forKey: .id), note: try container.decode(String.self, forKey: .note), reason: try container.decode(String.self, forKey: .reason))
+        case "notAsked":
+            self = .notAsked(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "turnEnd":
             self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), tokens: try container.decodeIfPresent(TokenCounts.self, forKey: .tokens), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes), hasAnswer: try container.decode(Bool.self, forKey: .hasAnswer))
         case "unreadable":
@@ -3271,6 +3279,10 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(note, forKey: .note)
             try container.encode(reason, forKey: .reason)
+        case let .notAsked(id, text):
+            try container.encode("notAsked", forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(text, forKey: .text)
         case let .turnEnd(id, seconds, tokens, changes, hasAnswer):
             try container.encode("turnEnd", forKey: .type)
             try container.encode(id, forKey: .id)

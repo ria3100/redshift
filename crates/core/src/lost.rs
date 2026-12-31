@@ -389,6 +389,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         });
         session.queue.hold();
         let saved = serde_json::to_string(&session).unwrap();
@@ -513,6 +514,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         });
         session.queue.hold();
         let limit = session.limit.as_mut().unwrap();

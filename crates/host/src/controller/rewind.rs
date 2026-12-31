@@ -722,6 +722,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         });
         let can_send = |state: &State| {
             let screen = state.screens.get(ScreenId::WINDOW).unwrap();

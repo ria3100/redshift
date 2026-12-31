@@ -495,6 +495,7 @@ mod tests {
             text: "next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         });
         session.archive(0);
         session.stop_halfway(Halfway::Begun);

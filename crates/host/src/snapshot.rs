@@ -22,7 +22,7 @@ use redshift_core::settings::{Choice, Notifications};
 use redshift_core::spent;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
-    AppEnd, Attachment, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
+    AppEnd, Attachment, NotAsked, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
 };
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
@@ -1190,6 +1190,13 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
         Notice::Redone => ChatRow::Redone {
             id,
             can_undo: false,
+        },
+        Notice::NotAsked { why } => ChatRow::NotAsked {
+            id,
+            text: match why {
+                NotAsked::Done => tr!("publish-not-asked-done"),
+                NotAsked::OtherBranch => tr!("publish-not-asked-branch"),
+            },
         },
     }
 }

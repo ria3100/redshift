@@ -289,7 +289,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   is Cancel.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
-- Steps the agent does are off while it works; what they ask appears as the user's message. A push that fails shows an
+- While the agent works, a commit, a push with it and a pull request put what they ask into the queue, and are off while
+  that is there. Fix Checks and Resolve Conflicts are off. If there is nothing left to do once the agent is done, or another
+  branch is checked out, a line in the conversation says that it was left out. What they ask appears as the user's message. A push that fails shows an
   alert with the end of Git's own words.
 - **Watch** (`Watch.swift`): an eye after those steps while there is a pull request to watch; filled while it is watched,
   with a warning triangle when something could not be solved, and what goes on in its tooltip. It opens a popover with the

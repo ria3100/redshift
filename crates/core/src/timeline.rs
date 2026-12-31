@@ -92,6 +92,17 @@ pub enum Notice {
     NotRemembered { note: String, reason: String },
     /// The user started over from here.
     Redone,
+    /// What a button asked for waited in the queue, and was not said to the agent in the end.
+    NotAsked { why: NotAsked },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotAsked {
+    /// There was nothing left to do.
+    Done,
+    /// Another branch was checked out.
+    OtherBranch,
 }
 
 #[expect(

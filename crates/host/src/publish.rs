@@ -9,6 +9,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use redshift_core::pull::{PullRef, Pulls};
+use redshift_core::queue::{Asks, Goal};
+use redshift_core::timeline::NotAsked;
 use redshift_core::watch::Watch;
 use redshift_git::{Destination, Known, Publication, PullBranch};
 use redshift_os::on_main;
@@ -171,6 +173,30 @@ impl Publish {
             }
         }
         ends && (std::mem::take(&mut self.progress) == Progress::ReadingOld || is_of_another)
+    }
+
+    pub(crate) fn is_reading(&self) -> bool {
+        self.progress != Progress::Idle
+    }
+
+    /// Why what a button asked for does not have to be said to the agent any more.
+    pub(crate) fn is_needless(&self, asks: &Asks) -> Option<NotAsked> {
+        let local = self.local.as_ref();
+        let Some(local) = local.filter(|local| local.branch == asks.branch) else {
+            return Some(NotAsked::OtherBranch);
+        };
+        // The agent finds out itself what GitHub did not tell.
+        let creates = |commits| {
+            let obstacle = self.obstacle_to_pull(local, commits);
+            matches!(obstacle, None | Some(StepObstacle::Unknown))
+        };
+        let makes_sense = match asks.goal {
+            Goal::Commit => local.uncommitted > 0,
+            Goal::CommitAndPush => local.uncommitted > 0 || local.unpushed > 0,
+            Goal::CommitAndCreatePull => creates(true),
+            Goal::CreatePull => creates(false),
+        };
+        (!makes_sense).then_some(NotAsked::Done)
     }
 
     fn forget_pull(&mut self) {

@@ -978,6 +978,7 @@ mod tests {
             text: "one".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         };
         let restored = |items: &[Item], queue: &[Queued]| saved(&drafts).restored(items, queue);
         let not_said = restored(&[user("one")], &[queued("other")]);

@@ -1254,6 +1254,7 @@ mod tests {
             text: "Next".to_owned(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         });
         session.queue.hold();
         assert_eq!(wait(session, idle, &here, None), Some(Wait::Queue));

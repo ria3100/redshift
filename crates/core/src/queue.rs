@@ -16,6 +16,27 @@ pub struct Queued {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
     pub attachments: Vec<Attachment>,
+    /// The button that it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
+}
+
+/// What a button asks the agent for about its branch. Whether that still makes sense shows only when
+/// it is about to be said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asks {
+    pub goal: Goal,
+    /// The branch that was checked out when the user pressed it.
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Goal {
+    Commit,
+    CommitAndPush,
+    CommitAndCreatePull,
+    CreatePull,
 }
 
 /// A message that went from the queue to the conversation. That is on record before the conversation
@@ -89,6 +110,11 @@ impl Queue {
         self.on_hold
     }
 
+    pub fn asks_for(&self, goal: Goal) -> bool {
+        let mut asks = self.items.iter().filter_map(|item| item.asks.as_ref());
+        asks.any(|asks| asks.goal == goal)
+    }
+
     /// The next message is sent without being asked for.
     pub fn goes_on(&self) -> bool {
         !self.on_hold && !self.items.is_empty()
@@ -109,6 +135,11 @@ impl Queue {
         let message = self.items.remove(index);
         self.on_hold &= !self.items.is_empty();
         Some(message)
+    }
+
+    /// What `take_next` would take.
+    pub fn next(&self) -> Option<&Queued> {
+        self.items.first().filter(|_| !self.on_hold)
     }
 
     /// The message to send now that the agent is done, unless the queue is on hold.
@@ -146,6 +177,7 @@ mod tests {
                 text: format!("do {id}"),
                 mentions: Vec::new(),
                 attachments: Vec::new(),
+                asks: None,
             });
         }
         queue
@@ -169,6 +201,7 @@ mod tests {
             text: "do it".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         });
         assert_eq!(queue.take_next().unwrap().id, "now");
         assert_eq!(queue.take_next().unwrap().id, "a");

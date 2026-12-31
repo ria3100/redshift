@@ -110,6 +110,7 @@ struct PublishControls: View {
         case .unknown: L10n.publishUnknown
         case .pushing: L10n.publishPushing
         case .working: L10n.publishWorking
+        case .queued: L10n.publishQueued
         case .closed: L10n.publishUnheard
         }
     }

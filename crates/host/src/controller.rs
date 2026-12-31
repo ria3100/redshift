@@ -62,7 +62,7 @@ use redshift_core::draft::{Drafts, Waiting};
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
 use redshift_core::limit::Limit;
-use redshift_core::queue::{Queued, Saying};
+use redshift_core::queue::{Asks, Goal, Queued, Saying};
 use redshift_core::rewind::{Halfway, Moment, Origin, Rewind};
 use redshift_core::saving::Failing;
 use redshift_core::spent::Tally;
@@ -179,6 +179,8 @@ pub(crate) struct Live {
     /// The tree of the session's folder before the request.
     before: Option<String>,
     pub(crate) publish: Publish,
+    /// The queue goes on once it is known how the branch is.
+    queue_waits: bool,
     /// The turn that runs was begun by the watch.
     watch_turn: Option<Turn>,
     /// When that began.
@@ -1425,19 +1427,43 @@ impl State {
         }
     }
 
-    /// To commit and push.
-    fn ask_to_push(&mut self, session: &str) {
+    /// Says it as `ask` does, or has it wait in the queue until the agent is done.
+    fn ask_in_turn(&mut self, session: &str, goal: Goal, text: impl FnOnce(&str) -> String) {
         let local = (self.lives.get(session)).and_then(|live| live.publish.local.as_ref());
-        if let Some(branch) = local.map(|local| local.branch.clone()) {
-            self.ask(session, &tr!("publish-ask-push", branch = branch));
+        let Some(branch) = local.map(|local| local.branch.clone()) else {
+            return;
+        };
+        if !self.can_hear(session) {
+            return;
+        }
+        let text = text(&branch);
+        if snapshot::activity_of(&self.lives, session) == Activity::Idle {
+            self.prepare_for(session, goal);
+            self.ask(session, &text);
+        } else if let Some(entry) = self.workspace.session_mut(session) {
+            entry.bring_back();
+            entry.queue.push(Queued {
+                id: redshift_core::id::new_id(),
+                text,
+                mentions: Vec::new(),
+                attachments: Vec::new(),
+                asks: Some(Asks { goal, branch }),
+            });
+            self.save_workspace();
+        }
+    }
+
+    /// Just before the agent hears of it.
+    fn prepare_for(&mut self, session: &str, goal: Goal) {
+        if matches!(goal, Goal::CommitAndCreatePull | Goal::CreatePull)
+            && let Some(live) = self.lives.get_mut(session)
+        {
+            live.publish.expects_new = true;
         }
     }
 
     /// With `commits`, what is not committed yet goes with it.
     fn ask_for_pull(&mut self, session: &str, commits: bool) {
-        if let Some(live) = self.lives.get_mut(session) {
-            live.publish.expects_new = true;
-        }
         let known = self.known(session);
         let branch = self
             .lives
@@ -1453,7 +1479,12 @@ impl State {
             (false, Some(base)) => tr!("publish-ask-pull-only-from", base = base),
             (false, None) => tr!("publish-ask-pull-only"),
         };
-        self.ask(session, &text);
+        let goal = if commits {
+            Goal::CommitAndCreatePull
+        } else {
+            Goal::CreatePull
+        };
+        self.ask_in_turn(session, goal, |_| text);
     }
 
     fn ask_to_fix(&mut self, session: &str) {
@@ -1619,6 +1650,11 @@ impl State {
         }
         if again {
             self.read_publish(session);
+        } else if let Some(live) = self.lives.get_mut(session)
+            && !live.publish.is_reading()
+            && std::mem::take(&mut live.queue_waits)
+        {
+            self.send_next(session, true);
         }
     }
 
@@ -1711,6 +1747,7 @@ impl State {
                     text,
                     mentions,
                     attachments,
+                    asks: None,
                 });
                 self.turn_down(session, &denies);
             }
@@ -1721,6 +1758,7 @@ impl State {
                     text,
                     mentions,
                     attachments,
+                    asks: None,
                 });
                 self.go_on(session);
             }
@@ -1804,6 +1842,12 @@ impl State {
 
     /// Sends the next message of the queue, unless the agent works or the queue is on hold.
     fn go_on(&mut self, session: &str) {
+        self.send_next(session, false);
+    }
+
+    /// What a button asked for is sent only if it still makes sense, which the branch tells once it
+    /// `is_read` after all that was done.
+    fn send_next(&mut self, session: &str, is_read: bool) {
         self.open(session);
         if self
             .lives
@@ -1813,17 +1857,51 @@ impl State {
         {
             return;
         }
-        let next = self.workspace.session_mut(session).and_then(|entry| {
-            if entry.holds_queue_at_limit(now()) {
-                None
-            } else {
-                entry.queue.take_next()
-            }
-        });
-        if let Some(message) = next {
-            self.say_queued(session, message, &[]);
-            self.save_workspace();
+        let Some(entry) = self.workspace.session_mut(session) else {
+            return;
+        };
+        if entry.holds_queue_at_limit(now()) {
+            return;
         }
+        let asks = entry.queue.next().and_then(|next| next.asks.clone());
+        if asks.is_some() && !is_read && self.waits_for_branch(session) {
+            return;
+        }
+        let live = self.lives.get(session);
+        let needless = live
+            .zip(asks)
+            .and_then(|(live, asks)| live.publish.is_needless(&asks));
+        let next = (self.workspace.session_mut(session)).and_then(|entry| entry.queue.take_next());
+        let Some(message) = next else {
+            return;
+        };
+        if let Some(why) = needless {
+            if let Some(live) = self.lives.get_mut(session) {
+                let notice = Item::Notice(Notice::NotAsked { why });
+                live.exchange.timeline.push(notice);
+            }
+            self.save_items(session);
+            self.save_workspace();
+            return self.send_next(session, is_read);
+        }
+        self.say_queued(session, message, &[]);
+        self.save_workspace();
+    }
+
+    /// Has the queue go on after the branch was read. Returns `false` if it cannot be read.
+    fn waits_for_branch(&mut self, session: &str) -> bool {
+        let is_reading = |state: &Self| {
+            let live = state.lives.get(session);
+            live.is_some_and(|live| live.publish.is_reading())
+        };
+        if !is_reading(self) {
+            self.read_publish(session);
+        }
+        let waits = is_reading(self);
+        if let Some(live) = self.lives.get_mut(session) {
+            live.queue_waits = waits;
+        }
+        waits
     }
 
     fn say_queued(&mut self, session: &str, message: Queued, denies: &[String]) {
@@ -1840,6 +1918,9 @@ impl State {
         }
         // If the host ends in between, the next one finds out whether it was said.
         self.save_workspace();
+        if let Some(asks) = &message.asks {
+            self.prepare_for(session, asks.goal);
+        }
         let Queued {
             text,
             mentions,

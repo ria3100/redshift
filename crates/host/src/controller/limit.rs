@@ -394,6 +394,7 @@ mod tests {
             text: "Next".into(),
             mentions: Vec::new(),
             attachments: Vec::new(),
+            asks: None,
         }
     }
 
