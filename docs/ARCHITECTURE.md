@@ -46,6 +46,7 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - **Quit** ends both. The app sends `Bye`, the host stops all work, saves, says `Ended` and exits, and the app waits until the process is gone. After 60 s it kills it, if the process still has the start time and the program that it had when it was connected to. Without a connection, `Bye` goes with the next one. How many sessions work, which the user is told before, is the last number that came (`Menus`).
 - **The host is stopped from elsewhere**, by `redshift host stop` or `SIGTERM`. It sends the screens `Stopped`, and each says `Bye` and quits its app, as a window that stayed would start another host. What the user did there before still counts, as it comes before the `Bye`. A screen that does not answer is waited for 2 s.
 - A host that ends for the user, in one of these ways, first writes `host.rest` in the data folder: the start of the Mac and the login it belongs to (`rest.rs`). It counts until a host starts or the user logs in again, so that nothing starts the host against their will.
+- An app that lost its host looks at that before it starts another, and quits if the host was stopped: it may not have been connected when `Stopped` was sent. A host that crashed or was killed leaves no `host.rest`. An app that the user opens starts a host in any case.
 - **The app is gone without `Bye`.** The host and its agents go on. If no screen comes within 60 s, it ends as soon as no agent works (`Live::works_alone`). Subagents in the background, workers, bots and reports that the agent is about to get count as work. An agent that waits for the user does not, but does not hide the others either; nor does a command of the project, as when quitting. Until then a new app finds everything as it is.
 - **The host is gone.** The app starts another, which ends the agents that were left and loads what was saved. After half a second the screens say that they connect again; what the user writes stays, and only that can go on. The state of a sheet is the host's, so an open sheet closes.
 - If no host can be reached for 10 s, or three in a row are gone within 10 s of being connected to, the user is asked whether to try again or to quit.
@@ -53,6 +54,12 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - What the user writes to start over from a message stays in the field until the session has started over. Another host knows nothing of that, so the text goes to the draft of its session, with the same note if it was sent.
 - A host has no terminal and may outlive the one the app was started from, so its log (`eprintln!`, a macro of the crate) may fail without harm.
 - A temporary profile gets its name from the app, which passes it on in `REDSHIFT_TEMPORARY_PROFILE`; the host removes it.
+
+### The keeper
+
+`redshift --keep` (`keep.rs`) waits for `host.lock`, starts a host when it is free, and waits again. Nothing starts the keeper yet. The host leads a session of its own, so it and its agents go on when the keeper ends, and two keepers still make one host. After hosts that end within 10 s it waits longer each time, up to 60 s. It ends if its program is gone.
+
+While `host.rest` counts, the keeper starts nothing and looks again every 3 s. A host that it started ends if the mark came meanwhile, where one that an app started removes it. `redshift host stop` makes the mark also if no host runs. It may be in another login than the keeper, so it names none; the keeper that waits by then puts in its own, and one that starts later removes it.
 
 ### From a terminal
 

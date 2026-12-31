@@ -6,6 +6,7 @@
 //! controller have for each other. It outlives an app that crashed, for as long as an agent works.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::io::Result;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
@@ -17,7 +18,6 @@ use std::time::Duration;
 use redshift_core::id::new_id;
 use redshift_core::launched::Launched;
 
-use crate::HOST_ARGUMENT;
 use crate::contract::Action;
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
@@ -29,7 +29,7 @@ use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
-use crate::{profile, rest};
+use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, rest};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -67,17 +67,17 @@ thread_local! {
     static STOPS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Starts the host apart from this process, so that it does not end with it.
+/// Starts the host apart from this process, so that it does not end with it. `arguments` are such as
+/// the languages.
 ///
 /// # Errors
 ///
 /// It cannot be started.
-pub fn launch() -> Result<Child> {
+pub fn launch(arguments: impl IntoIterator<Item = OsString>) -> Result<Child> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .arg(HOST_ARGUMENT)
-        // Such as the languages.
-        .args(std::env::args_os().skip(1))
+        .args(arguments)
         .envs(profile::environment())
         .stdin(Stdio::null())
         .stdout(Stdio::null());
@@ -94,7 +94,7 @@ pub fn launch() -> Result<Child> {
 }
 
 /// What this program does as the host, on the main thread, until its work ends. Returns if there is
-/// one for the data already.
+/// one for the data already, or if the keeper started it and the user stopped the last one.
 ///
 /// # Errors
 ///
@@ -105,13 +105,24 @@ pub fn run() -> Result<()> {
     let Some(_lock) = Lock::take(&data)? else {
         return Ok(());
     };
-    rest::end(&profile::store());
+    let store = profile::store();
+    let is_kept = std::env::args_os().any(|argument| argument == KEPT_ARGUMENT);
+    if is_kept && rest::is_on(&store) {
+        return Ok(());
+    }
+    rest::end(&store);
     when_asked_to_end(|| soon(stop))?;
     own_program()?;
     controller::load(carry_out);
     listen(&data)?;
     await_screen();
     run_main_loop()
+}
+
+/// Whether the user stopped the host, and none started since.
+#[must_use]
+pub fn is_stopped() -> bool {
+    rest::is_on(&profile::store())
 }
 
 /// How many agents a host that cannot be asked has started, whether they work or not.
@@ -324,6 +335,10 @@ fn has_key(guest: u64, key: &str) -> bool {
 }
 
 fn welcome(guest: u64, protocol: u32, language: &str) {
+    if STOPS.get() {
+        // Its app was opened after that, and starts another host once this one is gone.
+        return;
+    }
     send(
         guest,
         ToScreen::Welcome {

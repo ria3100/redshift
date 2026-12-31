@@ -42,8 +42,8 @@ pub struct Known {
 pub struct Login {
     /// Other at each start of the Mac.
     pub boot: String,
-    /// Other for each login since then.
-    pub session: i32,
+    /// Other for each login since then. `None` if whoever noted it may be in another one.
+    pub session: Option<i32>,
 }
 
 /// The processes of an operation as they are saved. The shell leads a process group, which goes on

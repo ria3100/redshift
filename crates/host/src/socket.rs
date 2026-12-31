@@ -24,7 +24,7 @@ use crate::macos::code::Token;
 use crate::macos::process::{has_argument, info, own_user, peer_user, session};
 use crate::macos::sha256;
 use crate::profile;
-use crate::{COMMAND_ARGUMENT, HOST_ARGUMENT};
+use crate::{COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT};
 
 const NAME: &str = "host.sock";
 const LOCK: &str = "host.lock";
@@ -108,15 +108,35 @@ impl Lock {
         Self::take_within(data, LOCK_PATIENCE)
     }
 
-    fn take_within(data: &Path, patience: Duration) -> Result<Option<Self>> {
+    /// `None` if another process has it now.
+    pub(crate) fn try_take(data: &Path) -> Result<Option<Self>> {
+        Self::take_within(data, Duration::ZERO)
+    }
+
+    /// Waits for as long as another process has it.
+    pub(crate) fn wait(data: &Path) -> Result<Self> {
+        let file = Self::open(data)?;
+        loop {
+            match file.lock() {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                result => return result.map(|()| Self { _file: file }),
+            }
+        }
+    }
+
+    fn open(data: &Path) -> Result<File> {
         make_folder(data)?;
         // Closed in what this process starts, as it would hold the lock too.
-        let file = File::options()
+        File::options()
             .create(true)
             .truncate(false)
             .write(true)
             .mode(0o600)
-            .open(data.join(LOCK))?;
+            .open(data.join(LOCK))
+    }
+
+    fn take_within(data: &Path, patience: Duration) -> Result<Option<Self>> {
+        let file = Self::open(data)?;
         let start = Instant::now();
         loop {
             match file.try_lock() {
@@ -266,7 +286,8 @@ fn is_own_user(stream: &UnixStream) -> bool {
 /// What this program runs as, if that may ask for something. As a relay it would pass on what anybody gives
 /// it.
 fn role(pid: i32) -> Option<Role> {
-    if has_argument(pid, &[RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT])? {
+    let silent = [RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT];
+    if has_argument(pid, &silent)? {
         return None;
     }
     if has_argument(pid, &[COMMAND_ARGUMENT])? {
@@ -334,6 +355,8 @@ mod tests {
             (HOST_ARGUMENT, "--as-far", None),
             (COMMAND_ARGUMENT, "--as-far", Some(Role::Command)),
             (COMMAND_ARGUMENT, RELAY_ARGUMENT, None),
+            (KEEP_ARGUMENT, "", None),
+            (COMMAND_ARGUMENT, KEEP_ARGUMENT, None),
         ] {
             let mut child = shell(first, second);
             let pid = i32::try_from(child.id()).unwrap();

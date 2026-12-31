@@ -20,7 +20,9 @@ use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
-use redshift_host::{COMMAND_ARGUMENT, HOST_ARGUMENT, command, gate, relay, serve};
+use redshift_host::{
+    COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, command, gate, keep, relay, serve,
+};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -34,6 +36,13 @@ fn main() {
     if first.as_ref().is_some_and(|first| first == HOST_ARGUMENT) {
         if let Err(error) = serve::run() {
             eprintln!("redshift: the host cannot run: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if first.as_ref().is_some_and(|first| first == KEEP_ARGUMENT) {
+        if let Err(error) = keep::run(arguments) {
+            eprintln!("redshift: the host cannot be kept: {error}");
             std::process::exit(1);
         }
         return;

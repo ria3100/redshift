@@ -16,7 +16,7 @@ use crate::envelope::{FROM_SCREEN, TO_SCREEN};
 use crate::link::{Heard, Link};
 use crate::macos::process::own_program;
 use crate::message::{FromScreen, PROTOCOL, Report, Shown, ToScreen};
-use crate::socket::{self, Peer, Reached, Refusal};
+use crate::socket::{self, Lock, Peer, Reached, Refusal};
 use crate::{i18n, profile, rest, serve};
 
 /// For the host to answer.
@@ -258,11 +258,43 @@ fn quoted(path: &str) -> String {
 }
 
 fn stop(now: bool) -> i32 {
-    match find() {
-        Found::Nothing => {
-            say(&tr!("host-status-none"));
-            DONE
+    let start = Instant::now();
+    loop {
+        match find() {
+            Found::Nothing if keep_stopped() => {
+                say(&tr!("host-status-none"));
+                return DONE;
+            }
+            // A host starts or ends.
+            Found::Nothing if start.elapsed() < PATIENCE => std::thread::sleep(END_POLL),
+            Found::Nothing => return no_answer(),
+            found => return stop_found(found, now),
         }
+    }
+}
+
+/// Has a keeper start no host either. Returns whether nobody had the lock.
+fn keep_stopped() -> bool {
+    let data = profile::data();
+    if !data.exists() {
+        return true;
+    }
+    match Lock::try_take(&data) {
+        Ok(None) => false,
+        Ok(Some(_lock)) => {
+            rest::begin_unclaimed(&profile::store());
+            true
+        }
+        Err(error) => {
+            complain(&error.to_string());
+            true
+        }
+    }
+}
+
+fn stop_found(found: Found, now: bool) -> i32 {
+    match found {
+        Found::Nothing => DONE,
         Found::Other { host, working } => {
             let count = working.unwrap_or_else(serve::running_agents);
             if count > 0 && !now {

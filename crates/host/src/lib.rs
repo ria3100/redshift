@@ -22,6 +22,12 @@ pub mod i18n;
 /// Makes this program the host.
 pub const HOST_ARGUMENT: &str = "--host";
 
+/// After [`HOST_ARGUMENT`]: the keeper started it, not the user.
+pub(crate) const KEPT_ARGUMENT: &str = "--kept";
+
+/// Makes this program the keeper ([`keep`]).
+pub const KEEP_ARGUMENT: &str = "--keep";
+
 /// Makes this program a command about the host ([`command`]).
 pub const COMMAND_ARGUMENT: &str = "host";
 
@@ -32,6 +38,7 @@ pub mod command;
 pub mod contract;
 pub mod envelope;
 pub mod gate;
+pub mod keep;
 pub mod link;
 pub mod macos;
 pub mod message;

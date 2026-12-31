@@ -42,6 +42,7 @@ const ACTION_ROOM: usize = 4096;
 struct Connection {
     link: Link<FromScreen>,
     since: Instant,
+    is_welcome: bool,
 }
 
 /// One go at connecting.
@@ -85,12 +86,20 @@ thread_local! {
     /// The host that this app started last.
     static CHILD: RefCell<Option<Child>> = const { RefCell::new(None) };
     static FAILURES: Cell<u32> = const { Cell::new(0) };
+    /// A host that had let this app in is gone, and there was none since.
+    static IS_LOST: Cell<bool> = const { Cell::new(false) };
     static NEXT_NUMBER: Cell<u64> = const { Cell::new(1) };
     /// Text of the user that the host has not said to have.
     static ON_THE_WAY: RefCell<VecDeque<(u64, Action)>> = const { RefCell::new(VecDeque::new()) };
 }
 
+/// As the user wants it.
 pub(crate) fn connect() {
+    IS_LOST.set(false);
+    begin();
+}
+
+fn begin() {
     go_on(Attempt {
         began: Instant::now(),
         starts: 0,
@@ -115,9 +124,13 @@ fn go_on(mut attempt: Attempt) {
     if app::is_ending() && !is_host_running() {
         return app::quit_once_gone();
     }
+    if IS_LOST.get() && !app::is_ending() && serve::is_stopped() {
+        // This app could not be told.
+        return app::stop_with_host();
+    }
     if !is_host_running() && attempt.starts < MOST_STARTS {
         attempt.starts += 1;
-        match serve::launch() {
+        match serve::launch(std::env::args_os().skip(1)) {
             Ok(child) => CHILD.set(Some(child)),
             Err(error) => {
                 eprintln!("redshift: could not start the host: {error}");
@@ -139,7 +152,11 @@ fn open() -> Result<(), Refusal> {
     })?;
     HOST.set(Some(host));
     let since = Instant::now();
-    CONNECTION.set(Some(Connection { link, since }));
+    CONNECTION.set(Some(Connection {
+        link,
+        since,
+        is_welcome: false,
+    }));
     Ok(())
 }
 
@@ -159,9 +176,15 @@ fn hear(what: Heard<ToScreen<Shown>>) {
         Heard::Unsent => {}
         Heard::Closed => {
             // One of another version was let go of already.
-            let Some(since) = CONNECTION.take().map(|connection| connection.since) else {
+            let Some(Connection {
+                since, is_welcome, ..
+            }) = CONNECTION.take()
+            else {
                 return;
             };
+            if is_welcome {
+                IS_LOST.set(true);
+            }
             if app::is_leaving() {
                 return;
             }
@@ -177,7 +200,7 @@ fn hear(what: Heard<ToScreen<Shown>>) {
                 FAILURES.set(0);
                 front::explain(Trouble::NoHost);
             } else {
-                connect();
+                begin();
             }
         }
     }
@@ -187,6 +210,12 @@ fn hear(what: Heard<ToScreen<Shown>>) {
 /// where the user wrote it: sent again, it could be there twice.
 pub(crate) fn welcomed() {
     views::set_connected(true);
+    IS_LOST.set(false);
+    CONNECTION.with_borrow_mut(|connection| {
+        if let Some(connection) = connection {
+            connection.is_welcome = true;
+        }
+    });
     let host = HOST.with_borrow(Clone::clone);
     if WELCOMED_BY.replace(host.clone()) != host {
         views::let_go_of_redos();

@@ -196,7 +196,7 @@ pub(crate) fn login() -> Option<Login> {
     let audit = (result == 0).then(|| unsafe { audit.assume_init() })?;
     Some(Login {
         boot: boot()?,
-        session: audit.session,
+        session: Some(audit.session),
     })
 }
 

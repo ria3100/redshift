@@ -680,7 +680,7 @@ fn end_host_in_time() {
 }
 
 /// The user stopped the host from elsewhere. Without the app nobody starts another.
-fn stop_with_host() {
+pub(crate) fn stop_with_host() {
     link::send(FromScreen::Bye);
     if !is_ending() && !is_leaving() {
         QUITTING.set(Quitting::Stops);
