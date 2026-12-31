@@ -64,5 +64,5 @@ chat-send-leaves-later = 許可待ちが { $count } 件届きました。送信�
 chat-send-leaves-question = 質問が届きました。送信しても残ります
 chat-send-leaves-question-later = 質問が届きました。送信しても残り、文はこの作業の後に届きます
 chat-send-deny = 拒否して送信
-chat-waiting = 許可待ち { $count } 件
+chat-waiting = 画面の外に許可待ち { $count } 件
 chat-waiting-show = 表示

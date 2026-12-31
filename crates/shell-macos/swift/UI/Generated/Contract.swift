@@ -3661,6 +3661,37 @@ nonisolated public enum Writing: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum ComposePlace: Codable, Hashable, Sendable {
+    case message
+    case comment
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "message":
+            self = .message
+        case "comment":
+            self = .comment
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .message:
+            try container.encode("message", forKey: .type)
+        case .comment:
+            try container.encode("comment", forKey: .type)
+        }
+    }
+}
+
 nonisolated public enum SendNote: Codable, Hashable, Sendable {
     case denies(count: UInt32, others: UInt32)
     case answers
@@ -3799,6 +3830,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case copyAnswer(session: String, errand: String?, row: UInt32)
     case decide(session: String, errand: String?, approval: String, decision: Decision)
     case seeApproval(session: String, errand: String?, approval: String, inView: Bool)
+    case compose(session: String, place: ComposePlace, on: Bool)
     case complete(session: String, of: Completing?)
     case chooseFiles(session: String)
     case attach(session: String, paths: [String])
@@ -3991,6 +4023,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .decide(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), approval: try container.decode(String.self, forKey: .approval), decision: try container.decode(Decision.self, forKey: .decision))
         case "seeApproval":
             self = .seeApproval(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), approval: try container.decode(String.self, forKey: .approval), inView: try container.decode(Bool.self, forKey: .inView))
+        case "compose":
+            self = .compose(session: try container.decode(String.self, forKey: .session), place: try container.decode(ComposePlace.self, forKey: .place), on: try container.decode(Bool.self, forKey: .on))
         case "complete":
             self = .complete(session: try container.decode(String.self, forKey: .session), of: try container.decodeIfPresent(Completing.self, forKey: .of))
         case "chooseFiles":
@@ -4368,6 +4402,11 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encodeIfPresent(errand, forKey: .errand)
             try container.encode(approval, forKey: .approval)
             try container.encode(inView, forKey: .inView)
+        case let .compose(session, place, on):
+            try container.encode("compose", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(place, forKey: .place)
+            try container.encode(on, forKey: .on)
         case let .complete(session, of):
             try container.encode("complete", forKey: .type)
             try container.encode(session, forKey: .session)

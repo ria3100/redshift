@@ -175,7 +175,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   clipboard.
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
-  stays while the user looks at other sessions. The composer's placeholder says that a message answers too.
+  stays while the user looks at other sessions. The composer's placeholder says that a message answers too, if it would.
 - **Approval card**: in the timeline, last. What is asked, then all of the command or change, then Deny, Allow and a
   menu with Allow for This Session, which says what it covers: the agent's rules, only this same command, or edits in
   the folder and where not. No key equivalents; no input until its buttons were in view for 0.6 s. That of a bot on an errand has the bot's

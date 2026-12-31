@@ -224,14 +224,11 @@ final class MessageEditor {
         view.setMarks(draft.mentions)
     }
 
-    /// Ends what an input method composes there, as text. Returns what there is then, or nil if it
-    /// composes nothing.
-    func accept() -> Draft? {
-        guard let view, view.hasMarkedText() else { return nil }
+    /// Ends what an input method composes there, as text.
+    func accept() {
+        guard let view, view.hasMarkedText() else { return }
         view.unmarkText()
         view.inputContext?.discardMarkedText()
-        view.trimMarks()
-        return Draft(text: view.string, mentions: view.mentions)
     }
 
     /// Takes the keys from a field that goes away, after the text and after what is about to come.
@@ -342,6 +339,7 @@ final class MessageTextView: NSTextView {
     private var focusChange: NSKeyValueObservation?
     private weak var focused: NSView?
     private var losesText = false
+    private var isTaking = false
     private var isComposing = false { didSet { if isComposing != oldValue { onComposing?(isComposing) } } }
 
     private static let returns: Set<String> = ["\r", "\u{3}"]
@@ -376,17 +374,29 @@ final class MessageTextView: NSTextView {
 
     // AppKit does not say that the text changed while one is composed.
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        isComposing = hasMarkedText()
+        take { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
     }
 
     override func unmarkText() {
-        super.unmarkText()
-        isComposing = hasMarkedText()
+        take {
+            super.unmarkText()
+            // Else nobody hears of the text that stays.
+            if isComposing, !hasMarkedText() { didChangeText() }
+        }
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        super.insertText(string, replacementRange: replacementRange)
+        take { super.insertText(string, replacementRange: replacementRange) }
+    }
+
+    /// Says whether a text is composed once all that `change` does is done, so that what is accepted
+    /// counts as written before. AppKit does one of these within another.
+    private func take(_ change: () -> Void) {
+        let isOutermost = !isTaking
+        isTaking = true
+        change()
+        guard isOutermost else { return }
+        isTaking = false
         isComposing = hasMarkedText()
     }
 

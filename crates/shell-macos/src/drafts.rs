@@ -317,6 +317,9 @@ fn tell(all: bool) {
 /// For an action that sends what the user wrote. It is given back if it does not arrive.
 pub(crate) fn send(action: &Action) -> Option<Revision> {
     let sent = with(|drafts| drafts.send(action, Instant::now()));
+    if let Some((session, Field::Comment)) = action.sends() {
+        guard::add_comment(&session);
+    }
     if let Some((session, Field::Message)) = action.sends() {
         let nothing = Writing::Message {
             text: String::new(),
@@ -346,7 +349,7 @@ pub(crate) fn show() {
         };
         // The user has already changed it.
         if !is_queued(is_same) && views::show_draft(&key.0, writing.clone(), goes_on) {
-            guard::write(&key.0, &writing);
+            guard::came(&key.0, &writing);
             with(|drafts| drafts.shown(&key));
         }
     }

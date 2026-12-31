@@ -742,7 +742,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "11a314feed0532d33ce5060dcf6bc4ee1b8edd98721ce47ae90780d2310cb9ee",
+        "6121e0656130f4c301691a1445614f8d4db81d42f3d3776451c94a147155d8fe",
     );
 
     /// The declarations in this file, without comments and layout.

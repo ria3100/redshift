@@ -1978,9 +1978,7 @@ impl State {
         Some((entry.agent.clone(), project.path.clone()))
     }
 
-    /// The agent takes it into account at once when it works. What waits for approval is denied, and
-    /// questions are closed.
-    /// Afterwards denies and closes what `denies` names.
+    /// The agent takes it into account at once when it works. Afterwards denies and closes what `denies` names.
     fn say_as_user(
         &mut self,
         session: &str,

@@ -117,7 +117,7 @@ final class ChangesModel {
     func apply(_ new: ChangesSnapshot) {
         if new.session != snapshot.session {
             // What is being composed belongs to the comment that shows until now.
-            if let accepted = editor.accept() { draft?.text = accepted.text }
+            editor.accept()
             folded = []
             spot = nil
         }
@@ -732,7 +732,11 @@ private struct CommentEditor: View {
                     focus: draft.focus,
                     takesFocus: draft.attempt > 0,
                     editor: model.editor,
-                    onSubmit: save
+                    onSubmit: save,
+                    onComposing: { on in
+                        guard let session = model.snapshot.session else { return }
+                        rust.send(.compose(session: session, place: .comment, on: on))
+                    }
                 )
                 HStack(spacing: Spacing.standard) {
                     Spacer(minLength: 0)

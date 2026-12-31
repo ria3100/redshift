@@ -1526,6 +1526,9 @@ contract! {
         Answers { errand: Option<String>, inquiry: String, answers: Vec<WrittenAnswer> },
     }
 
+    #[derive(Copy, Eq, Hash)]
+    enum ComposePlace { Message, Comment }
+
     /// What sending does to what waits for the user, said over the message field.
     enum SendNote {
         /// It denies `count` approvals. Others came too late for that and go on waiting.
@@ -1626,6 +1629,8 @@ contract! {
         Decide { session: String, errand: Option<String>, approval: String, decision: Decision },
         /// The answers to an approval came into view or went out of it. Only for the app.
         SeeApproval { session: String, errand: Option<String>, approval: String, in_view: bool },
+        /// An input method began to compose a text in a field, or ended that. Only for the app.
+        Compose { session: String, place: ComposePlace, on: bool },
         /// Asks for `completion`; without `of`, ends it.
         Complete { session: String, of: Option<Completing> },
         /// Lets the user choose files.

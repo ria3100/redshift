@@ -60,7 +60,7 @@ final class ChatModel {
         // While text streams, only rows change.
         guard new != snapshot else { return }
         // What is being composed belongs to the text that shows until now.
-        if new.textID != snapshot.textID, let accepted = editor.accept() { draft = accepted }
+        if new.textID != snapshot.textID { editor.accept() }
         let isSame = new.session?.id == snapshot.session?.id
         snapshot = new
         if let field = answering, !new.inquiries.contains(where: { $0.key == field }) {
@@ -1406,6 +1406,7 @@ private struct Composer: View {
             rust.send(.attachImage(session: session.id, data: $0.base64EncodedString()))
         } onComposing: {
             isComposing = $0
+            rust.send(.compose(session: session.id, place: .message, on: $0))
         }
 
             .overlay(alignment: .topLeading) {
@@ -1469,9 +1470,9 @@ private struct Composer: View {
     }
 
     private var placeholder: String {
-        // What is said to the agent does not answer a bot.
-        if model.snapshot.approvals.contains(where: { $0.asker == nil }) { return L10n.chatPlaceholderApproval }
-        if model.snapshot.inquiries.contains(where: { $0.asker == nil }) { return L10n.chatPlaceholderQuestion }
+        let denies = model.guarded?.denies ?? []
+        if model.snapshot.approvals.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderApproval }
+        if model.snapshot.inquiries.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderQuestion }
         return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking
     }
 

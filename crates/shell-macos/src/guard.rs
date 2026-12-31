@@ -7,11 +7,11 @@
 //! write it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use redshift_host::contract::{
-    Action, ApprovalKey, Asker, Decision, GuardState, SendNote, Writing,
+    Action, ApprovalKey, Asker, ComposePlace, Decision, GuardState, SendNote, Writing,
 };
 use redshift_os::after;
 use serde::Deserialize;
@@ -60,6 +60,9 @@ impl Key {
     }
 }
 
+/// A field of a session.
+type Spot = (String, ComposePlace);
+
 #[derive(Default)]
 struct Guard {
     session: Option<String>,
@@ -68,8 +71,16 @@ struct Guard {
     known: HashMap<String, HashMap<Key, Instant>>,
     /// Since when the answers to an approval are in view.
     in_view: HashMap<Key, Instant>,
-    /// By session, when the user began to write the message there. None if nothing is written.
-    begun: HashMap<String, Instant>,
+    /// When the user began to write there. None if nothing is written.
+    begun: HashMap<Spot, Instant>,
+    /// Where there is a text.
+    written: HashSet<Spot>,
+    /// Where an input method composes one, which does not count as written yet.
+    composed: Option<Spot>,
+    /// By session, when the user began with an answer in their own words to a question that waits.
+    answered: HashMap<String, Instant>,
+    /// By session, when the user began with a comment that is on its way to the host.
+    commented: HashMap<String, Instant>,
     /// By session, since when there are files or comments to send. They count only without a text.
     added: HashMap<String, Instant>,
 }
@@ -95,10 +106,14 @@ impl Guard {
             for key in &self.waiting {
                 known.entry(key.clone()).or_insert(now);
             }
+            if !self.waiting.iter().any(|key| key.is_question) {
+                self.answered.remove(session);
+            }
             if chat.comments == 0 && chat.attachments.is_empty() {
                 self.added.remove(session);
             } else {
-                self.added.entry(session.clone()).or_insert(now);
+                let begun = self.commented.remove(session).unwrap_or(now);
+                self.added.entry(session.clone()).or_insert(begun);
             }
         }
         self.session = session;
@@ -120,18 +135,54 @@ impl Guard {
         }
     }
 
-    fn write(&mut self, session: &str, text: &str, now: Instant) {
+    fn write(&mut self, spot: Spot, text: &str, now: Instant) {
         if text.is_empty() {
-            self.begun.remove(session);
+            self.written.remove(&spot);
         } else {
-            self.begun.entry(session.to_owned()).or_insert(now);
+            self.written.insert(spot.clone());
+        }
+        self.begin_or_end(spot, now);
+    }
+
+    /// The host put `text` into the message. It may be the answer to a question that went away.
+    fn came(&mut self, session: &str, text: &str, now: Instant) {
+        let begun = self.answered.get(session).copied().unwrap_or(now);
+        self.write((session.to_owned(), ComposePlace::Message), text, begun);
+    }
+
+    fn answer(&mut self, session: &str, is_written: bool, now: Instant) {
+        if is_written {
+            self.answered.entry(session.to_owned()).or_insert(now);
+        } else {
+            self.answered.remove(session);
+        }
+    }
+
+    fn add_comment(&mut self, session: &str, now: Instant) {
+        let spot = (session.to_owned(), ComposePlace::Comment);
+        let begun = self.begun.get(&spot).copied().unwrap_or(now);
+        self.commented.insert(session.to_owned(), begun);
+    }
+
+    fn compose(&mut self, spot: Spot, on: bool, now: Instant) {
+        self.composed = on.then(|| spot.clone());
+        self.begin_or_end(spot, now);
+    }
+
+    fn begin_or_end(&mut self, spot: Spot, now: Instant) {
+        if self.written.contains(&spot) || self.composed.as_ref() == Some(&spot) {
+            self.begun.entry(spot).or_insert(now);
+        } else {
+            self.begun.remove(&spot);
         }
     }
 
     /// When the user began with what they would send now.
     fn begun(&self) -> Option<Instant> {
         let session = self.session.as_ref()?;
-        let begun = self.begun.get(session).or_else(|| self.added.get(session));
+        let message = (session.clone(), ComposePlace::Message);
+        let begun = self.begun.get(&message);
+        let begun = begun.or_else(|| self.added.get(session));
         begun.copied()
     }
 
@@ -279,7 +330,7 @@ thread_local! {
     static LOOKS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The chat shows the snapshot `json`. This and the next three are only for what
+/// The chat shows the snapshot `json`. This and the functions up to [`look`] are only for what
 /// [`defer_to_swift`] runs.
 pub(crate) fn show(json: &str) {
     match serde_json::from_str(json) {
@@ -295,12 +346,45 @@ pub(crate) fn see(session: &str, approval: ApprovalKey, is_in_view: bool) {
     look();
 }
 
-/// The message field of the session has this now.
+/// The user changed a field to this.
 pub(crate) fn write(session: &str, writing: &Writing) {
+    let now = Instant::now();
+    let spot = |place| (session.to_owned(), place);
+    GUARD.with_borrow_mut(|guard| match writing {
+        Writing::Message { text, .. } => guard.write(spot(ComposePlace::Message), text, now),
+        Writing::Comment { comment } => {
+            let text = comment.as_ref().map_or("", |comment| &comment.text);
+            guard.write(spot(ComposePlace::Comment), text, now);
+        }
+        Writing::Answers { answers, .. } => {
+            let is_written = answers.iter().any(|answer| !answer.own.is_empty());
+            guard.answer(session, is_written, now);
+        }
+        Writing::Again { .. } => {}
+    });
+    look();
+}
+
+/// The host changed a field to this.
+pub(crate) fn came(session: &str, writing: &Writing) {
     if let Writing::Message { text, .. } = writing {
-        GUARD.with_borrow_mut(|guard| guard.write(session, text, Instant::now()));
+        GUARD.with_borrow_mut(|guard| guard.came(session, text, Instant::now()));
         look();
+    } else {
+        write(session, writing);
     }
+}
+
+/// The comment that the user wrote goes to the host.
+pub(crate) fn add_comment(session: &str) {
+    GUARD.with_borrow_mut(|guard| guard.add_comment(session, Instant::now()));
+}
+
+/// An input method began to compose a text there, or ended that.
+pub(crate) fn compose(session: &str, place: ComposePlace, on: bool) {
+    let spot = (session.to_owned(), place);
+    GUARD.with_borrow_mut(|guard| guard.compose(spot, on, Instant::now()));
+    look();
 }
 
 /// Has the chat show what is so now, and looks again when that changes.
@@ -383,12 +467,16 @@ mod tests {
         (Guard::default(), at)
     }
 
+    fn message(session: &str) -> Spot {
+        (session.to_owned(), ComposePlace::Message)
+    }
+
     #[test]
     fn a_message_denies_what_was_there_before_it() {
         for (begins, is_denied) in [(599, false), (600, true)] {
             let (mut guard, at) = begin();
             guard.show(chat("a", &["x"], &[]), at(0));
-            guard.write("a", "n", at(begins));
+            guard.write(message("a"), "n", at(begins));
             // However long it takes.
             let state = guard.state(at(60_000));
             let expected: &[&str] = if is_denied { &["x"] } else { &[] };
@@ -412,8 +500,8 @@ mod tests {
     fn what_comes_while_the_user_writes_goes_on_waiting() {
         let (mut guard, at) = begin();
         guard.show(chat("a", &["x"], &[]), at(0));
-        guard.write("a", "n", at(1000));
-        guard.write("a", "no", at(5000));
+        guard.write(message("a"), "n", at(1000));
+        guard.write(message("a"), "no", at(5000));
         guard.show(chat("a", &["x", "y"], &["q"]), at(2000));
         assert_eq!(
             guard.state(at(2599)).settled,
@@ -440,8 +528,8 @@ mod tests {
             (0, Some(SendNote::LeavesQuestions))
         );
         // A new message is about all of it.
-        guard.write("a", "", at(9000));
-        guard.write("a", "n", at(9001));
+        guard.write(message("a"), "", at(9000));
+        guard.write(message("a"), "n", at(9001));
         let state = guard.state(at(9001));
         assert_eq!(state.denies, ["q"]);
         assert_eq!(state.note, Some(SendNote::Answers));
@@ -453,10 +541,79 @@ mod tests {
         guard.show(chat("a", &["x"], &[]), at(0));
         assert_eq!(guard.state(at(599)).denies.len(), 0);
         assert_eq!(guard.state(at(600)).denies, ["x"]);
-        guard.write("a", "n", at(100));
+        guard.write(message("a"), "n", at(100));
         let state = guard.state(at(600));
         assert_eq!(state.denies.len(), 0);
         assert_eq!(state.settled, ["x"], "that was not begun");
+    }
+
+    #[test]
+    fn composing_a_text_is_writing() {
+        let (mut guard, at) = begin();
+        guard.compose(message("a"), true, at(0));
+        guard.show(chat("a", &["x"], &[]), at(1000));
+        let left = Some(SendNote::LeavesApprovals { count: 1 });
+        assert_eq!(guard.state(at(5000)).note, left);
+        guard.write(message("a"), "n", at(5000));
+        guard.compose(message("a"), false, at(5000));
+        let state = guard.state(at(5000));
+        assert_eq!((state.denies.len(), state.note), (0, left));
+        // Given up without a text, the next one is new.
+        guard.write(message("a"), "", at(6000));
+        guard.compose(message("a"), true, at(6000));
+        guard.compose(message("a"), false, at(6100));
+        assert_eq!(
+            guard.state(at(6100)).note,
+            Some(SendNote::OutOfView { count: 1 })
+        );
+        guard.compose(message("a"), true, at(6200));
+        assert_eq!(guard.state(at(6200)).denies, ["x"]);
+    }
+
+    #[test]
+    fn a_comment_begins_with_its_first_letter() {
+        let comment = || ("a".to_owned(), ComposePlace::Comment);
+        for is_composed in [false, true] {
+            let (mut guard, at) = begin();
+            guard.show(chat("a", &[], &[]), at(0));
+            if is_composed {
+                guard.compose(comment(), true, at(0));
+            } else {
+                guard.write(comment(), "w", at(0));
+            }
+            guard.show(chat("a", &["x"], &[]), at(1000));
+            assert_eq!(guard.state(at(5000)).denies, ["x"], "nothing to send yet");
+            guard.write(comment(), "why", at(5000));
+            guard.compose(comment(), false, at(5000));
+            guard.add_comment("a", at(6000));
+            guard.write(comment(), "", at(6000));
+            // One that was made before the host had the comment.
+            guard.show(chat("a", &["x"], &[]), at(6001));
+            let with_comment = |approvals: &[&str]| Chat {
+                comments: 1,
+                ..chat("a", approvals, &[])
+            };
+            guard.show(with_comment(&["x"]), at(6100));
+            let state = guard.state(at(9000));
+            let left = Some(SendNote::LeavesApprovals { count: 1 });
+            assert_eq!((state.denies.len(), state.note), (0, left));
+        }
+    }
+
+    #[test]
+    fn an_answer_that_becomes_the_message_began_as_an_answer() {
+        let (mut guard, at) = begin();
+        guard.show(chat("a", &[], &["q"]), at(0));
+        guard.answer("a", true, at(1000));
+        guard.show(chat("a", &["x"], &["q"]), at(2000));
+        guard.came("a", "green", at(5000));
+        guard.show(chat("a", &["x"], &[]), at(5000));
+        let left = Some(SendNote::LeavesApprovals { count: 1 });
+        assert_eq!(guard.state(at(5000)).note, left);
+        // What the host puts there later has nothing to do with it.
+        guard.write(message("a"), "", at(6000));
+        guard.came("a", "queued", at(7000));
+        assert_eq!(guard.state(at(7000)).denies, ["x"]);
     }
 
     #[test]
@@ -472,9 +629,9 @@ mod tests {
         assert_eq!(state.denies.len(), 0);
         assert_eq!(state.note, Some(SendNote::LeavesApprovals { count: 1 }));
         // What the user writes now is about what they see now.
-        guard.write("a", "n", at(9000));
+        guard.write(message("a"), "n", at(9000));
         assert_eq!(guard.state(at(9000)).denies, ["x"]);
-        guard.write("a", "", at(9000));
+        guard.write(message("a"), "", at(9000));
         guard.show(chat("a", &["x"], &[]), at(9000));
         guard.show(with_comments(&["x"]), at(9001));
         let state = guard.state(at(9001));
@@ -491,7 +648,7 @@ mod tests {
     fn others_than_the_agent_are_not_answered_by_a_message() {
         let (mut guard, at) = begin();
         guard.show(chat("a", &["e/x"], &["e/q"]), at(0));
-        guard.write("a", "n", at(1000));
+        guard.write(message("a"), "n", at(1000));
         let state = guard.state(at(1000));
         assert_eq!((state.denies.len(), state.settled.len()), (0, 0));
         assert_eq!(state.note, None);
@@ -502,7 +659,7 @@ mod tests {
         let (mut guard, at) = begin();
         guard.show(chat("a", &["x"], &[]), at(0));
         guard.see("a", key("x"), true, at(0));
-        guard.write("a", "n", at(700));
+        guard.write(message("a"), "n", at(700));
         guard.show(chat("b", &["x"], &[]), at(1000));
         let state = guard.state(at(1000));
         assert_eq!((state.denies.len(), state.answerable.len()), (0, 0));

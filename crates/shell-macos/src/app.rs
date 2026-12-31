@@ -770,6 +770,7 @@ pub(crate) fn perform(action: Action) {
             approval,
             in_view,
         } => guard::see(&session, ApprovalKey { errand, approval }, in_view),
+        Action::Compose { session, place, on } => guard::compose(&session, place, on),
         action => link::act(action),
     }
 }
@@ -1019,11 +1020,12 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
                 is_read &= views::show(snapshot);
                 open_what_came(part);
             }
+            // The snapshots may have ended what kept a draft from showing. That comes first, as it may
+            // have the answer to a question that the chat is without now.
+            drafts::show();
             if let Some(chat) = chat {
                 guard::show(chat.get());
             }
-            // The snapshots may have ended what kept a draft from showing.
-            drafts::show();
             link::send(if is_read {
                 FromScreen::Ack(number)
             } else {

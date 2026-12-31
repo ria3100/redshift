@@ -114,7 +114,7 @@ chat-send-leaves-question-later = A question arrived. Sending leaves it waiting,
 chat-send-deny = Deny and Send
 chat-waiting =
     { $count ->
-        [one] { $count } pending approval
-       *[other] { $count } pending approvals
+        [one] { $count } pending approval out of view
+       *[other] { $count } pending approvals out of view
     }
 chat-waiting-show = Show
