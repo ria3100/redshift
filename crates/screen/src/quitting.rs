@@ -7,7 +7,7 @@
 
 use redshift_i18n::tr;
 use redshift_protocol::contract::Departure;
-use redshift_protocol::message::{Choice, Wish, Work};
+use redshift_protocol::message::{Wish, Work};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Stage {
@@ -261,25 +261,6 @@ fn lines(work: &Work, purpose: &Departure) -> Vec<String> {
         lines.push(tr!("dialog-quit-booked", count = work.booked));
     }
     lines
-}
-
-/// What the user can choose from while work goes on. The app's own words are for waiting and for
-/// not waiting.
-pub fn choices(when_done: String, now: String) -> [Choice; 3] {
-    [
-        Choice::Safe(when_done),
-        Choice::Cancel(tr!("dialog-cancel")),
-        Choice::Destructive(now),
-    ]
-}
-
-/// What the position in [`choices`] stands for.
-pub fn chosen(position: usize) -> Answer {
-    match position {
-        0 => Answer::WhenDone,
-        2 => Answer::Now,
-        _ => Answer::Cancel,
-    }
 }
 
 /// What goes on, and what becomes of it if `purpose` does not wait for it.
@@ -577,18 +558,6 @@ mod tests {
         assert_eq!(quitting.asked(true, &works()), Reply::Part);
         assert_eq!(quitting.welcomed(), Greeting::Part);
         assert_eq!(quitting.wish, None, "the host goes on");
-    }
-
-    #[test]
-    fn esc_cancels_and_only_the_button_stops_the_work() {
-        for (at, choice) in choices("Later".into(), "Now".into()).iter().enumerate() {
-            let expected = match choice {
-                Choice::Safe(_) => Answer::WhenDone,
-                Choice::Cancel(_) => Answer::Cancel,
-                Choice::Destructive(_) => Answer::Now,
-            };
-            assert_eq!(chosen(at), expected);
-        }
     }
 
     #[test]

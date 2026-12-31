@@ -9,7 +9,7 @@ use redshift_i18n::tr;
 use redshift_protocol::contract::Departure;
 use redshift_protocol::message::{Choice, Work};
 
-use crate::quitting::{Answer, choices, chosen, question, stays};
+use crate::quitting::{Answer, question, stays};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dialog {
@@ -136,6 +136,25 @@ impl Dialog {
     }
 }
 
+/// What the user can choose from while work goes on. The app's own words are for waiting and for
+/// not waiting.
+fn choices(when_done: String, now: String) -> [Choice; 3] {
+    [
+        Choice::Safe(when_done),
+        Choice::Cancel(tr!("dialog-cancel")),
+        Choice::Destructive(now),
+    ]
+}
+
+/// What the position in [`choices`] stands for.
+fn chosen(position: usize) -> Answer {
+    match position {
+        0 => Answer::WhenDone,
+        2 => Answer::Now,
+        _ => Answer::Cancel,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use redshift_protocol::message::Running;
@@ -244,5 +263,17 @@ mod tests {
         );
         let quits = Dialog::before_losing(&work, &Departure::Quit);
         assert_eq!(quits.message, tr!("dialog-quit-unsaved-message"));
+    }
+
+    #[test]
+    fn esc_cancels_and_only_the_button_stops_the_work() {
+        for (at, choice) in choices("Later".into(), "Now".into()).iter().enumerate() {
+            let expected = match choice {
+                Choice::Safe(_) => Answer::WhenDone,
+                Choice::Cancel(_) => Answer::Cancel,
+                Choice::Destructive(_) => Answer::Now,
+            };
+            assert_eq!(chosen(at), expected);
+        }
     }
 }
