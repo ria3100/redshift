@@ -149,6 +149,22 @@ RedshiftShellKey redshift_shell_key_equivalent(uint64_t id, const void *event);
 /// The mouse does something in the view; `event` is the `NSEvent`. The place is in cells from the top
 /// left of the screen, with parts of them. Returns whether it was for the program; else it selects.
 bool redshift_shell_mouse(uint64_t id, const void *event, float x, float y);
+/// Cells side by side in a row, from the first to before the end. 0 is the first row that is seen.
+typedef struct {
+    int64_t row;
+    uint16_t first;
+    uint16_t end;
+} RedshiftShellSpan;
+/// A page that something in the terminal leads to, with its real address in UTF-8.
+typedef struct {
+    const uint8_t *address;
+    size_t length;
+    const RedshiftShellSpan *spans;
+    size_t span_count;
+} RedshiftShellLink;
+/// Returns whether there is one at the place, which is as for the mouse. What it points to is there
+/// until the next call. A click with Command opens it, without the view doing anything.
+bool redshift_shell_link(uint64_t id, float x, float y, RedshiftShellLink *link);
 /// What the user selected in the view. The last two copy it, and put it into the message.
 bool redshift_shell_has_selection(uint64_t id);
 void redshift_shell_select_all(uint64_t id);

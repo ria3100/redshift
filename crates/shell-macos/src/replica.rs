@@ -9,12 +9,13 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::time::{Duration, Instant};
 
+use redshift_core::address::{is_page, page_at};
 use redshift_protocol::message::{
     Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
 };
 use redshift_vt::{
     Change, Cursor, Error, KeyAction, MouseAction, MouseButton, MouseEvent, Place, Rgb, RowId,
-    Style, Terminal, Unit, View,
+    Span, Style, Terminal, Unit, View,
 };
 
 use crate::contrast::{Contrast, is_shape, is_symbol};
@@ -61,6 +62,13 @@ pub(crate) struct Cell {
     pub(crate) is_wide: bool,
     /// A symbol that can reach into the next cell, which shows nothing.
     pub(crate) has_room: bool,
+}
+
+/// A page that something in the terminal leads to.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Page {
+    pub(crate) address: String,
+    pub(crate) spans: Vec<Span>,
 }
 
 /// What is to be drawn.
@@ -386,6 +394,23 @@ impl Replica {
             _ => Ok(()),
         };
         report("select in", done);
+    }
+
+    /// The page that is at a place, where it really leads.
+    pub(crate) fn page_at(&self, at: (f32, f32)) -> Option<Page> {
+        let line = report("read", self.terminal.as_ref()?.line_at(at)).flatten()?;
+        if let Some((address, spans)) = line.link() {
+            return is_page(address).then(|| Page {
+                address: address.to_owned(),
+                spans,
+            });
+        }
+        let text = line.text()?;
+        let place = page_at(text, line.at())?;
+        Some(Page {
+            address: text[place.clone()].to_owned(),
+            spans: line.spans(place),
+        })
     }
 
     pub(crate) fn select_all(&mut self) {
@@ -997,6 +1022,32 @@ mod tests {
         host.settle(&mut replica);
         assert!(!replica.has_selection(), "it is not what the user chose");
         assert_eq!(selected(&replica), [[0; 2]; 0]);
+    }
+
+    #[test]
+    fn only_pages_are_links_and_a_program_cannot_say_another() {
+        let (mut host, mut replica) = both();
+        let link = |to: &str| format!("\x1b]8;;{to}\x1b\\https://a.b\x1b]8;;\x1b\\\r\n");
+        let text = format!(
+            "https://a.b\r\n{}{}{}mailto:a@b.c",
+            link("https://c.d"),
+            link("file:///c"),
+            link("https://a.b@c.d")
+        );
+        replica.hear(host.write(text.as_bytes()).unwrap());
+        host.settle(&mut replica);
+        let pages = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5].map(|y| replica.page_at((3.5, y)));
+        let addresses = pages.map(|page| page.map(|page| page.address));
+        let page = |address: &str| Some(address.to_owned());
+        let wanted = [
+            page("https://a.b"),
+            page("https://c.d"),
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(addresses, wanted);
     }
 
     #[test]

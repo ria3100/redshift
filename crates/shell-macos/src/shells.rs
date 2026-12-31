@@ -16,7 +16,9 @@ use redshift_i18n::tr;
 use redshift_os::after;
 use redshift_protocol::contract::Action;
 use redshift_protocol::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, Loss, ToShell};
-use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent, OptionKey, Unit};
+use redshift_vt::{
+    CursorShape, Key, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent, OptionKey, Unit,
+};
 
 use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
@@ -39,6 +41,10 @@ struct Shown {
     /// Keys that the program knows are held.
     held: Vec<Key>,
     pointer: Pointer,
+    /// Where the page leads that the mouse was pressed on.
+    pressed: Option<String>,
+    /// What the view was told of last.
+    link: (String, Vec<ShellSpan>),
     /// The user is in the middle of a word that an input method makes.
     is_composing: bool,
     /// Why something did not arrive, and how the user is told.
@@ -215,13 +221,39 @@ impl Shown {
         input.is_some_and(|input| self.enter(input))
     }
 
-    /// Returns whether it was for the program.
+    /// Returns whether it was for the program. A page is opened if the button was pressed and
+    /// released on it.
     fn click(&mut self, event: MouseEvent, unit: Unit) -> bool {
         let is_told = self.point(event);
-        if !is_told {
+        if !is_told && !self.follow(event) {
             self.replica.select(event, unit);
         }
         is_told
+    }
+
+    /// Returns whether it has to do with a page.
+    fn follow(&mut self, event: MouseEvent) -> bool {
+        if event.button != Some(MouseButton::Left) {
+            return false;
+        }
+        let page = || self.replica.page_at(event.at).map(|page| page.address);
+        match event.action {
+            MouseAction::Press => {
+                self.pressed = event.modifiers.command.then(page).flatten();
+                self.pressed.is_some()
+            }
+            MouseAction::Move => self.pressed.is_some(),
+            MouseAction::Release => {
+                let is_same = self.pressed.is_some() && page() == self.pressed;
+                let pressed = self.pressed.take();
+                let is_taken = pressed.is_some();
+                if let Some(address) = pressed.filter(|_| is_same) {
+                    // Not within a call of Swift.
+                    after(0.0, move || crate::front::open_url(&address));
+                }
+                is_taken
+            }
+        }
     }
 
     fn turn(&mut self, turn: Turn) -> bool {
@@ -349,6 +381,8 @@ pub unsafe extern "C" fn redshift_shell_open(
             has_focus: false,
             held: Vec::new(),
             pointer: Pointer::default(),
+            pressed: None,
+            link: Default::default(),
             is_composing: false,
             missed: None,
         };
@@ -609,6 +643,63 @@ pub extern "C" fn redshift_shell_select_all(id: u64) {
     guarded("redshift_shell_select_all", (), || {
         on(id, |shown| shown.replica.select_all());
     });
+}
+
+/// Cells side by side, as `RedshiftShellSpan`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ShellSpan {
+    row: i64,
+    first: u16,
+    end: u16,
+}
+
+/// `RedshiftShellLink`.
+#[repr(C)]
+pub struct ShellLink {
+    address: *const u8,
+    length: usize,
+    spans: *const ShellSpan,
+    span_count: usize,
+}
+
+/// The page that is at a place, counted in cells from the top left of the screen. Returns whether there
+/// is one.
+///
+/// # Safety
+///
+/// `link` points to a place for one. What it points to then is there until the next call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_link(
+    id: u64,
+    x: f32,
+    y: f32,
+    link: *mut ShellLink,
+) -> bool {
+    guarded("redshift_shell_link", false, || {
+        let found = on(id, |shown| {
+            let page = shown.replica.page_at((x, y))?;
+            let spans = page.spans.iter().map(|span| ShellSpan {
+                row: span.row,
+                first: span.first,
+                end: span.end,
+            });
+            shown.link = (page.address, spans.collect());
+            let (address, spans) = &shown.link;
+            Some(ShellLink {
+                address: address.as_ptr(),
+                length: address.len(),
+                spans: spans.as_ptr(),
+                span_count: spans.len(),
+            })
+        });
+        let Some(found) = found.flatten() else {
+            return false;
+        };
+        // SAFETY: The caller passes a place for one.
+        unsafe { link.write(found) };
+        true
+    })
 }
 
 /// Copies what is selected.

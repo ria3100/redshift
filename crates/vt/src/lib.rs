@@ -6,6 +6,7 @@
 //! libghostty-vt does the work.
 
 mod input;
+mod line;
 mod selection;
 mod sys;
 mod view;
@@ -18,6 +19,7 @@ pub use input::{
     Edit, Key, KeyAction, KeyEvent, Keyboard, Modifiers, Mouse, MouseAction, MouseButton,
     MouseEvent, OptionKey, Wheel, typed,
 };
+pub use line::{Line, Span};
 use selection::Gesture;
 pub use selection::Unit;
 pub use view::{Cell, Change, Cursor, CursorShape, Row, RowId, Style, Underline, View};

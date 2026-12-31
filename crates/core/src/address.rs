@@ -5,6 +5,7 @@
 //! Which addresses in what others wrote may be opened.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::text::visible;
 
@@ -28,6 +29,70 @@ pub fn can_open(address: &str) -> bool {
         }),
         "mailto" => !rest.is_empty(),
         _ => false,
+    }
+}
+
+/// Whether `address` leads to a page and may be opened.
+pub fn is_page(address: &str) -> bool {
+    let scheme = address.split(':').next().unwrap_or_default();
+    can_open(address) && !scheme.eq_ignore_ascii_case("mailto")
+}
+
+/// Where in `text` the address of a page is that has the byte `at`, without the punctuation of the
+/// sentence around it.
+pub fn page_at(text: &str, at: usize) -> Option<Range<usize>> {
+    let mut from = 0;
+    while let Some(found) = text[from..].find("://") {
+        let colon = from + found;
+        from = colon + "://".len();
+        let scheme = ["https", "http"].into_iter().find(|scheme| {
+            let start = colon.checked_sub(scheme.len());
+            let before = start.and_then(|start| text.get(start..colon));
+            before.is_some_and(|before| before.eq_ignore_ascii_case(scheme))
+        });
+        let Some(scheme) = scheme else { continue };
+        let page = colon - scheme.len()..from + length(&text[from..]);
+        from = page.end;
+        if page.contains(&at) {
+            return is_page(&text[page.clone()]).then_some(page);
+        }
+    }
+    None
+}
+
+/// How much at the start of `text` is of an address, after its scheme.
+fn length(text: &str) -> usize {
+    let mut length = 0;
+    let mut end = 0;
+    while let Some(c) = text[length..].chars().next() {
+        let rest = &text[length..];
+        let group = match c {
+            '(' => rest.find(')'),
+            '[' => rest.find(']'),
+            _ => None,
+        };
+        if let Some(close) = group
+            && !rest[1..close].contains(|c: char| c.is_whitespace() || "()[]".contains(c))
+        {
+            length += close + 1;
+            end = length;
+        } else if is_part(c) {
+            length += c.len_utf8();
+            if !".,:;!?*".contains(c) {
+                end = length;
+            }
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn is_part(c: char) -> bool {
+    match c {
+        // Marks on letters, and what joins letters.
+        '\u{300}'..='\u{36F}' | '\u{3099}' | '\u{309A}' | '\u{200C}' | '\u{200D}' => true,
+        c => c.is_alphanumeric() || "_-.~:/?#@!$&*+,;=%".contains(c),
     }
 }
 
@@ -69,6 +134,36 @@ mod tests {
         ] {
             assert!(!can_open(address), "{address}");
         }
+    }
+
+    #[test]
+    fn a_page_is_found_in_a_sentence() {
+        for (text, page) in [
+            ("see https://a.b/c.", "https://a.b/c"),
+            ("(HTTP://a.b:1/?c=d#e)", "HTTP://a.b:1/?c=d#e"),
+            ("https://a.b/c_(d), e", "https://a.b/c_(d)"),
+            ("[x](https://a.b/)", "https://a.b/"),
+            ("http://[::1]:3000/", "http://[::1]:3000/"),
+            ("「https://例え.jp/道」を", "https://例え.jp/道"),
+            ("\"https://a.b\"", "https://a.b"),
+            ("https://a.b/?to=https://c.d", "https://a.b/?to=https://c.d"),
+        ] {
+            let at = text.find("://").unwrap();
+            assert_eq!(page_at(text, at).map(|at| &text[at]), Some(page), "{text}");
+        }
+        let two = "https://a.b https://c.d";
+        assert_eq!(page_at(two, 13), Some(12..23));
+        assert_eq!(page_at(two, 11), None);
+        for text in [
+            "file:///a",
+            "ftp://a.b",
+            "https://a@b.c",
+            "https://",
+            "a://道",
+        ] {
+            assert_eq!(page_at(text, 0), None, "{text}");
+        }
+        assert!(!is_page("mailto:a@example.com"));
     }
 
     #[test]

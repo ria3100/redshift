@@ -66,6 +66,9 @@ pub(crate) const CELLS_UTF8: c_int = 9;
 pub(crate) const CELL_WIDE: c_int = 3;
 pub(crate) const WIDE_WIDE: c_int = 1;
 pub(crate) const WIDE_SPACER_TAIL: c_int = 2;
+pub(crate) const WIDE_SPACER_HEAD: c_int = 3;
+pub(crate) const ROW_WRAP: c_int = 1;
+pub(crate) const ROW_WRAP_CONTINUATION: c_int = 2;
 pub(crate) const COLOR_PALETTE: u8 = 1;
 pub(crate) const COLOR_RGB: u8 = 2;
 pub(crate) const CURSOR_BAR: c_int = 0;
@@ -544,6 +547,21 @@ unsafe extern "C" {
         length: *mut usize,
     ) -> c_int;
 
+    pub(crate) fn ghostty_grid_ref_cell(place: *const GridRef, cell: *mut u64) -> c_int;
+    pub(crate) fn ghostty_grid_ref_row(place: *const GridRef, row: *mut u64) -> c_int;
+    pub(crate) fn ghostty_grid_ref_graphemes(
+        place: *const GridRef,
+        scalars: *mut u32,
+        room: usize,
+        length: *mut usize,
+    ) -> c_int;
+    pub(crate) fn ghostty_grid_ref_hyperlink_uri(
+        place: *const GridRef,
+        address: *mut u8,
+        room: usize,
+        length: *mut usize,
+    ) -> c_int;
+    pub(crate) fn ghostty_row_get(row: u64, data: c_int, value: *mut c_void) -> c_int;
     pub(crate) fn ghostty_cell_get(cell: u64, data: c_int, value: *mut c_void) -> c_int;
 }
 
@@ -748,6 +766,9 @@ mod tests {
             ("CELL_DATA_WIDE", CELL_WIDE),
             ("CELL_WIDE_WIDE", WIDE_WIDE),
             ("CELL_WIDE_SPACER_TAIL", WIDE_SPACER_TAIL),
+            ("CELL_WIDE_SPACER_HEAD", WIDE_SPACER_HEAD),
+            ("ROW_DATA_WRAP", ROW_WRAP),
+            ("ROW_DATA_WRAP_CONTINUATION", ROW_WRAP_CONTINUATION),
             ("STYLE_COLOR_PALETTE", COLOR_PALETTE.into()),
             ("STYLE_COLOR_RGB", COLOR_RGB.into()),
             ("CURSOR_STYLE_BAR", CURSOR_BAR),

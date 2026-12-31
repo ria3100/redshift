@@ -395,6 +395,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   scrolling. The selection has the colors of selected text, and goes when a program writes over it. Selecting alone does not copy: ⌘C does,
   and ⌘A selects the history too. "Add to Chat", in the Edit menu and in the one of a right click, puts it into the composer as a
   quotation after what is written there, with characters that do not show made visible, and has the user write there. It never sends.
+- Pages (`http`, `https`) in the text, and what a program gives a link to, open with ⌘ and a click. With ⌘ held over one it is underlined, and
+  the real address is on glass at the lower left, whatever the text there says. Other addresses are only text.
 - Only text is pasted (⌘V). Lines that the program would run at once are asked about first, and Return stands for Cancel there.
 - What did not arrive is told in one line on glass over the end of the shell, which VoiceOver reads out: no sound, no dialog. It goes
   when something arrives again, or with ×. The host words what it dropped (`Loss::text`).

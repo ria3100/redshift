@@ -26,6 +26,8 @@ final class ShellState {
     fileprivate(set) var follows = true
     /// Why something that the user typed did not arrive. Empty if everything did.
     fileprivate(set) var notice = ""
+    /// Where the link leads that a click would open. Empty if there is none.
+    fileprivate(set) var address = ""
     @ObservationIgnored fileprivate weak var view: ShellView?
 
     func jump() { view?.jump() }
@@ -60,6 +62,21 @@ struct ShellPane: View {
                     }
                 }
                 .padding(Spacing.large)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if !state.address.isEmpty {
+                    // The start says whose page it is.
+                    Text(state.address)
+                        .foregroundStyle(ColorRole.text)
+                        .textRole(.caption)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, Spacing.standard)
+                        .padding(.vertical, Spacing.small)
+                        .floatingGlass(.reading, in: RoundedRectangle(cornerRadius: Radius.floating))
+                        .padding(Spacing.standard)
+                        .allowsHitTesting(false)
+                }
             }
     }
 }
@@ -139,6 +156,7 @@ final class ShellView: NSScrollView {
             if $0.type != .mouseMoved { drag($0.type == .leftMouseDragged && !isTaken ? $0 : nil) }
             return isTaken
         }
+        surface.onHover = { [weak self] in self?.showLink() }
         surface.hasSelection = { [weak self] in self.map { redshift_shell_has_selection($0.id) } ?? false }
         surface.follows = { [weak self] in self?.state.follows ?? true }
         surface.onEdit = { [weak self] edit in
@@ -227,6 +245,21 @@ final class ShellView: NSScrollView {
         case .discard: surface.discard()
         }
         return true
+    }
+
+    /// Shows where a click with Command would lead.
+    private func showLink() {
+        var (link, spans, address) = (RedshiftShellLink(), [RedshiftShellSpan](), "")
+        if id != 0, let window, window.isKeyWindow, NSEvent.modifierFlags.contains(.command) {
+            let point = surface.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let at = surface.cell(at: point)
+            if surface.bounds.contains(point), redshift_shell_link(id, Float(at.x), Float(at.y), &link) {
+                spans = Array(UnsafeBufferPointer(start: link.spans, count: link.span_count))
+                address = String(decoding: UnsafeBufferPointer(start: link.address, count: link.length), as: UTF8.self)
+            }
+        }
+        if state.address != address { state.address = address }
+        surface.link = spans.map { ShellSurface.Span(row: Int($0.row), cells: Int($0.first)..<Int($0.end)) }
     }
 
     private func tell(_ event: NSEvent) -> Bool {
@@ -397,6 +430,8 @@ final class ShellView: NSScrollView {
         columns = Int(frame.columns)
         surface.take(frame)
         arrange()
+        // Another line can be under the mouse.
+        if !state.address.isEmpty { showLink() }
         return next
     }
 
@@ -505,6 +540,19 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     private var plainKey: UInt16?
     private var columns = 0
     fileprivate var onMouse: (NSEvent) -> Bool = { _ in false }
+    fileprivate var onHover: () -> Void = {}
+    struct Span: Equatable {
+        let row: Int
+        let cells: Range<Int>
+    }
+    /// What a click with Command would open.
+    fileprivate var link: [Span] = [] {
+        didSet {
+            guard link != oldValue else { return }
+            for span in link + oldValue { setNeedsDisplay(rect(of: span.row)) }
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     fileprivate var onEdit: (ShellEdit) -> Void = { _ in }
     fileprivate var hasSelection: () -> Bool = { false }
     /// The end is seen.
@@ -620,6 +668,13 @@ final class ShellSurface: NSView, NSMenuItemValidation {
             context.translateBy(x: left, y: rect.minY)
             look.draw(in: context, font: font)
             if !row.selected.isEmpty { draw(row.selected, of: look, in: context) }
+            for span in link where span.row == row.y {
+                context.setFillColor(NSColor.linkColor.cgColor)
+                context.fill(CGRect(
+                    x: CGFloat(span.cells.lowerBound) * font.cell.width, y: font.cell.height - 1,
+                    width: CGFloat(span.cells.count) * font.cell.width, height: 1
+                ))
+            }
             if cursor.shape != 0, cursor.y == row.y, composed == nil { drawCursor(on: look, in: context) }
             context.restoreGState()
         }
@@ -800,15 +855,18 @@ final class ShellSurface: NSView, NSMenuItemValidation {
 
     /// In cells from the top left of the screen, which is what is seen first at the end.
     fileprivate func cell(at event: NSEvent) -> CGPoint {
-        let point = convert(event.locationInWindow, from: nil)
-        return CGPoint(x: (point.x - left) / font.cell.width, y: (point.y - top) / font.cell.height)
+        cell(at: convert(event.locationInWindow, from: nil))
+    }
+
+    fileprivate func cell(at point: CGPoint) -> CGPoint {
+        CGPoint(x: (point.x - left) / font.cell.width, y: (point.y - top) / font.cell.height)
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         // It follows the size by itself.
         guard moves == nil else { return }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self)
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
         addTrackingArea(area)
         moves = area
     }
@@ -818,11 +876,21 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         if !onMouse(event), event.modifierFlags.contains(.control) { NSMenu.popUpContextMenu(menu(), with: event, for: self) }
     }
 
-    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: link.isEmpty ? .iBeam : .pointingHand) }
 
     override func mouseDragged(with event: NSEvent) { _ = onMouse(event) }
     override func mouseUp(with event: NSEvent) { _ = onMouse(event) }
-    override func mouseMoved(with event: NSEvent) { _ = onMouse(event) }
+    override func mouseMoved(with event: NSEvent) {
+        _ = onMouse(event)
+        onHover()
+    }
+
+    override func mouseExited(with event: NSEvent) { onHover() }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        onHover()
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         if !onMouse(event) { super.rightMouseDown(with: event) }
@@ -849,6 +917,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         if !hasFocus { discard() }
         redrawCursor()
         for row in rows where !row.selected.isEmpty { setNeedsDisplay(rect(of: row.y)) }
+        onHover()
         onFocus(hasFocus)
     }
 
