@@ -137,7 +137,7 @@ Every part has these states, each visible without color: normal; hover; pressed;
 | `InputField` | a line of text | `error:` turns the border red and shows the reason below with a symbol |
 | `TextArea` | longer text | Return starts a line, Tab moves on; the window decides ⌘Return |
 | `SearchField` | searching a list as you type | `.large` for a screen built around one search; it searches on Return. `onCommand` sees keys first (arrows through results, Esc on an empty field to leave); `onMake` hands over the field to focus it |
-| `TextInput` | the base of fields, for fields a part draws itself | AppKit's field editor, so input methods, undo and services behave as in any Mac field; Return, Esc and arrows reach `onCommand` only when no text is being composed |
+| `TextInput` | the base of fields, for fields a part draws itself | AppKit's field editor, so input methods, undo and services behave as in any Mac field; Return, Esc and arrows reach `onCommand` only when no text is being composed. With `onlyAccepted`, `text` changes only once the user accepts what is composed |
 | `Badge` | a count or a status beside something | status badges add a symbol in the status color |
 | `StepIndicator` | where a sequence of pages is (the tour) | a dot per step `stepDot` wide, `standard` apart; the current one in the text color, the others in the tertiary text color; one element for VoiceOver that reads the given label ("Step 2 of 5") |
 | `ChoiceGrid` | many choices for one item (a site's permissions) | a captioned control per choice under a form row; cells at least `choiceCell` wide wrap onto more lines when narrow, so every choice stays in reach without scrolling sideways |

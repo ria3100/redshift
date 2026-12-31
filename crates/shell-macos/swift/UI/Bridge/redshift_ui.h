@@ -23,6 +23,10 @@ void redshift_ui_view_closed(uint64_t view);
 char *redshift_ui_text(const char *key, const char *args);
 void redshift_ui_free_string(char *text);
 
+/// How often a text is in `whole`, both UTF-8. Writes where the first `room` of them are to `places`,
+/// each as its start and its length in UTF-16 units.
+size_t redshift_ui_places(const uint8_t *text, size_t text_len, const uint8_t *whole, size_t whole_len, uint32_t (*places)[2], size_t room);
+
 // Shells (src/shells.rs). Colors are alpha, red, green and blue, and 0 if there is none.
 
 /// A line on the screen. Its cells are only there if `is_new`; else it looks as the last time that a

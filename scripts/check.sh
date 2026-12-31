@@ -114,8 +114,10 @@ boundaries() {
         echo "error: only main.rs may use crates/host; a screen talks to it through crates/protocol" >&2
         found=1
     fi
-    if in_code 'redshift_core' crates/shell-macos/src | grep .; then
-        echo "error: only the tests of the app may use crates/core" >&2
+    # Rules that a screen needs too: which texts are the same.
+    if in_code 'redshift_core' crates/shell-macos/src |
+        sed -E 's/redshift_core::(fold)([^a-z_]|$)//g' | grep redshift_core; then
+        echo "error: these are not among the parts of crates/core that the app may use" >&2
         found=1
     fi
     if in_code 'UnixListener' crates/protocol/src | grep .; then

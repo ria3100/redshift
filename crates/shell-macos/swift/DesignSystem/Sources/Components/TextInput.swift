@@ -15,6 +15,7 @@ public struct TextInput: NSViewRepresentable {
     let role: TextRole
     let secure: Bool
     let contentType: NSTextContentType?
+    let onlyAccepted: Bool
     let onCommand: (Selector) -> Bool
     let onFocusChange: (Bool) -> Void
     let onMake: (NSTextField) -> Void
@@ -25,6 +26,7 @@ public struct TextInput: NSViewRepresentable {
     ///   - label: What VoiceOver reads for the field.
     ///   - secure: Hides the text (passwords).
     ///   - contentType: What the system may fill in (a user name, a password).
+    ///   - onlyAccepted: Leaves `text` alone while an input method composes, until the user accepts.
     ///   - onCommand: Gets key commands (`insertNewline:`, `cancelOperation:`, `moveUp:`…);
     ///     returns whether it handled them.
     ///   - onMake: Gets the AppKit field once made (to focus it from AppKit).
@@ -35,6 +37,7 @@ public struct TextInput: NSViewRepresentable {
         role: TextRole = .body,
         secure: Bool = false,
         contentType: NSTextContentType? = nil,
+        onlyAccepted: Bool = false,
         onCommand: @escaping (Selector) -> Bool = { _ in false },
         onFocusChange: @escaping (Bool) -> Void = { _ in },
         onMake: @escaping (NSTextField) -> Void = { _ in }
@@ -45,6 +48,7 @@ public struct TextInput: NSViewRepresentable {
         self.role = role
         self.secure = secure
         self.contentType = contentType
+        self.onlyAccepted = onlyAccepted
         self.onCommand = onCommand
         self.onFocusChange = onFocusChange
         self.onMake = onMake
@@ -80,8 +84,7 @@ public struct TextInput: NSViewRepresentable {
         }
         apply(to: field, coordinator: context.coordinator)
         // The text is left alone while an input method is composing, so the marked text survives.
-        let composing = (field.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
-        if !composing, field.stringValue != text {
+        if !field.isComposing, field.stringValue != text {
             field.stringValue = text
         }
     }
@@ -92,7 +95,7 @@ public struct TextInput: NSViewRepresentable {
         let increased = contrast == .increased
         let appearance = Appearance(label: label, placeholder: placeholder, role: role, increasedContrast: increased)
         guard coordinator.appearance != appearance else { return }
-        let composing = (field.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+        let composing = field.isComposing
         if coordinator.appearance?.role != role, !composing {
             field.font = role.nsFont()
         }
@@ -129,10 +132,15 @@ public struct TextInput: NSViewRepresentable {
 
         public func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
+            if parent.onlyAccepted, field.isComposing { return }
             parent.text = field.stringValue
         }
 
         public func controlTextDidEndEditing(_ notification: Notification) {
+            // What was being composed is accepted without a change.
+            if parent.onlyAccepted, let field = notification.object as? NSTextField, parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
             parent.onFocusChange(false)
         }
 
@@ -140,6 +148,10 @@ public struct TextInput: NSViewRepresentable {
             parent.onCommand(selector)
         }
     }
+}
+
+private extension NSTextField {
+    var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() ?? false }
 }
 
 protocol FocusReporting: AnyObject {

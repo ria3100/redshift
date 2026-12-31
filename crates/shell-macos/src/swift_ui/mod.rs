@@ -464,6 +464,37 @@ pub unsafe extern "C" fn redshift_ui_free_string(text: *mut c_char) {
     }
 }
 
+/// How often a text is in `whole`, by the rule that the host counts by. Writes where the first `room`
+/// of them are, each as its start and its length in UTF-16 units. A pure lookup, as
+/// `redshift_ui_text`.
+///
+/// # Safety
+///
+/// `text` and `whole` point to as many readable bytes as their lengths say, if there are any, and
+/// `places` to `room` writable ones.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_places(
+    text: *const u8,
+    text_len: usize,
+    whole: *const u8,
+    whole_len: usize,
+    places: *mut [u32; 2],
+    room: usize,
+) -> usize {
+    guarded("redshift_ui_places", 0, || {
+        // SAFETY: The caller passes readable bytes.
+        let (text, whole) = unsafe { (passed(text, text_len), passed(whole, whole_len)) };
+        let text = String::from_utf8_lossy(text);
+        let ranges = redshift_core::fold::ranges(&text, &String::from_utf8_lossy(whole));
+        for (index, range) in ranges.iter().take(room).enumerate() {
+            let place = [range.start, range.len()].map(|it| u32::try_from(it).unwrap_or(u32::MAX));
+            // SAFETY: `index` is less than `room`.
+            unsafe { places.add(index).write(place) };
+        }
+        ranges.len()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,6 +503,24 @@ mod tests {
         let json = serde_json::to_vec(action).unwrap();
         // SAFETY: `json` is readable for its length.
         unsafe { redshift_ui_action(view.0, json.as_ptr(), json.len()) };
+    }
+
+    #[test]
+    fn swift_gets_as_many_places_as_it_has_room_for() {
+        let (text, whole) = ("か", "カx\u{ff76}か");
+        let mut places = [[9; 2]; 3];
+        // SAFETY: All are readable for their lengths, and `places` has more room than it is said to.
+        let count = unsafe {
+            redshift_ui_places(
+                text.as_ptr(),
+                text.len(),
+                whole.as_ptr(),
+                whole.len(),
+                places.as_mut_ptr(),
+                2,
+            )
+        };
+        assert_eq!((count, places), (3, [[0, 1], [2, 1], [9, 9]]));
     }
 
     #[test]

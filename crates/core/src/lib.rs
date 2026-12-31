@@ -16,6 +16,7 @@ pub mod detail;
 pub mod draft;
 pub mod errand;
 pub mod find;
+pub mod fold;
 pub mod git;
 pub mod id;
 pub mod launched;

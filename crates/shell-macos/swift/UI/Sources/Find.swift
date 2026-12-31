@@ -7,6 +7,7 @@
 
 import AppKit
 import DesignSystem
+import RedshiftUIBridge
 import SwiftUI
 
 private let barWidth: CGFloat = 320
@@ -15,6 +16,8 @@ let findBarRoom = Spacing.large + Sizing.floatingBar
 /// Until what is typed counts as a whole.
 private let typingTime = Duration.seconds(0.15)
 private let otherFill = 0.35
+/// There are seldom more in one text.
+private let usualRoom = 32
 
 /// Where a text is in a row, for its views.
 nonisolated struct FindMark: Hashable {
@@ -31,18 +34,19 @@ nonisolated struct FindMark: Hashable {
     var here: Int? { nth.map { $0 - before } }
 }
 
+/// Where the text is, by the rule that the host counts by.
 func findRanges(of text: String, in whole: String) -> [NSRange] {
-    guard !text.isEmpty else { return [] }
-    let whole = whole as NSString
-    var ranges: [NSRange] = []
-    var from = 0
-    while from < whole.length {
-        let range = whole.range(of: text, options: [.caseInsensitive, .literal], range: NSRange(location: from, length: whole.length - from))
-        guard range.length > 0 else { break }
-        ranges.append(range)
-        from = NSMaxRange(range)
+    let text = Array(text.utf8), whole = Array(whole.utf8)
+    var room = usualRoom
+    while true {
+        var count = 0
+        let places = [(UInt32, UInt32)](unsafeUninitializedCapacity: room) { places, filled in
+            count = redshift_ui_places(text, text.count, whole, whole.count, places.baseAddress, room)
+            filled = min(count, room)
+        }
+        if count <= room { return places.map { NSRange(location: Int($0.0), length: Int($0.1)) } }
+        room = count
     }
-    return ranges
 }
 
 extension AttributedString {
@@ -218,7 +222,7 @@ struct FindBar: View {
         @Bindable var finder = finder
         HStack(spacing: Spacing.small) {
             TextInput(
-                text: $finder.text, label: L10n.findField, placeholder: L10n.findField,
+                text: $finder.text, label: L10n.findField, placeholder: L10n.findField, onlyAccepted: true,
                 onCommand: press,
                 onFocusChange: { isFocused = $0 },
                 onMake: { finder.field = $0 }

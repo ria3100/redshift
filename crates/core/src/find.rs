@@ -3,12 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Finds a text in what the user and the agent said, as it reads on the screen: without the marks
-//! of Markdown, and only within a paragraph, a cell of a table or a block of code. Upper and lower
-//! case are the same.
+//! of Markdown, and only within a paragraph, a cell of a table or a block of code. [`crate::fold`] says which
+//! texts are the same.
 
 use std::collections::HashMap;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+use crate::fold::Folded;
 
 /// One of the places where the text is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,8 +38,8 @@ pub struct Found {
 #[derive(Debug)]
 struct Known {
     said: String,
-    /// What it reads as, in lower case.
-    blocks: Vec<String>,
+    /// What it reads as.
+    blocks: Vec<Folded>,
     count: u32,
 }
 
@@ -45,8 +47,7 @@ struct Known {
 #[derive(Debug, Default)]
 pub struct Search {
     text: String,
-    /// `text` in lower case.
-    needle: String,
+    needle: Folded,
     /// The last row that the user saw as they began.
     near: u32,
     at: Option<Place>,
@@ -66,7 +67,7 @@ impl Search {
         if text == self.text {
             return;
         }
-        self.needle = folded(&text);
+        self.needle = Folded::new(&text);
         self.text = text;
         self.near = near;
         self.at = None;
@@ -120,13 +121,12 @@ impl Search {
                 .remove(&row)
                 .filter(|known| known.said == text)
                 .unwrap_or_else(|| {
-                    let mut blocks = match said {
-                        Said::Plain(text) => vec![text.to_owned()],
-                        Said::Markdown(text) => blocks(text),
+                    let blocks: Vec<_> = match said {
+                        Said::Plain(text) => vec![Folded::new(text)],
+                        Said::Markdown(text) => {
+                            blocks(text).iter().map(|it| Folded::new(it)).collect()
+                        }
                     };
-                    for block in &mut blocks {
-                        *block = folded(block);
-                    }
                     Known {
                         said: text.to_owned(),
                         count: count(&blocks, &self.needle),
@@ -171,16 +171,9 @@ impl Search {
     }
 }
 
-fn folded(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
-}
-
-fn count(blocks: &[String], needle: &str) -> u32 {
-    if needle.is_empty() {
-        return 0;
-    }
+fn count(blocks: &[Folded], needle: &Folded) -> u32 {
     let count: usize = (blocks.iter())
-        .map(|block| block.matches(needle).count())
+        .map(|block| block.places(needle).count())
         .sum();
     u32::try_from(count).unwrap_or(u32::MAX)
 }

@@ -132,6 +132,13 @@ pub fn run_main_loop() -> ! {
     }
 }
 
+/// The letters and marks that Unicode takes a character apart into, also if they only read alike
+/// (NFKD).
+pub fn decomposed(character: char) -> String {
+    let text = NSString::from_str(character.encode_utf8(&mut [0; 4]));
+    text.decomposedStringWithCompatibilityMapping().to_string()
+}
+
 /// The SHA-256 of `bytes` in hexadecimal.
 pub fn sha256(bytes: &[u8]) -> String {
     unsafe extern "C" {
