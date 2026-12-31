@@ -28,7 +28,7 @@ use redshift_os::after;
 use redshift_protocol::contract::{
     Action, Decision, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step,
 };
-use redshift_protocol::message::{FromScreen, Menus, Part, Selected, Shown, Sight, ToScreen, Work};
+use redshift_protocol::message::{FromScreen, Menus, Part, Selected, Shown, Sight, ToScreen};
 use redshift_screen::app::{App, Event};
 use redshift_screen::connection;
 use redshift_screen::leaving::{self, How, Reply};
@@ -77,7 +77,6 @@ const EARLIER_SIDEBARS: [(&str, f64); 2] = [
 thread_local! {
     static MAIN_WINDOW: OnceCell<MainWindow> = const { OnceCell::new() };
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
-    static MENUS: RefCell<Menus> = RefCell::default();
     /// The approval that the items of the open menu answer.
     static MENU_TARGET: RefCell<Option<redshift_screen::guard::Target>> = const { RefCell::new(None) };
     /// Until the window is open.
@@ -578,7 +577,8 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
-            MENUS.with_borrow(|menus| validate(item, menus))
+            let menus = run::with(|app| app.menus().clone());
+            validate(item, &menus)
         }
     }
 );
@@ -783,14 +783,9 @@ fn on_selected(action: impl FnOnce(String) -> Action) {
     }
 }
 
-/// Without one, the window has no place for a line about the host.
-pub(crate) fn has_session() -> bool {
-    MENUS.with_borrow(|menus| menus.selected.is_some())
-}
-
 /// The session that is selected in the window, with what its menus can do.
 fn selected() -> Option<Selected> {
-    MENUS.with_borrow(|menus| menus.selected.clone())
+    run::with(|app| app.menus().selected.clone())
 }
 
 /// Runs an action from the window, its menus or the settings.
@@ -804,15 +799,9 @@ pub(crate) fn perform(action: Action) {
         Action::OpenNotificationSettings => crate::notify::open_settings(),
         Action::DepartNow => run::tell(Event::WantsNow {
             own: run::own_host(),
-            work: told_work(),
         }),
         action => run::tell(Event::Did(action)),
     }
-}
-
-/// What goes on, as the host told of it last.
-pub(crate) fn told_work() -> Work {
-    MENUS.with_borrow(|menus| menus.work.clone())
 }
 
 /// Tells a host how the window is. One that is new does not know.
@@ -880,12 +869,6 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
         ToScreen::Standing(ids) => crate::notify::withdraw_others(&ids),
         ToScreen::CallUser => front::call_user(),
-        ToScreen::Menus(menus) => {
-            if let Some(mtm) = MainThreadMarker::new() {
-                crate::menu::set_shared(mtm, menus.is_shared);
-            }
-            MENUS.set(*menus);
-        }
         ToScreen::Done => {
             let is_busy = run::user().is_busy;
             run::tell(Event::Leaving(leaving::Event::WorkIsDone { is_busy }));
@@ -895,6 +878,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::Greet { .. }
         | ToScreen::Welcome { .. }
         | ToScreen::Ticket(_)
+        | ToScreen::Menus(_)
         | ToScreen::Taken { .. }
         | ToScreen::Pong
         | ToScreen::Kept(_)

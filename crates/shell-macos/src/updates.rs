@@ -23,7 +23,7 @@ use redshift_screen::leaving;
 use redshift_screen::quitting::Answer;
 
 use crate::cocoa::menu_item;
-use crate::{app, front, run};
+use crate::{front, run};
 
 /// `SPUUserUpdateChoice`. Of an update that is ready it says that it is dropped, and may be offered
 /// again.
@@ -198,7 +198,8 @@ fn tell(event: leaving::Event) {
 
 /// What an update would cut off now.
 fn work() -> Work {
-    leaving::cut_off(run::own_host(), &app::told_work())
+    let own = run::own_host();
+    run::with(|app| leaving::cut_off(own, &app.menus().work))
 }
 
 /// What Sparkle hears at once, if anything.

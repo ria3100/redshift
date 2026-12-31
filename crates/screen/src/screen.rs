@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use redshift_protocol::contract::{Action, ApprovalKey, ComposePlace, Field, GuardState, Writing};
 use redshift_protocol::envelope::FROM_SCREEN;
-use redshift_protocol::message::{Answer, FromScreen, Revision, Shown, ToScreen};
+use redshift_protocol::message::{Answer, FromScreen, Menus, Revision, Shown, ToScreen};
 
 use crate::about_host::Question;
 use crate::app::{Alarm, Effect, Event, Look};
@@ -29,6 +29,8 @@ pub(crate) struct Screen {
     /// What the chat shows of it.
     shown_guard: Option<GuardState>,
     asking: Asking,
+    /// As the host told of them last.
+    menus: Menus,
     /// There is a wait for each already.
     awaits_drafts: bool,
     awaits_guard: bool,
@@ -42,6 +44,7 @@ impl Screen {
             guard: Guard::default(),
             shown_guard: None,
             asking: Asking::default(),
+            menus: Menus::default(),
             awaits_drafts: false,
             awaits_guard: false,
         }
@@ -57,6 +60,10 @@ impl Screen {
 
     pub(crate) fn drafts(&self) -> &Drafts {
         &self.drafts
+    }
+
+    pub(crate) fn menus(&self) -> &Menus {
+        &self.menus
     }
 
     pub(crate) fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
@@ -155,6 +162,10 @@ impl Screen {
                     let opens = Event::OpensQuestion { id, question };
                     does.push(Effect::Later(Box::new(opens)));
                 }
+            }
+            ToScreen::Menus(menus) => {
+                does.push(Effect::ShowShared(menus.is_shared));
+                self.menus = *menus;
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Taken { app } => return Some(leaving::Event::Taken { app }),

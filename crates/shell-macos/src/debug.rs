@@ -68,7 +68,7 @@ pub(crate) fn start() {
                     on_main(|| {
                         let wish = Wish {
                             purpose: Departure::Quit,
-                            agreed: crate::app::told_work().programs(),
+                            agreed: run::with(|app| app.menus().work.programs()),
                         };
                         run::tell(Event::Leaving(leaving::Event::Departs(wish)));
                     });

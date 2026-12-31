@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use redshift_protocol::contract::{Action, GuardState, Writing};
-use redshift_protocol::message::{Answer, Question, Shown, ToScreen, Work};
+use redshift_protocol::message::{Answer, Menus, Question, Shown, ToScreen};
 
 use crate::about_host;
 use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
@@ -47,10 +47,9 @@ pub enum Event {
     Looks(Look),
     /// The user did something in the window, its menus or the settings.
     Did(Action),
-    /// The user does not want to wait any longer for `work`, which the host told of last.
+    /// The user does not want to wait any longer for the work.
     WantsNow {
         own: OwnHost,
-        work: Work,
     },
     /// The window shows a [`ToScreen::Show`], after the drafts that waited for it
     /// ([`Effect::ShowDrafts`]). `chat` is that of the chat, if it was in it.
@@ -94,6 +93,8 @@ pub enum Effect {
     AskAboutHost(about_host::Question),
     /// The host answered, so that [`about_host::Question::Silence`] is moot.
     EndAskingAboutSilence,
+    /// Whether the host goes on without the window.
+    ShowShared(bool),
     LoseShells,
     WatchShells,
     /// Another app without a host may have the same data.
@@ -172,7 +173,8 @@ impl App {
             Event::Looks(look) => self.own.look(look, now, does),
             Event::Did(Action::CancelDeparture) => self.leave(leaving::Event::Stays, now, does),
             Event::Did(action) => self.own.act(action, now, does),
-            Event::WantsNow { own, work } => {
+            Event::WantsNow { own } => {
+                let work = self.menus().work.clone();
                 self.leave(leaving::Event::WantsNow { own, work }, now, does);
             }
             Event::Showed {
@@ -210,16 +212,13 @@ impl App {
         effects
     }
 
-    /// macOS waits for this answer, so it is not an [`Event`]. `work` is what the host told of last.
+    /// macOS waits for this answer, so it is not an [`Event`].
     /// The effects come before the dialog of [`Reply::Ask`].
-    pub fn asked_to_quit(
-        &mut self,
-        how: How,
-        own: OwnHost,
-        work: &Work,
-        now: Instant,
-    ) -> (Reply, Vec<Effect>) {
-        let (reply, done) = self.leaving.asked_to_quit(how, self.host(own), work);
+    pub fn asked_to_quit(&mut self, how: How, own: OwnHost, now: Instant) -> (Reply, Vec<Effect>) {
+        let host = self.host(own);
+        let (reply, done) = self
+            .leaving
+            .asked_to_quit(how, host, &self.own.menus().work);
         let mut effects = Vec::new();
         self.do_all(done, now, &mut effects);
         (reply, effects)
@@ -320,6 +319,11 @@ impl App {
     /// Whether there is one, and the host takes what the user does.
     pub fn is_welcome(&self) -> bool {
         self.own.connection().is_welcome()
+    }
+
+    /// What the menus depend on, as the host told of it last.
+    pub fn menus(&self) -> &Menus {
+        self.own.menus()
     }
 
     /// What fields are to show, and whether the user goes on after it.
@@ -440,12 +444,12 @@ mod tests {
             }))
         }
 
-        fn quit(&mut self, work: &Work) -> (Reply, Vec<String>) {
+        fn quit(&mut self) -> (Reply, Vec<String>) {
             let how = How {
                 ends_all: false,
                 is_logout: false,
             };
-            let (reply, effects) = self.app.asked_to_quit(how, self.own, work, self.now);
+            let (reply, effects) = self.app.asked_to_quit(how, self.own, self.now);
             (reply, brief(&effects))
         }
 
@@ -560,7 +564,7 @@ mod tests {
             let mut trial = Trial::connected();
             trial.own.is_shared = is_shared;
             trial.write("draft");
-            let (reply, does) = trial.quit(&Work::default());
+            let (reply, does) = trial.quit();
             assert!(matches!(reply, Reply::Later), "{reply:?}");
             assert!(position(&does, "write draft") < position(&does, last));
         }
@@ -602,14 +606,14 @@ mod tests {
         };
         assert!(trial.on(answers)[0].starts_with("Answered"));
         assert_eq!(trial.hear(1, asks()), ["later q"]);
-        trial.quit(&Work::default());
+        trial.quit();
         assert_eq!(trial.on(opens()), [r#"Unasked("q")"#]);
     }
 
     #[test]
     fn the_app_quits_once_its_host_is_gone() {
         let mut trial = Trial::connected();
-        assert!(matches!(trial.quit(&Work::default()).0, Reply::Later));
+        assert!(matches!(trial.quit().0, Reply::Later));
         assert_eq!(trial.app.quits(), Quits::Ends);
         trial.own.runs = false;
         let number = 1;
@@ -756,9 +760,23 @@ mod tests {
     #[test]
     fn an_app_that_quits_does_not_ask_about_its_host() {
         let mut trial = Trial::connected();
-        trial.quit(&Work::default());
+        trial.quit();
         let does = trial.on(Event::OpensTrouble(Trouble::NoHost));
         assert_eq!(does, ["ReplyToMac"]);
+    }
+
+    #[test]
+    fn whether_quitting_asks_depends_on_the_work_that_the_host_told_of_last() {
+        let mut trial = Trial::connected();
+        let tell = |trial: &mut Trial, agents| {
+            let mut menus = Menus::default();
+            menus.work.agents = agents;
+            trial.hear(1, ToScreen::Menus(Box::new(menus)))
+        };
+        assert_eq!(tell(&mut trial, 1), ["ShowShared(false)"]);
+        assert!(matches!(trial.quit().0, Reply::Ask(_)));
+        tell(&mut trial, 0);
+        assert!(matches!(trial.quit().0, Reply::Later));
     }
 
     #[test]

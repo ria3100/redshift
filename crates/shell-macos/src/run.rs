@@ -20,7 +20,7 @@ use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::wire::{Post, Wire};
 
 use crate::swift_ui::{defer_to_swift, is_queued};
-use crate::{app, front, shells, updates, views};
+use crate::{app, front, menu, shells, updates, views};
 
 thread_local! {
     static APP: RefCell<App> = RefCell::new(App::new(language(), crate::debug::is_far()));
@@ -72,15 +72,15 @@ pub(crate) fn own_host() -> OwnHost {
 pub(crate) fn user() -> User {
     User {
         is_busy: MainThreadMarker::new().is_some_and(front::is_busy),
-        has_session: app::has_session(),
+        has_session: with(|app| app.menus().selected.is_some()),
         typed_at: front::typed_at(),
     }
 }
 
 /// Asks the user if need be. The answer is never [`Reply::Ask`].
 pub(crate) fn asked_to_quit(mtm: MainThreadMarker, how: How) -> Reply {
-    let (own, work) = (own_host(), app::told_work());
-    let asked = |app: &mut App| app.asked_to_quit(how, own, &work, Instant::now());
+    let own = own_host();
+    let asked = |app: &mut App| app.asked_to_quit(how, own, Instant::now());
     let (mut reply, effects) = APP.with_borrow_mut(asked);
     carry_out(effects);
     while let Reply::Ask(dialog) = reply {
@@ -122,6 +122,7 @@ fn do_one(effect: Effect) {
             });
         }
         Effect::EndAskingAboutSilence => front::end_asking_about_silence(),
+        Effect::ShowShared(on) => menu::set_shared(mtm, on),
         Effect::LoseShells => shells::lost(),
         Effect::WatchShells => shells::watch_again(),
         Effect::WatchForOlder => front::watch_for_older(),
