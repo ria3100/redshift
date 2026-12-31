@@ -276,13 +276,14 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var autoResume: Bool
     public var clearsWorktrees: Bool
     public var keepsAwake: Bool
+    public var optionIsMeta: Bool
     public var guides: String?
     public var delegation: DelegationChoice
     public var workerModels: [WorkerModel]
     public var sharing: Sharing?
     public var notifications: NotificationSettings
 
-    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?, notifications: NotificationSettings) {
+    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, optionIsMeta: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?, notifications: NotificationSettings) {
         self.agents = agents
         self.github = github
         self.defaultAgent = defaultAgent
@@ -292,6 +293,7 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
         self.autoResume = autoResume
         self.clearsWorktrees = clearsWorktrees
         self.keepsAwake = keepsAwake
+        self.optionIsMeta = optionIsMeta
         self.guides = guides
         self.delegation = delegation
         self.workerModels = workerModels
@@ -926,8 +928,9 @@ nonisolated public struct TerminalSnapshot: Codable, Hashable, Sendable {
     public var lines: [String]
     public var project: String?
     public var hasOperations: Bool
+    public var optionIsMeta: Bool
 
-    public init(sidebar: Bool, session: String?, runs: [RunItem], shown: String?, first: UInt64, from: UInt64, lines: [String], project: String?, hasOperations: Bool) {
+    public init(sidebar: Bool, session: String?, runs: [RunItem], shown: String?, first: UInt64, from: UInt64, lines: [String], project: String?, hasOperations: Bool, optionIsMeta: Bool) {
         self.sidebar = sidebar
         self.session = session
         self.runs = runs
@@ -937,6 +940,7 @@ nonisolated public struct TerminalSnapshot: Codable, Hashable, Sendable {
         self.lines = lines
         self.project = project
         self.hasOperations = hasOperations
+        self.optionIsMeta = optionIsMeta
     }
 }
 
@@ -3941,6 +3945,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setKeepsAwake(on: Bool)
     case setNotifications(setting: NotificationSetting, on: Bool)
     case openNotificationSettings
+    case setOptionIsMeta(on: Bool)
     case setSharing(on: Bool)
     case openLoginItems
     case restartHost
@@ -4214,6 +4219,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setNotifications(setting: try container.decode(NotificationSetting.self, forKey: .setting), on: try container.decode(Bool.self, forKey: .on))
         case "openNotificationSettings":
             self = .openNotificationSettings
+        case "setOptionIsMeta":
+            self = .setOptionIsMeta(on: try container.decode(Bool.self, forKey: .on))
         case "setSharing":
             self = .setSharing(on: try container.decode(Bool.self, forKey: .on))
         case "openLoginItems":
@@ -4717,6 +4724,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case .openNotificationSettings:
             try container.encode("openNotificationSettings", forKey: .type)
+        case let .setOptionIsMeta(on):
+            try container.encode("setOptionIsMeta", forKey: .type)
+            try container.encode(on, forKey: .on)
         case let .setSharing(on):
             try container.encode("setSharing", forKey: .type)
             try container.encode(on, forKey: .on)

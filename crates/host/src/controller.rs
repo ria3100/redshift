@@ -940,7 +940,8 @@ impl State {
             | Action::SetAutoPushByDefault { .. }
             | Action::SetClearsWorktrees { .. }
             | Action::SetKeepsAwake { .. }
-            | Action::SetNotifications { .. }) => self.perform_agents(at, action),
+            | Action::SetNotifications { .. }
+            | Action::SetOptionIsMeta { .. }) => self.perform_agents(at, action),
             action @ (Action::SetModel { .. }
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),

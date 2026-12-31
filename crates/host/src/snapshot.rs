@@ -209,6 +209,7 @@ pub(crate) fn settings(
         auto_resume: agents.settings.auto_resume,
         clears_worktrees: !agents.settings.keep_worktrees,
         keeps_awake: agents.settings.keeps_awake,
+        option_is_meta: agents.settings.option_is_meta,
         guides: guides.cloned().map(String::from),
         delegation: delegation(agents.settings.delegation),
         worker_models: worker_models(agents),

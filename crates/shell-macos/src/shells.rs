@@ -14,7 +14,7 @@ use objc2_app_kit::NSEvent;
 use redshift_host::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
 use redshift_host::tr;
 use redshift_os::after;
-use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent};
+use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent, OptionKey};
 
 use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
@@ -407,10 +407,19 @@ impl KeyDone {
 ///
 /// `event` points to an `NSEvent` of a key.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn redshift_shell_key(id: u64, event: *const c_void) -> KeyDone {
+pub unsafe extern "C" fn redshift_shell_key(
+    id: u64,
+    event: *const c_void,
+    option_is_meta: bool,
+) -> KeyDone {
     guarded("redshift_shell_key", KeyDone::Other, || {
+        let option = if option_is_meta {
+            OptionKey::IsMeta
+        } else {
+            OptionKey::Types
+        };
         // SAFETY: The caller passes one.
-        let event = keys::read(unsafe { &*event.cast::<NSEvent>() });
+        let event = keys::read(unsafe { &*event.cast::<NSEvent>() }, option);
         on(id, |shown| shown.press(event)).unwrap_or(KeyDone::Other)
     })
 }

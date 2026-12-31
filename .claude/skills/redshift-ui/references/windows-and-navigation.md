@@ -360,8 +360,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - Text of a program that could not be read on what is behind it gets lighter or darker, just enough and without a setting; its hue stays.
 - A shell stays at its end until the user scrolls up, with the same button back. New lines do not move what the user looks at. If
   another window made it wider than this one, it is scrolled sideways.
-- Keys go to the program while a shell has the focus, and typing brings the end back. ⌥ types characters, but ⌥← and ⌥→ go by
-  words, ⌘← and ⌘→ to the ends of the line, and ⌘⌫ deletes to its start. ⌘. is ⌃C there; "Stop" in the menu always stops the
+- Keys go to the program while a shell has the focus, and typing brings the end back. ⌥ types characters, or is the Meta key
+  if the user turned that on in the settings; ⌥← and ⌥→ go by words, ⌘← and ⌘→ to the ends of the line, and ⌘⌫ deletes to its start. ⌘. is ⌃C there; "Stop" in the menu always stops the
   agent. ⇧ with Page Up, Page Down, Home and End scrolls, unless the program has the whole screen. Other keys with ⌘ are the app's.
 - A word that an input method makes lies in the cells from the cursor on, over what is there, with a line below: a thick one for the
   part that is being chosen (`ShellWord.swift`). It goes on in the next row, and moves up if it would end below the last. All keys
@@ -379,7 +379,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 ## 6. Settings (`Settings.swift`, `Agents.swift`)
 
 - A window of its own (⌘,), 560pt wide and high at first, with one page of `FormSection`s: the agents, what
-  new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, which notifications come, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
+  new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, which notifications come, whether ⌥ is the Meta key in shells, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
 - **New sessions**: the agent, the approval mode, and for each agent its model and, once it is known, how much that can think.
   Choosing full access asks first (`AnswerablePicker`, for every picker whose choice may not come about); while it is chosen, a note with a warning symbol says what that means. A chosen model that
   the agent does not offer now stays chosen, and the text of its row says that sessions begin with the default.

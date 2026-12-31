@@ -775,6 +775,7 @@ impl State {
             lines: Vec::new(),
             project: project.map(|project| project.id.clone()),
             has_operations: project.is_some_and(|project| !project.operations.is_empty()),
+            option_is_meta: self.agents.settings.option_is_meta,
         };
         let Some(entry) = shown else {
             return (snapshot, 0);

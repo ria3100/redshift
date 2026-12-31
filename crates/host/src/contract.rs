@@ -416,6 +416,8 @@ contract! {
         clears_worktrees: bool,
         /// The Mac does not go to sleep by itself while agents or commands work.
         keeps_awake: bool,
+        /// In shells, Option is the Meta key.
+        option_is_meta: bool,
         /// The agent whose steps are shown at once.
         guides: Option<String>,
         /// Of new sessions.
@@ -857,6 +859,8 @@ contract! {
         project: Option<String>,
         /// It has operations.
         has_operations: bool,
+        /// In shells, Option is the Meta key.
+        option_is_meta: bool,
     }
 
     struct WorkEntry {
@@ -1783,6 +1787,7 @@ contract! {
         SetNotifications { setting: NotificationSetting, on: bool },
         /// Opens the settings of macOS where the user allows notifications. The app does it.
         OpenNotificationSettings,
+        SetOptionIsMeta { on: bool },
         /// Lets other machines connect, for which the host goes on without a window.
         SetSharing { on: bool },
         /// Opens the settings of macOS where the user allows it.

@@ -30,10 +30,11 @@ final class ShellState {
 /// What the shell `shell` shows, with a way back to its end.
 struct ShellPane: View {
     let shell: String
+    let optionIsMeta: Bool
     @State private var state = ShellState()
 
     var body: some View {
-        ShellContent(shell: shell, state: state)
+        ShellContent(shell: shell, optionIsMeta: optionIsMeta, state: state)
             .id(shell)
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: Spacing.standard) {
@@ -56,10 +57,11 @@ struct ShellPane: View {
 
 private struct ShellContent: NSViewRepresentable {
     let shell: String
+    let optionIsMeta: Bool
     let state: ShellState
 
     func makeNSView(context: Context) -> ShellView { ShellView(shell: shell, state: state) }
-    func updateNSView(_ view: ShellView, context: Context) {}
+    func updateNSView(_ view: ShellView, context: Context) { view.optionIsMeta = optionIsMeta }
     static func dismantleNSView(_ view: ShellView, coordinator: ()) { view.close() }
 }
 
@@ -75,6 +77,10 @@ final class ShellView: NSScrollView {
     /// Lines of the history and of the screen, the first that is seen, and how many are.
     private var place: (total: UInt64, first: UInt64, seen: UInt64) = (0, 0, 0)
     private var columns = 0
+    var optionIsMeta: Bool {
+        get { surface.optionIsMeta }
+        set { surface.optionIsMeta = newValue }
+    }
 
     init(shell: String, state: ShellState) {
         self.state = state
@@ -103,7 +109,7 @@ final class ShellView: NSScrollView {
         }
         surface.onKey = { [weak self] in
             guard let self else { return false }
-            return done(redshift_shell_key(id, Unmanaged.passUnretained($0).toOpaque()))
+            return done(redshift_shell_key(id, Unmanaged.passUnretained($0).toOpaque(), optionIsMeta))
         }
         surface.onKeyEquivalent = { [weak self] in
             guard let self else { return false }
@@ -405,6 +411,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     }
     /// What the input method makes of the key that it has now.
     private var made: (texts: [String], isLeft: Bool)?
+    fileprivate var optionIsMeta = false
     /// A key that is held and is no part of a word.
     private var plainKey: UInt16?
     private var columns = 0
@@ -598,7 +605,9 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         // The keys of macOS for text have some with Control that wait for another. Input methods change
         // their mode with Control and Shift.
         let held = event.modifierFlags
-        if !wasComposing, held.contains(.command) || held.contains(.control) && !held.contains(.shift) { return press(event) }
+        let isForProgram = held.contains(.command) || held.contains(.control) && !held.contains(.shift)
+            || optionIsMeta && held.contains(.option)
+        if !wasComposing, isForProgram { return press(event) }
         made = ([], false)
         interpretKeyEvents([event])
         let (texts, isLeft) = made ?? ([], false)

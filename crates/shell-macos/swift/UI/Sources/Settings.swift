@@ -78,6 +78,11 @@ struct SettingsScreen: View {
                         Toggle(L10n.settingsKeepsAwake, isOn: keepsAwake).formSwitch()
                     }
                 }
+                FormSection(L10n.settingsTerminal) {
+                    SettingsRow(L10n.settingsOptionIsMeta, description: L10n.settingsOptionIsMetaDetail) {
+                        Toggle(L10n.settingsOptionIsMeta, isOn: optionIsMeta).formSwitch()
+                    }
+                }
                 FormSection(L10n.settingsWorktrees) {
                     SettingsRow(L10n.settingsClearsWorktrees, description: L10n.settingsClearsWorktreesDetail) {
                         Toggle(L10n.settingsClearsWorktrees, isOn: clearsWorktrees).formSwitch()
@@ -114,6 +119,10 @@ struct SettingsScreen: View {
 
     private var keepsAwake: Binding<Bool> {
         Binding { model.snapshot.keepsAwake } set: { rust.send(.setKeepsAwake(on: $0)) }
+    }
+
+    private var optionIsMeta: Binding<Bool> {
+        Binding { model.snapshot.optionIsMeta } set: { rust.send(.setOptionIsMeta(on: $0)) }
     }
 
     private var clearsWorktrees: Binding<Bool> {

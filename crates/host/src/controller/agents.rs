@@ -219,6 +219,10 @@ impl State {
                 } = on;
                 self.save_settings();
             }
+            Action::SetOptionIsMeta { on } => {
+                self.agents.settings.option_is_meta = on;
+                self.save_settings();
+            }
             Action::SetAutoPushByDefault { on } => {
                 self.agents.settings.auto_push = on;
                 self.save_settings();

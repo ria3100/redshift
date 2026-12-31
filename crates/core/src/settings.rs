@@ -35,6 +35,8 @@ pub struct Settings {
     pub keep_worktrees: bool,
     /// The Mac does not go to sleep by itself while agents or commands work.
     pub keeps_awake: bool,
+    /// In shells, Option is the Meta key and types no other characters.
+    pub option_is_meta: bool,
     /// Whether agents of new sessions leave work to workers.
     pub delegation: Delegation,
     /// The model of workers for each agent. Without one they have that of their session.
@@ -107,6 +109,7 @@ impl Default for Settings {
             auto_resume: false,
             keep_worktrees: false,
             keeps_awake: true,
+            option_is_meta: false,
             delegation: Delegation::Auto,
             worker_models: HashMap::new(),
             notifications: Notifications::default(),
@@ -217,7 +220,7 @@ mod tests {
         assert_eq!(read("{}"), Settings::default());
         let later = read(r#"{"agent":"antigravity","autoPush":true,"later":1}"#);
         assert_eq!(later.agent, Some(AgentId::Antigravity));
-        assert!(later.auto_push && later.keeps_awake);
+        assert!(later.auto_push && later.keeps_awake && !later.option_is_meta);
         assert_eq!(later.delegation, Delegation::Auto);
         assert_eq!(later.notifications, Notifications::default());
         let quiet = read(r#"{"notifications":{"done":false}}"#).notifications;

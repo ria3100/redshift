@@ -832,6 +832,7 @@ mod tests {
             auto_resume: true,
             keep_worktrees: true,
             keeps_awake: false,
+            option_is_meta: true,
             delegation: Delegation::Always,
             worker_models: HashMap::from([(AgentId::ClaudeCode, "m".to_owned())]),
             notifications: Notifications {

@@ -33,7 +33,7 @@ pub(crate) enum Scroll {
     End,
 }
 
-pub(crate) fn read(event: &NSEvent) -> KeyEvent {
+pub(crate) fn read(event: &NSEvent, option: OptionKey) -> KeyEvent {
     let flags = event.modifierFlags();
     let with = |flags| {
         let typed = event.charactersByApplyingModifiers(flags);
@@ -46,16 +46,23 @@ pub(crate) fn read(event: &NSEvent) -> KeyEvent {
     } else {
         KeyAction::Press
     };
-    let of_text =
-        NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::CapsLock;
     KeyEvent {
         key: named(event.keyCode()),
         action,
         modifiers: held(event),
-        text: with(flags & of_text),
+        text: with(of_text(flags, option)),
         alone: with(NSEventModifierFlags::empty()).chars().next(),
-        option: OptionKey::Types,
+        option,
     }
+}
+
+/// Those of the modifiers that make a difference to the text of a key.
+fn of_text(held: NSEventModifierFlags, option: OptionKey) -> NSEventModifierFlags {
+    let mut of_text = NSEventModifierFlags::Shift | NSEventModifierFlags::CapsLock;
+    if option == OptionKey::Types {
+        of_text |= NSEventModifierFlags::Option;
+    }
+    held & of_text
 }
 
 fn held(event: &NSEvent) -> Modifiers {
@@ -354,6 +361,14 @@ mod tests {
             alone: None,
             option: OptionKey::Types,
         }
+    }
+
+    #[test]
+    fn option_makes_no_other_text_where_it_is_meta() {
+        let (shift, option) = (NSEventModifierFlags::Shift, NSEventModifierFlags::Option);
+        let held = shift | option | NSEventModifierFlags::Control;
+        assert_eq!(of_text(held, OptionKey::Types), shift | option);
+        assert_eq!(of_text(held, OptionKey::IsMeta), shift, "still a capital");
     }
 
     #[test]

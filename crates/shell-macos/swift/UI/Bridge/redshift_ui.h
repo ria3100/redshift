@@ -123,7 +123,7 @@ typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
 } RedshiftShellKey;
 
 /// The user presses or releases a key in the view; `event` is the `NSEvent`.
-RedshiftShellKey redshift_shell_key(uint64_t id, const void *event);
+RedshiftShellKey redshift_shell_key(uint64_t id, const void *event, bool option_is_meta);
 /// The same with a key before the menu takes it.
 RedshiftShellKey redshift_shell_key_equivalent(uint64_t id, const void *event);
 /// The mouse does something in the view; `event` is the `NSEvent`. The place is in cells from the top
