@@ -15,7 +15,7 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSButton, NSDatePicker,
     NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSFont, NSFontWeightRegular, NSMenuItem, NSTextView, NSView, NSWindow,
+    NSFont, NSFontWeightRegular, NSMenuItem, NSTextInputClient as _, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
 use redshift_host::macos::after;
@@ -25,6 +25,7 @@ use redshift_host::tr;
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
 const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
+const TAB: u16 = 48;
 const ESCAPE: u16 = 53;
 
 /// Menu item. Without a target, the action is sent along the responder chain.
@@ -189,6 +190,35 @@ pub(crate) fn watch_keys(pressed: impl Fn(&NSEvent) + 'static) {
     };
     // It stays as long as the app.
     mem::forget(monitor);
+}
+
+/// Has Tab and ⇧Tab follow the controls that are there when they are pressed, in the app's windows
+/// and their sheets. A window alone does not notice a control that SwiftUI draws by itself.
+pub(crate) fn keep_tab_order(mtm: MainThreadMarker) {
+    watch_keys(move |key| {
+        if let Some(window) = key.window(mtm)
+            && moves_focus(key, &window)
+        {
+            // The order follows from where the controls are.
+            window.layoutIfNeeded();
+            window.recalculateKeyViewLoop();
+        }
+    });
+}
+
+fn moves_focus(key: &NSEvent, window: &NSWindow) -> bool {
+    let others = NSEventModifierFlags::Command
+        | NSEventModifierFlags::Control
+        | NSEventModifierFlags::Option;
+    let is_composing = || {
+        let responder = window.firstResponder();
+        let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
+        text.is_some_and(|text| text.hasMarkedText())
+    };
+    key.keyCode() == TAB
+        && !key.modifierFlags().intersects(others)
+        && (window.autorecalculatesKeyViewLoop() || window.sheetParent().is_some())
+        && !is_composing()
 }
 
 /// Asks what to do about something that wrote `output`, and returns the position of the answer.

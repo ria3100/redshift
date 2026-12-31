@@ -29,7 +29,7 @@ use redshift_host::message::{
 };
 use redshift_host::{serve, tr};
 
-use crate::cocoa::{choose, confirm, fill, keep_when_closed, menu_item};
+use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
 use crate::{front, link, views};
@@ -145,6 +145,7 @@ define_class!(
             crate::notify::start();
             watch_app_menu(self);
             front::watch_typing();
+            keep_tab_order(self.mtm());
             DELEGATE.set(Some(self.retain()));
             link::connect();
         }

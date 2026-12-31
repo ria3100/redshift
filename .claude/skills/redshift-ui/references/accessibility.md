@@ -23,9 +23,11 @@
 - Both windows recalculate their key view loop by themselves (`autorecalculatesKeyViewLoop`), since their parts come and go,
   the main window's in several hosting views. Without it, Tab leaves out panels, Shift-Tab what was added, and the settings
   let nothing out of a pop-up button.
-- That does not notice a control that SwiftUI draws by itself, such as a button of the design system. A part where one
-  comes or goes says so with `renewsTabOrder(for:)`. If it goes with the focus, the part decides who has the focus next:
-  in the settings, the switch that the button belongs to.
+- That does not notice a control that SwiftUI draws by itself, such as a button of the design system. So the loop is also
+  recalculated right before Tab or Shift-Tab moves the focus, in both windows and their sheets (`cocoa::keep_tab_order`),
+  but not while text is being converted. A part has nothing to do for it.
+- If a control goes with the focus, its part decides who has the focus next: in the settings, the switch that the button
+  belongs to.
 
 ## 2. VoiceOver
 

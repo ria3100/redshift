@@ -155,7 +155,6 @@ private struct SharingRow: View {
                 .padding(.bottom, Spacing.medium)
             }
         }
-        .renewsTabOrder(for: opens)
         .onChange(of: focus) { old, new in
             // The button went with the focus.
             if old == .open, new == nil, !opens { focus = .toggle }
