@@ -15,6 +15,7 @@ public struct InputField: View {
     let error: String?
     let onSubmit: () -> Void
     let onEndEditing: () -> Void
+    let onFocus: (Bool) -> Void
     @State private var focused = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.forcedInteraction) private var forced
@@ -27,7 +28,8 @@ public struct InputField: View {
     ///   - error: What to change, shown below the field.
     /// - Parameter onEndEditing: Called when the field loses focus, for fields that save then
     ///   (form fields) as well as on Return.
-    public init(_ label: String, text: Binding<String>, placeholder: String = "", secure: Bool = false, contentType: NSTextContentType? = nil, error: String? = nil, onSubmit: @escaping () -> Void = {}, onEndEditing: @escaping () -> Void = {}) {
+    /// - Parameter onFocus: Gets whether the field has the keyboard, when that changes.
+    public init(_ label: String, text: Binding<String>, placeholder: String = "", secure: Bool = false, contentType: NSTextContentType? = nil, error: String? = nil, onSubmit: @escaping () -> Void = {}, onEndEditing: @escaping () -> Void = {}, onFocus: @escaping (Bool) -> Void = { _ in }) {
         self.label = label
         _text = text
         self.placeholder = placeholder
@@ -36,6 +38,7 @@ public struct InputField: View {
         self.error = error
         self.onSubmit = onSubmit
         self.onEndEditing = onEndEditing
+        self.onFocus = onFocus
     }
 
     public var body: some View {
@@ -56,6 +59,7 @@ public struct InputField: View {
                 onFocusChange: { isFocused in
                     focused = isFocused
                     if !isFocused { onEndEditing() }
+                    onFocus(isFocused)
                 }
             )
             .padding(.horizontal, Spacing.standard)

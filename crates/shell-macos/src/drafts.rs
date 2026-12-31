@@ -27,6 +27,15 @@ const MOST_UNSAVED: usize = 32;
 
 type Key = (String, Field);
 
+/// What the host has in a field.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Came {
+    pub(crate) writing: Writing,
+    pub(crate) revision: String,
+    /// What the user did here put text there, and they go on after it.
+    pub(crate) goes_on: bool,
+}
+
 /// A field as the screen has it.
 struct Copy {
     now: Writing,
@@ -40,7 +49,7 @@ struct Copy {
     told: Option<String>,
     told_at: Option<Instant>,
     /// What the host has, until the screen can show it.
-    waiting: Option<(Writing, String)>,
+    waiting: Option<Came>,
 }
 
 impl Copy {
@@ -186,26 +195,32 @@ impl Drafts {
     }
 
     /// The host has something else than the screen, or did before it heard of something newer.
-    fn came(&mut self, session: &str, writing: Writing, revision: String, heard: Option<&str>) {
-        let copy = self.copy(session, &writing);
+    fn came(&mut self, session: &str, mut came: Came, heard: Option<&str>) {
+        let copy = self.copy(session, &came.writing);
         if copy.told.as_deref() == heard && !copy.is_changed() {
-            copy.waiting = Some((writing, revision));
+            came.goes_on |= copy.waiting.as_ref().is_some_and(|before| before.goes_on);
+            copy.waiting = Some(came);
         }
     }
 
     /// What the screen is to show.
-    fn waiting(&self) -> Vec<(Key, Writing)> {
+    fn waiting(&self) -> Vec<(Key, Writing, bool)> {
         let copies = self.copies.iter();
         let waiting = copies.filter(|(_, copy)| !copy.is_changed());
         waiting
-            .filter_map(|(key, copy)| Some((key.clone(), copy.waiting.as_ref()?.0.clone())))
+            .filter_map(|(key, copy)| {
+                let came = copy.waiting.as_ref()?;
+                Some((key.clone(), came.writing.clone(), came.goes_on))
+            })
             .collect()
     }
 
     /// The screen shows what waited for that.
     fn shown(&mut self, key: &Key) {
         if let Some(copy) = self.copies.get_mut(key)
-            && let Some((writing, revision)) = copy.waiting.take()
+            && let Some(Came {
+                writing, revision, ..
+            }) = copy.waiting.take()
         {
             copy.now = writing.clone();
             copy.named = writing;
@@ -316,21 +331,21 @@ pub(crate) fn kept(id: &str) {
     with(|drafts| drafts.kept(id));
 }
 
-pub(crate) fn came(session: &str, writing: Writing, revision: String, heard: Option<&str>) {
-    with(|drafts| drafts.came(session, writing, revision, heard));
+pub(crate) fn came(session: &str, came: Came, heard: Option<&str>) {
+    with(|drafts| drafts.came(session, came, heard));
     show();
     look_soon();
 }
 
-/// Only for what [`defer_to_swift`] runs.
-fn show() {
-    for (key, writing) in with(|drafts| drafts.waiting()) {
+/// Has the screen show what waits for that. Only for what [`defer_to_swift`] runs.
+pub(crate) fn show() {
+    for (key, writing, goes_on) in with(|drafts| drafts.waiting()) {
         let is_same = |action: &Action| match action {
             Action::Write { session, writing } => (session, &writing.field()) == (&key.0, &key.1),
             other => other.sends().as_ref() == Some(&key),
         };
         // The user has already changed it.
-        if !is_queued(is_same) && views::show_draft(&key.0, writing.clone()) {
+        if !is_queued(is_same) && views::show_draft(&key.0, writing.clone(), goes_on) {
             guard::write(&key.0, &writing);
             with(|drafts| drafts.shown(&key));
         }
@@ -369,6 +384,14 @@ mod tests {
         }
     }
 
+    fn came(text: &str, revision: &str) -> Came {
+        Came {
+            writing: message(text),
+            revision: revision.into(),
+            goes_on: false,
+        }
+    }
+
     fn says(text: &str) -> Action {
         Action::Send {
             session: "a".into(),
@@ -404,9 +427,25 @@ mod tests {
     }
 
     fn show(drafts: &mut Drafts) {
-        for (key, _) in drafts.waiting() {
+        for (key, ..) in drafts.waiting() {
             drafts.shown(&key);
         }
+    }
+
+    #[test]
+    fn the_user_goes_on_after_what_waits_to_be_shown() {
+        let mut drafts = Drafts::default();
+        let own = Came {
+            goes_on: true,
+            ..came("queued", "x")
+        };
+        drafts.came("a", own, None);
+        drafts.came("a", came("queued and more", "y"), None);
+        let (_, writing, goes_on) = only(drafts.waiting());
+        assert_eq!((writing, goes_on), (message("queued and more"), true));
+        show(&mut drafts);
+        drafts.came("a", came("other", "z"), None);
+        assert!(!only(drafts.waiting()).2);
     }
 
     #[test]
@@ -478,7 +517,7 @@ mod tests {
         // Nothing was written since.
         let sent = drafts.send(&says("two"), now).unwrap();
         assert_eq!(drafts.again(now).len(), 1);
-        drafts.came("a", message("two"), "x".into(), Some(&sent.id));
+        drafts.came("a", came("two", "x"), Some(&sent.id));
         show(&mut drafts);
         assert_eq!(text(&drafts), "two", "it did not arrive");
     }
@@ -487,20 +526,20 @@ mod tests {
     fn what_comes_does_not_take_the_place_of_what_is_typed() {
         let mut drafts = Drafts::default();
         let now = Instant::now();
-        drafts.came("a", message("other"), "x".into(), None);
+        drafts.came("a", came("other", "x"), None);
         show(&mut drafts);
         assert_eq!(text(&drafts), "other");
         drafts.write("a", message("other one"));
-        drafts.came("a", message("others"), "y".into(), None);
+        drafts.came("a", came("others", "y"), None);
         show(&mut drafts);
         assert_eq!(text(&drafts), "other one");
         let (_, own) = only(written(drafts.news(now, true)));
         assert_eq!(own.after, ["", "x"]);
         // The host had not heard of that.
-        drafts.came("a", message("others"), "y".into(), None);
+        drafts.came("a", came("others", "y"), None);
         show(&mut drafts);
         assert_eq!(text(&drafts), "other one");
-        drafts.came("a", message("others one"), "z".into(), Some(&own.id));
+        drafts.came("a", came("others one", "z"), Some(&own.id));
         show(&mut drafts);
         assert_eq!(text(&drafts), "others one");
         assert!(!drafts.has_more());
@@ -510,7 +549,7 @@ mod tests {
     fn what_comes_waits_while_the_screen_cannot_show_it() {
         let mut drafts = Drafts::default();
         let now = Instant::now();
-        drafts.came("a", message("other"), "x".into(), None);
+        drafts.came("a", came("other", "x"), None);
         assert!(drafts.has_more());
         // The user composed something, and the host puts both together.
         drafts.write("a", message("か"));
@@ -523,7 +562,7 @@ mod tests {
     #[test]
     fn a_text_that_came_is_told_to_a_host_that_did_not_save_it() {
         let mut drafts = Drafts::default();
-        drafts.came("a", message("other"), "x".into(), None);
+        drafts.came("a", came("other", "x"), None);
         show(&mut drafts);
         let (text, again) = only(written(drafts.again(Instant::now())));
         assert_eq!((&*text, &*again.id), ("other", "x"));

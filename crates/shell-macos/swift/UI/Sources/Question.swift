@@ -42,6 +42,8 @@ struct QuestionCard: View {
     let agent: String
     /// One for each question.
     @Binding var drafts: [AnswerDraft]
+    /// Gets whether the keyboard is in a field for another answer.
+    let onTyping: (Bool) -> Void
     /// Gets `nil` when the user skips.
     let answer: ([QuestionAnswer]?) -> Void
 
@@ -55,7 +57,7 @@ struct QuestionCard: View {
                     .textRole(.listRow, weight: .semibold)
             }
             ForEach(inquiry.questions.indices, id: \.self) { index in
-                QuestionView(question: inquiry.questions[index], draft: $drafts[index], submit: submit)
+                QuestionView(question: inquiry.questions[index], draft: $drafts[index], onTyping: onTyping, submit: submit)
             }
             HStack(spacing: Spacing.standard) {
                 Spacer()
@@ -87,6 +89,7 @@ struct QuestionCard: View {
 private struct QuestionView: View {
     let question: QuestionItem
     @Binding var draft: AnswerDraft
+    let onTyping: (Bool) -> Void
     let submit: () -> Void
 
     var body: some View {
@@ -112,7 +115,7 @@ private struct QuestionView: View {
                     .foregroundStyle(draft.usesOwn ? ColorRole.accent : ColorRole.secondaryText)
                     .frame(width: Sizing.icon)
                     .accessibilityHidden(true)
-                InputField(L10n.questionOwn, text: own, placeholder: L10n.questionOwn, onSubmit: submit)
+                InputField(L10n.questionOwn, text: own, placeholder: L10n.questionOwn, onSubmit: submit, onFocus: onTyping)
             }
             .padding(.horizontal, Spacing.standard)
         }

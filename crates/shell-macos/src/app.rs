@@ -36,7 +36,7 @@ use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu
 use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, lines};
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
-use crate::{front, guard, link, views};
+use crate::{drafts, front, guard, link, views};
 
 /// Seconds that the host has to end its work. It may have to put files back that it was changing.
 const END_PATIENCE: f64 = 60.0;
@@ -1022,6 +1022,8 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             if let Some(chat) = chat {
                 guard::show(chat.get());
             }
+            // The snapshots may have ended what kept a draft from showing.
+            drafts::show();
             link::send(if is_read {
                 FromScreen::Ack(number)
             } else {
@@ -1040,7 +1042,15 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             writing,
             revision,
             heard,
-        } => crate::drafts::came(&session, writing, revision, heard.as_deref()),
+            goes_on,
+        } => {
+            let came = drafts::Came {
+                writing,
+                revision,
+                goes_on,
+            };
+            drafts::came(&session, came, heard.as_deref());
+        }
         ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::OpenLoginItems => redshift_os::login_item::open_login_items(),
@@ -1423,6 +1433,10 @@ fn refresh_window_glass() {
             main.glass.refresh(&main.window);
         }
     });
+}
+
+pub(crate) fn main_window() -> Option<Retained<NSWindow>> {
+    MAIN_WINDOW.with(|main| Some(main.get()?.window.clone()))
 }
 
 fn show_window() {

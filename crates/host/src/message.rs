@@ -187,6 +187,8 @@ pub enum ToScreen<S = Snapshot> {
         /// The last revision of the field that the host heard of on this connection. If the screen
         /// has sent another since, this is outdated, and what the host makes of both follows.
         heard: Option<String>,
+        /// What the user did on this screen put text there, and they go on after it.
+        goes_on: bool,
     },
     /// All that changed by then. To be answered with [`FromScreen::Ack`]; until then no other is made.
     Show {
@@ -740,7 +742,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "b8c7e2ec13329fd58a90c0e7ed6c698770d7b9556ba30fcf2fbf5c47ad38057c",
+        "11a314feed0532d33ce5060dcf6bc4ee1b8edd98721ce47ae90780d2310cb9ee",
     );
 
     /// The declarations in this file, without comments and layout.

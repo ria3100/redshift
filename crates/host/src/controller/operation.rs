@@ -231,6 +231,7 @@ impl State {
                         mentions: Vec::new(),
                     };
                     self.change_drafts(&session, |drafts| drafts.add(&said));
+                    self.goes_on_writing(at, &session);
                 }
             }
             Action::EditCommands { project } => {

@@ -44,6 +44,8 @@ struct Copy {
     has: String,
     /// The last one that it wrote on this connection.
     heard: Option<String>,
+    /// The user did something there that put text into the field.
+    goes_on: bool,
 }
 
 #[derive(Default)]
@@ -363,6 +365,18 @@ impl State {
         }
     }
 
+    /// What the user did on the screen put text into the message, or into what they start over with.
+    pub(super) fn goes_on_writing(&mut self, at: ScreenId, session: &str) {
+        let again = self.drafts.get(session).and_then(|drafts| {
+            let redo = drafts.again.as_ref()?.redo.clone();
+            Some(Field::Again { redo })
+        });
+        if let Some(screen) = self.screens.get_mut(at) {
+            let field = again.unwrap_or(Field::Message);
+            screen.copies.of(session, field).goes_on = true;
+        }
+    }
+
     /// Whether there is nothing to write in. The screen is not to ask again for that.
     fn is_gone(&mut self, at: ScreenId, session: &str, revision: &str) -> bool {
         self.open(session);
@@ -560,7 +574,10 @@ impl State {
         if self.is_gone(at, &session, &sent.id) {
             return;
         }
-        if self.take_written(at, &session, field, &action, sent) {
+        if self.take_written(at, &session, field.clone(), &action, sent) {
+            if let Some(screen) = self.screens.get_mut(at) {
+                screen.copies.of(&session, field).goes_on = true;
+            }
             self.change_drafts(&session, |drafts| match action {
                 Action::Send { text, mentions, .. } | Action::Queue { text, mentions, .. } => {
                     drafts.give_back(&Waiting::new(sent.id.clone(), said(text, mentions)));
@@ -614,6 +631,7 @@ impl State {
                 writing,
                 revision: revision.to_owned(),
                 heard: copy.heard.clone(),
+                goes_on: std::mem::take(&mut copy.goes_on),
             });
             let kept = revision.to_owned();
             if entry.is_save_due {
@@ -673,6 +691,7 @@ mod tests {
     use std::path::PathBuf;
 
     use redshift_agent::{Event, Question as Asked};
+    use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
     use redshift_core::rewind::{Origin, Point};
     use redshift_core::timeline::{Attachment, Item};
@@ -1069,6 +1088,69 @@ mod tests {
         assert_eq!(text(), "one\n\ntwo");
         assert!(drafts(|drafts| drafts.attachments == [file]));
         assert_eq!(told(AT).0, [("one\n\ntwo".into(), Some("1".into()))]);
+    }
+
+    /// For each time that the screen is told of a draft, whether the user goes on after it.
+    fn goes_on(at: ScreenId) -> Vec<bool> {
+        on(State::refresh);
+        let told = on(|state| take(state, at)).into_iter();
+        let told = told.filter_map(|what| match what {
+            ToScreen::Draft { goes_on, .. } => Some(goes_on),
+            _ => None,
+        });
+        let told = told.collect();
+        shown(at, u64::MAX);
+        told
+    }
+
+    #[test]
+    fn the_user_goes_on_after_what_they_put_into_the_field_themselves() {
+        let app = App::new();
+        let queued = |id: &str| Queued {
+            id: id.into(),
+            text: id.into(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+        };
+        on(|state| {
+            let queue = &mut state.workspace.session_mut("a").unwrap().queue;
+            queue.push(queued("q"));
+            let (session, id) = ("a".into(), "q".into());
+            state.perform(AT, Action::EditQueued { session, id });
+        });
+        assert_eq!(goes_on(AT), [true]);
+        assert_eq!(goes_on(app.other), [false], "it was done elsewhere");
+        on(|state| state.write(app.other, "a", message("q r"), &revision("1", &[""])));
+        assert_eq!(goes_on(AT), [false], "that was done elsewhere too");
+        // What could not be sent.
+        give_back(AT, says("lost"), &revision("2", &[""]));
+        assert_eq!(goes_on(AT), [true]);
+        assert_eq!(goes_on(app.other), [false]);
+    }
+
+    #[test]
+    fn a_message_to_an_agent_that_is_not_known_waits() {
+        let _app = App::new();
+        on(|state| {
+            let entry = state.workspace.session_mut("a").unwrap();
+            entry.agent = AgentId::Unknown("other".into());
+            state.send_by_itself(AT, says("one"));
+            let queue = &state.workspace.session("a").unwrap().queue;
+            assert_eq!(queue.items().len(), 1);
+            // Nothing takes it from there.
+            let (session, id) = ("a".into(), queue.items()[0].id.clone());
+            let denies = Vec::new();
+            state.perform(
+                AT,
+                Action::SendQueued {
+                    session,
+                    id,
+                    denies,
+                },
+            );
+            state.go_on("a");
+        });
+        assert_eq!(said_by_user(), ["one"]);
     }
 
     fn comment(text: &str) -> WrittenComment {

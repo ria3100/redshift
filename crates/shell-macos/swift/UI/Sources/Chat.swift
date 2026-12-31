@@ -39,6 +39,8 @@ final class ChatModel {
     fileprivate var answers: [String: [AnswerDraft]] = [:]
     /// What can be done about approvals now, as Rust has it.
     private var guardState: GuardState?
+    /// The inquiry with the field that has the keyboard.
+    @ObservationIgnored private var answering: String?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
 
@@ -56,23 +58,42 @@ final class ChatModel {
         }
         let new = new.withoutRows
         // While text streams, only rows change.
-        if new != snapshot { snapshot = new }
+        guard new != snapshot else { return }
+        // What is being composed belongs to the text that shows until now.
+        if new.textID != snapshot.textID, let accepted = editor.accept() { draft = accepted }
+        let isSame = new.session?.id == snapshot.session?.id
+        snapshot = new
+        if let field = answering, !new.inquiries.contains(where: { $0.key == field }) {
+            answering = nil
+            // What was written there goes to the message, and so does the user.
+            if isSame { DispatchQueue.main.async { [editor] in editor.goOn() } }
+        }
+    }
+
+    /// The keyboard came to the field for another answer to the inquiry, or left it.
+    fileprivate func answers(_ inquiry: InquiryItem, isTyped: Bool) {
+        if isTyped {
+            answering = inquiry.key
+        } else if answering == inquiry.key, !Connection.shared.isMissing {
+            // Without a host the field is off, but the user has not left it.
+            answering = nil
+        }
     }
 
     /// Shows what the host has in the place of what the user was writing. Returns whether that is
     /// possible now.
-    fileprivate func show(_ writing: Writing, in session: String) -> Bool {
+    fileprivate func show(_ writing: Writing, in session: String, goesOn: Bool) -> Bool {
         let isShown = snapshot.session?.id == session
         if isShown, MessageEditor.isComposing { return false }
         switch writing {
         case let .message(text, mentions):
             let draft = Draft(text: text, mentions: mentions)
             drafts[session] = draft
-            if isShown, redo == nil { editor.show(draft, of: session) }
+            if isShown, redo == nil { editor.show(draft, of: session, goesOn: goesOn) }
         case let .again(id, text, mentions):
             let draft = Draft(text: text, mentions: mentions)
             redrafts[id] = draft
-            if isShown, redo?.id == id { editor.show(draft, of: id) }
+            if isShown, redo?.id == id { editor.show(draft, of: id, goesOn: goesOn) }
         case let .answers(errand, inquiry, written):
             answers[answersKey(session, errand, inquiry)] = written.map(AnswerDraft.init)
         case .comment:
@@ -131,6 +152,9 @@ private func answersKey(_ session: String, _ errand: String?, _ inquiry: String)
 }
 
 extension ChatSnapshot {
+    /// What the text in the message field is of.
+    fileprivate var textID: String? { redo?.id ?? session?.id }
+
     fileprivate var withoutRows: ChatSnapshot {
         var rest = self
         rest.rows = []
@@ -693,6 +717,8 @@ private struct Conversation: View {
                     }
                     ForEach(snapshot.inquiries, id: \.key) { inquiry in
                         QuestionCard(inquiry: inquiry, agent: inquiry.asker?.name ?? session.bot?.name ?? session.agent, drafts: model.answers(to: inquiry, in: session.id)) {
+                            model.answers(inquiry, isTyped: $0)
+                        } answer: {
                             rust.send(.answerQuestions(session: session.id, errand: inquiry.asker?.errand, inquiry: inquiry.id, answers: $0))
                         }
                     }
@@ -1234,6 +1260,8 @@ private struct Composer: View {
     @Bindable var model: ChatModel
     let session: SessionHeader
     let rust: RustBridge
+    /// The field shows a text of an input method, which the draft is without.
+    @State private var isComposing = false
     @State private var typed: Completing?
     /// What the user closed the list for.
     @State private var closed: Completing?
@@ -1376,10 +1404,12 @@ private struct Composer: View {
             rust.send(.attach(session: session.id, paths: $0))
         } onImage: {
             rust.send(.attachImage(session: session.id, data: $0.base64EncodedString()))
+        } onComposing: {
+            isComposing = $0
         }
 
             .overlay(alignment: .topLeading) {
-                if model.draft.text.isEmpty {
+                if model.draft.text.isEmpty, !isComposing {
                     Text(placeholder)
                         .textRole(.listRow)
                         .foregroundStyle(ColorRole.secondaryText)
@@ -1843,10 +1873,10 @@ public func redshiftUIShowWaiting(_ host: UnsafeMutableRawPointer?) {
 }
 
 /// Shows the writing of a JSON `Action.write` in the chat or the changes panel `host` is. Returns
-/// whether that is possible now.
+/// whether that is possible now. If the user `goesOn` there, the insertion point goes after what is new.
 @_cdecl("redshift_ui_show_draft")
-public func redshiftUIShowDraft(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool {
+public func redshiftUIShowDraft(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int, _ goesOn: Bool) -> Bool {
     guard case let .write(session, writing) = decode(Action.self, json, len) else { return false }
-    if let chat = model(ChatModel.self, of: host) { return chat.show(writing, in: session) }
-    return model(ChangesModel.self, of: host)?.show(writing, in: session) ?? false
+    if let chat = model(ChatModel.self, of: host) { return chat.show(writing, in: session, goesOn: goesOn) }
+    return model(ChangesModel.self, of: host)?.show(writing, in: session, goesOn: goesOn) ?? false
 }

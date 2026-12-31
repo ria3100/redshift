@@ -116,6 +116,8 @@ final class ChangesModel {
 
     func apply(_ new: ChangesSnapshot) {
         if new.session != snapshot.session {
+            // What is being composed belongs to the comment that shows until now.
+            if let accepted = editor.accept() { draft?.text = accepted.text }
             folded = []
             spot = nil
         }
@@ -125,15 +127,17 @@ final class ChangesModel {
 
     /// Shows the comment that the host has in the place of the one being written. Returns whether that
     /// is possible now.
-    func show(_ writing: Writing, in session: String) -> Bool {
+    func show(_ writing: Writing, in session: String, goesOn: Bool) -> Bool {
         guard case let .comment(comment) = writing else { return false }
         let isShown = snapshot.session == session
         if isShown, MessageEditor.isComposing { return false }
         let old = drafts[session]
+        // One that has no text yet is only here.
+        if comment == nil, old?.text.isEmpty == true { return true }
         let new = comment.map { CommentDraft($0, after: old) }
         drafts[session] = new
         if isShown {
-            if let new { editor.show(Draft(text: new.text), of: new.focus) }
+            if let new { editor.show(Draft(text: new.text), of: new.focus, goesOn: goesOn) }
             if old?.place != new?.place { arrange() }
         }
         return true

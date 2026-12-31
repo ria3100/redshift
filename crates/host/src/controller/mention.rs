@@ -158,6 +158,7 @@ impl State {
                     let words = || (tr!("bots-read-failed-title"), problem.text());
                     self.tell_user(Some(at), words);
                     self.give_back(asking(String::new()));
+                    self.goes_on_writing(at, session);
                     return;
                 }
             };
@@ -202,7 +203,9 @@ impl State {
     /// The user closed the sheet.
     pub(super) fn give_up_asking(&mut self, at: ScreenId, sheet: &str) {
         if let Some(asking) = self.take_asking(at, sheet) {
+            let session = asking.session.clone();
             self.give_back(asking);
+            self.goes_on_writing(at, &session);
         }
     }
 

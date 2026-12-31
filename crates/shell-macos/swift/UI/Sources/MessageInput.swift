@@ -34,6 +34,8 @@ struct MessageInput: NSViewRepresentable {
     var onFiles: (([String]) -> Void)?
     /// Gets a pasted image in any format.
     var onImage: ((Data) -> Void)?
+    /// Gets whether an input method composes a text, which `text` is without.
+    var onComposing: ((Bool) -> Void)?
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = MessageTextView.scrollableTextView()
@@ -48,6 +50,7 @@ struct MessageInput: NSViewRepresentable {
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
         if onSubmitLater != nil { view.onSubmitLater = { context.coordinator.parent.onSubmitLater?() } }
+        if onComposing != nil { view.onComposing = { context.coordinator.parent.onComposing?($0) } }
         view.updateDragTypeRegistration()
         context.coordinator.followUndo(of: view)
         view.delegate = context.coordinator
@@ -123,6 +126,7 @@ struct MessageInput: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView, parent.editor?.isShowing != true else { return }
             if !view.hasMarkedText() { view.trimMarks() }
+            parent.editor?.goesOn = false
             read(view)
         }
 
@@ -181,6 +185,8 @@ final class MessageEditor {
     fileprivate var shown: String?
     /// The text changes, but the user does not change it.
     fileprivate var isShowing = false
+    /// A text is about to come that the user goes on with.
+    fileprivate var goesOn = false
     /// That of the chat.
     fileprivate static weak var chat: NSTextView?
 
@@ -192,8 +198,9 @@ final class MessageEditor {
     }
 
     /// Puts what differs in `draft` in the place of what is there, if the view shows `focus`. What
-    /// the user selected and can undo stays.
-    func show(_ draft: Draft, of focus: String) {
+    /// the user selected and can undo stays. If they go on there, the insertion point goes after what
+    /// is new.
+    func show(_ draft: Draft, of focus: String, goesOn: Bool = false) {
         guard let view, shown == focus, let storage = view.textStorage else { return }
         isShowing = true
         defer { isShowing = false }
@@ -205,10 +212,35 @@ final class MessageEditor {
             storage.replaceCharacters(in: change.range, with: NSAttributedString(string: change.text, attributes: view.typingAttributes))
             view.didChangeText()
             view.breakUndoCoalescing()
-            let start = change.moved(selected.location)
-            view.setSelectedRange(NSRange(location: start, length: max(change.moved(NSMaxRange(selected)) - start, 0)))
+            if goesOn || self.goesOn {
+                self.goesOn = false
+                view.setSelectedRange(NSRange(location: change.end, length: 0))
+                view.scrollRangeToVisible(view.selectedRange())
+            } else {
+                let start = change.moved(selected.location)
+                view.setSelectedRange(NSRange(location: start, length: max(change.moved(NSMaxRange(selected)) - start, 0)))
+            }
         }
         view.setMarks(draft.mentions)
+    }
+
+    /// Ends what an input method composes there, as text. Returns what there is then, or nil if it
+    /// composes nothing.
+    func accept() -> Draft? {
+        guard let view, view.hasMarkedText() else { return nil }
+        view.unmarkText()
+        view.inputContext?.discardMarkedText()
+        view.trimMarks()
+        return Draft(text: view.string, mentions: view.mentions)
+    }
+
+    /// Takes the keys from a field that goes away, after the text and after what is about to come.
+    func goOn() {
+        guard let view, let window = view.window else { return }
+        let isFree = window.firstResponder === window || (window.firstResponder as? NSText)?.isFieldEditor == true
+        guard isFree, window.makeFirstResponder(view) else { return }
+        view.setSelectedRange(NSRange(location: (view.string as NSString).length, length: 0))
+        goesOn = true
     }
 
     /// Takes the keys to the chat's message field, from anywhere in its window.
@@ -264,10 +296,12 @@ private struct TextChange {
     let range: NSRange
     let text: String
 
+    /// Where `text` ends.
+    var end: Int { range.location + text.utf16.count }
+
     /// Where a position is afterwards. What comes at the insertion point goes after it.
     func moved(_ position: Int) -> Int {
         if position <= range.location { return position }
-        let end = range.location + text.utf16.count
         return position < NSMaxRange(range) ? end : position - NSMaxRange(range) + end
     }
 }
@@ -301,12 +335,14 @@ final class MessageTextView: NSTextView {
     var onFiles: (([String]) -> Void)?
     var onImage: ((Data) -> Void)?
     var onSubmitLater: (() -> Void)?
+    var onComposing: ((Bool) -> Void)?
     /// Takes the focus when the part that has it goes away and nobody or, behind a sheet, just the next part gets it.
     /// A text that goes away without a sheet leaves it to nobody.
     var takesLostFocus = false
     private var focusChange: NSKeyValueObservation?
     private weak var focused: NSView?
     private var losesText = false
+    private var isComposing = false { didSet { if isComposing != oldValue { onComposing?(isComposing) } } }
 
     private static let returns: Set<String> = ["\r", "\u{3}"]
     private static let images: [NSPasteboard.PasteboardType] = [.png, .tiff]
@@ -336,6 +372,22 @@ final class MessageTextView: NSTextView {
             let isThere = before.map { $0.window === window && !$0.isHiddenOrHasHiddenAncestor } ?? false
             if !isThere { window.makeFirstResponder(self) }
         }
+    }
+
+    // AppKit does not say that the text changed while one is composed.
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        isComposing = hasMarkedText()
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        isComposing = hasMarkedText()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        isComposing = hasMarkedText()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

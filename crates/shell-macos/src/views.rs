@@ -67,14 +67,15 @@ pub(crate) fn set_notifications_blocked(on: bool) {
 }
 
 /// Shows what the user is writing in the place of what they had there. Returns `false` if that is not
-/// possible now, as while an input method composes a text.
-pub(crate) fn show_draft(session: &str, writing: Writing) -> bool {
+/// possible now, as while an input method composes a text. The insertion point goes after what is new
+/// if the user `goes_on` there.
+pub(crate) fn show_draft(session: &str, writing: Writing, goes_on: bool) -> bool {
     let part = match writing {
         Writing::Comment { .. } => Part::Changes,
         _ => Part::Chat,
     };
     let view = VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));
-    view.is_some_and(|view| crate::swift_ui::show_draft(&view, session, writing))
+    view.is_some_and(|view| crate::swift_ui::show_draft(&view, session, writing, goes_on))
 }
 
 /// What the user can do about approvals now. Returns `false` if there is no chat yet.

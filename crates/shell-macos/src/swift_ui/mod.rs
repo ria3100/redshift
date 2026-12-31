@@ -208,6 +208,7 @@ mod ffi {
             host: *mut c_void,
             json: *const u8,
             len: usize,
+            goes_on: bool,
         ) -> bool;
         pub(super) fn redshift_ui_show_guard(
             host: *mut c_void,
@@ -260,12 +261,12 @@ pub(crate) fn set_notifications_blocked(on: bool) {
 }
 
 /// Shows what the user is writing. Returns whether the view could.
-pub(crate) fn show_draft(view: &NSView, session: &str, writing: Writing) -> bool {
+pub(crate) fn show_draft(view: &NSView, session: &str, writing: Writing, goes_on: bool) -> bool {
     let session = session.to_owned();
     match serde_json::to_vec(&Action::Write { session, writing }) {
         // SAFETY: `view` is a host view that Swift made, and `json` outlives the call.
         Ok(json) => unsafe {
-            ffi::redshift_ui_show_draft(pointer(view), json.as_ptr(), json.len())
+            ffi::redshift_ui_show_draft(pointer(view), json.as_ptr(), json.len(), goes_on)
         },
         Err(error) => {
             eprintln!("swift_ui: could not write a draft: {error}");

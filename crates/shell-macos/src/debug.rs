@@ -8,11 +8,17 @@
 //! `drafts` prints what the screen has of what the user is writing, `guard` what the user can do
 //! about approvals, `show-waiting` scrolls to them, `quit` quits, and `quit when done` does that
 //! once the work is done.
+//!
+//! For the text fields of the window, without real keys: `fields` prints them and which one has the
+//! keyboard, `focus <number>` gives it to one, `type <text>` types there, `erase` empties it, and
+//! `compose <text>` leaves that as an input method does before the user accepts it.
 
 use std::sync::LazyLock;
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::{NSApplication, NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow};
+use objc2_foundation::{NSNotFound, NSRange, NSString};
 use redshift_host::contract::{Action, Writing};
 use redshift_host::socket::AS_FAR;
 use redshift_os::on_main;
@@ -68,6 +74,10 @@ pub(crate) fn start() {
                 }
                 _ => {}
             }
+            if is_for_fields(&line) {
+                on_main(move || defer_to_swift(move || use_fields(&line)));
+                continue;
+            }
             match serde_json::from_str::<Action>(&line) {
                 Ok(Action::Write { session, writing }) => on_main(move || write(session, writing)),
                 Ok(action) => on_main(move || crate::app::perform(action)),
@@ -79,11 +89,100 @@ pub(crate) fn start() {
 
 fn write(session: String, writing: Writing) {
     defer_to_swift(move || {
-        if !crate::views::show_draft(&session, writing.clone()) {
+        if !crate::views::show_draft(&session, writing.clone(), false) {
             eprintln!("redshift: the screen could not show that");
         }
         crate::app::perform(Action::Write { session, writing });
     });
+}
+
+fn is_for_fields(line: &str) -> bool {
+    let word = line.split(' ').next();
+    word.is_some_and(|word| ["fields", "focus", "type", "erase", "compose"].contains(&word))
+}
+
+fn use_fields(line: &str) {
+    let Some(window) = crate::app::main_window() else {
+        return;
+    };
+    let mut fields = Vec::new();
+    if let Some(content) = window.contentView() {
+        find_fields(&content, &mut fields);
+    }
+    let (what, with) = line.split_once(' ').unwrap_or((line, ""));
+    let typed_in = window.firstResponder();
+    let typed_in = typed_in.and_then(|responder| responder.downcast::<NSTextView>().ok());
+    let text = NSString::from_str(with);
+    let here = NSRange::new(NSNotFound.unsigned_abs(), 0);
+    match (what, typed_in) {
+        ("focus", _) => {
+            let field = with.parse().ok().and_then(|index: usize| fields.get(index));
+            window.makeFirstResponder(field.map(|field| &***field));
+        }
+        // SAFETY: It takes a string.
+        ("type", Some(view)) => unsafe { view.insertText_replacementRange(&text, here) },
+        ("erase", Some(view)) => {
+            let all = NSRange::new(0, view.string().length());
+            // SAFETY: It takes a string.
+            unsafe { view.insertText_replacementRange(&NSString::new(), all) };
+        }
+        ("compose", Some(view)) => {
+            let end = NSRange::new(text.length(), 0);
+            // SAFETY: It takes a string.
+            unsafe { view.setMarkedText_selectedRange_replacementRange(&text, end, here) };
+        }
+        _ => print_fields(&window, &fields),
+    }
+}
+
+fn find_fields(view: &NSView, fields: &mut Vec<Retained<NSView>>) {
+    let text = view.downcast_ref::<NSTextView>();
+    let field = view.downcast_ref::<NSTextField>();
+    if text.is_some_and(|text| text.isEditable() && !text.isFieldEditor())
+        || field.is_some_and(NSTextField::isEditable)
+    {
+        fields.push(view.retain());
+    }
+    for view in view.subviews() {
+        find_fields(&view, fields);
+    }
+}
+
+fn print_fields(window: &NSWindow, fields: &[Retained<NSView>]) {
+    let keyboard = window.firstResponder();
+    let keyboard = keyboard.and_then(|responder| responder.downcast::<NSTextView>().ok());
+    let describe = |view: &NSTextView| {
+        let (selected, marked) = (view.selectedRange(), view.markedRange());
+        serde_json::json!({
+            "text": view.string().to_string(),
+            "cursor": [selected.location, selected.length],
+            "composed": if view.hasMarkedText() { marked.length } else { 0 },
+        })
+    };
+    let index = keyboard.as_ref().and_then(|keyboard| {
+        fields.iter().position(|field| {
+            keyboard.isDescendantOf(field) || (keyboard.isFieldEditor() && has_editor(field))
+        })
+    });
+    let all: Vec<_> = fields
+        .iter()
+        .map(|field| match field.downcast_ref::<NSTextView>() {
+            Some(view) => describe(view),
+            None => serde_json::json!({}),
+        })
+        .collect();
+    let line = serde_json::json!({
+        "fields": all,
+        "keyboard": index,
+        "typed": keyboard.as_deref().map(describe),
+    });
+    eprintln!("fields {line}");
+}
+
+/// The window's one editor for small fields is in this one.
+fn has_editor(field: &NSView) -> bool {
+    let field = field.downcast_ref::<NSTextField>();
+    field.is_some_and(|field| field.currentEditor().is_some())
 }
 
 fn quit() {

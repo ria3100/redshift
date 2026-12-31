@@ -1707,6 +1707,7 @@ impl State {
                         drafts.add(&Said { text, mentions });
                         drafts.attachments_mut().extend(attachments);
                     });
+                    self.goes_on_writing(at, &session);
                     self.save_drafts(&session);
                 }
             }
