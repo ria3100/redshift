@@ -11,6 +11,7 @@ use std::time::Duration;
 use redshift_protocol::contract::Departure;
 use redshift_protocol::message::{FromScreen, Wish, Work};
 
+use crate::alarms::{self, Alarms};
 use crate::connection::{OwnHost, Quits};
 use crate::dialog::Dialog;
 use crate::quitting::{self, Answer, Done, Greeting, Quitting, Use};
@@ -54,7 +55,7 @@ pub enum Reply {
     Ask(Dialog),
 }
 
-/// What a wait is for.
+/// What a wait is for. Of each there is only one: a new one takes the place of the last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Timer {
     /// The host is to end.
@@ -68,6 +69,8 @@ pub enum Timer {
     /// The user is to be out of a dialog.
     Use,
 }
+
+pub type Alarm = alarms::Alarm<Timer>;
 
 /// What the user is asked besides whether to quit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,7 +117,7 @@ pub enum Event {
     Answered(About, Answer),
     /// `is_busy` is whether the user is in a dialog or a menu.
     Time {
-        timer: Timer,
+        alarm: Alarm,
         host: Host,
         is_busy: bool,
     },
@@ -128,7 +131,7 @@ pub enum Effect {
     Kill,
     /// Answered with [`Event::Time`].
     Wait {
-        timer: Timer,
+        alarm: Alarm,
         after: Duration,
     },
     /// Answered with [`Event::Answered`].
@@ -156,6 +159,9 @@ pub struct Leaving {
     is_far: bool,
     /// macOS waits to hear whether the app quits.
     is_awaited: bool,
+    /// The dialog about [`About::Parting`] is open.
+    asks_about_parting: bool,
+    alarms: Alarms<Timer>,
 }
 
 /// What would be cut off if the app quit now.
@@ -172,17 +178,20 @@ fn goes_on(own: OwnHost) -> bool {
     own.is_shared && !own.is_updated
 }
 
-fn wait(timer: Timer, after: Duration, does: &mut Vec<Effect>) {
-    does.push(Effect::Wait { timer, after });
-}
-
 impl Leaving {
     pub fn new(is_far: bool) -> Self {
         Self {
             quitting: Quitting::default(),
             is_far,
             is_awaited: false,
+            asks_about_parting: false,
+            alarms: Alarms::new(),
         }
+    }
+
+    fn wait(&mut self, timer: Timer, after: Duration, does: &mut Vec<Effect>) {
+        let alarm = self.alarms.begin(timer);
+        does.push(Effect::Wait { alarm, after });
     }
 
     pub fn quits(&self) -> Quits {
@@ -228,7 +237,7 @@ impl Leaving {
                 self.is_awaited = true;
                 // Else with the next connection.
                 if host.is_welcome {
-                    Self::part(does);
+                    self.part(does);
                 }
                 Reply::Later
             }
@@ -236,7 +245,7 @@ impl Leaving {
             quitting::Reply::End => {
                 // Without a connection it goes with the next one.
                 does.push(Effect::Send(FromScreen::Bye));
-                wait(Timer::End, END_PATIENCE, does);
+                self.wait(Timer::End, END_PATIENCE, does);
                 self.is_awaited = true;
                 Reply::Later
             }
@@ -262,11 +271,11 @@ impl Leaving {
             Event::Stopped => {
                 does.push(Effect::Send(FromScreen::Bye));
                 if self.quitting.host_stopped() {
-                    wait(Timer::End, END_PATIENCE, does);
-                    wait(Timer::Gone, Duration::ZERO, does);
+                    self.wait(Timer::End, END_PATIENCE, does);
+                    self.wait(Timer::Gone, Duration::ZERO, does);
                 }
             }
-            Event::OnlyWaits => wait(Timer::Gone, Duration::ZERO, does),
+            Event::OnlyWaits => self.wait(Timer::Gone, Duration::ZERO, does),
             Event::Taken { app } => {
                 does.push(Effect::BringForward { app });
                 self.leave(does);
@@ -287,10 +296,14 @@ impl Leaving {
             Event::AgreesToUpdate => self.agree_to_update(does),
             Event::Answered(About::Parting, answer) => self.answered_parting(answer, does),
             Event::Time {
-                timer,
+                alarm,
                 host,
                 is_busy,
-            } => self.time(timer, host, is_busy, does),
+            } => {
+                if self.alarms.ends(alarm) {
+                    self.time(alarm.timer, host, is_busy, does);
+                }
+            }
         }
         effects
     }
@@ -300,19 +313,20 @@ impl Leaving {
             Timer::End => {
                 does.push(Effect::Note("the host does not end".into()));
                 does.push(Effect::Kill);
-                wait(Timer::Gone, Duration::ZERO, does);
+                self.wait(Timer::Gone, Duration::ZERO, does);
             }
-            Timer::Gone if host.own.runs => wait(Timer::Gone, END_POLL, does),
+            Timer::Gone if host.own.runs => self.wait(Timer::Gone, END_POLL, does),
             // Nothing of Redshift runs once the app is gone.
             Timer::Gone => self.leave(does),
             Timer::Part => {
-                if self.quitting.is_parting() && host.is_welcome {
+                if self.quitting.is_parting() && host.is_welcome && !self.asks_about_parting {
+                    self.asks_about_parting = true;
                     does.push(Effect::Ask(About::Parting, Dialog::while_parting()));
                 }
             }
             Timer::Update => self.quitting.set_agreed(None),
             Timer::Use => match self.quitting.look_at_use(is_busy) {
-                Use::Goes => wait(Timer::Use, USE_POLL, does),
+                Use::Goes => self.wait(Timer::Use, USE_POLL, does),
                 Use::Ended(wish) => does.push(Effect::Send(FromScreen::Depart(Some(wish)))),
                 Use::Moot => {}
             },
@@ -322,7 +336,7 @@ impl Leaving {
     fn welcomed(&mut self, does: &mut Vec<Effect>) {
         match self.quitting.welcomed() {
             Greeting::End => return does.push(Effect::Send(FromScreen::Bye)),
-            Greeting::Part => return Self::part(does),
+            Greeting::Part => return self.part(does),
             Greeting::Go(None) => {}
             Greeting::Go(wish) => does.push(Effect::Send(FromScreen::Depart(wish))),
         }
@@ -330,19 +344,20 @@ impl Leaving {
     }
 
     /// Tells the host, after what the user did before.
-    fn part(does: &mut Vec<Effect>) {
+    fn part(&mut self, does: &mut Vec<Effect>) {
         does.push(Effect::Send(FromScreen::Leave));
-        wait(Timer::Part, PART_PATIENCE, does);
+        self.wait(Timer::Part, PART_PATIENCE, does);
     }
 
     fn answered_parting(&mut self, answer: Answer, does: &mut Vec<Effect>) {
+        self.asks_about_parting = false;
         if !self.quitting.is_parting() {
             return;
         }
         if answer == Answer::Now {
             self.leave(does);
         } else {
-            wait(Timer::Part, PART_PATIENCE, does);
+            self.wait(Timer::Part, PART_PATIENCE, does);
         }
     }
 
@@ -372,7 +387,7 @@ impl Leaving {
             Done::InUse { is_new } => {
                 does.push(Effect::Send(FromScreen::InUse));
                 if is_new {
-                    wait(Timer::Use, USE_POLL, does);
+                    self.wait(Timer::Use, USE_POLL, does);
                 }
             }
             Done::Go(purpose) => self.go(&purpose, does),
@@ -393,11 +408,12 @@ impl Leaving {
     /// The user is not asked about the work then, and the host ends too.
     fn agree_to_update(&mut self, does: &mut Vec<Effect>) {
         self.quitting.set_agreed(Some(Departure::Update));
-        wait(Timer::Update, UPDATE_PATIENCE, does);
+        self.wait(Timer::Update, UPDATE_PATIENCE, does);
     }
 
     fn leave(&mut self, does: &mut Vec<Effect>) {
         self.quitting.leave();
+        self.alarms.clear();
         does.push(if std::mem::take(&mut self.is_awaited) {
             Effect::ReplyToMac
         } else {
@@ -419,7 +435,7 @@ mod tests {
         /// The host's process stays, whatever is done to it.
         cannot_be_killed: bool,
         /// All that were begun, in this order.
-        waits: Vec<(Duration, Timer)>,
+        waits: Vec<(Duration, Alarm)>,
     }
 
     impl Trial {
@@ -452,7 +468,7 @@ mod tests {
             let mut done = Vec::new();
             for effect in effects {
                 match effect {
-                    Effect::Wait { timer, after } => self.waits.push((self.now + after, timer)),
+                    Effect::Wait { alarm, after } => self.waits.push((self.now + after, alarm)),
                     Effect::Note(_) => {}
                     effect => {
                         if matches!(effect, Effect::Kill) && !self.cannot_be_killed {
@@ -494,10 +510,10 @@ mod tests {
                     self.now = until;
                     return done;
                 };
-                let (at, timer) = self.waits.remove(next);
+                let (at, alarm) = self.waits.remove(next);
                 self.now = at;
                 done.extend(self.on(Event::Time {
-                    timer,
+                    alarm,
                     host: self.host,
                     is_busy: self.is_busy,
                 }));
@@ -836,6 +852,46 @@ mod tests {
     }
 
     #[test]
+    fn a_second_agreement_to_update_holds_as_long_as_the_first() {
+        let mut trial = Trial::new();
+        trial.on(Event::AgreesToUpdate);
+        trial.pass(40);
+        trial.on(Event::AgreesToUpdate);
+        trial.pass(59);
+        assert_eq!(trial.quit(&works()).0, Reply::Later);
+
+        let mut trial = Trial::new();
+        trial.on(Event::AgreesToUpdate);
+        trial.pass(40);
+        trial.on(Event::AgreesToUpdate);
+        trial.pass(60);
+        assert!(matches!(trial.quit(&works()).0, Reply::Ask(_)));
+    }
+
+    #[test]
+    fn a_new_connection_has_its_own_ten_seconds() {
+        let mut trial = Trial::shared();
+        trial.quit(&Work::default());
+        trial.pass(5);
+        assert_eq!(trial.on(Event::Welcomed), ["Leave"]);
+        assert_eq!(trial.pass(9), NOTHING);
+        assert_eq!(trial.pass(1), ["Ask Parting"]);
+        assert_eq!(trial.pass(100), NOTHING, "it is open");
+    }
+
+    #[test]
+    fn the_user_is_not_asked_about_the_host_while_they_are_asked() {
+        let mut trial = Trial::shared();
+        trial.quit(&Work::default());
+        assert_eq!(trial.pass(10), ["Ask Parting"]);
+        assert_eq!(trial.on(Event::Welcomed), ["Leave"]);
+        assert_eq!(trial.pass(10), NOTHING);
+        trial.on(Event::Answered(About::Parting, Answer::Cancel));
+        assert_eq!(trial.pass(9), NOTHING);
+        assert_eq!(trial.pass(1), ["Ask Parting"]);
+    }
+
+    #[test]
     fn a_host_that_is_stopped_elsewhere_takes_the_app_with_it() {
         let mut trial = Trial::new();
         assert_eq!(trial.on(Event::Stopped), ["Bye"]);
@@ -847,7 +903,7 @@ mod tests {
 
         let mut trial = Trial::new();
         trial.on(Event::Stopped);
-        assert_eq!(trial.pass(60)[..2], ["Kill", "Terminate"]);
+        assert_eq!(trial.pass(60), ["Kill", "Terminate"]);
     }
 
     #[test]

@@ -47,6 +47,10 @@ impl<T: Copy + Eq + Hash> Alarms<T> {
     pub(crate) fn drop_wait(&mut self, timer: T) {
         self.current.remove(&timer);
     }
+
+    pub(crate) fn clear(&mut self) {
+        self.current.clear();
+    }
 }
 
 #[cfg(test)]
