@@ -15,8 +15,8 @@ use redshift_core::timeline::ToolKind;
 use super::*;
 use crate::health::tests::program;
 use crate::{
-    Answer, Answered, Approval, Connection, Effort, Image, Onward, Output, Reply, Role, Scope,
-    TurnEnd,
+    Answer, Answered, Approval, Connection, Context, Effort, Image, Onward, Output, Reply, Role,
+    Scope, TurnEnd,
 };
 
 fn host() -> Host {
@@ -1181,4 +1181,70 @@ fn it_offers_its_models_with_their_efforts() {
     assert_eq!(names(Some("a")), ["Low", "High"]);
     assert_eq!(names(Some("b")), ["Medium"]);
     assert_eq!(names(None), ["Low", "High"], "those of the default model");
+}
+
+/// `ThreadTokenUsageUpdatedNotification`
+fn usage(thread: &str, used: u64, window: &Value) -> Value {
+    json!({ "method": "thread/tokenUsage/updated", "params": {
+        "threadId": thread, "turnId": "u1", "tokenUsage": {
+            "last": { "totalTokens": used }, "total": { "totalTokens": 90_000 },
+            "modelContextWindow": window,
+        },
+    } })
+}
+
+fn full(used: u64) -> Event {
+    Event::Context(Context {
+        used,
+        limit: 1000,
+        compacts_at: None,
+    })
+}
+
+#[test]
+fn it_tells_how_full_the_conversation_is() {
+    let mut talk = working(Mode::Ask);
+    let mut told = |message: &Value| hear(&mut talk, message).events;
+    assert_eq!(told(&usage("t", 300, &json!(1000))), [full(300)]);
+    assert_eq!(told(&usage("t", 300, &Value::Null)), []);
+    assert_eq!(told(&usage("other", 300, &json!(1000))), [], "a subagent");
+}
+
+#[test]
+fn a_summary_is_told_before_what_it_leaves() {
+    let mut talk = working(Mode::Ask);
+    let mut told = |message: &Value| hear(&mut talk, message).events;
+    let window = json!(1000);
+    let compaction = |id: &str| json!({ "type": "contextCompaction", "id": id });
+    told(&usage("t", 900, &window));
+    assert_eq!(told(&item("started", "t", &compaction("c1"))), []);
+    assert_eq!(told(&usage("t", 100, &window)), [full(100)]);
+    let done = told(&item("completed", "t", &compaction("c1")));
+    assert_eq!(done, [Event::Compacted, full(100)]);
+
+    told(&item("started", "t", &compaction("c2")));
+    let done = told(&item("completed", "t", &compaction("c2")));
+    assert_eq!(done, [Event::Compacted], "what was before does not hold");
+    let other = told(&item("completed", "other", &compaction("c3")));
+    assert_eq!(other, [], "a subagent");
+}
+
+#[test]
+fn another_model_holds_for_the_turn() {
+    let mut talk = working(Mode::Ask);
+    // `ModelReroutedNotification`
+    let rerouted = |thread: &str| {
+        json!({ "method": "model/rerouted", "params": {
+            "threadId": thread, "turnId": "u1", "fromModel": "gpt-6.1-sol", "toModel": "other",
+            "reason": "highRiskCyberActivity",
+        } })
+    };
+    assert_eq!(hear(&mut talk, &rerouted("child")).events, []);
+    let using = |model: &str| Event::Using(model.into());
+    assert_eq!(hear(&mut talk, &rerouted("t")).events, [using("other")]);
+    assert_eq!(hear(&mut talk, &rerouted("t")).events, [], "told once");
+    let mut expected = vec![using("gpt-6.1-sol")];
+    expected.extend(ended(TurnEnd::Done, Some("u1")));
+    let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+    assert_eq!(output.events, expected);
 }

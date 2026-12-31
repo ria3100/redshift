@@ -2655,8 +2655,10 @@ impl State {
                     self.settle_request(session);
                 }
             }
-            // Taken already.
-            Event::Text(_)
+            // Taken already, or not shown.
+            Event::Context(_)
+            | Event::Compacted
+            | Event::Text(_)
             | Event::TextEnd
             | Event::ToolStarted { .. }
             | Event::ToolFinished { .. }

@@ -397,6 +397,28 @@ pub enum Trouble {
     AutoWithBot,
 }
 
+/// How full the conversation is. It holds until the next one or [`Event::Compacted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Context {
+    /// In tokens, as the others.
+    pub used: u64,
+    pub limit: u64,
+    /// The agent summarizes the conversation by itself from here on, if it tells that.
+    pub compacts_at: Option<u64>,
+}
+
+impl Context {
+    /// `None` if one of them is not known, for which agents also say 0.
+    pub(crate) fn of(used: Option<u64>, limit: Option<u64>) -> Option<Self> {
+        let known = |count: &u64| *count > 0;
+        Some(Self {
+            used: used.filter(known)?,
+            limit: limit.filter(known)?,
+            compacts_at: None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The agent has the conversation; from now on it is resumed.
@@ -410,6 +432,9 @@ pub enum Event {
     Efforts(Vec<Effort>),
     /// The model it works with, which is its default if none was chosen.
     Using(String),
+    Context(Context),
+    /// The agent put a summary in the place of what was said before.
+    Compacted,
     /// How much of its allowance is used.
     Usage(Usage),
     /// The agent's name for the conversation.

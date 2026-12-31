@@ -23,8 +23,8 @@ use crate::form::{Field, filled, form};
 use crate::health::{capitalized, numbers};
 use crate::places::Places;
 use crate::{
-    Answer, Approval, Choice, Connection, Effort, Event, Host, Image, Inquiry, Launch, Model,
-    Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
+    Answer, Approval, Choice, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch,
+    Model, Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
 };
 
 const METHOD_NOT_FOUND: i32 = -32601;
@@ -121,6 +121,12 @@ pub(super) struct Talk {
     waiting: HashMap<String, (Value, Waiting)>,
     /// What was told of the items of the turn, also of subagents.
     items: HashMap<String, Value>,
+    /// The model of the conversation.
+    model: Option<String>,
+    /// Another one that the turn went to.
+    rerouted: Option<String>,
+    /// As last told, without what was before the last summary.
+    context: Option<Context>,
     /// Edits in the session's folder are allowed for the session.
     edits: bool,
 }
@@ -153,6 +159,9 @@ impl Talk {
             speaking: None,
             waiting: HashMap::new(),
             items: HashMap::new(),
+            model: None,
+            rerouted: None,
+            context: None,
             edits: false,
         }
     }
@@ -334,9 +343,8 @@ impl Talk {
                 conversation: self.thread.clone(),
             });
         }
-        if let Some(model) = result["model"].as_str() {
-            output.events.push(Event::Using(model.to_owned()));
-        }
+        self.model = result["model"].as_str().map(str::to_owned);
+        output.events.extend(self.model.clone().map(Event::Using));
         self.go_on(output);
     }
 
@@ -452,6 +460,9 @@ impl Talk {
         self.items.clear();
         self.stopping = false;
         self.turn = None;
+        if self.rerouted.take().is_some() {
+            output.events.extend(self.model.clone().map(Event::Using));
+        }
         let last = last.map(str::to_owned);
         self.ended.clone_from(&last);
         output
@@ -505,6 +516,19 @@ impl Talk {
                     self.say(id, text, output);
                 }
             }
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                let used = usage["last"]["totalTokens"].as_u64();
+                self.context = Context::of(used, usage["modelContextWindow"].as_u64());
+                output.events.extend(self.context.map(Event::Context));
+            }
+            "model/rerouted" => {
+                let model = params["toModel"].as_str().map(str::to_owned);
+                if model.is_some() && self.rerouted != model {
+                    self.rerouted.clone_from(&model);
+                    output.events.extend(model.map(Event::Using));
+                }
+            }
             "thread/name/updated" => {
                 if let Some(title) = params["threadName"].as_str() {
                     output.events.push(Event::Titled(title.to_owned()));
@@ -544,6 +568,17 @@ impl Talk {
             return;
         }
         let is_new = self.items.insert(id.to_owned(), value.clone()).is_none();
+        if item.kind() == "contextCompaction" {
+            if is_own && is_new {
+                self.context = None;
+            }
+            if is_own && is_over {
+                output.events.push(Event::Compacted);
+                // This was told before the summary is said to be done.
+                output.events.extend(self.context.map(Event::Context));
+            }
+            return;
+        }
         let Some(Shown { name, kind, detail }) = item.call().filter(|_| is_own) else {
             return;
         };

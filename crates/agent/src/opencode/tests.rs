@@ -17,12 +17,13 @@ use super::rules::rules;
 use super::*;
 use crate::health::tests::program;
 use crate::{
-    Answer, Answered, Approval, Connection, Effort, Image, Onward, Output, Reply, Role, Scope,
-    TurnEnd,
+    Answer, Answered, Approval, Connection, Context, Effort, Image, Onward, Output, Reply, Role,
+    Scope, TurnEnd,
 };
 
 const OWN: &str = "ses_1";
 const CHILD: &str = "ses_2";
+const LIMITS: &str = "/api/model?location%5Bdirectory%5D=%2Fw";
 
 fn host() -> Host {
     Host {
@@ -160,6 +161,7 @@ fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
                 json!({ "data": model("acme", "small", &[]) })
             }
             _ if path.ends_with("/prompt") => continue,
+            _ if path.starts_with("/api/model?") => json!({ "data": [] }),
             _ if method == "PATCH" || path.ends_with("/model") => Value::Null,
             _ => session(&permissions),
         };
@@ -383,7 +385,7 @@ fn each_conversation_gets_the_rules_of_its_agent() {
 fn a_new_conversation_gets_its_rules_and_model() {
     let mut talk = Talk::new(&launch(Mode::Ask), &host());
     let (all, events) = open(&mut talk);
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 4);
     assert_eq!(all[0]["path"], "/api/info");
     assert_eq!(all[1]["path"], "/api/agent?location%5Bdirectory%5D=%2Fw");
     assert_eq!(all[2]["path"], "/api/session");
@@ -394,6 +396,7 @@ fn a_new_conversation_gets_its_rules_and_model() {
             "model": { "providerID": "acme", "id": "big/one", "variant": "high" },
         })
     );
+    assert_eq!(all[3]["path"], LIMITS);
     let conversation = Some(OWN.to_owned());
     let using = Event::Using("acme/big/one".into());
     assert_eq!(events, [Event::Ready { conversation }, using]);
@@ -411,7 +414,7 @@ fn an_effort_alone_goes_with_the_default_model() {
     assert_eq!(all[3]["body"]["model"], model);
     launch.effort = None;
     let (all, _) = open(&mut Talk::new(&launch, &host()));
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 4);
     assert!(all[2]["body"]["model"].is_null());
 }
 
@@ -429,6 +432,7 @@ fn a_conversation_goes_on_with_the_rules_of_now() {
             ["PATCH", "/api/session/ses_1"],
             ["POST", "/api/session/ses_1/model"],
             ["GET", "/api/session/ses_1"],
+            ["GET", LIMITS],
         ])
     );
     assert_eq!(all[2]["body"]["permissions"], given(Mode::AcceptEdits));
@@ -542,13 +546,26 @@ fn a_subagent_that_keeps_looser_rules_ends_the_conversation() {
 }
 
 #[test]
+fn a_changed_mode_is_not_told_to_a_conversation_that_is_over() {
+    let mut talk = working(Mode::Ask);
+    let output = talk.set_mode(Mode::Full).unwrap();
+    let output = reply(&mut talk, &sent(&output)[0], 500, &error("UnknownError"));
+    assert!(matches!(output.events[..], [Event::Broken(_)]));
+    assert_eq!(talk.set_mode(Mode::Ask), Some(Output::default()));
+}
+
+#[test]
 fn the_mode_can_change_while_the_conversation_opens() {
     let mut talk = Talk::new(&launch(Mode::Full), &host());
     let create = greeted(&mut talk);
     talk.prompt(None, "Go", &[]);
     assert_eq!(talk.set_mode(Mode::Ask).unwrap().send, [""; 0]);
     let output = reply(&mut talk, &create, 200, &session(&given(Mode::Full)));
-    let steps = ["PATCH /api/session/ses_1", "POST /api/session/ses_1/prompt"];
+    let steps = [
+        "PATCH /api/session/ses_1",
+        "POST /api/session/ses_1/prompt",
+        &format!("GET {LIMITS}"),
+    ];
     assert_eq!(asked(&output), steps, "the stricter rules come first");
     assert_eq!(sent(&output)[0]["body"]["permissions"], given(Mode::Ask));
 }
@@ -1272,4 +1289,87 @@ fn it_offers_its_models_with_their_efforts() {
         assert_eq!(names(efforts(None)), ["Low", "High"], "the default one");
         assert_eq!(efforts(Some("other/a")), []);
     }
+}
+
+/// Tells that the models changed and answers what is asked then.
+fn limited(talk: &mut Talk, limit: &Value) -> Vec<Event> {
+    let output = event(talk, "model.updated", &json!({}));
+    assert_eq!(asked(&output), [format!("GET {LIMITS}")]);
+    let mut model = model("acme", "big/one", &[]);
+    model["limit"] = limit.clone();
+    let list = json!({ "data": [model] });
+    reply(talk, &sent(&output)[0], 200, &list).events
+}
+
+fn step(input: u64) -> Value {
+    json!({ "tokens": {
+        "input": input, "output": 20, "reasoning": 3, "cache": { "read": 100, "write": 7 },
+    } })
+}
+
+fn full(used: u64, limit: u64) -> Event {
+    Event::Context(Context {
+        used,
+        limit,
+        compacts_at: None,
+    })
+}
+
+#[test]
+fn it_tells_how_full_the_conversation_is() {
+    let mut talk = working(Mode::Ask);
+    let limit = json!({ "context": 1000, "output": 100 });
+    let early = own(&mut talk, "step.ended", &step(70)).events;
+    assert_eq!(early, [], "the limit is not known yet");
+    assert_eq!(limited(&mut talk, &limit), [full(200, 1000)]);
+    assert_eq!(limited(&mut talk, &limit), [], "told once");
+    let events = own(&mut talk, "step.ended", &step(170)).events;
+    assert_eq!(events, [full(300, 1000)]);
+    let nothing = json!({ "tokens": { "input": 0, "output": 0, "reasoning": 0 } });
+    assert_eq!(own(&mut talk, "step.failed", &nothing).events, []);
+    assert_eq!(of(&mut talk, CHILD, "step.ended", &step(1)).events, []);
+
+    assert_eq!(own(&mut talk, "compaction.failed", &step(1)).events, []);
+    assert_eq!(
+        of(&mut talk, CHILD, "compaction.ended", &step(1)).events,
+        []
+    );
+    let events = own(&mut talk, "compaction.ended", &step(1)).events;
+    assert_eq!(events, [Event::Compacted]);
+    assert_eq!(limited(&mut talk, &limit), [], "what was before is gone");
+    let events = own(&mut talk, "step.ended", &step(170)).events;
+    assert_eq!(events, [full(300, 1000)], "the same as before the summary");
+}
+
+#[test]
+fn the_smaller_limit_counts() {
+    for (limit, expected) in [
+        (json!({ "context": 1000, "input": 800 }), Some(800)),
+        (json!({ "context": 1000, "input": 2000 }), Some(1000)),
+        (json!({ "context": 1000, "input": 0 }), Some(1000)),
+        (json!({ "context": 0, "input": 800 }), Some(800)),
+        (json!({ "context": 0 }), None),
+        (Value::Null, None),
+    ] {
+        let mut talk = working(Mode::Ask);
+        limited(&mut talk, &limit);
+        let events = own(&mut talk, "step.ended", &step(70)).events;
+        let expected: Vec<_> = expected.map(|limit| full(200, limit)).into_iter().collect();
+        assert_eq!(events, expected, "{limit}");
+    }
+}
+
+#[test]
+fn without_the_limits_the_conversation_goes_on() {
+    let mut talk = working(Mode::Ask);
+    let output = event(&mut talk, "model.updated", &json!({}));
+    assert!(talk.awaits().is_none(), "nothing waits for them");
+    let output = reply(&mut talk, &sent(&output)[0], 500, &error("UnknownError"));
+    assert_eq!(output, Output::default());
+    assert_eq!(own(&mut talk, "step.ended", &step(70)).events, []);
+    let output = own(&mut talk, "execution.succeeded", &json!({}));
+    let [Event::Spent(Some(_)), Event::TurnEnded { how, .. }] = &output.events[..] else {
+        panic!("{output:?}");
+    };
+    assert_eq!(*how, TurnEnd::Done);
 }

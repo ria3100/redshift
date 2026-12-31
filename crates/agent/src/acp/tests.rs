@@ -993,3 +993,28 @@ fn questions_come_as_a_form() {
     assert_eq!(sent[0]["result"]["action"], "cancel");
     assert_eq!(sent[1]["method"], "session/cancel");
 }
+
+#[test]
+fn it_tells_how_full_the_conversation_is() {
+    let usage = |used: u64, size: u64| {
+        update(&json!({ "sessionUpdate": "usage_update", "used": used, "size": size }))
+    };
+    let full = |used| {
+        [Event::Context(Context {
+            used,
+            limit: 1000,
+            compacts_at: None,
+        })]
+    };
+    // One that goes on tells it before it is open.
+    let mut acp = Acp::talk(&Antigravity, &launch(Mode::Ask), &host("/w"));
+    acp.start();
+    assert_eq!(hear(&mut acp, &usage(300, 1000)).events, full(300));
+
+    let mut acp = opened(&launch(Mode::Ask), "/w");
+    assert_eq!(hear(&mut acp, &usage(0, 1000)).events, [], "not known yet");
+    assert_eq!(hear(&mut acp, &usage(300, 0)).events, []);
+    assert_eq!(hear(&mut acp, &usage(900, 1000)).events, full(900));
+    let less = hear(&mut acp, &usage(200, 1000)).events;
+    assert_eq!(less, full(200), "a summary is not guessed from it");
+}

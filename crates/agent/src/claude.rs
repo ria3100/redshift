@@ -37,9 +37,9 @@ use crate::health::version;
 use crate::mcp::{self, Served, Server};
 use crate::quota;
 use crate::{
-    Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Edits,
-    Effort, Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Offers, Onward, Output,
-    Program, Question, Reply, Role, Scope, Standing, Start, Trouble, TurnEnd,
+    Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Context,
+    Denial, Edits, Effort, Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Offers,
+    Onward, Output, Program, Question, Reply, Role, Scope, Standing, Start, Trouble, TurnEnd,
 };
 
 /// Comes before the ID.
@@ -414,6 +414,10 @@ struct Claude {
     /// The requests that the calls of them came in.
     calls: HashMap<String, String>,
     count: Count,
+    /// The model that was last told.
+    using: Option<String>,
+    /// The request for how full the conversation is that has no answer yet.
+    measuring: Option<String>,
     /// It asks before edits.
     asks_to_edit: bool,
     edits: Edits,
@@ -551,6 +555,37 @@ impl Claude {
         output
             .events
             .extend([spent, Event::TurnEnded { how, last }]);
+        self.measure(output);
+    }
+
+    /// Asks how full the conversation is. Nothing waits for the answer, and versions that do not know
+    /// the request answer with an error. Before the first turn of a process the limit in the answer
+    /// may be another one, also in a conversation that goes on (seen with 2.1.358).
+    fn measure(&mut self, output: &mut Output) {
+        // Without the detail it counts by asking the server.
+        let question = json!({ "subtype": "get_context_usage", "detail": "summary" });
+        output.send.push(self.request(&question));
+        self.measuring = Some(self.last_request());
+    }
+
+    fn measured(&mut self, response: &Value, output: &mut Output) {
+        let id = response["request_id"].as_str();
+        if id.is_none() || id != self.measuring.as_deref() {
+            return;
+        }
+        self.measuring = None;
+        output
+            .events
+            .extend(context(&response["response"]).map(Event::Context));
+    }
+
+    fn uses(&mut self, model: &Value, output: &mut Output) {
+        if let Some(model) = model.as_str()
+            && self.using.as_deref() != Some(model)
+        {
+            self.using = Some(model.to_owned());
+            output.events.push(Event::Using(model.to_owned()));
+        }
     }
 
     fn begin_turn(&mut self, output: &mut Output) {
@@ -851,7 +886,20 @@ impl Connection for Claude {
                 if !std::mem::replace(&mut self.ready, true) {
                     output.events.push(Event::Ready { conversation: None });
                 }
+                self.uses(&message["model"], &mut output);
                 self.background.turn_began();
+            }
+            // One that is local holds for a side request only.
+            "system"
+                if message["subtype"] == "model_refusal_fallback"
+                    && message["scope"] != "local" =>
+            {
+                self.uses(&message["fallback_model"], &mut output);
+            }
+            "system" if message["subtype"] == "compact_boundary" => {
+                // An answer that is still to come may be about the time before.
+                self.measuring = None;
+                output.events.push(Event::Compacted);
             }
             "system" if message["subtype"] == "background_tasks_changed" => {
                 self.background.listed(&message["tasks"]);
@@ -864,6 +912,7 @@ impl Connection for Claude {
             }
             "control_response" => {
                 self.count.answered(&message["response"]);
+                self.measured(&message["response"], &mut output);
                 let response = &message["response"]["response"];
                 output.events.extend(commands(&response["commands"]));
             }
@@ -967,6 +1016,17 @@ fn efforts(said: &str) -> Option<Offers> {
     // Nothing is offered for one that is not in the list.
     offers.set_efforts(None, used.map_or_else(Vec::new, of));
     Some(offers)
+}
+
+/// From the answer to `get_context_usage`. The limit is the one that Claude Code works with, which
+/// can be less than the model's and change on the way.
+fn context(told: &Value) -> Option<Context> {
+    let context = Context::of(told["totalTokens"].as_u64(), told["maxTokens"].as_u64())?;
+    let by_itself = told["isAutoCompactEnabled"] == true;
+    Some(Context {
+        compacts_at: told["autoCompactThreshold"].as_u64().filter(|_| by_itself),
+        ..context
+    })
 }
 
 fn commands(list: &Value) -> Option<Event> {
@@ -2167,5 +2227,120 @@ mod tests {
         let output = Claude::default().handle(line);
         assert!(output.events.is_empty(), "nothing to show");
         assert!(output.send[0].contains(r#""subtype":"error""#), "refused");
+    }
+
+    /// The answer to the last request, which has to be about how full the conversation is.
+    fn measured(claude: &mut Claude, asked: &Output, answer: &Value) -> Output {
+        let [question] = &asked.send[..] else {
+            panic!("{asked:?}");
+        };
+        let question: Value = serde_json::from_str(question).unwrap();
+        let request = json!({ "subtype": "get_context_usage", "detail": "summary" });
+        assert_eq!(question["request"], request);
+        let mut response = answer.clone();
+        response["request_id"] = question["request_id"].clone();
+        let answer = json!({ "type": "control_response", "response": response });
+        claude.handle(&answer.to_string())
+    }
+
+    fn fullness(used: u64) -> Value {
+        json!({ "subtype": "success", "response": {
+            "totalTokens": used, "maxTokens": 1000, "autoCompactThreshold": 900,
+            "isAutoCompactEnabled": true, "model": "claude-haiku-5-5",
+        } })
+    }
+
+    #[test]
+    fn after_each_turn_it_is_asked_once_how_full_the_conversation_is() {
+        let full = |compacts_at| {
+            [Event::Context(Context {
+                used: 300,
+                limit: 1000,
+                compacts_at,
+            })]
+        };
+        let done = result(None, 1).to_string();
+        let mut claude = asked();
+        let output = claude.handle(&done);
+        let answered = measured(&mut claude, &output, &fullness(300));
+        assert_eq!(answered.events, full(Some(900)));
+        assert_eq!(answered.send, [""; 0]);
+        let again = measured(&mut claude, &output, &fullness(300));
+        assert_eq!(again, Output::default(), "it has its answer");
+
+        let mut by_hand = fullness(300);
+        by_hand["response"]["isAutoCompactEnabled"] = json!(false);
+        let mut claude = asked();
+        let output = claude.handle(&done);
+        assert_eq!(
+            measured(&mut claude, &output, &by_hand).events,
+            full(None),
+            "it does not summarize by itself"
+        );
+    }
+
+    #[test]
+    fn without_an_answer_the_conversation_goes_on() {
+        let done = result(None, 1).to_string();
+        let unknown = json!({
+            "subtype": "error",
+            "error": "Unsupported control request subtype: get_context_usage",
+        });
+        let odd = json!({ "subtype": "success", "response": { "totalTokens": "300" } });
+        for answer in [Some(unknown), Some(odd), None] {
+            let mut claude = asked();
+            let output = claude.handle(&done);
+            if let Some(answer) = &answer {
+                let answered = measured(&mut claude, &output, answer);
+                assert_eq!(answered, Output::default(), "{answer}");
+            }
+            assert_eq!(claude.onward(), Onward::Nothing);
+            assert_eq!(claude.awaits(), None);
+            claude.prompt(None, "b", &[]);
+            assert_eq!(hear(&mut claude, &began()), [Event::TurnStarted]);
+            assert_eq!(hear(&mut claude, &[result(None, 1)]), [DONE]);
+        }
+    }
+
+    #[test]
+    fn a_summary_is_told_and_what_was_before_does_not_hold() {
+        let boundary = json!({
+            "type": "system", "subtype": "compact_boundary",
+            "compact_metadata": { "trigger": "auto", "pre_tokens": 900, "post_tokens": 100 },
+        });
+        let mut claude = asked();
+        let output = claude.handle(&result(None, 1).to_string());
+        claude.prompt(None, "b", &[]);
+        hear(&mut claude, &began());
+        assert_eq!(hear(&mut claude, &[boundary]), [Event::Compacted]);
+        let late = measured(&mut claude, &output, &fullness(900));
+        assert_eq!(late, Output::default());
+        let failed = json!({
+            "type": "system", "subtype": "status", "status": null, "compact_result": "failed",
+        });
+        assert_eq!(hear(&mut claude, &[failed]), []);
+    }
+
+    #[test]
+    fn the_model_is_told_when_it_changes() {
+        let init = json!({ "type": "system", "subtype": "init", "model": "claude-opus-5-6" });
+        let fallback = |scope: &str| {
+            json!({
+                "type": "system", "subtype": "model_refusal_fallback", "scope": scope,
+                "original_model": "claude-opus-5-6", "fallback_model": "claude-opus-4-8",
+            })
+        };
+        let using = |model: &str| Event::Using(model.into());
+        let mut claude = Claude {
+            ready: true,
+            ..Claude::default()
+        };
+        let first = hear(&mut claude, slice::from_ref(&init));
+        assert_eq!(first, [using("claude-opus-5-6")]);
+        assert_eq!(hear(&mut claude, slice::from_ref(&init)), [], "told once");
+        assert_eq!(hear(&mut claude, &[fallback("local")]), []);
+        let other = hear(&mut claude, &[fallback("session")]);
+        assert_eq!(other, [using("claude-opus-4-8")]);
+        assert_eq!(hear(&mut claude, &[init]), [using("claude-opus-5-6")]);
     }
 }

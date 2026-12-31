@@ -27,8 +27,8 @@ use crate::form::{Field, filled, form};
 use crate::mcp::{RELAY_ARGUMENT, Served, Server};
 use crate::places::{Places, Verdict};
 use crate::{
-    Answer, Approval, Command, Connection, Effort, Event, Host, Image, Inquiry, Launch, Model,
-    Output, Reply, Role, Scope, Trouble, TurnEnd,
+    Answer, Approval, Command, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch,
+    Model, Output, Reply, Role, Scope, Trouble, TurnEnd,
 };
 
 const PROTOCOL: u64 = 1;
@@ -551,6 +551,11 @@ impl Acp {
                     id.clone_into(&mut mode.current);
                 }
                 self.watch_mode(output);
+            }
+            // A summary is not told, it only shows in that this is less than before.
+            "usage_update" => {
+                let context = Context::of(update["used"].as_u64(), update["size"].as_u64());
+                output.events.extend(context.map(Event::Context));
             }
             // Before that they are of earlier turns.
             _ if self.stage != Stage::Open => {}

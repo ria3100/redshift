@@ -28,8 +28,8 @@ use crate::form::{Field, filled};
 use crate::health::{capitalized, numbers};
 use crate::places::Places;
 use crate::{
-    Answer, Approval, Connection, Effort, Event, Host, Image, Inquiry, Launch, Model, Onward,
-    Output, Reply, Scope, Trouble, TurnEnd,
+    Answer, Approval, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch, Model,
+    Onward, Output, Reply, Scope, Trouble, TurnEnd,
 };
 
 const NOT_FOUND: u64 = 404;
@@ -79,6 +79,8 @@ enum Stage {
 enum Sent {
     Hello,
     Models,
+    /// The models too, for how much each can take.
+    Limits,
     /// The names of the providers of these models.
     Providers(Vec<Value>),
     /// The model that is used if none is chosen, to go with these or to think as was chosen.
@@ -169,6 +171,12 @@ pub(super) struct Talk {
     failure: Option<String>,
     using: Option<String>,
     spent: Option<Tokens>,
+    /// How much each model can take, by its name here.
+    limits: HashMap<String, u64>,
+    /// How much of that the conversation took with the last answer.
+    used: Option<u64>,
+    /// As last told.
+    context: Option<Context>,
     waiting: HashMap<String, Waiting>,
     /// Calls that are not over, by their conversation and ID.
     calls: HashMap<(String, String), Call>,
@@ -215,6 +223,9 @@ impl Talk {
             failure: None,
             using: None,
             spent: None,
+            limits: HashMap::new(),
+            used: None,
+            context: None,
             waiting: HashMap::new(),
             calls: HashMap::new(),
             moves: false,
@@ -255,6 +266,7 @@ impl Talk {
         self.sent.clear();
         self.held.clear();
         self.queued.clear();
+        self.given.clear();
     }
 
     fn answered(&mut self, id: u64, result: Result<Value, Refusal>, output: &mut Output) {
@@ -271,6 +283,10 @@ impl Talk {
         match sent {
             Sent::Hello => self.greeted(&told, output),
             Sent::Models => self.listed(&told, output),
+            Sent::Limits => {
+                self.limits = limits(&told["data"]);
+                self.tell_context(output);
+            }
             Sent::Providers(models) => {
                 let models = models
                     .iter()
@@ -304,7 +320,7 @@ impl Talk {
     fn refused(&mut self, sent: Sent, refusal: Refusal, output: &mut Output) {
         let Refusal { status, message } = refusal;
         match sent {
-            Sent::Other => {}
+            Sent::Limits | Sent::Other => {}
             // A subagent that is gone does nothing any more.
             Sent::Rules(session) if status == NOT_FOUND && self.others.contains_key(&session) => {}
             Sent::Rules(_) | Sent::Prompt if status == NOT_FOUND => {
@@ -512,6 +528,22 @@ impl Talk {
         self.uses(&told["model"], output);
         self.has_rules(session, told, output);
         self.go_on(output);
+        self.ask_for_limits(output);
+    }
+
+    /// The conversation does not tell them. Nothing waits for the answer.
+    fn ask_for_limits(&mut self, output: &mut Output) {
+        let path = self.in_folder("/api/model");
+        self.get(Sent::Limits, &path, output);
+    }
+
+    fn tell_context(&mut self, output: &mut Output) {
+        let limit = self.using.as_ref().and_then(|model| self.limits.get(model));
+        let context = Context::of(self.used, limit.copied());
+        if context.is_some() && self.context != context {
+            self.context = context;
+            output.events.extend(context.map(Event::Context));
+        }
     }
 
     /// `told` has the agent and the rules of a conversation, as far as they are known.
@@ -662,6 +694,8 @@ impl Talk {
         }
         match kind {
             "agent.updated" => return self.ask_for_agents(false, output),
+            // Also some time after the server has started.
+            "model.updated" if self.stage == Stage::Open => return self.ask_for_limits(output),
             "permission.asked" => return self.asked(data, output),
             "form.created" => return self.form(&data["form"], output),
             "permission.replied" => return self.withdraw(&data["requestID"], output),
@@ -673,10 +707,24 @@ impl Talk {
         };
         let is_own = self.session.as_deref() == Some(session);
         match kind {
-            "session.step.ended"
-            | "session.step.failed"
-            | "session.compaction.ended"
-            | "session.compaction.failed" => self.spend(&data["tokens"]),
+            "session.step.ended" | "session.step.failed" => {
+                let tokens = tokens(&data["tokens"]);
+                self.spend(tokens);
+                // The next request has all of these. One that failed early has none.
+                let took = tokens.map(|tokens| tokens.fresh() + tokens.cache_read);
+                let took = took.filter(|took| *took > 0);
+                if is_own && took.is_some() {
+                    self.used = took;
+                    self.tell_context(output);
+                }
+            }
+            "session.compaction.ended" | "session.compaction.failed" => {
+                self.spend(tokens(&data["tokens"]));
+                if is_own && kind == "session.compaction.ended" {
+                    (self.used, self.context) = (None, None);
+                    output.events.push(Event::Compacted);
+                }
+            }
             _ if kind.starts_with("session.tool.") => {
                 self.call(kind, session, is_own, data, output);
             }
@@ -734,17 +782,10 @@ impl Talk {
         output.events.push(Event::Text(text.to_owned()));
     }
 
-    /// Each token is in one of the counts.
-    fn spend(&mut self, told: &Value) {
-        if !told.is_object() {
-            return;
+    fn spend(&mut self, tokens: Option<Tokens>) {
+        if let Some(tokens) = tokens {
+            self.spent = Some(self.spent.unwrap_or_default() + tokens);
         }
-        let count = |value: &Value| value.as_u64().unwrap_or_default();
-        let spent = self.spent.get_or_insert_default();
-        spent.input += count(&told["input"]);
-        spent.cache_written += count(&told["cache"]["write"]);
-        spent.cache_read += count(&told["cache"]["read"]);
-        spent.output += count(&told["output"]) + count(&told["reasoning"]);
     }
 
     fn call(&mut self, kind: &str, session: &str, is_own: bool, data: &Value, output: &mut Output) {
@@ -1134,6 +1175,29 @@ impl Connection for Talk {
         }
         output
     }
+}
+
+/// Each token is in one of the counts.
+fn tokens(told: &Value) -> Option<Tokens> {
+    let count = |value: &Value| value.as_u64().unwrap_or_default();
+    told.is_object().then(|| Tokens {
+        input: count(&told["input"]),
+        cache_written: count(&told["cache"]["write"]),
+        cache_read: count(&told["cache"]["read"]),
+        output: count(&told["output"]) + count(&told["reasoning"]),
+    })
+}
+
+/// Of a list of models. The window also holds the answer, so the limit for what goes in counts if
+/// that is less. One that is not known is missing or 0.
+fn limits(told: &Value) -> HashMap<String, u64> {
+    let models = told.as_array().into_iter().flatten().filter_map(|model| {
+        let limits = [&model["limit"]["input"], &model["limit"]["context"]];
+        let known = limits.into_iter().filter_map(Value::as_u64);
+        let least = known.filter(|limit| *limit > 0).min()?;
+        Some((reference(model)?, least))
+    });
+    models.collect()
 }
 
 /// The IDs and rules of a list of `Agent.Info`.
