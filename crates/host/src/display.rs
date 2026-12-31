@@ -191,8 +191,7 @@ impl Display {
         self.terminal.write(bytes)
     }
 
-    /// Returns what programs are told about that. The size that it has then goes to every screen, also
-    /// if it stayed as it was or cannot be had: the one that asked waits for it.
+    /// Returns what programs are told about that. If it cannot be had, all stays as it was.
     pub(crate) fn fit(&mut self, fit: &Fit) -> Vec<u8> {
         let mut answer = Vec::new();
         if self.size() != (fit.size, fit.cell) {
@@ -200,12 +199,12 @@ impl Display {
                 Ok(told) => {
                     answer = told;
                     (self.size, self.cell) = (fit.size, fit.cell);
+                    for watcher in &mut self.watchers {
+                        watcher.tell_size(self.size, self.cell);
+                    }
                 }
                 Err(error) => eprintln!("redshift: a terminal did not take its size: {error}"),
             }
-        }
-        for watcher in &mut self.watchers {
-            watcher.tell_size(self.size, self.cell);
         }
         match self.terminal.set_colors(&fit.colors) {
             Ok(told) => answer.extend(told),
@@ -546,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn the_size_comes_back_even_if_it_is_the_same() {
+    fn only_a_size_that_is_new_is_told_and_all_hear_of_it() {
         let now = Instant::now();
         let mut display = display(now);
         display.watch(WINDOW, now);
@@ -554,33 +553,18 @@ mod tests {
         display.take_due(now);
         display.write(b"\x1b[?2048h", now);
         display.take_due(now + GAP);
-        for (columns, is_new) in [(80, false), (70, true), (70, false)] {
+        // The one without columns cannot be had.
+        for (columns, is_new) in [(80, false), (70, true), (0, false), (70, false), (60, true)] {
             let answer = display.fit(&fit(columns, 24));
             assert_eq!(!answer.is_empty(), is_new, "{columns}");
         }
+        assert_eq!(display.size(), (fit(60, 24).size, CELL));
         let told = display.take_due(now + 2 * GAP);
         for screen in [WINDOW, OTHER] {
-            let sizes = told.iter().filter(|parcel| parcel.to == screen);
-            let columns = sizes.map(|parcel| match parcel.what {
-                Told::Size(size, _) => size.columns,
-                _ => 0,
-            });
-            assert_eq!(columns.collect::<Vec<_>>(), [80, 70, 70]);
+            let told = told.iter().filter(|parcel| parcel.to == screen);
+            let expected = [70, 60].map(|columns| Told::Size(fit(columns, 24).size, CELL));
+            assert!(told.map(|parcel| &parcel.what).eq(&expected));
         }
-    }
-
-    #[test]
-    fn a_size_that_cannot_be_had_is_answered_with_the_one_there_is() {
-        let now = Instant::now();
-        let mut display = display(now);
-        display.watch(WINDOW, now);
-        display.take_due(now);
-        assert_eq!(display.fit(&fit(0, 24)), b"");
-        assert_eq!(display.size(), (fit(80, 24).size, CELL));
-        display.fit(&fit(70, 20));
-        let told = display.take_due(now + GAP).into_iter();
-        let expected = [fit(80, 24), fit(70, 20)].map(|fit| Told::Size(fit.size, CELL));
-        assert_eq!(told.map(|parcel| parcel.what).collect::<Vec<_>>(), expected);
     }
 
     #[test]

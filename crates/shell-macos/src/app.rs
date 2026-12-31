@@ -918,13 +918,14 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             link::parted();
             quit_without_host();
         }
-        // The link takes in the first four, and only a command gets a report. After the last the
-        // connection ends, and the host soon after.
+        // The link takes in the first four, only a command gets a report, and no part watches a shell.
+        // After the last the connection ends, and the host soon after.
         ToScreen::Greet { .. }
         | ToScreen::Ticket(_)
         | ToScreen::Pong
         | ToScreen::Took(_)
         | ToScreen::Report(_)
+        | ToScreen::Shell { .. }
         | ToScreen::Ended => {}
     }
 }

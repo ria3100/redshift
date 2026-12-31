@@ -82,7 +82,6 @@ impl<S: Serialize + 'static> Link<S> {
     }
 
     /// To send from another thread.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no shell sends yet"))]
     pub(crate) fn outlet(&self) -> Outlet<S> {
         Outlet(Arc::downgrade(&self.waiting))
     }
@@ -112,10 +111,8 @@ impl<S: Serialize + 'static> Link<S> {
 }
 
 /// Sends through a [`Link`], which does not last longer for it. After its end, nothing is sent.
-#[cfg_attr(not(test), expect(dead_code, reason = "no shell sends yet"))]
 pub(crate) struct Outlet<S>(Weak<Sender<Make<S>>>);
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no shell sends yet"))]
 impl<S: Send + 'static> Outlet<S> {
     pub(crate) fn send(&self, message: S) {
         if let Some(waiting) = self.0.upgrade() {

@@ -23,13 +23,13 @@ use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
 use crate::envelope::{FROM_SCREEN, TO_SCREEN};
 use crate::leftovers::identity;
-use crate::link::{Heard, Link};
+use crate::link::{Heard, Link, Outlet};
 use crate::macos::code::Token;
 use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
-use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, update};
+use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, shells, update};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -386,7 +386,11 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         }
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.
-        (Some(at), Heard::Unreadable | Heard::Unsent) => controller::lost(at),
+        (Some(at), Heard::Unreadable) => {
+            controller::lost(at);
+            shells::lost(at);
+        }
+        (Some(at), Heard::Unsent) => controller::lost(at),
         (_, Heard::Closed) => break_off(guest),
         (None, Heard::Message(FromScreen::Return { ticket })) => {
             with_guest(guest, |guest| guest.returns = Some(ticket));
@@ -400,6 +404,7 @@ fn leave(guest: u64) {
     let screen = screen_of(guest);
     forget(guest);
     if let Some(at) = screen {
+        shells::leave(at);
         controller::close_screen(at);
         if STOPS.get() && !has_screen() {
             end();
@@ -415,6 +420,7 @@ fn break_off(guest: u64) {
         return leave(guest);
     };
     forget(guest);
+    shells::leave(screen);
     controller::part_screen(screen);
     let last = ticket.clone();
     AWAY.with_borrow_mut(|all| all.push(Away { ticket, screen }));
@@ -569,6 +575,8 @@ fn welcome(guest: u64, protocol: u32, language: &str) {
             }
         }
     });
+    // One that had the window before may not have left yet.
+    shells::leave(at);
     controller::open_screen(at, language);
 }
 
@@ -633,7 +641,15 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::Hold => question::hold(at),
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack(number) => controller::shown(at, number),
-        FromScreen::Lost => controller::lost(at),
+        FromScreen::Lost => {
+            controller::lost(at);
+            shells::lost(at);
+        }
+        FromScreen::Shell { shell, what } => {
+            if let Some(outlet) = outlet(at) {
+                shells::take(at, shell, what, outlet);
+            }
+        }
     }
 }
 
@@ -644,6 +660,13 @@ fn tell_once_saved(at: ScreenId, number: u64, session: String) {
     } else {
         carry_out(at, ToScreen::Took(number));
     }
+}
+
+fn outlet(at: ScreenId) -> Option<Outlet<ToScreen>> {
+    GUESTS.with_borrow(|guests| {
+        let guest = guests.iter().find(|guest| guest.screen == Some(at))?;
+        Some(guest.link.outlet())
+    })
 }
 
 fn carry_out(at: ScreenId, what: ToScreen) {

@@ -5,7 +5,10 @@
 //! What a screen and the host say to each other, in envelopes ([`crate::envelope`]). What the
 //! user does and sees is in [`crate::contract`]. A test compares all of it with [`PROTOCOL`].
 
-use serde::{Deserialize, Serialize};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::contract::{
@@ -79,6 +82,11 @@ pub enum FromScreen {
     Ping,
     /// Something from the host could not be read.
     Lost,
+    /// About the shell with this ID.
+    Shell {
+        shell: String,
+        what: ToShell,
+    },
     /// The user quits, and all work ends.
     Bye,
 }
@@ -150,6 +158,11 @@ pub enum ToScreen<S = Snapshot> {
     CallUser,
     Menus(Box<Menus>),
     Report(Report),
+    /// From the shell with this ID, which the screen watches.
+    Shell {
+        shell: String,
+        what: FromShell,
+    },
     /// The user stopped the host from elsewhere. Nobody is to start another by themselves; a screen
     /// says [`FromScreen::Bye`] and goes too.
     Stopped,
@@ -157,6 +170,132 @@ pub enum ToScreen<S = Snapshot> {
     Parted,
     /// All work ended after [`FromScreen::Bye`], and everything is saved.
     Ended,
+}
+
+/// What a screen has for a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ToShell {
+    /// To be told all that it shows and then what comes, also if it is told already. Until
+    /// [`Display::Whole`] comes, what comes is from before.
+    Watch,
+    Unwatch,
+    /// What the user typed or pasted.
+    Input(Bytes),
+    /// How the screen that the user works in shows it. If that watches, it is answered with
+    /// [`FromShell::Fitted`].
+    Fit {
+        number: u64,
+        fit: Fit,
+    },
+    /// What had this number, and all before it, is shown.
+    Ack(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum FromShell {
+    /// To be answered with [`ToShell::Ack`]. The number is higher than all before.
+    Display { number: u64, what: Display },
+    /// Answers [`ToShell::Fit`] with this number, whether that could be done or not. If it changed the
+    /// size, [`Display`] tells of that, and that can come later.
+    Fitted(u64),
+}
+
+/// What a shell shows, one after the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Display {
+    /// A snapshot of [`redshift_vt::Terminal`], in place of all before.
+    Whole {
+        snapshot: Bytes,
+        /// Else [`ToShell::Watch`] gets it, or it comes once programs are quiet.
+        has_history: bool,
+    },
+    /// What programs wrote next.
+    Bytes(Bytes),
+    /// It has this size from here on.
+    Size(Grid),
+}
+
+/// In Base64.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bytes(pub Vec<u8>);
+
+impl Serialize for Bytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&BASE64.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Bytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let bytes = BASE64.decode(text).map_err(serde::de::Error::custom)?;
+        Ok(Self(bytes))
+    }
+}
+
+/// The size of a terminal in cells, and that of a cell in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Grid {
+    pub columns: u16,
+    pub rows: u16,
+    pub cell_width: u32,
+    pub cell_height: u32,
+}
+
+impl From<(Size, CellSize)> for Grid {
+    fn from((size, cell): (Size, CellSize)) -> Self {
+        Self {
+            columns: size.columns,
+            rows: size.rows,
+            cell_width: cell.width,
+            cell_height: cell.height,
+        }
+    }
+}
+
+impl From<Grid> for (Size, CellSize) {
+    fn from(grid: Grid) -> Self {
+        let size = Size {
+            columns: grid.columns,
+            rows: grid.rows,
+        };
+        let cell = CellSize {
+            width: grid.cell_width,
+            height: grid.cell_height,
+        };
+        (size, cell)
+    }
+}
+
+/// The colors are red, green and blue, and those of [`Colors`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fit {
+    pub grid: Grid,
+    pub is_dark: bool,
+    pub foreground: [u8; 3],
+    pub background: [u8; 3],
+    pub named: [[u8; 3]; 16],
+}
+
+impl Fit {
+    #[must_use]
+    pub fn colors(&self) -> Colors {
+        Colors {
+            scheme: if self.is_dark {
+                Scheme::Dark
+            } else {
+                Scheme::Light
+            },
+            foreground: Rgb(self.foreground),
+            background: Rgb(self.background),
+            named: self.named.map(Rgb),
+        }
+    }
 }
 
 /// What goes on in the host.
@@ -372,7 +511,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "4e3064a143b432d19e387b13c847ac5d7c7989747929dda58678f1243a4d1e82",
+        "16f869c494a4115223130f101786103c15da053fae4eabb0298a7299c7ab1839",
     );
 
     /// The declarations in this file, without comments and layout.
@@ -422,6 +561,15 @@ mod tests {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
             assert_eq!(serde_json::from_str::<ToScreen<()>>(json).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn what_shells_write_goes_as_it_is() {
+        let bytes = Bytes((0..=u8::MAX).collect());
+        let json = serde_json::to_string(&bytes).unwrap();
+        assert!(json.starts_with(r#""AAECAwQF"#), "{json}");
+        assert_eq!(serde_json::from_str::<Bytes>(&json).unwrap(), bytes);
+        assert!(serde_json::from_str::<Bytes>(r#""?""#).is_err());
     }
 
     #[test]

@@ -36,6 +36,15 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - The window opens once all its parts have something to show, and the settings when theirs came.
 - What is to happen once, and is not how things are, is a message of its own, such as text for the field of a session (`Insert`).
 
+### What shells show
+
+- A shell has a thread with a `Carrier` (`line.rs`), which reads what programs write, writes what the user typed, and never waits for either side. It keeps the terminal and what each screen was told of it (`Display`, `display.rs`), so nothing is locked. Others ask it through its `Line`, which does not wait either. `shells.rs` knows the lines by ID and passes on what screens say (`ToShell`). What shells say (`FromShell`) goes from their threads to the connection, not through the main thread; the `Outlet` for that does not keep the connection open.
+- A screen that says `Watch` gets a snapshot of the terminal (`Whole`), then what programs write and each new size, in order, at most every 16 ms. It feeds that to a terminal of its own, which answers nothing. A connection that broke, or something that was lost, begins again with `Whole`.
+- The screen says what it shows (`Ack`). No more than 256 KB are ahead of that. A screen that is further behind gets nothing until it has shown all it was sent, then a snapshot of what can be seen, and one with the history once programs are quiet for 250 ms. So a slow or hidden screen keeps neither the shell nor other screens waiting.
+- The terminal has one size, and answers programs with the colors, of the screen that was used last. A screen asks for them with `Fit`, one at a time, and `Fitted` with the same number answers at once, also if nothing could be done. The size itself comes in its place between what programs wrote, for all screens.
+- Of what the user typed 16 MB wait for a shell that does not read. What does not fit is dropped as a whole, since half a command can do something else. Answers to programs are dropped from 64 KB on, so that they leave room for the user.
+- What a shell left stays to be seen, also for screens that come later, until the line is let go (`Carrier::stay`). Its thread sleeps meanwhile.
+
 ### One host
 
 - `host.lock` in the data folder is locked by the host for as long as it lives, before it reads anything, ends what an earlier one left or touches the socket. The system lets go of it however the host ends, and what the host starts does not get it. A host that cannot have it within 5 s ends, and the app connects to the other one.

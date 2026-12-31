@@ -26,14 +26,23 @@ const MOST_INPUT: usize = 16 << 20;
 /// cannot take the room of the user.
 const MOST_ANSWERS: usize = 64 * 1024;
 
-/// Sends a screen what it is told, with its number. It may not wait.
-pub(crate) type Tell = Box<dyn Fn(u64, Told) + Send>;
+pub(crate) enum News {
+    /// With its number, for [`Line::shown`].
+    Shows(u64, Told),
+    /// What was asked for with this number was done, or cannot be.
+    Fitted(u64),
+}
+
+/// Sends a screen what it is told. It may not wait.
+pub(crate) type Tell = Box<dyn Fn(News) + Send>;
 
 enum Order {
     Enter(Vec<u8>),
-    Fit(Fit),
+    Fit(ScreenId, u64, Fit),
     Watch(ScreenId, Tell),
     Unwatch(ScreenId),
+    Again(ScreenId),
+    LetGo,
     Shown(ScreenId, u64),
 }
 
@@ -71,6 +80,7 @@ impl Line {
             tells: Vec::new(),
             input: VecDeque::new(),
             takes_input: true,
+            is_let_go: false,
             chunk: vec![0; CHUNK],
         };
         Ok((Self(shared), carrier))
@@ -81,8 +91,10 @@ impl Line {
         self.order(Order::Enter(bytes));
     }
 
-    pub(crate) fn fit(&self, fit: Fit) {
-        self.order(Order::Fit(fit));
+    /// The screen, if it watches, is told [`News::Fitted`] with this `number`: at once, while the size
+    /// itself comes in its place between what programs wrote.
+    pub(crate) fn fit(&self, screen: ScreenId, number: u64, fit: Fit) {
+        self.order(Order::Fit(screen, number, fit));
     }
 
     /// Sends the screen all there is and then what comes, also if it watched before.
@@ -92,6 +104,16 @@ impl Line {
 
     pub(crate) fn unwatch(&self, screen: ScreenId) {
         self.order(Order::Unwatch(screen));
+    }
+
+    /// If the screen watches, it gets all there is once more.
+    pub(crate) fn tell_again(&self, screen: ScreenId) {
+        self.order(Order::Again(screen));
+    }
+
+    /// Nobody is to see the shell any more. Ends [`Carrier::stay`].
+    pub(crate) fn let_go(&self) {
+        self.order(Order::LetGo);
     }
 
     /// The screen shows what had this number, and all before it.
@@ -134,6 +156,7 @@ pub(crate) struct Carrier {
     input: VecDeque<u8>,
     /// The other side still reads.
     takes_input: bool,
+    is_let_go: bool,
     chunk: Vec<u8>,
 }
 
@@ -199,16 +222,16 @@ impl Carrier {
         Flow::Open
     }
 
-    /// The same, without a shell: screens can still come and go.
-    pub(crate) fn carry_on(&mut self) {
-        self.obey(&mut |_, _| Ok(()));
-        self.send(Instant::now());
-    }
-
-    /// Sends what still waits.
-    pub(crate) fn finish(mut self) {
-        self.obey(&mut |_, _| Ok(()));
-        self.send_all();
+    /// Shows what a shell left, also to screens that come later, until [`Line::let_go`].
+    pub(crate) fn stay(mut self) {
+        loop {
+            self.obey(&mut |_, _| Ok(()));
+            if self.is_let_go {
+                return;
+            }
+            self.send(Instant::now());
+            self.wait(None, Duration::MAX);
+        }
     }
 
     fn close(&mut self) -> Flow {
@@ -235,7 +258,7 @@ impl Carrier {
                         self.input.extend(bytes);
                     }
                 }
-                Order::Fit(fit) => {
+                Order::Fit(screen, number, fit) => {
                     let before = self.display.size();
                     let answer = self.display.fit(&fit);
                     self.answer(answer);
@@ -245,6 +268,7 @@ impl Carrier {
                     {
                         eprintln!("redshift: could not resize a shell: {error}");
                     }
+                    self.tell(screen, News::Fitted(number));
                 }
                 Order::Watch(screen, tell) => {
                     self.tells.retain(|(other, _)| *other != screen);
@@ -255,6 +279,12 @@ impl Carrier {
                     self.tells.retain(|(other, _)| *other != screen);
                     self.display.unwatch(screen);
                 }
+                Order::Again(screen) => {
+                    if self.tells.iter().any(|(other, _)| *other == screen) {
+                        self.display.watch(screen, Instant::now());
+                    }
+                }
+                Order::LetGo => self.is_let_go = true,
                 Order::Shown(screen, number) => self.display.shown(screen, number),
             }
         }
@@ -280,16 +310,13 @@ impl Carrier {
 
     fn send(&mut self, now: Instant) {
         for parcel in self.display.take_due(now) {
-            if let Some((_, tell)) = self.tells.iter().find(|(to, _)| *to == parcel.to) {
-                tell(parcel.number, parcel.what);
-            }
+            self.tell(parcel.to, News::Shows(parcel.number, parcel.what));
         }
     }
 
-    /// Without regard to the time.
-    fn send_all(&mut self) {
-        while let Some(at) = self.display.due_at() {
-            self.send(at);
+    fn tell(&self, screen: ScreenId, news: News) {
+        if let Some((_, tell)) = self.tells.iter().find(|(to, _)| *to == screen) {
+            tell(news);
         }
     }
 }
@@ -307,9 +334,9 @@ mod tests {
     use std::os::fd::AsFd as _;
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc::{Receiver, Sender, channel};
-    use std::thread::{JoinHandle, spawn};
+    use std::thread::{Builder, JoinHandle, spawn};
 
-    use redshift_vt::{Colors, Rgb, Scheme, Terminal};
+    use redshift_vt::{Colors, Rgb, Scheme, Terminal, View};
 
     use super::*;
     use crate::display::HISTORY;
@@ -372,7 +399,6 @@ mod tests {
                     break;
                 }
             }
-            carrier.finish();
             let _ = end.send(wakes);
         });
         Tried {
@@ -394,14 +420,24 @@ mod tests {
         }
     }
 
-    fn tell(to: Sender<(u64, Told)>) -> Tell {
-        Box::new(move |number, what| drop(to.send((number, what))))
+    fn tell(to: Sender<News>) -> Tell {
+        Box::new(move |news| drop(to.send(news)))
+    }
+
+    fn told(news: News) -> Told {
+        match news {
+            News::Shows(_, told) => told,
+            News::Fitted(number) => panic!("{number} was not asked for"),
+        }
     }
 
     /// A screen that shows what it is told at once.
     struct Follower {
-        told: Receiver<(u64, Told)>,
+        told: Receiver<News>,
         terminal: Terminal,
+        /// What it was told that it has not taken in.
+        held: Vec<(u64, Told)>,
+        fitted: Vec<u64>,
     }
 
     impl Follower {
@@ -409,28 +445,58 @@ mod tests {
             let (to, told) = channel();
             line.watch(screen, tell(to));
             let terminal = Terminal::new(fit(80).size, HISTORY).unwrap();
-            Self { told, terminal }
+            Self {
+                told,
+                terminal,
+                held: Vec::new(),
+                fitted: Vec::new(),
+            }
         }
 
-        /// Until `text` is there.
-        fn follow_until(&mut self, line: &Line, screen: ScreenId, text: &str) {
-            let start = Instant::now();
-            let mut written = Vec::new();
-            while !String::from_utf8_lossy(&written).contains(text) {
-                assert!(start.elapsed() < PATIENCE, "no {text}");
-                let (number, what) = self.told.recv_timeout(PATIENCE).unwrap();
+        fn hear(&mut self) {
+            match self.told.recv_timeout(PATIENCE).unwrap() {
+                News::Shows(number, told) => self.held.push((number, told)),
+                News::Fitted(number) => self.fitted.push(number),
+            }
+        }
+
+        fn take_in(&mut self, line: &Line, screen: ScreenId) {
+            for (number, what) in self.held.drain(..) {
                 match what {
                     Told::Whole { snapshot, .. } => {
                         self.terminal = Terminal::restore(&snapshot, HISTORY).unwrap();
-                        written = snapshot;
                     }
-                    Told::Bytes(bytes) => {
-                        self.terminal.follow(&bytes);
-                        written.extend(bytes);
-                    }
+                    Told::Bytes(bytes) => self.terminal.follow(&bytes),
                     Told::Size(size, cell) => drop(self.terminal.resize(size, cell).unwrap()),
                 }
                 line.shown(screen, number);
+            }
+        }
+
+        /// What can be seen, and in how many columns.
+        fn look(&mut self) -> (String, usize) {
+            let mut view = View::new().unwrap();
+            view.update(&mut self.terminal).unwrap();
+            let (mut text, mut columns) = (String::new(), 0);
+            view.each_row(|_, mut cells| {
+                columns = 0;
+                while let Some(cell) = cells.next() {
+                    text += if cell.text.is_empty() { " " } else { cell.text };
+                    columns += 1;
+                }
+                text += "\n";
+            })
+            .unwrap();
+            (text, columns)
+        }
+
+        /// Until the screen shows `text`.
+        fn follow_until(&mut self, line: &Line, screen: ScreenId, text: &str) {
+            let start = Instant::now();
+            while !self.look().0.contains(text) {
+                assert!(start.elapsed() < PATIENCE, "no {text}");
+                self.hear();
+                self.take_in(line, screen);
             }
         }
     }
@@ -448,9 +514,9 @@ mod tests {
         tried.there.write_all(b"hello\r\n").unwrap();
         follower.follow_until(&tried.line, WINDOW, "hello");
         tried.line.enter(b"one ".to_vec());
-        tried.line.fit(fit(70));
-        tried.line.fit(fit(70));
-        tried.line.fit(fit(0));
+        for (number, columns) in [(1, 70), (2, 70), (3, 0)] {
+            tried.line.fit(WINDOW, number, fit(columns));
+        }
         tried.line.enter(b"two".to_vec());
         assert_eq!(read(&mut tried.there, 7), b"one two");
         assert_eq!(tried.sizes.try_iter().collect::<Vec<_>>(), [70]);
@@ -458,22 +524,102 @@ mod tests {
         tried.there.write_all(b"ab\x1b[6n").unwrap();
         assert_eq!(read(&mut tried.there, 6), b"\x1b[2;3R");
         follower.follow_until(&tried.line, WINDOW, "ab");
-        assert_eq!(follower.terminal.place().rows, 24);
+        assert_eq!(follower.fitted, [1, 2, 3]);
         tried.end();
     }
 
     #[test]
-    fn the_last_that_came_is_sent_before_the_end() {
-        let mut tried = tried();
+    fn what_a_shell_left_can_be_seen_until_it_is_let_go() {
+        let (mut here, mut there) = pair();
+        let (line, mut carrier) = Line::new(&fit(80)).unwrap();
+        let mut slow = Follower::new(&line, OTHER);
+        // Never more than a socket holds.
+        for _ in 0..100 {
+            there.write_all(&b"more\r\n".repeat(1000)).unwrap();
+            assert_eq!(carrier.carry(&mut here, |_, _| Ok(())), Flow::Open);
+        }
+        there.write_all(b"last\r\n").unwrap();
+        drop(there);
+        // A process that another test starts can have the other end for a moment.
+        let start = Instant::now();
+        while carrier.carry(&mut here, |_, _| Ok(())) == Flow::Open {
+            assert!(start.elapsed() < PATIENCE);
+            carrier.wait(Some(here.as_fd()), LOOK);
+        }
+        let thread = spawn(move || carrier.stay());
+        // It was behind when the shell ended.
+        slow.follow_until(&line, OTHER, "last");
+        let mut late = Follower::new(&line, WINDOW);
+        late.follow_until(&line, WINDOW, "last");
+        line.fit(WINDOW, 1, fit(70));
+        late.hear();
+        assert_eq!(late.fitted, [1]);
+        assert!(!thread.is_finished());
+        line.let_go();
+        thread.join().unwrap();
+        assert!(late.told.iter().all(|news| matches!(news, News::Shows(..))));
+        assert!(line.0.orders().is_none());
+    }
+
+    #[test]
+    fn what_a_shell_left_sleeps_and_can_be_let_go_before() {
+        let (line, carrier) = Line::new(&fit(80)).unwrap();
+        line.let_go();
+        carrier.stay();
+        let (line, carrier) = Line::new(&fit(80)).unwrap();
+        let thread = Builder::new().spawn(move || {
+            let used = || {
+                let mut time = libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                };
+                // SAFETY: It only writes the time that is passed.
+                unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+                Duration::new(
+                    time.tv_sec.unsigned_abs(),
+                    u32::try_from(time.tv_nsec).unwrap(),
+                )
+            };
+            let before = used();
+            carrier.stay();
+            used().saturating_sub(before)
+        });
+        std::thread::sleep(LOOK);
+        line.let_go();
+        let used = thread.unwrap().join().unwrap();
+        assert!(used < LOOK / 100, "{used:?}");
+    }
+
+    #[test]
+    fn a_size_is_answered_at_once_also_to_one_that_is_behind() {
+        let tried = tried();
         let mut follower = Follower::new(&tried.line, WINDOW);
-        let line = tried.line.clone();
-        tried.there.write_all(b"first\r\n").unwrap();
-        follower.follow_until(&line, WINDOW, "first");
-        tried.there.write_all(&b"more\r\n".repeat(3000)).unwrap();
-        tried.there.write_all(b"last\r\n").unwrap();
+        follower.hear();
+        // It looks at the history, and takes in nothing.
+        let mut there = tried.there.try_clone().unwrap();
+        for _ in 0..20 {
+            there.write_all(&b"more\r\n".repeat(CHUNK / 6)).unwrap();
+        }
+        there.write_all(b"last\r\n").unwrap();
+        drop(there);
+        for (number, columns) in [(1, 70), (2, 60), (3, 50)] {
+            tried.line.fit(WINDOW, number, fit(columns));
+            while follower.fitted.last() != Some(&number) {
+                follower.hear();
+            }
+        }
+        assert_eq!(follower.fitted, [1, 2, 3]);
+        let is_size = |(_, told): &(u64, Told)| matches!(told, Told::Size(..));
+        assert!(!follower.held.iter().any(is_size), "it is behind");
+        assert_eq!(follower.look().1, 80);
+        // Back at the end.
+        follower.take_in(&tried.line, WINDOW);
+        follower.follow_until(&tried.line, WINDOW, "last");
+        while follower.look().1 != 50 {
+            follower.hear();
+            follower.take_in(&tried.line, WINDOW);
+        }
         tried.end();
-        follower.follow_until(&line, WINDOW, "last");
-        assert!(follower.told.recv().is_err(), "nothing sends any more");
     }
 
     #[test]
@@ -512,9 +658,12 @@ mod tests {
         line.enter(b"later".to_vec());
         let (to, told) = channel();
         line.watch(WINDOW, tell(to));
-        carrier.carry_on();
+        assert_eq!(carrier.carry(&mut Broken, |_, _| Ok(())), Flow::Closed);
         assert!(carrier.input.is_empty());
-        assert!(matches!(told.try_recv(), Ok((1, Told::Whole { .. }))));
+        assert!(matches!(
+            told.try_recv(),
+            Ok(News::Shows(1, Told::Whole { .. }))
+        ));
     }
 
     #[test]
@@ -578,7 +727,7 @@ mod tests {
         writes.join().unwrap();
         follower.follow_until(&tried.line, WINDOW, "the end");
         tried.end();
-        let bytes = hidden.try_iter().map(|(_, what)| match what {
+        let bytes = hidden.try_iter().map(|news| match told(news) {
             Told::Bytes(bytes) => bytes.len(),
             _ => 0,
         });
@@ -587,7 +736,7 @@ mod tests {
 
     #[test]
     fn asking_never_waits_and_waiting_does_not_spin() {
-        let (here, _there) = pair();
+        let (mut here, _there) = pair();
         let (line, mut carrier) = Line::new(&fit(80)).unwrap();
         // More than a pipe holds.
         for number in 0..200_000 {
@@ -596,7 +745,7 @@ mod tests {
         let start = Instant::now();
         carrier.wait(Some(here.as_fd()), LOOK);
         assert!(start.elapsed() < LOOK, "it was woken before");
-        carrier.carry_on();
+        carrier.carry(&mut here, |_, _| Ok(()));
         let start = Instant::now();
         carrier.wait(Some(here.as_fd()), LOOK / 10);
         assert!(start.elapsed() >= LOOK / 10, "nothing is there");
@@ -613,12 +762,19 @@ mod tests {
         let (line, mut carrier) = Line::new(&fit(80)).unwrap();
         let (to, told) = channel();
         line.watch(WINDOW, tell(to));
-        carrier.carry_on();
-        assert_eq!(told.try_iter().count(), 1);
+        carrier.carry(&mut here, |_, _| Ok(()));
+        line.tell_again(WINDOW);
+        line.tell_again(OTHER);
+        std::thread::sleep(LOOK / 50);
+        carrier.carry(&mut here, |_, _| Ok(()));
+        let news = told.try_iter().map(super::tests::told);
+        let wholes = news.filter(|told| matches!(told, Told::Whole { .. }));
+        assert_eq!(wholes.count(), 2);
         there.write_all(b"later").unwrap();
         line.unwatch(WINDOW);
+        line.tell_again(WINDOW);
+        line.fit(WINDOW, 1, fit(70));
         carrier.carry(&mut here, |_, _| Ok(()));
-        carrier.finish();
         assert!(told.recv().is_err());
     }
 

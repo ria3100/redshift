@@ -54,11 +54,11 @@ mod bots;
 mod changes;
 mod check;
 mod controller;
-#[cfg_attr(not(test), expect(dead_code, reason = "no shell has one yet"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 mod display;
 mod exchange;
 mod leftovers;
-#[cfg_attr(not(test), expect(dead_code, reason = "no shell has one yet"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 mod line;
 mod login_path;
 mod memory;
@@ -68,6 +68,7 @@ mod process;
 mod publish;
 mod rest;
 mod rewind;
+mod shells;
 mod snapshot;
 mod update;
 mod watch;
