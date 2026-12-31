@@ -14,14 +14,16 @@ use std::time::{Duration, Instant};
 use redshift_os::process::own_program;
 use serde::Serialize;
 
-use crate::registration::Standing;
-use crate::socket::{self, Lock, Peer, Reached, Refusal};
-use crate::{profile, registration, rest, serve};
+use crate::admit::{self, Lock};
+use crate::registration::{self, Standing};
 use redshift_i18n as i18n;
 use redshift_protocol::contract::{Sharing, SharingState};
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link};
+use redshift_protocol::marks::{self, rest};
 use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
+use redshift_protocol::place;
+use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
 /// For the host to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -112,7 +114,7 @@ impl Asked {
 }
 
 fn find() -> Found {
-    let reached = match socket::connect() {
+    let reached = match reach::connect() {
         Ok(reached) => reached,
         Err(Refusal::NoHost(_)) => return Found::Nothing,
         Err(Refusal::Stranger(None)) => return Found::Stranger,
@@ -242,7 +244,7 @@ impl Shared {
     /// Without a host that says it.
     fn noted() -> Option<Self> {
         cfg!(debug_assertions).then(|| Self {
-            on: registration::is_wanted(),
+            on: marks::is_shared(),
             state: None,
             note: None,
         })
@@ -252,7 +254,7 @@ impl Shared {
 fn status(form: Form) -> i32 {
     let status = match find() {
         Found::Nothing => Status {
-            is_stopped: rest::is_on(&profile::store()),
+            is_stopped: rest::is_on(&place::store()),
             sharing: Shared::noted(),
             ..Status::default()
         },
@@ -260,7 +262,7 @@ fn status(form: Form) -> i32 {
             is_running: true,
             program: Some(host.program().to_owned()),
             is_other_build: true,
-            agents: Some(serve::running_agents()),
+            agents: Some(marks::running_agents()),
             sharing: Shared::noted(),
             ..Status::default()
         },
@@ -370,7 +372,7 @@ fn quoted(path: &str) -> String {
 /// Has the host go on without a window, now and after each login.
 fn start() -> i32 {
     // Without a host nobody else refuses it.
-    if socket::is_from_host(&profile::data()) {
+    if admit::is_from_host(&place::data()) {
         return no_answer();
     }
     let start = Instant::now();
@@ -393,7 +395,7 @@ fn start() -> i32 {
 
 /// Whether nobody has the lock of the data.
 fn is_free() -> bool {
-    let data = profile::data();
+    let data = place::data();
     !data.exists() || matches!(Lock::try_take(&data), Ok(Some(_)))
 }
 
@@ -430,8 +432,8 @@ fn start_without_host() -> i32 {
         }
         Ok(Standing::Off) | Err(_) => return not_turned_on(),
     };
-    if let Ok(Some(_lock)) = Lock::try_take(&profile::data()) {
-        rest::end(&profile::store());
+    if let Ok(Some(_lock)) = Lock::try_take(&place::data()) {
+        rest::end(&place::store());
     }
     if needs_approval {
         return self::needs_approval();
@@ -482,14 +484,14 @@ fn stop(now: bool) -> i32 {
 
 /// Has a keeper start no host either. Returns whether nobody had the lock.
 fn keep_stopped() -> bool {
-    let data = profile::data();
+    let data = place::data();
     if !data.exists() {
         return true;
     }
     match Lock::try_take(&data) {
         Ok(None) => false,
         Ok(Some(_lock)) => {
-            rest::begin_unclaimed(&profile::store());
+            rest::begin_unclaimed(&place::store());
             true
         }
         Err(error) => {
@@ -503,7 +505,7 @@ fn stop_found(found: Found, now: bool) -> i32 {
     match found {
         Found::Nothing => DONE,
         Found::Other { host, working } => {
-            let count = working.unwrap_or_else(serve::running_agents);
+            let count = working.unwrap_or_else(marks::running_agents);
             if count > 0 && !now {
                 let is_known = working.is_some();
                 complain(&if is_known {

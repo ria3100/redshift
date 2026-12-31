@@ -11,52 +11,24 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use redshift_core::launched::Known;
-
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 use redshift_os::files::{Opening as _, is_private_folder, make_folders, make_private, rewrite};
-use redshift_os::group::{Signal, tell};
 use redshift_os::local::{SocketAddr, UnixListener, UnixStream};
-use redshift_os::peer::{Token, has_argument, peer_user};
-use redshift_os::process::{info, own_user, session};
-use redshift_os::sha256;
-
-use crate::leftovers::identity;
-use crate::profile;
-use crate::{
-    COMMAND_ARGUMENT, CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, registration, remote_login,
+use redshift_os::peer::{Token, has_argument};
+use redshift_os::process::{info, session};
+use redshift_protocol::arguments::{
+    AS_FAR, COMMAND_ARGUMENT, CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT,
 };
+use redshift_protocol::marks;
+use redshift_protocol::reach::{is_own, mark, places};
 
-const NAME: &str = "host.sock";
+use crate::remote_login;
+
 const LOCK: &str = "host.lock";
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 const LOCK_POLL: Duration = Duration::from_millis(20);
 /// Processes above another one that are looked at.
 const MOST_ABOVE: usize = 100;
-/// Characters of a hash that tells the folders of different data apart.
-const HASH_LENGTH: usize = 16;
-
-/// Of what a host starts: the hash of the host's data. Whatever that starts has it too, also in a
-/// session of its own.
-pub(crate) const MARK: &str = "REDSHIFT_HOST";
-
-fn hash(data: &Path) -> String {
-    let mut hash = sha256(data.as_os_str().as_encoded_bytes());
-    hash.truncate(HASH_LENGTH);
-    hash
-}
-
-/// The variable that the host of `data` has in its environment, and its value.
-pub(crate) fn mark(data: &Path) -> (&'static str, String) {
-    (MARK, hash(data))
-}
-
-/// Where the socket can be: with the data, or else in a temporary folder, as the path of a socket
-/// has room for about 100 bytes.
-fn places(data: &Path) -> [PathBuf; 2] {
-    let folder = format!("redshift-host-{}", hash(data));
-    [data.to_owned(), std::env::temp_dir().join(folder)].map(|folder| folder.join(NAME))
-}
 
 /// The socket, which is gone when this is dropped.
 pub(crate) struct Door {
@@ -165,58 +137,6 @@ impl Lock {
     }
 }
 
-/// A host that this process is not.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Peer(Known);
-
-impl Peer {
-    fn new(pid: i32) -> Option<Self> {
-        let identity = identity(pid)?;
-        Some(Self(Known { pid, identity }))
-    }
-
-    /// Whether it still runs; another process with its ID is not taken for it.
-    #[must_use]
-    pub fn is_running(&self) -> bool {
-        info(self.0.pid).is_some_and(|info| info.started == self.0.identity.started)
-    }
-
-    #[must_use]
-    pub fn program(&self) -> &Path {
-        &self.0.identity.program
-    }
-
-    /// Has it end its work and itself, if it is still the same.
-    pub fn end(&self) {
-        self.tell(Signal::End);
-    }
-
-    /// Ends it at once, if it is still the same. Returns whether it was.
-    pub fn kill(&self) -> bool {
-        self.tell(Signal::Kill)
-    }
-
-    fn tell(&self, signal: Signal) -> bool {
-        identity(self.0.pid).as_ref() == Some(&self.0.identity) && tell(self.0.pid, signal)
-    }
-}
-
-/// Why there is no connection.
-#[derive(Debug)]
-pub enum Refusal {
-    NoHost(Error),
-    /// Something that is not of this program. It is told if it is a host all the same, of another
-    /// build.
-    Stranger(Option<Peer>),
-}
-
-/// Has the app of a debug build count as one on another Mac.
-pub const AS_FAR: Option<&str> = if cfg!(debug_assertions) {
-    Some("--as-far")
-} else {
-    None
-};
-
 /// What wants in. Its process does not say so itself: what it was started with tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -226,73 +146,6 @@ pub(crate) enum Role {
     Far,
     /// [`crate::command`], which shows nothing.
     Command,
-}
-
-impl From<Error> for Refusal {
-    fn from(error: Error) -> Self {
-        Self::NoHost(error)
-    }
-}
-
-/// A connection with the host.
-pub struct Reached {
-    pub stream: UnixStream,
-    pub host: Peer,
-    token: Token,
-}
-
-impl Reached {
-    /// Whether what came is from the host. It may have ended since.
-    pub fn trusts(&self) -> impl Fn(&UnixStream) -> bool + Send + use<> {
-        let token = self.token;
-        move |stream| Token::of(stream).is_none_or(|now| now == token)
-    }
-}
-
-/// Connects a screen to the host of the same data.
-///
-/// # Errors
-///
-/// No host listens there, or something else does.
-pub fn connect() -> std::result::Result<Reached, Refusal> {
-    connect_to(&profile::data())
-}
-
-fn connect_to(data: &Path) -> std::result::Result<Reached, Refusal> {
-    let mut last = Error::from(ErrorKind::NotFound);
-    for path in places(data) {
-        match UnixStream::connect(path) {
-            Ok(stream) => {
-                // It may have ended right after that.
-                let Some(token) = Token::of(&stream) else {
-                    continue;
-                };
-                let host = Peer::new(token.pid());
-                if !is_own(&stream, token) {
-                    let is_host = is_own_user(&stream)
-                        && has_argument(token.pid(), &[HOST_ARGUMENT]) == Some(true);
-                    return Err(Refusal::Stranger(host.filter(|_| is_host)));
-                }
-                if let Some(host) = host {
-                    return Ok(Reached {
-                        stream,
-                        host,
-                        token,
-                    });
-                }
-            }
-            Err(error) => last = error,
-        }
-    }
-    Err(last.into())
-}
-
-fn is_own(stream: &UnixStream, token: Token) -> bool {
-    is_own_user(stream) && token.is_same_program()
-}
-
-fn is_own_user(stream: &UnixStream) -> bool {
-    peer_user(stream) == Some(own_user())
 }
 
 /// What this program runs as, if that may ask for something. As a relay it would pass on what anybody gives
@@ -324,7 +177,7 @@ pub(crate) fn admit(stream: &UnixStream, data: &Path) -> Option<(Token, Role)> {
         return None;
     }
     if connects {
-        if !registration::is_wanted() {
+        if !marks::is_shared() {
             return None;
         }
         if let Err(reason) = remote_login::check(token.pid()) {
@@ -364,6 +217,8 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use redshift_core::id::new_id;
+    use redshift_os::group::{Signal, tell};
+    use redshift_protocol::reach::{NAME, connect_to};
 
     use super::*;
     use crate::leftovers::is_program;
@@ -508,7 +363,7 @@ mod tests {
         let started = Command::new("/usr/bin/perl")
             .args(["-e", DETACHED])
             .arg(&program)
-            .args(["--ignored", "--exact", "socket::tests::waits"])
+            .args(["--ignored", "--exact", "admit::tests::waits"])
             .env(name, value)
             .stdout(Stdio::piped())
             .spawn();

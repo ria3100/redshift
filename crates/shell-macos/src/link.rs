@@ -10,15 +10,15 @@ use std::cell::{Cell, RefCell};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use redshift_host::attach::small_enough;
-use redshift_host::serve;
-use redshift_host::socket::{self, Peer, Reached, Refusal};
 use redshift_i18n::language;
 use redshift_os::{after, soon};
 use redshift_protocol::contract::Action;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link};
+use redshift_protocol::marks;
 use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
+use redshift_protocol::picture::small_enough;
+use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
 use crate::swift_ui::defer_to_swift;
 use crate::{app, drafts, front, shells, views};
@@ -143,7 +143,7 @@ fn go_on(mut attempt: Attempt) {
         Err(Refusal::NoHost(error)) => error,
         Err(Refusal::Stranger(None)) => return front::explain(Trouble::Stranger),
         Err(Refusal::Stranger(Some(host))) => {
-            let agents = Agents::Running(serve::running_agents());
+            let agents = Agents::Running(marks::running_agents());
             return front::explain(Trouble::Other(Other { host, agents }));
         }
     };
@@ -154,13 +154,13 @@ fn go_on(mut attempt: Attempt) {
     if app::is_ending() && !is_host_running() {
         return app::quit_once_gone();
     }
-    if IS_LOST.get() && !app::is_ending() && serve::is_stopped() {
+    if IS_LOST.get() && !app::is_ending() && marks::is_stopped() {
         // This app could not be told.
         return app::stop_with_host();
     }
     if !is_host_running() && attempt.starts < MOST_STARTS {
         attempt.starts += 1;
-        match serve::launch(std::env::args_os().skip(1)) {
+        match reach::launch(std::env::args_os().skip(1)) {
             Ok(child) => CHILD.set(Some(child)),
             Err(error) => {
                 eprintln!("redshift: could not start the host: {error}");
@@ -174,7 +174,7 @@ fn go_on(mut attempt: Attempt) {
 }
 
 fn open() -> Result<(), Refusal> {
-    let reached = socket::connect()?;
+    let reached = reach::connect()?;
     let trusts = reached.trusts();
     let Reached { stream, host, .. } = reached;
     let number = CONNECTIONS.get() + 1;
@@ -218,7 +218,7 @@ fn look(number: u64) {
     let Some((unanswered, waited_since)) = with_connection(number, |connection| {
         // While it waits for its agents, for an update, the script tells the user.
         if let Some(unanswered) = &mut connection.unanswered
-            && !serve::is_updated()
+            && !marks::is_updated()
         {
             *unanswered += 1;
         }

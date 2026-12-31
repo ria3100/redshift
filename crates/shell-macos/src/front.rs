@@ -16,10 +16,10 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSBundle, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop, NSString, NSURL,
 };
-use redshift_host::{profile, serve};
 use redshift_i18n::tr;
 use redshift_os::after;
 use redshift_protocol::message::{Answer, Choice, FromScreen, Question};
+use redshift_protocol::{marks, place};
 
 use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
 use crate::link::{Agents, Other, Trouble};
@@ -101,7 +101,7 @@ pub(crate) fn ask_about_silence() {
         return;
     }
     let mut message = tr!("host-silent-message");
-    if serve::is_shared() {
+    if marks::is_shared() {
         message = format!("{message}\n\n{}", tr!("host-silent-shared"));
     }
     after(0.0, move || {
@@ -203,7 +203,7 @@ fn offer_to_replace(mtm: MainThreadMarker, other: Other) {
 /// Tells the user once if an app without a host has the same data: it does not know of the lock, and
 /// both would write. Ending it is up to them.
 pub(crate) fn watch_for_older() {
-    if !profile::is_usual() || IS_WATCHED.replace(true) {
+    if !place::is_usual() || IS_WATCHED.replace(true) {
         return;
     }
     // One that is opened at the same time finds this one and ends.

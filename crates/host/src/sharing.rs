@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use redshift_os::process::own_program;
 use redshift_os::{after, soon};
+use redshift_protocol::marks;
 
 use crate::registration::Standing;
 use crate::{controller, registration, serve};
@@ -78,7 +79,7 @@ pub(crate) fn item() -> Option<Sharing> {
 
 /// For a host that starts. It goes on meanwhile.
 pub(crate) fn start() {
-    if registration::is_wanted() {
+    if marks::is_shared() {
         renew();
     }
 }
@@ -108,7 +109,7 @@ pub(crate) fn is_at_work() -> bool {
 pub(crate) fn holds() -> bool {
     // What is noted may be about to change.
     if !is_at_work() {
-        let on = registration::is_wanted();
+        let on = marks::is_shared();
         if on != is_on() {
             settle(on, State::Ready);
         }
@@ -183,7 +184,7 @@ fn worked(number: u64, work: Work, failed: bool, standing: Option<Standing>) {
     }
     UNDERWAY.set(None);
     let standing = standing.unwrap_or_else(|| {
-        if registration::is_wanted() {
+        if marks::is_shared() {
             Standing::Missing
         } else {
             Standing::Off

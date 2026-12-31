@@ -12,7 +12,7 @@ use redshift_core::store::{Saved, Store};
 use redshift_os::on_main;
 
 use super::{State, refresh_soon, report_error, with};
-use crate::profile;
+use redshift_protocol::place;
 
 #[derive(Default)]
 pub(super) struct Saving {
@@ -50,9 +50,9 @@ impl Saving {
 /// One that saves on a thread of its own, if there can be one.
 pub(super) fn store() -> Store {
     let heard = |trouble| on_main(move || heard(trouble));
-    Store::in_line(profile::data(), Box::new(heard)).unwrap_or_else(|error| {
+    Store::in_line(place::data(), Box::new(heard)).unwrap_or_else(|error| {
         eprintln!("redshift: could not start a thread that saves: {error}");
-        profile::store()
+        place::store()
     })
 }
 

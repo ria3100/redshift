@@ -639,7 +639,7 @@ pub fn shut_down() {
     // Dropped while it is not borrowed. That ends the agents.
     drop(STATE.take());
     crate::process::settle();
-    crate::profile::discard_temporary();
+    redshift_protocol::place::discard_temporary();
 }
 
 /// Whether the host is to go on although no screen is there: an agent works, or a program runs in a

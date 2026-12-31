@@ -14,35 +14,20 @@ extern crate redshift_os;
 #[macro_use]
 extern crate redshift_i18n;
 
-/// Makes this program the host.
-pub const HOST_ARGUMENT: &str = "--host";
-
-/// After [`HOST_ARGUMENT`]: the keeper started it, not the user.
-pub(crate) const KEPT_ARGUMENT: &str = "--kept";
-
-/// Makes this program the keeper ([`keep`]).
-pub const KEEP_ARGUMENT: &str = "--keep";
-
-/// Makes this program a command about the host ([`command`]).
-pub const COMMAND_ARGUMENT: &str = "host";
-
-/// Makes this program the way in for an app on another machine ([`connect`]).
-pub const CONNECT_ARGUMENT: &str = "--connect";
-
 pub use redshift_os::process::leave_sockets;
 
-pub mod attach;
+mod attach;
 pub mod command;
 pub mod connect;
 pub mod gate;
 pub mod keep;
-pub mod profile;
+mod profile;
 pub mod registration;
 pub mod relay;
 pub mod serve;
 mod sharing;
-pub mod socket;
 
+mod admit;
 mod agent;
 mod bots;
 mod changes;
@@ -62,11 +47,9 @@ mod places;
 mod process;
 mod publish;
 mod remote_login;
-mod rest;
 mod rewind;
 mod shell;
 mod shells;
 mod snapshot;
-mod update;
 mod watch;
 mod work;

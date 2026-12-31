@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 
 use redshift_os::wait::Reading;
 
-use crate::socket::{self, Reached, Refusal};
+use redshift_protocol::reach::{self, Reached, Refusal};
 
 const CHUNK: usize = 1 << 16;
 
@@ -20,7 +20,7 @@ const FAILED: i32 = 1;
 
 /// Returns the exit code. A host that does not let this in only closes the connection.
 pub fn run() -> i32 {
-    let carried = match socket::connect() {
+    let carried = match reach::connect() {
         Ok(reached) => carry(&reached).map_err(|error| error.to_string()),
         Err(Refusal::Stranger(_)) => Err("a host of another build or version runs".to_owned()),
         Err(Refusal::NoHost(error)) => Err(format!("there is no host: {error}")),

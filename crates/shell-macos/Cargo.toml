@@ -27,6 +27,7 @@ objc2-user-notifications = { workspace = true, default-features = false, feature
 block2.workspace = true
 
 [dev-dependencies]
+redshift-protocol = { workspace = true, features = ["temporary"] }
 redshift-core.workspace = true
 
 [lints]

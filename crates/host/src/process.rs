@@ -324,7 +324,7 @@ pub(crate) fn command_of(program: &Program) -> Option<Command> {
 
 /// Searches the login shell's PATH and common install locations, and `folders` in the user's.
 pub(crate) fn find_program(name: &str, folders: &[&str]) -> Option<PathBuf> {
-    let home = crate::profile::home();
+    let home = redshift_protocol::place::home();
     std::env::split_paths(&login_path())
         .filter(|dir| dir.is_absolute())
         .chain([own_programs(&home)])

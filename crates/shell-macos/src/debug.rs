@@ -21,8 +21,8 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{NSApplication, NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow};
 use objc2_foundation::{NSNotFound, NSRange, NSString};
-use redshift_host::socket::AS_FAR;
 use redshift_os::on_main;
+use redshift_protocol::arguments::AS_FAR;
 use redshift_protocol::contract::{Action, Departure, Writing};
 use redshift_protocol::message::Wish;
 

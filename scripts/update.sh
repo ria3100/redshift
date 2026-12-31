@@ -35,7 +35,7 @@ HOST_SECONDS=20
 REFUSED_SECONDS=90
 # It has to run this long to count as opened.
 STEADY_SECONDS=3
-# How often the mark of the update is renewed, which counts for ten minutes (crates/host/src/update.rs).
+# How often the mark of the update is renewed, which counts for ten minutes (crates/protocol/src/marks/update.rs).
 MARK_SECONDS=60
 KEPT_LOGS=5
 

@@ -21,12 +21,12 @@ fn login() -> Option<Login> {
 }
 
 /// The host ends for the user.
-pub(crate) fn begin(store: &Store) {
+pub fn begin(store: &Store) {
     save(store, login());
 }
 
 /// The user stopped the host while there was none.
-pub(crate) fn begin_unclaimed(store: &Store) {
+pub fn begin_unclaimed(store: &Store) {
     let login = login();
     save(
         store,
@@ -48,32 +48,32 @@ fn save(store: &Store, login: Option<Login>) {
     }
 }
 
-pub(crate) fn end(store: &Store) {
+pub fn end(store: &Store) {
     if let Err(error) = store.remove_rest() {
         eprintln!("redshift: could not remove that the host was stopped: {error}");
     }
 }
 
-pub(crate) fn is_on(store: &Store) -> bool {
+pub fn is_on(store: &Store) -> bool {
     let stopped = load(store).zip(login());
     stopped.is_some_and(|(stopped, now)| {
         stopped.boot == now.boot && (stopped.session.is_none() || stopped.session == now.session)
     })
 }
 
-pub(crate) fn is_unclaimed(store: &Store) -> bool {
+pub fn is_unclaimed(store: &Store) -> bool {
     load(store).is_some_and(|stopped| stopped.session.is_none())
 }
 
 /// For a keeper that waited already when the mark was made.
-pub(crate) fn claim(store: &Store) {
+pub fn claim(store: &Store) {
     if is_unclaimed(store) {
         begin(store);
     }
 }
 
 /// For a keeper that starts.
-pub(crate) fn drop_unclaimed(store: &Store) {
+pub fn drop_unclaimed(store: &Store) {
     if is_unclaimed(store) {
         end(store);
     }

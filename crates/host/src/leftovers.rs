@@ -19,6 +19,7 @@ use redshift_core::store::{Saved, Store};
 use redshift_os::group::{Member, Pack, Signal, below, exists, tell};
 use redshift_os::on_main;
 use redshift_os::process::{in_group, info, program};
+use redshift_protocol::marks::identity;
 
 /// An agent first ends the commands it runs.
 const GRACE: Duration = Duration::from_secs(5);
@@ -498,10 +499,6 @@ fn find(pid: i32) -> Found {
     } else {
         Found::Nothing
     }
-}
-
-pub(crate) fn identity(pid: i32) -> Option<Identity> {
-    known(pid).map(|known| known.identity)
 }
 
 /// Whether `pid` runs the program `own` and was started by `parent`.

@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use redshift_protocol::message::Work;
+use crate::message::Work;
 
 /// Written by the script.
 const MARK: &str = "host.update";
@@ -23,7 +23,7 @@ const LASTS: Duration = Duration::from_mins(10);
 
 /// What is to be over before the host ends for an update.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Waits {
+pub struct Waits {
     /// The agents, or 1 if only something else goes on.
     work: usize,
     /// The names of the programs in each shell in which some run. Nobody was asked about them.
@@ -31,14 +31,14 @@ pub(crate) struct Waits {
 }
 
 impl Waits {
-    pub(crate) fn of(work: &Work) -> Self {
+    pub fn of(work: &Work) -> Self {
         Self {
             work: work.agents.max(usize::from(work.goes_on())),
             shells: work.in_shells(),
         }
     }
 
-    pub(crate) fn is_over(&self) -> bool {
+    pub fn is_over(&self) -> bool {
         self.work == 0 && self.shells.is_empty()
     }
 
@@ -53,7 +53,7 @@ impl Waits {
     }
 }
 
-pub(crate) fn is_on(data: &Path) -> bool {
+pub fn is_on(data: &Path) -> bool {
     let written = fs::metadata(data.join(MARK)).and_then(|file| file.modified());
     written.is_ok_and(|written| counts(written, SystemTime::now()))
 }
@@ -65,17 +65,17 @@ fn counts(written: SystemTime, now: SystemTime) -> bool {
 }
 
 /// For a host that starts.
-pub(crate) fn end(data: &Path) {
+pub fn end(data: &Path) {
     told(remove(&data.join(MARK)));
     end_wait(data);
 }
 
-pub(crate) fn wait_for(data: &Path, waits: &Waits) {
+pub fn wait_for(data: &Path, waits: &Waits) {
     let new = data.join(NEW_WAITS);
     told(fs::write(&new, waits.written()).and_then(|()| fs::rename(&new, data.join(WAITS))));
 }
 
-pub(crate) fn end_wait(data: &Path) {
+pub fn end_wait(data: &Path) {
     told(remove(&data.join(WAITS)));
 }
 
@@ -97,7 +97,7 @@ mod tests {
     use redshift_core::id::new_id;
 
     use super::*;
-    use redshift_protocol::message::Running;
+    use crate::message::Running;
 
     fn program(name: &str) -> Running {
         Running {

@@ -51,12 +51,48 @@ finish() {
     done
 }
 
-# What has no screen may not rely on one, and only `os` asks macOS directly.
+# What each crate may rely on; one that is not here is an error.
+may_rely_on() {
+    case "$1" in
+    os | vt) echo "" ;;
+    core | git | i18n) echo "os" ;;
+    agent) echo "core" ;;
+    protocol) echo "core os vt" ;;
+    host) echo "agent core git i18n os protocol vt" ;;
+    shell-macos) echo "agent core host i18n os protocol vt" ;;
+    *) return 1 ;;
+    esac
+}
+
+# The lines of Rust files, without their tests (at the end of a file), that match.
+in_code() {
+    local pattern="$1"
+    shift
+    find "$@" -name '*.rs' ! -name tests.rs -exec awk -v pattern="$pattern" '
+        FNR == 1 { tests = 0 }
+        /^(pub\([a-z]+\) )?mod tests/ { tests = 1 }
+        !tests && $0 ~ pattern { print FILENAME ":" FNR ": " $0 }' {} +
+}
+
 boundaries() {
-    local crate crates found=0
-    for crate in core agent git vt os host; do
+    local crate crates allowed name found=0
+    for crate in crates/*/; do
+        crate="$(basename "$crate")"
+        if ! allowed="$(may_rely_on "$crate")"; then
+            echo "error: say in scripts/check.sh what crates/$crate may rely on" >&2
+            found=1
+            continue
+        fi
+        crates="$(cargo tree --locked -e normal,build,dev --depth 1 -p "redshift-$crate" --prefix none --format '{p}')" || return
+        for name in $(sed -n 's/^redshift-\([a-z0-9-]*\) .*/\1/p' <<<"$crates" | sort -u); do
+            if [[ "$name" != "$crate" && " $allowed " != *" $name "* ]]; then
+                echo "error: crates/$crate relies on crates/$name; it must not" >&2
+                found=1
+            fi
+        done
+        [[ "$crate" == shell-macos ]] && continue
         crates="$(cargo tree --locked -e normal -p "redshift-$crate" --prefix none --format '{p}')" || return
-        if grep -E '^(redshift-shell-|objc2-(app-kit|user-notifications) )' <<<"$crates"; then
+        if grep -E '^objc2-(app-kit|user-notifications) ' <<<"$crates"; then
             echo "error: crates/$crate relies on these; it must not" >&2
             found=1
         fi
@@ -68,13 +104,22 @@ boundaries() {
             echo "error: crates/$crate relies on these; it has to go through crates/os" >&2
             found=1
         fi
+        if in_code 'std::os::|libc::|unsafe extern "C" [{]' "crates/$crate/src" |
+            grep -vE '^crates/(host/src/line\.rs|vt/src/sys)'; then
+            echo "error: these ask macOS directly; they have to go through crates/os" >&2
+            found=1
+        fi
     done
-    # Tests are at the end of a file.
-    if find crates/{core,agent,git,vt,host}/src -name '*.rs' ! -name tests.rs ! -path crates/host/src/line.rs \
-        -exec awk 'FNR == 1 { tests = 0 } /^(pub\([a-z]+\) )?mod tests/ { tests = 1 }
-            !tests && /std::os::|libc::|unsafe extern "C" \{/ && FILENAME !~ /vt\/src\/sys/ { print FILENAME ":" FNR ": " $0 }' {} + |
-        grep .; then
-        echo "error: these ask macOS directly; they have to go through crates/os" >&2
+    if in_code 'redshift_host' crates/shell-macos/src | grep -v '^crates/shell-macos/src/main\.rs:'; then
+        echo "error: only main.rs may use crates/host; a screen talks to it through crates/protocol" >&2
+        found=1
+    fi
+    if in_code 'redshift_core' crates/shell-macos/src | grep .; then
+        echo "error: only the tests of the app may use crates/core" >&2
+        found=1
+    fi
+    if in_code 'UnixListener' crates/protocol/src | grep .; then
+        echo "error: who is let in is decided in crates/host" >&2
         found=1
     fi
     return "$found"

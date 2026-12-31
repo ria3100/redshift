@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Data in a new temporary folder, for the tests of the crates that use this one.
+temporary = []
+
 [dependencies]
 redshift-os.workspace = true
 redshift-core.workspace = true

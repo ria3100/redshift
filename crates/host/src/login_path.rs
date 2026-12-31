@@ -62,7 +62,7 @@ pub(crate) fn login_path() -> String {
     let path = state.as_ref().and_then(|asked| asked.path.clone());
     path.unwrap_or_else(|| {
         let own = std::env::var("PATH").unwrap_or_default();
-        fallback(&own, &crate::profile::home())
+        fallback(&own, &redshift_protocol::place::home())
     })
 }
 

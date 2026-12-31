@@ -6,30 +6,28 @@
 //! controller have for each other. It outlives an app that crashed, for as long as an agent works.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsString;
 use std::io::Result;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use redshift_core::id::new_id;
-use redshift_core::launched::Launched;
-use redshift_os::group::lead_session;
 use redshift_os::local::UnixStream;
 use redshift_os::peer::Token;
 use redshift_os::process::{info, own_program, when_asked_to_end};
 use redshift_os::{after, run_main_loop, soon};
 
+use crate::admit::{self, Door, Lock, Role};
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
-use crate::leftovers::identity;
-use crate::socket::{self, Door, Lock, Role};
-use crate::update::Waits;
-use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, shells, update};
+use crate::{sharing, shells};
+use redshift_protocol::arguments::KEPT_ARGUMENT;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link, Outlet};
+use redshift_protocol::marks::update::Waits;
+use redshift_protocol::marks::{self, rest, update};
 use redshift_protocol::message::{FromScreen, PROTOCOL, Report, ToScreen};
+use redshift_protocol::{place, reach};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -86,24 +84,6 @@ thread_local! {
     static MAKES_WAY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Starts the host apart from this process, so that it does not end with it. `arguments` are such as
-/// the languages.
-///
-/// # Errors
-///
-/// It cannot be started.
-pub fn launch(arguments: impl IntoIterator<Item = OsString>) -> Result<Child> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg(HOST_ARGUMENT)
-        .args(arguments)
-        .env_remove(socket::MARK)
-        .envs(profile::environment())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    lead_session(&mut command).spawn()
-}
-
 /// What this program does as the host, on the main thread, until its work ends. Returns if there is
 /// one for the data already, or if the keeper started it and the user stopped the last one.
 ///
@@ -111,17 +91,17 @@ pub fn launch(arguments: impl IntoIterator<Item = OsString>) -> Result<Child> {
 ///
 /// There is no place for the lock or the socket.
 pub fn run() -> Result<()> {
-    let data = profile::data();
+    let data = place::data();
     // Before anything of the data is read, and before agents that were left are ended.
     let Some(lock) = Lock::take(&data)? else {
         return Ok(());
     };
     // For `scripts/update.sh`, which asks only this process to end.
     lock.write(format!("{}\n", std::process::id()).as_bytes())?;
-    let (mark, value) = socket::mark(&data);
+    let (mark, value) = reach::mark(&data);
     // SAFETY: No other thread runs yet.
     unsafe { std::env::set_var(mark, value) };
-    let store = profile::store();
+    let store = place::store();
     let is_kept = std::env::args_os().any(|argument| argument == KEPT_ARGUMENT);
     if is_kept && (rest::is_on(&store) || update::is_on(&data)) {
         return Ok(());
@@ -137,34 +117,6 @@ pub fn run() -> Result<()> {
     run_main_loop()
 }
 
-/// Whether the user stopped the host, and none started since.
-#[must_use]
-pub fn is_stopped() -> bool {
-    rest::is_on(&profile::store())
-}
-
-/// Whether the app is about to be replaced, so that its host is to end too.
-#[must_use]
-pub fn is_updated() -> bool {
-    update::is_on(&profile::data())
-}
-
-/// Whether the host goes on without a window.
-#[must_use]
-pub fn is_shared() -> bool {
-    registration::is_wanted()
-}
-
-/// How many agents a host that cannot be asked has started, whether they work or not.
-#[must_use]
-pub fn running_agents() -> usize {
-    let agents = profile::store().load_agents().ok().flatten();
-    let is_there = |agent: &Launched| identity(agent.pid).as_ref() == Some(&agent.identity);
-    agents.map_or(0, |agents| {
-        agents.iter().filter(|agent| is_there(agent)).count()
-    })
-}
-
 fn listen(data: &Path) -> Result<()> {
     let (door, listener) = Door::open(data)?;
     DOOR.set(Some(door));
@@ -175,7 +127,7 @@ fn listen(data: &Path) -> Result<()> {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        if let Some((token, role)) = socket::admit(&stream, &data) {
+                        if let Some((token, role)) = admit::admit(&stream, &data) {
                             soon(move || let_in(&stream, token, role));
                         } else {
                             eprintln!("redshift: refused a process that may not ask for anything");
@@ -228,14 +180,14 @@ fn stop() {
     if STOPS.get() {
         return;
     }
-    if is_updated() {
+    if marks::is_updated() {
         if !MAKES_WAY.replace(true) {
             make_way();
             return;
         }
         // Asked a second time, it does not wait.
     } else {
-        rest::begin(&profile::store());
+        rest::begin(&place::store());
     }
     STOPS.set(true);
     GUESTS.with_borrow(|guests| {
@@ -256,7 +208,7 @@ fn make_way() {
     if STOPS.get() {
         return;
     }
-    let data = profile::data();
+    let data = place::data();
     if !update::is_on(&data) {
         MAKES_WAY.set(false);
         update::end_wait(&data);
@@ -272,7 +224,7 @@ fn make_way() {
 
 /// Ends the work, saves everything, and ends this process.
 fn end() {
-    update::end_wait(&profile::data());
+    update::end_wait(&place::data());
     controller::shut_down();
     drop(DOOR.take());
     for guest in GUESTS.take() {
@@ -356,8 +308,8 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         (_, Heard::Message(FromScreen::Ping)) => send(guest, ToScreen::Pong),
         (Some(_), Heard::Message(FromScreen::Bye)) => {
             if !STOPS.get() && role_of(guest) == Some(Role::Window) {
-                if !is_updated() {
-                    rest::begin(&profile::store());
+                if !marks::is_updated() {
+                    rest::begin(&place::store());
                 }
                 end();
             } else {

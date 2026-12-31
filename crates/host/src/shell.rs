@@ -25,7 +25,7 @@ use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
 use crate::display::Fit;
 use crate::leftovers::{self, KeptGroup};
 use crate::line::{Carrier, Flow, Line};
-use crate::socket;
+use redshift_protocol::reach;
 
 /// Between looks at what runs.
 const LOOK: Duration = Duration::from_secs(1);
@@ -41,7 +41,7 @@ pub(crate) fn command(folder: &Path, project: &Path, port: Option<u16>) -> Comma
     let mut command = shell_in_terminal();
     for (name, _) in std::env::vars_os() {
         let is_own = name.to_string_lossy().starts_with(OWN_VARIABLES);
-        if is_own && name != socket::MARK {
+        if is_own && name != reach::MARK {
             command.env_remove(name);
         }
     }
@@ -882,7 +882,7 @@ pub(crate) mod tests {
         }
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy().into_owned();
-            let is_own = text.starts_with(OWN_VARIABLES) && text != socket::MARK;
+            let is_own = text.starts_with(OWN_VARIABLES) && text != reach::MARK;
             if is_own && !["REDSHIFT_PROJECT", "REDSHIFT_PORT"].contains(&&*text) {
                 assert!(
                     command

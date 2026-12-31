@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 use redshift_core::launched::Registered;
 use redshift_core::store::Store;
 use redshift_os::process::own_program;
+use redshift_protocol::arguments::KEPT_ARGUMENT;
+use redshift_protocol::marks::{rest, update};
+use redshift_protocol::{place, reach};
 
-use crate::socket::Lock;
-use crate::{KEPT_ARGUMENT, profile, registration, rest, serve, update};
+use crate::admit::Lock;
+use crate::registration;
 
 /// A keeper has its lock for as long as it runs, and says there which app it is of.
 const RUNNING: &str = "keeper.lock";
@@ -33,8 +36,8 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 ///
 /// There is no place for the lock, or no host can be started.
 pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<()> {
-    let data = profile::data();
-    let store = profile::store();
+    let data = place::data();
+    let store = place::store();
     let program = own_program()?;
     tell_that_it_runs(&data);
     let mut given = vec![OsString::from(KEPT_ARGUMENT)];
@@ -66,7 +69,7 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<()> {
         let start = Instant::now();
         // Without another host it has the lock until it ends. Else it ends soon, and the lock tells
         // when the other does.
-        serve::launch(given.clone())?.wait()?;
+        reach::launch(given.clone())?.wait()?;
         if start.elapsed() < STEADY {
             nap(&store, pause(failures));
             failures += 1;

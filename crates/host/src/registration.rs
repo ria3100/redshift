@@ -21,9 +21,10 @@ use redshift_os::bundle_id;
 use redshift_os::login_item::{Agent, State};
 use redshift_os::peer::own_hash;
 use redshift_os::process::own_program;
+use redshift_protocol::place;
 
-use crate::socket::Lock;
-use crate::{keep, profile};
+use crate::admit::Lock;
+use crate::keep;
 
 /// Ends the label of the keeper, after the bundle ID. `scripts/bundle.sh` makes its property list.
 const LABEL_SUFFIX: &str = ".keeper";
@@ -297,21 +298,16 @@ pub(crate) fn own_app() -> Result<Registered, String> {
 fn with_own<R>(
     act: impl FnOnce(&dyn Service, &Path, &Registered) -> Result<R, String>,
 ) -> Result<R, String> {
-    if !profile::may_be_kept() {
+    if !place::may_be_kept() {
         return Err("no keeper may be registered for this data".into());
     }
     let place = place(CHOICE, CHOICE.and_then(std::env::var_os))?;
     let id = bundle_id().ok_or("this is not an app")?;
-    let (data, own) = (profile::data(), own_app()?);
+    let (data, own) = (place::data(), own_app()?);
     match place {
         Place::Macos => act(&Agent::new(&format!("{id}{LABEL_SUFFIX}")), &data, &own),
         Place::Pretended(file) => act(&Pretended(file), &data, &own),
     }
-}
-
-/// Whether the user wants a keeper. macOS is not asked.
-pub(crate) fn is_wanted() -> bool {
-    profile::may_be_kept() && matches!(profile::store().load_keeper(), Ok(Some(_)))
 }
 
 /// For a host that starts, if the user wants a keeper. This and what follows can take a while.
@@ -392,7 +388,7 @@ impl Service for Pretended {
 
 /// What [`ARGUMENT`] is for. Returns the exit code.
 pub fn run(what: Option<&OsStr>) -> i32 {
-    if !bundle_id().is_some_and(|id| id.ends_with(profile::TEST_BUNDLE_SUFFIX)) {
+    if !bundle_id().is_some_and(|id| id.ends_with(place::TEST_BUNDLE_SUFFIX)) {
         eprintln!("redshift: only a test build registers its keeper like this");
         return 2;
     }
