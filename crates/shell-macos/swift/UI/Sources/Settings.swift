@@ -121,11 +121,18 @@ struct SettingsScreen: View {
 private struct SharingRow: View {
     let sharing: Sharing
     let send: (Action) -> Void
+    @FocusState private var focus: Part?
+
+    private enum Part { case toggle, open }
+
+    private var opens: Bool { sharing.state == .needsApproval }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsRow(L10n.settingsSharing, description: L10n.settingsSharingDetail) {
-                Toggle(L10n.settingsSharing, isOn: Binding { sharing.on } set: { send(.setSharing(on: $0)) }).formSwitch()
+                Toggle(L10n.settingsSharing, isOn: Binding { sharing.on } set: { send(.setSharing(on: $0)) })
+                    .formSwitch()
+                    .focused($focus, equals: .toggle)
             }
             if let note = sharing.state.note {
                 HStack(spacing: Spacing.standard) {
@@ -137,15 +144,21 @@ private struct SharingRow: View {
                             .accessibilityHidden(true)
                     }
                     Text(note).textRole(.caption).foregroundStyle(ColorRole.text)
-                    if sharing.state == .needsApproval {
+                    if opens {
                         Spacer(minLength: 0)
                         Button(L10n.settingsSharingOpen) { send(.openLoginItems) }
                             .buttonStyle(.normal)
+                            .focused($focus, equals: .open)
                     }
                 }
                 .padding(.horizontal, Spacing.formInset)
                 .padding(.bottom, Spacing.medium)
             }
+        }
+        .renewsTabOrder(for: opens)
+        .onChange(of: focus) { old, new in
+            // The button went with the focus.
+            if old == .open, new == nil, !opens { focus = .toggle }
         }
         .onChange(of: sharing.state) { old, new in
             // The note is not where VoiceOver is.

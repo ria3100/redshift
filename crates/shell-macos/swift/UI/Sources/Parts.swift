@@ -201,3 +201,34 @@ func shortTime(_ seconds: Double, in context: Formatter.Context = .standalone) -
     formatter.doesRelativeDateFormatting = true
     return formatter.string(from: Date(timeIntervalSince1970: seconds))
 }
+
+extension View {
+    /// For a part whose controls come and go with `shown`: Tab and Shift-Tab take the new order at
+    /// once. The window alone does not notice a control that SwiftUI draws by itself.
+    func renewsTabOrder(for shown: some Equatable) -> some View { background(TabOrder(shown: shown)) }
+}
+
+private struct TabOrder<Shown: Equatable>: NSViewRepresentable {
+    let shown: Shown
+
+    final class Coordinator {
+        var shown: Shown?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        context.coordinator.shown = shown
+        return NSView()
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard context.coordinator.shown != shown else { return }
+        context.coordinator.shown = shown
+        // The order follows from where the controls are, so they have to be in place.
+        Task { [weak view] in
+            view?.window?.layoutIfNeeded()
+            view?.window?.recalculateKeyViewLoop()
+        }
+    }
+}
