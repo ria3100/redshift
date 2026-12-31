@@ -60,7 +60,7 @@ impl State {
             }
             Action::KeepSession { session, pull } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
-                    session.kept_after = Some(pull);
+                    session.keep_after(pull);
                 }
             }
             Action::Snooze { session, until } => {

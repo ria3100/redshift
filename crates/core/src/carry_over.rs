@@ -2,10 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! REMOVE BEFORE THE RELEASE, with its call in `redshift_host::controller::load`.
+//! REMOVE BEFORE THE RELEASE, with its call in `redshift_host::controller::load` and the
+//! `deserialize_with` and `alias` of `Session::kept`.
 //!
 //! Settings without a mode are from before new sessions began with what is settled there. They get
 //! it once from the sessions, which had it from one another.
+
+use serde::{Deserialize, Deserializer};
 
 use crate::settings::{Choice, Settings};
 use crate::workspace::Session;
@@ -36,6 +39,20 @@ pub fn carry_over(settings: &mut Settings, sessions: &[Session]) -> bool {
         settings.choose(session.agent.clone(), |old| *old = choice);
     }
     true
+}
+
+/// Sessions had the number of only one pull request after which they were kept.
+pub fn one_or_more<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Kept {
+        More(Vec<u32>),
+        One(Option<u32>),
+    }
+    Ok(match Kept::deserialize(from)? {
+        Kept::More(all) => all,
+        Kept::One(one) => one.into_iter().collect(),
+    })
 }
 
 #[cfg(test)]
@@ -77,6 +94,24 @@ mod tests {
         sessions[1].mode = Mode::Ask;
         assert!(!carry_over(&mut settings, &sessions), "only once");
         assert_eq!(settings, before);
+    }
+
+    #[test]
+    fn the_one_number_that_was_kept_is_read() {
+        let new = Session::new("p", &AgentId::ClaudeCode, 1);
+        let mut saved = serde_json::to_value(&new).unwrap();
+        assert!(saved.get("kept").is_none());
+        for (old, kept) in [(serde_json::json!(12), vec![12]), (().into(), vec![])] {
+            saved["kept_after"] = old;
+            let session: Session = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(session.kept, kept);
+        }
+        let mut session = new;
+        session.keep_after(12);
+        session.keep_after(13);
+        let again: Session =
+            serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(again.kept, [12, 13]);
     }
 
     #[test]

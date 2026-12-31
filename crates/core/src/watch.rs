@@ -620,18 +620,25 @@ impl Session {
         pulls
     }
 
-    /// The pull request was merged and the user has not said to keep the session. `known` is what
-    /// is known without a watch. Only to be asked if the current branch has no open one.
+    /// The pull request that was merged, if the user has not said to keep the session after it.
+    /// `known` is that of the current branch, which counts before the one that was watched. Only to be
+    /// asked if that branch has no open one.
     pub fn merged(&self, known: Option<u32>) -> Option<u32> {
         let watched = self.watch.as_ref();
         if watched.is_some_and(Watch::is_on) {
             return None;
         }
-        watched
-            .filter(|watch| watch.ended == Some(Ended::Merged))
-            .map(|watch| watch.pull)
-            .or(known)
-            .filter(|pull| self.kept_after != Some(*pull))
+        let ended = watched.filter(|watch| watch.ended == Some(Ended::Merged));
+        known
+            .or(ended.map(|watch| watch.pull))
+            .filter(|pull| !self.kept.contains(pull))
+    }
+
+    /// The session stays after `pull` was merged. Says nothing about any other.
+    pub fn keep_after(&mut self, pull: u32) {
+        if !self.kept.contains(&pull) {
+            self.kept.push(pull);
+        }
     }
 
     /// Why the agent may not begin to work for the watch now. `checks_run_for` is how many seconds
@@ -1324,8 +1331,12 @@ mod tests {
         session.watch.as_mut().unwrap().ended = None;
         assert_eq!(session.merged(Some(13)), None, "the watched one is open");
         session.watch.as_mut().unwrap().ended = Some(Ended::Merged);
-        session.kept_after = Some(12);
+        session.keep_after(12);
         assert_eq!(session.merged(None), None);
+        assert_eq!(session.merged(Some(13)), Some(13), "that is another one");
+        session.keep_after(13);
+        assert_eq!(session.merged(Some(13)), None);
+        assert_eq!(session.merged(None), None, "nor about the first again");
         session.settle();
         assert_eq!(session.status(Activity::Idle), Status::Idle);
     }

@@ -254,9 +254,14 @@ pub struct Session {
     pub snoozed_until: Option<i64>,
     /// A snooze is over and the user has not looked since.
     pub returned: bool,
-    /// The merged pull request after which the user chose to keep the session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept_after: Option<u32>,
+    /// The merged pull requests after which the user chose to keep the session.
+    #[serde(
+        default,
+        alias = "kept_after",
+        deserialize_with = "crate::carry_over::one_or_more",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub kept: Vec<u32>,
     /// Written on the changes and not sent yet.
     pub comments: Vec<Comment>,
     /// Sent one by one, each when the turn before it is done.
@@ -442,7 +447,7 @@ impl Session {
             unarchived: false,
             snoozed_until: None,
             returned: false,
-            kept_after: None,
+            kept: Vec::new(),
             comments: Vec::new(),
             queue: Queue::default(),
             saying: None,

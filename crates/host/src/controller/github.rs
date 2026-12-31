@@ -492,39 +492,93 @@ mod tests {
         assert_eq!(desk.suggests(), Some(12));
     }
 
-    #[test]
-    fn without_an_answer_nothing_is_suggested() {
+    /// While `silent` answers, nothing is suggested; once GitHub answers again it is as before.
+    fn suggests_nothing(silent: &Hub, restarts: bool) {
         let merged = Hub::new(&[(12, "work", "MERGED")]);
         let mut desk = Desk::new();
-        for refusal in [OFFLINE, GONE, NO_ACCESS] {
-            desk.read(&merged);
-            assert_eq!(desk.suggests(), Some(12));
-            assert!(desk.creates(), "there are commits to push");
-            let silent = Hub {
-                refuses: Some(refusal),
-                ..Hub::default()
-            };
-            for restarts in [false, true] {
-                if restarts {
-                    desk.restart();
-                    assert!(desk.state.may_have_pull("a", "work"));
-                    assert_eq!((desk.suggests(), desk.creates()), (None, false));
-                }
-                desk.read(&silent);
-                assert_eq!((desk.suggests(), desk.creates()), (None, false));
-            }
-            desk.read(&silent);
-            assert!(desk.publish().trouble().is_some(), "it is told");
-            assert!(desk.session().pulls.on("work").is_some());
-        }
-        // Whether there is another one is not known.
         desk.read(&merged);
+        assert_eq!(desk.suggests(), Some(12));
+        assert!(desk.creates(), "there are commits to push");
+        if restarts {
+            desk.restart();
+            assert!(desk.state.may_have_pull("a", "work"));
+            assert_eq!((desk.suggests(), desk.creates()), (None, false));
+        }
+        for _ in 0..2 {
+            desk.read(silent);
+            assert_eq!((desk.suggests(), desk.creates()), (None, false));
+        }
+        assert!(desk.publish().trouble().is_some(), "it is told");
+        assert!(desk.session().pulls.on("work").is_some());
+        desk.read(&merged);
+        assert_eq!((desk.suggests(), desk.creates()), (Some(12), true));
+    }
+
+    fn refusing(refusal: &'static str) -> Hub {
+        Hub {
+            refuses: Some(refusal),
+            ..Hub::default()
+        }
+    }
+
+    #[test]
+    fn nothing_is_suggested_offline() {
+        suggests_nothing(&refusing(OFFLINE), false);
+    }
+
+    #[test]
+    fn nothing_is_suggested_offline_after_a_restart() {
+        suggests_nothing(&refusing(OFFLINE), true);
+    }
+
+    #[test]
+    fn nothing_is_suggested_once_the_pull_request_is_gone() {
+        suggests_nothing(&refusing(GONE), false);
+    }
+
+    #[test]
+    fn nothing_is_suggested_once_it_is_gone_after_a_restart() {
+        suggests_nothing(&refusing(GONE), true);
+    }
+
+    #[test]
+    fn nothing_is_suggested_without_access() {
+        suggests_nothing(&refusing(NO_ACCESS), false);
+    }
+
+    #[test]
+    fn nothing_is_suggested_without_access_after_a_restart() {
+        suggests_nothing(&refusing(NO_ACCESS), true);
+    }
+
+    #[test]
+    fn nothing_is_suggested_while_there_may_be_another_one() {
         let half = Hub {
             refuses_branches: Some(OFFLINE),
-            ..merged
+            ..Hub::new(&[(12, "work", "MERGED")])
         };
-        desk.read(&half);
-        assert_eq!((desk.suggests(), desk.creates()), (None, false));
+        suggests_nothing(&half, false);
+    }
+
+    #[test]
+    fn a_session_is_kept_only_after_the_pull_request_that_was_asked_about() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        desk.watch();
+        desk.session().watch.as_mut().unwrap().ended = Some(Ended::Merged);
+        let first = Hub::new(&[(12, "work", "MERGED")]);
+        let both = Hub::new(&[(12, "work", "MERGED"), (13, "work", "MERGED")]);
+        for (hub, pull) in [(&first, 12), (&both, 13)] {
+            desk.read(hub);
+            assert_eq!(desk.suggests(), Some(pull));
+            let session = "a".to_owned();
+            let keep = Action::KeepSession { session, pull };
+            desk.state.perform(ScreenId::WINDOW, keep);
+            assert_eq!(desk.suggests(), None);
+        }
+        desk.switch("main");
+        desk.read(&both);
+        assert_eq!(desk.suggests(), None, "nor about the first again");
     }
 
     #[test]
