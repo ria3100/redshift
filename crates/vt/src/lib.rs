@@ -5,6 +5,7 @@
 //! A terminal without a screen: it takes what programs write and knows what a terminal would show.
 //! libghostty-vt does the work.
 
+mod input;
 mod sys;
 mod view;
 
@@ -12,6 +13,10 @@ use std::ffi::{c_int, c_void};
 use std::fmt;
 use std::ptr::{NonNull, null, null_mut};
 
+pub use input::{
+    Key, KeyAction, KeyEvent, Keyboard, Modifiers, Mouse, MouseAction, MouseButton, MouseEvent,
+    OptionKey,
+};
 pub use view::{Cell, Change, Cursor, CursorShape, Row, RowId, Style, Underline, View};
 
 /// Bytes of a sequence that has not ended yet, which a snapshot can take along.
