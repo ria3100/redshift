@@ -92,8 +92,8 @@ if [[ -n "$outside" ]]; then
 fi
 
 # Only a debug build may take an app of this Mac for one of another (`socket::AS_FAR`), or register its
-# keeper without the user's settings (`registration::ARGUMENT`).
-for argument in --as-far --registration; do
+# keeper without the user's settings (`registration::ARGUMENT`) or pretend to.
+for argument in --as-far --registration REDSHIFT_DEBUG_REGISTRATION; do
     if [[ "$profile" == release ]] && grep -q -a -e "$argument" "$binary"; then
         echo "error: a release must not know $argument" >&2
         exit 1

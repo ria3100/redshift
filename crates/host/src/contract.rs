@@ -716,6 +716,17 @@ contract! {
         mentions: Vec<BotMention>,
     }
 
+    /// A comment that the user is writing; `id` is the one it changes.
+    struct WrittenComment {
+        session: String,
+        id: Option<String>,
+        path: String,
+        side: LineSide,
+        first: u32,
+        last: u32,
+        text: String,
+    }
+
     struct RunItem {
         id: String,
         name: String,
@@ -1424,6 +1435,10 @@ contract! {
         SetAutoResume { on: bool },
         SetClearsWorktrees { on: bool },
         SetKeepsAwake { on: bool },
+        /// Lets other machines connect, for which the host goes on without a window.
+        SetSharing { on: bool },
+        /// The window closes, but the host goes on. It keeps what was being written for the next window.
+        Leave { messages: Vec<Insertion>, comments: Vec<WrittenComment> },
         /// Lets the session go on once its usage limit is reset, or now if it was.
         ResumeAfterLimit { session: String },
         CancelResume { session: String },

@@ -26,7 +26,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_host::contract::{Action, Insertion};
+use redshift_host::contract::{Action, Insertion, WrittenComment};
 use redshift_host::message::Part;
 
 /// Identifies one Swift view, so its actions reach its handler.
@@ -187,6 +187,8 @@ mod ffi {
             is_unsure: bool,
         );
         pub(super) fn redshift_ui_let_go_of_redos(host: *mut c_void);
+        pub(super) fn redshift_ui_insert_comment(host: *mut c_void, json: *const u8, len: usize);
+        pub(super) fn redshift_ui_leave(chat: *mut c_void, changes: *mut c_void);
         pub(super) fn redshift_ui_give_back_comment(host: *mut c_void, json: *const u8, len: usize);
     }
 }
@@ -234,6 +236,20 @@ pub(crate) fn insert(chat: &NSView, insertion: &Insertion, is_unsure: bool) {
 pub(crate) fn let_go_of_redos(chat: &NSView) {
     // SAFETY: `chat` is the host view that Swift made.
     unsafe { ffi::redshift_ui_let_go_of_redos(pointer(chat)) };
+}
+
+/// Opens a comment that was being written again.
+pub(crate) fn insert_comment(changes: &NSView, comment: &WrittenComment) {
+    with_json(comment, |json| {
+        // SAFETY: `changes` is the host view that Swift made, and `json` outlives the call.
+        unsafe { ffi::redshift_ui_insert_comment(pointer(changes), json.as_ptr(), json.len()) };
+    });
+}
+
+/// Has the chat send `Action::Leave` with what the user is writing.
+pub(crate) fn leave(chat: &NSView, changes: &NSView) {
+    // SAFETY: Both are host views that Swift made.
+    unsafe { ffi::redshift_ui_leave(pointer(chat), pointer(changes)) };
 }
 
 /// Opens the comment that `action` was to save again, as it may not have been.

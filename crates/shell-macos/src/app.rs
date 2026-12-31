@@ -24,11 +24,11 @@ use objc2_foundation::{
 use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil};
 use redshift_host::macos::after;
 use redshift_host::message::{
-    FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, Step, ToScreen,
+    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, Step, ToScreen,
 };
-use redshift_host::tr;
+use redshift_host::{serve, tr};
 
-use crate::cocoa::{confirm, fill, keep_when_closed, menu_item};
+use crate::cocoa::{choose, confirm, fill, keep_when_closed, menu_item};
 use crate::views::Columns;
 use crate::window_glass::WindowGlass;
 use crate::{front, link, views};
@@ -36,6 +36,8 @@ use crate::{front, link, views};
 /// Seconds that the host has to end its work. It may have to put files back that it was changing.
 const END_PATIENCE: f64 = 60.0;
 const END_POLL: f64 = 0.01;
+/// That a shared host has to take what the user is writing, before they are asked whether to wait.
+const PART_PATIENCE: f64 = 10.0;
 
 /// The app name as shown to the user (menus, window titles).
 pub(crate) const APP_NAME: &str = "Redshift";
@@ -70,6 +72,10 @@ thread_local! {
     static AWAITS_SETTINGS: Cell<bool> = const { Cell::new(false) };
     /// The user has said that agents may be stopped for what quits the app next.
     static AGREED: Cell<bool> = const { Cell::new(false) };
+    /// The user wants all work to end with the app, also if the host is shared.
+    static ENDS_ALL: Cell<bool> = const { Cell::new(false) };
+    /// macOS waits to hear whether the app quits.
+    static IS_AWAITED: Cell<bool> = const { Cell::new(false) };
     static QUITTING: Cell<Quitting> = const { Cell::new(Quitting::No) };
 }
 
@@ -80,6 +86,8 @@ enum Quitting {
     Asks,
     /// The host ends all work.
     Ends,
+    /// The host is to keep what is written in the window, and goes on.
+    Parts,
     /// So it does, but the user asked for it elsewhere.
     Stops,
     /// There is nothing to end.
@@ -143,7 +151,9 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
             match QUITTING.get() {
-                Quitting::Ends => return NSApplicationTerminateReply::TerminateLater,
+                Quitting::Ends | Quitting::Parts => {
+                    return NSApplicationTerminateReply::TerminateLater;
+                }
                 Quitting::Stops | Quitting::Leaves => {
                     return NSApplicationTerminateReply::TerminateNow;
                 }
@@ -153,6 +163,15 @@ define_class!(
                 QUITTING.set(Quitting::Leaves);
                 link::send(FromScreen::Bye);
                 return NSApplicationTerminateReply::TerminateNow;
+            }
+            if !ENDS_ALL.take() && serve::is_shared() {
+                QUITTING.set(Quitting::Parts);
+                IS_AWAITED.set(true);
+                // Else with the next connection.
+                if link::is_welcome() {
+                    part();
+                }
+                return NSApplicationTerminateReply::TerminateLater;
             }
             QUITTING.set(Quitting::Asks);
             link::send(FromScreen::Hold);
@@ -185,6 +204,7 @@ define_class!(
             // Without a connection it goes with the next one.
             link::send(FromScreen::Bye);
             end_host_in_time();
+            IS_AWAITED.set(true);
             NSApplicationTerminateReply::TerminateLater
         }
     }
@@ -254,6 +274,14 @@ define_class!(
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             perform(Action::OpenSettings { agent: None });
+        }
+
+        #[unsafe(method(quitAndStop:))]
+        fn quit_and_stop(&self, _sender: Option<&AnyObject>) {
+            ENDS_ALL.set(true);
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+            // It was not asked for if that quits already.
+            ENDS_ALL.set(false);
         }
 
         #[unsafe(method(openLicenses:))]
@@ -700,15 +728,63 @@ pub(crate) fn quit_once_gone() {
 
 /// Quits an app that has no part in what the host does.
 pub(crate) fn quit_without_host() {
-    let is_ending = is_ending();
     QUITTING.set(Quitting::Leaves);
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
-        if is_ending {
+        if IS_AWAITED.take() {
             app.replyToApplicationShouldTerminate(true);
         } else {
             app.terminate(None);
         }
+    }
+}
+
+fn is_parting() -> bool {
+    QUITTING.get() == Quitting::Parts
+}
+
+/// Hands the host what the user is writing, after what they did before. It answers `Parted`.
+fn part() {
+    if !views::leave() {
+        link::act(Action::Leave {
+            messages: Vec::new(),
+            comments: Vec::new(),
+        });
+    }
+    after(PART_PATIENCE, || {
+        if is_parting() && link::is_welcome() {
+            ask_to_wait();
+        }
+    });
+}
+
+/// The host does not answer. It may still have all of it.
+fn ask_to_wait() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let choices = [
+        Choice::Cancel(tr!("dialog-part-wait")),
+        Choice::Destructive(tr!("dialog-quit-button")),
+    ];
+    let answer = choose(
+        mtm,
+        &tr!("dialog-part-title"),
+        &tr!("dialog-part-message"),
+        "",
+        &choices,
+    );
+    if !is_parting() {
+        return;
+    }
+    if answer == 1 {
+        quit_without_host();
+    } else {
+        after(PART_PATIENCE, || {
+            if is_parting() && link::is_welcome() {
+                ask_to_wait();
+            }
+        });
     }
 }
 
@@ -719,6 +795,10 @@ fn welcomed() {
     if is_ending() {
         link::send(FromScreen::Bye);
         return;
+    }
+    if is_parting() {
+        // After what was put back.
+        return part();
     }
     tell_sight();
     if let Some(shown) = is_sidebar_shown() {
@@ -761,6 +841,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         }
         ToScreen::ComeForward => show_window(),
         ToScreen::Insert(insertion) => views::insert(&insertion),
+        ToScreen::InsertComment(comment) => views::insert_comment(&comment),
         ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::Reveal(path) => front::reveal(&path),
@@ -782,10 +863,17 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
         ToScreen::CallUser => front::call_user(),
         ToScreen::Menus(menus) => {
+            if let Some(mtm) = MainThreadMarker::new() {
+                crate::menu::set_shared(mtm, menus.is_shared);
+            }
             MENUS.set(*menus);
             crate::updates::go_on_if_idle();
         }
         ToScreen::Stopped => stop_with_host(),
+        ToScreen::Parted => {
+            link::parted();
+            quit_without_host();
+        }
         // The link takes in the first two, and only a command gets a report. After the last the
         // connection ends, and the host soon after.
         ToScreen::Greet { .. } | ToScreen::Took(_) | ToScreen::Report(_) | ToScreen::Ended => {}

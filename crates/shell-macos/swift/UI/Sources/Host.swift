@@ -136,8 +136,15 @@ func model<Model: AnyObject>(_ type: Model.Type, of host: UnsafeMutableRawPointe
     return (object as? any ModelHolder)?.anyModel as? Model
 }
 
+/// The view that is `host`, for what is sent to Rust.
+func viewID(of host: UnsafeMutableRawPointer?) -> UInt64? {
+    guard let host else { return nil }
+    return (Unmanaged<AnyObject>.fromOpaque(host).takeUnretainedValue() as? any ModelHolder)?.viewID
+}
+
 protocol ModelHolder: AnyObject {
     var anyModel: AnyObject { get }
+    var viewID: UInt64 { get }
 }
 
 extension SwiftScreenHost: ModelHolder {

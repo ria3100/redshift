@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, OutputSnapshot,
-    SettingsSnapshot, SidePanel, SidebarSnapshot,
+    SettingsSnapshot, SidePanel, SidebarSnapshot, WrittenComment,
 };
 
 /// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
@@ -108,6 +108,8 @@ pub enum ToScreen<S = Snapshot> {
     },
     /// Text to put after what the user is writing.
     Insert(Insertion),
+    /// A comment to go on with.
+    InsertComment(WrittenComment),
     /// In the browser.
     OpenUrl(String),
     /// Among the files of its folder.
@@ -132,6 +134,8 @@ pub enum ToScreen<S = Snapshot> {
     /// The user stopped the host from elsewhere. Nobody is to start another by themselves; a screen
     /// says [`FromScreen::Bye`] and goes too.
     Stopped,
+    /// The host has all that came before [`Action::Leave`], and goes on without the window.
+    Parted,
     /// All work ended after [`FromScreen::Bye`], and everything is saved.
     Ended,
 }
@@ -261,6 +265,10 @@ pub enum Answer {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is about another menu item"
+)]
 pub struct Menus {
     /// Sessions that an agent works in.
     pub working: usize,
@@ -268,6 +276,8 @@ pub struct Menus {
     pub runs: usize,
     /// The names of those that do not.
     pub stays: Vec<String>,
+    /// The host goes on without the window.
+    pub is_shared: bool,
     pub has_projects: bool,
     pub shows_schedules: bool,
     /// Another session than the selected one waits for the user.
@@ -341,7 +351,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "2847502be293348dc19bd7bfd4e203d905ccc6eafad15f83a66c40fdf8955b6b",
+        "2576fe04b4089049b49c9fb9b2ce5814a19cf36a9753e3dc7283af1c2f58f133",
     );
 
     /// The declarations in this file, without comments and layout.

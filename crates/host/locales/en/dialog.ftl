@@ -25,6 +25,9 @@ dialog-quit-title =
     }
 dialog-quit-message = Their current work is stopped. The conversations are kept.
 dialog-quit-button = Quit
+dialog-part-title = Redshift does not answer
+dialog-part-message = If you quit now, what you are writing or have just sent may be lost.
+dialog-part-wait = Wait
 dialog-delete-worktree-message = The conversation and the session’s worktree are deleted.
 dialog-delete-worktree-files =
     { $count ->

@@ -23,6 +23,26 @@ const COMMAND_OPTION: NSEventModifierFlags =
 const COMMAND_CONTROL: NSEventModifierFlags =
     NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Control.0);
 
+/// Quitting only closes the window while the host is shared, so another item ends all.
+pub(crate) fn set_shared(mtm: MainThreadMarker, on: bool) {
+    let main = NSApplication::sharedApplication(mtm).mainMenu();
+    let app = main.and_then(|main| main.itemAtIndex(0)?.submenu());
+    let Some(app) = app else {
+        return;
+    };
+    let mut items = app.itemArray().into_iter();
+    let item = items.find(|item| item.action() == Some(sel!(quitAndStop:)));
+    if !on {
+        if let Some(item) = item {
+            app.removeItem(&item);
+        }
+    } else if item.is_none() {
+        let item = menu_item(mtm, &tr!("menu-quit-all"), Some(sel!(quitAndStop:)), "q");
+        item.setKeyEquivalentModifierMask(COMMAND_OPTION);
+        app.addItem(&item);
+    }
+}
+
 /// `lister` fills the menu of operations each time it opens.
 pub(crate) fn build(
     mtm: MainThreadMarker,

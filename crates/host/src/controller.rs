@@ -75,7 +75,7 @@ use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
 use self::screen::{Screen, ScreenId, Screens};
-pub use self::show::{add_screen, close_screen, lost, open_screen, shown};
+pub use self::show::{add_screen, close_screen, leave_screen, lost, open_screen, shown};
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;
@@ -651,7 +651,7 @@ fn reported(session: &str, serial: u64, report: Report) {
     refresh_soon();
 }
 
-fn refresh_soon() {
+pub(crate) fn refresh_soon() {
     if !REFRESH_WAITS.replace(true) {
         after(REFRESH_INTERVAL, || {
             REFRESH_WAITS.set(false);
@@ -851,6 +851,7 @@ impl State {
             action @ (Action::SetDelegation { .. }
             | Action::StopWorker { .. }
             | Action::ContinueRequest { .. }) => self.perform_delegation(action),
+            Action::SetSharing { on } => crate::sharing::set(on),
             Action::NextWaiting => {
                 if let Some(next) = self.next_waiting(at) {
                     self.select(at, &next);

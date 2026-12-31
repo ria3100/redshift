@@ -752,6 +752,26 @@ nonisolated public struct Insertion: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct WrittenComment: Codable, Hashable, Sendable {
+    public var session: String
+    public var id: String?
+    public var path: String
+    public var side: LineSide
+    public var first: UInt32
+    public var last: UInt32
+    public var text: String
+
+    public init(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
+        self.session = session
+        self.id = id
+        self.path = path
+        self.side = side
+        self.first = first
+        self.last = last
+        self.text = text
+    }
+}
+
 nonisolated public struct RunItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
@@ -3082,12 +3102,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setAutoResume(on: Bool)
     case setClearsWorktrees(on: Bool)
     case setKeepsAwake(on: Bool)
+    case setSharing(on: Bool)
+    case leave(messages: [Insertion], comments: [WrittenComment])
     case resumeAfterLimit(session: String)
     case cancelResume(session: String)
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, comments, data, decision, delegation, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, messages, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, symbol, text, tint, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3309,6 +3331,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setClearsWorktrees(on: try container.decode(Bool.self, forKey: .on))
         case "setKeepsAwake":
             self = .setKeepsAwake(on: try container.decode(Bool.self, forKey: .on))
+        case "setSharing":
+            self = .setSharing(on: try container.decode(Bool.self, forKey: .on))
+        case "leave":
+            self = .leave(messages: try container.decode([Insertion].self, forKey: .messages), comments: try container.decode([WrittenComment].self, forKey: .comments))
         case "resumeAfterLimit":
             self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
         case "cancelResume":
@@ -3725,6 +3751,13 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .setKeepsAwake(on):
             try container.encode("setKeepsAwake", forKey: .type)
             try container.encode(on, forKey: .on)
+        case let .setSharing(on):
+            try container.encode("setSharing", forKey: .type)
+            try container.encode(on, forKey: .on)
+        case let .leave(messages, comments):
+            try container.encode("leave", forKey: .type)
+            try container.encode(messages, forKey: .messages)
+            try container.encode(comments, forKey: .comments)
         case let .resumeAfterLimit(session):
             try container.encode("resumeAfterLimit", forKey: .type)
             try container.encode(session, forKey: .session)

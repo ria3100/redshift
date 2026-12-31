@@ -261,6 +261,11 @@ fn await_end(host: Peer, since: Instant) {
     after(LONGEST_WAIT, move || await_end(host, since));
 }
 
+/// Whether there is a connection, and the host takes what the user does.
+pub(crate) fn is_welcome() -> bool {
+    CONNECTION.with_borrow(|connection| connection.as_ref().is_some_and(|it| it.is_welcome))
+}
+
 /// Returns whether there is a connection.
 pub(crate) fn is_open() -> bool {
     CONNECTION.with_borrow(Option::is_some)
@@ -309,6 +314,11 @@ fn with_link(f: impl FnOnce(&Link<FromScreen>)) {
             f(&connection.link);
         }
     });
+}
+
+/// Forgets text on its way: the host has it.
+pub(crate) fn parted() {
+    ON_THE_WAY.take();
 }
 
 pub(crate) fn act(action: Action) {

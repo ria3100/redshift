@@ -29,7 +29,7 @@ use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
-use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest};
+use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -115,7 +115,7 @@ pub fn run() -> Result<()> {
     own_program()?;
     controller::load(carry_out);
     listen(&data)?;
-    registration::renew_soon();
+    sharing::start();
     await_screen();
     run_main_loop()
 }
@@ -124,6 +124,12 @@ pub fn run() -> Result<()> {
 #[must_use]
 pub fn is_stopped() -> bool {
     rest::is_on(&profile::store())
+}
+
+/// Whether the host goes on without a window.
+#[must_use]
+pub fn is_shared() -> bool {
+    registration::is_wanted()
 }
 
 /// How many agents a host that cannot be asked has started, whether they work or not.
@@ -162,20 +168,28 @@ fn listen(data: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Ends all if no screen comes, once no agent works.
-fn await_screen() {
+/// Ends all if no screen comes, once no agent works, unless the host is shared.
+pub(crate) fn await_screen() {
     let wait = WAITS.get() + 1;
     WAITS.set(wait);
     after(ALONE, move || end_when_idle(wait));
 }
 
 fn end_when_idle(wait: u64) {
-    if WAITS.get() != wait || has_screen() {
+    // It waits anew once it is not shared any more.
+    if WAITS.get() != wait || has_screen() || sharing::holds() {
         return;
     }
     if controller::works_alone() {
         after(ALONE_POLL, move || end_when_idle(wait));
     } else {
+        end();
+    }
+}
+
+/// Else the host is asked again later.
+pub(crate) fn end_if_unused() {
+    if !has_screen() && !controller::works_alone() {
         end();
     }
 }
@@ -281,6 +295,15 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
                 rest::begin(&profile::store());
                 end();
             } else {
+                leave(guest);
+            }
+        }
+        (Some(at), Heard::Message(FromScreen::Act { action, .. }))
+            if matches!(*action, Action::Leave { .. }) =>
+        {
+            if let Action::Leave { messages, comments } = *action {
+                controller::leave_screen(at, messages, comments);
+                send(guest, ToScreen::Parted);
                 leave(guest);
             }
         }

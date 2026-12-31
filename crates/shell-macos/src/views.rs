@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
-use redshift_host::contract::{Action, Insertion, SidePanel};
+use redshift_host::contract::{Action, Insertion, SidePanel, WrittenComment};
 use redshift_host::message::{Part, Shown};
 
 use crate::swift_ui::SwiftView;
@@ -93,6 +93,23 @@ pub(crate) fn give_back(action: Action) {
             crate::swift_ui::give_back_comment(view, &comment);
         }),
     }
+}
+
+/// Puts back a comment that the user was writing in a window before.
+pub(crate) fn insert_comment(comment: &WrittenComment) {
+    on_view(Part::Changes, |view| {
+        crate::swift_ui::insert_comment(view, comment);
+    });
+}
+
+/// Has the views send `Action::Leave` with what the user is writing. Returns whether there are any.
+pub(crate) fn leave() -> bool {
+    let view = |part| VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));
+    let Some((chat, changes)) = view(Part::Chat).zip(view(Part::Changes)) else {
+        return false;
+    };
+    crate::swift_ui::leave(&chat, &changes);
+    true
 }
 
 fn on_view(part: Part, f: impl FnOnce(&NSView)) {

@@ -11,7 +11,7 @@
 //! and it is registered once more if none came in that time.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use redshift_core::id::new_id;
@@ -36,6 +36,14 @@ const MOST_ATTEMPTS: usize = 3;
 /// For a keeper to come. macOS starts one that failed again after 10 s.
 const PATIENCE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(250);
+
+/// Names a file for a debug test build that says what macOS would do with its keeper, which is not
+/// registered then: `enabled`, `needsApproval` or `broken`.
+const PRETENDED: Option<&str> = if cfg!(debug_assertions) {
+    Some("REDSHIFT_DEBUG_REGISTRATION")
+} else {
+    None
+};
 
 /// Has a debug build register its keeper, for trying it: `on`, `off` or `status`.
 pub const ARGUMENT: Option<&str> = if cfg!(debug_assertions) {
@@ -79,7 +87,7 @@ pub(crate) trait Service {
 
 /// Registers the keeper again if the user wants one and it is not registered for the app `own`. Takes
 /// a while if macOS does not start it, but others can change the registration meanwhile.
-fn renew(service: &impl Service, data: &Path, own: &Registered) -> Result<(), String> {
+fn renew(service: &dyn Service, data: &Path, own: &Registered) -> Result<(), String> {
     let attempt = new_id();
     for is_first in std::iter::once(true).chain(std::iter::repeat_n(false, MOST_ATTEMPTS - 1)) {
         if register(service, data, own, &attempt, is_first)? == Outcome::Settled {
@@ -89,7 +97,7 @@ fn renew(service: &impl Service, data: &Path, own: &Registered) -> Result<(), St
             let _lock = lock(data)?;
             let store = Store::new(data);
             return if is_last(&store, &attempt)? {
-                note(&store, Some(own), None)
+                note(&store, &registered(own, true))
             } else {
                 Ok(())
             };
@@ -107,7 +115,7 @@ enum Outcome {
 }
 
 fn register(
-    service: &impl Service,
+    service: &dyn Service,
     data: &Path,
     own: &Registered,
     attempt: &str,
@@ -127,17 +135,13 @@ fn register(
         return Ok(Outcome::Settled);
     }
     // One that is not allowed any more, or came after all.
-    let is_done = match state {
-        State::NeedsApproval => !is_first,
-        State::Enabled => service.runs(data, own),
-        State::NotRegistered | State::NotFound => false,
-    };
-    if is_done {
-        note(&store, Some(own), None)?;
+    let runs = state == State::Enabled && service.runs(data, own);
+    if runs || (state == State::NeedsApproval && !is_first) {
+        note(&store, &registered(own, runs))?;
         return Ok(Outcome::Settled);
     }
     // If this does not come to its end, the next host does it.
-    note(&store, None, Some(attempt))?;
+    note(&store, &underway(Some(attempt)))?;
     if state.is_registered() {
         service.unregister()?;
     }
@@ -145,7 +149,7 @@ fn register(
     // It is registered also if the user has to allow it, which counts as an error. It cannot run then.
     match (service.state(), done) {
         (State::NeedsApproval, _) => {
-            note(&store, Some(own), None)?;
+            note(&store, &registered(own, false))?;
             Ok(Outcome::Settled)
         }
         (State::Enabled, Ok(())) => Ok(Outcome::Awaited),
@@ -155,7 +159,7 @@ fn register(
 }
 
 /// Waits until the keeper runs. Returns whether it does.
-fn comes(service: &impl Service, data: &Path, own: &Registered) -> bool {
+fn comes(service: &dyn Service, data: &Path, own: &Registered) -> bool {
     let looks = PATIENCE.as_millis() / POLL.as_millis();
     (0..looks).any(|_| {
         service.runs(data, own) || {
@@ -179,26 +183,33 @@ fn load(store: &Store) -> Result<Option<Keeper>, String> {
     store.load_keeper().map_err(|error| error.to_string())
 }
 
-fn note(
-    store: &Store,
-    registered: Option<&Registered>,
-    attempt: Option<&str>,
-) -> Result<(), String> {
-    let saved = store.save_keeper(&Keeper {
-        registered: registered.cloned(),
+fn note(store: &Store, keeper: &Keeper) -> Result<(), String> {
+    store.save_keeper(keeper).map_err(|error| error.to_string())
+}
+
+fn registered(own: &Registered, has_run: bool) -> Keeper {
+    Keeper {
+        registered: Some(own.clone()),
+        has_run,
+        attempt: None,
+    }
+}
+
+fn underway(attempt: Option<&str>) -> Keeper {
+    Keeper {
         attempt: attempt.map(Into::into),
-    });
-    saved.map_err(|error| error.to_string())
+        ..Keeper::default()
+    }
 }
 
 /// The user wants a keeper. If it cannot be registered, all is as before.
-fn turn_on(service: &impl Service, data: &Path, own: &Registered) -> Result<(), String> {
+fn turn_on(service: &dyn Service, data: &Path, own: &Registered) -> Result<(), String> {
     let was_on = {
         let _lock = lock(data)?;
         let store = Store::new(data);
         let was_on = load(&store)?.is_some();
         if !was_on {
-            note(&store, None, None)?;
+            note(&store, &underway(None))?;
         }
         was_on
     };
@@ -210,13 +221,37 @@ fn turn_on(service: &impl Service, data: &Path, own: &Registered) -> Result<(), 
 }
 
 /// The user wants none any more.
-fn turn_off(service: &impl Service, data: &Path) -> Result<(), String> {
+fn turn_off(service: &dyn Service, data: &Path) -> Result<(), String> {
     let _lock = lock(data)?;
+    take_away(service, &Store::new(data))
+}
+
+fn take_away(service: &dyn Service, store: &Store) -> Result<(), String> {
     if service.state().is_registered() {
         service.unregister()?;
     }
-    let removed = Store::new(data).remove_keeper();
-    removed.map_err(|error| error.to_string())
+    store.remove_keeper().map_err(|error| error.to_string())
+}
+
+/// Has the user's choice in the settings of macOS count: who takes the permission from a keeper that
+/// ran wants none any more. One that did not run yet waits for it, as macOS may ask by itself.
+fn follow(service: &dyn Service, data: &Path, own: &Registered) -> Result<(), String> {
+    let _lock = lock(data)?;
+    let store = Store::new(data);
+    let Some(keeper) = load(&store)? else {
+        return Ok(());
+    };
+    match service.state() {
+        State::NeedsApproval if keeper.has_run => take_away(service, &store),
+        State::Enabled
+            if !keeper.has_run
+                && keeper.registered.as_ref() == Some(own)
+                && service.runs(data, own) =>
+        {
+            note(&store, &registered(own, true))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What a keeper of this app is registered for.
@@ -229,30 +264,78 @@ pub(crate) fn own_app() -> Result<Registered, String> {
 
 /// Runs `act` for this app and the data.
 fn with_own<R>(
-    act: impl FnOnce(&Agent, &Path, &Registered) -> Result<R, String>,
+    act: impl FnOnce(&dyn Service, &Path, &Registered) -> Result<R, String>,
 ) -> Result<R, String> {
     if !profile::may_be_kept() {
         return Err("no keeper may be registered for this data".into());
     }
     let id = bundle_id().ok_or("this is not an app")?;
-    let agent = Agent::new(&format!("{id}{LABEL_SUFFIX}"));
-    act(&agent, &profile::data(), &own_app()?)
+    let (data, own) = (profile::data(), own_app()?);
+    let is_test = id.ends_with(profile::TEST_BUNDLE_SUFFIX);
+    let pretended = PRETENDED.filter(|_| is_test).and_then(std::env::var_os);
+    match pretended {
+        Some(file) => act(&Pretended(file.into()), &data, &own),
+        None => act(&Agent::new(&format!("{id}{LABEL_SUFFIX}")), &data, &own),
+    }
 }
 
-/// For a host that starts. It goes on meanwhile. Without a wish of the user, macOS is not even asked.
-pub(crate) fn renew_soon() {
-    if !matches!(profile::store().load_keeper(), Ok(Some(_))) || !profile::may_be_kept() {
-        return;
+/// Whether the user wants a keeper. macOS is not asked.
+pub(crate) fn is_wanted() -> bool {
+    profile::may_be_kept() && matches!(profile::store().load_keeper(), Ok(Some(_)))
+}
+
+/// For a host that starts, if the user wants a keeper. This and what follows can take a while.
+pub(crate) fn renew_own() -> Result<(), String> {
+    with_own(follow)?;
+    with_own(renew)
+}
+
+pub(crate) fn follow_own() -> Result<(), String> {
+    with_own(follow)
+}
+
+pub(crate) fn turn_own(on: bool) -> Result<(), String> {
+    if on {
+        with_own(turn_on)
+    } else {
+        with_own(|service, data, _| turn_off(service, data))
     }
-    let renews = std::thread::Builder::new()
-        .name("registration".into())
-        .spawn(|| {
-            if let Err(error) = with_own(renew) {
-                eprintln!("redshift: the keeper could not be registered again: {error}");
-            }
-        });
-    if let Err(error) = renews {
-        eprintln!("redshift: the keeper could not be registered again: {error}");
+}
+
+/// Stands in for macOS as the file says, and notes beside it whether the keeper is registered.
+struct Pretended(PathBuf);
+
+impl Pretended {
+    fn mark(&self) -> PathBuf {
+        self.0.with_extension("registered")
+    }
+
+    fn says(&self, what: &str) -> bool {
+        std::fs::read_to_string(&self.0).is_ok_and(|text| text.trim() == what)
+    }
+}
+
+impl Service for Pretended {
+    fn state(&self) -> State {
+        if !self.mark().exists() {
+            State::NotRegistered
+        } else if self.says("needsApproval") {
+            State::NeedsApproval
+        } else {
+            State::Enabled
+        }
+    }
+
+    fn register(&self) -> Result<(), String> {
+        std::fs::write(self.mark(), "").map_err(|error| error.to_string())
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        std::fs::remove_file(self.mark()).map_err(|error| error.to_string())
+    }
+
+    fn runs(&self, _: &Path, _: &Registered) -> bool {
+        self.state() == State::Enabled && !self.says("broken")
     }
 }
 
@@ -263,8 +346,8 @@ pub fn run(what: Option<&OsStr>) -> i32 {
         return 2;
     }
     let done = match what.and_then(OsStr::to_str) {
-        Some("on") => with_own(turn_on),
-        Some("off") => with_own(|service, data, _| turn_off(service, data)),
+        Some("on") => turn_own(true),
+        Some("off") => turn_own(false),
         Some("status") => Ok(()),
         _ => return 2,
     };
@@ -288,7 +371,6 @@ pub fn run(what: Option<&OsStr>) -> i32 {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::path::PathBuf;
 
     use redshift_core::id::new_id;
 
@@ -422,10 +504,7 @@ mod tests {
     }
 
     fn keeper(app: &Registered) -> Keeper {
-        Keeper {
-            registered: Some(app.clone()),
-            attempt: None,
-        }
+        registered(app, true)
     }
 
     const AGAIN: [&str; 2] = ["unregister", "register"];
@@ -512,7 +591,7 @@ mod tests {
         let fake = after(|fake| fake.state.set(State::NeedsApproval));
         assert_eq!(
             (fake.calls(), fake.noted()),
-            (AGAIN.into(), Some(keeper(&new)))
+            (AGAIN.into(), Some(registered(&new, false)))
         );
     }
 
@@ -534,7 +613,7 @@ mod tests {
         // The host ended while it waited. The keeper came, or not.
         for (running, calls) in [(Some(new.clone()), vec![]), (None, AGAIN.to_vec())] {
             let fake = Fake::kept(&old);
-            note(&Store::new(&fake.data), None, Some("before")).unwrap();
+            note(&Store::new(&fake.data), &underway(Some("before"))).unwrap();
             fake.running.replace(running);
             fake.renew(&new).unwrap();
             assert_eq!((fake.calls(), fake.noted()), (calls, Some(keeper(&new))));
@@ -553,7 +632,7 @@ mod tests {
             fake.leads_to.set(State::NeedsApproval);
             fake.fails.set(fails);
             fake.turn_on(&own).unwrap();
-            assert_eq!(fake.noted(), Some(keeper(&own)));
+            assert_eq!(fake.noted(), Some(registered(&own, false)));
             fake.calls();
             fake.renew(&own).unwrap();
             assert_eq!(fake.calls(), [""; 0], "it is not tried over and over");
@@ -587,6 +666,40 @@ mod tests {
         turn_off(&fake, &fake.data).unwrap();
         turn_off(&fake, &fake.data).unwrap();
         assert_eq!((fake.calls(), fake.noted()), (vec!["unregister"], None));
+    }
+
+    #[test]
+    fn who_takes_the_permission_away_wants_no_keeper() {
+        let (own, new) = (app("a", "/A"), app("b", "/A"));
+        let look = |fake: &Fake| follow(fake, &fake.data, &own).unwrap();
+        let fake = Fake::kept(&own);
+        look(&fake);
+        assert_eq!((fake.calls(), fake.noted()), (vec![], Some(keeper(&own))));
+        fake.state.set(State::NeedsApproval);
+        look(&fake);
+        assert_eq!((fake.calls(), fake.noted()), (vec!["unregister"], None));
+        // It never ran: just turned on, or after an update.
+        let first = Fake::new(State::NotFound);
+        first.leads_to.set(State::NeedsApproval);
+        first.turn_on(&own).unwrap();
+        let updated = Fake::kept(&new);
+        updated.leads_to.set(State::NeedsApproval);
+        updated.renew(&own).unwrap();
+        for fake in [first, updated] {
+            fake.calls();
+            look(&fake);
+            assert_eq!(fake.noted(), Some(registered(&own, false)));
+            // The user allows it, and it runs.
+            fake.state.set(State::Enabled);
+            look(&fake);
+            assert_eq!(fake.noted(), Some(registered(&own, false)), "not yet");
+            fake.running.replace(Some(own.clone()));
+            look(&fake);
+            assert_eq!((fake.calls(), fake.noted()), (vec![], Some(keeper(&own))));
+            fake.state.set(State::NeedsApproval);
+            look(&fake);
+            assert_eq!(fake.noted(), None);
+        }
     }
 
     #[test]

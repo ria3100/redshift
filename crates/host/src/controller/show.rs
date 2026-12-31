@@ -10,7 +10,7 @@ use super::screen::{Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::contract::{
     ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, Insertion, SettingsSnapshot, SidePanel,
-    SidebarSnapshot,
+    SidebarSnapshot, WrittenComment,
 };
 use crate::i18n;
 use crate::message::{Menus, Sight, Snapshot, ToScreen};
@@ -74,6 +74,20 @@ pub fn add_screen() -> Option<ScreenId> {
 /// Nobody has the screen before them any more. Only the window comes back.
 pub fn close_screen(at: ScreenId) {
     with(|state| state.close_screen(at));
+    refresh_soon();
+}
+
+/// The same, with what the user was writing there. It waits for the next one.
+pub fn leave_screen(at: ScreenId, messages: Vec<Insertion>, comments: Vec<WrittenComment>) {
+    with(|state| {
+        state.close_screen(at);
+        for message in messages {
+            state.give(at, ToScreen::Insert(message));
+        }
+        for comment in comments {
+            state.give(at, ToScreen::InsertComment(comment));
+        }
+    });
     refresh_soon();
 }
 
@@ -162,19 +176,18 @@ impl State {
                 ..Feed::default()
             };
             let held = std::mem::replace(&mut screen.feed, feed).held;
-            screen
-                .returned
-                .extend(held.into_iter().filter_map(|what| match what {
-                    ToScreen::Insert(insertion) => Some(insertion),
-                    _ => None,
-                }));
+            screen.returned.extend(
+                held.into_iter().filter(|what| {
+                    matches!(what, ToScreen::Insert(_) | ToScreen::InsertComment(_))
+                }),
+            );
         }
         if let Some(mut gone) = self.screens.remove(at) {
             if let Some(asking) = gone.asking.take() {
                 self.give_back(at, asking);
             }
-            for insertion in gone.returned {
-                self.insert(at, insertion);
+            for what in gone.returned {
+                self.give(at, what);
             }
             self.hand_over(gone.questions);
         }
@@ -182,9 +195,13 @@ impl State {
 
     /// Puts text after what the user is writing, on the window if the screen is gone.
     pub(super) fn insert(&mut self, at: ScreenId, insertion: Insertion) {
+        self.give(at, ToScreen::Insert(insertion));
+    }
+
+    fn give(&mut self, at: ScreenId, what: ToScreen) {
         let at = self.screens.or_window(at);
         if let Some(screen) = self.screens.get_mut(at) {
-            screen.returned.push(insertion);
+            screen.returned.push(what);
         }
         self.return_text(at);
     }
@@ -194,8 +211,8 @@ impl State {
         if let Some(screen) = self.screens.get_mut(at)
             && screen.feed.is_open
         {
-            for insertion in std::mem::take(&mut screen.returned) {
-                self.send_to(at, ToScreen::Insert(insertion));
+            for what in std::mem::take(&mut screen.returned) {
+                self.send_to(at, what);
             }
         }
     }
@@ -764,6 +781,39 @@ mod tests {
             let texts = all.iter().filter(|w| matches!(w, ToScreen::Insert(_)));
             assert_eq!(texts.count(), 1, "{all:?}");
         }
+    }
+
+    #[test]
+    fn what_was_being_written_waits_for_the_next_window() {
+        let _app = App::new();
+        on(|state| take(state, AT));
+        let message = |text: &str| Insertion {
+            session: "a".into(),
+            text: text.into(),
+            mentions: Vec::new(),
+        };
+        let comment = WrittenComment {
+            session: "a".into(),
+            id: None,
+            path: "f".into(),
+            side: crate::contract::LineSide::New,
+            first: 1,
+            last: 2,
+            text: "why".into(),
+        };
+        leave_screen(AT, vec![message("one")], vec![comment.clone()]);
+        // Something that was sent before comes back only now.
+        on(|state| state.insert(AT, message("two")));
+        assert_eq!(on(|state| take(state, AT)), []);
+        open_screen(AT, "en");
+        let mut all = on(|state| take(state, AT));
+        all.retain(|what| matches!(what, ToScreen::Insert(_) | ToScreen::InsertComment(_)));
+        let [one, two] = ["one", "two"].map(|text| ToScreen::Insert(message(text)));
+        assert_eq!(all, [one, ToScreen::InsertComment(comment), two]);
+        close_screen(AT);
+        open_screen(AT, "en");
+        let again = on(|state| take(state, AT));
+        assert!(!again.iter().any(|what| matches!(what, ToScreen::Insert(_))));
     }
 
     /// What the screen passes on is just as the host made it.

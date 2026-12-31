@@ -10,6 +10,7 @@ menu-hide = { $app } を隠す
 menu-hide-others = ほかを隠す
 menu-show-all = すべてを表示
 menu-quit = { $app } を終了
+menu-quit-all = 作業も止めて終了…
 menu-file = ファイル
 menu-new-session = 新しいセッション
 menu-new-session-in-folder = プロジェクトのフォルダで新しいセッション

@@ -10,6 +10,7 @@ menu-hide = Hide { $app }
 menu-hide-others = Hide Others
 menu-show-all = Show All
 menu-quit = Quit { $app }
+menu-quit-all = Quit and Stop All Work…
 menu-file = File
 menu-new-session = New Session
 menu-new-session-in-folder = New Session in Project Folder

@@ -46,6 +46,7 @@ pub mod profile;
 pub mod registration;
 pub mod relay;
 pub mod serve;
+mod sharing;
 pub mod socket;
 
 mod agent;

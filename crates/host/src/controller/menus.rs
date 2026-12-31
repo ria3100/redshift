@@ -18,6 +18,7 @@ impl State {
             working: self.working(),
             runs: self.operations.active_that_end(),
             stays: self.operations.active_that_stay(),
+            is_shared: crate::sharing::is_on(),
             has_projects: !self.workspace.projects.is_empty(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
             others_wait: self.next_waiting(screen.id).is_some(),

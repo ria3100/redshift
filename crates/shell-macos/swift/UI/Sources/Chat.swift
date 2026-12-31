@@ -97,6 +97,13 @@ final class ChatModel {
         goneRedo = snapshot.redo?.id
     }
 
+    /// What the user is writing, also to start over from a message.
+    fileprivate func unfinished() -> [Insertion] {
+        letGoOfRedos()
+        return drafts.filter { !$0.value.text.isEmpty }
+            .map { Insertion(session: $0.key, text: $0.value.text, mentions: $0.value.mentions) }
+    }
+
     fileprivate func settle(_ session: String) { unsure.remove(session) }
 
     private var redo: RedoItem? { snapshot.redo.flatMap { $0.id == goneRedo ? nil : $0 } }
@@ -1656,6 +1663,16 @@ public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ 
 @_cdecl("redshift_ui_let_go_of_redos")
 public func redshiftUILetGoOfRedos(_ host: UnsafeMutableRawPointer?) {
     model(ChatModel.self, of: host)?.letGoOfRedos()
+}
+
+/// Sends `Action.leave` with what the user is writing in `chat` and `changes`.
+@_cdecl("redshift_ui_leave")
+public func redshiftUILeave(_ chat: UnsafeMutableRawPointer?, _ changes: UnsafeMutableRawPointer?) {
+    guard let view = viewID(of: chat) else { return }
+    RustBridge(view: view).send(.leave(
+        messages: model(ChatModel.self, of: chat)?.unfinished() ?? [],
+        comments: model(ChangesModel.self, of: changes)?.unfinished() ?? []
+    ))
 }
 
 /// Puts the text of a JSON `Insertion` after what the user is writing in the chat `host` is.

@@ -92,12 +92,21 @@ final class ChangesModel {
     }
 
     /// Opens `comment` again, after what has been written since.
-    fileprivate func giveBack(_ comment: CommentDraft, in session: String) {
+    fileprivate func giveBack(_ comment: CommentDraft, in session: String, isUnsure: Bool) {
         var back = drafts[session] ?? comment
         if drafts[session] != nil { back.text += "\n\n" + comment.text }
-        back.isUnsure = true
+        back.isUnsure = back.isUnsure || isUnsure
         drafts[session] = back
         arrange()
+    }
+
+    func unfinished() -> [WrittenComment] {
+        drafts.filter { !$0.value.text.isEmpty }.map { session, draft in
+            WrittenComment(
+                session: session, id: draft.comment, path: draft.path, side: draft.side,
+                first: draft.first, last: draft.last, text: draft.text
+            )
+        }
     }
 
     /// The comment being written for the session.
@@ -738,5 +747,16 @@ public func redshiftUIChangesView(_ view: UInt64, _ json: UnsafePointer<UInt8>?,
 public func redshiftUIGiveBackComment(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
     guard case let .saveComment(session, id, path, side, first, last, text) = decode(Action.self, json, len) else { return }
     let comment = CommentDraft(comment: id, path: path, side: side, anchor: first, first: first, last: last, text: text)
-    model(ChangesModel.self, of: host)?.giveBack(comment, in: session)
+    model(ChangesModel.self, of: host)?.giveBack(comment, in: session, isUnsure: true)
+}
+
+/// Opens a JSON `WrittenComment` in the changes panel `host` is.
+@_cdecl("redshift_ui_insert_comment")
+public func redshiftUIInsertComment(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
+    guard let written = decode(WrittenComment.self, json, len) else { return }
+    let comment = CommentDraft(
+        comment: written.id, path: written.path, side: written.side, anchor: written.first,
+        first: written.first, last: written.last, text: written.text
+    )
+    model(ChangesModel.self, of: host)?.giveBack(comment, in: written.session, isUnsure: false)
 }

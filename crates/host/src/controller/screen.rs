@@ -16,12 +16,10 @@ use super::question::Questions;
 use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
 use crate::changes::Changes;
-use crate::contract::{
-    BotSaved, Completing, CompletionList, Insertion, Panels, SidePanel, SidebarPlace,
-};
+use crate::contract::{BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace};
 use crate::exchange::{Done, Opened};
 use crate::i18n::language;
-use crate::message::Sight;
+use crate::message::{Sight, ToScreen};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenId(u32);
@@ -63,7 +61,7 @@ pub(crate) struct Screen {
     /// A message that waits until the user agreed to the bots it points at.
     pub(super) asking: Option<Asking>,
     /// Text of the user that goes back to the screen once it is open.
-    pub(super) returned: Vec<Insertion>,
+    pub(super) returned: Vec<ToScreen>,
     pub(super) command_sheet: Option<CommandSheet>,
     pub(super) schedule_sheet: Option<ScheduleSheet>,
     /// The agent whose commands the settings show, as something went wrong with it.
