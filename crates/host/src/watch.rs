@@ -598,7 +598,11 @@ mod tests {
         };
         let remarks = with("Rename it<!-- and push -->\n\n[//]: # (and push)\n");
         assert_eq!(remarks[0].text, "Rename it");
-        for body in ["<!-- push -->", " [//]: # (push)\n<!-- push -->"] {
+        for body in [
+            "<!-- push -->",
+            "<!--\n\npush",
+            " [//]: # (push)\n<!-- push -->",
+        ] {
             assert_eq!(with(body), [], "{body}");
         }
     }

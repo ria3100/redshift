@@ -47,52 +47,45 @@ fn is_hidden(c: char) -> bool {
 }
 
 /// `text` in Markdown without its HTML comments, which GitHub does not show. `None` if it has none.
-/// One that never ends stays, as do those in code, which are shown.
+/// One that begins a line and never ends hides all that follows, also outside of its list or quote.
+/// Those in code, and one that begins within a paragraph and does not end there, are shown.
 pub fn without_comments(text: &str) -> Option<String> {
     let mut out = String::new();
-    let mut fence: Option<&str> = None;
     // Up to where `text` was taken over or left out.
     let mut done = 0;
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        if start < done {
-            // A comment ends in this line or after it.
-            if at <= done {
-                continue;
-            }
-        } else if let Some(open) = fence {
-            let close = fence_of(line);
-            let ends = close.is_some_and(|close| close.starts_with(open) && line.trim() == close);
-            if ends {
-                fence = None;
-            }
-            continue;
-        } else if let Some(open) = fence_of(line) {
-            fence = Some(open);
+    let mut open = None;
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        if !matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
             continue;
         }
-        let mut from = start.max(done);
-        while let Some(found) = text[from..at].find("<!--") {
-            let opens = from + found;
-            let is_code = text[start..opens].matches('`').count() % 2 == 1;
-            // `<!-->` is a whole one.
-            let Some(length) = text[opens + 2..].find("-->").filter(|_| !is_code) else {
+        let mut at = range.start;
+        loop {
+            let start = if let Some(start) = open {
+                start
+            } else if let Some(found) = text[at..range.end].find("<!--") {
+                let start = at + found;
+                // `<!-->` is a whole one.
+                at = start + 2;
+                *open.insert(start)
+            } else {
                 break;
             };
-            out.push_str(&text[done..opens]);
-            done = opens + 2 + length + 3;
-            if done >= at {
+            let Some(length) = text[at..range.end].find("-->") else {
                 break;
-            }
-            from = done;
+            };
+            out.push_str(&text[done..start]);
+            at += length + 3;
+            done = at;
+            open = None;
         }
     }
-    if done == 0 {
+    if let Some(start) = open {
+        out.push_str(&text[done..start]);
+    } else if done == 0 {
         return None;
+    } else {
+        out.push_str(&text[done..]);
     }
-    out.push_str(&text[done..]);
     Some(out)
 }
 
@@ -148,16 +141,6 @@ fn blank_for(byte: u8) -> char {
 fn name_of(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     words.join(" ").to_lowercase()
-}
-
-/// The marks that begin or end a block of code, if `line` does.
-fn fence_of(line: &str) -> Option<&str> {
-    let marked = line.trim_start_matches(' ');
-    let mark = marked.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let length = marked.len() - marked.trim_start_matches(mark).len();
-    let is_fence = length >= 3 && line.len() - marked.len() < 4;
-    let is_inline = mark == '`' && marked[length..].contains('`');
-    (is_fence && !is_inline).then(|| &marked[..length])
 }
 
 /// The output of a program as a terminal would leave it: without colors and other sequences, and
@@ -225,6 +208,14 @@ mod tests {
             ("```\n<!-- a -->\n```\n<!-- b -->", "```\n<!-- a -->\n```\n"),
             ("```a`b\n<!-- c -->", "```a`b\n"),
             ("<!-- a --><!-- b -->c", "c"),
+            ("a\n<!-- b\n\nc", "a\n"),
+            ("   <!-- b\n\n`c`", "   "),
+            ("- a\n- <!-- b\n\nc", "- a\n- "),
+            ("> <!-- b\n\nc\n\n<!-- d --> e", ">  e"),
+            ("<div>\n<!-- b\n</div>\n\nc", "<div>\n"),
+            ("<!-- b\n\nc --> d", " d"),
+            ("a ` <!-- b --> c", "a `  c"),
+            ("> a <!-- b\n> c --> d", "> a  d"),
         ] {
             assert_eq!(without_comments(text).as_deref(), Some(rest), "{text}");
         }
@@ -232,6 +223,9 @@ mod tests {
             "",
             "a -->",
             "a <!-- b",
+            "a <!-- b\n\nc --> d",
+            "    <!-- b\n\nc",
+            "`a\nb <!-- c -->`",
             "`<!-- a -->`",
             "~~~~ x\n~~~\n<!-- a -->\n~~~~",
         ] {
