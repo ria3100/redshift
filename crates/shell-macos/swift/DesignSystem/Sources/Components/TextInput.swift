@@ -15,7 +15,7 @@ public struct TextInput: NSViewRepresentable {
     let role: TextRole
     let secure: Bool
     let contentType: NSTextContentType?
-    let onlyAccepted: Bool
+    let onAccept: (() -> Void)?
     let onCommand: (Selector) -> Bool
     let onFocusChange: (Bool) -> Void
     let onMake: (NSTextField) -> Void
@@ -26,7 +26,8 @@ public struct TextInput: NSViewRepresentable {
     ///   - label: What VoiceOver reads for the field.
     ///   - secure: Hides the text (passwords).
     ///   - contentType: What the system may fill in (a user name, a password).
-    ///   - onlyAccepted: Leaves `text` alone while an input method composes, until the user accepts.
+    ///   - onAccept: If given, `text` stays as it is while an input method composes, and this is
+    ///     called once the user accepted or gave up what was composed.
     ///   - onCommand: Gets key commands (`insertNewline:`, `cancelOperation:`, `moveUp:`…);
     ///     returns whether it handled them.
     ///   - onMake: Gets the AppKit field once made (to focus it from AppKit).
@@ -37,7 +38,7 @@ public struct TextInput: NSViewRepresentable {
         role: TextRole = .body,
         secure: Bool = false,
         contentType: NSTextContentType? = nil,
-        onlyAccepted: Bool = false,
+        onAccept: (() -> Void)? = nil,
         onCommand: @escaping (Selector) -> Bool = { _ in false },
         onFocusChange: @escaping (Bool) -> Void = { _ in },
         onMake: @escaping (NSTextField) -> Void = { _ in }
@@ -48,7 +49,7 @@ public struct TextInput: NSViewRepresentable {
         self.role = role
         self.secure = secure
         self.contentType = contentType
-        self.onlyAccepted = onlyAccepted
+        self.onAccept = onAccept
         self.onCommand = onCommand
         self.onFocusChange = onFocusChange
         self.onMake = onMake
@@ -128,18 +129,29 @@ public struct TextInput: NSViewRepresentable {
         /// What the field was last set up with.
         var appearance: Appearance?
 
+        /// An input method composes, which `parent.text` does not have.
+        private var composed = false
+
         init(parent: TextInput) { self.parent = parent }
+
+        private func endComposing() {
+            guard composed else { return }
+            composed = false
+            parent.onAccept?()
+        }
 
         public func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
-            if parent.onlyAccepted, field.isComposing { return }
+            if parent.onAccept != nil, field.isComposing { return composed = true }
             parent.text = field.stringValue
+            endComposing()
         }
 
         public func controlTextDidEndEditing(_ notification: Notification) {
             // What was being composed is accepted without a change.
-            if parent.onlyAccepted, let field = notification.object as? NSTextField, parent.text != field.stringValue {
+            if composed, let field = notification.object as? NSTextField {
                 parent.text = field.stringValue
+                endComposing()
             }
             parent.onFocusChange(false)
         }

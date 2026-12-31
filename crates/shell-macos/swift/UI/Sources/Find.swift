@@ -16,6 +16,8 @@ let findBarRoom = Spacing.large + Sizing.floatingBar
 /// Until what is typed counts as a whole.
 private let typingTime = Duration.seconds(0.15)
 private let otherFill = 0.35
+/// Shows beside what is found at the edge of what scrolls sideways: about one character.
+private let sideRoom = TextRole.body.size
 /// There are seldom more in one text.
 private let usualRoom = 32
 
@@ -25,10 +27,12 @@ nonisolated struct FindMark: Hashable {
     let row: UInt32
     /// The one that the user is at, if it is in this row.
     let nth: Int?
+    /// Counts how often the user went somewhere, so that going to the same place is news.
+    var turn = 0
     /// How many are in the row before the part that this is for.
     var before = 0
 
-    func after(_ before: Int) -> FindMark { FindMark(text: text, row: row, nth: nth, before: before) }
+    func after(_ before: Int) -> FindMark { FindMark(text: text, row: row, nth: nth, turn: turn, before: before) }
 
     /// The one that the user is at, counted in the part.
     var here: Int? { nth.map { $0 - before } }
@@ -84,6 +88,22 @@ extension View {
         }
     }
 
+    /// The same for a table, whose rows are as high as each other. `marks` are those of its cells. What
+    /// is within something that scrolls sideways cannot be scrolled to from outside.
+    @ViewBuilder
+    func findAnchor(_ marks: [FindMark?], inRows rows: [[String]]) -> some View {
+        let cells = rows.enumerated().flatMap { row, texts in texts.map { (row, $0) } }
+        let here = zip(marks, cells).first { mark, cell in
+            guard let mark, let nth = mark.here, nth >= 0 else { return false }
+            return nth < findRanges(of: mark.text, in: cell.1).count
+        }
+        if let (mark, cell) = here, let mark {
+            overlay { FindAnchor(mark: mark.after(0), part: (CGFloat(cell.0) + 0.5) / CGFloat(rows.count)) }
+        } else {
+            self
+        }
+    }
+
     private func part(of place: Int, in text: NSString, byLine: Bool) -> CGFloat {
         guard byLine else { return CGFloat(place) / CGFloat(max(text.length, 1)) }
         let lines = { (text: String) in CGFloat(text.utf8.count { $0 == 10 }) }
@@ -100,6 +120,57 @@ extension View {
                 if nth >= count { FindAnchor(mark: mark, part: 0) }
             }
         }
+    }
+}
+
+/// Scrolls sideways, and by itself to where the user is in what it has, marked by `findSide`.
+struct FindScroll<Content: View>: View {
+    let mark: FindMark?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) { content }
+                .onAppear { go(reader) }
+                .onChange(of: mark) { go(reader) }
+        }
+    }
+
+    private func go(_ reader: ScrollViewProxy) {
+        guard mark?.nth != nil else { return }
+        // It has to be laid out first.
+        DispatchQueue.main.async { reader.scrollTo(FindSide.here) }
+    }
+}
+
+private enum FindSide { case here }
+
+extension View {
+    /// Lets `FindScroll` go to where the user is in `text`, which this draws without wrapping it.
+    func findSide(_ mark: FindMark?, in text: AttributedString) -> some View {
+        overlay(alignment: .topLeading) {
+            if let side = side(mark, in: text) {
+                HStack(spacing: 0) {
+                    Text(side.before)
+                    Text(side.found).padding(.horizontal, sideRoom).id(FindSide.here)
+                }
+                .fixedSize()
+                .padding(.leading, -sideRoom)
+                .hidden()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    /// What is found, and what comes before it in its line.
+    private func side(_ mark: FindMark?, in text: AttributedString) -> (before: AttributedString, found: AttributedString)? {
+        guard let mark, let nth = mark.here else { return nil }
+        let ranges = findRanges(of: mark.text, in: String(text.characters))
+        guard ranges.indices.contains(nth), let range = Range(ranges[nth], in: text) else { return nil }
+        let characters = text.characters
+        let line = characters[..<range.lowerBound].lastIndex(where: \.isNewline).map { characters.index(after: $0) } ?? text.startIndex
+        return (AttributedString(text[line ..< range.lowerBound]), AttributedString(text[range]))
     }
 }
 
@@ -222,7 +293,8 @@ struct FindBar: View {
         @Bindable var finder = finder
         HStack(spacing: Spacing.small) {
             TextInput(
-                text: $finder.text, label: L10n.findField, placeholder: L10n.findField, onlyAccepted: true,
+                text: $finder.text, label: L10n.findField, placeholder: L10n.findField,
+                onAccept: finder.look,
                 onCommand: press,
                 onFocusChange: { isFocused = $0 },
                 onMake: { finder.field = $0 }

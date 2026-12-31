@@ -103,7 +103,7 @@ private struct MarkdownBlockView: View {
     private func table(_ rows: [[AttributedString]]) -> some View {
         let columns = rows.map(\.count).max() ?? 0
         let firsts = rows.indices.map { rows[..<$0].reduce(0) { $0 + $1.count } }
-        return ScrollView(.horizontal, showsIndicators: false) {
+        return FindScroll(mark: mark) {
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: Spacing.section, verticalSpacing: Spacing.standard) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                     GridRow {
@@ -111,9 +111,9 @@ private struct MarkdownBlockView: View {
                             let text = column < row.count ? row[column] : AttributedString()
                             let mark = column < row.count && !marks.texts.isEmpty ? marks.texts[firsts[index] + column] : nil
                             Text(inline(text).marking(mark))
+                                .findSide(mark, in: inline(text))
                                 .textRole(.body, weight: index == 0 ? .semibold : .regular)
                                 .foregroundStyle(index == 0 ? ColorRole.secondaryText : ColorRole.text)
-                                .findAnchor(mark, in: String(text.characters))
                         }
                     }
                     if index < rows.count - 1 {
@@ -123,6 +123,7 @@ private struct MarkdownBlockView: View {
             }
             .padding(.vertical, Spacing.small)
         }
+        .findAnchor(marks.texts, inRows: rows.map { $0.map { String($0.characters) } })
     }
 
     /// Inline code gets a fill; the rest is drawn by `Text` from the marks of the parser.
@@ -149,8 +150,9 @@ struct CodeBlock: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        FindScroll(mark: find) {
             Text(AttributedString(text).marking(find))
+                .findSide(find, in: AttributedString(text))
                 .codeText(.body)
                 .textSelection(.enabled)
                 .fixedSize()

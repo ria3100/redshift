@@ -188,6 +188,8 @@ final class RowList {
     var wish: ListKey?
     /// The text that the user looks for, and where they are.
     @ObservationIgnored private var finding: (text: String, at: FindPlace?)?
+    /// How often they went to one.
+    @ObservationIgnored private var turn = 0
     /// Where the view is to go as soon as that is drawn.
     private(set) var sought: FindMark?
     /// Goes to a row, so that it is drawn.
@@ -250,16 +252,18 @@ final class RowList {
     /// Marks `text` in all rows, and `goes` to `place`.
     func find(_ text: String?, at place: FindPlace?, goes: Bool = false) {
         finding = text.map { ($0, place) }
-        markFound()
-        if place == nil { sought = nil } else if goes { seekAgain() }
+        if place == nil { sought = nil }
+        if place != nil, goes { seekAgain() } else { markFound() }
     }
 
     func seekAgain() {
         guard let finding, let at = finding.at else { return }
+        turn += 1
+        markFound()
         // Rows that were asked for otherwise come along.
         askAgain()
         wish = nil
-        let mark = FindMark(text: finding.text, row: at.row, nth: Int(at.nth))
+        let mark = FindMark(text: finding.text, row: at.row, nth: Int(at.nth), turn: turn)
         sought = mark
         if !lacksSought { seek(mark) }
     }
@@ -279,7 +283,10 @@ final class RowList {
 
     private func markFound() {
         for model in rows {
-            let mark = finding.map { FindMark(text: $0.text, row: model.id, nth: $0.at.flatMap { $0.row == model.id ? Int($0.nth) : nil }) }
+            let mark = finding.map { finding in
+                let nth = finding.at.flatMap { $0.row == model.id ? Int($0.nth) : nil }
+                return FindMark(text: finding.text, row: model.id, nth: nth, turn: nth == nil ? 0 : turn)
+            }
             if model.find != mark { model.find = mark }
         }
     }

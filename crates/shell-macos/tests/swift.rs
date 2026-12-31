@@ -7,6 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use redshift_core::find::{Said, Search};
+use redshift_core::fold::ranges;
+
 const FLAGS: [&str; 6] = [
     "-swift-version",
     "6",
@@ -59,6 +62,9 @@ fn the_host_reads_markdown_as_the_screen_does() {
         "MarkdownBlocksTest.swift",
     );
     let texts = [
+        "**か**\u{3099} か\u{3099}き `ｶﾞｷ` がき",
+        "|ＡＢＣ|abc|\n|-|-|\n|カタカナ|ｶﾀｶﾅ ひらかな|",
+        "cafe\u{301} **café** “it’s”…",
         "a **b** c",
         "one\ntwo",
         "one  \ntwo",
@@ -98,8 +104,28 @@ fn the_host_reads_markdown_as_the_screen_does() {
             .map(|block| block.trim_matches('\n').to_owned());
         blocks.collect::<Vec<_>>()
     };
-    for (text, screen) in texts.iter().zip(screen) {
+    for (text, screen) in texts.iter().zip(&screen) {
+        for wanted in [
+            "か",
+            "がき",
+            "か\u{3099}",
+            "abc",
+            "かな",
+            "cafe",
+            "café",
+            "'",
+            ".",
+            "a",
+        ] {
+            let mut search = Search::default();
+            search.look_for(wanted.into(), 0);
+            let host = search.look([(0, Said::Markdown(text))].into_iter()).total;
+            let marked: usize = (screen.iter())
+                .map(|block| ranges(wanted, block).len())
+                .sum();
+            assert_eq!(host as usize, marked, "{wanted:?} in {text:?}");
+        }
         let host = trimmed(redshift_core::find::blocks(text));
-        assert_eq!(host, trimmed(screen), "{text:?}");
+        assert_eq!(host, trimmed(screen.clone()), "{text:?}");
     }
 }

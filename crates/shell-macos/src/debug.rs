@@ -7,7 +7,7 @@
 //! screen (the JSON of `Action`). `write` also shows what it writes, as if typed. The line
 //! `drafts` prints what the screen has of what the user is writing, `guard` what the user can do
 //! about approvals, `show-waiting` scrolls to them, `find`, `find next` and `find previous` are those
-//! of the menu, `quit` quits, and `quit when done` does that
+//! of the menu, `scrolled` prints how far everything is that scrolls, `quit` quits, and `quit when done` does that
 //! once the work is done.
 //!
 //! For the text fields of the window, without real keys: `fields` prints them and which one has the
@@ -19,7 +19,9 @@ use std::sync::LazyLock;
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
-use objc2_app_kit::{NSApplication, NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow};
+use objc2_app_kit::{
+    NSApplication, NSScrollView, NSTextField, NSTextInputClient, NSTextView, NSView, NSWindow,
+};
 use objc2_foundation::{NSNotFound, NSRange, NSString};
 use redshift_os::on_main;
 use redshift_protocol::arguments::AS_FAR;
@@ -76,6 +78,10 @@ pub(crate) fn start() {
                     on_main(crate::views::show_waiting);
                     continue;
                 }
+                "scrolled" => {
+                    on_main(print_scrolled);
+                    continue;
+                }
                 "find" | "find next" | "find previous" => {
                     let step = match line.as_str() {
                         "find" => Finding::Begin,
@@ -102,6 +108,33 @@ pub(crate) fn start() {
             }
         }
     });
+}
+
+fn print_scrolled() {
+    let content = crate::app::main_window().and_then(|window| window.contentView());
+    let mut areas = Vec::new();
+    if let Some(content) = content {
+        find_scrolled(&content, &mut areas);
+    }
+    eprintln!("scrolled {}", serde_json::Value::from(areas));
+}
+
+fn find_scrolled(view: &NSView, areas: &mut Vec<serde_json::Value>) {
+    if let Some(area) = view.downcast_ref::<NSScrollView>()
+        && let Some(whole) = area.documentView()
+    {
+        let (shown, whole) = (area.contentView().bounds(), whole.frame().size);
+        if whole.width > shown.size.width + 1.0 || whole.height > shown.size.height + 1.0 {
+            areas.push(serde_json::json!({
+                "at": [shown.origin.x, shown.origin.y],
+                "shown": [shown.size.width, shown.size.height],
+                "whole": [whole.width, whole.height],
+            }));
+        }
+    }
+    for view in view.subviews() {
+        find_scrolled(&view, areas);
+    }
 }
 
 fn write(session: String, writing: Writing) {

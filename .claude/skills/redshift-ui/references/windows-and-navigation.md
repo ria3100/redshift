@@ -168,7 +168,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   "No matches", the previous, the next and a close button. The first place is the nearest one upwards from what shows, as
   the user mostly looks for what was said before. Return and ⌘G go to the next, ⇧Return and ⇧⌘G to the previous, round at the
   ends; Esc closes and goes to the message field. ⌘F again selects what is in the field. What an input
-  method composes is not looked for until the user accepts it. All places are marked yellow, the
+  method composes is not looked for until the user accepts it. Wide code and tables also scroll sideways to the place. All places are marked yellow, the
   one the user is at orange with black text, and its row has an orange frame. These two colors are only for this: a fill
   of the text color could not be told from inline code. While it is open the conversation has room at the top for the bar.
   VoiceOver reads the place and its text when the user typed or moved, not when an answer changes the count. It closes when another session is selected.
