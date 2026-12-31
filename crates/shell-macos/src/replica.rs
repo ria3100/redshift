@@ -9,7 +9,9 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::time::{Duration, Instant};
 
-use redshift_host::message::{Bytes, Display, Fit, FromShell, Grid, Input, ToShell};
+use redshift_host::message::{
+    Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
+};
 use redshift_vt::{Change, Cursor, Error, KeyAction, Place, Rgb, RowId, Style, Terminal, View};
 
 use crate::contrast::{Contrast, is_shape, is_symbol};
@@ -107,7 +109,55 @@ pub(crate) struct Replica {
     contrast: Contrast,
     frame: Frame,
     asks: Asks,
+    entered: Entered,
     said: Vec<ToShell>,
+}
+
+/// Why something that the user typed or pasted here did not arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Miss {
+    Dropped(Loss),
+    NotConnected,
+}
+
+/// What becomes of what the user has for the program.
+#[derive(Default)]
+struct Entered {
+    last_text: u64,
+    /// The numbers of those that the host has not settled.
+    texts: Vec<u64>,
+    /// The host asks about the text with this number, which has so many lines.
+    question: Option<(u64, usize)>,
+    miss: Option<Miss>,
+    /// The host says when that is over. Else it is with the next that is sent.
+    awaits_taken: bool,
+}
+
+impl Entered {
+    fn hear(&mut self, outcome: &Outcome) {
+        match *outcome {
+            Outcome::Asks { number, lines } => self.question = Some((number, lines)),
+            Outcome::Settled(number) => self.texts.retain(|other| *other != number),
+            Outcome::Dropped(loss) => {
+                self.miss = Some(Miss::Dropped(loss));
+                self.awaits_taken = true;
+            }
+            Outcome::Taken => self.miss = None,
+        }
+    }
+
+    fn missed(&mut self, miss: Miss) {
+        self.miss = Some(miss);
+        self.awaits_taken = false;
+    }
+}
+
+fn is_typed(input: &Input) -> bool {
+    match input {
+        Input::Key(event) => event.action != KeyAction::Release,
+        Input::Edit(_) | Input::Text { .. } => true,
+        Input::Answer { .. } | Input::Mouse(_) | Input::Focus(_) => false,
+    }
 }
 
 impl Replica {
@@ -126,6 +176,7 @@ impl Replica {
             contrast: Contrast::new(),
             frame: Frame::default(),
             asks: Asks::default(),
+            entered: Entered::default(),
             said: Vec::new(),
         };
         replica.watch();
@@ -151,8 +202,7 @@ impl Replica {
             FromShell::Fitted { number, is_done } => {
                 self.said.extend(self.asks.answered(number, is_done));
             }
-            // Nothing is typed yet.
-            FromShell::Input(_) => {}
+            FromShell::Input(outcome) => self.entered.hear(&outcome),
             FromShell::Display { number, what } => {
                 if self.answer == Answer::Awaited {
                     if !matches!(what, Display::Whole { .. }) {
@@ -197,18 +247,71 @@ impl Replica {
 
     /// The user does something for the program in this window.
     pub(crate) fn enter(&mut self, input: Input) {
-        let is_typed = match &input {
-            Input::Key(event) => event.action != KeyAction::Release,
-            Input::Edit(_) | Input::Text { .. } => true,
-            Input::Answer { .. } | Input::Mouse(_) | Input::Focus(_) => false,
-        };
-        if is_typed {
+        if is_typed(&input) {
+            if !self.entered.awaits_taken {
+                self.entered.miss = None;
+            }
             if !self.asks.decides {
                 self.focus();
             }
             self.scroll_to_end();
         }
+        if let Input::Text { number, .. } = &input {
+            self.entered.texts.push(*number);
+        }
         self.said.push(ToShell::Input(input));
+    }
+
+    /// The same without a host that takes it. It is not kept: later it could do something else.
+    pub(crate) fn miss(&mut self, input: &Input) {
+        if is_typed(input) {
+            self.entered.missed(Miss::NotConnected);
+        }
+    }
+
+    /// What it takes to paste `text`, if it is not too much.
+    pub(crate) fn pasted(&mut self, text: String) -> Option<Input> {
+        let text = Typed(text);
+        if !text.fits() {
+            self.entered.missed(Miss::Dropped(Loss::TooLong));
+            return None;
+        }
+        self.entered.last_text += 1;
+        Some(Input::Text {
+            number: self.entered.last_text,
+            text,
+            is_pasted: true,
+        })
+    }
+
+    /// The connection is. Nobody knows whether what the host has not settled arrived.
+    pub(crate) fn lost(&mut self) {
+        self.entered.question = None;
+        self.entered.awaits_taken = false;
+        if !self.entered.texts.is_empty() {
+            self.entered.texts.clear();
+            self.entered.missed(Miss::NotConnected);
+        }
+    }
+
+    /// What the user is to be asked: whether to paste the text with this number, which has so many
+    /// lines.
+    pub(crate) fn question(&mut self) -> Option<(u64, usize)> {
+        self.entered.question.take()
+    }
+
+    pub(crate) fn awaits_answer(&self, number: u64) -> bool {
+        self.entered.texts.contains(&number)
+    }
+
+    /// Why the last that the user had for the program did not arrive.
+    pub(crate) fn missed(&self) -> Option<Miss> {
+        self.entered.miss
+    }
+
+    /// The user has read that.
+    pub(crate) fn forget_miss(&mut self) {
+        self.entered.miss = None;
     }
 
     pub(crate) fn is_full_screen(&self) -> bool {
@@ -996,6 +1099,77 @@ mod tests {
         replica.hear(host.write(b"\x1b[?1049h").unwrap());
         replica.go_on(Instant::now());
         assert!(replica.is_full_screen());
+    }
+
+    #[test]
+    fn the_user_is_told_what_did_not_arrive_until_something_does() {
+        let (_, mut replica) = both();
+        let dropped = |loss| FromShell::Input(Outcome::Dropped(loss));
+        replica.enter(interrupt());
+        assert_eq!(replica.missed(), None);
+        replica.hear(dropped(Loss::NotRead));
+        assert_eq!(replica.missed(), Some(Miss::Dropped(Loss::NotRead)));
+        // Sent is not taken.
+        replica.enter(interrupt());
+        assert_eq!(replica.missed(), Some(Miss::Dropped(Loss::NotRead)));
+        replica.hear(FromShell::Input(Outcome::Taken));
+        assert_eq!(replica.missed(), None);
+        replica.hear(dropped(Loss::NotRead));
+        replica.forget_miss();
+        assert_eq!(replica.missed(), None);
+
+        // The host cannot tell of these.
+        replica.miss(&Input::Focus(true));
+        assert_eq!(replica.missed(), None);
+        replica.miss(&interrupt());
+        assert_eq!(replica.missed(), Some(Miss::NotConnected));
+        replica.enter(Input::Focus(true));
+        assert_eq!(replica.missed(), Some(Miss::NotConnected));
+        replica.enter(interrupt());
+        assert_eq!(replica.missed(), None);
+        assert_eq!(replica.pasted("a".repeat((16 << 20) + 1)), None);
+        assert_eq!(replica.missed(), Some(Miss::Dropped(Loss::TooLong)));
+
+        // Another host does not know what the last one dropped.
+        replica.hear(dropped(Loss::Asking));
+        replica.lost();
+        replica.enter(interrupt());
+        assert_eq!(replica.missed(), None);
+    }
+
+    #[test]
+    fn a_text_is_open_until_the_host_settles_it() {
+        let (_, mut replica) = both();
+        let paste = |replica: &mut Replica| {
+            let input = replica.pasted("one\ntwo".into()).unwrap();
+            let &Input::Text { number, .. } = &input else {
+                unreachable!()
+            };
+            replica.enter(input);
+            number
+        };
+        let first = paste(&mut replica);
+        let asks = FromShell::Input(Outcome::Asks {
+            number: first,
+            lines: 2,
+        });
+        replica.hear(asks.clone());
+        assert_eq!(replica.question(), Some((first, 2)));
+        assert_eq!(replica.question(), None, "it is asked once");
+        assert!(replica.awaits_answer(first));
+        replica.hear(FromShell::Input(Outcome::Settled(first)));
+        assert!(!replica.awaits_answer(first));
+        replica.lost();
+        assert_eq!(replica.missed(), None);
+
+        let second = paste(&mut replica);
+        assert_ne!(first, second);
+        replica.hear(asks);
+        replica.lost();
+        assert_eq!(replica.question(), None);
+        assert!(!replica.awaits_answer(second));
+        assert_eq!(replica.missed(), Some(Miss::NotConnected));
+        assert_ne!(paste(&mut replica), second);
     }
 
     #[test]

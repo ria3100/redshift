@@ -19,9 +19,12 @@ private let mostRead = 5
 @Observable
 final class ShellState {
     fileprivate(set) var follows = true
+    /// Why something that the user typed did not arrive. Empty if everything did.
+    fileprivate(set) var notice = ""
     @ObservationIgnored fileprivate weak var view: ShellView?
 
     func jump() { view?.jump() }
+    func closeNotice() { view?.closeNotice() }
 }
 
 /// What the shell `shell` shows, with a way back to its end.
@@ -33,11 +36,20 @@ struct ShellPane: View {
         ShellContent(shell: shell, state: state)
             .id(shell)
             .overlay(alignment: .bottomTrailing) {
-                if !state.follows {
-                    IconButton(L10n.operationOutputJump, symbol: "arrow.down", size: .toolbar) { state.jump() }
-                        .floatingGlass(.control, in: Circle())
-                        .padding(Spacing.large)
+                VStack(alignment: .trailing, spacing: Spacing.standard) {
+                    if !state.follows {
+                        IconButton(L10n.operationOutputJump, symbol: "arrow.down", size: .toolbar) { state.jump() }
+                            .floatingGlass(.control, in: Circle())
+                    }
+                    if !state.notice.isEmpty {
+                        NoteLine(symbol: "exclamationmark.triangle", text: state.notice) {
+                            IconButton(L10n.terminalLostClose, symbol: "xmark") { state.closeNotice() }
+                        }
+                        .padding(.vertical, Spacing.small)
+                        .floatingGlass(.reading, in: RoundedRectangle(cornerRadius: Radius.floating))
+                    }
                 }
+                .padding(Spacing.large)
             }
     }
 }
@@ -89,10 +101,18 @@ final class ShellView: NSScrollView {
             if hasFocus { sendFit() }
             redshift_shell_focus(id, hasFocus)
         }
-        surface.onKey = { [weak self] in self?.press($0) ?? false }
+        surface.onKey = { [weak self] in
+            guard let self else { return false }
+            return done(redshift_shell_key(id, Unmanaged.passUnretained($0).toOpaque()))
+        }
         surface.onKeyEquivalent = { [weak self] in
             guard let self else { return false }
-            return redshift_shell_key_equivalent(id, Unmanaged.passUnretained($0).toOpaque())
+            return done(redshift_shell_key_equivalent(id, Unmanaged.passUnretained($0).toOpaque()))
+        }
+        surface.onPaste = { [weak self] text in
+            guard let self else { return }
+            var text = text
+            _ = done(text.withUTF8 { redshift_shell_paste(id, $0.baseAddress, $0.count) })
         }
         let link = displayLink(target: self, selector: #selector(tick))
         link.isPaused = true
@@ -134,12 +154,14 @@ final class ShellView: NSScrollView {
         body()
     }
 
-    // MARK: Keys
+    // MARK: Input
 
-    /// Returns whether the key was for the shell.
-    private func press(_ event: NSEvent) -> Bool {
+    /// Does what Rust says about a key. Returns whether it was for the shell.
+    private func done(_ key: RedshiftShellKey) -> Bool {
         let page = contentView.bounds.height - surface.font.cell.height
-        switch redshift_shell_key(id, Unmanaged.passUnretained(event).toOpaque()) {
+        // There can be a notice.
+        changed()
+        switch key {
         case .other: return false
         case .nothing: break
         case .typed: if !state.follows { jump() }
@@ -245,12 +267,27 @@ final class ShellView: NSScrollView {
         guard id != 0 else { return 0 }
         var frame = RedshiftShellFrame()
         let next = redshift_shell_frame(id, &frame)
+        show(notice: String(decoding: UnsafeBufferPointer(start: frame.notice, count: frame.notice_length), as: UTF8.self))
         guard next == 1 else { return next }
         place = (frame.total, frame.first, frame.seen)
         columns = Int(frame.columns)
         surface.take(frame)
         arrange()
         return next
+    }
+
+    private func show(notice: String) {
+        guard state.notice != notice else { return }
+        state.notice = notice
+        guard !notice.isEmpty else { return }
+        NSAccessibility.post(element: surface, notification: .announcementRequested, userInfo: [
+            .announcement: notice, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
+    }
+
+    fileprivate func closeNotice() {
+        redshift_shell_close_notice(id)
+        changed()
     }
 
     /// Lays the lines out, and has the ones that Rust names be seen.
@@ -316,7 +353,7 @@ private final class ShellPage: NSView {
 }
 
 /// The part that can be seen.
-final class ShellSurface: NSView {
+final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate private(set) var font = ShellFont(size: TextRole.caption.size, scale: 2)
     private var scale: CGFloat = 2
     /// Where the first line that is seen is.
@@ -325,6 +362,7 @@ final class ShellSurface: NSView {
     fileprivate var onFocus: (Bool) -> Void = { _ in }
     fileprivate var onKey: (NSEvent) -> Bool = { _ in false }
     fileprivate var onKeyEquivalent: (NSEvent) -> Bool = { _ in false }
+    fileprivate var onPaste: (String) -> Void = { _ in }
     /// As `onFocus` was told last.
     private var hasFocus = false
 
@@ -476,6 +514,15 @@ final class ShellSurface: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         (isFocused && onKeyEquivalent(event)) || super.performKeyEquivalent(with: event)
+    }
+
+    /// Only text, like everything that programs read.
+    @objc private func pasteAsPlainText(_ sender: Any?) {
+        if let text = NSPasteboard.general.string(forType: .string) { onPaste(text) }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action != #selector(pasteAsPlainText) || NSPasteboard.general.availableType(from: [.string]) != nil
     }
 
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }

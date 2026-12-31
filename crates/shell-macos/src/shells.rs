@@ -9,12 +9,16 @@ use std::cell::{Cell as Slot, RefCell};
 use std::ffi::c_void;
 use std::time::Instant;
 
+use objc2::MainThreadMarker;
 use objc2_app_kit::NSEvent;
-use redshift_host::message::{Fit, FromScreen, FromShell, Grid, Input, ToShell};
+use redshift_host::macos::after;
+use redshift_host::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
+use redshift_host::tr;
 use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent};
 
+use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
-use crate::replica::{Cell, Next, Replica, Row, argb};
+use crate::replica::{Cell, Miss, Next, Replica, Row, argb};
 use crate::swift_ui::{guarded, shell_changed};
 use crate::{cocoa, keys, link};
 
@@ -28,6 +32,8 @@ struct Shown {
     has_focus: bool,
     /// Keys that the program knows are held.
     held: Vec<Key>,
+    /// Why something did not arrive, and how the user is told.
+    missed: Option<(Miss, String)>,
 }
 
 thread_local! {
@@ -37,13 +43,57 @@ thread_local! {
 
 /// Only for what [`crate::swift_ui::defer_to_swift`] runs.
 pub(crate) fn hear(shell: &str, what: FromShell) {
-    let view = SHOWN.with_borrow_mut(|all| {
+    let heard = SHOWN.with_borrow_mut(|all| {
         let shown = all.iter_mut().find(|shown| shown.shell == shell)?;
         shown.replica.hear(what);
         shown.tell();
-        Some(shown.view)
+        Some((shown.view, shown.id, shown.replica.question()))
     });
-    if let Some(view) = view {
+    let Some((view, id, question)) = heard else {
+        return;
+    };
+    shell_changed(view);
+    if let Some((number, lines)) = question {
+        // It runs a loop of its own.
+        after(0.0, move || ask(id, number, lines));
+    }
+}
+
+/// Asks whether to paste a text whose lines the program would run by itself.
+fn ask(id: u64, number: u64, lines: usize) {
+    let is_open = || on(id, |shown| shown.replica.awaits_answer(number)) == Some(true);
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if !is_open() {
+        return;
+    }
+    let goes = choose(
+        mtm,
+        &tr!("terminal-paste-title", count = lines),
+        &tr!("terminal-paste-message"),
+        "",
+        &[
+            Choice::Cancel(tr!("dialog-cancel")),
+            Choice::Safe(tr!("terminal-paste")),
+        ],
+    ) == 1;
+    if is_open() {
+        on(id, |shown| shown.enter(Input::Answer { number, goes }));
+    }
+}
+
+/// The connection with the host is. Only for what [`crate::swift_ui::defer_to_swift`] runs.
+pub(crate) fn lost() {
+    let views = SHOWN.with_borrow_mut(|all| {
+        let views = all.iter_mut().map(|shown| {
+            shown.replica.lost();
+            shown.held.clear();
+            shown.view
+        });
+        views.collect::<Vec<_>>()
+    });
+    for view in views {
         shell_changed(view);
     }
 }
@@ -68,11 +118,13 @@ pub(crate) fn has_focus() -> bool {
 }
 
 impl Shown {
-    /// Without a host that takes it, it is dropped: later it could do something else.
+    /// Returns whether there is a host that takes it.
     fn enter(&mut self, input: Input) -> bool {
         let is_heard = link::is_welcome();
         if is_heard {
             self.replica.enter(input);
+        } else {
+            self.replica.miss(&input);
         }
         is_heard
     }
@@ -86,14 +138,15 @@ impl Shown {
         self.held.retain(|other| *other != key);
         match keys::meaning(event, self.replica.is_full_screen()) {
             Meaning::Enter(input) => {
-                if action != KeyAction::Release && matches!(input, Input::Key(_)) {
+                let is_key = matches!(input, Input::Key(_));
+                let is_heard = self.enter(input);
+                if action == KeyAction::Release || !is_heard {
+                    return KeyDone::Nothing;
+                }
+                if is_key {
                     self.held.push(key);
                 }
-                if self.enter(input) && action != KeyAction::Release {
-                    KeyDone::Typed
-                } else {
-                    KeyDone::Nothing
-                }
+                KeyDone::Typed
             }
             Meaning::Scroll(Scroll::PageUp) => KeyDone::PageUp,
             Meaning::Scroll(Scroll::PageDown) => KeyDone::PageDown,
@@ -103,6 +156,26 @@ impl Shown {
             Meaning::Leave { is_back: true } => KeyDone::Previous,
             Meaning::Other => KeyDone::Other,
         }
+    }
+
+    fn paste(&mut self, text: String) -> KeyDone {
+        let input = self.replica.pasted(text);
+        KeyDone::typed(input.is_some_and(|input| self.enter(input)))
+    }
+
+    /// How the user is told that something did not arrive. Empty if everything did.
+    fn notice(&mut self) -> &str {
+        let miss = self.replica.missed();
+        if self.missed.as_ref().map(|(miss, _)| *miss) != miss {
+            self.missed = miss.map(|miss| {
+                let text = match miss {
+                    Miss::Dropped(loss) => loss.text(),
+                    Miss::NotConnected => tr!("terminal-lost-connection"),
+                };
+                (miss, text)
+            });
+        }
+        self.missed.as_ref().map_or("", |(_, text)| text)
     }
 
     fn tell(&mut self) {
@@ -163,6 +236,9 @@ pub struct ShellFrame {
     cursor_color: u32,
     cursor_text: u32,
     background: u32,
+    /// Why something that the user typed did not arrive, for them. Empty if everything did.
+    notice: *const u8,
+    notice_length: usize,
 }
 
 /// Shows the shell in `view` from now on, and in no other. Returns the ID for the other functions, or
@@ -196,6 +272,7 @@ pub unsafe extern "C" fn redshift_shell_open(
             view,
             has_focus: false,
             held: Vec::new(),
+            missed: None,
         };
         shown.tell();
         SHOWN.with_borrow_mut(|all| {
@@ -292,6 +369,12 @@ pub enum KeyDone {
     Previous,
 }
 
+impl KeyDone {
+    fn typed(is_heard: bool) -> Self {
+        if is_heard { Self::Typed } else { Self::Nothing }
+    }
+}
+
 /// The user presses or releases a key in the view.
 ///
 /// # Safety
@@ -306,20 +389,46 @@ pub unsafe extern "C" fn redshift_shell_key(id: u64, event: *const c_void) -> Ke
     })
 }
 
-/// A key that the menu would take. Returns whether it was for the shell.
+/// The same with a key before the menu takes it.
 ///
 /// # Safety
 ///
 /// `event` points to an `NSEvent` of a key.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_void) -> bool {
-    guarded("redshift_shell_key_equivalent", false, || {
+pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_void) -> KeyDone {
+    guarded("redshift_shell_key_equivalent", KeyDone::Other, || {
         // SAFETY: The caller passes one.
         let event = unsafe { &*event.cast::<NSEvent>() };
         // As in Terminal, and not what stops the agent.
-        let stops = cocoa::is_command_period(event);
-        stops && on(id, |shown| shown.enter(keys::interrupt())).is_some()
+        if !cocoa::is_command_period(event) {
+            return KeyDone::Other;
+        }
+        let is_heard = on(id, |shown| shown.enter(keys::interrupt()));
+        KeyDone::typed(is_heard == Some(true))
     })
+}
+
+/// The user pastes a text in the view.
+///
+/// # Safety
+///
+/// `text` points to `length` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_paste(id: u64, text: *const u8, length: usize) -> KeyDone {
+    guarded("redshift_shell_paste", KeyDone::Nothing, || {
+        // SAFETY: The caller passes that many bytes.
+        let text = unsafe { std::slice::from_raw_parts(text, length) };
+        let text = String::from_utf8_lossy(text).into_owned();
+        on(id, |shown| shown.paste(text)).unwrap_or(KeyDone::Nothing)
+    })
+}
+
+/// The user has read the notice.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_close_notice(id: u64) {
+    guarded("redshift_shell_close_notice", (), || {
+        on(id, |shown| shown.replica.forget_miss());
+    });
 }
 
 /// Has the line `first` of all be the first that is seen.
@@ -350,7 +459,7 @@ pub unsafe extern "C" fn redshift_shell_frame(id: u64, frame: *mut ShellFrame) -
     guarded("redshift_shell_frame", 0, || {
         let taken = on(id, |shown| {
             let next = shown.replica.go_on(Instant::now());
-            (next, flat(&shown.replica))
+            (next, flat(shown))
         });
         let Some((next, flat)) = taken else {
             return 0;
@@ -365,7 +474,10 @@ pub unsafe extern "C" fn redshift_shell_frame(id: u64, frame: *mut ShellFrame) -
     })
 }
 
-fn flat(replica: &Replica) -> ShellFrame {
+fn flat(shown: &mut Shown) -> ShellFrame {
+    let notice = shown.notice();
+    let (notice, notice_length) = (notice.as_ptr(), notice.len());
+    let replica = &shown.replica;
     let (frame, place) = (replica.frame(), replica.place());
     let cursor = frame.cursor;
     ShellFrame {
@@ -390,5 +502,7 @@ fn flat(replica: &Replica) -> ShellFrame {
         cursor_color: cursor.and_then(|cursor| cursor.color).map_or(0, argb),
         cursor_text: frame.cursor_text,
         background: frame.background,
+        notice,
+        notice_length,
     }
 }

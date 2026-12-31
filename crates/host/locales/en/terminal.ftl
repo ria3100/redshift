@@ -8,3 +8,16 @@ terminal-hide = Hide Terminal
 terminal-tabs-help = Left and Right choose a tab, Delete closes it.
 terminal-tabs-all = All Tabs
 terminal-tab-close = Close “{ $name }”
+terminal-paste-title =
+    { $count ->
+        [one] Paste { $count } line?
+       *[other] Paste { $count } lines?
+    }
+terminal-paste-message = They may run at once.
+terminal-paste = Paste
+terminal-lost-not-read = The program is not reading input, so this did not arrive
+terminal-lost-too-long = Too much to paste. The limit is 16 MB.
+terminal-lost-asking = Too much input came during the question about the paste, so this did not arrive
+terminal-lost-changed = The program’s screen changed during the question, so nothing was pasted
+terminal-lost-connection = Not connected, so this did not arrive
+terminal-lost-close = Close

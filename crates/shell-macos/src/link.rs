@@ -379,6 +379,7 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
             }
             eprintln!("redshift: the connection with the host is lost");
             views::set_connected(false);
+            shells::lost();
             let is_steady = since.elapsed() > STEADY;
             let failures = if is_steady { 1 } else { FAILURES.get() + 1 };
             FAILURES.set(failures);

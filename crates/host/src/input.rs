@@ -74,6 +74,19 @@ impl Piece {
     }
 }
 
+impl Loss {
+    /// What the user is told.
+    #[must_use]
+    pub fn text(self) -> String {
+        match self {
+            Self::NotRead => tr!("terminal-lost-not-read"),
+            Self::TooLong => tr!("terminal-lost-too-long"),
+            Self::Asking => tr!("terminal-lost-asking"),
+            Self::Changed => tr!("terminal-lost-changed"),
+        }
+    }
+}
+
 /// A text that the user is asked about.
 struct Asked {
     screen: ScreenId,

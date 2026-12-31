@@ -71,6 +71,9 @@ typedef struct {
     uint32_t cursor_text;
     /// If a program chose one for all.
     uint32_t background;
+    /// Why something that the user typed did not arrive, for them, in UTF-8. Empty if everything did.
+    const uint8_t *notice;
+    size_t notice_length;
 } RedshiftShellFrame;
 
 typedef struct {
@@ -119,8 +122,12 @@ typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
 
 /// The user presses or releases a key in the view; `event` is the `NSEvent`.
 RedshiftShellKey redshift_shell_key(uint64_t id, const void *event);
-/// The same before the menu gets it. Returns whether it was for the shell.
-bool redshift_shell_key_equivalent(uint64_t id, const void *event);
+/// The same with a key before the menu takes it.
+RedshiftShellKey redshift_shell_key_equivalent(uint64_t id, const void *event);
+/// The user pastes a text in the view.
+RedshiftShellKey redshift_shell_paste(uint64_t id, const uint8_t *text, size_t length);
+/// The user has read the notice of the frame.
+void redshift_shell_close_notice(uint64_t id);
 
 /// Has the line `first` of all be the first that is seen, or has the view follow the end.
 void redshift_shell_scroll(uint64_t id, uint64_t first);

@@ -304,6 +304,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - Keys go to the program while a shell has the focus, and typing brings the end back. ⌥ types characters, but ⌥← and ⌥→ go by
   words, ⌘← and ⌘→ to the ends of the line, and ⌘⌫ deletes to its start. ⌘. is ⌃C there; "Stop" in the menu always stops the
   agent. ⇧ with Page Up, Page Down, Home and End scrolls, unless the program has the whole screen. Other keys with ⌘ are the app's.
+- Only text is pasted (⌘V). Lines that the program would run at once are asked about first, and Return stands for Cancel there.
+- What did not arrive is told in one line on glass over the end of the shell, which VoiceOver reads out: no sound, no dialog. It goes
+  when something arrives again, or with ×. The host words what it dropped (`Loss::text`).
 - The cursor is as the program wants it, but never blinks; without the focus it is an outline. For VoiceOver a shell is a text area
   with the lines that can be seen, and new lines are read out once programs are quiet.
 - Without a run it says what will show here, also after the last tab was closed.
