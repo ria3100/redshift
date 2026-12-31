@@ -15,7 +15,7 @@ use objc2_app_kit::{NSEvent, NSResponder};
 use redshift_i18n::tr;
 use redshift_os::after;
 use redshift_protocol::contract::Action;
-use redshift_protocol::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, Loss, ToShell};
+use redshift_protocol::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
 use redshift_vt::{
     CursorShape, Key, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent, OptionKey, Unit,
 };
@@ -276,13 +276,7 @@ impl Shown {
     fn notice(&mut self) -> &str {
         let miss = self.replica.missed();
         if self.missed.as_ref().map(|(miss, _)| *miss) != miss {
-            self.missed = miss.map(|miss| {
-                let text = match miss {
-                    Miss::Dropped(loss) => words_for(loss),
-                    Miss::NotConnected => tr!("terminal-lost-connection"),
-                };
-                (miss, text)
-            });
+            self.missed = miss.map(|miss| (miss, miss.words()));
         }
         self.missed.as_ref().map_or("", |(_, text)| text)
     }
@@ -820,15 +814,6 @@ fn flat(shown: &mut Shown) -> ShellFrame {
         background: frame.background,
         notice,
         notice_length,
-    }
-}
-
-fn words_for(loss: Loss) -> String {
-    match loss {
-        Loss::NotRead => tr!("terminal-lost-not-read"),
-        Loss::TooLong => tr!("terminal-lost-too-long"),
-        Loss::Asking => tr!("terminal-lost-asking"),
-        Loss::Changed => tr!("terminal-lost-changed"),
     }
 }
 

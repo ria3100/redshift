@@ -10,6 +10,7 @@ use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::time::{Duration, Instant};
 
 use redshift_core::address::{is_page, page_at};
+use redshift_i18n::tr;
 use redshift_protocol::message::{
     Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
 };
@@ -135,6 +136,19 @@ pub struct Replica {
 pub enum Miss {
     Dropped(Loss),
     NotConnected,
+}
+
+impl Miss {
+    /// What the user reads of it.
+    pub fn words(self) -> String {
+        match self {
+            Self::Dropped(Loss::NotRead) => tr!("terminal-lost-not-read"),
+            Self::Dropped(Loss::TooLong) => tr!("terminal-lost-too-long"),
+            Self::Dropped(Loss::Asking) => tr!("terminal-lost-asking"),
+            Self::Dropped(Loss::Changed) => tr!("terminal-lost-changed"),
+            Self::NotConnected => tr!("terminal-lost-connection"),
+        }
+    }
 }
 
 /// What becomes of what the user has for the program.
@@ -965,6 +979,20 @@ mod tests {
             _ => None,
         });
         columns.collect()
+    }
+
+    #[test]
+    fn each_reason_that_something_did_not_arrive_has_its_own_words() {
+        let all = [
+            Miss::Dropped(Loss::NotRead),
+            Miss::Dropped(Loss::TooLong),
+            Miss::Dropped(Loss::Asking),
+            Miss::Dropped(Loss::Changed),
+            Miss::NotConnected,
+        ];
+        let words: std::collections::HashSet<_> = all.map(Miss::words).into();
+        assert_eq!(words.len(), all.len());
+        assert!(!words.contains(""));
     }
 
     #[test]
