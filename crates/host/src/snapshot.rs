@@ -15,13 +15,13 @@ use redshift_core::completion::rank;
 use redshift_core::delegation::Delegation;
 use redshift_core::detail::{Detail, PatchHunk};
 use redshift_core::errand::{self, Errand, Given, Helper, Mention};
-use redshift_core::queue::Queued;
+use redshift_core::queue::{self, Queued};
 use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::schedule::BotRef;
 use redshift_core::spent;
 use redshift_core::text::visible;
 use redshift_core::timeline::{
-    Attachment, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
+    AppEnd, Attachment, Notice, Reason, Row, Tool, ToolKind, ToolStatus, WorkCounts,
 };
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
@@ -37,12 +37,12 @@ use crate::contract::{
     BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
     CommentItem, Completing, CompletionItem, CompletionList, DelegationChoice, EffortItem,
     ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
-    HunkItem, InquiryItem, LineChange, LineItem, LineSide, ModelItem, PointedBot, ProgramItem,
-    ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueuedItem,
-    RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem, SessionPlace,
-    SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace,
-    SidebarSnapshot, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark,
-    WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem, PointedBot,
+    ProgramItem, ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem,
+    QueueState, QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, SessionHeader, SessionItem,
+    SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep,
+    SidebarPlace, SidebarSnapshot, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
+    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
 };
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
@@ -115,10 +115,13 @@ pub(crate) fn sidebar(
     });
     let session_item = |session: &Session| {
         let live = lives.get(&session.id);
+        let activity = live.map_or_default(Live::activity);
         SessionItem {
             id: session.id.clone(),
             title: session.title.clone(),
-            status: status(session.status(live.map_or_default(Live::activity))),
+            status: status(session.status(activity)),
+            can_archive: session.can_be_archived(activity),
+            can_snooze: session.can_be_snoozed(activity),
             waiting_for: live
                 .and_then(|live| {
                     live.exchanges()
@@ -390,7 +393,7 @@ pub(crate) fn chat(
         queue: session.map_or_else(Vec::new, |session| {
             session.queue.items().iter().map(queued).collect()
         }),
-        queue_on_hold: session.is_some_and(Session::is_queue_on_hold),
+        queue_state: QueueState::Goes,
         progress: if live
             .and_then(|live| live.redo.as_ref())
             .is_some_and(|redo| redo.runs)
@@ -1010,6 +1013,7 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             reason: match reason {
                 Reason::Watch => AppReason::Watch,
                 Reason::Limit => AppReason::Limit,
+                Reason::CutOff => AppReason::CutOff,
                 Reason::Schedule => AppReason::Schedule,
                 Reason::Workers => AppReason::Workers,
                 Reason::Errand => AppReason::Errand,
@@ -1064,9 +1068,24 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
     }
 }
 
+fn interrupted(id: u32, by: Interruption) -> ChatRow {
+    ChatRow::Interrupted {
+        id,
+        by,
+        can_continue: false,
+    }
+}
+
 fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
     match notice {
-        Notice::Interrupted => ChatRow::Interrupted { id },
+        Notice::Interrupted => interrupted(id, Interruption::User),
+        Notice::CutOff { by, .. } => interrupted(
+            id,
+            match by {
+                AppEnd::Quit => Interruption::Quit,
+                AppEnd::Crash => Interruption::Crash,
+            },
+        ),
         Notice::Failed {
             text,
             needs_setup,
@@ -1439,11 +1458,22 @@ fn work_kind(kind: ToolKind) -> WorkKind {
     }
 }
 
+pub(crate) fn queue_state(state: queue::QueueState) -> QueueState {
+    match state {
+        queue::QueueState::Goes => QueueState::Goes,
+        queue::QueueState::OnHold => QueueState::OnHold,
+        queue::QueueState::AtLimit => QueueState::AtLimit,
+        queue::QueueState::AfterReset => QueueState::AfterReset,
+        queue::QueueState::Lost => QueueState::Lost,
+    }
+}
+
 fn status(status: Status) -> SessionStatus {
     match status {
         Status::NeedsApproval => SessionStatus::NeedsApproval,
         Status::Working => SessionStatus::Working,
         Status::Failed => SessionStatus::Failed,
+        Status::CutOff => SessionStatus::CutOff,
         Status::Stuck => SessionStatus::Stuck,
         Status::AwaitsPush => SessionStatus::AwaitsPush,
         Status::Rewound => SessionStatus::Rewound,

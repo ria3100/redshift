@@ -63,7 +63,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   topics when there are any. A topic is deleted when the sheet is saved, and until then that can be undone. What a
   session remembers meanwhile is kept.
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
-  that ask something, then failed, done and not seen, and back from a snooze. Without any, there is no header.
+  that ask something, then failed or interrupted by the end of the app, done and not seen, and back from a snooze. Without any, there is no header.
   ⌘J goes through it in its order.
 - **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:
   those whose age is a day or more and where nothing goes on, waits, is new or is unsent (`Workspace::listed`). The
@@ -88,7 +88,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   It is the start of the first message until the agent that names the branch gives a better one; a session without a
   worktree of its own keeps it.
 - State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
-  mark (failed), green check mark (done and not seen yet), accent clock (the snooze is over),
+  mark (failed), accent power symbol (interrupted by the end of the app), green check mark (done and not seen yet), accent clock (the snooze is over),
   gray clock with an arrow (resumes after a usage limit), accent question mark (asks whether to resume). Each has a label.
 - **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
   never takes the place of the agent's mark.
@@ -104,8 +104,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
 - **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked for the watch",
-  with a clock, "Asked by a schedule", with a tray, "Workers reported", or with a play symbol, "Resumed after the usage limit".
+  with a clock, "Asked by a schedule", with a tray, "Workers reported", or with a play symbol, "Resumed after the usage limit" or
+  "Continued after the interruption".
   It is the app's and not the user's, so it is no bubble.
+- **Interrupted work**: "You stopped the agent." with a stop symbol. If the app quit or crashed, the row has a power
+  symbol, says which it was, and has "Continue Work" as long as nothing else was said, also in the Session menu.
 - **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
   with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light fill in
   the bot's color. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
@@ -174,8 +177,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   models it is for if not all, and when the values are from. Without a value it is not there. The button takes only the
   values and an action, so it can be put anywhere.
 - **A usage limit** (`LimitNote` in `Limit.swift`) has a line over the composer with the reset and "Resume After Reset", then with
-  the time it resumes and "Don't Resume". After a restart it asks, with both. The turn's card is titled "Usage limit
-  reached" with a gauge, not in red. The Session menu has the same action.
+  the time it resumes and "Don't Resume". After a restart it asks, with both. Before the reset there is also
+  "Try Now", after it "Resume Work". The line is away while the agent works. The turn's card is titled "Usage limit
+  reached" with a gauge, not in red. The Session menu has the same actions with the same names.
 - **A lost conversation** (`Lost.swift`): when the agent has no record of it, the turn's card says so, and a line over the
   composer has "Continue in a New Conversation", also in the Session menu, and that part of what was said is given to
   it. Messages wait in the queue until then, whose title says so, without Send Now; only messages that do not need the
@@ -230,7 +234,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.
 - **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
   is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
-  scrolls after four. On hold, it says so and has a Resume button, also in the Session menu.
+  scrolls after four. On hold, it says so and has a Resume button, also in the Session menu. While a usage limit is not over,
+  the button is "Resume After Reset", and then the list says that it is sent after the reset.
 - **Starting over** (`Rewind.swift`): a message the user can start over from has an arrow back beside it, always visible.
   It puts the message and its attachments into the composer, with a panel over them; what was being written there comes
   back afterwards. The panel has the choice between files and conversation (only where files can go back), the files

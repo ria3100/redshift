@@ -14,8 +14,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, SettingsSnapshot, Sharing,
-    SidePanel, SidebarSnapshot, Step, TerminalSnapshot, WrittenComment,
+    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, LimitOffer,
+    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, WrittenComment,
 };
 use crate::link::{Sent, Way};
 
@@ -551,7 +551,7 @@ pub enum Answer {
     Paths(Vec<String>),
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::struct_excessive_bools,
@@ -574,7 +574,7 @@ pub struct Menus {
 }
 
 /// The selected session.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::struct_excessive_bools,
@@ -585,9 +585,14 @@ pub struct Selected {
     pub project: String,
     pub is_working: bool,
     pub has_queue_on_hold: bool,
-    /// Whether it waits to go on by itself. `None` if it is at no limit that the user decides
-    /// about.
-    pub is_booked: Option<bool>,
+    /// It goes on by itself after the usage limit, unless the user says that it is not to.
+    pub is_booked: bool,
+    /// How it can go on after the usage limit.
+    pub limit_offer: Option<LimitOffer>,
+    /// The agent can try to go on before the usage limit is reset.
+    pub can_try: bool,
+    /// The app ended while the agent worked, and it can go on.
+    pub can_continue: bool,
     /// The errand of the last worker that works in it.
     pub worker: Option<String>,
     pub asks_to_go_on: bool,
@@ -633,7 +638,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "0830bc5666d6187752ebc0eb9fcd20547e7e94bfbeaa3263741e06d6e9e568ea",
+        "15cbd63badb63756e6d07f0151c7a0116c3603761c9d5afe8e3c1955e7856aed",
     );
 
     /// The declarations in this file, without comments and layout.

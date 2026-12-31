@@ -22,6 +22,8 @@ private let compactBar: CGFloat = 640
 /// Without the window's own buttons.
 private let tightBar: CGFloat = 380
 private let titleMinWidth: CGFloat = 48
+/// Of the text of a note beside its buttons; with less they go below it.
+private let noteMinWidth: CGFloat = 160
 /// Puts what came of a call under its name.
 private let resultInset: CGFloat = Spacing.small + (Sizing.icon + Spacing.standard) * 2
 
@@ -158,7 +160,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id),
+        case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id, _, _),
              let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _, _): id
         }
     }
@@ -169,6 +171,7 @@ extension AppReason {
         switch self {
         case .watch: L10n.watchRow
         case .limit: L10n.limitRowResumed
+        case .cutOff: L10n.chatContinued
         case .schedule: L10n.schedulesRow
         case .workers: L10n.delegationReported
         case .errand: L10n.delegationMore
@@ -178,10 +181,20 @@ extension AppReason {
     var symbol: String {
         switch self {
         case .watch: "eye"
-        case .limit: "play.circle"
+        case .limit, .cutOff: "play.circle"
         case .schedule: "clock"
         case .workers: "tray.and.arrow.down"
         case .errand: "arrow.turn.down.right"
+        }
+    }
+}
+
+extension Interruption {
+    func title(inErrand: Bool) -> String {
+        switch self {
+        case .user: inErrand ? L10n.errandStateStopped : L10n.chatInterrupted
+        case .quit: inErrand ? L10n.errandStateCutOff : L10n.chatCutOffQuit
+        case .crash: inErrand ? L10n.errandStateCutOff : L10n.chatCutOffCrash
         }
     }
 }
@@ -718,8 +731,13 @@ struct RowView: View, Equatable {
             WorkRow(summary: summary, entries: entries, isOpen: isOpen, model: model, press: press)
         case let .errand(_, errand):
             ErrandRow(errand: errand, model: model, press: press)
-        case .interrupted:
-            note(actions.errand == nil ? L10n.chatInterrupted : L10n.errandStateStopped, symbol: "stop.circle")
+        case let .interrupted(_, by, canContinue):
+            HStack(spacing: Spacing.medium) {
+                note(by.title(inErrand: actions.errand != nil), symbol: by == .user ? "stop.circle" : "power")
+                if canContinue {
+                    Button(L10n.chatContinue) { press(.main) }.buttonStyle(.normal).listStop(model.stop(.main))
+                }
+            }
         case let .renewed(_, text, turns):
             RenewedRow(turns: turns, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
         case let .failed(_, text, agent, failure):
@@ -1149,15 +1167,30 @@ struct NoteLine<Actions: View>: View {
     @ViewBuilder let actions: Actions
 
     var body: some View {
-        HStack(spacing: Spacing.standard) {
-            Image(systemName: symbol).accessibilityHidden(true)
-            Text(text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: Spacing.standard)
-            actions.buttonStyle(.normal).fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.standard) {
+                words.frame(minWidth: noteMinWidth, idealWidth: noteMinWidth, maxWidth: .infinity, alignment: .leading)
+                buttons
+            }
+            VStack(alignment: .trailing, spacing: Spacing.small) {
+                words.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: Spacing.standard) { buttons }
+            }
         }
         .textRole(.body)
         .foregroundStyle(ColorRole.secondaryText)
         .padding(.horizontal, Spacing.medium)
+    }
+
+    private var words: some View {
+        HStack(spacing: Spacing.standard) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var buttons: some View {
+        actions.buttonStyle(.normal).fixedSize()
     }
 }
 
@@ -1378,7 +1411,7 @@ private struct Composer: View {
     }
 
     private var queue: some View {
-        QueueList(items: model.snapshot.queue, isOnHold: model.snapshot.queueOnHold, isLost: session.isLost) {
+        QueueList(items: model.snapshot.queue, state: model.snapshot.queueState) {
             rust.send(.sendQueued(session: session.id, id: $0.id))
         } edit: {
             model.draft = model.draft.adding(Draft(text: $0.text, mentions: $0.mentions))

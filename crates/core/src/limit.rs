@@ -9,6 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::queue::QueueState;
+use crate::workspace::{Outcome, Session};
+
 /// Seconds after the reset at which the agent goes on: its clock and this one can differ.
 const MARGIN: i64 = 60;
 /// Seconds between tries when the agent still cannot go on and names no later reset.
@@ -42,7 +45,8 @@ pub struct Limit {
     pub refused: u8,
     /// The turn was the watch's, which asks again itself when the time has come.
     pub for_watch: bool,
-    /// The queue was not on hold before, so it goes on after the turn that is resumed.
+    /// The queue is on hold only for the limit, or the user wants it to go on, so it does once the
+    /// agent works again.
     pub frees_queue: bool,
 }
 
@@ -55,6 +59,16 @@ pub struct Hit {
     pub worked: bool,
     pub for_watch: bool,
     pub frees_queue: bool,
+}
+
+/// How the user can have it go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    AfterReset,
+    /// The reset is past.
+    Now,
+    /// It was past at the last try too.
+    Again,
 }
 
 impl Limit {
@@ -144,6 +158,34 @@ impl Limit {
         }
     }
 
+    /// The limit is not over, as far as is known.
+    pub fn waits(&self, now: i64) -> bool {
+        match self.stage {
+            Stage::Booked { at } => now < at,
+            Stage::Resuming => false,
+            Stage::Reached | Stage::Asks | Stage::GaveUp => !self.is_over(now),
+        }
+    }
+
+    pub fn offer(&self, now: i64) -> Option<Offer> {
+        match self.stage {
+            _ if self.for_watch => None,
+            Stage::Booked { .. } | Stage::Resuming => None,
+            _ if self.waits(now) => Some(Offer::AfterReset),
+            Stage::GaveUp => Some(Offer::Again),
+            Stage::Reached | Stage::Asks => Some(Offer::Now),
+        }
+    }
+
+    pub fn can_be_cancelled(&self) -> bool {
+        !self.for_watch && matches!(self.stage, Stage::Booked { .. } | Stage::Asks)
+    }
+
+    /// The user can have it go on before the reset, whose time may be wrong.
+    pub fn can_be_tried(&self, now: i64) -> bool {
+        !self.for_watch && self.waits(now)
+    }
+
     /// Waiting for the reset is over.
     pub fn is_over(&self, now: i64) -> bool {
         self.can_go_on_at() <= now
@@ -153,8 +195,10 @@ impl Limit {
     pub fn next(&self, now: i64) -> Option<i64> {
         match self.stage {
             Stage::Booked { at } => Some(at),
-            Stage::Reached | Stage::Asks => Some(self.can_go_on_at()).filter(|at| *at > now),
-            Stage::Resuming | Stage::GaveUp => None,
+            Stage::Reached | Stage::Asks | Stage::GaveUp => {
+                Some(self.can_go_on_at()).filter(|at| *at > now)
+            }
+            Stage::Resuming => None,
         }
     }
 
@@ -184,6 +228,55 @@ impl Limit {
     }
 }
 
+impl Session {
+    /// The user wants the queue to go on. While the limit is not over, that is after the reset.
+    pub fn resume_queue(&mut self, now: i64) {
+        match self.limit.as_mut().filter(|limit| limit.waits(now)) {
+            Some(limit) => {
+                limit.book(now);
+                limit.frees_queue = true;
+            }
+            None => self.queue.resume(),
+        }
+    }
+
+    /// Whether the limit keeps the queue from going on, which then is on hold for it.
+    pub fn holds_queue_at_limit(&mut self, now: i64) -> bool {
+        let Some(limit) = self.limit.as_mut().filter(|limit| limit.waits(now)) else {
+            return false;
+        };
+        if self.queue.goes_on() {
+            limit.frees_queue = true;
+            self.queue.hold();
+        }
+        true
+    }
+
+    pub fn queue_state(&self, now: i64) -> QueueState {
+        let frees = self.limit.filter(|limit| limit.frees_queue);
+        match frees.map(|limit| limit.stage) {
+            _ if self.is_lost() => QueueState::Lost,
+            _ if !self.queue.is_on_hold() => QueueState::Goes,
+            Some(Stage::Resuming) => QueueState::Goes,
+            Some(Stage::Booked { .. }) => QueueState::AfterReset,
+            _ if self.limit.is_some_and(|limit| limit.waits(now)) => QueueState::AtLimit,
+            _ => QueueState::OnHold,
+        }
+    }
+
+    /// A turn ended, and not at the limit. `asked` is whether the user had the agent do something
+    /// in it: only if that was done, or the reset is past, is the limit over.
+    pub fn settle_limit(&mut self, outcome: Option<Outcome>, asked: bool, now: i64) {
+        let is_done = outcome == Some(Outcome::Done);
+        let settled = self.limit.take_if(|limit| {
+            limit.stage == Stage::Resuming || (asked && (is_done || !limit.waits(now)))
+        });
+        if settled.is_some_and(|limit| limit.frees_queue) && is_done {
+            self.queue.resume();
+        }
+    }
+}
+
 /// When an agent whose allowance is reset at `resets_at` is asked again.
 pub(crate) fn can_go_on_at(resets_at: i64) -> i64 {
     resets_at.saturating_add(MARGIN)
@@ -192,6 +285,8 @@ pub(crate) fn can_go_on_at(resets_at: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::AgentId;
+    use crate::queue::Queued;
 
     const RESET: i64 = 10_000;
 
@@ -328,6 +423,128 @@ mod tests {
         let reached = Limit::after(None, hit(RESET), false, 0).unwrap();
         assert!(reached.holds(RESET));
         assert!(!reached.holds(RESET + MARGIN));
+    }
+
+    fn limited(stage: Stage, frees_queue: bool) -> Session {
+        let mut session = Session::new("p", &AgentId::ClaudeCode, 0);
+        session.queue.push(Queued {
+            id: "q".into(),
+            text: "Next".into(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+        });
+        session.queue.hold();
+        session.limit = Limit::after(None, hit(RESET), false, 0).map(|limit| Limit {
+            stage,
+            frees_queue,
+            ..limit
+        });
+        session
+    }
+
+    #[test]
+    fn resuming_the_queue_during_the_limit_is_resuming_after_the_reset() {
+        let mut session = limited(Stage::Reached, false);
+        assert_eq!(session.queue_state(5000), QueueState::AtLimit);
+        assert_eq!(session.queue_state(RESET * 2), QueueState::OnHold);
+        session.resume_queue(5000);
+        assert!(session.queue.is_on_hold(), "nothing goes now");
+        assert_eq!(at(&session.limit.unwrap()), RESET + MARGIN);
+        assert_eq!(session.queue_state(5000), QueueState::AfterReset);
+
+        let mut booked = limited(Stage::Booked { at: RESET * 3 }, false);
+        assert_eq!(booked.queue_state(5000), QueueState::AtLimit, "its own");
+        booked.resume_queue(RESET * 2);
+        assert_eq!(
+            at(&booked.limit.unwrap()),
+            RESET * 3,
+            "a later try stays so"
+        );
+        assert_eq!(booked.queue_state(RESET * 2), QueueState::AfterReset);
+
+        let mut over = limited(Stage::Asks, false);
+        over.resume_queue(RESET * 2);
+        assert!(over.queue.goes_on());
+        assert_eq!(over.queue_state(RESET * 2), QueueState::Goes);
+    }
+
+    #[test]
+    fn a_message_queued_during_the_limit_waits_for_the_reset() {
+        let mut session = limited(Stage::Booked { at: RESET }, false);
+        assert!(session.holds_queue_at_limit(5000));
+        assert!(!session.limit.unwrap().frees_queue, "it was on hold before");
+        session.queue.resume();
+        assert!(session.holds_queue_at_limit(5000));
+        assert_eq!(session.queue_state(5000), QueueState::AfterReset);
+        session.queue.resume();
+        assert!(!session.holds_queue_at_limit(RESET));
+        assert!(session.queue.goes_on());
+        session.limit = None;
+        assert!(!session.holds_queue_at_limit(0));
+    }
+
+    #[test]
+    fn what_the_user_says_ends_the_limit_only_if_the_agent_does_it() {
+        let booked = Stage::Booked { at: RESET };
+        let settled = |stage, outcome, asked, now| {
+            let mut session = limited(stage, true);
+            session.settle_limit(outcome, asked, now);
+            (session.limit.is_none(), session.queue.goes_on())
+        };
+        let done = Some(Outcome::Done);
+        for stage in [booked, Stage::Reached, Stage::Asks, Stage::GaveUp] {
+            for failed in [None, Some(Outcome::Failed)] {
+                let kept = settled(stage, failed, true, 5000);
+                assert_eq!(kept, (false, false), "{stage:?}, {failed:?}");
+                let past = settled(stage, failed, true, RESET * 2);
+                assert_eq!(past, (true, false), "{stage:?}, {failed:?}, past");
+            }
+            assert_eq!(settled(stage, done, true, 5000), (true, true), "{stage:?}");
+            let other = settled(stage, done, false, 5000);
+            assert_eq!(other, (false, false), "the agent began by itself");
+        }
+        assert_eq!(settled(Stage::Resuming, done, false, 0), (true, true));
+        assert_eq!(settled(Stage::Resuming, None, false, 0), (true, false));
+    }
+
+    #[test]
+    fn a_message_that_is_refused_keeps_what_is_booked() {
+        let booked = Limit::after(None, hit(RESET), true, 0);
+        for resets_at in [RESET, 1] {
+            let after = Limit::after(booked.as_ref(), hit(resets_at), false, 5000);
+            assert_eq!(after, booked);
+        }
+    }
+
+    #[test]
+    fn it_can_be_tried_before_the_reset() {
+        let limit = |stage| limited(stage, false).limit.unwrap();
+        let booked = Stage::Booked { at: RESET * 3 };
+        for (stage, before, after) in [
+            (Stage::Reached, Some(Offer::AfterReset), Some(Offer::Now)),
+            (Stage::Asks, Some(Offer::AfterReset), Some(Offer::Now)),
+            (Stage::GaveUp, Some(Offer::AfterReset), Some(Offer::Again)),
+            (booked, None, None),
+            (Stage::Resuming, None, None),
+        ] {
+            let limit = limit(stage);
+            assert_eq!(limit.offer(0), before, "{stage:?}");
+            assert_eq!(limit.offer(RESET * 4), after, "{stage:?}");
+            assert_eq!(limit.can_be_tried(0), stage != Stage::Resuming);
+            assert!(!limit.can_be_tried(RESET * 4), "that is resuming");
+            let for_watch = Limit {
+                for_watch: true,
+                ..limit
+            };
+            assert_eq!(for_watch.offer(0), None);
+            assert!(!for_watch.can_be_tried(0) && !for_watch.can_be_cancelled());
+        }
+        assert!(
+            limit(booked).can_be_tried(RESET * 2),
+            "refused at the reset"
+        );
+        assert!(limit(booked).can_be_cancelled() && limit(Stage::Asks).can_be_cancelled());
+        assert!(!limit(Stage::Reached).can_be_cancelled());
     }
 
     #[test]

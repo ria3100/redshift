@@ -13,25 +13,18 @@ struct LimitNote: View {
 
     var body: some View {
         NoteLine(symbol: "gauge.with.dots.needle.100percent", text: text) {
-            if !limit.forWatch {
-                switch limit.state {
-                case .reached: resume(limit.isOver ? L10n.limitResume : L10n.limitBook)
-                case .booked: cancel
-                case .asks:
-                    cancel
-                    resume(L10n.limitResume)
-                case .gaveUp: resume(L10n.limitTry)
-                }
-            }
+            if limit.canCancel { Button(L10n.limitCancel) { send(.cancelResume(session: session)) } }
+            if limit.canTry { Button(L10n.limitTryNow) { send(.tryAtLimit(session: session)) } }
+            if let offer = limit.offer { Button(title(offer)) { send(.resumeAfterLimit(session: session)) } }
         }
     }
 
-    private func resume(_ title: String) -> some View {
-        Button(title) { send(.resumeAfterLimit(session: session)) }
-    }
-
-    private var cancel: some View {
-        Button(L10n.limitCancel) { send(.cancelResume(session: session)) }
+    private func title(_ offer: LimitOffer) -> String {
+        switch offer {
+        case .afterReset: L10n.limitBook
+        case .now: L10n.limitResume
+        case .again: L10n.limitTry
+        }
     }
 
     private var text: String {

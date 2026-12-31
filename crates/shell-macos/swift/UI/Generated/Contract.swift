@@ -122,6 +122,8 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var status: SessionStatus
+    public var canArchive: Bool
+    public var canSnooze: Bool
     public var waitingFor: String?
     public var question: String?
     public var branch: String?
@@ -134,10 +136,12 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var archived: Bool
     public var archiveStops: Bool
 
-    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, archiveStops: Bool) {
+    public init(id: String, title: String, status: SessionStatus, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, archiveStops: Bool) {
         self.id = id
         self.title = title
         self.status = status
+        self.canArchive = canArchive
+        self.canSnooze = canSnooze
         self.waitingFor = waitingFor
         self.question = question
         self.branch = branch
@@ -536,13 +540,19 @@ nonisolated public struct LimitItem: Codable, Hashable, Sendable {
     public var isOver: Bool
     public var refused: UInt32
     public var forWatch: Bool
+    public var offer: LimitOffer?
+    public var canTry: Bool
+    public var canCancel: Bool
 
-    public init(state: LimitState, at: Double, isOver: Bool, refused: UInt32, forWatch: Bool) {
+    public init(state: LimitState, at: Double, isOver: Bool, refused: UInt32, forWatch: Bool, offer: LimitOffer?, canTry: Bool, canCancel: Bool) {
         self.state = state
         self.at = at
         self.isOver = isOver
         self.refused = refused
         self.forWatch = forWatch
+        self.offer = offer
+        self.canTry = canTry
+        self.canCancel = canCancel
     }
 }
 
@@ -1039,7 +1049,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var attachments: [AttachmentItem]
     public var completion: CompletionList?
     public var queue: [QueuedItem]
-    public var queueOnHold: Bool
+    public var queueState: QueueState
     public var progress: SessionProgress
     public var panels: Panels
     public var memory: MemorySheet?
@@ -1048,7 +1058,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var unfinished: Unfinished?
     public var asksToGoOn: Bool
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1065,7 +1075,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.attachments = attachments
         self.completion = completion
         self.queue = queue
-        self.queueOnHold = queueOnHold
+        self.queueState = queueState
         self.progress = progress
         self.panels = panels
         self.memory = memory
@@ -1524,6 +1534,7 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case working
     case halfway
     case failed
+    case cutOff
     case stuck
     case awaitsPush
     case rewound
@@ -1550,6 +1561,8 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             self = .halfway
         case "failed":
             self = .failed
+        case "cutOff":
+            self = .cutOff
         case "stuck":
             self = .stuck
         case "awaitsPush":
@@ -1586,6 +1599,8 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("halfway", forKey: .type)
         case .failed:
             try container.encode("failed", forKey: .type)
+        case .cutOff:
+            try container.encode("cutOff", forKey: .type)
         case .stuck:
             try container.encode("stuck", forKey: .type)
         case .awaitsPush:
@@ -1801,6 +1816,88 @@ nonisolated public enum LimitState: Codable, Hashable, Sendable {
             try container.encode("asks", forKey: .type)
         case .gaveUp:
             try container.encode("gaveUp", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum LimitOffer: Codable, Hashable, Sendable {
+    case afterReset
+    case now
+    case again
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "afterReset":
+            self = .afterReset
+        case "now":
+            self = .now
+        case "again":
+            self = .again
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .afterReset:
+            try container.encode("afterReset", forKey: .type)
+        case .now:
+            try container.encode("now", forKey: .type)
+        case .again:
+            try container.encode("again", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum QueueState: Codable, Hashable, Sendable {
+    case goes
+    case onHold
+    case atLimit
+    case afterReset
+    case lost
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "goes":
+            self = .goes
+        case "onHold":
+            self = .onHold
+        case "atLimit":
+            self = .atLimit
+        case "afterReset":
+            self = .afterReset
+        case "lost":
+            self = .lost
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .goes:
+            try container.encode("goes", forKey: .type)
+        case .onHold:
+            try container.encode("onHold", forKey: .type)
+        case .atLimit:
+            try container.encode("atLimit", forKey: .type)
+        case .afterReset:
+            try container.encode("afterReset", forKey: .type)
+        case .lost:
+            try container.encode("lost", forKey: .type)
         }
     }
 }
@@ -2441,7 +2538,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
     case errand(id: UInt32, errand: ErrandItem)
-    case interrupted(id: UInt32)
+    case interrupted(id: UInt32, by: Interruption, canContinue: Bool)
     case failed(id: UInt32, text: String, agent: String?, failure: Failure)
     case renewed(id: UInt32, text: String, turns: UInt32)
     case remembered(id: UInt32, note: String, file: String?)
@@ -2450,7 +2547,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case unreadable(id: UInt32)
 
     private enum CodingKeys: String, CodingKey {
-        case type, agent, attachments, canRedo, canUndo, changes, entries, errand, failure, file, id, isOpen, mentions, note, reason, seconds, streaming, summary, text, tokens, turns
+        case type, agent, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, id, isOpen, mentions, note, reason, seconds, streaming, summary, text, tokens, turns
     }
 
     public init(from decoder: any Decoder) throws {
@@ -2469,7 +2566,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case "errand":
             self = .errand(id: try container.decode(UInt32.self, forKey: .id), errand: try container.decode(ErrandItem.self, forKey: .errand))
         case "interrupted":
-            self = .interrupted(id: try container.decode(UInt32.self, forKey: .id))
+            self = .interrupted(id: try container.decode(UInt32.self, forKey: .id), by: try container.decode(Interruption.self, forKey: .by), canContinue: try container.decode(Bool.self, forKey: .canContinue))
         case "failed":
             self = .failed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), agent: try container.decodeIfPresent(String.self, forKey: .agent), failure: try container.decode(Failure.self, forKey: .failure))
         case "renewed":
@@ -2521,9 +2618,11 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode("errand", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(errand, forKey: .errand)
-        case let .interrupted(id):
+        case let .interrupted(id, by, canContinue):
             try container.encode("interrupted", forKey: .type)
             try container.encode(id, forKey: .id)
+            try container.encode(by, forKey: .by)
+            try container.encode(canContinue, forKey: .canContinue)
         case let .failed(id, text, agent, failure):
             try container.encode("failed", forKey: .type)
             try container.encode(id, forKey: .id)
@@ -2554,6 +2653,42 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case let .unreadable(id):
             try container.encode("unreadable", forKey: .type)
             try container.encode(id, forKey: .id)
+        }
+    }
+}
+
+nonisolated public enum Interruption: Codable, Hashable, Sendable {
+    case user
+    case quit
+    case crash
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "user":
+            self = .user
+        case "quit":
+            self = .quit
+        case "crash":
+            self = .crash
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .user:
+            try container.encode("user", forKey: .type)
+        case .quit:
+            try container.encode("quit", forKey: .type)
+        case .crash:
+            try container.encode("crash", forKey: .type)
         }
     }
 }
@@ -2689,6 +2824,7 @@ nonisolated public enum ErrandState: Codable, Hashable, Sendable {
 nonisolated public enum AppReason: Codable, Hashable, Sendable {
     case watch
     case limit
+    case cutOff
     case schedule
     case workers
     case errand
@@ -2704,6 +2840,8 @@ nonisolated public enum AppReason: Codable, Hashable, Sendable {
             self = .watch
         case "limit":
             self = .limit
+        case "cutOff":
+            self = .cutOff
         case "schedule":
             self = .schedule
         case "workers":
@@ -2722,6 +2860,8 @@ nonisolated public enum AppReason: Codable, Hashable, Sendable {
             try container.encode("watch", forKey: .type)
         case .limit:
             try container.encode("limit", forKey: .type)
+        case .cutOff:
+            try container.encode("cutOff", forKey: .type)
         case .schedule:
             try container.encode("schedule", forKey: .type)
         case .workers:
@@ -3222,6 +3362,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case beginUndo(session: String)
     case undo(session: String)
     case renewConversation(session: String)
+    case continueCutOff(session: String)
     case keepUnfinished(session: String)
     case openWork(session: String, errand: String?, row: UInt32, on: Bool)
     case showEarlier(session: String, row: UInt32, toStart: Bool)
@@ -3296,6 +3437,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case restartHost
     case leave(messages: [Insertion], comments: [WrittenComment])
     case resumeAfterLimit(session: String)
+    case tryAtLimit(session: String)
     case cancelResume(session: String)
     case readUsage
 
@@ -3384,6 +3526,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .undo(session: try container.decode(String.self, forKey: .session))
         case "renewConversation":
             self = .renewConversation(session: try container.decode(String.self, forKey: .session))
+        case "continueCutOff":
+            self = .continueCutOff(session: try container.decode(String.self, forKey: .session))
         case "keepUnfinished":
             self = .keepUnfinished(session: try container.decode(String.self, forKey: .session))
         case "openWork":
@@ -3532,6 +3676,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .leave(messages: try container.decode([Insertion].self, forKey: .messages), comments: try container.decode([WrittenComment].self, forKey: .comments))
         case "resumeAfterLimit":
             self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
+        case "tryAtLimit":
+            self = .tryAtLimit(session: try container.decode(String.self, forKey: .session))
         case "cancelResume":
             self = .cancelResume(session: try container.decode(String.self, forKey: .session))
         case "readUsage":
@@ -3693,6 +3839,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
         case let .renewConversation(session):
             try container.encode("renewConversation", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .continueCutOff(session):
+            try container.encode("continueCutOff", forKey: .type)
             try container.encode(session, forKey: .session)
         case let .keepUnfinished(session):
             try container.encode("keepUnfinished", forKey: .type)
@@ -3962,6 +4111,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(comments, forKey: .comments)
         case let .resumeAfterLimit(session):
             try container.encode("resumeAfterLimit", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .tryAtLimit(session):
+            try container.encode("tryAtLimit", forKey: .type)
             try container.encode(session, forKey: .session)
         case let .cancelResume(session):
             try container.encode("cancelResume", forKey: .type)

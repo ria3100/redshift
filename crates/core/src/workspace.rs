@@ -206,8 +206,11 @@ pub struct Session {
     pub updated_at: i64,
     /// How the last turn ended, until the user looks at it.
     pub unseen: Option<Outcome>,
-    /// The app ended while a schedule's run went on there, and the user has not looked since.
+    /// The app ended while something went on there, and the user has not looked since.
     pub cut_off: bool,
+    /// What goes on there. If a launch finds it, the app ended meanwhile without a word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_work: Option<AtWork>,
     pub archived: bool,
     /// Seconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,7 +244,7 @@ pub struct Session {
     /// The pull request about whose watching the user was asked last and decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch_answered: Option<u32>,
-    /// The agent reached its usage limit, and nothing was said since.
+    /// The agent reached its usage limit, which may not be over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
     /// The agent has no record of the conversation any more.
@@ -315,6 +318,14 @@ pub enum Outcome {
     Failed,
 }
 
+/// Kept while an agent, or one that works for it, is at work or waits for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtWork {
+    /// How many of the last things in the conversation the agent has not heard yet.
+    pub unheard: usize,
+}
+
 /// What a session's agent is doing now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Activity {
@@ -332,6 +343,8 @@ pub enum Status {
     /// It was started over and that was not finished.
     Halfway,
     Failed,
+    /// The app ended while something went on there.
+    CutOff,
     /// What the watch found is still there after all tries.
     Stuck,
     /// The session started over, so the watch waits for the user.
@@ -374,6 +387,7 @@ impl Session {
             updated_at: now,
             unseen: None,
             cut_off: false,
+            at_work: None,
             archived: false,
             archived_at: None,
             setup_owed: false,
@@ -404,6 +418,7 @@ impl Session {
             (Activity::Idle, _) if self.halfway.is_some() => Status::Halfway,
             (Activity::Idle, _) if self.snoozed_until.is_some() => Status::Snoozed,
             (Activity::Idle, Some(Outcome::Failed)) => Status::Failed,
+            (Activity::Idle, _) if self.cut_off => Status::CutOff,
             (Activity::Idle, _) if news == Some(News::Stuck) => Status::Stuck,
             (Activity::Idle, _) if watch.is_some_and(|watch| watch.rewound) => Status::Rewound,
             (Activity::Idle, _) if watch.is_some_and(|watch| watch.awaits_push) => {

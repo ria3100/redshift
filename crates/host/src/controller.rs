@@ -13,6 +13,7 @@ pub mod attention;
 mod awake;
 pub(crate) mod bots;
 mod clearing;
+mod cut_off;
 pub(crate) mod delegation;
 pub(crate) mod errand;
 pub(crate) mod github;
@@ -56,7 +57,7 @@ use redshift_core::rewind::{Halfway, Origin, Rewind};
 use redshift_core::spent::Tally;
 use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
-use redshift_core::timeline::{Attachment, Item, Notice};
+use redshift_core::timeline::{AppEnd, Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
     Activity, Comment, Look, Mode, Outcome, Place, Project, Session, Side, Tint, Worker, Workspace,
@@ -88,8 +89,8 @@ use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
 use crate::contract::{
-    Action, ChangesScope, ChangesSnapshot, ChangesState, ChatSnapshot, Completing, Decision,
-    LineSide, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
+    Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
+    Decision, LineSide, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
     SidebarSnapshot,
 };
 use crate::exchange::{Done, Exchange, Taken};
@@ -114,6 +115,10 @@ const MAX_CHECKS: usize = 20;
 
 /// What a session has while the app runs.
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is about something else"
+)]
 pub(crate) struct Live {
     pub(crate) exchange: Exchange,
     /// Seconds since 1970.
@@ -128,6 +133,8 @@ pub(crate) struct Live {
     spent: Tally,
     /// A turn for it reached the usage limit, and the session can go on after that.
     met_limit: bool,
+    /// The user had the agent do something for it although the usage limit may not be over.
+    asked_at_limit: bool,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// A worker goes on once that is done, rather than the agent.
@@ -395,9 +402,10 @@ pub fn load(carry_out: CarryOut) {
     if workspace.date_archived(now()) {
         report_error("save the workspace", store.save_workspace(&workspace));
     }
-    let scheduling = Scheduling::load(&store, &mut workspace);
+    let scheduling = Scheduling::load(&store, &workspace);
     let bots = Bots::new(read_all(&home));
     let mut state = State::new(store, workspace, agents, bots, scheduling);
+    state.find_cut_off();
     state.end_snoozes();
     state.open_selected();
     state.read_branches();
@@ -553,6 +561,7 @@ pub fn shut_down() {
         state.interrupt_runs();
         let ids: Vec<String> = state.lives.keys().cloned().collect();
         for id in ids {
+            let work = state.lives.get(&id).and_then(Live::at_work);
             // Not stopped by the user: the watch goes on at the next start.
             if let Some(live) = state.lives.get_mut(&id) {
                 live.watch_turn = None;
@@ -565,7 +574,9 @@ pub fn shut_down() {
                 live.exchange.agent = None;
             }
             state.end_errands(&id, ErrandState::CutOff);
-            state.end_turn(&id, Some(Notice::Interrupted), None);
+            if let Some(work) = work {
+                state.cut_off(&id, AppEnd::Quit, work);
+            }
             if let Some(live) = state.lives.get_mut(&id) {
                 live.preparing = None;
             }
@@ -869,6 +880,7 @@ impl State {
             | Action::SetEffort { .. }
             | Action::SetMode { .. }) => self.set_up(action),
             action @ (Action::ResumeAfterLimit { .. }
+            | Action::TryAtLimit { .. }
             | Action::CancelResume { .. }
             | Action::SetAutoResume { .. }
             | Action::ReadUsage) => self.perform_limit(action),
@@ -967,6 +979,7 @@ impl State {
     /// Changes what a project or a session keeps for later.
     fn edit(&mut self, at: ScreenId, action: Action) {
         match action {
+            Action::ContinueCutOff { session } => self.continue_cut_off(&session),
             Action::SetExpanded { project, on } => {
                 if let Some(project) = self.workspace.project_mut(&project) {
                     project.expanded = on;
@@ -1244,6 +1257,7 @@ impl State {
         if cleans {
             self.drop_errands(session);
         }
+        self.hear_later(session);
     }
 
     /// Removes the session from the list. Screens that show it go on to its neighbour.
@@ -1566,7 +1580,8 @@ impl State {
             }
             Action::ResumeQueue { session } => {
                 if let Some(entry) = self.workspace.session_mut(&session) {
-                    entry.queue.resume();
+                    entry.resume_queue(now());
+                    self.await_times();
                 }
                 self.go_on(&session);
             }
@@ -1589,10 +1604,13 @@ impl State {
         {
             return;
         }
-        let next = self
-            .workspace
-            .session_mut(session)
-            .and_then(|entry| entry.queue.take_next());
+        let next = self.workspace.session_mut(session).and_then(|entry| {
+            if entry.holds_queue_at_limit(now()) {
+                None
+            } else {
+                entry.queue.take_next()
+            }
+        });
         if let Some(message) = next {
             self.say_queued(session, message);
             self.save_workspace();
@@ -1771,7 +1789,6 @@ impl State {
         let Said { text, mentions } = said;
         self.open(session);
         self.mix(session);
-        self.drop_limit(session);
         let origin = self.origin(session);
         let Some(agent) = self.agent_of(session) else {
             return;
@@ -1788,6 +1805,7 @@ impl State {
         entry.updated_at = now();
         entry.settle();
         entry.bring_back();
+        live.asked_at_limit |= entry.limit.is_some();
         let mut message = Message::new(From::User, agent, &text, &attachments);
         let item = live.exchange.timeline.items().len();
         live.exchange.timeline.push(Item::User {
@@ -1899,6 +1917,9 @@ impl State {
                     with(|state| state.prepared(&owner, serial, project, &title, prepared));
                     refresh_soon();
                 }));
+                if !self.is_work_noted(session) {
+                    self.save_workspace();
+                }
             }
             Err(error) => {
                 let notice = Notice::Unprepared {
@@ -2380,7 +2401,8 @@ impl State {
     /// Where the conversation is cut is not certain until the turn ends, also after a crash.
     fn turn_begins(&mut self, session: &str) {
         let entry = self.workspace.session_mut(session);
-        if entry.is_some_and(|entry| entry.last.take().is_some()) {
+        let took = entry.is_some_and(|entry| entry.last.take().is_some());
+        if took || !self.is_work_noted(session) {
             self.save_workspace();
         }
     }
@@ -2612,7 +2634,8 @@ impl State {
         }
     }
 
-    fn save_workspace(&self) {
+    fn save_workspace(&mut self) {
+        self.note_work();
         report_error(
             "save the workspace",
             self.store.save_workspace(&self.workspace),
@@ -2629,7 +2652,7 @@ impl State {
         }
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         self.save_workspace();
         for (session, live) in &self.lives {
             if !live.exchange.timeline.is_empty() {
@@ -2678,6 +2701,17 @@ impl State {
             session.archive_stops = self.archive_stops(&session.id);
             session.usage = self.usage_item(&session.id);
             session.limit = self.limit_item(&session.id);
+            if let Some(entry) = self.workspace.session(&session.id) {
+                chat.queue_state = snapshot::queue_state(entry.queue_state(now()));
+            }
+            if self.can_continue(&session.id) {
+                let last = chat.rows.iter_mut().rev();
+                let cut = last.filter_map(|row| match row {
+                    ChatRow::Interrupted { can_continue, .. } => Some(can_continue),
+                    _ => None,
+                });
+                cut.take(1).for_each(|can_continue| *can_continue = true);
+            }
             if let Some(since) = self.removing_since(&session.id) {
                 chat.progress = SessionProgress::Removing;
                 chat.working_since = Some(snapshot::seconds(since));

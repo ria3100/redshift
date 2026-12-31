@@ -28,7 +28,7 @@ use redshift_core::id::new_id;
 use redshift_core::schedule::BotRef;
 use redshift_core::spent::Tokens;
 use redshift_core::store::Whose;
-use redshift_core::timeline::{Item, Notice, Reason, errands};
+use redshift_core::timeline::{AppEnd, Item, Notice, Reason, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
 
 use super::bots::{Asked, At, copy_of, launch_as, refuses_auto};
@@ -832,12 +832,21 @@ impl State {
         self.end_errand(session, &talk, state, notice)
     }
 
-    /// Ends what the bot and the workers do. Nothing follows from that by itself.
+    /// Ends what the bot and the workers do, because the user stopped them or the app quits. Nothing
+    /// follows from that by itself.
     pub(super) fn end_errands(
         &mut self,
         session: &str,
-        of_workers: errand::State,
+        state: errand::State,
     ) -> Vec<JoinHandle<()>> {
+        let notice = if state == errand::State::CutOff {
+            Notice::CutOff {
+                by: AppEnd::Quit,
+                unheard: 0,
+            }
+        } else {
+            Notice::Interrupted
+        };
         let Some(live) = self.lives.get_mut(session) else {
             return Vec::new();
         };
@@ -846,16 +855,10 @@ impl State {
             ended.outcome = None;
         }
         let runs = live.errands.runs.iter();
-        let talks: Vec<(String, bool)> =
-            runs.map(|run| (run.talk.clone(), run.is_worker)).collect();
-        let ends = talks.into_iter().filter_map(|(talk, is_worker)| {
-            let state = if is_worker {
-                of_workers
-            } else {
-                errand::State::Stopped
-            };
-            self.end_errand(session, &talk, state, Some(Notice::Interrupted))
-        });
+        let talks: Vec<String> = runs.map(|run| run.talk.clone()).collect();
+        let ends = talks
+            .into_iter()
+            .filter_map(|talk| self.end_errand(session, &talk, state, Some(notice.clone())));
         ends.collect()
     }
 

@@ -302,6 +302,8 @@ contract! {
         /// Empty until the first message.
         title: String,
         status: SessionStatus,
+        can_archive: bool,
+        can_snooze: bool,
         /// What the agent asks to do, while it waits.
         waiting_for: Option<String>,
         /// What the agent asks the user, while it waits.
@@ -594,6 +596,12 @@ contract! {
         refused: u32,
         /// The watch goes on by itself.
         for_watch: bool,
+        /// How the user can have it go on, if it does not by itself.
+        offer: Option<LimitOffer>,
+        /// The agent can try to go on before the reset.
+        can_try: bool,
+        /// The user can say that it is not to go on by itself.
+        can_cancel: bool,
     }
 
     struct OperationItem {
@@ -918,8 +926,7 @@ contract! {
         attachments: Vec<AttachmentItem>,
         completion: Option<CompletionList>,
         queue: Vec<QueuedItem>,
-        /// The queue goes on only when the user says so.
-        queue_on_hold: bool,
+        queue_state: QueueState,
         progress: SessionProgress,
         panels: Panels,
         memory: Option<MemorySheet>,
@@ -1137,7 +1144,7 @@ contract! {
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum SessionStatus { NeedsApproval, Working, Halfway, Failed, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
+    enum SessionStatus { NeedsApproval, Working, Halfway, Failed, CutOff, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
 
     enum OperationMarkState { Runs, Failed, Removing }
 
@@ -1163,6 +1170,21 @@ contract! {
         /// It was booked when the app quit.
         Asks,
         GaveUp,
+    }
+
+    enum LimitOffer { AfterReset, Now, Again }
+
+    /// What the messages in the queue wait for.
+    enum QueueState {
+        /// The end of what the agent does.
+        Goes,
+        /// The user has to say that they go on.
+        OnHold,
+        /// The same, but they go on after the usage limit is reset.
+        AtLimit,
+        AfterReset,
+        /// The user has to go on in a new conversation.
+        Lost,
     }
 
     /// Times of day are in minutes since midnight, days of the week count from Monday.
@@ -1227,7 +1249,7 @@ contract! {
         Assistant { id: u32, text: String, streaming: bool },
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Errand { id: u32, errand: ErrandItem },
-        Interrupted { id: u32 },
+        Interrupted { id: u32, by: Interruption, can_continue: bool },
         /// `agent` is the one to set up before it can go on.
         Failed { id: u32, text: String, agent: Option<String>, failure: Failure },
         /// A new conversation goes on from here, and was told `text` of the one before.
@@ -1239,6 +1261,14 @@ contract! {
         TurnEnd { id: u32, seconds: u32, tokens: Option<TokenCounts>, changes: Option<ChangeCounts> },
         /// Something was here that this version cannot read.
         Unreadable { id: u32 },
+    }
+
+    /// What ended a turn before the agent was done.
+    enum Interruption {
+        /// The user stopped it.
+        User,
+        Quit,
+        Crash,
     }
 
     /// What a turn failed for.
@@ -1269,6 +1299,8 @@ contract! {
     enum AppReason {
         Watch,
         Limit,
+        /// The user has the agent go on after the app ended.
+        CutOff,
         Schedule,
         /// Workers reported to the agent.
         Workers,
@@ -1398,6 +1430,8 @@ contract! {
         Undo { session: String },
         /// Goes on in a new conversation, as the agent has no record of the one before.
         RenewConversation { session: String },
+        /// Goes on with what the end of the app cut off.
+        ContinueCutOff { session: String },
         /// Leaves the files that were left in between as they are.
         KeepUnfinished { session: String },
         /// Shows or hides the tool calls of a row. With `errand`, this and the next ones are about
@@ -1515,6 +1549,8 @@ contract! {
         Leave { messages: Vec<Insertion>, comments: Vec<WrittenComment> },
         /// Lets the session go on once its usage limit is reset, or now if it was.
         ResumeAfterLimit { session: String },
+        /// Does not wait for the reset. What is booked stays if the limit is not over.
+        TryAtLimit { session: String },
         CancelResume { session: String },
         /// The user looks at how much is used.
         ReadUsage,

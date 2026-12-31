@@ -47,7 +47,7 @@ pub(super) struct Ended {
     pub(super) turn: usize,
     /// When that was, in seconds since 1970.
     pub(super) at: i64,
-    /// `None` if the user stopped it.
+    /// `None` if the user stopped it or the app ended.
     pub(super) outcome: Option<Outcome>,
 }
 

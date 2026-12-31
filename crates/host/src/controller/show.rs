@@ -620,6 +620,7 @@ mod tests {
     use super::super::testing::{open, shows, take, with_sessions};
     use super::super::{Activity, STATE};
     use super::*;
+    use crate::contract::Interruption;
     use crate::message::{Part, Question, Shown};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -654,7 +655,11 @@ mod tests {
 
     #[test]
     fn rows_are_put_together_from_what_changed() {
-        let ended = |id| ChatRow::Interrupted { id };
+        let ended = |id| ChatRow::Interrupted {
+            id,
+            by: Interruption::User,
+            can_continue: false,
+        };
         let all = [
             vec![],
             vec![said(0, "a")],

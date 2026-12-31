@@ -75,9 +75,10 @@ final class RowModel {
         case let .work(_, _, isOpen, entries):
             [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
         case let .redone(_, canUndo): canUndo ? [.main] : []
+        case let .interrupted(_, _, canContinue): canContinue ? [.main] : []
         case let .failed(_, _, agent, _): agent == nil ? [] : [.main]
         case let .turnEnd(_, _, tokens, changes): (tokens == nil ? [] : [.tokens]) + (changes == nil ? [] : [.main])
-        case .unreadable, .interrupted, .notRemembered: []
+        case .unreadable, .notRemembered: []
         }
     }
 
@@ -91,6 +92,7 @@ final class RowModel {
         case let (.errand(_, errand), _): errand.line(at: .now)
         case (.remembered, _): L10n.chatMemory
         case (.redone, _): L10n.rewindUndoBegin
+        case (.interrupted, _): L10n.chatContinue
         case (.failed, _): L10n.agentSettings
         case let (.turnEnd(_, _, tokens, _), .tokens): tokens?.spoken ?? ""
         case let (.turnEnd(_, _, _, changes), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
@@ -508,6 +510,7 @@ struct RowActions {
         switch (model.row, part) {
         case let (.user(id, _, _, _, canRedo), _): if canRedo { rust.send(.beginRedo(session: session, row: id)) }
         case (.redone, _): rust.send(.beginUndo(session: session))
+        case (.interrupted, _): rust.send(.continueCutOff(session: session))
         case (.app, _), (.renewed, _):
             stay()
             model.showsRequest.toggle()

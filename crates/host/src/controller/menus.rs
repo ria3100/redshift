@@ -4,10 +4,11 @@
 
 //! What the menus can do for what a screen shows.
 
+use redshift_core::queue::QueueState;
 use redshift_core::workspace::{Activity, Session};
 
-use super::State;
 use super::screen::Screen;
+use super::{State, now};
 use crate::contract::{LimitState, SidebarPlace};
 use crate::message::{Menus, Operation, Selected};
 use crate::snapshot::activity_of;
@@ -41,15 +42,22 @@ impl State {
         let id = session.id.as_str();
         let live = self.lives.get(id);
         let activity = activity_of(&self.lives, id);
-        let limit = self.limit_item(id).filter(|item| !item.for_watch);
+        let limit = self.limit_item(id);
         let watch = self.watch(id);
         let (operations, obstacle) = self.operation_items(id);
         Selected {
             session: id.to_owned(),
             project: session.project.clone(),
             is_working: activity != Activity::Idle,
-            has_queue_on_hold: session.is_queue_on_hold(),
-            is_booked: limit.map(|item| item.state == LimitState::Booked),
+            has_queue_on_hold: matches!(
+                session.queue_state(now()),
+                QueueState::OnHold | QueueState::AtLimit
+            ),
+            is_booked: (limit.as_ref())
+                .is_some_and(|item| item.can_cancel && item.state == LimitState::Booked),
+            limit_offer: limit.as_ref().and_then(|item| item.offer.clone()),
+            can_try: limit.is_some_and(|item| item.can_try),
+            can_continue: self.can_continue(id),
             worker: self.last_worker(id),
             asks_to_go_on: live.is_some_and(super::Live::asks_to_go_on),
             is_lost: session.is_lost(),

@@ -146,19 +146,13 @@ pub(super) struct Scheduling {
 }
 
 impl Scheduling {
-    pub(super) fn load(store: &Store, workspace: &mut Workspace) -> Self {
+    pub(super) fn load(store: &Store, workspace: &Workspace) -> Self {
         let read = store.load_schedules();
         let is_lost = read.is_err();
         let mut kept = report_error("read the schedules", read)
             .flatten()
             .unwrap_or_default();
-        let ran = kept.all.iter().any(|schedule| schedule.running().is_some());
-        let cut = kept.restore(|session| workspace.session(session)?.limit);
-        if !cut.is_empty() {
-            workspace.cut_off(&cut);
-            report_error("save the workspace", store.save_workspace(workspace));
-        }
-        if ran {
+        if kept.restore(|session| workspace.session(session)?.limit) {
             report_error("save the schedules", store.save_schedules(&kept));
         }
         Self {
@@ -709,9 +703,7 @@ impl State {
     pub(super) fn interrupt_runs(&mut self) {
         let workspace = &self.workspace;
         let limit = |session: &str| workspace.session(session)?.limit;
-        let cut = self.scheduling.kept.restore(limit);
-        self.workspace.cut_off(&cut);
-        self.save_workspace();
+        self.scheduling.kept.restore(limit);
         let _ = self.save_schedules();
     }
 

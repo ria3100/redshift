@@ -47,10 +47,7 @@ impl State {
         self.open(session);
         let is_idle = (self.lives.get(session))
             .is_some_and(|live| live.activity() == Activity::Idle && live.attaching == 0);
-        let Some(agent) = self.agent_of(session).filter(|_| is_idle) else {
-            return;
-        };
-        if self.is_closed(session) {
+        if !is_idle || self.agent_of(session).is_none() || self.is_closed(session) {
             return;
         }
         let entry = self.workspace.session_mut(session);
@@ -62,30 +59,9 @@ impl State {
             return;
         };
         live.exchange.timeline.forget_points();
-        let unheard: Vec<Item> = (live.exchange.timeline.items().iter().skip(from))
-            .cloned()
-            .collect();
-        let messages: Vec<Message> = unheard
-            .iter()
-            .filter_map(|item| match item {
-                Item::User {
-                    text,
-                    mentions,
-                    attachments,
-                    ..
-                } => Some(Message {
-                    material: self.introduce(session, mentions),
-                    ..Message::new(From::User, agent, text, attachments)
-                }),
-                // Reports go with the user's next message.
-                Item::App {
-                    reason: Reason::Workers,
-                    ..
-                } => None,
-                Item::App { text, .. } => Some(Message::new(From::App, agent, text, &[])),
-                _ => None,
-            })
-            .collect();
+        let items = self.lives.get(session);
+        let items = items.map_or(&[][..], |live| live.exchange.timeline.items());
+        let messages = self.messages_in(session, items.get(from..).unwrap_or_default());
         if messages.is_empty() {
             self.go_on(session);
         } else {
@@ -103,6 +79,32 @@ impl State {
         }
         self.save_items(session);
         self.save_workspace();
+    }
+
+    /// What was said to the agent in `items`, to be said again as it did not hear it.
+    pub(super) fn messages_in(&self, session: &str, items: &[Item]) -> Vec<Message> {
+        let Some(agent) = self.agent_of(session) else {
+            return Vec::new();
+        };
+        let messages = items.iter().filter_map(|item| match item {
+            Item::User {
+                text,
+                mentions,
+                attachments,
+                ..
+            } => Some(Message {
+                material: self.introduce(session, mentions),
+                ..Message::new(From::User, agent, text, attachments)
+            }),
+            // Reports go with the user's next message.
+            Item::App {
+                reason: Reason::Workers,
+                ..
+            } => None,
+            Item::App { text, .. } => Some(Message::new(From::App, agent, text, &[])),
+            _ => None,
+        });
+        messages.collect()
     }
 
     /// Notes where what the agent hears now begins, and tells a new conversation what was before.

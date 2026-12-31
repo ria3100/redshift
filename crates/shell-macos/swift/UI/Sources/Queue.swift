@@ -11,9 +11,7 @@ private let maxRows = 4
 /// The messages that wait until the agent is done, in the order they will be sent.
 struct QueueList: View {
     let items: [QueuedItem]
-    let isOnHold: Bool
-    /// Nothing can be sent before the user goes on in a new conversation.
-    let isLost: Bool
+    let state: QueueState
     let sendNow: (QueuedItem) -> Void
     let edit: (QueuedItem) -> Void
     let remove: (QueuedItem) -> Void
@@ -22,13 +20,13 @@ struct QueueList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(spacing: Spacing.standard) {
-                Image(systemName: isOnHold ? "pause.circle" : "clock")
+                Image(systemName: resumeTitle == nil ? "clock" : "pause.circle")
                     .frame(width: Sizing.icon)
                     .accessibilityHidden(true)
-                Text(isLost ? L10n.queueLost : isOnHold ? L10n.queueOnHold : L10n.queueWaiting)
+                Text(waitsFor)
                 Spacer(minLength: 0)
-                if isOnHold {
-                    Button(L10n.queueResume, action: resume).buttonStyle(.normal)
+                if let resumeTitle {
+                    Button(resumeTitle, action: resume).buttonStyle(.normal)
                 }
             }
             .textRole(.caption)
@@ -45,6 +43,23 @@ struct QueueList: View {
         .accessibilityElement(children: .contain)
     }
 
+    private var waitsFor: String {
+        switch state {
+        case .goes: L10n.queueWaiting
+        case .onHold, .atLimit: L10n.queueOnHold
+        case .afterReset: L10n.queueAfterReset
+        case .lost: L10n.queueLost
+        }
+    }
+
+    private var resumeTitle: String? {
+        switch state {
+        case .onHold: L10n.queueResume
+        case .atLimit: L10n.limitBook
+        case .goes, .afterReset, .lost: nil
+        }
+    }
+
     private func row(_ item: QueuedItem) -> some View {
         HStack(spacing: Spacing.small) {
             Text(title(item))
@@ -58,7 +73,7 @@ struct QueueList: View {
                     .accessibilityLabel(item.files.joined(separator: ", "))
             }
             Spacer(minLength: Spacing.standard)
-            if !isLost { IconButton(L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) } }
+            if state != .lost { IconButton(L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) } }
             IconButton(L10n.queueEdit, symbol: "pencil") { edit(item) }
             IconButton(L10n.queueRemove, symbol: "xmark") { remove(item) }
         }

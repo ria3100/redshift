@@ -42,6 +42,21 @@ impl From<Queue> for Vec<Queued> {
     }
 }
 
+/// What the messages of a session wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueState {
+    /// The end of what the agent does.
+    Goes,
+    /// The user has to say when to go on.
+    OnHold,
+    /// The same, but nothing can go on before the usage limit is reset.
+    AtLimit,
+    /// They go on after the usage limit is reset.
+    AfterReset,
+    /// The user has to go on in a new conversation.
+    Lost,
+}
+
 impl Queue {
     pub fn items(&self) -> &[Queued] {
         &self.items

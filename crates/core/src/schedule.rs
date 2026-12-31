@@ -417,21 +417,20 @@ impl Schedules {
 
     /// Runs do not go on after the app has ended, and are not begun again. One that waited at a
     /// limit, as `limit` has it for its session, ends there: whether the session goes on is up to
-    /// the user, and the next run does not wait for that. Returns the sessions of the others.
-    pub fn restore(&mut self, limit: impl Fn(&str) -> Option<Limit>) -> Vec<String> {
+    /// the user, and the next run does not wait for that. Returns whether there was a run.
+    pub fn restore(&mut self, limit: impl Fn(&str) -> Option<Limit>) -> bool {
         let runs = self.all.iter_mut().flat_map(|schedule| &mut schedule.runs);
-        runs.filter(|run| run.state == RunState::Running)
-            .filter_map(|run| {
-                let known = run.session.as_deref().and_then(&limit);
-                let waited = known.is_some_and(|limit| limit.stage != Stage::Resuming);
-                run.state = if waited {
-                    RunState::Limited
-                } else {
-                    RunState::Interrupted
-                };
-                run.session.clone().filter(|_| !waited)
-            })
-            .collect()
+        let mut ran = false;
+        for run in runs.filter(|run| run.state == RunState::Running) {
+            let known = run.session.as_deref().and_then(&limit);
+            run.state = if known.is_some_and(|limit| limit.stage != Stage::Resuming) {
+                RunState::Limited
+            } else {
+                RunState::Interrupted
+            };
+            ran = true;
+        }
+        ran
     }
 
     /// `agent` reached its limit. What it says last counts, also if the reset is earlier than was
@@ -531,15 +530,6 @@ impl Workspace {
     pub fn begun_by(&self, schedule: &str) -> impl Iterator<Item = &Session> {
         let sessions = self.sessions.iter();
         sessions.filter(move |session| session.schedule.as_deref() == Some(schedule))
-    }
-
-    /// Notes that runs in these sessions were cut off, for the user to see.
-    pub fn cut_off(&mut self, sessions: &[String]) {
-        for id in sessions {
-            if let Some(session) = self.session_mut(id) {
-                session.cut_off = true;
-            }
-        }
     }
 
     /// Whether a session of a schedule may be deleted with the others as far as it itself tells:
@@ -870,7 +860,8 @@ mod tests {
         let saved = serde_json::to_string(&schedules).unwrap();
         let mut read: Schedules = serde_json::from_str(&saved).unwrap();
         assert_eq!(read, schedules);
-        assert_eq!(read.restore(|_| None), ["s"]);
+        assert!(read.restore(|_| None));
+        assert!(!read.restore(|_| None), "once");
         let schedule = &mut read.all[0];
         assert_eq!(schedule.runs[0].state, RunState::Interrupted);
         assert_eq!(schedule.failures, 0);
@@ -897,8 +888,7 @@ mod tests {
                 all: vec![schedule],
                 ..Schedules::default()
             };
-            let cut = schedules.restore(|_| Some(limit(stage)));
-            assert_eq!(cut.is_empty(), state == RunState::Limited, "{stage:?}");
+            assert!(schedules.restore(|_| Some(limit(stage))));
             let schedule = &mut schedules.all[0];
             assert_eq!(schedule.runs[0].state, state, "{stage:?}");
             assert!(!schedule.finish("s", Ending::Done), "it counts once");
@@ -967,7 +957,7 @@ mod tests {
             workspace.session_mut(&id).unwrap().settle();
             assert!(can(&workspace, Activity::Idle));
         }
-        workspace.cut_off(std::slice::from_ref(&id));
+        workspace.session_mut(&id).unwrap().cut_off = true;
         assert!(!can(&workspace, Activity::Idle), "cut off, not seen");
         workspace.session_mut(&id).unwrap().settle();
         assert!(can(&workspace, Activity::Idle));

@@ -122,7 +122,7 @@ impl Session {
         }
     }
 
-    /// Records how a turn ended; `None` if the user stopped it. Returns what to notify the user of.
+    /// Records how a turn ended; `None` if the user stopped it or the app ended. Returns what to notify the user of.
     pub fn end_turn(&mut self, outcome: Option<Outcome>, seen: bool) -> Option<Alert> {
         if outcome != Some(Outcome::Done) {
             self.queue.hold();
@@ -199,7 +199,7 @@ impl Workspace {
                     Status::NeedsApproval => 0,
                     // Nothing goes on there before it is decided.
                     Status::Halfway => 1,
-                    Status::Failed => 2,
+                    Status::Failed | Status::CutOff => 2,
                     Status::Stuck | Status::AsksToResume => 3,
                     Status::AwaitsPush | Status::Rewound => 4,
                     Status::Done => 5,
@@ -445,6 +445,27 @@ mod tests {
         assert_eq!(failed, Some(Alert::Limit));
         session.archive(0);
         assert_eq!(session.limit, None, "nothing goes on in there");
+    }
+
+    #[test]
+    fn what_the_app_cut_off_wants_attention_until_it_is_seen() {
+        let mut workspace = workspace(&["a", "b"]);
+        let count = |workspace: &Workspace| workspace.attention(|_| Activity::Idle).len();
+        let session = workspace.session_mut("a").unwrap();
+        assert_eq!(session.end_turn(None, false), None);
+        session.cut_off = true;
+        assert_eq!(session.status(Activity::Idle), Status::CutOff);
+        assert_eq!(session.status(Activity::Working), Status::Working);
+        assert_eq!(count(&workspace), 1);
+        let session = workspace.session_mut("a").unwrap();
+        session.snoozed_until = Some(1);
+        assert_eq!(count(&workspace), 0, "snoozed");
+        workspace.wake(1, &[]);
+        let status = |workspace: &Workspace| workspace.session("a").unwrap().status(Activity::Idle);
+        assert_eq!(status(&workspace), Status::CutOff, "listed once");
+        assert_eq!(count(&workspace), 1);
+        workspace.select("a");
+        assert_eq!(count(&workspace), 0);
     }
 
     #[test]

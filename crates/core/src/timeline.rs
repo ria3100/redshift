@@ -44,12 +44,28 @@ pub struct Tool {
     pub status: ToolStatus,
 }
 
+/// How the app ended while something went on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppEnd {
+    Quit,
+    /// It crashed or was killed, which the next launch finds out.
+    Crash,
+}
+
 /// Something the app says in the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "notice", rename_all = "camelCase")]
 pub enum Notice {
     /// The user stopped the turn.
     Interrupted,
+    /// The app ended before what was asked for was done.
+    CutOff {
+        by: AppEnd,
+        /// How many of the last things that the agent was to be told it did not hear.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        unheard: usize,
+    },
     /// The turn failed, in the agent's words.
     Failed {
         text: String,
@@ -72,6 +88,14 @@ pub enum Notice {
     NotRemembered { note: String, reason: String },
     /// The user started over from here.
     Redone,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it with a reference"
+)]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 impl Notice {
@@ -149,6 +173,8 @@ pub enum Reason {
     Watch,
     /// A usage limit was reset, and the agent goes on with what it did.
     Limit,
+    /// The app ended while the agent worked, and the user has it go on.
+    CutOff,
     Schedule,
     /// Workers have reported.
     Workers,
@@ -242,26 +268,16 @@ impl Timeline {
                     tool.status = ToolStatus::Failed;
                 }
                 Item::Errand(errand) if errand.state == errand::State::Running => {
-                    // The agent does not know that a worker's report never comes.
-                    errand.is_owed = errand.worker.is_some();
-                    errand.state = if errand.is_owed {
-                        errand::State::CutOff
-                    } else {
-                        errand::State::Stopped
-                    };
+                    // The agent does not know that nothing comes of it.
+                    errand.is_owed = true;
+                    errand.state = errand::State::CutOff;
                 }
                 _ => {}
             }
         }
-        if let Some(Item::TurnEnd {
-            request: None,
-            onward: onward @ true,
-            ..
-        }) = items.last_mut()
-        {
+        if let Some(Item::TurnEnd { onward, .. }) = items.last_mut() {
             // The subagents that it waited for ended with the app.
             *onward = false;
-            items.insert(items.len() - 1, Item::Notice(Notice::Interrupted));
         }
         Self {
             items,
@@ -349,6 +365,51 @@ impl Timeline {
         if let Some(Item::TurnEnd { onward, .. }) = self.items.get_mut(index) {
             *onward = true;
         }
+    }
+
+    /// Whether what was asked for last is over.
+    pub fn is_over(&self) -> bool {
+        let last = self.items.iter().rev();
+        let last = last.filter(|item| !matches!(item, Item::Notice(_) | Item::Unreadable { .. }));
+        last.take(1)
+            .all(|item| matches!(item, Item::TurnEnd { request, .. } if request.is_some()))
+    }
+
+    /// Notes that the app ended before what was asked for was done, unless that is there.
+    pub fn cut_off(&mut self, by: AppEnd, unheard: usize) {
+        if self.cut_off_at().is_none() {
+            self.push(Item::Notice(Notice::CutOff { by, unheard }));
+        }
+    }
+
+    /// Where it says that the app ended before what was asked for last was done.
+    pub fn cut_off_at(&self) -> Option<usize> {
+        let items = self.items.iter().enumerate().rev();
+        items
+            .take_while(|(_, item)| !matches!(item, Item::User { .. } | Item::App { .. }))
+            .find(|(_, item)| matches!(item, Item::Notice(Notice::CutOff { .. })))
+            .map(|(index, _)| index)
+    }
+
+    /// What the agent did not hear before the app ended, and what came after it.
+    pub fn unheard(&self) -> &[Item] {
+        let notice = self.cut_off_at().and_then(|index| self.items.get(index));
+        match notice {
+            Some(Item::Notice(Notice::CutOff { unheard, .. })) => {
+                &self.items[self.told_last(*unheard)..]
+            }
+            _ => &[],
+        }
+    }
+
+    /// Why the app told the agent the last thing. `None` if the user did.
+    pub fn last_reason(&self) -> Option<Reason> {
+        let mut told = self.items.iter().rev().filter_map(|item| match item {
+            Item::User { .. } => Some(None),
+            Item::App { reason, .. } => Some(Some(*reason)),
+            _ => None,
+        });
+        told.next().flatten()
     }
 
     pub fn errands(&self) -> impl DoubleEndedIterator<Item = &Errand> {
@@ -790,14 +851,16 @@ mod tests {
         timeline.end_request(last, 30, None);
         assert_eq!(ends(&timeline), [30]);
 
-        let cut = Timeline::restore(waits);
+        let mut cut = Timeline::restore(waits);
+        assert!(!cut.is_over(), "the app ended meanwhile");
+        cut.cut_off(AppEnd::Crash, 0);
         let [
             _,
-            Item::Notice(Notice::Interrupted),
             Item::TurnEnd { onward: false, .. },
+            Item::Notice(Notice::CutOff { .. }),
         ] = cut.items()
         else {
-            panic!("the app ended meanwhile: {:?}", cut.items());
+            panic!("{:?}", cut.items());
         };
         assert_eq!(Timeline::restore(cut.items().to_vec()).items(), cut.items());
         let whole = timeline.items().to_vec();
@@ -877,7 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn a_worker_that_the_end_of_the_app_cut_off_is_told() {
+    fn an_errand_that_the_end_of_the_app_cut_off_is_told() {
         let running = |worker| {
             Item::Errand(Errand {
                 id: "e".into(),
@@ -900,8 +963,60 @@ mod tests {
             .errands()
             .map(|errand| (errand.state, errand.is_owed))
             .collect();
-        let (stopped, cut) = (errand::State::Stopped, errand::State::CutOff);
-        assert_eq!(ends, [(stopped, false), (cut, true)]);
+        assert_eq!(ends, [(errand::State::CutOff, true); 2]);
+    }
+
+    #[test]
+    fn what_the_app_cut_off_is_known_until_something_else_is_asked() {
+        let mut timeline = Timeline::default();
+        assert!(timeline.is_over(), "nothing was asked for");
+        timeline.push(Item::user("a"));
+        assert!(!timeline.is_over());
+        let end = timeline.end_turn(1, Some(Notice::Interrupted));
+        assert!(!timeline.is_over(), "a worker may be at it");
+        timeline.end_request(end, 1, None);
+        assert!(timeline.is_over());
+        assert_eq!(timeline.cut_off_at(), None, "the user stopped it");
+        timeline.push(Item::Notice(Notice::Lost));
+        assert!(timeline.is_over(), "said while nothing went on");
+
+        timeline.push(Item::user("b"));
+        timeline.text("I will");
+        timeline.cut_off(AppEnd::Crash, 0);
+        timeline.cut_off(AppEnd::Quit, 1);
+        assert_eq!(timeline.cut_off_at(), Some(6));
+        assert_eq!(timeline.items().len(), 7, "it is said once");
+        assert_eq!(timeline.unheard().len(), 0);
+
+        timeline.push(Item::App {
+            text: "Go on".into(),
+            reason: Reason::CutOff,
+        });
+        assert_eq!(timeline.cut_off_at(), None);
+        assert_eq!(timeline.last_reason(), Some(Reason::CutOff));
+        let end = timeline.end_turn(
+            1,
+            Some(Notice::CutOff {
+                by: AppEnd::Quit,
+                unheard: 1,
+            }),
+        );
+        timeline.end_request(end, 1, None);
+        assert_eq!(timeline.cut_off_at(), Some(8), "again, before the end");
+    }
+
+    #[test]
+    fn what_the_agent_did_not_hear_before_the_end_of_the_app_is_found() {
+        let mut timeline = Timeline::default();
+        timeline.push(Item::user("a"));
+        timeline.end_turn(1, None);
+        timeline.push(Item::user("b"));
+        timeline.push(Item::user("c"));
+        timeline.cut_off(AppEnd::Quit, 2);
+        let read = serde_json::to_string(timeline.items()).unwrap();
+        let read = Timeline::restore(serde_json::from_str(&read).unwrap());
+        assert_eq!(read.unheard()[..2], [Item::user("b"), Item::user("c")]);
+        assert_eq!(read.last_reason(), None);
     }
 
     #[test]

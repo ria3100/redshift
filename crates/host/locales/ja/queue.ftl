@@ -10,4 +10,5 @@ queue-options = 送り方
 queue-edit = 編集
 queue-remove = 取り消し
 queue-waiting = 作業が終わったら送る指示
+queue-after-reset = 利用上限のリセット後に送る指示
 queue-lost = 新しい会話で続けたら送る指示

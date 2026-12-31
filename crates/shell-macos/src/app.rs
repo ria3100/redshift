@@ -22,7 +22,7 @@ use objc2_foundation::{
     NSBundle, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
-use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil, Step};
+use redshift_host::contract::{Action, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step};
 use redshift_host::macos::after;
 use redshift_host::message::{
     Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen,
@@ -372,14 +372,24 @@ define_class!(
 
         #[unsafe(method(resumeAfterLimit:))]
         fn resume_after_limit(&self, _sender: Option<&AnyObject>) {
-            let is_booked = selected().and_then(|selected| selected.is_booked);
+            let is_booked = selected().is_some_and(|selected| selected.is_booked);
             on_selected(|session| {
-                if is_booked == Some(true) {
+                if is_booked {
                     Action::CancelResume { session }
                 } else {
                     Action::ResumeAfterLimit { session }
                 }
             });
+        }
+
+        #[unsafe(method(tryAtLimit:))]
+        fn try_at_limit(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::TryAtLimit { session });
+        }
+
+        #[unsafe(method(continueCutOff:))]
+        fn continue_cut_off(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::ContinueCutOff { session });
         }
 
         #[unsafe(method(stopWorker:))]
@@ -586,12 +596,17 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     } else if action == Some(sel!(resumeQueue:)) {
         selected.has_queue_on_hold
     } else if action == Some(sel!(resumeAfterLimit:)) {
-        item.setTitle(&NSString::from_str(&if selected.is_booked == Some(true) {
-            tr!("limit-menu-cancel")
-        } else {
-            tr!("limit-menu")
+        item.setTitle(&NSString::from_str(&match selected.limit_offer {
+            _ if selected.is_booked => tr!("limit-cancel"),
+            Some(LimitOffer::Now) => tr!("limit-resume"),
+            Some(LimitOffer::Again) => tr!("limit-try"),
+            Some(LimitOffer::AfterReset) | None => tr!("limit-book"),
         }));
-        selected.is_booked.is_some()
+        selected.is_booked || selected.limit_offer.is_some()
+    } else if action == Some(sel!(tryAtLimit:)) {
+        selected.can_try
+    } else if action == Some(sel!(continueCutOff:)) {
+        selected.can_continue
     } else if action == Some(sel!(stopWorker:)) {
         selected.worker.is_some()
     } else if action == Some(sel!(continueRequest:)) {

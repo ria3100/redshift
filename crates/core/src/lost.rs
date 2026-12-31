@@ -88,11 +88,6 @@ impl Session {
         }
     }
 
-    /// The queue waits for the user, and going on with it is all that is needed.
-    pub fn is_queue_on_hold(&self) -> bool {
-        self.queue.is_on_hold() && !self.is_lost()
-    }
-
     /// What is said next begins a new conversation, which has to be told of the old one.
     pub fn is_renewed(&self) -> bool {
         self.lost.is_some_and(|lost| lost.is_renewed)
@@ -209,6 +204,9 @@ fn entry(item: &Item) -> Option<String> {
             one_line(errand.name())
         )),
         Item::Notice(Notice::Interrupted) => Some("[The user stopped you]".to_owned()),
+        Item::Notice(Notice::CutOff { .. }) => {
+            Some("[The app ended before this was done]".to_owned())
+        }
         Item::Notice(_) | Item::TurnEnd { .. } | Item::Unreadable { .. } => None,
     }
 }

@@ -494,19 +494,18 @@ private struct SessionMenu: View {
     let rust: RustBridge
 
     var body: some View {
-        let isBlank = session.title.isEmpty
         if session.archived {
             Button(L10n.attentionUnarchive) { rust.send(.setArchived(session: session.id, on: false)) }
         } else {
             Button(session.archiveStops ? L10n.attentionArchiveStops : L10n.attentionArchive) { rust.send(.setArchived(session: session.id, on: true)) }
-                .disabled(isBlank || session.status == .working || session.status == .needsApproval)
+                .disabled(!session.canArchive)
             Menu(L10n.attentionSnooze) {
                 snooze(L10n.attentionSnoozeHour, .hour)
                 snooze(L10n.attentionSnoozeTomorrow, .tomorrow)
                 snooze(L10n.attentionSnoozeWeek, .nextWeek)
                 snooze(L10n.attentionSnoozeChoose, .choose)
             }
-            .disabled(isBlank || session.status == .needsApproval)
+            .disabled(!session.canSnooze)
             if session.snoozedUntil != nil {
                 Button(L10n.attentionSnoozeEnd) { rust.send(.endSnooze(session: session.id)) }
             }
@@ -586,7 +585,7 @@ private struct SessionRow: View {
     private var stands: Bool {
         if session.operation?.state == .failed { return true }
         return switch session.status {
-        case .needsApproval, .halfway, .failed, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded, .asksToResume: true
+        case .needsApproval, .halfway, .failed, .cutOff, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded, .asksToResume: true
         case .working, .snoozed, .booked, .idle: false
         }
     }
@@ -690,6 +689,8 @@ private struct StatusMark: View {
                 symbol("exclamationmark.triangle.fill", ColorRole.warning, L10n.rewindStatusUnfinished)
             case .failed:
                 symbol("exclamationmark.circle.fill", ColorRole.danger, L10n.sidebarStatusFailed)
+            case .cutOff:
+                symbol("power.circle.fill", ColorRole.accent, L10n.sidebarStatusCutOff)
             case .done:
                 symbol("checkmark.circle.fill", ColorRole.success, L10n.sidebarStatusDone)
             case .stuck:
