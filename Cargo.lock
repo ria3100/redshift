@@ -480,6 +480,7 @@ dependencies = [
 name = "redshift-vt"
 version = "0.1.0"
 dependencies = [
+ "redshift-shape",
  "serde",
  "serde_json",
 ]

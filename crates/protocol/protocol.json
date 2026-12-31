@@ -1,0 +1,2536 @@
+{
+  "protocol": 1,
+  "types": {
+    "Action": {
+      "oneOf": {
+        "addProject": {},
+        "agreeToBot": {
+          "sheet": "text"
+        },
+        "answerQuestions": {
+          "answers": "[QuestionAnswer]?",
+          "errand": "text?",
+          "inquiry": "text",
+          "session": "text"
+        },
+        "askToRename": {
+          "session": "text"
+        },
+        "attach": {
+          "paths": "[text]",
+          "session": "text"
+        },
+        "attachImage": {
+          "data": "text",
+          "session": "text"
+        },
+        "beginRedo": {
+          "row": "u32",
+          "session": "text"
+        },
+        "beginUndo": {
+          "session": "text"
+        },
+        "cancelDeparture": {},
+        "cancelRedo": {
+          "session": "text"
+        },
+        "cancelResume": {
+          "session": "text"
+        },
+        "checkAgent": {
+          "agent": "text"
+        },
+        "checkGithub": {},
+        "chooseFiles": {
+          "session": "text"
+        },
+        "closeBotSheet": {
+          "sheet": "text"
+        },
+        "closeCommands": {
+          "sheet": "text"
+        },
+        "closeErrand": {},
+        "closeMemory": {
+          "sheet": "text"
+        },
+        "closeSchedule": {
+          "sheet": "text"
+        },
+        "closeTab": {
+          "session": "text",
+          "tab": "text"
+        },
+        "complete": {
+          "of": "Completing?",
+          "session": "text"
+        },
+        "compose": {
+          "on": "bool",
+          "place": "ComposePlace",
+          "session": "text"
+        },
+        "continueCutOff": {
+          "session": "text"
+        },
+        "continueRequest": {
+          "session": "text"
+        },
+        "copyAnswer": {
+          "errand": "text?",
+          "row": "u32",
+          "session": "text"
+        },
+        "copyFolder": {
+          "session": "text"
+        },
+        "decide": {
+          "approval": "text",
+          "decision": "Decision",
+          "errand": "text?",
+          "session": "text"
+        },
+        "declineWatch": {
+          "session": "text"
+        },
+        "deleteBot": {
+          "bot": "text",
+          "project": "text?"
+        },
+        "deleteComment": {
+          "id": "text",
+          "session": "text"
+        },
+        "deleteComments": {
+          "session": "text"
+        },
+        "deleteSchedule": {
+          "schedule": "text"
+        },
+        "deleteSession": {
+          "session": "text"
+        },
+        "departNow": {},
+        "editBot": {
+          "bot": "text",
+          "project": "text?"
+        },
+        "editCommands": {
+          "project": "text"
+        },
+        "editQueued": {
+          "id": "text",
+          "session": "text"
+        },
+        "editSchedule": {
+          "schedule": "text?"
+        },
+        "endSnooze": {
+          "session": "text"
+        },
+        "find": {
+          "near": "u32",
+          "session": "text",
+          "text": "text"
+        },
+        "findBeside": {
+          "forward": "bool",
+          "session": "text"
+        },
+        "forceStop": {
+          "session": "text"
+        },
+        "keepSession": {
+          "pull": "u32",
+          "session": "text"
+        },
+        "keepUnfinished": {
+          "session": "text"
+        },
+        "listBranches": {
+          "query": "text?",
+          "session": "text"
+        },
+        "markUnread": {
+          "session": "text"
+        },
+        "newSession": {
+          "bot": "text?",
+          "inFolder": "bool",
+          "project": "text?"
+        },
+        "newShell": {
+          "session": "text"
+        },
+        "nextAsking": {},
+        "nextWaiting": {},
+        "openAddress": {
+          "address": "text",
+          "run": "text",
+          "session": "text"
+        },
+        "openLoginItems": {},
+        "openNotificationSettings": {},
+        "openPull": {
+          "session": "text"
+        },
+        "openRemark": {
+          "remark": "text",
+          "session": "text"
+        },
+        "openSettings": {
+          "agent": "text?"
+        },
+        "openWork": {
+          "errand": "text?",
+          "on": "bool",
+          "row": "u32",
+          "session": "text"
+        },
+        "queue": {
+          "mentions": "[BotMention]",
+          "session": "text",
+          "text": "text"
+        },
+        "quoteRun": {
+          "run": "text",
+          "session": "text"
+        },
+        "quoteShell": {
+          "shell": "text",
+          "text": "text"
+        },
+        "readUsage": {},
+        "recall": {
+          "earlier": "bool",
+          "session": "text"
+        },
+        "redo": {
+          "mentions": "[BotMention]",
+          "redo": "text",
+          "session": "text",
+          "text": "text"
+        },
+        "removeAttachment": {
+          "path": "text",
+          "session": "text"
+        },
+        "removeProject": {
+          "project": "text"
+        },
+        "removeQueued": {
+          "id": "text",
+          "session": "text"
+        },
+        "renewConversation": {
+          "session": "text"
+        },
+        "restartHost": {},
+        "resumeAfterLimit": {
+          "session": "text"
+        },
+        "resumeQueue": {
+          "session": "text"
+        },
+        "resumeWatch": {
+          "session": "text"
+        },
+        "retryWatch": {
+          "session": "text"
+        },
+        "revealBot": {
+          "bot": "text",
+          "project": "text?"
+        },
+        "revealProject": {
+          "project": "text"
+        },
+        "revealSession": {
+          "session": "text"
+        },
+        "reviewScheduledBot": {
+          "schedule": "text"
+        },
+        "runAgain": {
+          "run": "text",
+          "session": "text"
+        },
+        "runOperation": {
+          "operation": "text",
+          "session": "text"
+        },
+        "runSchedule": {
+          "schedule": "text"
+        },
+        "saveBot": {
+          "body": "text",
+          "bot": "text?",
+          "draft": "text",
+          "mark": "text?",
+          "name": "text",
+          "project": "text?",
+          "symbol": "BotSymbol"
+        },
+        "saveCommands": {
+          "cleanup": "text",
+          "operations": "[OperationDraft]",
+          "setup": "text",
+          "sheet": "text"
+        },
+        "saveComment": {
+          "first": "u32",
+          "id": "text?",
+          "last": "u32",
+          "path": "text",
+          "session": "text",
+          "side": "LineSide",
+          "text": "text"
+        },
+        "saveMemory": {
+          "pages": "[MemoryPage]",
+          "sheet": "text"
+        },
+        "saveSchedule": {
+          "draft": "ScheduleDraft"
+        },
+        "seeApproval": {
+          "approval": "text",
+          "errand": "text?",
+          "inView": "bool",
+          "session": "text"
+        },
+        "selectBeside": {
+          "forward": "bool"
+        },
+        "selectSession": {
+          "session": "text"
+        },
+        "send": {
+          "denies": "[text]",
+          "mentions": "[BotMention]",
+          "session": "text",
+          "text": "text"
+        },
+        "sendQueued": {
+          "denies": "[text]",
+          "id": "text",
+          "session": "text"
+        },
+        "setAgent": {
+          "agent": "text",
+          "session": "text"
+        },
+        "setArchiveExpanded": {
+          "on": "bool",
+          "project": "text"
+        },
+        "setArchived": {
+          "on": "bool",
+          "session": "text"
+        },
+        "setAutoPush": {
+          "on": "bool",
+          "session": "text"
+        },
+        "setAutoPushByDefault": {
+          "on": "bool"
+        },
+        "setAutoResume": {
+          "on": "bool"
+        },
+        "setClearsWorktrees": {
+          "on": "bool"
+        },
+        "setDefaultAgent": {
+          "agent": "text"
+        },
+        "setDefaultDelegation": {
+          "delegation": "DelegationChoice"
+        },
+        "setDefaultEffort": {
+          "agent": "text",
+          "effort": "text?"
+        },
+        "setDefaultMode": {
+          "mode": "AgentMode"
+        },
+        "setDefaultModel": {
+          "agent": "text",
+          "model": "text?"
+        },
+        "setDelegation": {
+          "delegation": "DelegationChoice",
+          "session": "text"
+        },
+        "setEffort": {
+          "effort": "text?",
+          "session": "text"
+        },
+        "setExpanded": {
+          "on": "bool",
+          "project": "text"
+        },
+        "setInactiveExpanded": {
+          "on": "bool",
+          "project": "text"
+        },
+        "setKeepsAwake": {
+          "on": "bool"
+        },
+        "setMode": {
+          "mode": "AgentMode",
+          "session": "text"
+        },
+        "setModel": {
+          "model": "text?",
+          "session": "text"
+        },
+        "setNotifications": {
+          "on": "bool",
+          "setting": "NotificationSetting"
+        },
+        "setOptionIsMeta": {
+          "on": "bool"
+        },
+        "setPlace": {
+          "inFolder": "bool",
+          "session": "text"
+        },
+        "setRedoFiles": {
+          "on": "bool",
+          "session": "text"
+        },
+        "setScheduleOn": {
+          "on": "bool",
+          "schedule": "text"
+        },
+        "setSharing": {
+          "on": "bool"
+        },
+        "setStart": {
+          "session": "text",
+          "start": "BranchStart"
+        },
+        "setWatch": {
+          "on": "bool",
+          "session": "text"
+        },
+        "setWorkerModel": {
+          "agent": "text",
+          "model": "text?"
+        },
+        "showBotFile": {
+          "file": "u32",
+          "sheet": "text"
+        },
+        "showChanges": {
+          "scope": "ChangesScope"
+        },
+        "showEarlier": {
+          "row": "u32",
+          "session": "text",
+          "toStart": "bool"
+        },
+        "showErrand": {
+          "errand": "text",
+          "session": "text"
+        },
+        "showGiven": {
+          "errand": "text",
+          "on": "bool",
+          "session": "text"
+        },
+        "showMemory": {
+          "bot": "text",
+          "project": "text?"
+        },
+        "showPlace": {
+          "place": "SidebarPlace"
+        },
+        "showResult": {
+          "errand": "text?",
+          "full": "bool",
+          "session": "text",
+          "tool": "text"
+        },
+        "showSchedules": {
+          "bot": "text?",
+          "project": "text?"
+        },
+        "showSessionMemory": {
+          "errand": "text?",
+          "session": "text"
+        },
+        "showTab": {
+          "session": "text",
+          "tab": "text"
+        },
+        "snooze": {
+          "session": "text",
+          "until": "SnoozeUntil"
+        },
+        "stop": {
+          "session": "text"
+        },
+        "stopErrand": {
+          "errand": "text",
+          "session": "text"
+        },
+        "stopRun": {
+          "run": "text",
+          "session": "text"
+        },
+        "takeStep": {
+          "session": "text",
+          "step": "Step"
+        },
+        "tidySchedule": {
+          "schedule": "text"
+        },
+        "toggleChanges": {},
+        "toggleSidebar": {},
+        "toggleTerminal": {},
+        "tryAtLimit": {
+          "session": "text"
+        },
+        "undo": {
+          "session": "text"
+        },
+        "useProjectBot": {
+          "bot": "text",
+          "project": "text"
+        },
+        "write": {
+          "session": "text",
+          "writing": "Writing"
+        }
+      }
+    },
+    "AgentMode": {
+      "oneOf": {
+        "acceptEdits": {},
+        "ask": {},
+        "auto": {},
+        "full": {}
+      }
+    },
+    "Answer": {
+      "oneOf": {
+        "cancelled": {},
+        "chosen": {
+          "index": "u64"
+        },
+        "confirmed": {},
+        "paths": {
+          "paths": "[text]"
+        },
+        "text": {
+          "text": "text"
+        },
+        "time": {
+          "seconds": "i64"
+        }
+      }
+    },
+    "AppReason": {
+      "oneOf": {
+        "cutOff": {},
+        "errand": {},
+        "limit": {},
+        "schedule": {},
+        "watch": {},
+        "workers": {}
+      }
+    },
+    "ApprovalItem": {
+      "fields": {
+        "asker": "Asker?",
+        "id": "text",
+        "kind": "WorkKind",
+        "reason": "text?",
+        "sessionScope": "[text]",
+        "text": "text",
+        "tool": "text"
+      }
+    },
+    "ApprovalKey": {
+      "fields": {
+        "approval": "text",
+        "errand": "text?"
+      }
+    },
+    "Asker": {
+      "fields": {
+        "errand": "text",
+        "isWorker": "bool",
+        "name": "text"
+      }
+    },
+    "AttachmentItem": {
+      "fields": {
+        "isImage": "bool",
+        "name": "text",
+        "path": "text"
+      }
+    },
+    "BotEntry": {
+      "fields": {
+        "bot": "BotItem",
+        "description": "text",
+        "problem": "text?",
+        "project": "text?"
+      }
+    },
+    "BotItem": {
+      "fields": {
+        "id": "text",
+        "name": "text",
+        "symbol": "BotSymbol"
+      }
+    },
+    "BotMention": {
+      "fields": {
+        "at": "u32",
+        "bot": "PointedBot"
+      }
+    },
+    "BotSaved": {
+      "fields": {
+        "draft": "text",
+        "id": "text",
+        "problem": "text?"
+      }
+    },
+    "BotSheet": {
+      "fields": {
+        "body": "text",
+        "bot": "BotItem",
+        "files": "[text]",
+        "id": "text",
+        "mark": "text",
+        "path": "text",
+        "project": "text?",
+        "purpose": "BotSheetPurpose",
+        "shown": "u32",
+        "text": "text"
+      }
+    },
+    "BotSheetPurpose": {
+      "oneOf": {
+        "agree": {},
+        "agreeAgain": {},
+        "agreeForSchedule": {},
+        "agreeToAsk": {
+          "again": "bool"
+        },
+        "edit": {}
+      }
+    },
+    "BotSymbol": {
+      "oneOf": {
+        "beacon": {},
+        "box": {},
+        "brush": {},
+        "checklist": {},
+        "document": {},
+        "glasses": {},
+        "hammer": {},
+        "ladybug": {},
+        "magnifier": {},
+        "shield": {},
+        "sparkles": {},
+        "wand": {}
+      }
+    },
+    "BranchItem": {
+      "fields": {
+        "isChosen": "bool",
+        "name": "text",
+        "start": "BranchStart"
+      }
+    },
+    "BranchList": {
+      "fields": {
+        "isCut": "bool",
+        "isLoading": "bool",
+        "items": "[BranchItem]",
+        "query": "text"
+      }
+    },
+    "BranchStart": {
+      "oneOf": {
+        "current": {},
+        "latestMain": {},
+        "local": {
+          "branch": "text"
+        },
+        "remote": {
+          "branch": "text",
+          "remote": "text"
+        }
+      }
+    },
+    "Bytes": {
+      "text": "bytes in Base64"
+    },
+    "ChangeCounts": {
+      "fields": {
+        "added": "u32",
+        "files": "u32",
+        "removed": "u32"
+      }
+    },
+    "ChangesScope": {
+      "oneOf": {
+        "branch": {},
+        "turn": {
+          "id": "u32"
+        },
+        "uncommitted": {}
+      }
+    },
+    "ChangesSnapshot": {
+      "fields": {
+        "base": "text?",
+        "comments": "[CommentItem]",
+        "files": "[FileItem]",
+        "lastTurn": "u32?",
+        "scope": "ChangesScope",
+        "session": "text?",
+        "state": "ChangesState"
+      }
+    },
+    "ChangesState": {
+      "oneOf": {
+        "cleared": {},
+        "failed": {
+          "text": "text"
+        },
+        "loading": {},
+        "noBase": {},
+        "noRepository": {},
+        "noSession": {},
+        "ready": {}
+      }
+    },
+    "ChatRow": {
+      "oneOf": {
+        "app": {
+          "id": "u32",
+          "reason": "AppReason",
+          "text": "text"
+        },
+        "assistant": {
+          "id": "u32",
+          "streaming": "bool",
+          "text": "text"
+        },
+        "compacted": {
+          "id": "u32"
+        },
+        "errand": {
+          "errand": "ErrandItem",
+          "id": "u32"
+        },
+        "failed": {
+          "agent": "text?",
+          "failure": "Failure",
+          "id": "u32",
+          "resetsAt": "f64?",
+          "text": "text"
+        },
+        "interrupted": {
+          "by": "Interruption",
+          "canContinue": "bool",
+          "id": "u32"
+        },
+        "notAsked": {
+          "id": "u32",
+          "text": "text"
+        },
+        "notRemembered": {
+          "id": "u32",
+          "note": "text",
+          "reason": "text"
+        },
+        "redone": {
+          "canUndo": "bool",
+          "id": "u32"
+        },
+        "remembered": {
+          "file": "text?",
+          "id": "u32",
+          "note": "text"
+        },
+        "renewed": {
+          "id": "u32",
+          "text": "text",
+          "turns": "u32"
+        },
+        "turnEnd": {
+          "changes": "ChangeCounts?",
+          "hasAnswer": "bool",
+          "id": "u32",
+          "seconds": "u32",
+          "tokens": "TokenCounts?"
+        },
+        "unreadable": {
+          "id": "u32"
+        },
+        "user": {
+          "attachments": "[AttachmentItem]",
+          "canRedo": "bool",
+          "id": "u32",
+          "mentions": "[BotMention]",
+          "text": "text"
+        },
+        "work": {
+          "entries": "[WorkEntry]",
+          "id": "u32",
+          "isOpen": "bool",
+          "summary": "text"
+        }
+      }
+    },
+    "ChatSnapshot": {
+      "fields": {
+        "agents": "[ProgramItem]",
+        "approvals": "[ApprovalItem]",
+        "asksToGoOn": "bool",
+        "attachments": "[AttachmentItem]",
+        "branches": "BranchList?",
+        "canSendQueued": "bool",
+        "commands": "CommandSheet?",
+        "comments": "u32",
+        "completion": "CompletionList?",
+        "departure": "DepartureItem?",
+        "earlier": "u32",
+        "find": "FindItem?",
+        "grows": "Growth?",
+        "hasProjects": "bool",
+        "hearsWhileAsking": "bool",
+        "inquiries": "[InquiryItem]",
+        "isRecalled": "bool",
+        "keep": "u32",
+        "keepEnd": "u32",
+        "memory": "MemorySheet?",
+        "othersWaiting": "u32",
+        "panels": "Panels",
+        "progress": "SessionProgress",
+        "queue": "[QueuedItem]",
+        "queueState": "QueueState",
+        "redo": "RedoItem?",
+        "rows": "[ChatRow]",
+        "session": "SessionHeader?",
+        "stop": "StopItem?",
+        "takesMessage": "bool",
+        "unfinished": "Unfinished?",
+        "unsaved": "text?",
+        "workingSince": "f64?"
+      }
+    },
+    "ChecksState": {
+      "oneOf": {
+        "failed": {},
+        "held": {},
+        "none": {},
+        "passed": {},
+        "pending": {}
+      }
+    },
+    "Choice": {
+      "oneOf": {
+        "cancel": {
+          "label": "text"
+        },
+        "destructive": {
+          "label": "text"
+        },
+        "safe": {
+          "label": "text"
+        }
+      }
+    },
+    "ChoiceItem": {
+      "fields": {
+        "detail": "text",
+        "label": "text"
+      }
+    },
+    "CommandSheet": {
+      "fields": {
+        "cleanup": "text",
+        "id": "text",
+        "operations": "[OperationDraft]",
+        "problem": "text?",
+        "project": "text",
+        "setup": "text"
+      }
+    },
+    "CommentItem": {
+      "fields": {
+        "first": "u32",
+        "id": "text",
+        "last": "u32",
+        "path": "text",
+        "side": "LineSide",
+        "text": "text"
+      }
+    },
+    "Completing": {
+      "oneOf": {
+        "command": {
+          "text": "text"
+        },
+        "file": {
+          "text": "text"
+        }
+      }
+    },
+    "CompletionItem": {
+      "fields": {
+        "detail": "text",
+        "insert": "text",
+        "kind": "CompletionKind",
+        "title": "text"
+      }
+    },
+    "CompletionKind": {
+      "oneOf": {
+        "bot": {
+          "bot": "PointedBot"
+        },
+        "command": {},
+        "file": {},
+        "folder": {}
+      }
+    },
+    "CompletionList": {
+      "fields": {
+        "items": "[CompletionItem]",
+        "of": "Completing"
+      }
+    },
+    "ComposePlace": {
+      "oneOf": {
+        "comment": {},
+        "message": {}
+      }
+    },
+    "ContextItem": {
+      "fields": {
+        "compactsAt": "u64?",
+        "limit": "u64",
+        "meaning": "StateMeaning",
+        "part": "f64",
+        "used": "u64"
+      }
+    },
+    "Decision": {
+      "oneOf": {
+        "allow": {},
+        "allowForSession": {},
+        "deny": {}
+      }
+    },
+    "DefaultModel": {
+      "fields": {
+        "agent": "text",
+        "effort": "text?",
+        "efforts": "[EffortItem]",
+        "isGone": "bool",
+        "model": "text?",
+        "models": "[ModelItem]",
+        "name": "text"
+      }
+    },
+    "DelegationChoice": {
+      "oneOf": {
+        "always": {},
+        "auto": {},
+        "off": {}
+      }
+    },
+    "Departure": {
+      "oneOf": {
+        "quit": {},
+        "update": {}
+      }
+    },
+    "DepartureItem": {
+      "fields": {
+        "canChange": "bool",
+        "canGoTo": "bool",
+        "purpose": "Departure",
+        "stage": "DepartureStage",
+        "waiting": "u32"
+      }
+    },
+    "DepartureStage": {
+      "oneOf": {
+        "edits": {},
+        "ending": {},
+        "programs": {},
+        "unsaved": {},
+        "waits": {},
+        "works": {}
+      }
+    },
+    "Display": {
+      "oneOf": {
+        "bytes": {
+          "bytes": "Bytes"
+        },
+        "size": {
+          "grid": "Grid"
+        },
+        "whole": {
+          "hasHistory": "bool",
+          "snapshot": "Bytes"
+        }
+      }
+    },
+    "Edit": {
+      "names": ["deleteToLineStart", "lineEnd", "lineStart", "wordLeft", "wordRight"]
+    },
+    "EffortItem": {
+      "fields": {
+        "id": "text",
+        "name": "text"
+      }
+    },
+    "ErrandItem": {
+      "fields": {
+        "began": "f64",
+        "bot": "BotItem?",
+        "canStop": "bool",
+        "id": "text",
+        "isOwed": "bool",
+        "isWorker": "bool",
+        "name": "text",
+        "remembered": "u32",
+        "seconds": "u32",
+        "state": "ErrandState"
+      }
+    },
+    "ErrandState": {
+      "oneOf": {
+        "cutOff": {},
+        "done": {},
+        "failed": {},
+        "limited": {},
+        "running": {},
+        "stopped": {},
+        "timedOut": {}
+      }
+    },
+    "ErrandsSnapshot": {
+      "fields": {
+        "errands": "[ErrandItem]",
+        "given": "GivenItem?",
+        "grows": "Growth?",
+        "keep": "u32",
+        "keepEnd": "u32",
+        "meaning": "StateMeaning?",
+        "request": "text",
+        "rows": "[ChatRow]",
+        "session": "text?",
+        "shown": "text?"
+      }
+    },
+    "Failure": {
+      "oneOf": {
+        "error": {},
+        "limit": {},
+        "lost": {},
+        "unprepared": {}
+      }
+    },
+    "FileChange": {
+      "oneOf": {
+        "added": {},
+        "deleted": {},
+        "modified": {},
+        "renamed": {}
+      }
+    },
+    "FileItem": {
+      "fields": {
+        "added": "u32",
+        "binary": "bool",
+        "change": "FileChange",
+        "cut": "bool",
+        "hunks": "[HunkItem]",
+        "oldPath": "text?",
+        "path": "text",
+        "removed": "u32"
+      }
+    },
+    "FindItem": {
+      "fields": {
+        "at": "FindPlace?",
+        "text": "text",
+        "total": "u32"
+      }
+    },
+    "FindPlace": {
+      "fields": {
+        "nth": "u32",
+        "number": "u32",
+        "row": "u32"
+      }
+    },
+    "Fit": {
+      "fields": {
+        "background": "[u8; 3]",
+        "foreground": "[u8; 3]",
+        "grid": "Grid",
+        "isDark": "bool",
+        "named": "[[u8; 3]; 16]"
+      }
+    },
+    "FromScreen": {
+      "oneOf": {
+        "ack": {
+          "number": "u64"
+        },
+        "act": {
+          "action": "Action",
+          "sent": "Revision?"
+        },
+        "activated": {},
+        "answered": {
+          "answer": "Answer",
+          "id": "text"
+        },
+        "askReport": {},
+        "bye": {},
+        "cameForward": {},
+        "depart": {
+          "wish": "Wish?"
+        },
+        "giveBack": {
+          "action": "Action",
+          "sent": "Revision"
+        },
+        "goOn": {},
+        "hello": {
+          "key": "text",
+          "language": "text",
+          "protocol": "u32",
+          "version": "text"
+        },
+        "hold": {},
+        "inUse": {},
+        "leave": {},
+        "lost": {},
+        "openNotified": {
+          "id": "text"
+        },
+        "panelShown": {
+          "panel": "SidePanel?"
+        },
+        "ping": {},
+        "return": {
+          "ticket": "text"
+        },
+        "seen": {
+          "sight": "Sight"
+        },
+        "settingsShown": {},
+        "share": {},
+        "shell": {
+          "shell": "text",
+          "what": "ToShell"
+        },
+        "sidebarShown": {
+          "isShown": "bool"
+        },
+        "stop": {
+          "now": "bool"
+        },
+        "terminalShown": {
+          "isShown": "bool"
+        },
+        "unasked": {
+          "id": "text"
+        },
+        "write": {
+          "revision": "Revision",
+          "session": "text",
+          "writing": "Writing"
+        }
+      }
+    },
+    "FromShell": {
+      "oneOf": {
+        "display": {
+          "number": "u64",
+          "what": "Display"
+        },
+        "fitted": {
+          "isDone": "bool",
+          "number": "u64"
+        },
+        "input": {
+          "outcome": "Outcome"
+        }
+      }
+    },
+    "GithubTrouble": {
+      "fields": {
+        "kind": "TroubleKind",
+        "page": "text",
+        "said": "text?",
+        "steps": "[SetupStep]"
+      }
+    },
+    "GivenFile": {
+      "fields": {
+        "added": "u32",
+        "cut": "bool",
+        "hunks": "[HunkItem]",
+        "path": "text",
+        "removed": "u32"
+      }
+    },
+    "GivenItem": {
+      "fields": {
+        "count": "u32",
+        "files": "[GivenFile]",
+        "isOpen": "bool",
+        "note": "text"
+      }
+    },
+    "Grid": {
+      "fields": {
+        "cellHeight": "u32",
+        "cellWidth": "u32",
+        "columns": "u16",
+        "rows": "u16"
+      }
+    },
+    "Growth": {
+      "fields": {
+        "streaming": "bool",
+        "text": "text"
+      }
+    },
+    "GuardState": {
+      "fields": {
+        "answerable": "[ApprovalKey]",
+        "denies": "[text]",
+        "note": "SendNote?",
+        "outOfView": "ApprovalKey?",
+        "session": "text?",
+        "settled": "[text]"
+      }
+    },
+    "HunkItem": {
+      "fields": {
+        "context": "text",
+        "lines": "[LineItem]"
+      }
+    },
+    "Input": {
+      "oneOf": {
+        "answer": {
+          "goes": "bool",
+          "number": "u64"
+        },
+        "edit": {
+          "edit": "Edit"
+        },
+        "focus": {
+          "isFocused": "bool"
+        },
+        "key": {
+          "event": "KeyEvent"
+        },
+        "mouse": {
+          "event": "MouseEvent"
+        },
+        "text": {
+          "isPasted": "bool",
+          "number": "u64",
+          "text": "Typed"
+        }
+      }
+    },
+    "InquiryItem": {
+      "fields": {
+        "asker": "Asker?",
+        "id": "text",
+        "questions": "[QuestionItem]"
+      }
+    },
+    "Interruption": {
+      "oneOf": {
+        "crash": {},
+        "quit": {},
+        "user": {}
+      }
+    },
+    "Key": {
+      "names": ["a", "altLeft", "altRight", "arrowDown", "arrowLeft", "arrowRight", "arrowUp", "b", "backquote", "backslash", "backspace", "bracketLeft", "bracketRight", "c", "capsLock", "comma", "contextMenu", "controlLeft", "controlRight", "d", "delete", "digit0", "digit1", "digit2", "digit3", "digit4", "digit5", "digit6", "digit7", "digit8", "digit9", "e", "end", "enter", "equal", "escape", "f", "f1", "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f2", "f20", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "g", "h", "help", "home", "i", "intlBackslash", "intlRo", "intlYen", "j", "k", "l", "m", "metaLeft", "metaRight", "minus", "n", "numpad0", "numpad1", "numpad2", "numpad3", "numpad4", "numpad5", "numpad6", "numpad7", "numpad8", "numpad9", "numpadAdd", "numpadClear", "numpadComma", "numpadDecimal", "numpadDivide", "numpadEnter", "numpadEqual", "numpadMultiply", "numpadSubtract", "o", "p", "pageDown", "pageUp", "period", "q", "quote", "r", "s", "semicolon", "shiftLeft", "shiftRight", "slash", "space", "t", "tab", "u", "unidentified", "v", "w", "x", "y", "z"]
+    },
+    "KeyAction": {
+      "names": ["press", "release", "repeat"]
+    },
+    "KeyEvent": {
+      "fields": {
+        "action": "KeyAction",
+        "alone": "text?",
+        "key": "Key",
+        "modifiers": "Modifiers",
+        "option": "OptionKey",
+        "text": "text"
+      }
+    },
+    "LimitItem": {
+      "fields": {
+        "at": "f64",
+        "canCancel": "bool",
+        "canTry": "bool",
+        "forWatch": "bool",
+        "isDue": "bool",
+        "isOver": "bool",
+        "offer": "LimitOffer?",
+        "refused": "u32",
+        "state": "LimitState"
+      }
+    },
+    "LimitOffer": {
+      "oneOf": {
+        "afterReset": {},
+        "again": {},
+        "now": {}
+      }
+    },
+    "LimitState": {
+      "oneOf": {
+        "asks": {},
+        "booked": {},
+        "gaveUp": {},
+        "reached": {}
+      }
+    },
+    "LineChange": {
+      "oneOf": {
+        "added": {},
+        "removed": {},
+        "same": {}
+      }
+    },
+    "LineItem": {
+      "fields": {
+        "kind": "LineChange",
+        "new": "u32?",
+        "old": "u32?",
+        "text": "text"
+      }
+    },
+    "LineSide": {
+      "oneOf": {
+        "new": {},
+        "old": {}
+      }
+    },
+    "Loss": {
+      "names": ["asking", "changed", "notRead", "tooLong"]
+    },
+    "MemoryPage": {
+      "fields": {
+        "file": "text",
+        "text": "text"
+      }
+    },
+    "MemorySheet": {
+      "fields": {
+        "bot": "BotItem",
+        "id": "text",
+        "pages": "[MemoryPage]",
+        "path": "text",
+        "problem": "text?"
+      }
+    },
+    "Menus": {
+      "fields": {
+        "hasBeside": "bool",
+        "hasProjects": "bool",
+        "isShared": "bool",
+        "othersWait": "bool",
+        "selected": "Selected?",
+        "showsSchedules": "bool",
+        "work": "Work"
+      }
+    },
+    "ModelItem": {
+      "fields": {
+        "id": "text",
+        "name": "text"
+      }
+    },
+    "Modifiers": {
+      "fields": {
+        "capsLock": "bool",
+        "command": "bool",
+        "control": "bool",
+        "option": "bool",
+        "shift": "bool"
+      }
+    },
+    "MouseAction": {
+      "names": ["move", "press", "release"]
+    },
+    "MouseButton": {
+      "names": ["left", "middle", "right", "wheelDown", "wheelUp"]
+    },
+    "MouseEvent": {
+      "fields": {
+        "action": "MouseAction",
+        "at": "[f32; 2]",
+        "button": "MouseButton?",
+        "modifiers": "Modifiers"
+      }
+    },
+    "Notification": {
+      "fields": {
+        "hasSound": "bool",
+        "id": "text",
+        "project": "text",
+        "text": "text",
+        "title": "text"
+      }
+    },
+    "NotificationSetting": {
+      "oneOf": {
+        "answers": {},
+        "done": {},
+        "failures": {},
+        "sound": {}
+      }
+    },
+    "NotificationSettings": {
+      "fields": {
+        "answers": "bool",
+        "canSound": "bool",
+        "done": "bool",
+        "failures": "bool",
+        "sound": "bool"
+      }
+    },
+    "Operation": {
+      "fields": {
+        "id": "text",
+        "name": "text"
+      }
+    },
+    "OperationDraft": {
+      "fields": {
+        "command": "text",
+        "id": "text",
+        "kind": "OperationKind",
+        "name": "text"
+      }
+    },
+    "OperationItem": {
+      "fields": {
+        "command": "text",
+        "hasFailed": "bool",
+        "id": "text",
+        "name": "text",
+        "run": "text?"
+      }
+    },
+    "OperationKind": {
+      "oneOf": {
+        "ends": {},
+        "stays": {}
+      }
+    },
+    "OperationMark": {
+      "fields": {
+        "names": "text",
+        "state": "OperationMarkState"
+      }
+    },
+    "OperationMarkState": {
+      "oneOf": {
+        "failed": {},
+        "removing": {},
+        "runs": {}
+      }
+    },
+    "OptionKey": {
+      "names": ["isMeta", "types"]
+    },
+    "Outcome": {
+      "oneOf": {
+        "asks": {
+          "lines": "u64",
+          "number": "u64"
+        },
+        "dropped": {
+          "loss": "Loss"
+        },
+        "settled": {
+          "number": "u64"
+        },
+        "taken": {}
+      }
+    },
+    "Panels": {
+      "fields": {
+        "beside": "SidePanel?",
+        "sidebar": "bool",
+        "terminal": "bool"
+      }
+    },
+    "PointedBot": {
+      "fields": {
+        "bot": "BotItem",
+        "ofProject": "bool"
+      }
+    },
+    "ProgramItem": {
+      "fields": {
+        "id": "text",
+        "isChecked": "bool",
+        "name": "text",
+        "needed": "text?",
+        "needsSetup": "bool",
+        "page": "text",
+        "showsSteps": "bool",
+        "state": "ProgramState",
+        "steps": "[SetupStep]",
+        "version": "text?"
+      }
+    },
+    "ProgramState": {
+      "oneOf": {
+        "missing": {},
+        "signedOut": {},
+        "tooOld": {},
+        "unclear": {},
+        "unknown": {},
+        "usable": {}
+      }
+    },
+    "ProjectItem": {
+      "fields": {
+        "archiveExpanded": "bool",
+        "archived": "[SessionItem]",
+        "canRemove": "bool",
+        "checksWorktrees": "bool",
+        "expanded": "bool",
+        "id": "text",
+        "inactive": "[SessionItem]",
+        "inactiveExpanded": "bool",
+        "monogram": "text",
+        "name": "text",
+        "path": "text",
+        "sessions": "[SessionItem]"
+      }
+    },
+    "PublishItem": {
+      "fields": {
+        "next": "StepItem?",
+        "pull": "PullItem?",
+        "pushing": "bool",
+        "steps": "[StepItem]",
+        "trouble": "GithubTrouble?",
+        "uncommitted": "u32",
+        "unpushed": "u32"
+      }
+    },
+    "PullItem": {
+      "fields": {
+        "checks": "ChecksState",
+        "conflicts": "bool",
+        "meaning": "StateMeaning",
+        "number": "u32",
+        "state": "PullState",
+        "title": "text"
+      }
+    },
+    "PullState": {
+      "oneOf": {
+        "closed": {},
+        "draft": {},
+        "merged": {},
+        "open": {}
+      }
+    },
+    "Question": {
+      "oneOf": {
+        "choose": {
+          "choices": "[Choice]",
+          "message": "text",
+          "output": "text",
+          "title": "text"
+        },
+        "confirm": {
+          "button": "text",
+          "message": "text",
+          "title": "text"
+        },
+        "files": {},
+        "folder": {},
+        "notice": {
+          "message": "text",
+          "title": "text"
+        },
+        "text": {
+          "button": "text",
+          "label": "text",
+          "message": "text",
+          "text": "text",
+          "title": "text"
+        },
+        "time": {
+          "button": "text",
+          "first": "i64",
+          "suggested": "i64",
+          "title": "text"
+        }
+      }
+    },
+    "QuestionAnswer": {
+      "fields": {
+        "choices": "[u32]",
+        "own": "text"
+      }
+    },
+    "QuestionItem": {
+      "fields": {
+        "choices": "[ChoiceItem]",
+        "header": "text",
+        "multiple": "bool",
+        "text": "text"
+      }
+    },
+    "QueueState": {
+      "oneOf": {
+        "afterReset": {},
+        "atLimit": {},
+        "goes": {},
+        "lost": {},
+        "onHold": {}
+      }
+    },
+    "QueuedItem": {
+      "fields": {
+        "files": "[text]",
+        "id": "text",
+        "mentions": "[BotMention]",
+        "text": "text"
+      }
+    },
+    "RedoFile": {
+      "fields": {
+        "change": "FileChange",
+        "path": "text"
+      }
+    },
+    "RedoItem": {
+      "fields": {
+        "canDo": "bool",
+        "canFiles": "bool",
+        "changed": "[RedoFile]",
+        "commits": "text?",
+        "count": "u32",
+        "files": "bool",
+        "id": "text",
+        "kept": "u32",
+        "problem": "text?",
+        "removed": "u32",
+        "state": "RedoState",
+        "undoes": "bool"
+      }
+    },
+    "RedoState": {
+      "oneOf": {
+        "blocked": {},
+        "looking": {},
+        "ready": {},
+        "runs": {},
+        "stopsFirst": {}
+      }
+    },
+    "RemarkItem": {
+      "fields": {
+        "author": "text",
+        "id": "text",
+        "place": "text?",
+        "text": "text"
+      }
+    },
+    "Report": {
+      "fields": {
+        "screens": "u64",
+        "sharing": "Sharing?",
+        "work": "Work"
+      }
+    },
+    "Revision": {
+      "fields": {
+        "after": "[text]",
+        "id": "text"
+      }
+    },
+    "RunItem": {
+      "fields": {
+        "addresses": "[text]",
+        "canClose": "bool",
+        "canQuote": "bool",
+        "canRunAgain": "bool",
+        "canStop": "bool",
+        "command": "text",
+        "id": "text",
+        "meaning": "StateMeaning",
+        "name": "text",
+        "result": "text?",
+        "since": "f64",
+        "state": "RunState",
+        "took": "f64?"
+      }
+    },
+    "RunResult": {
+      "oneOf": {
+        "booked": {},
+        "done": {},
+        "failed": {},
+        "interrupted": {},
+        "limited": {},
+        "running": {},
+        "skipped": {},
+        "skippedInUse": {},
+        "skippedWaiting": {},
+        "stopped": {},
+        "waits": {}
+      }
+    },
+    "RunState": {
+      "oneOf": {
+        "done": {},
+        "failed": {},
+        "lingers": {},
+        "runs": {},
+        "stopped": {},
+        "stops": {},
+        "stuck": {}
+      }
+    },
+    "Running": {
+      "fields": {
+        "id": "text",
+        "name": "text"
+      }
+    },
+    "ScheduleAgent": {
+      "fields": {
+        "effort": "text?",
+        "efforts": "[ScheduleEfforts]",
+        "id": "text",
+        "mode": "AgentMode",
+        "model": "text?",
+        "models": "[ModelItem]",
+        "modes": "[AgentMode]",
+        "name": "text",
+        "problem": "text?"
+      }
+    },
+    "ScheduleBot": {
+      "fields": {
+        "bot": "BotItem",
+        "isOfProject": "bool"
+      }
+    },
+    "ScheduleDraft": {
+      "fields": {
+        "agent": "text",
+        "bot": "text",
+        "effort": "text?",
+        "id": "text",
+        "instruction": "text",
+        "isOfProject": "bool",
+        "mode": "AgentMode",
+        "model": "text?",
+        "project": "text",
+        "schedule": "text?",
+        "trigger": "ScheduleTrigger"
+      }
+    },
+    "ScheduleEfforts": {
+      "fields": {
+        "efforts": "[EffortItem]",
+        "model": "text?"
+      }
+    },
+    "ScheduleItem": {
+      "fields": {
+        "agent": "text",
+        "agentName": "text",
+        "bot": "BotItem",
+        "canReview": "bool",
+        "canTidy": "bool",
+        "checksWorktrees": "bool",
+        "effort": "text?",
+        "id": "text",
+        "instruction": "text",
+        "isBusy": "bool",
+        "isOfProject": "bool",
+        "isOwed": "bool",
+        "limitResetsAt": "f64?",
+        "mode": "AgentMode",
+        "model": "text?",
+        "next": "f64?",
+        "on": "bool",
+        "problem": "text?",
+        "project": "text",
+        "projectName": "text?",
+        "runs": "[ScheduleRun]",
+        "sessions": "u32",
+        "trigger": "ScheduleTrigger"
+      }
+    },
+    "ScheduleList": {
+      "fields": {
+        "isLost": "bool",
+        "items": "[ScheduleItem]",
+        "onlyBot": "text?"
+      }
+    },
+    "ScheduleProject": {
+      "fields": {
+        "bots": "[ScheduleBot]",
+        "id": "text",
+        "name": "text",
+        "problem": "text?",
+        "refusesAuto": "[text]"
+      }
+    },
+    "ScheduleRefused": {
+      "fields": {
+        "draft": "text",
+        "problem": "text"
+      }
+    },
+    "ScheduleRun": {
+      "fields": {
+        "at": "f64",
+        "byHand": "bool",
+        "meaning": "StateMeaning",
+        "result": "RunResult",
+        "session": "text?",
+        "times": "u32"
+      }
+    },
+    "ScheduleSheet": {
+      "fields": {
+        "agents": "[ScheduleAgent]",
+        "bot": "text?",
+        "defaultAgent": "text",
+        "id": "text",
+        "isOfProject": "bool",
+        "item": "ScheduleItem?",
+        "project": "text?",
+        "projects": "[ScheduleProject]",
+        "refused": "ScheduleRefused?"
+      }
+    },
+    "ScheduleTrigger": {
+      "oneOf": {
+        "daily": {
+          "at": "u32"
+        },
+        "hourly": {
+          "minute": "u32"
+        },
+        "unknown": {},
+        "weekdays": {
+          "at": "u32"
+        },
+        "weekly": {
+          "at": "u32",
+          "day": "u32"
+        }
+      }
+    },
+    "Selected": {
+      "fields": {
+        "archiveStops": "bool",
+        "asksToGoOn": "bool",
+        "canArchive": "bool",
+        "canContinue": "bool",
+        "canDelete": "bool",
+        "canFind": "bool",
+        "canForceStop": "bool",
+        "canMarkUnread": "bool",
+        "canRename": "bool",
+        "canResumeWatch": "bool",
+        "canRetryWatch": "bool",
+        "canReveal": "bool",
+        "canRun": "bool",
+        "canSnooze": "bool",
+        "canTry": "bool",
+        "canUndo": "bool",
+        "canWatch": "bool",
+        "hasFolder": "bool",
+        "hasPull": "bool",
+        "hasQueueOnHold": "bool",
+        "isArchived": "bool",
+        "isBooked": "bool",
+        "isLost": "bool",
+        "isSnoozed": "bool",
+        "isStopping": "bool",
+        "isWatched": "bool",
+        "isWorking": "bool",
+        "limitOffer": "LimitOffer?",
+        "operations": "[Operation]",
+        "project": "text",
+        "pushesItself": "bool",
+        "queueAwaitsReset": "bool",
+        "runs": "[text]",
+        "session": "text",
+        "steps": "[Step]",
+        "worker": "text?"
+      }
+    },
+    "SendNote": {
+      "oneOf": {
+        "answers": {},
+        "denies": {
+          "count": "u32",
+          "others": "u32"
+        },
+        "leavesApprovals": {
+          "count": "u32"
+        },
+        "leavesQuestions": {},
+        "outOfView": {
+          "count": "u32"
+        }
+      }
+    },
+    "SessionHeader": {
+      "fields": {
+        "agent": "text",
+        "agentId": "text",
+        "archiveStops": "bool",
+        "archived": "bool",
+        "bot": "BotItem?",
+        "branch": "text?",
+        "canChooseAgent": "bool",
+        "canChooseDelegation": "bool",
+        "canChoosePlace": "bool",
+        "cannotGoOn": "text?",
+        "cannotRun": "text?",
+        "context": "ContextItem?",
+        "delegation": "DelegationChoice?",
+        "editsStay": "bool",
+        "effort": "text?",
+        "efforts": "[EffortItem]",
+        "id": "text",
+        "isLost": "bool",
+        "latestMain": "text?",
+        "limit": "LimitItem?",
+        "merged": "u32?",
+        "mode": "AgentMode",
+        "model": "text?",
+        "modelName": "text",
+        "models": "[ModelItem]",
+        "modes": "[AgentMode]",
+        "monogram": "text",
+        "offersWatch": "u32?",
+        "operations": "[OperationItem]",
+        "path": "text",
+        "place": "SessionPlace",
+        "project": "text",
+        "projectId": "text",
+        "publish": "PublishItem?",
+        "snoozedUntil": "f64?",
+        "startsAt": "text?",
+        "stops": "[text]",
+        "title": "text",
+        "usage": "UsageItem?",
+        "watch": "WatchItem?",
+        "watchedPull": "u32?",
+        "worktreeNote": "WorktreeNote?"
+      }
+    },
+    "SessionItem": {
+      "fields": {
+        "agent": "text?",
+        "archiveStops": "bool",
+        "archived": "bool",
+        "bot": "BotItem?",
+        "branch": "text?",
+        "canArchive": "bool",
+        "canDelete": "bool",
+        "canMarkUnread": "bool",
+        "canRename": "bool",
+        "canReveal": "bool",
+        "canSnooze": "bool",
+        "changedAt": "f64",
+        "hasFolder": "bool",
+        "id": "text",
+        "meaning": "StateMeaning?",
+        "operation": "OperationMark?",
+        "question": "text?",
+        "snoozedUntil": "f64?",
+        "status": "SessionStatus",
+        "title": "text",
+        "waitingFor": "text?",
+        "workers": "u32"
+      }
+    },
+    "SessionPlace": {
+      "oneOf": {
+        "folder": {},
+        "newWorktree": {},
+        "worktree": {}
+      }
+    },
+    "SessionProgress": {
+      "oneOf": {
+        "agent": {},
+        "preparing": {},
+        "removing": {},
+        "rewinding": {},
+        "stopIsLate": {},
+        "stopping": {},
+        "subagents": {},
+        "workers": {}
+      }
+    },
+    "SessionStatus": {
+      "oneOf": {
+        "asksToResume": {},
+        "awaitsPush": {},
+        "booked": {},
+        "cutOff": {},
+        "done": {},
+        "failed": {},
+        "halfway": {},
+        "idle": {},
+        "needsApproval": {},
+        "pullEnded": {},
+        "returned": {},
+        "rewound": {},
+        "snoozed": {},
+        "stopping": {},
+        "stuck": {},
+        "working": {}
+      }
+    },
+    "SettingsSnapshot": {
+      "fields": {
+        "agents": "[ProgramItem]",
+        "autoPush": "bool",
+        "autoResume": "bool",
+        "clearsWorktrees": "bool",
+        "defaultAgent": "text",
+        "defaultMode": "AgentMode",
+        "defaultModels": "[DefaultModel]",
+        "delegation": "DelegationChoice",
+        "github": "ProgramItem",
+        "keepsAwake": "bool",
+        "notifications": "NotificationSettings",
+        "optionIsMeta": "bool",
+        "sharing": "Sharing?",
+        "workerModels": "[WorkerModel]"
+      }
+    },
+    "SetupKind": {
+      "oneOf": {
+        "install": {},
+        "signIn": {},
+        "update": {}
+      }
+    },
+    "SetupStep": {
+      "fields": {
+        "command": "text",
+        "kind": "SetupKind"
+      }
+    },
+    "Sharing": {
+      "fields": {
+        "on": "bool",
+        "state": "SharingState"
+      }
+    },
+    "SharingState": {
+      "oneOf": {
+        "failed": {},
+        "kept": {},
+        "missing": {},
+        "needsApproval": {},
+        "preparing": {},
+        "ready": {}
+      }
+    },
+    "ShellItem": {
+      "fields": {
+        "id": "text",
+        "meaning": "StateMeaning",
+        "name": "text",
+        "stage": "ShellStage"
+      }
+    },
+    "ShellStage": {
+      "oneOf": {
+        "ended": {
+          "reason": "text"
+        },
+        "goes": {},
+        "stops": {},
+        "stuck": {}
+      }
+    },
+    "SidePanel": {
+      "oneOf": {
+        "changes": {},
+        "errand": {}
+      }
+    },
+    "SidebarPlace": {
+      "oneOf": {
+        "schedules": {},
+        "sessions": {}
+      }
+    },
+    "SidebarSnapshot": {
+      "fields": {
+        "attention": "[text]",
+        "botSaved": "BotSaved?",
+        "botSheet": "BotSheet?",
+        "bots": "[BotEntry]",
+        "botsFolder": "text",
+        "place": "SidebarPlace",
+        "project": "text?",
+        "projects": "[ProjectItem]",
+        "scheduleSheet": "ScheduleSheet?",
+        "scheduleTrouble": "bool",
+        "schedules": "ScheduleList?",
+        "selected": "text?"
+      }
+    },
+    "Sight": {
+      "fields": {
+        "inView": "bool",
+        "isActive": "bool"
+      }
+    },
+    "Snapshot": {
+      "oneOf": {
+        "changes": {
+          "body": "ChangesSnapshot"
+        },
+        "chat": {
+          "body": "ChatSnapshot"
+        },
+        "errands": {
+          "body": "ErrandsSnapshot"
+        },
+        "settings": {
+          "body": "SettingsSnapshot"
+        },
+        "sidebar": {
+          "body": "SidebarSnapshot"
+        },
+        "terminal": {
+          "body": "TerminalSnapshot"
+        }
+      }
+    },
+    "SnoozeUntil": {
+      "oneOf": {
+        "choose": {},
+        "hour": {},
+        "nextWeek": {},
+        "tomorrow": {}
+      }
+    },
+    "StateMeaning": {
+      "oneOf": {
+        "done": {},
+        "failed": {},
+        "other": {},
+        "waits": {},
+        "working": {}
+      }
+    },
+    "Step": {
+      "oneOf": {
+        "commit": {},
+        "commitAndCreatePull": {},
+        "commitAndPush": {},
+        "createPull": {},
+        "fixChecks": {},
+        "push": {},
+        "pushAndCreatePull": {},
+        "resolveConflicts": {}
+      }
+    },
+    "StepItem": {
+      "fields": {
+        "obstacle": "StepObstacle?",
+        "step": "Step"
+      }
+    },
+    "StepObstacle": {
+      "oneOf": {
+        "closed": {},
+        "hasPull": {},
+        "mainBranch": {},
+        "noChanges": {},
+        "noCommits": {},
+        "nothingToPush": {},
+        "nowhere": {},
+        "pushing": {},
+        "queued": {},
+        "unknown": {},
+        "working": {}
+      }
+    },
+    "StopItem": {
+      "oneOf": {
+        "force": {},
+        "stop": {},
+        "stopping": {}
+      }
+    },
+    "TabItem": {
+      "oneOf": {
+        "run": {
+          "run": "RunItem"
+        },
+        "shell": {
+          "shell": "ShellItem"
+        }
+      }
+    },
+    "TerminalSnapshot": {
+      "fields": {
+        "first": "u64",
+        "from": "u64",
+        "hasOperations": "bool",
+        "lines": "[text]",
+        "optionIsMeta": "bool",
+        "project": "text?",
+        "session": "text?",
+        "shellObstacle": "text?",
+        "shown": "text?",
+        "sidebar": "bool",
+        "tabs": "[TabItem]"
+      }
+    },
+    "ToScreen": {
+      "oneOf": {
+        "ask": {
+          "id": "text",
+          "question": "Question"
+        },
+        "callUser": {},
+        "closePanel": {
+          "panel": "SidePanel"
+        },
+        "comeForward": {},
+        "copy": {
+          "text": "text"
+        },
+        "done": {},
+        "draft": {
+          "goesOn": "bool",
+          "heard": "text?",
+          "revision": "text",
+          "session": "text",
+          "writing": "Writing"
+        },
+        "ended": {},
+        "greet": {
+          "key": "text"
+        },
+        "kept": {
+          "revision": "text"
+        },
+        "lost": {},
+        "menus": {
+          "menus": "Menus"
+        },
+        "notify": {
+          "notification": "Notification"
+        },
+        "openLoginItems": {},
+        "openUrl": {
+          "url": "text"
+        },
+        "parted": {},
+        "pong": {},
+        "report": {
+          "report": "Report"
+        },
+        "reveal": {
+          "path": "text"
+        },
+        "shell": {
+          "shell": "text",
+          "what": "FromShell"
+        },
+        "show": {
+          "number": "u64",
+          "snapshots": "[Snapshot]"
+        },
+        "showPanel": {
+          "panel": "SidePanel"
+        },
+        "showSettings": {},
+        "showSidebar": {},
+        "showTerminal": {
+          "shell": "text?"
+        },
+        "standing": {
+          "ids": "[text]"
+        },
+        "stopped": {},
+        "taken": {
+          "app": "i32"
+        },
+        "ticket": {
+          "ticket": "text"
+        },
+        "togglePanel": {
+          "panel": "SidePanel"
+        },
+        "toggleSidebar": {},
+        "toggleTerminal": {},
+        "welcome": {
+          "protocol": "u32",
+          "version": "text",
+          "working": "u64"
+        },
+        "withdraw": {
+          "ids": "[text]"
+        }
+      }
+    },
+    "ToShell": {
+      "oneOf": {
+        "ack": {
+          "number": "u64"
+        },
+        "fit": {
+          "fit": "Fit",
+          "number": "u64"
+        },
+        "input": {
+          "input": "Input"
+        },
+        "unwatch": {},
+        "watch": {}
+      }
+    },
+    "TokenCounts": {
+      "fields": {
+        "cacheRead": "u64",
+        "cacheWritten": "u64",
+        "input": "u64",
+        "output": "u64",
+        "short": "text",
+        "total": "u64"
+      }
+    },
+    "TroubleKind": {
+      "oneOf": {
+        "missing": {},
+        "noAnswer": {},
+        "signedOut": {}
+      }
+    },
+    "Typed": {
+      "text": "UTF-8 in Base64"
+    },
+    "Unfinished": {
+      "fields": {
+        "canUndo": "bool",
+        "text": "text"
+      }
+    },
+    "UsageItem": {
+      "fields": {
+        "at": "f64",
+        "isHigh": "bool",
+        "models": "text?",
+        "used": "f64",
+        "windows": "[UsageWindow]"
+      }
+    },
+    "UsageSpan": {
+      "oneOf": {
+        "fiveHours": {},
+        "week": {}
+      }
+    },
+    "UsageWindow": {
+      "fields": {
+        "isHigh": "bool",
+        "resetsAt": "f64?",
+        "span": "UsageSpan",
+        "used": "f64?"
+      }
+    },
+    "WatchItem": {
+      "fields": {
+        "autoPush": "bool",
+        "canResume": "bool",
+        "canRetry": "bool",
+        "checkedAt": "f64?",
+        "cut": "bool",
+        "givenUp": "[text]",
+        "mark": "WatchMark",
+        "on": "bool",
+        "others": "[RemarkItem]",
+        "pull": "u32",
+        "pushProblem": "text?",
+        "state": "text",
+        "trouble": "GithubTrouble?"
+      }
+    },
+    "WatchMark": {
+      "oneOf": {
+        "awaitsPush": {},
+        "ended": {},
+        "paused": {},
+        "quiet": {},
+        "stuck": {},
+        "working": {}
+      }
+    },
+    "Wish": {
+      "fields": {
+        "agreed": "[text]",
+        "purpose": "Departure"
+      }
+    },
+    "Work": {
+      "fields": {
+        "agents": "u64",
+        "booked": "u64",
+        "hasOthers": "bool",
+        "isUnsaved": "bool",
+        "runs": "[text]",
+        "shells": "[[Running]]",
+        "stays": "[text]",
+        "waiting": "u64"
+      }
+    },
+    "WorkEntry": {
+      "fields": {
+        "detail": "text",
+        "full": "bool",
+        "id": "text",
+        "kind": "WorkKind",
+        "name": "text",
+        "result": "WorkResult?",
+        "status": "WorkStatus"
+      }
+    },
+    "WorkKind": {
+      "oneOf": {
+        "command": {},
+        "edit": {},
+        "memory": {},
+        "other": {},
+        "read": {},
+        "search": {}
+      }
+    },
+    "WorkResult": {
+      "oneOf": {
+        "patch": {
+          "hidden": "u32",
+          "hunks": "[HunkItem]",
+          "omitted": "u32"
+        },
+        "read": {
+          "first": "u32",
+          "last": "u32",
+          "total": "u32"
+        },
+        "text": {
+          "end": "text",
+          "hidden": "u32",
+          "omitted": "u32",
+          "start": "text"
+        }
+      }
+    },
+    "WorkStatus": {
+      "oneOf": {
+        "done": {},
+        "failed": {},
+        "running": {}
+      }
+    },
+    "WorkerModel": {
+      "fields": {
+        "agent": "text",
+        "model": "text?",
+        "models": "[ModelItem]",
+        "name": "text"
+      }
+    },
+    "WorktreeNote": {
+      "oneOf": {
+        "cleared": {
+          "at": "f64"
+        },
+        "told": {
+          "text": "text"
+        }
+      }
+    },
+    "Writing": {
+      "oneOf": {
+        "again": {
+          "mentions": "[BotMention]",
+          "redo": "text",
+          "text": "text"
+        },
+        "answers": {
+          "answers": "[WrittenAnswer]",
+          "errand": "text?",
+          "inquiry": "text"
+        },
+        "comment": {
+          "comment": "WrittenComment?"
+        },
+        "message": {
+          "mentions": "[BotMention]",
+          "text": "text"
+        }
+      }
+    },
+    "WrittenAnswer": {
+      "fields": {
+        "choices": "[u32]",
+        "own": "text",
+        "usesOwn": "bool"
+      }
+    },
+    "WrittenComment": {
+      "fields": {
+        "first": "u32",
+        "id": "text?",
+        "last": "u32",
+        "path": "text",
+        "side": "LineSide",
+        "text": "text"
+      }
+    }
+  }
+}

@@ -17,3 +17,5 @@ pub mod message;
 pub mod picture;
 pub mod place;
 pub mod reach;
+#[cfg(test)]
+mod samples;

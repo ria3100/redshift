@@ -21,8 +21,13 @@ const FLAGS: [&str; 6] = [
 ];
 
 /// Builds the program of `test` with the files of the app that it tries.
+fn build(name: &str, source: &str, test: &str) -> PathBuf {
+    build_all(name, &[Path::new(source)], test)
+}
+
+/// `sources` are in the folder of the screens, unless their paths are whole.
 #[expect(clippy::unwrap_used, reason = "only tests build it")]
-fn build(name: &str, sources: &str, test: &str) -> PathBuf {
+fn build_all(name: &str, sources: &[&Path], test: &str) -> PathBuf {
     let crate_folder = Path::new(env!("CARGO_MANIFEST_DIR"));
     let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     // As the build script does: a nix shell sets these to an SDK that Xcode's compiler cannot use.
@@ -33,7 +38,11 @@ fn build(name: &str, sources: &str, test: &str) -> PathBuf {
         .args(FLAGS)
         .arg("-o")
         .arg(&program)
-        .arg(crate_folder.join("swift/UI/Sources").join(sources))
+        .args(
+            sources
+                .iter()
+                .map(|source| crate_folder.join("swift/UI").join(source)),
+        )
         .arg(crate_folder.join("tests/swift").join(test))
         .status()
         .unwrap();
@@ -45,7 +54,7 @@ fn build(name: &str, sources: &str, test: &str) -> PathBuf {
 fn a_menu_marks_what_holds_when_a_choice_does_not_come_about() {
     let program = build(
         "answerable-picker",
-        "AnswerablePicker.swift",
+        "Sources/AnswerablePicker.swift",
         "AnswerablePickerTest.swift",
     );
     let output = Command::new(&program).output().unwrap();
@@ -58,7 +67,7 @@ fn read_blocks(what: &str, texts: &[&str]) -> Vec<Vec<String>> {
     static PROGRAM: LazyLock<PathBuf> = LazyLock::new(|| {
         build(
             "markdown-blocks",
-            "MarkdownBlocks.swift",
+            "Sources/MarkdownBlocks.swift",
             "MarkdownBlocksTest.swift",
         )
     });
@@ -86,7 +95,7 @@ fn only_links_that_can_be_opened_are_links() {
 fn a_text_is_told_before_composing_ends() {
     let program = build(
         "message-text-view",
-        "MessageTextView.swift",
+        "Sources/MessageTextView.swift",
         "MessageTextViewTest.swift",
     );
     let output = Command::new(&program).output().unwrap();
@@ -98,7 +107,7 @@ fn a_text_is_told_before_composing_ends() {
 fn a_part_of_a_text_tells_its_height() {
     let program = build(
         "message-height",
-        "MessageHeight.swift",
+        "Sources/MessageHeight.swift",
         "MessageHeightTest.swift",
     );
     let output = Command::new(&program).output().unwrap();
@@ -173,4 +182,21 @@ fn the_host_reads_markdown_as_the_screen_does() {
         let host = trimmed(redshift_core::find::blocks(text));
         assert_eq!(host, trimmed(screen.clone()), "{text:?}");
     }
+}
+
+/// The samples are what Rust reads and writes.
+#[test]
+fn swift_reads_and_writes_the_types_as_rust_does() {
+    let types = redshift_protocol::contract::declared().into_iter();
+    let lines = types.map(|one| format!("    \"{0}\": {0}.self,\n", one.name));
+    let list = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ContractTypes.swift");
+    let text = lines.collect::<String>();
+    let text = format!("nonisolated var types: [String: any Codable.Type] {{ [\n{text}] }}\n");
+    std::fs::write(&list, text).unwrap();
+    let sources = [Path::new("Generated/Contract.swift"), &list];
+    let program = build_all("contract", &sources, "ContractTest.swift");
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/samples.json");
+    let output = Command::new(&program).arg(samples).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
 }

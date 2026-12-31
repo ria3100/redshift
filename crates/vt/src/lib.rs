@@ -17,7 +17,7 @@ use std::ptr::{NonNull, null, null_mut};
 
 pub use input::{
     Edit, Key, KeyAction, KeyEvent, Keyboard, Modifiers, Mouse, MouseAction, MouseButton,
-    MouseEvent, OptionKey, Wheel, typed,
+    MouseEvent, OptionKey, Wheel, declared, typed,
 };
 pub use line::{Line, Span};
 use selection::Gesture;

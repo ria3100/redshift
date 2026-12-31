@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use redshift_os::local::UnixStream;
 use redshift_os::wait::Reading;
+pub use redshift_shape::Readable;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::envelope::{Lane, Opened, Reader, Sealed};
 
@@ -212,7 +212,7 @@ impl<S: Serialize + Sent + 'static> Link<S> {
     /// # Errors
     ///
     /// There is no room for another thread or file.
-    pub fn new<R: DeserializeOwned + Sent>(
+    pub fn new<R: Readable + Sent>(
         stream: &UnixStream,
         (sent, read): (usize, usize),
         trusts: impl Fn(&UnixStream) -> bool + Send + 'static,
@@ -237,7 +237,7 @@ impl<S: Serialize + Sent + 'static> Link<S> {
         Builder::new().name("link-in".into()).spawn(move || {
             let mut from = BufReader::new(Reading(from));
             let mut reader = Reader::new(read);
-            while let Ok(opened) = reader.next::<R>(&mut from)
+            while let Ok(opened) = reader.next(&mut from, R::read)
                 && trusts(&from.get_ref().0)
             {
                 hear(match opened {
@@ -313,9 +313,24 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(10);
 
     /// Its first letter says how it goes.
-    impl Sent for String {
+    #[derive(Debug, Clone, PartialEq, Serialize)]
+    struct Said(String);
+
+    impl From<&str> for Said {
+        fn from(text: &str) -> Self {
+            Self(text.into())
+        }
+    }
+
+    impl Readable for Said {
+        fn read(bytes: &[u8]) -> serde_json::Result<Self> {
+            serde_json::from_slice(bytes).map(Self)
+        }
+    }
+
+    impl Sent for Said {
         fn way(&self) -> Way {
-            match self.as_bytes().first() {
+            match self.0.as_bytes().first() {
                 Some(b'!') => Way::First,
                 Some(b'|') => Way::Beside,
                 Some(b'.') => Way::Last,
@@ -324,15 +339,15 @@ mod tests {
         }
 
         fn opens(&self) -> bool {
-            self == "open"
+            self.0 == "open"
         }
     }
 
     /// What the link would send, piece by piece, if all of it waited.
-    fn order(all: &[String]) -> Vec<String> {
+    fn order(all: &[Said]) -> Vec<String> {
         let (to, from) = channel();
         for text in all {
-            let make: Make<String> = Box::new({
+            let make: Make<Said> = Box::new({
                 let text = text.clone();
                 move || text
             });
@@ -346,8 +361,8 @@ mod tests {
         while waiting.wait() {
             let mut piece = Vec::new();
             assert!(waiting.send_piece(&mut piece).unwrap());
-            order.push(match reader.next::<String>(&mut &piece[..]).unwrap() {
-                Opened::Whole(text) => text.chars().take(2).collect(),
+            order.push(match reader.next(&mut &piece[..], Said::read).unwrap() {
+                Opened::Whole(Said(text)) => text.chars().take(2).collect(),
                 Opened::Part(lane) => format!("{lane:?}"),
                 Opened::Unreadable => panic!(),
             });
@@ -355,8 +370,8 @@ mod tests {
         order
     }
 
-    fn large(name: &str, pieces: usize) -> String {
-        format!("{name}{}", "x".repeat((pieces - 1) * PIECE))
+    fn large(name: &str, pieces: usize) -> Said {
+        Said(format!("{name}{}", "x".repeat((pieces - 1) * PIECE)))
     }
 
     #[test]
@@ -379,10 +394,7 @@ mod tests {
         assert_eq!(order(&all), expected);
     }
 
-    fn link(
-        stream: &UnixStream,
-        limits: (usize, usize),
-    ) -> (Link<String>, Receiver<Heard<String>>) {
+    fn link(stream: &UnixStream, limits: (usize, usize)) -> (Link<Said>, Receiver<Heard<Said>>) {
         let (hear, heard) = channel();
         let link = Link::new(stream, limits, |_| true, move |what| drop(hear.send(what))).unwrap();
         (link, heard)
@@ -399,11 +411,11 @@ mod tests {
         });
         // More than the socket holds.
         for number in 1..200 {
-            here.send(format!("{number}{}", " ".repeat(10_000)));
+            here.send(Said(format!("{number}{}", " ".repeat(10_000))));
         }
         drop(here);
         for number in 0..200 {
-            let Heard::Message(text) = heard.recv_timeout(PATIENCE).unwrap() else {
+            let Heard::Message(Said(text)) = heard.recv_timeout(PATIENCE).unwrap() else {
                 panic!("{number}");
             };
             assert_eq!(text.trim_end(), number.to_string());
@@ -426,7 +438,7 @@ mod tests {
                         let (here, _heard) = link(&one, LIMITS);
                         here.send("last".into());
                         drop(here);
-                        let last = Heard::Message("last".to_owned());
+                        let last = Heard::Message("last".into());
                         assert_eq!(heard.recv_timeout(PATIENCE), Ok(last));
                         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
                     }
@@ -473,7 +485,7 @@ mod tests {
         drop(here);
         outlet.send("4".into());
         for text in ["1", "2", "3"] {
-            let expected = Heard::Message(text.to_owned());
+            let expected = Heard::Message(text.into());
             assert_eq!(heard.recv_timeout(PATIENCE), Ok(expected));
         }
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
@@ -484,10 +496,10 @@ mod tests {
         let (one, other) = UnixStream::pair().unwrap();
         let (here, own) = link(&one, (16, 16));
         let (_there, heard) = link(&other, LIMITS);
-        here.send("x".repeat(100));
+        here.send(Said("x".repeat(100)));
         here.send("next".into());
         assert_eq!(own.recv_timeout(PATIENCE), Ok(Heard::Unsent));
-        let next = Heard::Message("next".to_owned());
+        let next = Heard::Message("next".into());
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(next));
         let mut raw = &other;
         raw.write_all(&[0, 0, 0, 1, b'{', 0, 0]).unwrap();

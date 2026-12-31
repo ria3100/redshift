@@ -8,6 +8,7 @@ publish.workspace = true
 links = "ghostty-vt"
 
 [dependencies]
+redshift-shape.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

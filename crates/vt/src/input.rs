@@ -40,6 +40,34 @@ macro_rules! keys {
 
         #[cfg(test)]
         const KEYS: &[Key] = &[$(Key::$name,)+];
+
+        redshift_shape::describe! {
+            structs {
+                KeyEvent {
+                    key: Key,
+                    action: KeyAction,
+                    modifiers: Modifiers,
+                    text: String,
+                    alone: Option<char>,
+                    option: OptionKey,
+                }
+                Modifiers { shift: bool, control: bool, option: bool, command: bool, caps_lock: bool }
+                MouseEvent {
+                    action: MouseAction,
+                    button: Option<MouseButton>,
+                    modifiers: Modifiers,
+                    at: (f32, f32),
+                }
+            }
+            names {
+                Key { $($name,)+ }
+                KeyAction { Press, Repeat, Release }
+                OptionKey { Types, IsMeta }
+                Edit { WordLeft, WordRight, LineStart, LineEnd, DeleteToLineStart }
+                MouseAction { Press, Release, Move }
+                MouseButton { Left, Right, Middle, WheelUp, WheelDown }
+            }
+        }
     };
 }
 

@@ -10,7 +10,6 @@
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 /// Bytes of what a screen sends, with a pasted image.
 pub const FROM_SCREEN: usize = 32 << 20;
@@ -134,12 +133,16 @@ impl Reader {
         self.takes_large = true;
     }
 
-    /// Waits for the next piece.
+    /// Waits for the next piece. `read` gets a whole envelope.
     ///
     /// # Errors
     ///
     /// Nothing more comes, or something that the other side never sends. The rest cannot be read then.
-    pub(crate) fn next<T: DeserializeOwned>(&mut self, from: &mut impl Read) -> Result<Opened<T>> {
+    pub(crate) fn next<T>(
+        &mut self,
+        from: &mut impl Read,
+        read: impl Fn(&[u8]) -> serde_json::Result<T>,
+    ) -> Result<Opened<T>> {
         let mut head = [0; HEAD];
         from.read_exact(&mut head)?;
         let [lane, flags, high, low] = head;
@@ -173,7 +176,7 @@ impl Reader {
             return Ok(Opened::Part(lane));
         }
         let bytes = std::mem::take(begun);
-        Ok(match serde_json::from_slice(&bytes) {
+        Ok(match read(&bytes) {
             Ok(value) => Opened::Whole(value),
             Err(error) => {
                 let (kind, column) = (error.classify(), error.column());
@@ -227,7 +230,7 @@ mod tests {
         let mut from = bytes;
         let mut all = Vec::new();
         loop {
-            match reader.next(&mut from) {
+            match reader.next(&mut from, |bytes| serde_json::from_slice(bytes)) {
                 Ok(opened) => all.push(opened),
                 Err(error) => return (all, error.kind()),
             }

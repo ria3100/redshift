@@ -54,7 +54,8 @@ finish() {
 # What each crate may rely on; one that is not here is an error.
 may_rely_on() {
     case "$1" in
-    os | shape | vt) echo "" ;;
+    os | shape) echo "" ;;
+    vt) echo "shape" ;;
     core | git | i18n) echo "os" ;;
     agent) echo "core" ;;
     protocol) echo "core os shape vt" ;;

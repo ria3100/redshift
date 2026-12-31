@@ -32,6 +32,7 @@ fn swift(kind: &Kind) -> String {
         Kind::Number(other) => panic!("{other} has no type in Swift yet"),
         Kind::List(inner) => format!("[{}]", swift(inner)),
         Kind::Optional(inner) => format!("{}?", swift(inner)),
+        Kind::Array(..) => panic!("arrays have no type in Swift yet"),
         Kind::Named(name) => (*name).into(),
     }
 }
@@ -143,6 +144,7 @@ fn source(types: &[Declared]) -> String {
     let types = types.iter().map(|Declared { name, body }| match body {
         Body::Struct(fields) => format!("\n{}", swift_struct(name, fields)),
         Body::Choice(variants) => format!("\n{}", swift_enum(name, variants)),
+        Body::Names(_) | Body::Written(_) => panic!("{name} has no type in Swift yet"),
     });
     [HEADER.to_owned()].into_iter().chain(types).collect()
 }

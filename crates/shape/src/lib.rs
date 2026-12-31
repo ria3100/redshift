@@ -5,11 +5,14 @@
 //! What the types of the protocol look like. [`contract!`] declares types and also tells of them as
 //! values, from which `protocol.json` and the types of a screen in another language are made.
 //!
-//! Every type is written alike: a struct as its fields, and a choice as `{"type": "variant", …}`.
+//! Every type is written alike: a struct as its fields, a choice as `{"type": "variant", …}`, and
+//! one between mere names as the name.
 
 mod json;
+mod read;
 
 pub use json::{description, missing};
+pub use read::{Readable, type_of};
 
 /// How a value is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +24,8 @@ pub enum Kind {
     List(Box<Kind>),
     /// May be left out, or be null.
     Optional(Box<Kind>),
+    /// Always as many of them.
+    Array(Box<Kind>, usize),
     /// One of [`Declared`].
     Named(&'static str),
 }
@@ -43,6 +48,9 @@ pub struct Variant {
 pub enum Body {
     Struct(Vec<Field>),
     Choice(Vec<Variant>),
+    Names(Vec<String>),
+    /// Text of its own kind, as the words say.
+    Written(&'static str),
 }
 
 /// A type, in the order it was declared.
@@ -66,10 +74,17 @@ macro_rules! kinds {
 
 kinds!(
     String => Kind::Text,
+    // One character.
+    char => Kind::Text,
     bool => Kind::Bool,
+    u8 => Kind::Number("u8"),
+    u16 => Kind::Number("u16"),
     u32 => Kind::Number("u32"),
     u64 => Kind::Number("u64"),
+    usize => Kind::Number("u64"),
+    i32 => Kind::Number("i32"),
     i64 => Kind::Number("i64"),
+    f32 => Kind::Number("f32"),
     f64 => Kind::Number("f64"),
 );
 
@@ -82,6 +97,24 @@ impl<T: Shape> Shape for Vec<T> {
 impl<T: Shape> Shape for Option<T> {
     fn kind() -> Kind {
         Kind::Optional(Box::new(T::kind()))
+    }
+}
+
+impl<T: Shape> Shape for Box<T> {
+    fn kind() -> Kind {
+        T::kind()
+    }
+}
+
+impl<T: Shape, const N: usize> Shape for [T; N] {
+    fn kind() -> Kind {
+        Kind::Array(Box::new(T::kind()), N)
+    }
+}
+
+impl<T: Shape> Shape for (T, T) {
+    fn kind() -> Kind {
+        Kind::Array(Box::new(T::kind()), 2)
     }
 }
 
@@ -105,14 +138,23 @@ pub fn camel(name: &str) -> String {
     out
 }
 
-/// Declares types and the function `declared`, which tells of them.
+/// Declares types and the function `declared`, which tells of them. Each part may be left out:
+///
+/// - `structs` and `enums` are what they say.
+/// - `messages` are enums that are read with [`Readable`] only. One can have a type as its parameter; the
+///   description has what is given for it.
+/// - `names` are enums without fields.
+///
+/// In tests there is also `written_back`, which reads a type by its name and writes it again.
 #[macro_export]
 macro_rules! contract {
     (
-        structs { $( $(#[$smeta:meta])* struct $name:ident { $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)? } )* }
-        enums { $( $(#[$emeta:meta])* enum $ename:ident { $( $(#[$vmeta:meta])* $variant:ident $( { $( $(#[$wmeta:meta])* $vfield:ident : $vty:ty ),* $(,)? } )? ),* $(,)? } )* }
+        $(structs { $( $(#[$smeta:meta])* struct $name:ident { $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)? } )* })?
+        $(enums { $( $(#[$emeta:meta])* enum $ename:ident { $( $(#[$vmeta:meta])* $variant:ident $( { $( $(#[$wmeta:meta])* $vfield:ident : $vty:ty ),* $(,)? } )? ),* $(,)? } )* })?
+        $(messages { $( $(#[$gmeta:meta])* enum $gname:ident $(< $of:ident = $given:ty >)? { $( $(#[$hmeta:meta])* $message:ident $( { $( $(#[$imeta:meta])* $mfield:ident : $mty:ty ),* $(,)? } )? ),* $(,)? } )* })?
+        $(names { $( $(#[$nmeta:meta])* enum $nname:ident { $( $(#[$mmeta:meta])* $mere:ident ),* $(,)? } )* })?
     ) => {
-        $(
+        $($(
             #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
             $(#[$smeta])*
@@ -121,8 +163,8 @@ macro_rules! contract {
             impl $crate::Shape for $name {
                 fn kind() -> $crate::Kind { $crate::Kind::Named(stringify!($name)) }
             }
-        )*
-        $(
+        )*)?
+        $($(
             #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
             #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
             $(#[$emeta])*
@@ -131,23 +173,108 @@ macro_rules! contract {
             impl $crate::Shape for $ename {
                 fn kind() -> $crate::Kind { $crate::Kind::Named(stringify!($ename)) }
             }
-        )*
+        )*)?
+        $($(
+            #[derive(Debug, Clone, PartialEq, serde::Serialize)]
+            #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+            $(#[$gmeta])*
+            pub enum $gname $(<$of = $given>)? { $( $(#[$hmeta])* $message $( { $( $(#[$imeta])* $mfield: $mty ),* } )?, )* }
+
+            impl $(<$of>)? $crate::Shape for $gname $(<$of>)? {
+                fn kind() -> $crate::Kind { $crate::Kind::Named(stringify!($gname)) }
+            }
+
+            $crate::readable! { $gname [$($of)?] { $( $message { $( $( $mfield: $mty, )* )? } )* } }
+        )*)?
+        $($(
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            $(#[$nmeta])*
+            pub enum $nname { $( $(#[$mmeta])* $mere, )* }
+
+            impl $crate::Shape for $nname {
+                fn kind() -> $crate::Kind { $crate::Kind::Named(stringify!($nname)) }
+            }
+        )*)?
 
         /// The types that are declared here.
         #[must_use]
         pub fn declared() -> Vec<$crate::Declared> {
             vec![
-                $( $crate::Declared {
+                $($( $crate::Declared {
                     name: stringify!($name),
                     body: $crate::Body::Struct(vec![ $( $crate::field::<$ty>(stringify!($field)) ),* ]),
-                }, )*
-                $( $crate::Declared {
+                }, )*)?
+                $($( $crate::Declared {
                     name: stringify!($ename),
                     body: $crate::Body::Choice(vec![ $( $crate::Variant {
                         name: $crate::camel(stringify!($variant)),
                         fields: vec![ $( $( $crate::field::<$vty>(stringify!($vfield)) ),* )? ],
                     } ),* ]),
-                }, )*
+                }, )*)?
+                $($( {
+                    $( type $of = $given; )?
+                    $crate::Declared {
+                        name: stringify!($gname),
+                        body: $crate::Body::Choice(vec![ $( $crate::Variant {
+                            name: $crate::camel(stringify!($message)),
+                            fields: vec![ $( $( $crate::field::<$mty>(stringify!($mfield)) ),* )? ],
+                        } ),* ]),
+                    }
+                }, )*)?
+                $($( $crate::Declared {
+                    name: stringify!($nname),
+                    body: $crate::Body::Names(vec![ $( $crate::camel(stringify!($mere)) ),* ]),
+                }, )*)?
+            ]
+        }
+
+        #[cfg(test)]
+        pub(crate) fn written_back(name: &str, json: &str) -> Option<serde_json::Result<String>> {
+            $($( if name == stringify!($name) {
+                return Some(serde_json::from_str::<$name>(json).and_then(|it| serde_json::to_string(&it)));
+            } )*)?
+            $($( if name == stringify!($ename) {
+                return Some(serde_json::from_str::<$ename>(json).and_then(|it| serde_json::to_string(&it)));
+            } )*)?
+            $($( if name == stringify!($gname) {
+                let read = <$gname as $crate::Readable>::read(json.as_bytes());
+                return Some(read.and_then(|it| serde_json::to_string(&it)));
+            } )*)?
+            $($( if name == stringify!($nname) {
+                return Some(serde_json::from_str::<$nname>(json).and_then(|it| serde_json::to_string(&it)));
+            } )*)?
+            None
+        }
+    };
+}
+
+/// For types that are declared elsewhere: how they are written, which has to be as serde does it.
+#[macro_export]
+macro_rules! describe {
+    (
+        $(structs { $( $name:ident { $( $field:ident : $ty:ty ),* $(,)? } )* })?
+        $(names { $( $nname:ident { $( $mere:ident ),* $(,)? } )* })?
+    ) => {
+        $($( impl $crate::Shape for $name {
+            fn kind() -> $crate::Kind { $crate::Kind::Named(stringify!($name)) }
+        } )*)?
+        $($( impl $crate::Shape for $nname {
+            fn kind() -> $crate::Kind { $crate::Kind::Named(stringify!($nname)) }
+        } )*)?
+
+        /// How the types that a screen sends are written.
+        #[must_use]
+        pub fn declared() -> Vec<$crate::Declared> {
+            vec![
+                $($( $crate::Declared {
+                    name: stringify!($name),
+                    body: $crate::Body::Struct(vec![ $( $crate::field::<$ty>(stringify!($field)) ),* ]),
+                }, )*)?
+                $($( $crate::Declared {
+                    name: stringify!($nname),
+                    body: $crate::Body::Names(vec![ $( $crate::camel(stringify!($mere)) ),* ]),
+                }, )*)?
             ]
         }
     };

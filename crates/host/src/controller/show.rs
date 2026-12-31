@@ -709,6 +709,7 @@ mod tests {
     use super::super::{Activity, STATE};
     use super::*;
     use redshift_protocol::contract::{Action, Decision, Interruption};
+    use redshift_protocol::link::Readable as _;
     use redshift_protocol::message::{Part, Question, Shown};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -1305,7 +1306,7 @@ mod tests {
         let mut parts = Vec::new();
         for what in on(|state| take(state, AT)) {
             let json = serde_json::to_string(&what).unwrap();
-            let read: ToScreen<Shown> = serde_json::from_str(&json).unwrap();
+            let read = ToScreen::<Shown>::read(json.as_bytes()).unwrap();
             let (
                 ToScreen::Show { snapshots, .. },
                 ToScreen::Show {

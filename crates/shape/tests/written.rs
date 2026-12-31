@@ -57,6 +57,8 @@ fn the_description_does_not_depend_on_the_order() {
         match &mut one.body {
             Body::Struct(fields) => fields.reverse(),
             Body::Choice(variants) => variants.reverse(),
+            Body::Names(names) => names.reverse(),
+            Body::Written(_) => {}
         }
     }
     assert_eq!(description(1, &types), first);

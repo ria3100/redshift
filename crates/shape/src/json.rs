@@ -37,6 +37,14 @@ pub fn description(protocol: u32, types: &[Declared]) -> String {
                     lines.join(",\n")
                 );
             }
+            Body::Names(names) => {
+                let names: BTreeSet<_> = names.iter().map(|name| format!("\"{name}\"")).collect();
+                let names: Vec<_> = names.into_iter().collect();
+                let _ = write!(out, "\n      \"names\": [{}]\n    }}", names.join(", "));
+            }
+            Body::Written(how) => {
+                let _ = write!(out, "\n      \"text\": \"{how}\"\n    }}");
+            }
         }
     }
     out += "\n  }\n}\n";
@@ -65,6 +73,7 @@ fn word(kind: &Kind) -> String {
         Kind::Bool => "bool".to_owned(),
         Kind::List(inner) => format!("[{}]", word(inner)),
         Kind::Optional(inner) => format!("{}?", word(inner)),
+        Kind::Array(inner, count) => format!("[{}; {count}]", word(inner)),
         Kind::Number(name) | Kind::Named(name) => (*name).to_owned(),
     }
 }
@@ -77,7 +86,7 @@ pub fn missing(types: &[Declared]) -> Vec<String> {
             Kind::Named(name) => {
                 all.insert(name);
             }
-            Kind::List(inner) | Kind::Optional(inner) => named(inner, all),
+            Kind::List(inner) | Kind::Optional(inner) | Kind::Array(inner, _) => named(inner, all),
             Kind::Text | Kind::Bool | Kind::Number(_) => {}
         }
     }
@@ -96,6 +105,7 @@ pub fn missing(types: &[Declared]) -> Vec<String> {
                 .iter()
                 .flat_map(|variant| &variant.fields)
                 .for_each(|field| named(&field.kind, &mut used)),
+            Body::Names(_) | Body::Written(_) => {}
         }
     }
     out.extend(
