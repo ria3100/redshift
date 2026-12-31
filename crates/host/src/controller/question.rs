@@ -39,6 +39,9 @@ pub(super) enum About {
     Snooze {
         session: String,
     },
+    Rename {
+        session: String,
+    },
     RemoveProject {
         project: String,
         going: Going,
@@ -212,6 +215,19 @@ impl State {
                     suggested,
                 })?
             }
+            About::Rename { session } => {
+                let entry = self.workspace.session(session)?;
+                if !entry.can_be_renamed() || self.is_removing(session) {
+                    return None;
+                }
+                Question::Text {
+                    title: tr!("rename-title"),
+                    message: tr!("rename-note"),
+                    label: tr!("rename-field"),
+                    text: entry.name().to_owned(),
+                    button: tr!("rename-button"),
+                }
+            }
             About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
@@ -227,7 +243,10 @@ impl State {
                 let stops = self.about_stopping([&**session].into_iter());
                 let parts: Vec<_> = [losses].into_iter().chain(stops).collect();
                 Question::Confirm {
-                    title: tr!("dialog-delete-session-title", title = entry.title.clone()),
+                    title: tr!(
+                        "dialog-delete-session-title",
+                        title = entry.name().to_owned()
+                    ),
                     message: parts.join("\n\n"),
                     button: tr!("dialog-delete-button"),
                 }
@@ -403,6 +422,16 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         }
         (About::Snooze { session }, Answer::Time(until)) => {
             with(|state| state.snooze(&session, until));
+        }
+        (About::Rename { session }, Answer::Text(name)) => {
+            // An automatic name that the user left as it was is not theirs.
+            let is_same = matches!(asked, Question::Text { text, .. } if *text == name);
+            with(|state| {
+                let session = state.workspace.session_mut(&session);
+                if let Some(session) = session.filter(|_| !is_same) {
+                    session.rename(&visible(&name));
+                }
+            });
         }
         (About::AddProject, Answer::Paths(paths)) => {
             if let Some(folder) = paths.first() {
@@ -896,6 +925,53 @@ mod tests {
         drop_session("c");
         answered(AT, &id, Answer::Time(now() + 600));
         assert!(!has_session("c"));
+    }
+
+    #[test]
+    fn a_session_gets_the_name_that_the_user_gives_it() {
+        let _app = App::new();
+        let ask = || {
+            let session = "b".into();
+            perform(AT, Action::AskToRename { session });
+            let (id, question) = asked();
+            let Question::Text { text, .. } = question else {
+                panic!("a text");
+            };
+            (id, text)
+        };
+        let answer = |id: &str, name: &str| answered(AT, id, Answer::Text(name.into()));
+        let given = || on(|state| state.workspace.session("b").unwrap().given_name.clone());
+        let automatic = on(|state| state.workspace.session("b").unwrap().title.clone());
+
+        let (id, text) = ask();
+        assert_eq!(text, automatic);
+        answer(&id, &text);
+        assert_eq!(given(), None, "left as it was");
+
+        answer(&ask().0, "Login\u{202e} page");
+        let name = on(|state| state.workspace.session("b").unwrap().name().to_owned());
+        assert_eq!(name, visible("Login\u{202e} page"));
+        let (id, text) = ask();
+        assert_eq!(text, name);
+        answered(AT, &id, Answer::Cancelled);
+        assert_eq!(given(), Some(name));
+
+        answer(&ask().0, " ");
+        assert_eq!(given(), None);
+
+        let (id, _) = ask();
+        drop_session("b");
+        answer(&id, "Late");
+        assert!(!has_session("b"));
+    }
+
+    #[test]
+    fn a_session_that_nothing_was_said_in_is_not_renamed() {
+        let _app = App::new();
+        on(|state| state.workspace.session_mut("b").unwrap().title.clear());
+        let session = "b".into();
+        perform(AT, Action::AskToRename { session });
+        assert!(is_quiet());
     }
 
     #[test]

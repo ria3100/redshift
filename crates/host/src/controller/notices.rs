@@ -143,7 +143,7 @@ impl State {
         let (title, project) = match notice {
             Notice::Session(id, _) => {
                 let session = self.workspace.session(id)?;
-                let title = visible(&session.title).into_owned();
+                let title = visible(session.name()).into_owned();
                 let title = if title.is_empty() {
                     tr!("sidebar-untitled")
                 } else {

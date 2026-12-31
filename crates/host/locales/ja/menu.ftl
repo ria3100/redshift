@@ -27,6 +27,7 @@ menu-session = セッション
 menu-next-waiting = 次の対応待ちセッション
 menu-previous-session = 前のセッション
 menu-next-session = 次のセッション
+menu-rename-session = 名前を変更…
 menu-stop = 停止
 menu-resume-queue = 保留中の指示を再開
 menu-delete-session = セッションを削除…

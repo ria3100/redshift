@@ -495,6 +495,11 @@ define_class!(
             on_selected(|session| Action::DeleteSession { session });
         }
 
+        #[unsafe(method(renameSession:))]
+        fn rename_session(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::AskToRename { session });
+        }
+
         #[unsafe(method(copyFolder:))]
         fn copy_folder(&self, _sender: Option<&AnyObject>) {
             on_selected(|session| Action::CopyFolder { session });
@@ -669,6 +674,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
             tr!("attention-archive")
         }));
         selected.is_archived || selected.can_archive
+    } else if action == Some(sel!(renameSession:)) {
+        selected.can_rename
     } else if action == Some(sel!(copyFolder:)) {
         selected.has_folder
     } else if action == Some(sel!(revealSession:)) {

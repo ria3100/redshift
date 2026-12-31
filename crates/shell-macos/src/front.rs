@@ -11,8 +11,7 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly as _};
 use objc2_app_kit::{
     NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions, NSModalResponseOK,
-    NSOpenPanel, NSRequestUserAttentionType, NSRunningApplication, NSTextInputClient as _,
-    NSTextView, NSWindow, NSWorkspace,
+    NSOpenPanel, NSRequestUserAttentionType, NSRunningApplication, NSWindow, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop, NSString, NSURL,
@@ -21,7 +20,7 @@ use redshift_host::message::{Answer, Choice, FromScreen, Question};
 use redshift_host::{profile, serve, tr};
 use redshift_os::after;
 
-use crate::cocoa::{ask_time, choose, confirm, tell, watch_keys};
+use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
 use crate::link::{Agents, Other, Trouble};
 use crate::{app, link};
 
@@ -154,13 +153,7 @@ fn is_busy(mtm: MainThreadMarker) -> bool {
             .iter()
             .any(|window| window.attachedSheet().is_some())
     };
-    let is_composing = || {
-        windows.iter().any(|window| {
-            let responder = window.firstResponder();
-            let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
-            text.is_some_and(|text| text.hasMarkedText())
-        })
-    };
+    let is_composing = || windows.iter().any(|window| is_composing(&window));
     // SAFETY: A constant of Foundation.
     let usual = unsafe { NSDefaultRunLoopMode };
     NSRunLoop::currentRunLoop().currentMode().as_deref() != Some(usual)
@@ -266,6 +259,14 @@ fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
         } => {
             ask_time(mtm, title, button, *first, *suggested).map_or(Answer::Cancelled, Answer::Time)
         }
+        Question::Text {
+            title,
+            message,
+            label,
+            text,
+            button,
+        } => ask_text(mtm, title, message, label, text, button)
+            .map_or(Answer::Cancelled, Answer::Text),
         Question::Files => {
             let panel = NSOpenPanel::openPanel(mtm);
             panel.setCanChooseDirectories(true);

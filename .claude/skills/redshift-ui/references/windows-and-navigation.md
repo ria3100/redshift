@@ -67,6 +67,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   ⌘J goes through it in its order.
 - ⇧⌘[ and ⇧⌘] go to the previous and the next session that the list of projects shows, from top to bottom and round again
   (`Workspace::beside`), past what is folded. Needs Attention does not count, as its sessions are in their projects too.
+- **Rename…** in the same menus asks for a name in a dialog, with the present one selected. The given name stands
+  everywhere before the automatic one, which goes on by itself and comes back when the field is left empty
+  (`Session::name`). It is off until something was sent. The branch and the folder keep their names.
 - A session's menu, and the Session menu, copy the path of its folder and show it in the Finder. Both are off while its
   worktree is not made yet or was deleted (`Workspace::folder_to_show`); on another Mac only the path can be copied.
 - **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:

@@ -172,8 +172,11 @@ pub enum Worker {
 pub struct Session {
     pub id: String,
     pub project: String,
-    /// Empty until the first message.
+    /// The automatic name. Empty until the first message.
     pub title: String,
+    /// What the user calls it instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given_name: Option<String>,
     pub agent: AgentId,
     /// One of the user's own bots, by its folder.
     pub bot: Option<String>,
@@ -371,6 +374,7 @@ impl Session {
             id: new_id(),
             project: project.to_owned(),
             title: String::new(),
+            given_name: None,
             agent: agent.clone(),
             bot: None,
             project_bot: None,
@@ -407,6 +411,22 @@ impl Session {
             operation_failed: false,
             schedule: None,
         }
+    }
+
+    /// What it is called everywhere. Empty until the first message.
+    pub fn name(&self) -> &str {
+        self.given_name.as_deref().unwrap_or(&self.title)
+    }
+
+    /// Not before it has an automatic name to go back to.
+    pub fn can_be_renamed(&self) -> bool {
+        !self.title.is_empty()
+    }
+
+    /// Without text in `name` it has its automatic name again.
+    pub fn rename(&mut self, name: &str) {
+        let words: Vec<_> = name.split_whitespace().collect();
+        self.given_name = Some(title_of(&words.join(" "))).filter(|name| !name.is_empty());
     }
 
     pub fn status(&self, activity: Activity) -> Status {
@@ -858,6 +878,25 @@ mod tests {
         let long = title_of(&"あ".repeat(100));
         assert_eq!(long.chars().count(), TITLE_LENGTH);
         assert!(long.ends_with('…'), "says it was cut");
+    }
+
+    #[test]
+    fn a_given_name_stands_before_the_automatic_one() {
+        let (mut workspace, project) = workspace();
+        let id = used_session(&mut workspace, &project, "Fix the bug");
+        let session = workspace.session_mut(&id).unwrap();
+        assert!(session.can_be_renamed());
+        assert_eq!(session.name(), "Fix the bug");
+        session.rename("  Login\n page ");
+        assert_eq!(session.name(), "Login page");
+        session.title = "Better".into();
+        assert_eq!(session.name(), "Login page");
+        session.rename(&"あ".repeat(100));
+        assert_eq!(session.name().chars().count(), TITLE_LENGTH);
+        session.rename(" \n");
+        assert_eq!((session.name(), &session.given_name), ("Better", &None));
+        session.title.clear();
+        assert!(!session.can_be_renamed(), "nothing was sent yet");
     }
 
     #[test]

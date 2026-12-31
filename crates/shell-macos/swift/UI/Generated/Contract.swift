@@ -135,10 +135,11 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var workers: UInt32
     public var archived: Bool
     public var archiveStops: Bool
+    public var canRename: Bool
     public var hasFolder: Bool
     public var canReveal: Bool
 
-    public init(id: String, title: String, status: SessionStatus, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, archiveStops: Bool, hasFolder: Bool, canReveal: Bool) {
+    public init(id: String, title: String, status: SessionStatus, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
         self.id = id
         self.title = title
         self.status = status
@@ -155,6 +156,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.workers = workers
         self.archived = archived
         self.archiveStops = archiveStops
+        self.canRename = canRename
         self.hasFolder = hasFolder
         self.canReveal = canReveal
     }
@@ -3353,6 +3355,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case selectSession(session: String)
     case newSession(project: String?, bot: String?, inFolder: Bool)
     case deleteSession(session: String)
+    case askToRename(session: String)
     case revealSession(session: String)
     case copyFolder(session: String)
     case setArchived(session: String, on: Bool)
@@ -3489,6 +3492,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .newSession(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), inFolder: try container.decode(Bool.self, forKey: .inFolder))
         case "deleteSession":
             self = .deleteSession(session: try container.decode(String.self, forKey: .session))
+        case "askToRename":
+            self = .askToRename(session: try container.decode(String.self, forKey: .session))
         case "revealSession":
             self = .revealSession(session: try container.decode(String.self, forKey: .session))
         case "copyFolder":
@@ -3747,6 +3752,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(inFolder, forKey: .inFolder)
         case let .deleteSession(session):
             try container.encode("deleteSession", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .askToRename(session):
+            try container.encode("askToRename", forKey: .type)
             try container.encode(session, forKey: .session)
         case let .revealSession(session):
             try container.encode("revealSession", forKey: .type)

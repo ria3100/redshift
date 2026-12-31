@@ -525,6 +525,14 @@ pub enum Question {
         first: i64,
         suggested: i64,
     },
+    /// A line of text, which is `text` at first.
+    Text {
+        title: String,
+        message: String,
+        label: String,
+        text: String,
+        button: String,
+    },
     /// Files and folders to attach.
     Files,
     /// The folder of a project.
@@ -550,6 +558,7 @@ pub enum Answer {
     Chosen(usize),
     /// Seconds since 1970.
     Time(i64),
+    Text(String),
     Paths(Vec<String>),
 }
 
@@ -613,6 +622,7 @@ pub struct Selected {
     pub can_archive: bool,
     /// Commands run there, which archiving it stops.
     pub archive_stops: bool,
+    pub can_rename: bool,
     /// It has a folder to copy the path of.
     pub has_folder: bool,
     /// The Finder of this screen's Mac can show it.
@@ -648,7 +658,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "9f20a62beccef8361b33a254ddbc0cba9639dcf34acc4b2f1dbf225b6ca3040b",
+        "d488b1be1dfe2c8f19b416256de58c80aeeb855199fa8f6a879d0d3df8eba093",
     );
 
     /// The declarations in this file, without comments and layout.

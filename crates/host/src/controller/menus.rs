@@ -77,6 +77,7 @@ impl State {
             is_archived: session.archived,
             can_archive: session.can_be_archived(activity),
             archive_stops: self.archive_stops(id),
+            can_rename: session.can_be_renamed(),
             has_folder,
             can_reveal: has_folder && !screen.id.is_far(),
             is_snoozed: session.snoozed_until.is_some(),

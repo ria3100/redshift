@@ -322,6 +322,7 @@ contract! {
         archived: bool,
         /// Commands run there, which archiving it stops.
         archive_stops: bool,
+        can_rename: bool,
         /// It has a folder to copy the path of.
         has_folder: bool,
         /// The Finder of this screen's Mac can show it.
@@ -1397,6 +1398,7 @@ contract! {
         /// In the current project without `project`.
         NewSession { project: Option<String>, bot: Option<String>, in_folder: bool },
         DeleteSession { session: String },
+        AskToRename { session: String },
         RevealSession { session: String },
         /// Copies the path of the folder it works in.
         CopyFolder { session: String },

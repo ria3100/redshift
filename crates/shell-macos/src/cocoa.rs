@@ -13,10 +13,10 @@ use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSButton, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSFont, NSFontWeightRegular, NSMenuItem, NSPasteboard, NSPasteboardTypeString,
-    NSTextInputClient as _, NSTextView, NSView, NSWindow,
+    NSAccessibility as _, NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSButton,
+    NSDatePicker, NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSFont, NSFontWeightRegular, NSMenuItem, NSPasteboard,
+    NSPasteboardTypeString, NSTextField, NSTextInputClient as _, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
 use redshift_host::message::Choice;
@@ -27,6 +27,7 @@ use crate::shells;
 
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
+const TEXT_WIDTH: f64 = 260.0;
 const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
 const TAB: u16 = 48;
 const ESCAPE: u16 = 53;
@@ -117,6 +118,33 @@ pub(crate) fn ask_time(
         .then(|| picker.dateValue().timeIntervalSince1970() as i64)
 }
 
+/// Asks for a line of text, all of which is selected at first. Runs a nested event loop, so hold no
+/// borrow.
+pub(crate) fn ask_text(
+    mtm: MainThreadMarker,
+    title: &str,
+    message: &str,
+    label: &str,
+    text: &str,
+    button: &str,
+) -> Option<String> {
+    let field = NSTextField::textFieldWithString(&NSString::from_str(text), mtm);
+    field.setUsesSingleLineMode(true);
+    field.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    field.sizeToFit();
+    field.setFrameSize(NSSize::new(TEXT_WIDTH, field.frame().size.height));
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(message));
+    alert.setAccessoryView(Some(&field));
+    alert.addButtonWithTitle(&NSString::from_str(button));
+    let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
+    cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+    alert.window().setInitialFirstResponder(Some(&field));
+    (run_with_cancel(mtm, &alert, Some(cancel)) == NSAlertFirstButtonReturn)
+        .then(|| field.stringValue().to_string())
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "seconds since 1970 are far below 2^52"
@@ -153,7 +181,8 @@ fn run_with_cancel(
     let press = RcBlock::new(move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event.
         let key = unsafe { event.as_ref() };
-        if key.window(mtm).as_ref() != Some(&window) || !cancels(key) {
+        // Esc is for the input method first.
+        if key.window(mtm).as_ref() != Some(&window) || !cancels(key) || is_composing(&window) {
             return event.as_ptr();
         }
         // SAFETY: The button takes any sender, and none is one.
@@ -225,12 +254,14 @@ pub(crate) fn keep_tab_order(mtm: MainThreadMarker) {
     });
 }
 
+/// Whether the user is in the middle of a word that an input method makes.
+pub(crate) fn is_composing(window: &NSWindow) -> bool {
+    let responder = window.firstResponder();
+    let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
+    text.is_some_and(|text| text.hasMarkedText())
+}
+
 fn moves_focus(key: &NSEvent, window: &NSWindow) -> bool {
-    let is_composing = || {
-        let responder = window.firstResponder();
-        let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
-        text.is_some_and(|text| text.hasMarkedText())
-    };
     // In a shell Tab is for the program.
     let wanted = if shells::has_focus() {
         NSEventModifierFlags::Control
@@ -240,7 +271,7 @@ fn moves_focus(key: &NSEvent, window: &NSWindow) -> bool {
     key.keyCode() == TAB
         && held(key) == wanted
         && (window.autorecalculatesKeyViewLoop() || window.sheetParent().is_some())
-        && !is_composing()
+        && !is_composing(window)
 }
 
 /// Asks what to do about something that wrote `output`, and returns the position of the answer.

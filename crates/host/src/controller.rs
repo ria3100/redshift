@@ -912,6 +912,7 @@ impl State {
             | Action::SetAutoResume { .. }
             | Action::ReadUsage) => self.perform_limit(action),
             Action::RenewConversation { session } => self.renew_talk(&session),
+            Action::AskToRename { session } => self.ask_user(at, About::Rename { session }),
             action @ (Action::SetDelegation { .. }
             | Action::StopWorker { .. }
             | Action::ContinueRequest { .. }) => self.perform_delegation(action),

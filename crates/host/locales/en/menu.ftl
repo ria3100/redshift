@@ -27,6 +27,7 @@ menu-session = Session
 menu-next-waiting = Next Session That Needs Attention
 menu-previous-session = Previous Session
 menu-next-session = Next Session
+menu-rename-session = Rename…
 menu-stop = Stop
 menu-resume-queue = Resume Queue
 menu-delete-session = Delete Session…

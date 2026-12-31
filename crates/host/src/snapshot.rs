@@ -119,7 +119,7 @@ pub(crate) fn sidebar(
         let has_folder = workspace.folder_to_show(session).is_some();
         SessionItem {
             id: session.id.clone(),
-            title: session.title.clone(),
+            title: session.name().to_owned(),
             status: status(session.status(activity)),
             can_archive: session.can_be_archived(activity),
             can_snooze: session.can_be_snoozed(activity),
@@ -139,6 +139,7 @@ pub(crate) fn sidebar(
             workers: count(live.map_or(0, Live::workers)),
             archived: session.archived,
             archive_stops: false,
+            can_rename: session.can_be_renamed(),
             has_folder,
             can_reveal: has_folder && !screen.id.is_far(),
         }
@@ -679,7 +680,7 @@ fn header(
         .map(|watch| watch.pull);
     Some(SessionHeader {
         id: session.id.clone(),
-        title: session.title.clone(),
+        title: session.name().to_owned(),
         project: project.name.clone(),
         project_id: project.id.clone(),
         monogram: monogram(&project.name),
