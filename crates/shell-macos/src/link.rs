@@ -36,6 +36,21 @@ const STEADY: Duration = Duration::from_secs(10);
 const MOST_FAILURES: u32 = 3;
 /// How long another host may take to end its work.
 const END_PATIENCE: Duration = Duration::from_secs(60);
+/// Seconds between looks whether a host that was asked something has answered.
+const LOOK: f64 = 1.0;
+/// Seconds until it is asked again after it did.
+const REST: f64 = 4.0;
+/// Looks in a row without an answer until the user is told, and until they are asked what to do.
+/// Neither the sleep of the Mac nor a time that this app was held up counts.
+const LATE: u32 = 4;
+const SILENT: u32 = 20;
+/// Looks after which a user who waits is asked again, if the window does not show that they can end
+/// the host.
+const AGAIN: u32 = 60;
+/// How long a host that does not answer has to end by itself, and how long until it is gone in any
+/// case. A process that is stuck in the system cannot be killed.
+const SILENT_PATIENCE: Duration = Duration::from_secs(5);
+const KILL_PATIENCE: Duration = Duration::from_secs(15);
 /// Bytes of an action besides an image.
 const ACTION_ROOM: usize = 4096;
 
@@ -43,6 +58,22 @@ struct Connection {
     link: Link<FromScreen>,
     since: Instant,
     is_welcome: bool,
+    /// Tells it from those before, whose last words may still come.
+    number: u64,
+    /// Looks since the host was asked something, until it says anything.
+    unanswered: Option<u32>,
+    /// The look after which the user said that they wait for the answer.
+    waited_since: Option<u32>,
+}
+
+/// How long the host has not answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Silence {
+    None,
+    Late,
+    /// The user was asked, and can end it later on.
+    Endless,
 }
 
 /// One go at connecting.
@@ -56,6 +87,8 @@ struct Attempt {
 /// Why there is no connection.
 pub(crate) enum Trouble {
     NoHost,
+    /// The last one does not answer, and either cannot be killed or may be another process now.
+    Stuck,
     /// Something that is not Redshift.
     Stranger,
     /// A host of another build or version, which this app may end.
@@ -89,6 +122,7 @@ thread_local! {
     /// A host that had let this app in is gone, and there was none since.
     static IS_LOST: Cell<bool> = const { Cell::new(false) };
     static NEXT_NUMBER: Cell<u64> = const { Cell::new(1) };
+    static CONNECTIONS: Cell<u64> = const { Cell::new(0) };
     /// Text of the user that the host has not said to have.
     static ON_THE_WAY: RefCell<VecDeque<(u64, Action)>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -147,8 +181,10 @@ fn open() -> Result<(), Refusal> {
     let reached = socket::connect()?;
     let trusts = reached.trusts();
     let Reached { stream, host, .. } = reached;
-    let link = Link::new(&stream, (FROM_SCREEN, TO_SCREEN), trusts, |what| {
-        soon(move || defer_to_swift(move || hear(what)));
+    let number = CONNECTIONS.get() + 1;
+    CONNECTIONS.set(number);
+    let link = Link::new(&stream, (FROM_SCREEN, TO_SCREEN), trusts, move |what| {
+        soon(move || defer_to_swift(move || hear(number, what)));
     })?;
     HOST.set(Some(host));
     let since = Instant::now();
@@ -156,11 +192,140 @@ fn open() -> Result<(), Refusal> {
         link,
         since,
         is_welcome: false,
+        number,
+        // It greets first.
+        unanswered: Some(0),
+        waited_since: None,
     }));
+    after(LOOK, move || look(number));
     Ok(())
 }
 
-fn hear(what: Heard<ToScreen<Shown>>) {
+fn with_connection<R>(number: u64, f: impl FnOnce(&mut Connection) -> R) -> Option<R> {
+    CONNECTION.with_borrow_mut(|connection| {
+        let connection = connection.as_mut()?;
+        (connection.number == number).then(|| f(connection))
+    })
+}
+
+fn ask(number: u64) {
+    let is_asked = with_connection(number, |connection| {
+        connection.link.send(FromScreen::Ping);
+        connection.unanswered = Some(0);
+    });
+    if is_asked.is_some() {
+        after(LOOK, move || look(number));
+    }
+}
+
+fn look(number: u64) {
+    let Some((unanswered, waited_since)) = with_connection(number, |connection| {
+        // While it waits for its agents, for an update, the script tells the user.
+        if let Some(unanswered) = &mut connection.unanswered
+            && !serve::is_updated()
+        {
+            *unanswered += 1;
+        }
+        (connection.unanswered, connection.waited_since)
+    }) else {
+        return;
+    };
+    let Some(unanswered) = unanswered else {
+        return after(REST, move || ask(number));
+    };
+    after(LOOK, move || look(number));
+    if unanswered < LATE {
+        return;
+    }
+    views::set_silence(if waited_since.is_some() {
+        Silence::Endless
+    } else {
+        Silence::Late
+    });
+    let asks = match waited_since {
+        None => unanswered >= SILENT,
+        Some(since) => !app::has_session() && unanswered >= since + AGAIN,
+    };
+    if asks {
+        front::offer_to_end_silence();
+    }
+}
+
+/// The host said something.
+fn answered(number: u64) {
+    let was_late = with_connection(number, |connection| {
+        connection.waited_since = None;
+        connection.unanswered.take() >= Some(LATE)
+    });
+    if was_late == Some(true) {
+        views::set_silence(Silence::None);
+    }
+    front::end_asking_about_silence();
+}
+
+/// Whether the host was asked something and has not answered.
+pub(crate) fn is_silent() -> bool {
+    CONNECTION.with_borrow(|connection| {
+        let unanswered = connection.as_ref().and_then(|it| it.unanswered);
+        unanswered >= Some(LATE)
+    })
+}
+
+/// The user waits for a host that does not answer.
+pub(crate) fn wait_for_answer() {
+    CONNECTION.with_borrow_mut(|connection| {
+        if let Some(connection) = connection {
+            connection.waited_since = connection.unanswered;
+        }
+    });
+    views::set_silence(Silence::Endless);
+}
+
+/// Ends a host that does not answer, and starts another.
+pub(crate) fn restart() {
+    // What it says from now on is not heard: that it was stopped would quit the app.
+    CONNECTION.take();
+    views::set_silence(Silence::None);
+    views::set_connected(false);
+    eprintln!("redshift: the host does not answer, and is ended");
+    HOST.with_borrow(|host| {
+        if let Some(host) = host {
+            host.end();
+        }
+    });
+    await_silent_end(Instant::now(), false);
+}
+
+fn await_silent_end(since: Instant, is_killed: bool) {
+    if app::is_leaving() {
+        return;
+    }
+    if !is_host_running() {
+        return connect();
+    }
+    let is_late = since.elapsed() > SILENT_PATIENCE;
+    let is_stuck = if is_killed {
+        since.elapsed() > KILL_PATIENCE
+    } else {
+        // It may have ended just now.
+        is_late
+            && !HOST.with_borrow(|host| host.as_ref().is_some_and(Peer::kill))
+            && is_host_running()
+    };
+    if is_stuck {
+        eprintln!("redshift: the host that does not answer could not be ended");
+        return front::explain(Trouble::Stuck);
+    }
+    after(LONGEST_WAIT, move || {
+        await_silent_end(since, is_killed || is_late);
+    });
+}
+
+fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
+    if with_connection(number, |_| ()).is_none() {
+        return;
+    }
+    answered(number);
     match what {
         Heard::Message(ToScreen::Greet { key }) => send(FromScreen::Hello {
             protocol: PROTOCOL,
@@ -175,7 +340,6 @@ fn hear(what: Heard<ToScreen<Shown>>) {
         Heard::Unreadable => send(FromScreen::Lost),
         Heard::Unsent => {}
         Heard::Closed => {
-            // One of another version was let go of already.
             let Some(Connection {
                 since, is_welcome, ..
             }) = CONNECTION.take()

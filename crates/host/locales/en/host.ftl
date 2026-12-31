@@ -3,6 +3,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 host-reconnecting = Reconnecting… You can keep writing.
+host-silent = Waiting for a response… You can keep writing.
+host-silent-title = Redshift is not responding
+host-silent-message = The part of Redshift that runs the agents does not answer. It may recover if you wait. Stopping it interrupts agents at work and running commands. The conversations are kept, but the last part may be lost.
+host-silent-shared = Connections from other machines are lost too.
+host-silent-wait = Wait
+host-silent-restart = Stop and Restart
+host-silent-restart-ask = Stop and Restart…
+host-stuck-message = A part of Redshift that does not respond is still running and could not be ended. End “redshift” in Activity Monitor, then try again. If that does not work, restart your Mac.
 host-unsure = Connection lost while sending. The message may have arrived; check before sending again.
 host-unsure-close = Close
 host-unsure-comment = The connection was lost while saving. The comment may be there already.

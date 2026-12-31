@@ -7,27 +7,37 @@
 
 use std::cell::{Cell, RefCell};
 
-use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, MainThreadOnly as _};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSModalResponseOK, NSOpenPanel,
-    NSRequestUserAttentionType, NSRunningApplication, NSWorkspace,
+    NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions, NSModalResponseOK,
+    NSOpenPanel, NSRequestUserAttentionType, NSRunningApplication, NSTextInputClient as _,
+    NSTextView, NSWindow, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSBundle, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSBundle, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop, NSString, NSURL,
+};
 use redshift_host::macos::after;
 use redshift_host::message::{Answer, Choice, FromScreen, Question};
-use redshift_host::{profile, tr};
+use redshift_host::{profile, serve, tr};
 
-use crate::cocoa::{ask_time, choose, confirm, tell};
+use crate::cocoa::{ask_time, choose, confirm, tell, watch_keys};
 use crate::link::{Agents, Other, Trouble};
 use crate::{app, link};
 
 /// Seconds that another app has to end by itself.
 const OLDER_WAIT: f64 = 5.0;
+/// Seconds after a key until the user is not typing any more.
+const TYPING: f64 = 1.5;
 
 thread_local! {
     static IS_WATCHED: Cell<bool> = const { Cell::new(false) };
+    /// When the user pressed a key in the app, in seconds since the Mac started.
+    static LAST_KEY: Cell<Option<f64>> = const { Cell::new(None) };
     /// The ID of the question whose dialog opens or is open.
     static ASKED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The alert about a host that does not answer, while it is open.
+    static SILENCE: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
 }
 
 /// Opens a dialog in a turn of the run loop of its own: what the host sends still arrives while it
@@ -60,6 +70,7 @@ pub(crate) fn explain(trouble: Trouble) {
         };
         let message = match trouble {
             Trouble::NoHost => tr!("host-missing-message"),
+            Trouble::Stuck => tr!("host-stuck-message"),
             Trouble::Stranger => tr!("host-stranger-message"),
             Trouble::Other(other) => return offer_to_replace(mtm, other),
         };
@@ -71,6 +82,91 @@ pub(crate) fn explain(trouble: Trouble) {
             app::quit_without_host();
         }
     });
+}
+
+/// As [`ask_about_silence`], but the user did not ask for it: a key that they press for something else
+/// would answer it.
+pub(crate) fn offer_to_end_silence() {
+    if !has_typed() {
+        ask_about_silence();
+    }
+}
+
+/// Asks whether to end a host that does not answer. Does nothing while it would be in the way.
+pub(crate) fn ask_about_silence() {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if app::is_quitting() || is_busy(mtm) {
+        return;
+    }
+    let mut message = tr!("host-silent-message");
+    if serve::is_shared() {
+        message = format!("{message}\n\n{}", tr!("host-silent-shared"));
+    }
+    after(0.0, move || {
+        SILENCE.set(NSApplication::sharedApplication(mtm).modalWindow());
+    });
+    let choices = [
+        Choice::Cancel(tr!("host-silent-wait")),
+        Choice::Destructive(tr!("host-silent-restart")),
+    ];
+    let answer = choose(mtm, &tr!("host-silent-title"), &message, "", &choices);
+    SILENCE.take();
+    if !link::is_silent() || app::is_quitting() {
+        return;
+    }
+    if answer == 1 {
+        link::restart();
+    } else {
+        link::wait_for_answer();
+    }
+}
+
+/// The host answered.
+pub(crate) fn end_asking_about_silence() {
+    let Some(alert) = SILENCE.with_borrow(Clone::clone) else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(alert.mtm());
+    // Another dialog may be over it. Then it is ended with a later answer.
+    if app.modalWindow().as_ref() == Some(&alert) {
+        app.stopModalWithCode(NSAlertFirstButtonReturn);
+    }
+}
+
+/// Notes when the user presses keys in the app.
+pub(crate) fn watch_typing() {
+    watch_keys(|key| LAST_KEY.set(Some(key.timestamp())));
+}
+
+fn has_typed() -> bool {
+    let now = NSProcessInfo::processInfo().systemUptime();
+    LAST_KEY.get().is_some_and(|last| now - last < TYPING)
+}
+
+/// Whether the user is in a dialog, a sheet or a menu, or in the middle of a word.
+fn is_busy(mtm: MainThreadMarker) -> bool {
+    let app = NSApplication::sharedApplication(mtm);
+    let windows = app.windows();
+    let has_sheet = || {
+        windows
+            .iter()
+            .any(|window| window.attachedSheet().is_some())
+    };
+    let is_composing = || {
+        windows.iter().any(|window| {
+            let responder = window.firstResponder();
+            let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
+            text.is_some_and(|text| text.hasMarkedText())
+        })
+    };
+    // SAFETY: A constant of Foundation.
+    let usual = unsafe { NSDefaultRunLoopMode };
+    NSRunLoop::currentRunLoop().currentMode().as_deref() != Some(usual)
+        || app.modalWindow().is_some()
+        || has_sheet()
+        || is_composing()
 }
 
 /// Another host has the data. It may be at work, so it is only ended if the user says so twice.

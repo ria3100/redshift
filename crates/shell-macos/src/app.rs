@@ -144,6 +144,7 @@ define_class!(
         fn did_finish_launching(&self, _notification: &NSNotification) {
             crate::notify::start();
             watch_app_menu(self);
+            front::watch_typing();
             DELEGATE.set(Some(self.retain()));
             link::connect();
         }
@@ -682,6 +683,11 @@ fn on_selected(action: impl FnOnce(String) -> Action) {
     }
 }
 
+/// Without one, the window has no place for a line about the host.
+pub(crate) fn has_session() -> bool {
+    MENUS.with_borrow(|menus| menus.selected.is_some())
+}
+
 /// The session that is selected in the window, with what its menus can do.
 fn selected() -> Option<Selected> {
     MENUS.with_borrow(|menus| menus.selected.clone())
@@ -689,7 +695,14 @@ fn selected() -> Option<Selected> {
 
 /// Runs an action from the window, its menus or the settings.
 pub(crate) fn perform(action: Action) {
-    link::act(action);
+    match action {
+        Action::RestartHost => {
+            if link::is_silent() {
+                front::ask_about_silence();
+            }
+        }
+        action => link::act(action),
+    }
 }
 
 /// What would be stopped if the app quit now.
@@ -904,9 +917,13 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             link::parted();
             quit_without_host();
         }
-        // The link takes in the first two, and only a command gets a report. After the last the
+        // The link takes in the first three, and only a command gets a report. After the last the
         // connection ends, and the host soon after.
-        ToScreen::Greet { .. } | ToScreen::Took(_) | ToScreen::Report(_) | ToScreen::Ended => {}
+        ToScreen::Greet { .. }
+        | ToScreen::Pong
+        | ToScreen::Took(_)
+        | ToScreen::Report(_)
+        | ToScreen::Ended => {}
     }
 }
 

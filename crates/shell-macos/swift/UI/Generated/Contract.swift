@@ -3169,6 +3169,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setKeepsAwake(on: Bool)
     case setSharing(on: Bool)
     case openLoginItems
+    case restartHost
     case leave(messages: [Insertion], comments: [WrittenComment])
     case resumeAfterLimit(session: String)
     case cancelResume(session: String)
@@ -3403,6 +3404,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setSharing(on: try container.decode(Bool.self, forKey: .on))
         case "openLoginItems":
             self = .openLoginItems
+        case "restartHost":
+            self = .restartHost
         case "leave":
             self = .leave(messages: try container.decode([Insertion].self, forKey: .messages), comments: try container.decode([WrittenComment].self, forKey: .comments))
         case "resumeAfterLimit":
@@ -3830,6 +3833,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case .openLoginItems:
             try container.encode("openLoginItems", forKey: .type)
+        case .restartHost:
+            try container.encode("restartHost", forKey: .type)
         case let .leave(messages, comments):
             try container.encode("leave", forKey: .type)
             try container.encode(messages, forKey: .messages)

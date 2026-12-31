@@ -202,15 +202,13 @@ impl Peer {
         self.signal(libc::SIGTERM);
     }
 
-    /// Ends it at once, if it is still the same.
-    pub fn kill(&self) {
-        self.signal(libc::SIGKILL);
+    /// Ends it at once, if it is still the same. Returns whether it was.
+    pub fn kill(&self) -> bool {
+        self.signal(libc::SIGKILL)
     }
 
-    fn signal(&self, signal: i32) {
-        if identity(self.0.pid).as_ref() == Some(&self.0.identity) {
-            let _ = kill(self.0.pid, signal);
-        }
+    fn signal(&self, signal: i32) -> bool {
+        identity(self.0.pid).as_ref() == Some(&self.0.identity) && kill(self.0.pid, signal)
     }
 }
 

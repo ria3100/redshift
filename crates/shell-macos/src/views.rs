@@ -12,6 +12,7 @@ use objc2_app_kit::NSView;
 use redshift_host::contract::{Action, Insertion, SidePanel, WrittenComment};
 use redshift_host::message::{Part, Shown};
 
+use crate::link::Silence;
 use crate::swift_ui::SwiftView;
 
 /// The parts of the window.
@@ -54,6 +55,10 @@ pub(crate) fn show(shown: Shown) -> bool {
 /// Whether what shows can still change, and the user can do something.
 pub(crate) fn set_connected(on: bool) {
     crate::swift_ui::set_connected(on);
+}
+
+pub(crate) fn set_silence(silence: Silence) {
+    crate::swift_ui::set_silence(silence);
 }
 
 /// The host is another one, which knows nothing of messages that the user was starting over from:

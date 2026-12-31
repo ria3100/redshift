@@ -3,6 +3,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 host-reconnecting = つなぎ直しています。入力は続けられます
+host-silent = 応答を待っています。入力は続けられます
+host-silent-title = Redshift が応答していません
+host-silent-message = エージェントを動かす部分から返事がありません。待つと元に戻ることがあります。止めると、作業中のエージェントと実行中のコマンドが中断されます。会話は残りますが、最後の部分が失われることがあります。
+host-silent-shared = ほかのマシンからの接続も切れます。
+host-silent-wait = 待つ
+host-silent-restart = 止めて再起動
+host-silent-restart-ask = 止めて再起動…
+host-stuck-message = 応答しなくなった部分がまだ動いていて、終了できませんでした。アクティビティモニタで「redshift」を終了してから、もう一度お試しください。終了できないときは、Mac を再起動してください。
 host-unsure = 送信中に接続が切れました。送り直す前に、届いていないか会話を確かめてください
 host-unsure-close = 閉じる
 host-unsure-comment = 保存中に接続が切れました。コメントは保存されている可能性があります

@@ -1466,6 +1466,8 @@ contract! {
         SetSharing { on: bool },
         /// Opens the settings of macOS where the user allows it.
         OpenLoginItems,
+        /// Ends a host that does not answer, if the user agrees, and starts another. The app does it.
+        RestartHost,
         /// The window closes, but the host goes on. It keeps what was being written for the next window.
         Leave { messages: Vec<Insertion>, comments: Vec<WrittenComment> },
         /// Lets the session go on once its usage limit is reset, or now if it was.

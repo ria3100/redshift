@@ -180,6 +180,7 @@ mod ffi {
         ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_set_connected(on: bool);
+        pub(super) fn redshift_ui_set_silence(silence: u8);
         pub(super) fn redshift_ui_insert(
             host: *mut c_void,
             json: *const u8,
@@ -219,6 +220,12 @@ pub(crate) fn update(view: &NSView, json: &str) -> bool {
 pub(crate) fn set_connected(on: bool) {
     // SAFETY: Takes a value and is called on the main thread, where the queue runs.
     unsafe { ffi::redshift_ui_set_connected(on) };
+}
+
+/// How long the host has not answered, for the screens to tell.
+pub(crate) fn set_silence(silence: crate::link::Silence) {
+    // SAFETY: Takes a value and is called on the main thread.
+    unsafe { ffi::redshift_ui_set_silence(silence as u8) };
 }
 
 /// Puts text after what the user is writing in the chat. If it `is_unsure` whether that was sent,

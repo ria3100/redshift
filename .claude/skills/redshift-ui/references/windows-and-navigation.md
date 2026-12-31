@@ -24,6 +24,9 @@
   above the field says that it connects again. The field stays as it is, but does not send. Text that may have been sent
   is back in its field, with a line that says so until it is closed or something is sent. In a panel only the content is
   dimmed, not its background, so that all panels stay alike.
+- While the host does not answer, a line at the same place says so, and nothing is dimmed: what the user does arrives
+  once it answers. After 20 s an alert asks whether to wait, which is the default, or to stop and restart. Who waits
+  finds that as a button in the line.
 - Another build of Redshift that still has the data is named with the place of its app. Ending it is never the default,
   and is asked for once more with the number of agents that it stops.
 - An update waits for work to end unless the user chooses “now”; “when done” is the default. Commands that would never

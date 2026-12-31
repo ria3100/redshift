@@ -349,6 +349,7 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
                 ..
             }),
         ) if has_key(guest, &key) => welcome(guest, protocol, &language),
+        (_, Heard::Message(FromScreen::Ping)) => send(guest, ToScreen::Pong),
         (Some(_), Heard::Message(FromScreen::Bye)) => {
             if !STOPS.get() && role_of(guest) == Some(Role::Window) {
                 if !is_updated() {
@@ -528,6 +529,7 @@ fn take(at: ScreenId, message: FromScreen) {
     match message {
         // Heard before.
         FromScreen::Hello { .. }
+        | FromScreen::Ping
         | FromScreen::Bye
         // Only commands ask for these.
         | FromScreen::AskReport

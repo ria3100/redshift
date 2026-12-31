@@ -5,6 +5,7 @@
 //! Safe wrappers for Apple APIs that objc2 marks unsafe but whose preconditions always hold
 //! given the argument types and AppKit guarantees.
 
+use std::mem;
 use std::ptr::{self, NonNull};
 
 use block2::RcBlock;
@@ -172,6 +173,22 @@ fn cancels(key: &NSEvent) -> bool {
         |text: Option<Retained<NSString>>| text.is_some_and(|text| text.to_string() == ".");
     modifiers == NSEventModifierFlags::Command
         && (is_period(key.characters()) || is_period(key.charactersIgnoringModifiers()))
+}
+
+/// Calls `pressed` with each key that is pressed in the app from now on, before anything takes it:
+/// also those that an input method gets.
+pub(crate) fn watch_keys(pressed: impl Fn(&NSEvent) + 'static) {
+    let press = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit passes a valid event.
+        pressed(unsafe { event.as_ref() });
+        event.as_ptr()
+    });
+    // SAFETY: The block returns the event that it was given.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &press)
+    };
+    // It stays as long as the app.
+    mem::forget(monitor);
 }
 
 /// Asks what to do about something that wrote `output`, and returns the position of the answer.

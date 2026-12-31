@@ -1134,6 +1134,14 @@ private struct Composer: View {
                 NoteLine(symbol: "bolt.horizontal", text: L10n.hostReconnecting) {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
                 }
+            } else if Connection.shared.silence != .none {
+                NoteLine(symbol: "hourglass", text: L10n.hostSilent) {
+                    if Connection.shared.silence == .endless {
+                        Button(L10n.hostSilentRestartAsk) { rust.send(.restartHost) }
+                    } else {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                    }
+                }
             } else if model.unsure.contains(session.id) {
                 NoteLine(symbol: "questionmark.circle", text: L10n.hostUnsure) {
                     IconButton(L10n.hostUnsureClose, symbol: "xmark") { model.settle(session.id) }

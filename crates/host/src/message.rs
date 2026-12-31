@@ -71,6 +71,8 @@ pub enum FromScreen {
     GoOn,
     /// The update with this number, and all before it, are shown.
     Ack(u64),
+    /// Whether the host still does its work. Answered with [`ToScreen::Pong`].
+    Ping,
     /// Something from the host could not be read.
     Lost,
     /// The user quits, and all work ends.
@@ -98,6 +100,7 @@ pub enum ToScreen<S = Snapshot> {
     },
     /// The user opened the app once more.
     ComeForward,
+    Pong,
     /// What [`FromScreen::Act`] asked for with this number is done and saved.
     Took(u64),
     /// All that changed by then. To be answered with [`FromScreen::Ack`]; until then no other is made.
@@ -362,7 +365,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "60a8c42001300aae025d57e77f6b6e6139a4e485e406a990ac92ce66b7c8410b",
+        "709b7ce426e0e7ba00ee6bfb980737f6cb643dad4bae33ec69dea665e8783c02",
     );
 
     /// The declarations in this file, without comments and layout.
