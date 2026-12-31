@@ -1338,7 +1338,8 @@ redshift_shape::contract! {
         /// What the app itself asked of the agent.
         App { id: u32, text: String, reason: AppReason },
         Assistant { id: u32, text: String, streaming: bool },
-        Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
+        /// `has_failed`: the last call did. One before it is no matter, as the agent went on after it.
+        Work { id: u32, summary: String, has_failed: bool, is_open: bool, entries: Vec<WorkEntry> },
         Errand { id: u32, errand: ErrandItem },
         Interrupted { id: u32, by: Interruption, can_continue: bool },
         /// `agent` is the one to set up before it can go on. With `resets_at`, in seconds since

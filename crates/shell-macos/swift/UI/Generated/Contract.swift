@@ -3203,7 +3203,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case compacted(id: UInt32)
     case app(id: UInt32, text: String, reason: AppReason)
     case assistant(id: UInt32, text: String, streaming: Bool)
-    case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
+    case work(id: UInt32, summary: String, hasFailed: Bool, isOpen: Bool, entries: [WorkEntry])
     case errand(id: UInt32, errand: ErrandItem)
     case interrupted(id: UInt32, by: Interruption, canContinue: Bool)
     case failed(id: UInt32, text: String, resetsAt: Double?, agent: String?, failure: Failure)
@@ -3215,7 +3215,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case unreadable(id: UInt32)
 
     private enum CodingKeys: String, CodingKey {
-        case type, agent, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, hasAnswer, id, isOpen, mentions, note, reason, resetsAt, seconds, streaming, summary, text, tokens, turns
+        case type, agent, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, hasAnswer, hasFailed, id, isOpen, mentions, note, reason, resetsAt, seconds, streaming, summary, text, tokens, turns
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3232,7 +3232,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case "assistant":
             self = .assistant(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), streaming: try container.decode(Bool.self, forKey: .streaming))
         case "work":
-            self = .work(id: try container.decode(UInt32.self, forKey: .id), summary: try container.decode(String.self, forKey: .summary), isOpen: try container.decode(Bool.self, forKey: .isOpen), entries: try container.decode([WorkEntry].self, forKey: .entries))
+            self = .work(id: try container.decode(UInt32.self, forKey: .id), summary: try container.decode(String.self, forKey: .summary), hasFailed: try container.decode(Bool.self, forKey: .hasFailed), isOpen: try container.decode(Bool.self, forKey: .isOpen), entries: try container.decode([WorkEntry].self, forKey: .entries))
         case "errand":
             self = .errand(id: try container.decode(UInt32.self, forKey: .id), errand: try container.decode(ErrandItem.self, forKey: .errand))
         case "interrupted":
@@ -3281,10 +3281,11 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encode(streaming, forKey: .streaming)
-        case let .work(id, summary, isOpen, entries):
+        case let .work(id, summary, hasFailed, isOpen, entries):
             try container.encode("work", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(summary, forKey: .summary)
+            try container.encode(hasFailed, forKey: .hasFailed)
             try container.encode(isOpen, forKey: .isOpen)
             try container.encode(entries, forKey: .entries)
         case let .errand(id, errand):

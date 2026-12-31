@@ -789,6 +789,7 @@
         },
         "work": {
           "entries": "[WorkEntry]",
+          "hasFailed": "bool",
           "id": "u32",
           "isOpen": "bool",
           "summary": "text"

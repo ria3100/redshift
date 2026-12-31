@@ -86,7 +86,7 @@ final class RowModel {
         case .user, .app, .remembered, .renewed: [.main]
         case let .errand(_, errand): errand.canStop ? [.main, .stop] : [.main]
         case .assistant: codes.indices.map(RowPart.copy)
-        case let .work(_, _, isOpen, entries):
+        case let .work(_, _, _, isOpen, entries):
             [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
         case let .redone(_, canUndo): canUndo ? [.main] : []
         case let .interrupted(_, _, canContinue): canContinue ? [.main] : []
@@ -114,9 +114,9 @@ final class RowModel {
         case let (.turnEnd(_, _, _, changes, _), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
         case let (.assistant, .copy(index)):
             [L10n.chatCopy, codes.indices.contains(index) ? codes[index] : ""].joined(separator: ", ")
-        case let (.work(_, _, _, entries), .result(id)):
+        case let (.work(_, _, _, _, entries), .result(id)):
             entries.first { $0.id == id }.map { ($0.canShowMore ?? "") + ", " + $0.detail } ?? ""
-        case let (.work(_, summary, _, _), _): summary
+        case let (.work(_, summary, hasFailed, _, _), _): hasFailed ? summary + ", " + L10n.chatEntryFailed : summary
         default: ""
         }
     }
@@ -591,11 +591,11 @@ struct RowActions {
         case (.app, _), (.renewed, _):
             stay()
             model.showsRequest.toggle()
-        case let (.work(_, _, _, entries), .result(id)):
+        case let (.work(_, _, _, _, entries), .result(id)):
             guard let entry = entries.first(where: { $0.id == id }) else { return }
             stay()
             rust.send(.showResult(session: session, errand: errand, tool: id, full: !entry.full))
-        case let (.work(id, _, isOpen, _), _):
+        case let (.work(id, _, _, isOpen, _), _):
             stay()
             rust.send(.openWork(session: session, errand: errand, row: id, on: !isOpen))
         case let (.assistant, .copy(index)):
@@ -621,7 +621,7 @@ struct RowActions {
         guard let spot = list.spot, let model = list.model(of: spot) else { return }
         let isOpen: Bool
         switch model.row {
-        case let .work(_, _, open, _): isOpen = open
+        case let .work(_, _, _, open, _): isOpen = open
         case .app, .renewed: isOpen = model.showsRequest
         default: return
         }

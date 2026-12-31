@@ -135,7 +135,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 ## 3. Chat (`Chat.swift`)
 
 - One column of at most 760pt, centered. User messages are bubbles on the right; the agent's text has none.
-- What the agent did between two texts is one row ("Ran 2 commands · Changed 2 files") that opens to the calls. Under each
+- What the agent did between two texts is one row ("Ran 2 commands · Changed 2 files") that opens to the calls. A
+  red cross follows it if the last of them failed; the agent went on after one before it. Under each
   call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.

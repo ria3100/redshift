@@ -210,7 +210,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id, _, _),
+        case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _, _), let .interrupted(id, _, _),
              let .failed(id, _, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .notAsked(id, _), let .turnEnd(id, _, _, _, _): id
         case let .compacted(id): id
         }
@@ -839,8 +839,8 @@ struct RowView: View, Equatable {
             note(L10n.chatUnreadable, symbol: "questionmark.circle")
         case let .assistant(_, text, _):
             Markdown(source: text, row: model, find: model.find).equatable()
-        case let .work(_, summary, isOpen, entries):
-            WorkRow(summary: summary, entries: entries, isOpen: isOpen, model: model, press: press)
+        case let .work(_, summary, hasFailed, isOpen, entries):
+            WorkRow(summary: summary, hasFailed: hasFailed, entries: entries, isOpen: isOpen, model: model, press: press)
         case let .errand(_, errand):
             ErrandRow(errand: errand, model: model, press: press)
         case let .interrupted(_, by, canContinue):
@@ -946,6 +946,7 @@ struct RowView: View, Equatable {
 /// Tool calls in a row: a summary that opens to the calls. The one that runs shows either way.
 private struct WorkRow: View {
     let summary: String
+    let hasFailed: Bool
     let entries: [WorkEntry]
     let isOpen: Bool
     let model: RowModel
@@ -958,6 +959,7 @@ private struct WorkRow: View {
                     Image(systemName: "checklist")
                         .accessibilityHidden(true)
                     Text(summary)
+                    if hasFailed { FailedMark() }
                     Image(systemName: "chevron.right")
                         .font(TextRole.caption.font(.semibold))
                         .rotationEffect(.degrees(isOpen ? 90 : 0))
@@ -1017,8 +1019,14 @@ private struct WorkEntryRow: View {
         case .done:
             Image(systemName: "checkmark").foregroundStyle(ColorRole.secondaryText).accessibilityLabel(L10n.chatEntryDone)
         case .failed:
-            Image(systemName: "xmark").foregroundStyle(ColorRole.danger).accessibilityLabel(L10n.chatEntryFailed)
+            FailedMark()
         }
+    }
+}
+
+private struct FailedMark: View {
+    var body: some View {
+        Image(systemName: "xmark").foregroundStyle(ColorRole.danger).accessibilityLabel(L10n.chatEntryFailed)
     }
 }
 

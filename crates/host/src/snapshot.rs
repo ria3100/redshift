@@ -1128,6 +1128,9 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
         Row::Work { id, tools } => ChatRow::Work {
             id: count(*id),
             summary: summary(tools),
+            has_failed: tools
+                .last()
+                .is_some_and(|tool| tool.status == ToolStatus::Failed),
             is_open: opened.rows.contains(id),
             entries: tools
                 .iter()
@@ -1779,6 +1782,7 @@ pub(crate) fn seconds(time: i64) -> f64 {
 mod tests {
     use super::*;
     use redshift_core::detail::{Excerpt, Patch};
+    use redshift_core::timeline::{Item, Timeline};
 
     #[test]
     fn what_waits_for_the_user_means_the_same_whatever_the_state() {
@@ -1838,6 +1842,34 @@ mod tests {
         ] {
             assert!(found.contains(&kind), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn work_has_failed_when_its_last_call_did() {
+        let after = |ends: &[Option<bool>]| {
+            let mut timeline = Timeline::default();
+            for (index, end) in ends.iter().enumerate() {
+                let id = index.to_string();
+                timeline.push(Item::Tool(Tool {
+                    id: id.clone(),
+                    kind: ToolKind::Command,
+                    name: "Bash".into(),
+                    detail: String::new(),
+                    status: ToolStatus::Running,
+                }));
+                if let Some(failed) = end {
+                    timeline.finish_tool(&id, *failed);
+                }
+            }
+            match row(&timeline.rows()[0], None, &Opened::default(), None) {
+                ChatRow::Work { has_failed, .. } => has_failed,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(after(&[Some(true)]));
+        assert!(after(&[Some(false), Some(true)]));
+        assert!(!after(&[Some(true), Some(false)]));
+        assert!(!after(&[Some(true), None]), "the agent went on");
     }
 
     #[test]
