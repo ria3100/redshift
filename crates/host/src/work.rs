@@ -27,7 +27,7 @@ use redshift_os::group::{Signal, lead_group, tell_group};
 use redshift_os::on_main;
 
 use crate::agent::{explain, host};
-use crate::check::hear_out;
+use crate::check::{Asked, hear_out};
 use crate::login_path::login_path;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program};
@@ -543,11 +543,13 @@ fn ask_for_names(agent: &dyn Agent, message: &str, running: &Mutex<Running>) -> 
     if input.trim().is_empty() {
         return None;
     }
-    let arguments = agent.naming()?;
+    let began = Instant::now();
+    let arguments = agent.naming(&mut Asked::within(agent, NAMING_LIMIT))?;
     let mut command = agent_command(agent, &std::env::temp_dir())?;
     command.args(arguments);
     let mut output = None;
-    let done = wait(&mut command, running, Some(NAMING_LIMIT), |child| {
+    let left = NAMING_LIMIT.saturating_sub(began.elapsed());
+    let done = wait(&mut command, running, Some(left), |child| {
         // Both fit in a pipe's buffer.
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input.as_bytes());

@@ -1602,3 +1602,38 @@ fn a_turn_ends_at_a_limit_that_waiting_ends() {
     let output = hear(&mut talk, &answer(id, 100));
     assert_eq!(sent(&output)[0]["method"], "turn/start");
 }
+
+#[test]
+fn a_branch_is_named_without_tools() {
+    const LIST: &str = "--config features.apps=false --config features.connectors=false \
+        --config features.plugins=false mcp list --json";
+    let naming = |success, said| Codex.naming(&mut program(&[(LIST, success, said)]));
+    let servers = r#"[{ "name": "docs", "enabled": true }, { "name": "a.\"b", "enabled": false }]"#;
+    let arguments = naming(true, servers).unwrap();
+    assert_eq!(arguments[0], "exec");
+    let has = |setting: &str| arguments.windows(2).any(|two| two == ["--config", setting]);
+    assert!(has(
+        r#"mcp_servers={"docs"={enabled=false},"a.\"b"={enabled=false}}"#
+    ));
+    for setting in [
+        "features.plugins=false",
+        "features.shell_tool=false",
+        "features.hooks=false",
+        "approval_policy=\"never\"",
+        "notify=[]",
+    ] {
+        assert!(has(setting), "{setting}");
+    }
+    assert!(
+        arguments
+            .windows(2)
+            .any(|two| two == ["--sandbox", "read-only"])
+    );
+    assert!(arguments.iter().any(|argument| argument == "--ephemeral"));
+    assert_eq!(arguments.last().unwrap(), NAMING);
+    assert!(naming(true, "[]").is_some());
+    // Without the list one of them could act.
+    assert_eq!(naming(true, "No servers"), None);
+    assert_eq!(naming(true, "[{}]"), None);
+    assert_eq!(naming(false, "[]"), None);
+}

@@ -18,13 +18,35 @@ use serde_json::{Value, json};
 use self::talk::Talk;
 use crate::health::{offered, tried, version};
 use crate::{
-    Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers,
-    Program, Standing, Start, Trouble,
+    Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, NAMING,
+    Offers, Program, Standing, Start, Trouble,
 };
 
 /// Earlier ones are left out by T3 Code too.
 const OLDEST: [u64; 3] = [0, 156, 0];
 const OLDEST_NAME: &str = "0.156.0";
+
+/// What can bring tools of others.
+const NO_PLUGINS: &[&str] = &[
+    "features.apps=false",
+    "features.connectors=false",
+    "features.plugins=false",
+];
+/// For a process that only answers, and quickly.
+const NO_TOOLS: &[&str] = &[
+    "approval_policy=\"never\"",
+    "features.hooks=false",
+    "features.image_generation=false",
+    "features.multi_agent=false",
+    "features.multi_agent_v2=false",
+    "features.shell_tool=false",
+    "features.unified_exec=false",
+    "features.view_image=false",
+    "model_reasoning_effort=\"low\"",
+    // A program of the user's that is called after each turn.
+    "notify=[]",
+    "web_search=\"disabled\"",
+];
 
 pub(crate) struct Codex;
 
@@ -125,8 +147,31 @@ impl Agent for Codex {
         start(Talk::new(launch, host))
     }
 
-    fn naming(&self) -> Option<Vec<String>> {
-        None
+    /// It goes to the provider in the user's settings, as the session does, so these stay and what
+    /// could act is turned off.
+    fn naming(&self, ask: &mut dyn Ask) -> Option<Vec<String>> {
+        let mut listing = settings(NO_PLUGINS);
+        listing.extend(["mcp", "list", "--json"].map(str::to_owned));
+        let listing: Vec<&str> = listing.iter().map(String::as_str).collect();
+        let answered = ask.run(&listing, "").filter(|answered| answered.success)?;
+        let servers = servers_off(&answered.said)?;
+
+        let mut arguments = vec!["exec".to_owned()];
+        arguments.extend(settings(NO_PLUGINS));
+        arguments.extend(settings(NO_TOOLS));
+        arguments.extend(settings(&[&servers]));
+        let rest = [
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--thread-source",
+            "branch_name",
+            // What it reads from its input is put after this.
+            NAMING,
+        ];
+        arguments.extend(rest.map(str::to_owned));
+        Some(arguments)
     }
 
     fn listing(&self) -> Option<Start> {
@@ -149,6 +194,28 @@ fn start(connection: Talk) -> Start {
         relays: false,
         gate: None,
     }
+}
+
+fn settings(all: &[&str]) -> Vec<String> {
+    let all = all.iter().flat_map(|setting| ["--config", setting]);
+    all.map(str::to_owned).collect()
+}
+
+/// The setting that turns off all servers in what `codex mcp list --json` said. An empty table would
+/// leave them as they are. `None` if they cannot be read.
+fn servers_off(said: &str) -> Option<String> {
+    let servers: Vec<Value> = serde_json::from_str(said).ok()?;
+    let off: Option<Vec<String>> = servers
+        .iter()
+        // A string of JSON is one of TOML too.
+        .map(|server| {
+            Some(format!(
+                "{}={{enabled=false}}",
+                json!(server["name"].as_str()?)
+            ))
+        })
+        .collect();
+    Some(format!("mcp_servers={{{}}}", off?.join(",")))
 }
 
 /// What Codex may do in a mode. It holds commands in a sandbox, and asks to leave that.

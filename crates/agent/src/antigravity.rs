@@ -158,7 +158,7 @@ impl Agent for Antigravity {
     }
 
     /// Each would be a conversation in the user's list.
-    fn naming(&self) -> Option<Vec<String>> {
+    fn naming(&self, _ask: &mut dyn Ask) -> Option<Vec<String>> {
         None
     }
 

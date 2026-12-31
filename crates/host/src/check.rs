@@ -40,8 +40,8 @@ pub(crate) fn health(
 ) {
     spawn(move || {
         let program = agent.program();
-        let health =
-            find_program(program.name, program.folders).map(|_| agent.health(&mut Asked(agent)));
+        let health = find_program(program.name, program.folders)
+            .map(|_| agent.health(&mut Asked::new(agent)));
         on_main(move || report(health));
     });
 }
@@ -52,7 +52,7 @@ pub(crate) fn offers(
     report: impl FnOnce(Option<Offers>) + Send + 'static,
 ) {
     spawn(move || {
-        let offers = agent.offers(&mut Asked(agent));
+        let offers = agent.offers(&mut Asked::new(agent));
         on_main(move || report(offers));
     });
 }
@@ -63,7 +63,7 @@ pub(crate) fn usage(
     report: impl FnOnce(Option<Usage>) + Send + 'static,
 ) {
     spawn(move || {
-        let usage = agent.usage(&mut Asked(agent));
+        let usage = agent.usage(&mut Asked::new(agent));
         on_main(move || report(usage));
     });
 }
@@ -75,20 +75,34 @@ pub(crate) fn end_all() {
     }
 }
 
-/// The agent whose program is asked.
-struct Asked(&'static dyn Agent);
+/// Asks the agent's program.
+pub(crate) struct Asked<'a> {
+    agent: &'a dyn Agent,
+    limit: Duration,
+}
 
-impl Ask for Asked {
+impl<'a> Asked<'a> {
+    fn new(agent: &'a dyn Agent) -> Self {
+        Self::within(agent, LIMIT)
+    }
+
+    /// With `limit` for each answer.
+    pub(crate) fn within(agent: &'a dyn Agent, limit: Duration) -> Self {
+        Self { agent, limit }
+    }
+}
+
+impl Ask for Asked<'_> {
     fn run(&mut self, arguments: &[&str], input: &str) -> Option<Answered> {
-        let mut command = command_of(&self.0.program())?;
+        let mut command = command_of(&self.agent.program())?;
         command.args(arguments);
-        answer(command, input, LIMIT)
+        answer(command, input, self.limit)
     }
 
     fn talk(&mut self, start: Start) -> Option<Vec<Event>> {
-        let mut command = command_of(&self.0.program())?;
+        let mut command = command_of(&self.agent.program())?;
         command.current_dir(std::env::temp_dir());
-        hear_out(command, start, LIMIT)
+        hear_out(command, start, self.limit)
     }
 }
 

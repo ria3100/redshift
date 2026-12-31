@@ -115,7 +115,7 @@ impl Agent for OpenCode {
         start(Talk::new(launch, host))
     }
 
-    fn naming(&self) -> Option<Vec<String>> {
+    fn naming(&self, _ask: &mut dyn Ask) -> Option<Vec<String>> {
         None
     }
 
