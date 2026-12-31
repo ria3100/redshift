@@ -18,8 +18,8 @@ use redshift_core::workspace::Mode;
 use self::talk::Talk;
 use crate::health::{offered, version};
 use crate::{
-    Abilities, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers, Program,
-    Standing, Start, Trouble,
+    Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers,
+    Program, Standing, Start, Trouble,
 };
 
 /// Earlier ones are left out by T3 Code too.
@@ -50,7 +50,7 @@ impl Agent for OpenCode {
             // That depends on the model, which cannot be told yet.
             images: false,
             modes: &[Mode::Ask, Mode::AcceptEdits, Mode::Full],
-            edits_stay: false,
+            accepts: Accepts::Edits,
             instructions: false,
             auto_needs_bot_apart: false,
             tools: false,

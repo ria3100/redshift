@@ -372,7 +372,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::super::{STATE, perform, shown};
     use super::*;
-    use redshift_protocol::contract::{AgentMode, ProgramItem};
+    use redshift_protocol::contract::{AcceptedWork, AgentMode, ProgramItem};
     use redshift_protocol::message::{Answer, ToScreen};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -581,6 +581,24 @@ mod tests {
     }
 
     #[test]
+    fn a_session_offers_only_what_its_agent_can_do() {
+        let _app = App::new();
+        let session = new();
+        let shown = |id: AgentId| {
+            let agent = String::from(id);
+            let session = session.clone();
+            perform(AT, Action::SetAgent { session, agent });
+            let chat = on(|state| state.chat(state.screens.get(AT).unwrap()));
+            let header = chat.session.unwrap();
+            (header.accepts, header.delegation.is_some())
+        };
+        assert_eq!(shown(AgentId::Codex), (AcceptedWork::Sandboxed, false));
+        assert_eq!(shown(AgentId::ClaudeCode), (AcceptedWork::Edits, true));
+        let folder = (AcceptedWork::EditsInFolder, true);
+        assert_eq!(shown(AgentId::Antigravity), folder);
+    }
+
+    #[test]
     fn a_model_that_cannot_think_so_much_goes_back_to_its_default() {
         let _app = App::new();
         on(|state| {
@@ -653,9 +671,9 @@ mod tests {
     #[test]
     fn steps_show_if_no_agent_can_be_used_or_the_user_asked_for_them() {
         let (mut state, data) = with_sessions();
-        let [first, second] = AgentId::KNOWN;
+        let [first, second, third] = AgentId::KNOWN;
         let mut show = |missing: &[&AgentId], guides: Option<&AgentId>| {
-            for id in [&first, &second] {
+            for id in [&first, &second, &third] {
                 let there = Found::There(Health {
                     version: None,
                     standing: Standing::Usable,
@@ -672,12 +690,12 @@ mod tests {
             let settings = shows(state.settings(screen).agents);
             (settings, shows(state.chat(screen).agents))
         };
-        let (none, all) = (vec![false, false], vec![true, true]);
+        let (none, all) = (vec![false; 3], vec![true; 3]);
         assert_eq!(show(&[], None), (none.clone(), none.clone()));
         assert_eq!(show(&[&second], None), (none.clone(), none.clone()));
-        assert_eq!(show(&[&first, &second], None), (all.clone(), all));
+        assert_eq!(show(&[&first, &second, &third], None), (all.clone(), all));
         let asked = show(&[&second], Some(&second));
-        assert_eq!(asked, (vec![false, true], none));
+        assert_eq!(asked, (vec![false, true, false], none));
         std::fs::remove_dir_all(data).unwrap();
     }
 }

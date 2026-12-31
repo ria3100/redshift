@@ -367,8 +367,8 @@ redshift_shape::contract! {
         mode: AgentMode,
         /// Those to choose from.
         modes: Vec<AgentMode>,
-        /// Accepting edits is only for the session's folder.
-        edits_stay: bool,
+        /// What accepting edits means with this agent.
+        accepts: AcceptedWork,
         /// `None` if the agent cannot have workers.
         delegation: Option<DelegationChoice>,
         /// Nothing works, so the user can change that.
@@ -1309,6 +1309,9 @@ redshift_shape::contract! {
     enum SetupKind { Install, Update, SignIn }
 
     enum AgentMode { Ask, AcceptEdits, Auto, Full }
+
+    /// Edits, only those in the session's folder, or also commands in a sandbox.
+    enum AcceptedWork { Edits, EditsInFolder, Sandboxed }
 
     enum NotificationSetting { Answers, Done, Failures, Sound }
 

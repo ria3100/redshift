@@ -27,8 +27,8 @@ use crate::acp::{Acp, Call, Dialect};
 use crate::health::{listed, numbers, version};
 use crate::quota;
 use crate::{
-    Abilities, Agent, Ask, Denial, Event, Gate, Guide, Health, Host, Launch, Model, Offers,
-    Program, Standing, Start, Trouble,
+    Abilities, Accepts, Agent, Ask, Denial, Event, Gate, Guide, Health, Host, Launch, Model,
+    Offers, Program, Standing, Start, Trouble,
 };
 
 /// Earlier ones have not been tried.
@@ -73,7 +73,7 @@ impl Agent for Antigravity {
             denial: Denial::EndsTurn,
             images: true,
             modes: &Mode::ALL,
-            edits_stay: true,
+            accepts: Accepts::EditsInFolder,
             instructions: true,
             auto_needs_bot_apart: true,
             tools: true,

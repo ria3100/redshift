@@ -1,6 +1,13 @@
 {
   "protocol": 1,
   "types": {
+    "AcceptedWork": {
+      "oneOf": {
+        "edits": {},
+        "editsInFolder": {},
+        "sandboxed": {}
+      }
+    },
     "Action": {
       "oneOf": {
         "addProject": {},
@@ -1923,6 +1930,7 @@
     },
     "SessionHeader": {
       "fields": {
+        "accepts": "AcceptedWork",
         "agent": "text",
         "agentId": "text",
         "archiveStops": "bool",
@@ -1936,7 +1944,6 @@
         "cannotRun": "text?",
         "context": "ContextItem?",
         "delegation": "DelegationChoice?",
-        "editsStay": "bool",
         "effort": "text?",
         "efforts": "[EffortItem]",
         "id": "text",

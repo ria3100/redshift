@@ -1958,7 +1958,12 @@ extension AgentMode {
     fileprivate func detail(in session: SessionHeader) -> String {
         switch self {
         case .ask: L10n.modeAskDetail
-        case .acceptEdits: session.editsStay ? L10n.modeEditsStayDetail : L10n.modeEditsDetail
+        case .acceptEdits:
+            switch session.accepts {
+            case .edits: L10n.modeEditsDetail
+            case .editsInFolder: L10n.modeEditsFolderDetail
+            case .sandboxed: L10n.modeEditsSandboxedDetail
+            }
         case .auto: L10n.modeAutoDetail(agent: session.agent)
         case .full: L10n.modeFullDetail
         }

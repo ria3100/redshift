@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use self::talk::Talk;
 use crate::health::{offered, version};
 use crate::{
-    Abilities, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers, Program,
-    Standing, Start, Trouble,
+    Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers,
+    Program, Standing, Start, Trouble,
 };
 
 /// Earlier ones are left out by T3 Code too.
@@ -46,7 +46,7 @@ impl Agent for Codex {
             denial: Denial::GoesOn,
             images: true,
             modes: &Mode::ALL,
-            edits_stay: false,
+            accepts: Accepts::Sandboxed,
             instructions: false,
             auto_needs_bot_apart: true,
             tools: false,

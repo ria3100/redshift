@@ -37,9 +37,10 @@ use crate::health::version;
 use crate::mcp::{self, Served, Server};
 use crate::quota;
 use crate::{
-    Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Context,
-    Denial, Edits, Effort, Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Offers,
-    Onward, Output, Program, Question, Reply, Role, Scope, Standing, Start, Trouble, TurnEnd,
+    Abilities, Accepts, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection,
+    Context, Denial, Edits, Effort, Event, Guide, Health, Host, Image, Inquiry, Launch, Model,
+    Offers, Onward, Output, Program, Question, Reply, Role, Scope, Standing, Start, Trouble,
+    TurnEnd,
 };
 
 /// Comes before the ID.
@@ -114,7 +115,7 @@ impl Agent for ClaudeCode {
             denial: Denial::GoesOn,
             images: true,
             modes: &Mode::ALL,
-            edits_stay: false,
+            accepts: Accepts::Edits,
             instructions: true,
             auto_needs_bot_apart: false,
             tools: true,

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Agent, Approval, Command, Guide, Inquiry, Offers, Scope, Standing};
+use redshift_agent::{Accepts, Agent, Approval, Command, Guide, Inquiry, Offers, Scope, Standing};
 use redshift_core::agent::{AgentId, Effort};
 use redshift_core::bot::same_name;
 use redshift_core::clearing::Hindrance;
@@ -47,14 +47,14 @@ use crate::github::{self, Trouble};
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
 use redshift_protocol::contract::{
-    AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
-    BotSymbol, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
-    CommentItem, Completing, CompletionItem, CompletionKind, CompletionList, DefaultModel,
-    DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem,
-    GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem,
-    LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem,
-    PublishItem, PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem,
-    RedoState, RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace,
+    AcceptedWork, AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem,
+    BotMention, BotSymbol, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState,
+    ChoiceItem, CommentItem, Completing, CompletionItem, CompletionKind, CompletionList,
+    DefaultModel, DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange,
+    FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption, LineChange,
+    LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem, ProgramState,
+    ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile,
+    RedoItem, RedoState, RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace,
     SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage,
     SidebarPlace, SidebarSnapshot, StateMeaning, StepItem, TokenCounts, TroubleKind, Unfinished,
     WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
@@ -693,6 +693,14 @@ pub(crate) fn agent_mode(mode: Mode) -> AgentMode {
     }
 }
 
+fn accepted(accepts: Accepts) -> AcceptedWork {
+    match accepts {
+        Accepts::Edits => AcceptedWork::Edits,
+        Accepts::EditsInFolder => AcceptedWork::EditsInFolder,
+        Accepts::Sandboxed => AcceptedWork::Sandboxed,
+    }
+}
+
 fn header(
     workspace: &Workspace,
     session: &Session,
@@ -736,7 +744,9 @@ fn header(
             let all = agent.abilities().modes.iter();
             all.copied().map(agent_mode).collect()
         }),
-        edits_stay: agent.is_some_and(|agent| agent.abilities().edits_stay),
+        accepts: agent.map_or(AcceptedWork::Edits, |agent| {
+            accepted(agent.abilities().accepts)
+        }),
         delegation: agent
             .filter(|agent| can_have_workers(*agent))
             .map(|_| delegation(session.delegation)),

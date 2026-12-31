@@ -1,6 +1,6 @@
 # Redshift
 
-An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code or Antigravity working in a Git worktree or in the project's folder. Bots are agents with instructions, skills and a memory of their own.
+An Agentic Development Environment for macOS. Projects hold sessions, and each session is a chat with Claude Code, Antigravity or Codex working in a Git worktree or in the project's folder. Bots are agents with instructions, skills and a memory of their own.
 
 ## Install
 
@@ -11,7 +11,7 @@ An Agentic Development Environment for macOS. Projects hold sessions, and each s
 
 Either way Redshift then updates itself. At its second launch it asks whether to look for updates by itself; Redshift > Check for Updates… does it at any time.
 
-Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI, or the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
+Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI, the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later, or the [Codex](https://learn.chatgpt.com/docs/auth) CLI 0.156.0 or later. With Codex there are no bots, no workers, no starting over from a message and no allowance yet. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
 ## Build
 
@@ -65,7 +65,7 @@ In the modes that ask before commands and edits, both need your permission. Rule
 | Path | What |
 |---|---|
 | `crates/core` | Projects, sessions, bots, the timeline of a chat, and saving them |
-| `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI, and the Agent Client Protocol for Antigravity) |
+| `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI, the Agent Client Protocol for Antigravity, and the app-server of Codex) |
 | `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
 | `crates/vt` | A terminal without a screen, from [libghostty-vt](https://ghostty.org) |
 | `crates/os` | What the crates without a screen need of macOS: processes, private files, the login shell, images |

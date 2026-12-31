@@ -11,6 +11,7 @@ use crate::id::new_id;
 
 const CLAUDE_CODE: &str = "claudeCode";
 const ANTIGRAVITY: &str = "antigravity";
+const CODEX: &str = "codex";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
@@ -18,6 +19,7 @@ pub enum AgentId {
     #[default]
     ClaudeCode,
     Antigravity,
+    Codex,
     /// One that this version does not know, as it was saved. Its sessions can be read but not go on.
     Unknown(String),
 }
@@ -101,6 +103,7 @@ impl From<String> for AgentId {
         match &*name {
             CLAUDE_CODE => Self::ClaudeCode,
             ANTIGRAVITY => Self::Antigravity,
+            CODEX => Self::Codex,
             _ => Self::Unknown(name),
         }
     }
@@ -111,6 +114,7 @@ impl From<AgentId> for String {
         match agent {
             AgentId::ClaudeCode => CLAUDE_CODE.to_owned(),
             AgentId::Antigravity => ANTIGRAVITY.to_owned(),
+            AgentId::Codex => CODEX.to_owned(),
             AgentId::Unknown(name) => name,
         }
     }
@@ -118,7 +122,7 @@ impl From<AgentId> for String {
 
 impl AgentId {
     /// Those that this version works with, the first being the one to begin with.
-    pub const KNOWN: [Self; 2] = [Self::ClaudeCode, Self::Antigravity];
+    pub const KNOWN: [Self; 3] = [Self::ClaudeCode, Self::Antigravity, Self::Codex];
 
     pub fn is_known(&self) -> bool {
         !matches!(self, Self::Unknown(_))
@@ -128,7 +132,7 @@ impl AgentId {
     pub fn new_conversation(&self) -> Option<String> {
         match self {
             Self::ClaudeCode => Some(new_id()),
-            Self::Antigravity | Self::Unknown(_) => None,
+            Self::Antigravity | Self::Codex | Self::Unknown(_) => None,
         }
     }
 }
@@ -143,6 +147,13 @@ mod tests {
             name: (*name).to_owned(),
         };
         all.iter().map(effort).collect()
+    }
+
+    #[test]
+    fn an_agent_is_saved_by_a_name_that_is_read_again() {
+        let names = AgentId::KNOWN.map(String::from);
+        assert_eq!(names, ["claudeCode", "antigravity", "codex"]);
+        assert_eq!(names.map(AgentId::from), AgentId::KNOWN);
     }
 
     #[test]

@@ -513,7 +513,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var bot: BotItem?
     public var mode: AgentMode
     public var modes: [AgentMode]
-    public var editsStay: Bool
+    public var accepts: AcceptedWork
     public var delegation: DelegationChoice?
     public var canChooseDelegation: Bool
     public var model: String?
@@ -538,7 +538,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, modelName: String, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, context: ContextItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], accepts: AcceptedWork, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, modelName: String, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, context: ContextItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
@@ -557,7 +557,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.bot = bot
         self.mode = mode
         self.modes = modes
-        self.editsStay = editsStay
+        self.accepts = accepts
         self.delegation = delegation
         self.canChooseDelegation = canChooseDelegation
         self.model = model
@@ -3026,6 +3026,42 @@ nonisolated public enum AgentMode: Codable, Hashable, Sendable {
             try container.encode("auto", forKey: .type)
         case .full:
             try container.encode("full", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum AcceptedWork: Codable, Hashable, Sendable {
+    case edits
+    case editsInFolder
+    case sandboxed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "edits":
+            self = .edits
+        case "editsInFolder":
+            self = .editsInFolder
+        case "sandboxed":
+            self = .sandboxed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .edits:
+            try container.encode("edits", forKey: .type)
+        case .editsInFolder:
+            try container.encode("editsInFolder", forKey: .type)
+        case .sandboxed:
+            try container.encode("sandboxed", forKey: .type)
         }
     }
 }

@@ -10,7 +10,6 @@
 mod acp;
 mod antigravity;
 mod claude;
-#[cfg_attr(not(test), expect(dead_code, reason = "it cannot be chosen yet"))]
 mod codex;
 mod form;
 mod health;
@@ -42,6 +41,7 @@ pub fn agent(id: &AgentId) -> Option<&'static dyn Agent> {
     match id {
         AgentId::ClaudeCode => Some(&claude::ClaudeCode),
         AgentId::Antigravity => Some(&antigravity::Antigravity),
+        AgentId::Codex => Some(&codex::Codex),
         AgentId::Unknown(_) => None,
     }
 }
@@ -183,8 +183,7 @@ pub struct Abilities {
     pub images: bool,
     /// The modes it can work in.
     pub modes: &'static [Mode],
-    /// Accepted edits are those that [`Scope::Edits`] means; others are still asked for.
-    pub edits_stay: bool,
+    pub accepts: Accepts,
     /// It takes the instructions of a bot.
     pub instructions: bool,
     /// It refuses the automatic mode where the bot's files are in the same folder ([`meets`]).
@@ -194,6 +193,16 @@ pub struct Abilities {
     /// How long a call of one may take before the agent gives up. `None` if that is long enough
     /// for anything.
     pub tool_patience: Option<Duration>,
+}
+
+/// What [`Mode::AcceptEdits`] lets the agent do without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accepts {
+    Edits,
+    /// Only the edits that [`Scope::Edits`] means.
+    EditsInFolder,
+    /// Edits, and commands in a sandbox that writes to the session's folder only and has no network.
+    Sandboxed,
 }
 
 /// What follows when the user denies a call.
@@ -630,6 +639,7 @@ mod tests {
     fn only_known_agents_can_be_talked_to() {
         assert!(agent(&AgentId::ClaudeCode).is_some());
         assert!(agent(&AgentId::Antigravity).is_some());
+        assert!(agent(&AgentId::Codex).is_some());
         assert!(agent(&AgentId::Unknown("Later One".into())).is_none());
     }
 
