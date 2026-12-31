@@ -57,6 +57,8 @@ mod controller;
 #[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 mod display;
 mod exchange;
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
+mod input;
 mod leftovers;
 #[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 mod line;

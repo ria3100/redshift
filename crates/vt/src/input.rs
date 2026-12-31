@@ -9,6 +9,8 @@ use std::ffi::{c_int, c_void};
 use std::fmt;
 use std::ptr::{NonNull, null, null_mut};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{CellSize, Error, Terminal, check, sys};
 
 /// The program wants to know where a paste begins and ends.
@@ -20,10 +22,23 @@ const USUAL_LENGTH: usize = 128;
 /// Of a paste, besides its text.
 const BRACKETS: usize = 12;
 
-/// The place of a key, whatever the layout has there. The numbers are those of the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(i32)]
-pub enum Key {
+macro_rules! keys {
+    ($($name:ident = $number:literal,)+) => {
+        /// The place of a key, whatever the layout has there, by its name in the browser (`code` of
+        /// `KeyboardEvent`). The numbers are those of the library.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[repr(i32)]
+        pub enum Key {
+            $($name = $number,)+
+        }
+
+        #[cfg(test)]
+        const KEYS: &[Key] = &[$(Key::$name,)+];
+    };
+}
+
+keys! {
     Unidentified = 0,
     Backquote = 1,
     Backslash = 2,
@@ -141,132 +156,9 @@ pub enum Key {
     F20 = 140,
 }
 
-impl Key {
-    /// By the virtual key code that macOS has for it (`kVK_…`).
-    #[expect(clippy::too_many_lines, reason = "a table")]
-    pub fn of_mac(code: u16) -> Self {
-        match code {
-            0x00 => Self::A,
-            0x01 => Self::S,
-            0x02 => Self::D,
-            0x03 => Self::F,
-            0x04 => Self::H,
-            0x05 => Self::G,
-            0x06 => Self::Z,
-            0x07 => Self::X,
-            0x08 => Self::C,
-            0x09 => Self::V,
-            0x0A => Self::IntlBackslash,
-            0x0B => Self::B,
-            0x0C => Self::Q,
-            0x0D => Self::W,
-            0x0E => Self::E,
-            0x0F => Self::R,
-            0x10 => Self::Y,
-            0x11 => Self::T,
-            0x12 => Self::Digit1,
-            0x13 => Self::Digit2,
-            0x14 => Self::Digit3,
-            0x15 => Self::Digit4,
-            0x16 => Self::Digit6,
-            0x17 => Self::Digit5,
-            0x18 => Self::Equal,
-            0x19 => Self::Digit9,
-            0x1A => Self::Digit7,
-            0x1B => Self::Minus,
-            0x1C => Self::Digit8,
-            0x1D => Self::Digit0,
-            0x1E => Self::BracketRight,
-            0x1F => Self::O,
-            0x20 => Self::U,
-            0x21 => Self::BracketLeft,
-            0x22 => Self::I,
-            0x23 => Self::P,
-            0x24 => Self::Enter,
-            0x25 => Self::L,
-            0x26 => Self::J,
-            0x27 => Self::Quote,
-            0x28 => Self::K,
-            0x29 => Self::Semicolon,
-            0x2A => Self::Backslash,
-            0x2B => Self::Comma,
-            0x2C => Self::Slash,
-            0x2D => Self::N,
-            0x2E => Self::M,
-            0x2F => Self::Period,
-            0x30 => Self::Tab,
-            0x31 => Self::Space,
-            0x32 => Self::Backquote,
-            0x33 => Self::Backspace,
-            0x35 => Self::Escape,
-            0x36 => Self::MetaRight,
-            0x37 => Self::MetaLeft,
-            0x38 => Self::ShiftLeft,
-            0x39 => Self::CapsLock,
-            0x3A => Self::AltLeft,
-            0x3B => Self::ControlLeft,
-            0x3C => Self::ShiftRight,
-            0x3D => Self::AltRight,
-            0x3E => Self::ControlRight,
-            0x40 => Self::F17,
-            0x41 => Self::NumpadDecimal,
-            0x43 => Self::NumpadMultiply,
-            0x45 => Self::NumpadAdd,
-            0x47 => Self::NumpadClear,
-            0x4B => Self::NumpadDivide,
-            0x4C => Self::NumpadEnter,
-            0x4E => Self::NumpadSubtract,
-            0x4F => Self::F18,
-            0x50 => Self::F19,
-            0x51 => Self::NumpadEqual,
-            0x52 => Self::Numpad0,
-            0x53 => Self::Numpad1,
-            0x54 => Self::Numpad2,
-            0x55 => Self::Numpad3,
-            0x56 => Self::Numpad4,
-            0x57 => Self::Numpad5,
-            0x58 => Self::Numpad6,
-            0x59 => Self::Numpad7,
-            0x5A => Self::F20,
-            0x5B => Self::Numpad8,
-            0x5C => Self::Numpad9,
-            0x5D => Self::IntlYen,
-            0x5E => Self::IntlRo,
-            0x5F => Self::NumpadComma,
-            0x60 => Self::F5,
-            0x61 => Self::F6,
-            0x62 => Self::F7,
-            0x63 => Self::F3,
-            0x64 => Self::F8,
-            0x65 => Self::F9,
-            0x67 => Self::F11,
-            0x69 => Self::F13,
-            0x6A => Self::F16,
-            0x6B => Self::F14,
-            0x6D => Self::F10,
-            0x6E => Self::ContextMenu,
-            0x6F => Self::F12,
-            0x71 => Self::F15,
-            0x72 => Self::Help,
-            0x73 => Self::Home,
-            0x74 => Self::PageUp,
-            0x75 => Self::Delete,
-            0x76 => Self::F4,
-            0x77 => Self::End,
-            0x78 => Self::F2,
-            0x79 => Self::PageDown,
-            0x7A => Self::F1,
-            0x7B => Self::ArrowLeft,
-            0x7C => Self::ArrowRight,
-            0x7D => Self::ArrowDown,
-            0x7E => Self::ArrowUp,
-            _ => Self::Unidentified,
-        }
-    }
-}
-
 /// Keys that are held while another, or the mouse, is used.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[expect(clippy::struct_excessive_bools, reason = "any of them can be held")]
 pub struct Modifiers {
     pub shift: bool,
@@ -293,7 +185,8 @@ impl Modifiers {
 }
 
 /// What the Option key is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum OptionKey {
     /// It types other characters.
     Types,
@@ -301,7 +194,8 @@ pub enum OptionKey {
     IsMeta,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum KeyAction {
     Press,
     Repeat,
@@ -309,21 +203,42 @@ pub enum KeyAction {
 }
 
 /// Its `Debug` says nothing of it, as it may be part of a password.
-#[derive(Clone, Copy)]
-pub struct KeyEvent<'text> {
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyEvent {
     pub key: Key,
     pub action: KeyAction,
     pub modifiers: Modifiers,
     /// What it types with these modifiers, but as if Control were not held, nor Option if it
     /// [is Meta](OptionKey::IsMeta). Empty if that is no character.
-    pub text: &'text str,
+    pub text: String,
     /// What the key types alone.
     pub alone: Option<char>,
+    pub option: OptionKey,
 }
 
-impl fmt::Debug for KeyEvent<'_> {
+impl fmt::Debug for KeyEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyEvent").finish_non_exhaustive()
+    }
+}
+
+/// What a system has keys of its own for, wherever text is written. Its `Debug` says nothing of it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Edit {
+    /// Goes to the beginning of this word, or of the one before.
+    WordLeft,
+    /// Goes to the end of this word, or of the next.
+    WordRight,
+    LineStart,
+    LineEnd,
+    DeleteToLineStart,
+}
+
+impl fmt::Debug for Edit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Edit").finish_non_exhaustive()
     }
 }
 
@@ -363,16 +278,11 @@ impl Keyboard {
     }
 
     /// Nothing, if the program in `terminal` is not to hear of it.
-    pub fn encode(
-        &mut self,
-        terminal: &Terminal,
-        event: KeyEvent<'_>,
-        option: OptionKey,
-    ) -> Vec<u8> {
-        let knows_all_keys = terminal.keyboard_flags() != 0;
-        let (event, option) = on_mac(event, option, knows_all_keys);
-        let event = without_typing_option(event, option);
-        let bytes = self.encode_as_asked(terminal, event, option);
+    pub fn encode(&mut self, terminal: &Terminal, event: &KeyEvent) -> Vec<u8> {
+        let knows_all_keys = terminal.knows_all_keys();
+        let typed = typed_by_option(event);
+        let event = typed.as_ref().unwrap_or(event);
+        let bytes = self.encode_as_asked(terminal, event);
         if knows_all_keys || !is_beyond_xterm(&bytes) || self.is_asked_for_more(terminal) {
             return bytes;
         }
@@ -385,8 +295,49 @@ impl Keyboard {
             }
             .to_vec();
         }
-        control_character(event, option)
-            .unwrap_or_else(|| self.encode_as_asked(terminal, simpler(event), option))
+        control_character(event).unwrap_or_else(|| self.encode_as_asked(terminal, &simpler(event)))
+    }
+
+    /// The keys that shells have for `edit`. A program that knows all keys has its own for words, and
+    /// for lines gets those that other keyboards have.
+    pub fn edit(&mut self, terminal: &Terminal, edit: Edit) -> Vec<u8> {
+        const OPTION: Modifiers = Modifiers {
+            shift: false,
+            control: false,
+            option: true,
+            command: false,
+            caps_lock: false,
+        };
+        const CONTROL: Modifiers = Modifiers {
+            control: true,
+            option: false,
+            ..OPTION
+        };
+        const NONE: Modifiers = Modifiers {
+            control: false,
+            ..CONTROL
+        };
+        let knows_all_keys = terminal.knows_all_keys();
+        let (key, modifiers, text) = match edit {
+            Edit::WordLeft if knows_all_keys => (Key::ArrowLeft, OPTION, ""),
+            Edit::WordRight if knows_all_keys => (Key::ArrowRight, OPTION, ""),
+            Edit::LineStart if knows_all_keys => (Key::Home, NONE, ""),
+            Edit::LineEnd if knows_all_keys => (Key::End, NONE, ""),
+            Edit::WordLeft => (Key::B, OPTION, "b"),
+            Edit::WordRight => (Key::F, OPTION, "f"),
+            Edit::LineStart => (Key::A, CONTROL, "a"),
+            Edit::LineEnd => (Key::E, CONTROL, "e"),
+            Edit::DeleteToLineStart => (Key::U, CONTROL, "u"),
+        };
+        let event = KeyEvent {
+            key,
+            action: KeyAction::Press,
+            modifiers,
+            text: text.into(),
+            alone: text.chars().next(),
+            option: OptionKey::IsMeta,
+        };
+        self.encode(terminal, &event)
     }
 
     /// Whether the program asked xterm for more than the usual keys (`modifyOtherKeys`). The library
@@ -399,25 +350,21 @@ impl Keyboard {
                 control: true,
                 ..Modifiers::default()
             },
-            text: "c",
+            text: "c".into(),
             alone: Some('c'),
+            option: OptionKey::Types,
         };
-        self.encode_as_asked(terminal, interrupt, OptionKey::Types) != b"\x03"
+        self.encode_as_asked(terminal, &interrupt) != b"\x03"
     }
 
-    fn encode_as_asked(
-        &mut self,
-        terminal: &Terminal,
-        event: KeyEvent<'_>,
-        option: OptionKey,
-    ) -> Vec<u8> {
+    fn encode_as_asked(&mut self, terminal: &Terminal, event: &KeyEvent) -> Vec<u8> {
         // The text has nothing but what these made of it.
         let consumed = Modifiers {
             shift: event.modifiers.shift,
-            option: event.modifiers.option && option == OptionKey::Types,
+            option: event.modifiers.option && event.option == OptionKey::Types,
             ..Modifiers::default()
         };
-        let is_meta = match option {
+        let is_meta = match event.option {
             OptionKey::Types => sys::OPTION_AS_ALT_FALSE,
             OptionKey::IsMeta => sys::OPTION_AS_ALT_TRUE,
         };
@@ -441,7 +388,7 @@ impl Keyboard {
             sys::ghostty_key_event_set_mods(keys, event.modifiers.bits());
             sys::ghostty_key_event_set_consumed_mods(keys, consumed.bits());
             sys::ghostty_key_event_set_unshifted_codepoint(keys, event.alone.map_or(0, u32::from));
-            sys::ghostty_key_event_set_utf8(keys, sys::Text::of(event.text));
+            sys::ghostty_key_event_set_utf8(keys, sys::Text::of(&event.text));
             let bytes = written(|bytes, capacity, length| {
                 sys::ghostty_key_encoder_encode(encoder, keys, bytes, capacity, length)
             });
@@ -461,69 +408,17 @@ impl Drop for Keyboard {
     }
 }
 
-/// The keys that move in and delete text everywhere on a Mac, as those that shells have for that. A
-/// program that `knows_all_keys` has its own for words, and for lines gets those of other keyboards.
-fn on_mac(
-    event: KeyEvent<'_>,
-    option: OptionKey,
-    knows_all_keys: bool,
-) -> (KeyEvent<'_>, OptionKey) {
-    let held = Modifiers {
-        caps_lock: false,
-        ..event.modifiers
-    };
-    let only_option = Modifiers {
-        option: true,
-        ..Modifiers::default()
-    };
-    let only_command = Modifiers {
-        command: true,
-        ..Modifiers::default()
-    };
-    let only_control = Modifiers {
-        control: true,
-        ..Modifiers::default()
-    };
-    let (key, modifiers, text) = match event.key {
-        Key::ArrowLeft if held == only_option && !knows_all_keys => (Key::B, only_option, "b"),
-        Key::ArrowRight if held == only_option && !knows_all_keys => (Key::F, only_option, "f"),
-        Key::ArrowLeft if held == only_command && knows_all_keys => {
-            (Key::Home, Modifiers::default(), "")
-        }
-        Key::ArrowRight if held == only_command && knows_all_keys => {
-            (Key::End, Modifiers::default(), "")
-        }
-        Key::ArrowLeft if held == only_command => (Key::A, only_control, "a"),
-        Key::ArrowRight if held == only_command => (Key::E, only_control, "e"),
-        Key::Backspace if held == only_command => (Key::U, only_control, "u"),
-        _ => return (event, option),
-    };
-    let event = KeyEvent {
-        key,
-        modifiers,
-        text,
-        alone: text.chars().next(),
-        ..event
-    };
-    (event, OptionKey::IsMeta)
-}
-
 /// Where Option [types](OptionKey::Types), what it typed is text without a key, as from an input
 /// method.
-fn without_typing_option(event: KeyEvent<'_>, option: OptionKey) -> KeyEvent<'_> {
-    let Modifiers {
-        control, command, ..
-    } = event.modifiers;
-    let has_typed = event.modifiers.option && !control && !command && !event.text.is_empty();
-    if option == OptionKey::IsMeta || !has_typed {
-        return event;
-    }
-    KeyEvent {
+fn typed_by_option(event: &KeyEvent) -> Option<KeyEvent> {
+    let held = event.modifiers;
+    let has_typed = held.option && !held.control && !held.command && !event.text.is_empty();
+    (has_typed && event.option == OptionKey::Types).then(|| KeyEvent {
         key: Key::Unidentified,
         modifiers: Modifiers::default(),
         alone: None,
-        ..event
-    }
+        ..event.clone()
+    })
 }
 
 /// Whether it is a sequence that programs do not expect unless they asked for it: `CSI … u` or
@@ -533,7 +428,7 @@ fn is_beyond_xterm(bytes: &[u8]) -> bool {
 }
 
 /// What Control makes of a character that is typed, as xterm has it. Shift makes no difference to that.
-fn control_character(event: KeyEvent<'_>, option: OptionKey) -> Option<Vec<u8>> {
+fn control_character(event: &KeyEvent) -> Option<Vec<u8>> {
     let character = event.text.chars().next().filter(char::is_ascii)?;
     if !event.modifiers.control {
         return None;
@@ -542,7 +437,7 @@ fn control_character(event: KeyEvent<'_>, option: OptionKey) -> Option<Vec<u8>> 
         byte @ (b'@'..=b'_' | b'a'..=b'z') => byte & 0x1f,
         byte => byte,
     };
-    let is_meta = event.modifiers.option && option == OptionKey::IsMeta;
+    let is_meta = event.modifiers.option && event.option == OptionKey::IsMeta;
     Some(if is_meta {
         vec![0x1b, byte]
     } else {
@@ -551,16 +446,20 @@ fn control_character(event: KeyEvent<'_>, option: OptionKey) -> Option<Vec<u8>> 
 }
 
 /// The key without those that xterm does not tell apart with it.
-fn simpler(event: KeyEvent<'_>) -> KeyEvent<'_> {
+fn simpler(event: &KeyEvent) -> KeyEvent {
     let modifiers = Modifiers {
         shift: false,
         control: event.modifiers.control && event.key == Key::Backspace,
         ..event.modifiers
     };
-    KeyEvent { modifiers, ..event }
+    KeyEvent {
+        modifiers,
+        ..event.clone()
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MouseAction {
     Press,
     Release,
@@ -568,7 +467,8 @@ pub enum MouseAction {
 }
 
 /// The wheel is turned by pressing it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MouseButton {
     Left,
     Right,
@@ -577,7 +477,8 @@ pub enum MouseButton {
     WheelDown,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MouseEvent {
     pub action: MouseAction,
     /// What is pressed, released or held.
@@ -700,12 +601,20 @@ impl Drop for Mouse {
 }
 
 impl Terminal {
-    /// What the program asked for with the protocol of kitty.
-    fn keyboard_flags(&self) -> u8 {
-        let mut flags = 0;
+    /// Whether the program asked for the keys of kitty.
+    fn knows_all_keys(&self) -> bool {
+        let mut flags = 0_u8;
         // SAFETY: The value has the type that the header names, and it does not fail.
         unsafe { self.get(sys::DATA_KITTY_KEYBOARD_FLAGS, &mut flags) };
-        flags
+        flags != 0
+    }
+
+    /// Whether the program has the whole screen for itself, without history, as editors do.
+    pub fn is_full_screen(&self) -> bool {
+        let mut screen = sys::SCREEN_PRIMARY;
+        // SAFETY: The value has the type that the header names, and it does not fail.
+        unsafe { self.get(sys::DATA_ACTIVE_SCREEN, &mut screen) };
+        screen != sys::SCREEN_PRIMARY
     }
 
     /// Whether the program can tell a paste from typing, and so does not run its lines by itself.
@@ -753,6 +662,11 @@ impl Terminal {
             sys::ghostty_focus_encode(event, bytes, capacity, length)
         })
     }
+}
+
+/// What a program reads of `text` that did not come from a key.
+pub fn typed(text: &str) -> Vec<u8> {
+    harmless(text).into_bytes()
 }
 
 /// `text` without what programs take for keys or commands: all control characters but tabs and the

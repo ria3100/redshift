@@ -60,13 +60,14 @@ fn both(one: Modifiers, other: Modifiers) -> Modifiers {
     }
 }
 
-fn press<'text>(key: Key, modifiers: Modifiers, text: &'text str, alone: &str) -> KeyEvent<'text> {
+fn press(key: Key, modifiers: Modifiers, text: &str, alone: &str) -> KeyEvent {
     KeyEvent {
         key,
         action: KeyAction::Press,
         modifiers,
-        text,
+        text: text.into(),
         alone: alone.chars().next(),
+        option: OptionKey::Types,
     }
 }
 
@@ -76,15 +77,19 @@ fn shown(bytes: &[u8]) -> String {
 }
 
 #[track_caller]
-fn assert_types(asked: &str, option: OptionKey, cases: &[(KeyEvent<'_>, &[u8])]) {
+fn assert_types(asked: &str, option: OptionKey, cases: &[(KeyEvent, &[u8])]) {
     let mut keyboard = Keyboard::new().unwrap();
     let asking = terminal(asked);
     // A window that came later knows the same.
     let restored = Terminal::restore(&asking.snapshot().unwrap(), 100).unwrap();
     let mut wrong = Vec::new();
     for (at, (event, wanted)) in cases.iter().enumerate() {
+        let event = KeyEvent {
+            option,
+            ..event.clone()
+        };
         for terminal in [&asking, &restored] {
-            let bytes = keyboard.encode(terminal, *event, option);
+            let bytes = keyboard.encode(terminal, &event);
             if bytes != *wanted {
                 wrong.push(format!("{at}: {}, not {}", shown(&bytes), shown(wanted)));
             }
@@ -276,7 +281,7 @@ fn the_keys_of_typewriters_are_as_kitty_describes_the_old_way() {
 #[test]
 fn a_program_that_asked_for_nothing_gets_what_xterm_sends_by_itself() {
     let shift_control = both(SHIFT, CONTROL);
-    let cases: [(KeyEvent<'_>, &[u8]); 9] = [
+    let cases: [(KeyEvent, &[u8]); 9] = [
         (press(Key::C, shift_control, "C", "c"), b"\x03"),
         (press(Key::M, CONTROL, "m", "m"), b"\r"),
         (press(Key::I, shift_control, "I", "i"), b"\t"),
@@ -310,7 +315,7 @@ fn control_goes_by_the_place_if_the_key_types_no_letter_of_ascii() {
 #[test]
 fn option_types_or_is_meta() {
     let control_option = both(CONTROL, OPTION);
-    let yen: KeyEvent<'_> = press(Key::IntlYen, OPTION, "\\", "¥");
+    let yen: KeyEvent = press(Key::IntlYen, OPTION, "\\", "¥");
     assert_types(
         "",
         OptionKey::Types,
@@ -341,35 +346,38 @@ fn option_types_or_is_meta() {
 }
 
 #[test]
-fn what_moves_in_text_on_a_mac_moves_in_a_shell() {
-    let cases = |[word_left, word_right, start, end, delete]: [&'static [u8]; 5]| {
-        [
-            (press(Key::ArrowLeft, OPTION, "", ""), word_left),
-            (press(Key::ArrowRight, OPTION, "", ""), word_right),
-            (press(Key::ArrowLeft, COMMAND, "", ""), start),
-            (press(Key::ArrowRight, COMMAND, "", ""), end),
-            (press(Key::Backspace, COMMAND, "", ""), delete),
-        ]
-    };
-    for option in [OptionKey::Types, OptionKey::IsMeta] {
-        let of_shells = cases([b"\x1bb", b"\x1bf", b"\x01", b"\x05", b"\x15"]);
-        assert_types("", option, &of_shells);
-        assert_types("\x1b[?1h", option, &of_shells);
-        let of_kitty = [
-            b"\x1b[1;3D",
-            b"\x1b[1;3C",
-            b"\x1b[H" as &[u8],
-            b"\x1b[F",
-            b"\x1b[117;5u",
-        ];
-        assert_types("\x1b[>1u", option, &cases(of_kitty));
+fn what_edits_text_elsewhere_does_in_a_shell() {
+    let edits = [
+        Edit::WordLeft,
+        Edit::WordRight,
+        Edit::LineStart,
+        Edit::LineEnd,
+        Edit::DeleteToLineStart,
+    ];
+    let of_shells: [&[u8]; 5] = [b"\x1bb", b"\x1bf", b"\x01", b"\x05", b"\x15"];
+    let of_kitty: [&[u8]; 5] = [
+        b"\x1b[1;3D",
+        b"\x1b[1;3C",
+        b"\x1b[H",
+        b"\x1b[F",
+        b"\x1b[117;5u",
+    ];
+    let mut keyboard = Keyboard::new().unwrap();
+    for (asked, wanted) in [
+        ("", of_shells),
+        ("\x1b[?1h", of_shells),
+        ("\x1b[>1u", of_kitty),
+    ] {
+        let terminal = terminal(asked);
+        assert_eq!(edits.map(|edit| keyboard.edit(&terminal, edit)), wanted);
     }
+    assert_eq!(format!("{:?}", Edit::LineEnd), "Edit { .. }");
 }
 
 /// `modifyOtherKeys` of xterm.
 #[test]
 fn a_program_can_ask_xterm_for_more() {
-    let cases: [(KeyEvent<'_>, &[u8]); 8] = [
+    let cases: [(KeyEvent, &[u8]); 8] = [
         (press(Key::A, NONE, "a", "a"), b"a"),
         (press(Key::Enter, NONE, "", ""), b"\r"),
         (press(Key::Tab, SHIFT, "", ""), b"\x1b[27;2;9~"),
@@ -389,7 +397,7 @@ fn a_program_can_ask_for_the_keys_of_kitty() {
         caps_lock: true,
         ..NONE
     };
-    let cases: [(KeyEvent<'_>, &[u8]); 16] = [
+    let cases: [(KeyEvent, &[u8]); 16] = [
         (press(Key::A, NONE, "a", "a"), b"a"),
         (press(Key::A, SHIFT, "A", "a"), b"A"),
         (press(Key::Enter, NONE, "", ""), b"\r"),
@@ -416,15 +424,15 @@ fn a_program_can_ask_for_the_keys_of_kitty() {
 #[test]
 fn a_program_can_ask_for_all_of_a_key() {
     let of = |action, event| KeyEvent { action, ..event };
-    let control_a = press(Key::A, CONTROL, "a", "a");
-    let shift_a = press(Key::A, SHIFT, "A", "a");
+    let control_a = || press(Key::A, CONTROL, "a", "a");
+    let shift_a = || press(Key::A, SHIFT, "A", "a");
     assert_types(
         "\x1b[>3u",
         OptionKey::Types,
         &[
-            (control_a, b"\x1b[97;5u"),
-            (of(KeyAction::Repeat, control_a), b"\x1b[97;5:2u"),
-            (of(KeyAction::Release, control_a), b"\x1b[97;5:3u"),
+            (control_a(), b"\x1b[97;5u"),
+            (of(KeyAction::Repeat, control_a()), b"\x1b[97;5:2u"),
+            (of(KeyAction::Release, control_a()), b"\x1b[97;5:3u"),
             (of(KeyAction::Release, press(Key::Enter, NONE, "", "")), b""),
         ],
     );
@@ -443,7 +451,7 @@ fn a_program_can_ask_for_all_of_a_key() {
         "\x1b[>9u",
         OptionKey::Types,
         &[
-            (shift_a, b"\x1b[97;2u"),
+            (shift_a(), b"\x1b[97;2u"),
             (press(Key::Enter, NONE, "", ""), b"\x1b[13u"),
             (press(Key::ShiftLeft, SHIFT, "", ""), b"\x1b[57441;2u"),
         ],
@@ -451,7 +459,7 @@ fn a_program_can_ask_for_all_of_a_key() {
     assert_types(
         "\x1b[>25u",
         OptionKey::Types,
-        &[(shift_a, b"\x1b[97;2;65u")],
+        &[(shift_a(), b"\x1b[97;2;65u")],
     );
 }
 
@@ -467,7 +475,6 @@ fn only_a_program_that_asked_hears_of_a_key_that_is_let_go() {
             release(press(Key::A, NONE, "a", "a")),
             release(press(Key::I, CONTROL, "i", "i")),
             release(press(Key::Enter, SHIFT, "", "")),
-            release(press(Key::ArrowLeft, COMMAND, "", "")),
         ];
         assert_types(
             asked,
@@ -480,15 +487,19 @@ fn only_a_program_that_asked_hears_of_a_key_that_is_let_go() {
 /// A Mac has no Num Lock, and digits are what is wanted of them.
 #[test]
 fn the_keypad_types_digits_unless_a_program_insists() {
-    let five = press(Key::Numpad5, NONE, "5", "5");
-    let enter = press(Key::NumpadEnter, NONE, "", "");
-    assert_types("", OptionKey::Types, &[(five, b"5"), (enter, b"\r")]);
-    assert_types("\x1b=", OptionKey::Types, &[(five, b"5"), (enter, b"\r")]);
+    let five = || press(Key::Numpad5, NONE, "5", "5");
+    let enter = || press(Key::NumpadEnter, NONE, "", "");
+    assert_types("", OptionKey::Types, &[(five(), b"5"), (enter(), b"\r")]);
+    assert_types(
+        "\x1b=",
+        OptionKey::Types,
+        &[(five(), b"5"), (enter(), b"\r")],
+    );
     let insists = "\x1b=\x1b[?1035l";
     assert_types(
         insists,
         OptionKey::Types,
-        &[(five, b"\x1bOu"), (enter, b"\x1bOM")],
+        &[(five(), b"\x1bOu"), (enter(), b"\x1bOM")],
     );
 }
 
@@ -516,8 +527,8 @@ fn the_keys_are_numbered_as_in_the_header() {
         .filter_map(|line| line.split_once(" = "))
         .map(|(name, number)| (plain(name), number.to_owned()))
         .collect();
-    for key in (0..=u16::from(u8::MAX)).map(Key::of_mac) {
-        let here = (plain(&format!("{key:?}")), (key as c_int).to_string());
+    for key in KEYS {
+        let here = (plain(&format!("{key:?}")), (*key as c_int).to_string());
         assert!(known.contains(&here), "not in the header: {here:?}");
     }
 }
@@ -649,4 +660,11 @@ fn a_program_hears_of_the_focus_if_it_asked() {
     let focus = |asked| [true, false].map(|has_focus| terminal(asked).report_focus(has_focus));
     assert_eq!(focus(""), [b"", b""]);
     assert_eq!(focus("\x1b[?1004h"), [b"\x1b[I", b"\x1b[O"]);
+}
+
+#[test]
+fn an_editor_has_the_whole_screen() {
+    assert!(!terminal("").is_full_screen());
+    assert!(terminal("\x1b[?1049h").is_full_screen());
+    assert!(!terminal("\x1b[?1049h\x1b[?1049l").is_full_screen());
 }

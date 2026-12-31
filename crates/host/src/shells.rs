@@ -48,13 +48,14 @@ pub(crate) fn take(at: ScreenId, shell: String, what: ToShell, outlet: Outlet<To
                         what: display(told),
                     },
                     News::Fitted(number, is_done) => FromShell::Fitted { number, is_done },
+                    News::Input(outcome) => FromShell::Input(outcome),
                 };
                 outlet.send(ToScreen::Shell { shell, what });
             };
             line.watch(at, Box::new(tell));
         }
         ToShell::Unwatch => line.unwatch(at),
-        ToShell::Input(Bytes(bytes)) => line.enter(bytes),
+        ToShell::Input(input) => line.enter(at, input),
         ToShell::Fit { number, fit } => {
             let (size, cell) = fit.grid.into();
             let colors = fit.colors();
@@ -84,16 +85,17 @@ fn display(told: Told) -> Display {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
-    use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
+    use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size, Terminal, View};
 
     use super::*;
     use crate::line::{Carrier, Flow};
     use crate::link::{Heard, Link};
-    use crate::message::{self, FromScreen, Grid};
+    use crate::message::{self, FromScreen, Grid, Input, Outcome, Typed};
 
     const PATIENCE: Duration = Duration::from_secs(10);
     const LIMITS: (usize, usize) = (1 << 20, 1 << 20);
@@ -211,6 +213,133 @@ mod tests {
         go(&mut two);
         drop(host);
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
+    }
+
+    fn fit(columns: u16) -> message::Fit {
+        message::Fit {
+            grid: Grid { columns, ..GRID },
+            is_dark: true,
+            foreground: [250; 3],
+            background: [10; 3],
+            named: [[100; 3]; 16],
+        }
+    }
+
+    fn paste(number: u64, text: &str) -> ToShell {
+        ToShell::Input(Input::Text {
+            number,
+            text: Typed(text.into()),
+            is_pasted: true,
+        })
+    }
+
+    #[test]
+    fn a_screen_that_was_cut_off_begins_anew_when_it_returns() {
+        let mut carrier = carrier("one");
+        let (mut side, mut there) = UnixStream::pair().unwrap();
+        side.set_nonblocking(true).unwrap();
+        there.set_nonblocking(true).unwrap();
+        let mut sizes = Vec::new();
+        let mut go = |carrier: &mut Carrier| {
+            let resize = |size: Size, _| {
+                sizes.push(size.columns);
+                Ok(())
+            };
+            assert_eq!(carrier.carry(&mut side, resize), Flow::Open);
+        };
+        let (host, _screen, heard) = connection();
+        let ask = |what, host: &Link<ToScreen>| {
+            take(ScreenId::WINDOW, "one".into(), what, host.outlet());
+        };
+        ask(ToShell::Watch, &host);
+        let number = 1;
+        ask(
+            ToShell::Fit {
+                number,
+                fit: fit(50),
+            },
+            &host,
+        );
+        ask(paste(1, "rm a\nrm b"), &host);
+        ask(paste(2, "later"), &host);
+        there.write_all(b"before\r\n").unwrap();
+        go(&mut carrier);
+        let asks = Outcome::Asks {
+            number: 1,
+            lines: 2,
+        };
+        while next(&heard).1 != FromShell::Input(asks.clone()) {}
+
+        // As when the connection breaks off.
+        drop(host);
+        leave(ScreenId::WINDOW);
+        go(&mut carrier);
+        there.write_all(b"meanwhile\r\n").unwrap();
+        go(&mut carrier);
+
+        let (host, _screen, heard) = connection();
+        ask(ToShell::Watch, &host);
+        ask(
+            ToShell::Fit {
+                number,
+                fit: fit(60),
+            },
+            &host,
+        );
+        // It was asked on the other connection.
+        ask(
+            ToShell::Input(Input::Answer {
+                number: 1,
+                goes: true,
+            }),
+            &host,
+        );
+        ask(paste(1, "new"), &host);
+        go(&mut carrier);
+        let (mut snapshot, mut told) = (None, Vec::new());
+        while snapshot.is_none() || told.len() < 2 {
+            match next(&heard).1 {
+                FromShell::Display {
+                    what:
+                        Display::Whole {
+                            snapshot: Bytes(bytes),
+                            ..
+                        },
+                    ..
+                } => {
+                    snapshot = Some(bytes);
+                }
+                what => told.push(what),
+            }
+        }
+        let fitted = FromShell::Fitted {
+            number,
+            is_done: true,
+        };
+        assert_eq!(told, [fitted, FromShell::Input(Outcome::Settled(1))]);
+        let terminal = Terminal::restore(&snapshot.unwrap(), 100).unwrap();
+        assert_eq!(terminal.size().columns, 60);
+        assert_eq!(shown(terminal), ["before", "meanwhile"]);
+        assert_eq!(sizes, [50, 60]);
+        let mut typed = [0; 64];
+        let length = there.read(&mut typed).unwrap();
+        assert_eq!(&typed[..length], b"new", "nothing from before");
+    }
+
+    /// The lines that are not empty.
+    fn shown(mut terminal: Terminal) -> Vec<String> {
+        let mut view = View::new().unwrap();
+        view.update(&mut terminal).unwrap();
+        let mut lines = Vec::new();
+        view.each_row(|_, mut cells| {
+            let mut line = String::new();
+            while let Some(cell) = cells.next() {
+                line += cell.text;
+            }
+            lines.extend(Some(line).filter(|line| !line.is_empty()));
+        })
+        .unwrap();
+        lines
     }
 
     #[test]

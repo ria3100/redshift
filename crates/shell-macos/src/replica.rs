@@ -149,6 +149,8 @@ impl Replica {
             FromShell::Fitted { number, is_done } => {
                 self.said.extend(self.asks.answered(number, is_done));
             }
+            // Nothing is typed yet.
+            FromShell::Input(_) => {}
             FromShell::Display { number, what } => {
                 if self.answer == Answer::Awaited {
                     if !matches!(what, Display::Whole { .. }) {

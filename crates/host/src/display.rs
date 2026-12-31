@@ -182,6 +182,10 @@ impl Display {
         })
     }
 
+    pub(crate) fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
     pub(crate) fn size(&self) -> (Size, CellSize) {
         (self.size, self.cell)
     }

@@ -5,9 +5,11 @@
 //! What a screen and the host say to each other, in envelopes ([`crate::envelope`]). What the
 //! user does and sees is in [`crate::contract`]. A test compares all of it with [`PROTOCOL`].
 
+use std::fmt;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
+use redshift_vt::{CellSize, Colors, Edit, KeyEvent, MouseEvent, Rgb, Scheme, Size};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
@@ -176,15 +178,15 @@ pub enum ToScreen<S = Snapshot> {
 }
 
 /// What a screen has for a shell.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ToShell {
     /// To be told all that it shows and then what comes, also if it is told already. Until
     /// [`Display::Whole`] comes, what comes is from before.
     Watch,
     Unwatch,
-    /// What the user typed or pasted.
-    Input(Bytes),
+    /// What the user does there.
+    Input(Input),
     /// How the screen that the user works in shows it. If that watches, it is answered with
     /// [`FromShell::Fitted`].
     Fit {
@@ -203,6 +205,96 @@ pub enum FromShell {
     /// Answers [`ToShell::Fit`] with this number. If it changed the size, [`Display`] tells of that,
     /// and that can come later.
     Fitted { number: u64, is_done: bool },
+    /// What came of [`ToShell::Input`].
+    Input(Outcome),
+}
+
+/// What the user does in a shell. The host knows what the program there is to read of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Input {
+    Key(KeyEvent),
+    Edit(Edit),
+    /// From an input method or pasted, if it [fits](Typed::fits). Answered with [`Outcome::Settled`]
+    /// and this number, which the screen has used for no other.
+    Text {
+        number: u64,
+        text: Typed,
+        is_pasted: bool,
+    },
+    /// Answers [`Outcome::Asks`].
+    Answer {
+        number: u64,
+        goes: bool,
+    },
+    Mouse(MouseEvent),
+    /// Whether the user can type in the shell now.
+    Focus(bool),
+}
+
+/// Only the screen that the input came from is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Outcome {
+    /// The program would run the lines of the text with this number by itself, so the user is to agree
+    /// first. It waits, and all that the screen has for the shell after it, until
+    /// [`Input::Answer`].
+    Asks { number: u64, lines: usize },
+    /// Nothing waits for the text with this number any more: the program gets it, or never will.
+    Settled(u64),
+    /// Something was dropped, which the user is told until [`Self::Taken`].
+    Dropped(Loss),
+    /// The first that was taken after something was dropped.
+    Taken,
+}
+
+/// Why the program does not get what the user typed or pasted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Loss {
+    /// It has not read what came before.
+    NotRead,
+    /// The text does not [fit](Typed::fits).
+    TooLong,
+    /// Too much came while the user was asked about a text.
+    Asking,
+    /// Another program has the screen since the user was asked.
+    Changed,
+}
+
+/// Text of the user, in Base64. Its `Debug` only has the length, as it may be a password.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Typed(pub String);
+
+impl Typed {
+    const MOST: usize = 16 << 20;
+
+    /// Whether a shell takes that much at once.
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        self.0.len() <= Self::MOST
+    }
+}
+
+impl fmt::Debug for Typed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Typed({} bytes)", self.0.len())
+    }
+}
+
+impl Serialize for Typed {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&BASE64.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Typed {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let Bytes(bytes) = Bytes::deserialize(deserializer)?;
+        // The error itself has no part of the text.
+        let text = String::from_utf8(bytes).map_err(|_| serde::de::Error::custom("not UTF-8"))?;
+        Ok(Self(text))
+    }
 }
 
 /// What a shell shows, one after the other.
@@ -508,6 +600,8 @@ pub enum Step {
 
 #[cfg(test)]
 mod tests {
+    use redshift_vt::{Key, KeyAction, Modifiers, MouseAction, MouseButton, OptionKey};
+
     use super::*;
     use crate::contract::swift_source;
     use crate::macos::sha256;
@@ -515,7 +609,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "a449955eb088b33ea4eadf784240dcde948f091d53e5a35fc17734a24ac439d5",
+        "242f3c04700813aadee0398c9b79d3d051fc219d4c463d5b5150b23c149fa3e9",
     );
 
     /// The declarations in this file, without comments and layout.
@@ -525,6 +619,26 @@ mod tests {
         let lines = source[..end].lines().map(str::trim);
         let lines = lines.filter(|line| !line.starts_with("//"));
         lines.flat_map(str::split_whitespace).collect()
+    }
+
+    /// Of the types that are not declared here.
+    fn samples() -> String {
+        let modifiers = Modifiers::default();
+        let key = Input::Key(KeyEvent {
+            key: Key::A,
+            action: KeyAction::Press,
+            modifiers,
+            text: "a".into(),
+            alone: Some('a'),
+            option: OptionKey::Types,
+        });
+        let mouse = Input::Mouse(MouseEvent {
+            action: MouseAction::Press,
+            button: Some(MouseButton::Left),
+            modifiers,
+            at: (0.5, 0.5),
+        });
+        serde_json::to_string(&[key, mouse, Input::Edit(Edit::WordLeft)]).unwrap()
     }
 
     /// Apps and hosts of any version have to understand these.
@@ -577,8 +691,27 @@ mod tests {
     }
 
     #[test]
+    fn what_the_user_does_arrives_as_it_was() {
+        let text = Input::Text {
+            number: 1,
+            text: Typed("a\n\u{1b}漢".into()),
+            is_pasted: true,
+        };
+        let json = serde_json::to_string(&text).unwrap();
+        assert_eq!(serde_json::from_str::<Input>(&json).unwrap(), text);
+        let samples = serde_json::from_str::<Vec<Input>>(&samples()).unwrap();
+        assert_eq!(samples.len(), 3);
+        // Also the largest, if it only has what JSON writes longer.
+        let largest = Typed("\u{1}".repeat(Typed::MOST));
+        assert!(largest.fits() && !Typed("x".repeat(Typed::MOST + 1)).fits());
+        let length = serde_json::to_string(&largest).unwrap().len();
+        assert!(length + 1024 < crate::envelope::FROM_SCREEN);
+        assert!(serde_json::from_str::<Typed>(r#""/w==""#).is_err());
+    }
+
+    #[test]
     fn another_shape_has_another_protocol() {
-        let shape = sha256(format!("{}{}", swift_source(), declarations()).as_bytes());
+        let shape = sha256(format!("{}{}{}", swift_source(), declarations(), samples()).as_bytes());
         assert_eq!(
             SHAPE,
             (PROTOCOL, shape.as_str()),

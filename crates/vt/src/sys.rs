@@ -29,11 +29,13 @@ pub(crate) const OPT_MODE_DEFAULT: c_int = 34;
 
 pub(crate) const DATA_COLUMNS: c_int = 1;
 pub(crate) const DATA_ROWS: c_int = 2;
+pub(crate) const DATA_ACTIVE_SCREEN: c_int = 6;
 pub(crate) const DATA_KITTY_KEYBOARD_FLAGS: c_int = 8;
 pub(crate) const DATA_SCROLLBAR: c_int = 9;
 pub(crate) const DATA_MODE: c_int = 37;
 pub(crate) const SCROLL_BOTTOM: c_int = 1;
 pub(crate) const SCROLL_ROW: c_int = 3;
+pub(crate) const SCREEN_PRIMARY: c_int = 0;
 pub(crate) const SCHEME_LIGHT: c_int = 0;
 pub(crate) const SCHEME_DARK: c_int = 1;
 
@@ -560,6 +562,8 @@ mod tests {
                 "TERMINAL_DATA_KITTY_KEYBOARD_FLAGS",
                 DATA_KITTY_KEYBOARD_FLAGS,
             ),
+            ("TERMINAL_DATA_ACTIVE_SCREEN", DATA_ACTIVE_SCREEN),
+            ("TERMINAL_SCREEN_PRIMARY", SCREEN_PRIMARY),
             ("TERMINAL_DATA_SCROLLBAR", DATA_SCROLLBAR),
             ("TERMINAL_DATA_MODE", DATA_MODE),
             ("TERMINAL_SCROLL_VIEWPORT_BOTTOM", SCROLL_BOTTOM),

@@ -5,7 +5,6 @@
 //! Carries between a shell and the screens that watch it. One thread has the [`Carrier`] and never
 //! waits for either side; all others ask it through a [`Line`], and do not wait for it either.
 
-use std::collections::VecDeque;
 use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Result, Write, pipe};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,28 +15,26 @@ use redshift_vt::{CellSize, Size};
 
 use crate::controller::screen::ScreenId;
 use crate::display::{Display, Fit, Told};
+use crate::input::{Entry, Outcomes};
+use crate::message::{Input, Outcome};
 
 const CHUNK: usize = 64 * 1024;
 /// Chunks read before the rest is looked after.
 const MOST_CHUNKS: usize = 16;
-/// Bytes of what the user typed or pasted that wait for a shell that does not read.
-const MOST_INPUT: usize = 16 << 20;
-/// The same, when answers to programs are to be added. One that asks and does not read the answers
-/// cannot take the room of the user.
-const MOST_ANSWERS: usize = 64 * 1024;
 
 pub(crate) enum News {
     /// With its number, for [`Line::shown`].
     Shows(u64, Told),
     /// Whether what was asked for with this number was done.
     Fitted(u64, bool),
+    Input(Outcome),
 }
 
 /// Sends a screen what it is told. It may not wait.
 pub(crate) type Tell = Box<dyn Fn(News) + Send>;
 
 enum Order {
-    Enter(Vec<u8>),
+    Enter(ScreenId, Input),
     Fit(ScreenId, u64, Fit),
     Watch(ScreenId, Tell),
     Unwatch(ScreenId),
@@ -77,17 +74,16 @@ impl Line {
             woken,
             display,
             tells: Vec::new(),
-            input: VecDeque::new(),
-            takes_input: true,
+            entry: Entry::new().map_err(std::io::Error::other)?,
             is_let_go: false,
             chunk: vec![0; CHUNK],
         };
         Ok((Self(shared), carrier))
     }
 
-    /// What the user typed or pasted.
-    pub(crate) fn enter(&self, bytes: Vec<u8>) {
-        self.order(Order::Enter(bytes));
+    /// What the user of the screen does there. If it watches, it can be told [`News::Input`] about it.
+    pub(crate) fn enter(&self, screen: ScreenId, input: Input) {
+        self.order(Order::Enter(screen, input));
     }
 
     /// The screen, if it watches, is told [`News::Fitted`] with this `number`: at once, while the size
@@ -146,10 +142,7 @@ pub(crate) struct Carrier {
     woken: PipeReader,
     display: Display,
     tells: Vec<(ScreenId, Tell)>,
-    /// What the shell has not read yet.
-    input: VecDeque<u8>,
-    /// The other side still reads.
-    takes_input: bool,
+    entry: Entry,
     is_let_go: bool,
     chunk: Vec<u8>,
 }
@@ -168,7 +161,7 @@ impl Carrier {
             events,
             revents: 0,
         };
-        let write = if self.input.is_empty() {
+        let write = if self.entry.is_empty() {
             0
         } else {
             libc::POLLOUT
@@ -202,7 +195,7 @@ impl Carrier {
                 Ok(0) => return self.close(),
                 Ok(length) => {
                     let answer = self.display.write(&self.chunk[..length], Instant::now());
-                    self.answer(answer);
+                    self.entry.report(answer);
                     self.send(Instant::now());
                 }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
@@ -229,33 +222,28 @@ impl Carrier {
     }
 
     fn close(&mut self) -> Flow {
-        self.stop_input();
+        let mut outcomes = Vec::new();
+        self.entry.close(&mut outcomes);
+        self.tell_outcomes(outcomes);
         self.send(Instant::now());
         Flow::Closed
-    }
-
-    fn stop_input(&mut self) {
-        self.takes_input = false;
-        self.input = VecDeque::new();
     }
 
     fn obey(&mut self, resize: &mut impl FnMut(Size, CellSize) -> Result<()>) {
         let orders = self.shared.orders().as_mut().map(std::mem::take);
         for order in orders.into_iter().flatten() {
             match order {
-                // Never a part of it: half a command can do something else.
-                Order::Enter(bytes) if self.input.len() + bytes.len() > MOST_INPUT => {
-                    eprintln!("redshift: a shell does not read, so what was typed is dropped");
-                }
-                Order::Enter(bytes) => {
-                    if self.takes_input {
-                        self.input.extend(bytes);
-                    }
+                Order::Enter(screen, input) => {
+                    let mut outcomes = Vec::new();
+                    let (_, cell) = self.display.size();
+                    let terminal = self.display.terminal();
+                    (self.entry).take(screen, input, terminal, cell, &mut outcomes);
+                    self.tell_outcomes(outcomes);
                 }
                 Order::Fit(screen, number, fit) => {
                     let before = self.display.size();
                     let (answer, is_done) = self.display.fit(&fit);
-                    self.answer(answer);
+                    self.entry.report(answer);
                     let (size, cell) = self.display.size();
                     if (size, cell) != before
                         && let Err(error) = resize(size, cell)
@@ -272,6 +260,7 @@ impl Carrier {
                 Order::Unwatch(screen) => {
                     self.tells.retain(|(other, _)| *other != screen);
                     self.display.unwatch(screen);
+                    self.entry.leave(screen, self.display.terminal());
                 }
                 Order::LetGo => self.is_let_go = true,
                 Order::Shown(screen, number) => self.display.shown(screen, number),
@@ -279,21 +268,15 @@ impl Carrier {
         }
     }
 
-    fn answer(&mut self, answer: Vec<u8>) {
-        if self.takes_input && self.input.len() + answer.len() <= MOST_ANSWERS {
-            self.input.extend(answer);
-        }
+    fn give(&mut self, side: &mut impl Write) {
+        let mut outcomes = Vec::new();
+        self.entry.give(side, &mut outcomes);
+        self.tell_outcomes(outcomes);
     }
 
-    fn give(&mut self, side: &mut impl Write) {
-        while !self.input.is_empty() {
-            match side.write(self.input.as_slices().0) {
-                Ok(length) if length > 0 => drop(self.input.drain(..length)),
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return,
-                // There can still be something to read.
-                _ => self.stop_input(),
-            }
+    fn tell_outcomes(&self, outcomes: Outcomes) {
+        for (screen, outcome) in outcomes {
+            self.tell(screen, News::Input(outcome));
         }
     }
 
@@ -325,10 +308,13 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread::{Builder, JoinHandle, spawn};
 
-    use redshift_vt::{Colors, Rgb, Scheme, Terminal, View};
+    use redshift_vt::{
+        Colors, Key, KeyAction, KeyEvent, Modifiers, OptionKey, Rgb, Scheme, Terminal, View,
+    };
 
     use super::*;
     use crate::display::HISTORY;
+    use crate::message::Typed;
 
     const WINDOW: ScreenId = ScreenId::WINDOW;
     const OTHER: ScreenId = ScreenId::OTHER;
@@ -417,7 +403,30 @@ mod tests {
         match news {
             News::Shows(_, told) => told,
             News::Fitted(number, _) => panic!("{number} was not asked for"),
+            News::Input(outcome) => panic!("{outcome:?}"),
         }
+    }
+
+    fn text(number: u64, text: impl Into<String>) -> Input {
+        Input::Text {
+            number,
+            text: Typed(text.into()),
+            is_pasted: true,
+        }
+    }
+
+    fn interrupt() -> Input {
+        Input::Key(KeyEvent {
+            key: Key::C,
+            action: KeyAction::Press,
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            text: "c".into(),
+            alone: Some('c'),
+            option: OptionKey::Types,
+        })
     }
 
     /// A screen that shows what it is told at once.
@@ -427,6 +436,7 @@ mod tests {
         /// What it was told that it has not taken in.
         held: Vec<(u64, Told)>,
         fitted: Vec<(u64, bool)>,
+        outcomes: Vec<Outcome>,
     }
 
     impl Follower {
@@ -439,6 +449,7 @@ mod tests {
                 terminal,
                 held: Vec::new(),
                 fitted: Vec::new(),
+                outcomes: Vec::new(),
             }
         }
 
@@ -446,6 +457,7 @@ mod tests {
             match self.told.recv_timeout(PATIENCE).unwrap() {
                 News::Shows(number, told) => self.held.push((number, told)),
                 News::Fitted(number, is_done) => self.fitted.push((number, is_done)),
+                News::Input(outcome) => self.outcomes.push(outcome),
             }
         }
 
@@ -502,11 +514,11 @@ mod tests {
         let mut follower = Follower::new(&tried.line, WINDOW);
         tried.there.write_all(b"hello\r\n").unwrap();
         follower.follow_until(&tried.line, WINDOW, "hello");
-        tried.line.enter(b"one ".to_vec());
+        tried.line.enter(WINDOW, text(1, "one "));
         for (number, columns) in [(1, 70), (2, 70), (3, 0)] {
             tried.line.fit(WINDOW, number, fit(columns));
         }
-        tried.line.enter(b"two".to_vec());
+        tried.line.enter(WINDOW, text(2, "two"));
         assert_eq!(read(&mut tried.there, 7), b"one two");
         assert_eq!(tried.sizes.try_iter().collect::<Vec<_>>(), [70]);
         // The answer has the place of the cursor.
@@ -617,7 +629,7 @@ mod tests {
         let mut follower = Follower::new(&tried.line, WINDOW);
         tried.there.shutdown(std::net::Shutdown::Read).unwrap();
         for _ in 0..10 {
-            tried.line.enter(vec![b'x'; CHUNK]);
+            tried.line.enter(WINDOW, text(1, "x".repeat(CHUNK)));
         }
         tried.there.write_all(b"still here\r\n").unwrap();
         follower.follow_until(&tried.line, WINDOW, "still here");
@@ -641,59 +653,18 @@ mod tests {
             }
         }
         let (line, mut carrier) = Line::new(&fit(80)).unwrap();
-        line.enter(b"typed".to_vec());
+        line.enter(WINDOW, text(1, "typed"));
         assert_eq!(carrier.carry(&mut Broken, |_, _| Ok(())), Flow::Closed);
-        assert!(carrier.input.is_empty());
-        line.enter(b"later".to_vec());
+        assert!(carrier.entry.is_empty());
+        line.enter(WINDOW, text(2, "later"));
         let (to, told) = channel();
         line.watch(WINDOW, tell(to));
         assert_eq!(carrier.carry(&mut Broken, |_, _| Ok(())), Flow::Closed);
-        assert!(carrier.input.is_empty());
+        assert!(carrier.entry.is_empty());
         assert!(matches!(
             told.try_recv(),
             Ok(News::Shows(1, Told::Whole { .. }))
         ));
-    }
-
-    #[test]
-    fn input_has_an_end_and_is_never_cut() {
-        let (mut here, mut there) = pair();
-        let (line, mut carrier) = Line::new(&fit(80)).unwrap();
-        let piece = |number: u8| vec![number; MOST_INPUT / 4 - CHUNK];
-        for number in 0..8 {
-            line.enter(piece(number));
-        }
-        // It would fit still.
-        line.enter(b"\x03".to_vec());
-        assert_eq!(carrier.carry(&mut here, |_, _| Ok(())), Flow::Open);
-        assert!(carrier.input.len() <= MOST_INPUT);
-        there.write_all(b"goes on").unwrap();
-        assert_eq!(carrier.carry(&mut here, |_, _| Ok(())), Flow::Open);
-        let expected: Vec<u8> = (0..4).flat_map(piece).chain([3]).collect();
-        let reads = spawn(move || read(&mut there, expected.len()) == expected);
-        let start = Instant::now();
-        while !carrier.input.is_empty() {
-            assert!(start.elapsed() < PATIENCE, "{}", carrier.input.len());
-            carrier.wait(Some(here.as_fd()), LOOK);
-            carrier.carry(&mut here, |_, _| Ok(()));
-        }
-        assert!(reads.join().unwrap(), "all that was taken comes, in order");
-    }
-
-    #[test]
-    fn answers_that_nobody_reads_leave_room_for_the_user() {
-        let (mut here, mut there) = pair();
-        let (line, mut carrier) = Line::new(&fit(80)).unwrap();
-        let asks = b"\x1b[6n".repeat(100);
-        for _ in 0..500 {
-            there.write_all(&asks).unwrap();
-            carrier.carry(&mut here, |_, _| Ok(()));
-        }
-        let waits = carrier.input.len();
-        assert!(waits > 0 && waits <= MOST_ANSWERS, "{waits}");
-        line.enter(b"\x03".to_vec());
-        carrier.carry(&mut here, |_, _| Ok(()));
-        assert_eq!(carrier.input.back(), Some(&3));
     }
 
     #[test]
@@ -709,7 +680,7 @@ mod tests {
             }
             there.write_all(b"the end\r\n").unwrap();
         });
-        tried.line.enter(b"\x03".to_vec());
+        tried.line.enter(WINDOW, interrupt());
         let mut there = tried.there.try_clone().unwrap();
         assert_eq!(read(&mut there, 1), b"\x03");
         drop(there);
@@ -767,7 +738,7 @@ mod tests {
         line.watch(WINDOW, tell(to.clone()));
         drop(carrier);
         line.watch(OTHER, tell(to));
-        line.enter(b"typed".to_vec());
+        line.enter(WINDOW, text(1, "typed"));
         assert!(line.0.orders().is_none());
         assert!(told.recv().is_err(), "nobody can send");
     }
