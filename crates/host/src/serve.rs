@@ -8,8 +8,6 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::io::Result;
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -17,6 +15,11 @@ use std::time::Duration;
 
 use redshift_core::id::new_id;
 use redshift_core::launched::Launched;
+use redshift_os::group::lead_session;
+use redshift_os::local::UnixStream;
+use redshift_os::peer::Token;
+use redshift_os::process::{info, own_program, when_asked_to_end};
+use redshift_os::{after, run_main_loop, soon};
 
 use crate::contract::Action;
 use crate::controller::screen::ScreenId;
@@ -27,9 +30,6 @@ use crate::link::{Heard, Link, Outlet};
 use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
 use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, shells, update};
-use redshift_os::code::Token;
-use redshift_os::process::{info, own_program, when_asked_to_end};
-use redshift_os::{after, run_main_loop, soon};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -103,16 +103,7 @@ pub fn launch(arguments: impl IntoIterator<Item = OsString>) -> Result<Child> {
         .envs(profile::environment())
         .stdin(Stdio::null())
         .stdout(Stdio::null());
-    // SAFETY: `setsid` may be called between `fork` and `exec`.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    command.spawn()
+    lead_session(&mut command).spawn()
 }
 
 /// What this program does as the host, on the main thread, until its work ends. Returns if there is

@@ -7,8 +7,6 @@
 
 use std::io::{PipeReader, Read as _, pipe};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
-use std::os::fd::AsRawFd as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,9 +15,12 @@ use std::time::{Duration, Instant};
 
 use redshift_core::operation::{Course, Exit, Kind, Phase, Step, Stop};
 use redshift_core::output::Output;
+use redshift_os::group::{self, Pack, Signal, exit_of, lead_group};
+use redshift_os::on_main;
+use redshift_os::shell::login_shell;
+use redshift_os::wait::has_input;
 
-use crate::leftovers::{self, KeptGroup, Pack};
-use redshift_os::{SHELL, on_main};
+use crate::leftovers::{self, KeptGroup};
 
 const POLL: Duration = Duration::from_millis(50);
 /// Between looks at the processes of a command that runs.
@@ -34,10 +35,8 @@ const MOST_CHUNKS: usize = 16;
 
 /// The user's login shell with `command`, with nothing to read.
 pub(crate) fn shell(command: &str, folder: &Path, project: &Path, port: Option<u16>) -> Command {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| SHELL.into());
-    let mut shell = Command::new(shell);
+    let mut shell = login_shell(command);
     shell
-        .args(["-l", "-c", command])
         .current_dir(folder)
         .env("REDSHIFT_PROJECT", project)
         .stdin(Stdio::null());
@@ -199,7 +198,10 @@ impl Run {
             // The process is not waited for until its group is empty: nobody else gets its ID.
             if !has_exit && let Some(exit) = exit_of(group) {
                 has_exit = true;
-                self.state().course.shell_ended(exit);
+                self.state().course.shell_ended(match exit {
+                    group::Exit::Code(code) => Exit::Code(code),
+                    group::Exit::Signal(signal) => Exit::Signal(signal),
+                });
                 changed = true;
                 (reported, looked) = (None, None);
             }
@@ -210,8 +212,8 @@ impl Run {
             if let Some((began, order)) = &mut stop {
                 let runs = pack.gather();
                 match order.next(began.elapsed(), runs || !has_exit) {
-                    Step::Terminate => pack.signal(libc::SIGTERM),
-                    Step::Kill => pack.signal(libc::SIGKILL),
+                    Step::Terminate => pack.tell(Signal::End),
+                    Step::Kill => pack.tell(Signal::Kill),
                     Step::Wait => {}
                     Step::Ended => break,
                     Step::GiveUp => {
@@ -253,7 +255,7 @@ impl Run {
         let mut chunk = vec![0; CHUNK];
         for number in 0..MOST_CHUNKS {
             let wait = if number == 0 { POLL } else { Duration::ZERO };
-            if !has_input(pipe, wait) {
+            if !has_input(pipe, Some(wait)).unwrap_or_default() {
                 return number > 0;
             }
             match pipe.read(&mut chunk) {
@@ -272,42 +274,9 @@ fn start(order: &Order) -> std::io::Result<(Child, PipeReader)> {
     // One pipe for both, so that the lines keep their order.
     let (reader, writer) = pipe()?;
     let mut command = shell(&order.command, &order.folder, &order.project, order.port);
-    let child = command
-        .stdout(writer.try_clone()?)
-        .stderr(writer)
-        .process_group(0)
-        .spawn()?;
+    command.stdout(writer.try_clone()?).stderr(writer);
+    let child = lead_group(&mut command).spawn()?;
     Ok((child, reader))
-}
-
-fn has_input(pipe: &PipeReader, wait: Duration) -> bool {
-    let mut asked = libc::pollfd {
-        fd: pipe.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let wait = libc::c_int::try_from(wait.as_millis()).unwrap_or(0);
-    // SAFETY: One entry is passed, and the pipe is open.
-    unsafe { libc::poll(&raw mut asked, 1, wait) > 0 }
-}
-
-/// How a child of this process ended, if it has. It can still be waited for afterwards.
-fn exit_of(pid: i32) -> Option<Exit> {
-    let id = libc::id_t::try_from(pid).ok()?;
-    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
-    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-    // SAFETY: The buffer is of the type that is asked for.
-    let result = unsafe { libc::waitid(libc::P_PID, id, info.as_mut_ptr(), options) };
-    // SAFETY: Integers and a pointer, for all of which zero is a value.
-    let info = unsafe { info.assume_init() };
-    if result != 0 || info.si_pid != pid {
-        return None;
-    }
-    Some(if info.si_code == libc::CLD_EXITED {
-        Exit::Code(info.si_status)
-    } else {
-        Exit::Signal(info.si_status)
-    })
 }
 
 #[cfg(test)]
@@ -361,8 +330,7 @@ mod tests {
     }
 
     fn is_alive(pid: i32) -> bool {
-        // SAFETY: A plain system call that changes nothing.
-        unsafe { libc::kill(pid, 0) == 0 }
+        group::exists(pid)
     }
 
     #[test]

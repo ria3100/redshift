@@ -5,6 +5,7 @@
 //! What is known of the `gh` command, and what the user can do about a branch on its way to GitHub.
 
 use redshift_core::workspace::{Activity, Place, Session};
+use redshift_os::on_main;
 
 use super::agents::Found;
 use super::screen::ScreenId;
@@ -13,7 +14,6 @@ use crate::contract::{PublishItem, Step};
 use crate::github;
 use crate::publish::Publish;
 use crate::snapshot;
-use redshift_os::on_main;
 
 /// Whether `gh` can be used, as far as it was asked.
 #[derive(Default)]

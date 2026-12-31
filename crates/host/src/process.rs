@@ -6,7 +6,6 @@
 //! reading its output run on a thread of its own; lines are handed over on the main thread.
 
 use std::io::{BufRead as _, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
@@ -14,11 +13,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use redshift_agent::Program;
+use redshift_os::group::{Signal, tell_child};
+use redshift_os::local::UnixStream;
+use redshift_os::on_main;
+use redshift_os::shell::{INSTALLED, own_programs};
 
 use crate::gate::Guard;
 use crate::login_path::login_path;
 use crate::relay::Door;
-use redshift_os::on_main;
 
 /// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;
@@ -152,21 +154,14 @@ impl Drop for Process {
         let mut shared = lock(&self.shared);
         shared.stopped = true;
         if let Some(child) = &shared.child {
-            terminate(child);
+            // So it can end what it started.
+            tell_child(child, Signal::End);
         }
     }
 }
 
 fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Asks a process that has not been waited for to end, so it can end what it started.
-fn terminate(child: &Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: A plain system call. The child was not waited for, so its ID is still its own.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
-    }
 }
 
 /// Runs the process to its end and returns how it ended.
@@ -205,7 +200,7 @@ fn run(
     {
         let mut shared = lock(shared);
         if shared.stopped {
-            terminate(&child);
+            tell_child(&child, Signal::End);
         }
         shared.child = Some(child);
     }
@@ -264,9 +259,9 @@ pub(crate) fn find_program(name: &str, folders: &[&str]) -> Option<PathBuf> {
     let home = crate::profile::home();
     std::env::split_paths(&login_path())
         .filter(|dir| dir.is_absolute())
-        .chain([home.join(".local/bin")])
+        .chain([own_programs(&home)])
         .chain(folders.iter().map(|folder| home.join(folder)))
-        .chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()])
+        .chain(INSTALLED.map(PathBuf::from))
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
 }

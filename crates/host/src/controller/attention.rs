@@ -7,6 +7,7 @@
 use redshift_core::attention::{Alert, Snooze};
 use redshift_core::text::visible;
 use redshift_core::workspace::Session;
+use redshift_os::{after, time_offset};
 
 use super::question::About;
 use super::screen::ScreenId;
@@ -15,7 +16,6 @@ use crate::contract::Action;
 use crate::contract::SnoozeUntil;
 use crate::message::{Notification, Sight, ToScreen};
 use crate::snapshot::activity_of;
-use redshift_os::{after, time_offset};
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
 /// sleep.

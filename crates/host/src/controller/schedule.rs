@@ -21,6 +21,7 @@ use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
 use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
+use redshift_os::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
@@ -40,7 +41,6 @@ use crate::message::{Notification, ToScreen};
 use crate::profile;
 use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
 use crate::work::{self, spawn};
-use redshift_os::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 
 /// Seconds between looks at the clock. It may be set, and the Mac may sleep.
 const TICK: f64 = 30.0;

@@ -16,7 +16,9 @@ use std::process::Command;
 const SWIFT_TARGET: &str = "arm64-apple-macos26.0";
 
 fn main() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // As it is now: the script may have been built in another folder.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let manifest = Path::new(&manifest);
     let plist = embedded_info_plist(manifest);
     println!(
         "cargo:rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}",

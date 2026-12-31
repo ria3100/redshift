@@ -6,9 +6,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
+use redshift_os::files::{Opening as _, make_folders};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -226,7 +226,7 @@ impl Store {
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
-            .mode(0o600)
+            .private()
             .open(path)?;
         if file.metadata()?.len() > MAX_DETAILS {
             return Ok(());
@@ -340,12 +340,12 @@ impl Store {
         for (path, text) in files {
             let path = folder.join(path);
             if let Some(parent) = path.parent() {
-                create_private_dir(parent)?;
+                make_folders(parent)?;
             }
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o400)
+                .read_only_later()
                 .open(path)?
                 .write_all(text.as_bytes())?;
         }
@@ -355,8 +355,8 @@ impl Store {
     /// The folder for the images of a session's messages; it exists afterwards.
     pub fn files_folder(&self, session: &str) -> io::Result<PathBuf> {
         let folder = self.session_file(session, "files")?;
-        create_private_dir(&self.root.join(SESSIONS_DIR))?;
-        create_private_dir(&folder)?;
+        make_folders(&self.root.join(SESSIONS_DIR))?;
+        make_folders(&folder)?;
         Ok(folder)
     }
 
@@ -392,7 +392,7 @@ impl Store {
     fn made_for(&self, of: Whose<'_>, extension: &str) -> io::Result<PathBuf> {
         let path = self.file_of(of, extension)?;
         if let Some(folder) = path.parent() {
-            create_private_dir(folder)?;
+            make_folders(folder)?;
         }
         Ok(path)
     }
@@ -491,7 +491,7 @@ fn write<T: Serialize>(path: &Path, data: &T) -> io::Result<()> {
 
 fn write_as<T: Serialize>(version: u32, path: &Path, data: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        create_private_dir(dir)?;
+        make_folders(dir)?;
     }
     let json = serde_json::to_vec(&Versioned { version, data })?;
     let temporary = path.with_extension("tmp");
@@ -499,18 +499,11 @@ fn write_as<T: Serialize>(version: u32, path: &Path, data: &T) -> io::Result<()>
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .private()
         .open(&temporary)?;
     file.write_all(&json)?;
     file.sync_all()?;
     std::fs::rename(&temporary, path)
-}
-
-fn create_private_dir(path: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
 }
 
 #[cfg(test)]

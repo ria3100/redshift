@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use redshift_core::clearing::{Cleared, Due, Hindered, Hindrance, is_time};
 use redshift_core::operation::{Outcome, Phase};
 use redshift_core::workspace::{Place, Session, Worktree};
+use redshift_os::{after, on_main};
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::leftovers;
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, inspect};
-use redshift_os::{after, on_main};
 
 /// Seconds after launch, when what the user came for is done.
 const FIRST_LOOK: f64 = 30.0;

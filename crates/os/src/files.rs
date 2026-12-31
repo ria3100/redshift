@@ -1,0 +1,188 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Files that only the user can read, links that are not followed, and paths as bytes.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::io::{Error, Result};
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
+use std::path::{Path, PathBuf};
+
+use crate::process::own_user;
+
+const PRIVATE_FOLDER: u32 = 0o700;
+const PRIVATE_FILE: u32 = 0o600;
+
+/// Makes a folder that only the user can open. It must not be there yet.
+pub fn make_folder(path: &Path) -> Result<()> {
+    DirBuilder::new().mode(PRIVATE_FOLDER).create(path)
+}
+
+/// The same for all that is missing of `path`.
+pub fn make_folders(path: &Path) -> Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_FOLDER)
+        .create(path)
+}
+
+/// Whether only the user can open the folder, and it is no link.
+pub fn is_private_folder(path: &Path) -> Result<bool> {
+    let folder = path.symlink_metadata()?;
+    let mode = folder.mode() & 0o777;
+    Ok(folder.is_dir() && folder.uid() == own_user() && mode == PRIVATE_FOLDER)
+}
+
+/// Lets only the user read and write the file, also one that is a socket.
+pub fn make_private(path: &Path) -> Result<()> {
+    set_mode(path, PRIVATE_FILE)
+}
+
+/// Whether what is in the folder can be changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Folder {
+    Open,
+    Closed,
+}
+
+pub fn set_folder(path: &Path, to: Folder) -> Result<()> {
+    set_mode(
+        path,
+        match to {
+            Folder::Open => PRIVATE_FOLDER,
+            Folder::Closed => 0o500,
+        },
+    )
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    std::fs::set_permissions(path, Permissions::from_mode(mode))
+}
+
+/// How a file is opened, beyond what [`OpenOptions`] has.
+pub trait Opening {
+    /// Only the user can read and write the file if this makes it.
+    fn private(&mut self) -> &mut Self;
+    /// Only the user can read the file if this makes it, and nobody can write to it later.
+    fn read_only_later(&mut self) -> &mut Self;
+    /// Fails if any part of the path is a symbolic link.
+    fn without_links(&mut self) -> &mut Self;
+}
+
+impl Opening for OpenOptions {
+    fn private(&mut self) -> &mut Self {
+        self.mode(PRIVATE_FILE)
+    }
+
+    fn read_only_later(&mut self) -> &mut Self {
+        self.mode(0o400)
+    }
+
+    fn without_links(&mut self) -> &mut Self {
+        self.custom_flags(libc::O_NOFOLLOW_ANY)
+    }
+}
+
+/// Opens it to be read, unless a part of `path` is a symbolic link.
+pub fn open_without_links(path: &Path) -> Result<File> {
+    OpenOptions::new()
+        .read(true)
+        // A pipe would block.
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// Replaces what the file says, wherever it was read or written before.
+pub fn rewrite(file: &File, text: &[u8]) -> Result<()> {
+    file.set_len(0)?;
+    file.write_all_at(text, 0)
+}
+
+/// Whether a file was not opened as there is a link in its path.
+pub fn is_link(error: &Error) -> bool {
+    error.raw_os_error() == Some(libc::ELOOP)
+}
+
+/// Whether it was not opened as a part of its path is a file.
+pub fn is_below_file(error: &Error) -> bool {
+    error.raw_os_error() == Some(libc::ENOTDIR)
+}
+
+/// Whether both paths lead to one file or folder.
+pub fn is_same(one: &Path, other: &Path) -> bool {
+    let identity = |path: &Path| path.metadata().ok().map(|file| (file.dev(), file.ino()));
+    identity(one).is_some_and(|file| Some(file) == identity(other))
+}
+
+pub fn path_of(bytes: &[u8]) -> &Path {
+    Path::new(OsStr::from_bytes(bytes))
+}
+
+pub fn into_path(bytes: Vec<u8>) -> PathBuf {
+    OsString::from_vec(bytes).into()
+}
+
+pub fn bytes_of(path: &Path) -> &[u8] {
+    path.as_os_str().as_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn mode(path: &Path) -> u32 {
+        path.symlink_metadata().unwrap().mode() & 0o777
+    }
+
+    #[test]
+    fn what_is_made_is_the_users_alone() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let root = root.join(format!("redshift-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        make_folder(&root).unwrap();
+        assert!(make_folder(&root).is_err());
+        let folder = root.join("a/b");
+        make_folders(&folder).unwrap();
+        make_folders(&folder).unwrap();
+        assert_eq!((mode(&root), mode(&folder)), (0o700, 0o700));
+        let (file, fixed) = (folder.join("file"), folder.join("fixed"));
+        let new = |path: &Path, how: fn(&mut OpenOptions) -> &mut OpenOptions| {
+            how(OpenOptions::new().write(true).create_new(true)).open(path)
+        };
+        new(&file, Opening::private).unwrap();
+        new(&fixed, Opening::read_only_later).unwrap();
+        assert_eq!((mode(&file), mode(&fixed)), (0o600, 0o400));
+        assert!(is_private_folder(&folder).unwrap());
+        set_folder(&folder, Folder::Closed).unwrap();
+        assert!(!is_private_folder(&folder).unwrap());
+        assert!(new(&folder.join("late"), Opening::private).is_err());
+        set_folder(&folder, Folder::Open).unwrap();
+
+        let link = root.join("link");
+        symlink(&folder, &link).unwrap();
+        assert!(!is_private_folder(&link).unwrap());
+        assert!(is_same(&link, &folder) && !is_same(&file, &fixed));
+        assert!(open_without_links(&file).is_ok());
+        assert!(is_link(
+            &open_without_links(&link.join("file")).unwrap_err()
+        ));
+        assert!(is_below_file(
+            &open_without_links(&file.join("x")).unwrap_err()
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_path_can_be_any_bytes() {
+        let bytes = b"/a\xff/b";
+        assert_eq!(bytes_of(path_of(bytes)), bytes);
+        assert_eq!(into_path(bytes.to_vec()), path_of(bytes));
+    }
+}

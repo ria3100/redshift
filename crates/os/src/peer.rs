@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Who signed the code that a process runs.
+//! Who is at the other end of a socket: its user, its process, who signed the code that runs there,
+//! and what it was started with.
 
 use std::ffi::c_void;
 use std::fmt::Write as _;
@@ -91,6 +92,56 @@ impl Token {
             })
         }
     }
+}
+
+/// The user that the process at the other end ran as when it connected.
+pub fn peer_user(stream: &UnixStream) -> Option<u32> {
+    let (mut user, mut group) = (0, 0);
+    // SAFETY: The socket is open, and both can be written.
+    let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut user, &raw mut group) };
+    (result == 0).then_some(user)
+}
+
+/// The process at the other end.
+pub fn peer(stream: &UnixStream) -> Option<i32> {
+    let mut pid: libc::pid_t = 0;
+    let mut size = libc::socklen_t::try_from(size_of_val(&pid)).ok()?;
+    // SAFETY: The buffer has the size that is passed, and the socket is open.
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&raw mut pid).cast(),
+            &raw mut size,
+        )
+    };
+    (result == 0 && pid > 0).then_some(pid)
+}
+
+/// Whether a process of the user was started with one of `arguments`. `None` if that is not known.
+/// They are looked for in all that it was given, as whoever starts it can give it empty ones. That
+/// has its environment too, as `NAME=value`, but not for the programs of macOS.
+pub fn has_argument(pid: i32, arguments: &[&str]) -> Option<bool> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size = 0_usize;
+    let mut read = |buffer: *mut libc::c_void, size: &mut usize| {
+        // SAFETY: The name has three parts. `buffer` is null, to ask for the size, or has it.
+        let result =
+            unsafe { libc::sysctl(name.as_mut_ptr(), 3, buffer, size, std::ptr::null_mut(), 0) };
+        result == 0
+    };
+    if !read(std::ptr::null_mut(), &mut size) {
+        return None;
+    }
+    let mut bytes = vec![0_u8; size];
+    if !read(bytes.as_mut_ptr().cast(), &mut size) {
+        return None;
+    }
+    // How many there are comes first, then all of them with a zero after each.
+    let given = bytes.get(size_of::<libc::c_int>()..size)?;
+    let mut given = given.split(|byte| *byte == 0);
+    Some(given.any(|one| arguments.iter().any(|other| other.as_bytes() == one)))
 }
 
 /// The hash that the signature of this process has, which no other code has.

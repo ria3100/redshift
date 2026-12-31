@@ -13,6 +13,7 @@ use redshift_core::attention::Snooze;
 use redshift_core::id::new_id;
 use redshift_core::schedule::{BotRef, Schedule};
 use redshift_core::text::visible;
+use redshift_os::{after, time_offset};
 
 use super::removal::{Going, Tidied};
 use super::screen::{Screen, ScreenId};
@@ -21,7 +22,6 @@ use crate::memory::Memory;
 use crate::message::{Answer, Question, ToScreen};
 use crate::work::Kept;
 use crate::{bots, profile, snapshot};
-use redshift_os::{after, time_offset};
 
 /// What a question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]

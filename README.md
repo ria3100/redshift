@@ -56,6 +56,7 @@ Sessions that work in the project's folder see each other's changes.
 | `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI, and the Agent Client Protocol for Antigravity) |
 | `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
 | `crates/vt` | A terminal without a screen, from [libghostty-vt](https://ghostty.org) |
+| `crates/os` | What the crates without a screen need of macOS: processes, private files, the login shell, images |
 | `crates/host` | What Redshift does: its state, the running agents and commands, and the UI strings |
 | `crates/shell-macos` | The app: windows, dialogs, and the SwiftUI screens in `swift/` |
 

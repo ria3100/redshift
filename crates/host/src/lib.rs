@@ -6,14 +6,9 @@
 //! relies on no screen; the app sends it what the user does, and is told what to show.
 //! What it needs of macOS is in [`redshift_os`].
 
-/// As the one of `std`, but goes on if nobody takes what is logged any more: the host outlives the
-/// app, and the terminal that this may be from.
-macro_rules! eprintln {
-    ($($argument:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), $($argument)*);
-    }};
-}
+// For its `eprintln!`, which takes the place of the one of `std`.
+#[macro_use]
+extern crate redshift_os;
 
 // Before what uses `tr!`.
 #[macro_use]

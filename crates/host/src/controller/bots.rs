@@ -20,6 +20,7 @@ use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
+use redshift_os::{on_main, trash};
 
 use super::question::{About, is_with};
 use super::screen::ScreenId;
@@ -34,7 +35,6 @@ use crate::message::ToScreen;
 use crate::profile;
 use crate::snapshot;
 use crate::work::spawn;
-use redshift_os::{on_main, trash};
 
 #[derive(Default)]
 pub(crate) struct Bots {

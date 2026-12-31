@@ -5,10 +5,10 @@
 //! Where a path leads, for deciding what an agent may touch without the user.
 
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use redshift_os::DATA_VOLUME;
+use redshift_os::files::is_same;
 
 /// `path` with links and `..` followed and names in the case that the disk has. The end of it may be
 /// missing. `None` if it is not certain where a file with that path would be.
@@ -48,12 +48,7 @@ fn first_name(path: PathBuf) -> PathBuf {
         return path;
     };
     let first = Path::new("/").join(rest);
-    let identity = |path: &Path| path.metadata().ok().map(|file| (file.dev(), file.ino()));
-    if identity(&first).is_some_and(|file| Some(file) == identity(&path)) {
-        first
-    } else {
-        path
-    }
+    if is_same(&first, &path) { first } else { path }
 }
 
 #[cfg(test)]

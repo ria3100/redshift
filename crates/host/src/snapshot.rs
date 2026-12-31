@@ -28,6 +28,7 @@ use redshift_core::workspace::{
     Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
+use redshift_os::short_time;
 
 use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
@@ -56,7 +57,6 @@ use crate::exchange::{Exchange, Opened};
 use crate::github::{self, Trouble};
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
-use redshift_os::short_time;
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
 /// shown rather than hidden.

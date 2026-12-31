@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use redshift_os::process::own_program;
 use serde::Serialize;
 
 use crate::contract::{Sharing, SharingState};
@@ -20,7 +21,6 @@ use crate::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 use crate::registration::Standing;
 use crate::socket::{self, Lock, Peer, Reached, Refusal};
 use crate::{i18n, profile, registration, rest, serve};
-use redshift_os::process::own_program;
 
 /// For the host to answer.
 const PATIENCE: Duration = Duration::from_secs(10);

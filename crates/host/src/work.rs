@@ -8,7 +8,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
@@ -25,13 +24,14 @@ use redshift_core::workspace::{Place, Worktree, title_of};
 use redshift_git::{
     Gone, Left, Made, Repository, Unremoved, Unrestored, branch_name, chance_name, folder_name,
 };
+use redshift_os::group::{Signal, lead_group, tell_group};
+use redshift_os::on_main;
 
 use crate::agent::{explain, host};
 use crate::login_path::login_path;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program};
 use crate::rewind::from_git;
-use redshift_os::on_main;
 
 /// A branch is named by the first message after this long without an answer.
 const NAMING_LIMIT: Duration = Duration::from_secs(15);
@@ -127,7 +127,7 @@ impl Drop for Preparing {
         let mut running = lock(&self.running);
         running.stopped = true;
         if let Some(child) = &running.child {
-            terminate_group(child);
+            end_group(child);
         }
     }
 }
@@ -136,11 +136,10 @@ fn lock(running: &Mutex<Running>) -> std::sync::MutexGuard<'_, Running> {
     running.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn terminate_group(child: &Child) {
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: A plain system call. The child leads its group and was not waited for, so the
-        // ID is still its own.
-        unsafe { libc::killpg(group, libc::SIGTERM) };
+/// `child` leads its group, and was not waited for.
+fn end_group(child: &Child) {
+    if let Ok(group) = i32::try_from(child.id()) {
+        tell_group(group, Signal::End);
     }
 }
 
@@ -409,7 +408,7 @@ fn wait(
         if running.stopped {
             return Ok(false);
         }
-        let mut child = command.process_group(0).spawn()?;
+        let mut child = lead_group(command).spawn()?;
         started(&mut child);
         running.child = Some(child);
     }
@@ -424,7 +423,7 @@ fn wait(
                 return Ok(status.success());
             }
             if limit.is_some_and(|limit| began.elapsed() > limit) {
-                terminate_group(child);
+                end_group(child);
             }
         }
         std::thread::sleep(POLL);

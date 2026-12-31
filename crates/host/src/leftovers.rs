@@ -15,9 +15,9 @@ use redshift_core::launched::{
 };
 use redshift_core::operation::{Step, Stop};
 use redshift_core::store::Store;
-
+use redshift_os::group::{Member, Pack, Signal, below, exists, tell};
 use redshift_os::on_main;
-use redshift_os::process::{MAX_CHILDREN, children, in_group, info, program};
+use redshift_os::process::{in_group, info, program};
 
 /// An agent first ends the commands it runs.
 const GRACE: Duration = Duration::from_secs(5);
@@ -239,11 +239,12 @@ impl KeptGroup {
     }
 
     /// Saves what runs now, if that is something else than before.
-    pub(crate) fn update(&mut self, members: &[Known]) {
+    pub(crate) fn update(&mut self, members: &[Member]) {
+        let members: Vec<Known> = members.iter().cloned().map(noted).collect();
         if self.0.members == members {
             return;
         }
-        self.0.members = members.to_vec();
+        self.0.members = members;
         let mut state = lock();
         state.operations.retain(|other| other.group != self.0.group);
         state.operations.push(self.0.clone());
@@ -259,65 +260,26 @@ impl Drop for KeptGroup {
     }
 }
 
-/// The processes of an operation.
-pub(crate) struct Pack {
-    /// The ID of a process group that is the operation's own.
-    group: Option<i32>,
-    pub(crate) members: Vec<Known>,
-}
-
-impl Pack {
-    pub(crate) fn of(group: i32) -> Self {
-        Self {
-            group: Some(group),
-            members: Vec::new(),
-        }
-    }
-
-    /// Looks at what runs now: the group, and what those in it started. A process that left both is
-    /// on its own. Returns whether there is any.
-    pub(crate) fn look(&mut self) -> bool {
-        self.members.clear();
-        self.gather()
-    }
-
-    /// As [`Self::look`], but keeps those found before that still run.
-    pub(crate) fn gather(&mut self) -> bool {
-        self.members.retain(runs_still);
-        let group = self.group.map_or_default(in_group);
-        self.add(group.into_iter().filter_map(known));
-        for at in 0..self.members.len() {
-            let below = below(self.members[at].pid).into_iter();
-            self.add(below.map(|(pid, identity)| Known { pid, identity }));
-        }
-        !self.members.is_empty()
-    }
-
-    fn add(&mut self, found: impl Iterator<Item = Known>) {
-        for process in found {
-            if self.members.iter().all(|known| known.pid != process.pid) {
-                self.members.push(process);
-            }
-        }
-    }
-
-    pub(crate) fn signal(&self, signal: i32) {
-        for process in &self.members {
-            if runs_still(process) {
-                kill(process.pid, signal);
-            }
-        }
-    }
-}
-
 fn known(pid: i32) -> Option<Known> {
-    let identity = identity(pid)?;
-    Some(Known { pid, identity })
+    Member::find(pid).map(noted)
 }
 
-/// It may run another program by now.
-fn runs_still(process: &Known) -> bool {
-    info(process.pid).is_some_and(|info| info.started == process.identity.started)
+fn noted(member: Member) -> Known {
+    Known {
+        pid: member.pid,
+        identity: Identity {
+            started: member.started,
+            program: member.program,
+        },
+    }
+}
+
+fn member(known: &Known) -> Member {
+    Member {
+        pid: known.pid,
+        started: known.identity.started,
+        program: known.identity.program.clone(),
+    }
 }
 
 fn group_verdict(group: &LaunchedGroup) -> Verdict {
@@ -340,10 +302,8 @@ fn left_of(saved: &LaunchedGroup) -> Pack {
         let group = info(member.pid).and_then(|info| i32::try_from(info.group).ok());
         group == Some(saved.group)
     });
-    Pack {
-        group: has_group.then_some(saved.group),
-        members,
-    }
+    let members = members.iter().map(member).collect();
+    Pack::found(has_group.then_some(saved.group), members)
 }
 
 /// Ends the operations that are left and returns those that may still run.
@@ -359,8 +319,8 @@ fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
             runs |= pack.gather();
         }
         match stop.next(began.elapsed(), runs) {
-            Step::Terminate => packs.iter().for_each(|pack| pack.signal(libc::SIGTERM)),
-            Step::Kill => packs.iter().for_each(|pack| pack.signal(libc::SIGKILL)),
+            Step::Terminate => packs.iter().for_each(|pack| pack.tell(Signal::End)),
+            Step::Kill => packs.iter().for_each(|pack| pack.tell(Signal::Kill)),
             Step::Wait => std::thread::sleep(POLL),
             Step::Ended | Step::GiveUp => break,
         }
@@ -373,7 +333,7 @@ fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
 
 /// Ends the agents that are left and returns those that may still run.
 fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
-    let told = signal(&agents, libc::SIGTERM);
+    let told = tell_all(&agents, Signal::End);
     wait_for(
         &mut agents,
         |agent| told.contains(&agent.pid),
@@ -381,33 +341,33 @@ fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
         GRACE,
     );
     // One that is killed cannot end what it runs.
-    let children: Vec<(i32, Identity)> = agents
+    let children: Vec<Member> = agents
         .iter()
         .filter(|agent| verdict(agent) == Verdict::Left)
         .flat_map(|agent| below(agent.pid))
         .collect();
-    let told = signal(&agents, libc::SIGKILL);
+    let told = tell_all(&agents, Signal::Kill);
     wait_for(
         &mut agents,
         |agent| told.contains(&agent.pid),
         verdict,
         LAST_WAIT,
     );
-    for (pid, known) in children {
-        if identity(pid).as_ref() == Some(&known) {
-            kill(pid, libc::SIGTERM);
+    for child in children {
+        if Member::find(child.pid).as_ref() == Some(&child) {
+            tell(child.pid, Signal::End);
         }
     }
     agents
 }
 
 /// Returns the processes that were told.
-fn signal(agents: &[Launched], signal: i32) -> Vec<i32> {
+fn tell_all(agents: &[Launched], signal: Signal) -> Vec<i32> {
     let left = agents
         .iter()
         .filter(|agent| verdict(agent) == Verdict::Left);
     left.map(|agent| agent.pid)
-        .filter(|pid| kill(*pid, signal))
+        .filter(|pid| tell(*pid, signal))
         .collect()
 }
 
@@ -444,11 +404,6 @@ fn verdict(agent: &Launched) -> Verdict {
     agent.judge(&find(agent.pid))
 }
 
-pub(crate) fn kill(pid: i32, signal: i32) -> bool {
-    // SAFETY: A plain system call. IDs that stand for groups are not passed.
-    pid > 1 && unsafe { libc::kill(pid, signal) } == 0
-}
-
 fn find(pid: i32) -> Found {
     if let Some(info) = info(pid) {
         return Found::Process {
@@ -458,7 +413,7 @@ fn find(pid: i32) -> Found {
         };
     }
     // Processes of other users answer with an error too.
-    if kill(pid, 0) {
+    if exists(pid) {
         Found::Unreadable
     } else {
         Found::Nothing
@@ -466,10 +421,7 @@ fn find(pid: i32) -> Found {
 }
 
 pub(crate) fn identity(pid: i32) -> Option<Identity> {
-    Some(Identity {
-        started: info(pid)?.started,
-        program: program(pid)?,
-    })
+    known(pid).map(|known| known.identity)
 }
 
 /// Whether `pid` runs the program `own` and was started by `parent`.
@@ -487,24 +439,6 @@ pub(crate) fn is_running_below(pid: i32, agent: u32, own: &Path) -> bool {
 
 pub(crate) fn is_program(pid: i32, own: &Path) -> bool {
     program(pid).is_some_and(|program| program == own)
-}
-
-/// All processes that `pid` started, and those that they did.
-fn below(pid: i32) -> Vec<(i32, Identity)> {
-    let mut found = Vec::new();
-    let mut parents = vec![pid];
-    while let Some(parent) = parents.pop() {
-        for child in children(parent) {
-            if found.len() >= MAX_CHILDREN {
-                return found;
-            }
-            if let Some(identity) = identity(child) {
-                found.push((child, identity));
-                parents.push(child);
-            }
-        }
-    }
-    found
 }
 
 #[cfg(test)]
@@ -612,24 +546,5 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!(end_all(unclear), []);
-    }
-
-    #[test]
-    fn what_an_agent_started_is_found() {
-        let mut shell = Command::new("/bin/sh")
-            .args(["-c", "/bin/sleep 60 >/dev/null & echo $!; wait"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(shell.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let child: i32 = line.trim().parse().unwrap();
-        let expected = [(child, sleeping(child))];
-        let found = below(i32::try_from(shell.id()).unwrap());
-        assert_eq!(found, expected);
-        assert!(kill(child, libc::SIGTERM));
-        shell.wait().unwrap();
     }
 }

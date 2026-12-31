@@ -6,9 +6,8 @@
 //! its repository: no symbolic link is followed, so that none leads out of it, and what is not
 //! understood is told rather than guessed.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use redshift_core::bot::{
@@ -17,8 +16,10 @@ use redshift_core::bot::{
 use redshift_core::id::new_id;
 use redshift_core::text::visible;
 use redshift_core::workspace::title_of;
-
-use redshift_os::{NO_LINKS, sha256};
+use redshift_os::files::{
+    Opening as _, is_below_file, is_link, make_folders, open_without_links as open,
+};
+use redshift_os::sha256;
 
 const PARTS: [&str; 2] = [".agents", "bots"];
 /// Where a project has its bots.
@@ -143,10 +144,12 @@ impl Problem {
 
 impl From<io::Error> for Problem {
     fn from(error: io::Error) -> Self {
-        match error.raw_os_error() {
-            Some(libc::ELOOP) => Self::Link,
-            Some(libc::ENOTDIR) => Self::NoFile,
-            _ => Self::Other(error),
+        if is_link(&error) {
+            Self::Link
+        } else if is_below_file(&error) {
+            Self::NoFile
+        } else {
+            Self::Other(error)
         }
     }
 }
@@ -201,10 +204,7 @@ impl Home {
                 Ok(folder)
             }
             Self::Own(folder) => {
-                DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(folder)?;
+                make_folders(folder)?;
                 Ok(folder.canonicalize()?)
             }
         }
@@ -221,15 +221,6 @@ impl Home {
     fn is_strict(&self) -> bool {
         matches!(self, Self::Project(_))
     }
-}
-
-/// Opens it unless a part of `path` is a symbolic link.
-pub(crate) fn open(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        // A pipe would block.
-        .custom_flags(NO_LINKS | libc::O_NONBLOCK)
-        .open(path)
 }
 
 pub(crate) fn check_folder(path: &Path) -> Result<(), Problem> {
@@ -530,7 +521,7 @@ pub(crate) fn replace(
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .custom_flags(NO_LINKS)
+            .without_links()
             .open(&temporary)?;
         if let Ok(old) = open(path) {
             file.set_permissions(old.metadata()?.permissions())?;

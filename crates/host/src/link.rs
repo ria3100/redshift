@@ -8,17 +8,17 @@
 use std::collections::VecDeque;
 use std::io::{BufReader, Result, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
+use redshift_os::local::UnixStream;
+use redshift_os::wait::Reading;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::envelope::{Lane, Opened, Reader, Sealed};
-use redshift_os::reading::Reading;
 
 /// How something is sent.
 pub trait Sent {

@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use redshift_core::store::Store;
-
 use redshift_os::{APP_DATA, bundle_id};
 
 /// Under the home folder; a path without spaces, since the user and agents type it.

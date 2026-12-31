@@ -5,9 +5,10 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+use redshift_os::files::{make_folder, path_of};
 
 use crate::diff::{FileDiff, parse};
 use crate::folder_name;
@@ -422,7 +423,7 @@ impl Repository {
             };
             let is_skipped = tag.eq_ignore_ascii_case(&b'S');
             let is_there = || {
-                let path = self.folder.join(OsStr::from_bytes(name));
+                let path = self.folder.join(path_of(name));
                 path.symlink_metadata().is_ok()
             };
             if tag.is_ascii_lowercase() && !is_skipped || is_skipped && is_there() {
@@ -967,7 +968,6 @@ pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
     pub(crate) fn new() -> io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!(
@@ -977,7 +977,7 @@ impl Scratch {
         );
         let path = std::env::temp_dir().join(OsStr::new(&name));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        make_folder(&path)?;
         Ok(Self(path))
     }
 }

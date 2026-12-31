@@ -5,8 +5,9 @@
 //! Looking at many worktrees before the user is asked about them. That can take a while, so the
 //! screens hear of it unless it is over soon.
 
-use super::{refresh_soon, with};
 use redshift_os::{after, on_main};
+
+use super::{refresh_soon, with};
 use crate::work;
 
 /// Seconds until the screens hear of a look that is not over.

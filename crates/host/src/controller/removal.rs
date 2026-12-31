@@ -14,6 +14,7 @@ use redshift_core::operation::Outcome;
 use redshift_core::output::Output;
 use redshift_core::workspace::{Activity, Session, Worktree};
 use redshift_git::Left;
+use redshift_os::{after, on_main};
 
 use super::looking::{Group, look};
 use super::operation::result;
@@ -23,7 +24,6 @@ use super::{State, now, refresh_soon, with, worktree_of};
 use crate::message::{Choice, Question, ToScreen};
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, Loss, inspect, loses_nothing};
-use redshift_os::{after, on_main};
 
 /// Seconds after which the user is asked whether to wait longer for a cleanup command.
 const LONG: f64 = 60.0;

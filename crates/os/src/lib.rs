@@ -5,12 +5,20 @@
 //! What Redshift needs of macOS, but for what is shown on the screen. No other crate without a
 //! screen calls Apple's APIs or goes by where macOS has things.
 
-pub mod code;
+pub mod files;
+pub mod group;
 pub mod image;
 pub mod login_item;
+pub mod peer;
 pub mod power;
 pub mod process;
-pub mod reading;
+pub mod shell;
+pub mod wait;
+
+/// Sockets between processes of this Mac.
+pub mod local {
+    pub use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+}
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -27,14 +35,20 @@ use objc2_foundation::{
     NSRunLoop, NSRunLoopCommonModes, NSString, NSTimeZone, NSTimer, NSURL,
 };
 
+/// As the one of `std`, but goes on if nobody takes what is logged any more: a process can outlive
+/// the terminal that it is from.
+#[macro_export]
+macro_rules! eprintln {
+    ($($argument:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr(), $($argument)*);
+    }};
+}
+
 /// Under the home folder, where apps keep their data.
 pub const APP_DATA: &str = "Library/Application Support";
 /// The user's files are here too, under a second name.
 pub const DATA_VOLUME: &str = "/System/Volumes/Data";
-/// The shell of a user who has not chosen one.
-pub const SHELL: &str = "/bin/zsh";
-/// Opening a file fails if any part of its path is a symbolic link.
-pub const NO_LINKS: i32 = libc::O_NOFOLLOW_ANY;
 
 /// Calls `f` once on the main thread after `seconds`, also while a menu or an alert is open.
 pub fn after(seconds: f64, f: impl FnOnce() + 'static) {

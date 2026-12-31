@@ -8,20 +8,21 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write};
-use std::os::unix::fs::DirBuilderExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use redshift_core::id::new_id;
+use redshift_os::files::make_folder;
+use redshift_os::local::{UnixListener, UnixStream};
+use redshift_os::on_main;
+use redshift_os::peer::peer;
+use redshift_os::process::own_program;
+use redshift_os::wait::Reading;
 
 use crate::leftovers;
 use crate::message::PROTOCOL;
 use crate::process::Report;
-use redshift_os::on_main;
-use redshift_os::process::{own_program, peer};
-use redshift_os::reading::Reading;
 
 /// Characters of an ID in the folder's name: a socket's path has room for about 100.
 const NAME_LENGTH: usize = 12;
@@ -53,7 +54,7 @@ pub(crate) struct Attended {
 impl Door {
     pub(crate) fn open(path: PathBuf) -> std::io::Result<Self> {
         if let Some(folder) = path.parent() {
-            std::fs::DirBuilder::new().mode(0o700).create(folder)?;
+            make_folder(folder)?;
         }
         let listener = UnixListener::bind(&path)?;
         Ok(Self { listener, path })

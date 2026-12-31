@@ -10,9 +10,10 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Write as _};
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Output;
+
+use redshift_os::files::{bytes_of, into_path, path_of};
 
 use crate::Change;
 use crate::repository::{Destination, Repository, Scratch, feed, outcome};
@@ -171,7 +172,7 @@ impl Repository {
         let rules = scratch.join("rules");
         std::fs::create_dir(&rules)?;
         for name in files {
-            let name = Path::new(OsStr::from_bytes(&name));
+            let name = path_of(&name);
             let from = self.folder.join(name);
             // Git does not follow a link either.
             if name.file_name() == Some(OsStr::new(IGNORE_FILE))
@@ -250,7 +251,7 @@ impl Repository {
         let (left, rules): (Vec<_>, Vec<_>) = root
             .names(&to.rules)?
             .into_iter()
-            .map(|name| PathBuf::from(OsString::from_vec(name)))
+            .map(into_path)
             .partition(|name| name.starts_with(RULE_LEFT));
         let mut kept: HashSet<PathBuf> = left
             .iter()
@@ -299,7 +300,7 @@ impl Repository {
             .split(|byte| *byte == 0)
             .filter_map(|name| name.strip_prefix(b"./"))
             .filter(|name| !tracked.contains(*name));
-        kept.extend(ignored.map(|name| PathBuf::from(OsStr::from_bytes(name))));
+        kept.extend(ignored.map(|name| path_of(name).to_owned()));
         Ok(kept)
     }
 
@@ -311,7 +312,7 @@ impl Repository {
         }
         let names = self.names(&now.tree)?.into_iter();
         let others = names
-            .map(|name| PathBuf::from(OsString::from_vec(name)))
+            .map(into_path)
             .filter(|name| !kept.contains(name))
             .collect();
         let left = self.without(&now.tree, &others)?;
@@ -415,7 +416,7 @@ impl Repository {
                 return Err(io::Error::from(ErrorKind::InvalidData));
             };
             entries.push(Entry {
-                path: PathBuf::from(OsStr::from_bytes(path)),
+                path: path_of(path).to_owned(),
                 change: match status {
                     b"A" => Change::Added,
                     b"D" => Change::Deleted,
@@ -624,7 +625,7 @@ impl Repository {
 fn listed<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<u8> {
     let mut all = Vec::new();
     for path in paths {
-        all.extend(path.as_os_str().as_bytes());
+        all.extend(bytes_of(path));
         all.push(0);
     }
     all

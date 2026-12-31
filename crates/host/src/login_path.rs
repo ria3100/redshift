@@ -7,13 +7,13 @@
 
 use std::env::{join_paths, split_paths};
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use redshift_os::shell::{login_shell, usual_folders};
+
 use crate::check;
 use crate::work::spawn;
-use redshift_os::SHELL;
 
 /// How long callers wait, counted from when the shell was started.
 const PATIENCE: Duration = Duration::from_secs(8);
@@ -67,10 +67,7 @@ pub(crate) fn login_path() -> String {
 }
 
 fn ask() -> Option<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| SHELL.into());
-    let mut command = Command::new(shell);
-    command.args(["-l", "-c", "printf %s \"$PATH\""]);
-    let answered = check::answer(command, LIMIT);
+    let answered = check::answer(login_shell("printf %s \"$PATH\""), LIMIT);
     if answered.is_none() {
         eprintln!("redshift: the login shell did not tell its PATH");
     }
@@ -80,16 +77,7 @@ fn ask() -> Option<String> {
 
 fn fallback(own: &str, home: &std::path::Path) -> String {
     let mut folders: Vec<PathBuf> = split_paths(own).filter(|dir| dir.is_absolute()).collect();
-    let usual = [
-        home.join(".local/bin"),
-        "/opt/homebrew/bin".into(),
-        "/usr/local/bin".into(),
-        "/usr/bin".into(),
-        "/bin".into(),
-        "/usr/sbin".into(),
-        "/sbin".into(),
-    ];
-    for folder in usual {
+    for folder in usual_folders(home) {
         if !folders.contains(&folder) {
             folders.push(folder);
         }
@@ -102,6 +90,8 @@ fn fallback(own: &str, home: &std::path::Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     #[test]

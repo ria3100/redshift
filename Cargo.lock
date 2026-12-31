@@ -352,6 +352,7 @@ dependencies = [
 name = "redshift-core"
 version = "0.1.0"
 dependencies = [
+ "redshift-os",
  "serde",
  "serde_json",
 ]
@@ -359,6 +360,9 @@ dependencies = [
 [[package]]
 name = "redshift-git"
 version = "0.1.0"
+dependencies = [
+ "redshift-os",
+]
 
 [[package]]
 name = "redshift-host"

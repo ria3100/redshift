@@ -16,14 +16,14 @@ use redshift_agent::{
 };
 use redshift_core::text::visible;
 use redshift_core::workspace::Mode;
+use redshift_os::after;
+use redshift_os::process::own_program;
 
 use crate::gate;
 use crate::message::PROTOCOL;
 use crate::places::resolve;
 use crate::process::{Process, Report, Spawn};
 use crate::relay::{self, Door};
-use redshift_os::after;
-use redshift_os::process::own_program;
 
 /// What the user says at once.
 pub(crate) struct Prompt {

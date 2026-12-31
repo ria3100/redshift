@@ -30,6 +30,7 @@ use redshift_core::spent::Tokens;
 use redshift_core::store::Whose;
 use redshift_core::timeline::{AppEnd, Item, Notice, Reason, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
+use redshift_os::{after, on_main, short_time};
 
 use super::bots::{Asked, At, copy_of, launch_as, refuses_auto};
 use super::screen::{Screen, ScreenId, Visit};
@@ -45,7 +46,6 @@ use crate::exchange::Taken;
 use crate::process::Report;
 use crate::snapshot;
 use crate::work::spawn;
-use redshift_os::{after, on_main, short_time};
 
 const LIMIT: Duration = Duration::from_secs(MAX_MINUTES * 60);
 /// Between looks at whether the time is up while the bot waits for the user.

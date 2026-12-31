@@ -16,11 +16,11 @@ use redshift_core::rewind::{Commits, Cut, Facts, Moment, Moved, Obstacle, Rewind
 use redshift_core::store::Store;
 use redshift_core::text::visible;
 use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
+use redshift_os::on_main;
 
 use crate::leftovers;
 use crate::operation::Run;
 use crate::work::{self, repository, spawn};
-use redshift_os::on_main;
 
 /// For an agent to end after it was told to.
 const STOP_LIMIT: Duration = Duration::from_secs(15);

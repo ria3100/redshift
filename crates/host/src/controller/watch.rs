@@ -13,6 +13,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason};
 use redshift_core::watch::{Input, Local, Remark, Rounds, Seen, Turn, TurnResult, Wait, Watch};
 use redshift_core::workspace::{Activity, Outcome, Place, Session};
+use redshift_os::{after, on_main};
 
 use super::screen::ScreenId;
 use super::{From, Message, State, now, refresh_soon, with};
@@ -23,7 +24,6 @@ use crate::message::ToScreen;
 use crate::process::tail_of;
 use crate::snapshot::activity_of;
 use crate::watch::{self, Left, Look, Looked, Permissions};
-use redshift_os::{after, on_main};
 
 /// Seconds between questions whose turn it is. One look runs at a time.
 const TICK: f64 = 10.0;

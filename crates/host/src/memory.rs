@@ -6,16 +6,16 @@
 //! the files say by then, so sessions that remember at once, and the user's editor, lose nothing of
 //! each other.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use redshift_core::bot::{folder_name, is_folder_name};
 use redshift_core::memory::{INDEX, Note, TOPICS, merged};
+use redshift_os::files::{Opening as _, make_folder, open_without_links as open};
+use redshift_os::sha256;
 
-use crate::bots::{Problem, check_folder, open, replace, text_of};
-use redshift_os::{NO_LINKS, sha256};
+use crate::bots::{Problem, check_folder, replace, text_of};
 
 /// In the folder of the user's own bots; hidden, so that no bot has this name.
 const PROJECTS: &str = ".projects";
@@ -195,8 +195,8 @@ impl Memory {
             .write(true)
             .create(true)
             .truncate(false)
-            .mode(0o600)
-            .custom_flags(NO_LINKS)
+            .private()
+            .without_links()
             .open(folder.join(LOCK))?;
         lock.lock()?;
         Ok((folder, lock))
@@ -219,7 +219,7 @@ fn topics(folder: &Path) -> Result<Vec<String>, Problem> {
 }
 
 fn make(folder: &Path) -> Result<(), Problem> {
-    match DirBuilder::new().mode(0o700).create(folder) {
+    match make_folder(folder) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error.into()),
         _ => check_folder(folder),
     }

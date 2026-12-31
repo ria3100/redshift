@@ -65,6 +65,7 @@ use redshift_core::workspace::{
     Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
+use redshift_os::{after, on_main};
 
 use self::agents::Agents;
 use self::awake::Awake;
@@ -102,7 +103,6 @@ use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading};
 use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
-use redshift_os::{after, on_main};
 
 /// Seconds that changes from an agent are gathered before the screens get them.
 const REFRESH_INTERVAL: f64 = 0.05;

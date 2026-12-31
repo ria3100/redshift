@@ -17,13 +17,13 @@ use std::time::Duration;
 use redshift_core::id::new_id;
 use redshift_core::launched::{Keeper, Registered};
 use redshift_core::store::Store;
+use redshift_os::bundle_id;
+use redshift_os::login_item::{Agent, State};
+use redshift_os::peer::own_hash;
+use redshift_os::process::own_program;
 
 use crate::socket::Lock;
 use crate::{keep, profile};
-use redshift_os::bundle_id;
-use redshift_os::code::own_hash;
-use redshift_os::login_item::{Agent, State};
-use redshift_os::process::own_program;
 
 /// Ends the label of the keeper, after the bundle ID. `scripts/bundle.sh` makes its property list.
 const LABEL_SUFFIX: &str = ".keeper";

@@ -11,9 +11,9 @@ use redshift_core::detail::PatchHunk;
 use redshift_core::errand::{Changed, Given, Scope};
 use redshift_core::workspace::Side;
 use redshift_git::{FileDiff, Known, LineKind, Repository};
+use redshift_os::on_main;
 
 use crate::contract::{ChangesScope, ChangesState};
-use redshift_os::on_main;
 
 /// What to compare, independent of the app's state.
 pub(crate) enum Compare {

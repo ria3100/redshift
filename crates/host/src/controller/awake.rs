@@ -4,9 +4,10 @@
 
 //! Keeps the Mac awake while something works that the user need not decide about.
 
-use super::{State, with};
 use redshift_os::after;
 use redshift_os::power::StaysAwake;
+
+use super::{State, with};
 
 /// Seconds that it goes on after the work ended, as more often follows soon.
 const GRACE: f64 = 60.0;

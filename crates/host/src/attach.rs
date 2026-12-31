@@ -11,7 +11,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use redshift_core::id::new_id;
 use redshift_core::timeline::Attachment;
-
 use redshift_os::image::{fitted, image_at, image_in};
 use redshift_os::on_main;
 

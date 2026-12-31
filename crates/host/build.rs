@@ -8,7 +8,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 fn main() {
-    list_locales(Path::new(env!("CARGO_MANIFEST_DIR")));
+    // As it is now: the script may have been built in another folder.
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    list_locales(Path::new(&manifest));
 }
 
 /// Writes `$OUT_DIR/locales.rs`: for each language directory, its `.ftl` files as `include_str!`.

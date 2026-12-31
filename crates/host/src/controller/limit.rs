@@ -7,13 +7,13 @@
 use redshift_core::limit::{Hit, Limit, Offer, Stage};
 use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Outcome};
+use redshift_os::after;
 
 use super::usage::STALE;
 use super::{From, Message, State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::contract::{LimitItem, LimitOffer, LimitState};
 use crate::snapshot::seconds;
-use redshift_os::after;
 
 /// Told to the agent, in the name of the user.
 pub(super) const RESUME: &str = "You were stopped by the usage limit. Continue where you left off. Files may \

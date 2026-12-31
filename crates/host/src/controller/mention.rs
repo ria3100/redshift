@@ -8,6 +8,7 @@
 use redshift_core::errand::{Helper, Mention, Said, introduction, pointed_at, written};
 use redshift_core::schedule::BotRef;
 use redshift_core::workspace::Look;
+use redshift_os::on_main;
 
 use super::bots::{look_of, own_look, tint_of};
 use super::screen::ScreenId;
@@ -16,7 +17,6 @@ use crate::bots::{self, Head, Home, Problem, Read};
 use crate::contract::{BotMention, BotSheetPurpose, Insertion, PointedBot};
 use crate::snapshot;
 use crate::work::spawn;
-use redshift_os::on_main;
 
 /// What is done with a message.
 #[derive(Clone, Copy)]

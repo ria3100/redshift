@@ -8,23 +8,22 @@
 
 use std::fs::{File, TryLockError};
 use std::io::{Error, ErrorKind, Result};
-use std::os::unix::fs::{
-    DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
-use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use redshift_core::launched::Known;
 
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
+use redshift_os::files::{Opening as _, is_private_folder, make_folders, make_private, rewrite};
+use redshift_os::group::{Signal, tell};
+use redshift_os::local::{SocketAddr, UnixListener, UnixStream};
+use redshift_os::peer::{Token, has_argument, peer_user};
+use redshift_os::process::{info, own_user, session};
+use redshift_os::sha256;
 
-use crate::leftovers::{identity, kill};
+use crate::leftovers::identity;
 use crate::profile;
 use crate::{COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT};
-use redshift_os::code::Token;
-use redshift_os::process::{has_argument, info, own_user, peer_user, session};
-use redshift_os::sha256;
 
 const NAME: &str = "host.sock";
 const LOCK: &str = "host.lock";
@@ -82,16 +81,11 @@ impl Drop for Door {
     }
 }
 
-fn make_folder(folder: &Path) -> Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700).create(folder)
-}
-
 fn listen(path: &Path) -> Result<UnixListener> {
     SocketAddr::from_pathname(path)?;
     if let Some(folder) = path.parent() {
-        make_folder(folder)?;
-        if !is_private(folder)? {
+        make_folders(folder)?;
+        if !is_private_folder(folder)? {
             return Err(Error::from(ErrorKind::PermissionDenied));
         }
     }
@@ -100,14 +94,8 @@ fn listen(path: &Path) -> Result<UnixListener> {
         _ => {}
     }
     let listener = UnixListener::bind(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    make_private(path)?;
     Ok(listener)
-}
-
-/// Whether only this user gets into the folder.
-fn is_private(folder: &Path) -> Result<bool> {
-    let folder = folder.symlink_metadata()?;
-    Ok(folder.is_dir() && folder.uid() == own_user() && folder.mode() & 0o777 == 0o700)
 }
 
 /// Held as long as this process is the host of the data. The system lets go of it when the process
@@ -145,18 +133,17 @@ impl Lock {
 
     /// Replaces what the file says.
     pub(crate) fn write(&self, text: &[u8]) -> Result<()> {
-        self.file.set_len(0)?;
-        self.file.write_all_at(text, 0)
+        rewrite(&self.file, text)
     }
 
     fn open(data: &Path, name: &str) -> Result<File> {
-        make_folder(data)?;
+        make_folders(data)?;
         // Closed in what this process starts, as it would hold the lock too.
         File::options()
             .create(true)
             .truncate(false)
             .write(true)
-            .mode(0o600)
+            .private()
             .open(data.join(name))
     }
 
@@ -199,16 +186,16 @@ impl Peer {
 
     /// Has it end its work and itself, if it is still the same.
     pub fn end(&self) {
-        self.signal(libc::SIGTERM);
+        self.tell(Signal::End);
     }
 
     /// Ends it at once, if it is still the same. Returns whether it was.
     pub fn kill(&self) -> bool {
-        self.signal(libc::SIGKILL)
+        self.tell(Signal::Kill)
     }
 
-    fn signal(&self, signal: i32) -> bool {
-        identity(self.0.pid).as_ref() == Some(&self.0.identity) && kill(self.0.pid, signal)
+    fn tell(&self, signal: Signal) -> bool {
+        identity(self.0.pid).as_ref() == Some(&self.0.identity) && tell(self.0.pid, signal)
     }
 }
 
@@ -354,6 +341,7 @@ fn is_from(pid: i32, host: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
 
@@ -519,7 +507,7 @@ mod tests {
             is_marked(pid, own),
             is_marked(pid, other),
         );
-        assert!(kill(pid, libc::SIGKILL));
+        assert!(tell(pid, Signal::Kill));
         assert_eq!(found, (false, Some(true), Some(false)));
     }
 

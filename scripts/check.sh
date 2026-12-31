@@ -51,24 +51,43 @@ finish() {
     done
 }
 
-# The host runs without a screen, so neither AppKit nor the app may get into it.
-host_alone() {
-    local crates
-    crates="$(cargo tree --locked -e normal -p redshift-host --prefix none --format '{p}')" || return
-    if grep -E '^(redshift-shell-|objc2-(app-kit|user-notifications) )' <<<"$crates"; then
-        echo "error: crates/host relies on these; it must not" >&2
-        return 1
+# What has no screen may not rely on one, and only `os` asks macOS directly.
+boundaries() {
+    local crate crates found=0
+    for crate in core agent git vt os host; do
+        crates="$(cargo tree --locked -e normal -p "redshift-$crate" --prefix none --format '{p}')" || return
+        if grep -E '^(redshift-shell-|objc2-(app-kit|user-notifications) )' <<<"$crates"; then
+            echo "error: crates/$crate relies on these; it must not" >&2
+            found=1
+        fi
+        [[ "$crate" == os ]] && continue
+        crates="$(cargo tree --locked -e normal --depth 1 -p "redshift-$crate" --prefix none --format '{p}')" || return
+        # `line.rs` of the host waits for two sides at once with `poll`.
+        [[ "$crate" == host ]] && crates="$(grep -v '^libc ' <<<"$crates")"
+        if grep -E '^(libc|block2|objc2[a-z0-9-]*) ' <<<"$crates"; then
+            echo "error: crates/$crate relies on these; it has to go through crates/os" >&2
+            found=1
+        fi
+    done
+    # Tests are at the end of a file.
+    if find crates/{core,agent,git,vt,host}/src -name '*.rs' ! -name tests.rs ! -path crates/host/src/line.rs \
+        -exec awk 'FNR == 1 { tests = 0 } /^(pub\([a-z]+\) )?mod tests/ { tests = 1 }
+            !tests && /std::os::|libc::|unsafe extern "C" \{/ && FILENAME !~ /vt\/src\/sys/ { print FILENAME ":" FNR ": " $0 }' {} + |
+        grep .; then
+        echo "error: these ask macOS directly; they have to go through crates/os" >&2
+        found=1
     fi
+    return "$found"
 }
 
 run format "${format[@]}"
 run licenses scripts/licenses.sh --check
 run symbols scripts/symbols.sh --check
-run host-alone host_alone
+run boundaries boundaries
 # Clippy has a target folder of its own, so the two do not wait for each other.
 run tests cargo test -q --workspace &
 run clippy env CARGO_TARGET_DIR=target/clippy cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings &
-finish format licenses symbols host-alone tests clippy
+finish format licenses symbols boundaries tests clippy
 
 if $bundle && ((${#failed[@]} == 0)); then
     run bundle scripts/bundle.sh

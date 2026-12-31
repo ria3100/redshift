@@ -13,21 +13,21 @@
 
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use redshift_agent::{Edits, Gate};
+use redshift_os::files::{Folder, Opening as _, make_folder, make_folders, set_folder};
+use redshift_os::local::{UnixListener, UnixStream};
+use redshift_os::peer::Token;
+use redshift_os::peer::peer;
+use redshift_os::process::own_program;
+use redshift_os::wait::Reading;
 
 use crate::leftovers;
 use crate::relay::{check_protocol, new_folder};
-use redshift_os::code::Token;
-use redshift_os::process::own_program;
-use redshift_os::process::peer;
-use redshift_os::reading::Reading;
 
 /// For either side to say its part.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -78,7 +78,7 @@ impl Attended {
             file: gate.file,
         };
         if let Some(folder) = attended.socket.parent() {
-            std::fs::DirBuilder::new().mode(0o700).create(folder)?;
+            make_folder(folder)?;
         }
         attended.write(&gate.text)?;
         let listener = UnixListener::bind(&attended.socket)?;
@@ -94,26 +94,25 @@ impl Attended {
     fn write(&self, text: &str) -> std::io::Result<()> {
         let path = self.files.join(self.file);
         if let Some(folder) = path.parent() {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true).mode(0o700).create(folder)?;
+            make_folders(folder)?;
         }
         let mut options = std::fs::OpenOptions::new();
         let mut file = options
             .write(true)
             .create_new(true)
-            .mode(0o400)
+            .read_only_later()
             .open(&path)?;
         file.write_all(text.as_bytes())?;
-        self.set_folders(0o500)
+        self.set_folders(Folder::Closed)
     }
 
-    fn set_folders(&self, mode: u32) -> std::io::Result<()> {
+    fn set_folders(&self, to: Folder) -> std::io::Result<()> {
         let path = self.files.join(self.file);
         let folders = path.ancestors().skip(1);
         let folders = folders.take_while(|folder| folder.starts_with(&self.files));
         // From the outside in, as one that is closed cannot be opened from within.
         for folder in folders.collect::<Vec<_>>().into_iter().rev() {
-            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode))?;
+            set_folder(folder, to)?;
         }
         Ok(())
     }
@@ -134,7 +133,7 @@ impl Drop for Attended {
         // Wakes the thread.
         let _ = UnixStream::connect(&self.socket);
         let _ = std::fs::remove_file(&self.socket);
-        let _ = self.set_folders(0o700);
+        let _ = self.set_folders(Folder::Open);
         let _ = std::fs::remove_dir_all(&self.files);
         if let Some(folder) = self.socket.parent() {
             let _ = std::fs::remove_dir(folder);
