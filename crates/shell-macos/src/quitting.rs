@@ -155,7 +155,12 @@ impl Quitting {
     /// Whether changes that cannot be saved are lost if the user no longer waits for the work.
     /// `parts` is as in [`Self::asked`].
     pub(crate) fn would_lose(&self, parts: bool, work: &Work) -> bool {
-        work.is_unsaved && (!parts || self.wish == Some(Departure::Update))
+        work.is_unsaved && (!parts || self.is_to_update())
+    }
+
+    /// It waits for the work to update then.
+    pub(crate) fn is_to_update(&self) -> bool {
+        self.wish == Some(Departure::Update)
     }
 
     pub(crate) fn wish_for(&mut self, purpose: Departure) {
@@ -226,8 +231,8 @@ impl Quitting {
     }
 }
 
-/// What goes on, and what becomes of it, in lines for the user.
-pub(crate) fn lines(work: &Work) -> Vec<String> {
+/// What goes on, and what becomes of it by `purpose`, in lines for the user.
+pub(crate) fn lines(work: &Work, purpose: &Departure) -> Vec<String> {
     let mut lines = Vec::new();
     if work.agents > 0 {
         lines.push(tr!("dialog-quit-agents", count = work.agents));
@@ -241,7 +246,7 @@ pub(crate) fn lines(work: &Work) -> Vec<String> {
     if work.has_others {
         lines.push(tr!("dialog-quit-others"));
     }
-    lines.extend(stays(work));
+    lines.extend(stays(work, purpose));
     if work.booked > 0 {
         lines.push(tr!("dialog-quit-booked", count = work.booked));
     }
@@ -277,8 +282,12 @@ pub(crate) fn outcome(work: &Work) -> String {
 }
 
 /// The commands that do not end by themselves, if there are any.
-pub(crate) fn stays(work: &Work) -> Option<String> {
-    (!work.stays.is_empty()).then(|| tr!("dialog-quit-stays", names = work.stays.join(", ")))
+pub(crate) fn stays(work: &Work, purpose: &Departure) -> Option<String> {
+    let names = work.stays.join(", ");
+    (!names.is_empty()).then(|| match purpose {
+        Departure::Quit => tr!("dialog-quit-stays", names = names),
+        Departure::Update => tr!("update-stays", names = names),
+    })
 }
 
 #[cfg(test)]
@@ -473,7 +482,7 @@ mod tests {
 
     #[test]
     fn the_question_says_what_goes_on() {
-        assert_eq!(lines(&Work::default()), [""; 0]);
+        assert_eq!(lines(&Work::default(), &Departure::Quit), [""; 0]);
         let work = Work {
             agents: 2,
             waiting: 1,
@@ -483,9 +492,11 @@ mod tests {
             booked: 1,
             is_unsaved: false,
         };
-        let lines = lines(&work);
+        let of_update = lines(&work, &Departure::Update);
+        let lines = lines(&work, &Departure::Quit);
         assert_eq!(lines.len(), 6, "{lines:?}");
         assert!(lines[2].contains("Test, Build"));
-        assert_eq!(stays(&work).as_ref(), Some(&lines[4]));
+        assert_eq!(lines[4], tr!("dialog-quit-stays", names = "Server"));
+        assert_eq!(of_update[4], tr!("update-stays", names = "Server"));
     }
 }

@@ -38,7 +38,9 @@
 - Another build of Redshift that still has the data is named with the place of its app. Ending it is never the default,
   and is asked for once more with the number of agents that it stops.
 - An update asks the same way as quitting, with the same three buttons and keys: “when done” is the default, and after
-  Cancel nothing is updated until the user asks for it again. Commands that would never end are named before they are stopped.
+  Cancel nothing is updated until the user asks for it again. While it waits, Sparkle has no window open, and “Check for
+  Updates…” asks the same again. If only commands that never end run, they are named and Return updates; if changes
+  cannot be saved, Return cancels. Either is one question.
 
 ## 2. Sidebar (`Sidebar.swift`)
 

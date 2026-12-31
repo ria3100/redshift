@@ -795,12 +795,12 @@ pub(crate) fn perform(action: Action) {
         Action::OpenNotificationSettings => crate::notify::open_settings(),
         Action::CancelDeparture => stay(),
         Action::DepartNow => {
-            let loses = with_quitting(|quitting| quitting.would_lose(host_goes_on(), &work()));
-            if loses && !agrees_to_lose() {
-                return;
-            }
-            if let Some(purpose) = with_quitting(Quitting::go) {
-                go(&purpose);
+            let (loses, updates) = with_quitting(|quitting| {
+                let loses = quitting.would_lose(host_goes_on(), &work());
+                (loses, quitting.is_to_update())
+            });
+            if !loses || agrees_to_lose(updates) {
+                depart_now();
             }
         }
         Action::SeeApproval {
@@ -830,11 +830,14 @@ pub(crate) fn ask_about_work(
     chosen(choose(mtm, title, message, "", &choices(when_done, now)))
 }
 
-/// Asks the user whether to quit although some changes cannot be saved.
-pub(crate) fn agrees_to_lose() -> bool {
+/// Asks the user whether to quit, or to update, although some changes cannot be saved.
+fn agrees_to_lose(updates: bool) -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
+    if updates {
+        return crate::updates::agrees_to_lose(mtm, &work());
+    }
     let title = tr!("dialog-quit-unsaved-title");
     let message = tr!("dialog-quit-unsaved-message");
     confirm(mtm, &title, &message, &tr!("dialog-quit-button"))
@@ -911,8 +914,15 @@ pub(crate) fn update_when_done() {
     link::send(FromScreen::Depart(Some(Departure::Update)));
 }
 
+/// The user agreed not to wait for the work.
+pub(crate) fn depart_now() {
+    if let Some(purpose) = with_quitting(Quitting::go) {
+        go(&purpose);
+    }
+}
+
 /// The app does not quit once the work is done.
-fn stay() {
+pub(crate) fn stay() {
     with_quitting(Quitting::forget_wish);
     crate::updates::forget();
     link::send(FromScreen::Depart(None));
@@ -1295,11 +1305,11 @@ impl AppDelegate {
     /// Nothing else is asked until the user has answered. That is told once it is clear what follows.
     fn ask_whether_to_quit(&self, work: &Work) -> Reply {
         link::send(FromScreen::Hold);
-        let mut parts = lines(work);
+        let mut parts = lines(work, &Departure::Quit);
         parts.push(outcome(work));
         let message = parts.join("\n");
         let answer = if !work.goes_on() {
-            if agrees_to_lose() {
+            if agrees_to_lose(false) {
                 Answer::Now
             } else {
                 Answer::Cancel

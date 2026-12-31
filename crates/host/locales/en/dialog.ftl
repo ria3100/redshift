@@ -35,8 +35,8 @@ dialog-quit-others = Something else, such as a deletion, is not finished.
 dialog-quit-stays = Commands that stop when you quit: { $names }
 dialog-quit-booked =
     { $count ->
-        [one] One session is waiting for its usage limit to reset. If you quit, you are asked about it next time.
-       *[other] { $count } sessions are waiting for their usage limits to reset. If you quit, you are asked about them next time.
+        [one] One session is waiting for its usage limit to reset. You are asked about it the next time Redshift opens.
+       *[other] { $count } sessions are waiting for their usage limits to reset. You are asked about them the next time Redshift opens.
     }
 dialog-quit-message = If you quit now, the work is stopped. The conversations are kept.
 dialog-quit-message-unsaved = If you quit now, the work is stopped, and the changes that can’t be saved are lost.

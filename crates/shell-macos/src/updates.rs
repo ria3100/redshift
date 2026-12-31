@@ -12,13 +12,14 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_send, sel};
-use objc2_app_kit::NSMenuItem;
+use objc2_app_kit::{NSApplication, NSMenuItem};
 use objc2_foundation::{NSBundle, NSError, NSInteger, ns_string};
-use redshift_host::message::Work;
+use redshift_host::contract::Departure;
+use redshift_host::message::{Choice, Work};
 use redshift_host::tr;
 
 use crate::app;
-use crate::cocoa::{menu_item, tell};
+use crate::cocoa::{choose, confirm, menu_item};
 use crate::quitting::{Answer, lines, stays};
 
 /// `SPUUserUpdateChoice`. Of an update that is ready it says that it is dropped, and may be offered
@@ -33,6 +34,14 @@ const INSTALLING: NSInteger = 2;
 /// What Sparkle does with an update, by one of the choices.
 type Choose = dyn Fn(NSInteger);
 
+/// An update that is ready and waits for the work to be done.
+struct Waiting {
+    /// To be called once.
+    reply: RcBlock<Choose>,
+    /// What Sparkle hears if the user cancels the update.
+    refused: NSInteger,
+}
+
 struct Updates {
     driver: Retained<UpdateDriver>,
     /// Sparkle's `SPUUpdater`.
@@ -42,8 +51,7 @@ struct Updates {
 thread_local! {
     /// If the app has Sparkle.
     static UPDATES: OnceCell<Option<Updates>> = const { OnceCell::new() };
-    /// An update that is ready and waits for the work to be done.
-    static WAITING: RefCell<Option<RcBlock<Choose>>> = const { RefCell::new(None) };
+    static WAITING: RefCell<Option<Waiting>> = const { RefCell::new(None) };
 }
 
 extern_class!(
@@ -94,6 +102,11 @@ define_class!(
 
         #[unsafe(method(checkForUpdates:))]
         fn check_for_updates(&self, _sender: Option<&AnyObject>) {
+            // Sparkle would show the window that was closed.
+            if WAITING.with_borrow(Option::is_some) {
+                ask_again(self.mtm());
+                return;
+            }
             with_updates(self.mtm(), |updates| {
                 // SAFETY: Takes no arguments and returns nothing.
                 let () = unsafe { msg_send![&updates.updater, checkForUpdates] };
@@ -102,11 +115,12 @@ define_class!(
 
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, _item: &NSMenuItem) -> bool {
-            with_updates(self.mtm(), |updates| {
+            let can_check = with_updates(self.mtm(), |updates| {
                 // SAFETY: `SPUUpdater` has this property, of this type.
                 unsafe { msg_send![&updates.updater, canCheckForUpdates] }
-            })
-            .unwrap_or_default()
+            });
+            let app = NSApplication::sharedApplication(self.mtm());
+            can_check.unwrap_or_default() && app.modalWindow().is_none()
         }
     }
 );
@@ -131,10 +145,37 @@ fn asks_first(
         if let Some(choice) = choice_for(answer, refused) {
             reply.call((choice,));
         } else {
-            WAITING.set(Some(reply.clone()));
+            WAITING.set(Some(Waiting {
+                reply: reply.clone(),
+                refused,
+            }));
             app::update_when_done();
+            close_windows(mtm);
         }
     })
+}
+
+/// Closes Sparkle's windows; what is ready stays. Not at once: Sparkle would let go of the block
+/// that its button is still running.
+fn close_windows(mtm: MainThreadMarker) {
+    redshift_os::after(0.0, move || {
+        with_updates(mtm, |updates| {
+            // SAFETY: Takes no arguments and returns nothing.
+            let () = unsafe { msg_send![&updates.driver, dismissUpdateInstallation] };
+        });
+    });
+}
+
+/// Asks again about an update that waits, also if the work is done by now.
+fn ask_again(mtm: MainThreadMarker) {
+    match ask_about(mtm, &app::work()) {
+        Answer::WhenDone => {}
+        Answer::Now => app::depart_now(),
+        Answer::Cancel => {
+            answer_waiting(|waiting| waiting.refused);
+            app::stay();
+        }
+    }
 }
 
 /// What Sparkle hears at once, if anything.
@@ -150,49 +191,72 @@ fn choice_for(answer: Answer, refused: NSInteger) -> Option<NSInteger> {
 fn ask(mtm: MainThreadMarker) -> Answer {
     let work = app::work();
     if work.goes_on() {
-        return app::ask_about_work(
-            mtm,
-            &tr!("update-title"),
-            &question(&work),
-            tr!("update-later"),
-            tr!("update-now"),
-        );
+        return ask_about(mtm, &work);
     }
-    // The user has to know which commands are stopped.
-    if let Some(stays) = stays(&work) {
-        tell(mtm, &tr!("update-stays-title"), &stays);
-    }
-    if work.is_unsaved && !app::agrees_to_lose() {
-        Answer::Cancel
+    let agrees = if work.is_unsaved {
+        agrees_to_lose(mtm, &work)
+    } else if let Some(stays) = stays(&work, &Departure::Update) {
+        let choices = [
+            Choice::Safe(tr!("update-button")),
+            Choice::Cancel(tr!("dialog-cancel")),
+        ];
+        choose(mtm, &tr!("update-stays-title"), &stays, "", &choices) == 0
     } else {
-        Answer::Now
-    }
+        true
+    };
+    if agrees { Answer::Now } else { Answer::Cancel }
+}
+
+fn ask_about(mtm: MainThreadMarker, work: &Work) -> Answer {
+    app::ask_about_work(
+        mtm,
+        &tr!("update-title"),
+        &question(work),
+        tr!("update-later"),
+        tr!("update-now"),
+    )
+}
+
+/// Asks the user whether to update although some changes cannot be saved.
+pub(crate) fn agrees_to_lose(mtm: MainThreadMarker, work: &Work) -> bool {
+    let mut parts: Vec<_> = stays(work, &Departure::Update).into_iter().collect();
+    parts.push(tr!("update-unsaved-message"));
+    let title = tr!("update-unsaved-title");
+    confirm(mtm, &title, &parts.join("\n"), &tr!("update-button"))
 }
 
 fn question(work: &Work) -> String {
-    let mut parts = lines(work);
-    parts.push(if work.is_unsaved {
-        tr!("update-message-unsaved")
-    } else {
-        tr!("update-message")
-    });
+    let mut parts = lines(work, &Departure::Update);
+    match (work.goes_on(), work.is_unsaved) {
+        (true, true) => parts.push(tr!("update-message-unsaved")),
+        (true, false) => parts.push(tr!("update-message")),
+        (false, true) => parts.push(tr!("update-unsaved-message")),
+        (false, false) => {}
+    }
     parts.join("\n")
 }
 
 /// The work is done, or the user does not wait for that.
 pub(crate) fn go_on() {
-    answer_waiting(INSTALL);
+    answer_waiting(|_| INSTALL);
 }
 
 /// Sparkle installs the update when the app quits the next time.
 pub(crate) fn forget() {
-    answer_waiting(DISMISS);
+    answer_waiting(|_| DISMISS);
 }
 
-fn answer_waiting(choice: NSInteger) {
-    if let Some(reply) = WAITING.take() {
-        redshift_os::after(0.0, move || reply.call((choice,)));
+fn answer_waiting(choose: impl FnOnce(&Waiting) -> NSInteger) {
+    if let Some(answer) = take_waiting(choose) {
+        redshift_os::after(0.0, answer);
     }
+}
+
+/// What tells Sparkle of the choice. Nothing waits any more, so it hears of one only.
+fn take_waiting(choose: impl FnOnce(&Waiting) -> NSInteger) -> Option<impl FnOnce() + 'static> {
+    let waiting = WAITING.take()?;
+    let choice = choose(&waiting);
+    Some(move || waiting.reply.call((choice,)))
 }
 
 /// Runs `action`; `None` for an app without Sparkle.
@@ -258,6 +322,8 @@ pub(crate) fn command(mtm: MainThreadMarker) -> Option<Retained<NSMenuItem>> {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::*;
 
     #[test]
@@ -276,5 +342,33 @@ mod tests {
         assert!(question(&work).ends_with(&tr!("update-message")));
         work.is_unsaved = true;
         assert!(question(&work).ends_with(&tr!("update-message-unsaved")));
+    }
+
+    #[test]
+    fn an_update_that_waits_is_answered_once() {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        for (refused, choose) in [(SKIP, None), (DISMISS, None), (SKIP, Some(INSTALL))] {
+            let reply = {
+                let heard = heard.clone();
+                RcBlock::new(move |choice: NSInteger| heard.borrow_mut().push(choice))
+            };
+            WAITING.set(Some(Waiting { reply, refused }));
+            let answer = take_waiting(|waiting| choose.unwrap_or(waiting.refused));
+            assert!(
+                take_waiting(|_| DISMISS).is_none(),
+                "what follows says no more"
+            );
+            assert!(take_waiting(|_| INSTALL).is_none());
+            answer.unwrap()();
+        }
+        assert_eq!(*heard.borrow(), [SKIP, DISMISS, INSTALL]);
+    }
+
+    #[test]
+    fn asked_again_after_the_work_it_does_not_speak_of_work() {
+        let mut work = Work::default();
+        assert_eq!(question(&work), "");
+        work.is_unsaved = true;
+        assert_eq!(question(&work), tr!("update-unsaved-message"));
     }
 }
