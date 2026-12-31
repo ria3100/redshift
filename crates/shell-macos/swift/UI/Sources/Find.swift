@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Looking for a text in the conversation. The host finds it and says where the user is; this has the
-// field, and marks what shows.
+// Looking for a text. The host finds it and says where the user is; this has the field, and marks
+// what shows in the conversation.
 
 import AppKit
 import DesignSystem
@@ -195,25 +195,42 @@ private struct FindAnchor: View {
     }
 }
 
-/// The search in the conversation that shows.
+/// What a `FindBar` looks for a text in.
+protocol Findable: AnyObject {
+    /// Has the host look for `text`, from where the user is, or for nothing if it is empty.
+    func look(for text: String)
+    /// Goes to the next place, or to the one before.
+    func go(forward: Bool)
+    /// Marks nothing any more.
+    func clear()
+    /// The user closed the bar.
+    func takeKeyboard()
+}
+
+/// How often a text is there, and which of them the user is at, counted from 1.
+struct FindCount: Equatable {
+    let text: String
+    let at: Int?
+    let total: Int
+}
+
+/// What a `FindBar` shows, and what the user does there.
 @Observable
 final class Finder {
+    /// Says what is searched.
+    let label: String
     private(set) var isOpen = false
     var text = "" { didSet { if text != oldValue { typed() } } }
-    /// What the host found, maybe for what was typed before.
-    private(set) var item: FindItem?
+    /// Maybe of what was typed before.
+    private(set) var count: FindCount?
+    @ObservationIgnored weak var searched: Findable?
     @ObservationIgnored weak var field: NSTextField? { didSet { focus() } }
     @ObservationIgnored private var typing: Task<Void, Never>?
-    @ObservationIgnored private var session = ""
-    @ObservationIgnored private weak var list: RowList?
-    @ObservationIgnored private let send: (Action) -> Void
 
-    init(send: @escaping (Action) -> Void) { self.send = send }
+    init(label: String) { self.label = label }
 
     /// Takes the keys to the field. What is in it is selected, so that typing replaces it.
-    func open(in list: RowList, of session: String) {
-        self.list = list
-        self.session = session
+    func open() {
         guard !isOpen else { return focus() }
         isOpen = true
         look()
@@ -222,46 +239,42 @@ final class Finder {
     func go(forward: Bool) {
         guard isOpen, !text.isEmpty else { return focus() }
         guard typing == nil else { return look() }
-        send(.findBeside(session: session, forward: forward))
-        // The only one is gone to again, as the user may have scrolled away.
-        if item?.total == 1 { list?.seekAgain() }
+        searched?.go(forward: forward)
     }
 
     func close() {
         guard isOpen else { return }
         end()
-        send(.find(session: session, text: "", near: 0))
-        MessageEditor.focusChat()
+        searched?.look(for: "")
+        searched?.takeKeyboard()
     }
 
-    /// The user went to another conversation, where the host looks for nothing.
+    /// What was searched is not there any more.
     func end() {
         typing?.cancel()
         typing = nil
         isOpen = false
-        item = nil
-        list?.find(nil, at: nil)
+        clear()
     }
 
     /// Has the host look for what is typed.
     func look() {
         typing?.cancel()
         typing = nil
-        guard isOpen, let list else { return }
-        send(.find(session: session, text: text, near: list.lastSeen))
+        if isOpen { searched?.look(for: text) }
     }
 
-    func apply(_ new: FindItem?) {
-        guard isOpen, let new, new.text == text, new != item else { return }
-        // One that an answer brought does not take the user away from where they are.
-        let comesByItself = new.text == item?.text && item?.at == nil
-        let isMoved = !comesByItself && (new.text != item?.text || new.at?.row != item?.at?.row || new.at?.nth != item?.at?.nth)
-        item = new
-        list?.find(new.text, at: new.at, goes: isMoved)
-        guard isMoved else { return }
-        let place = new.at.map { L10n.findCountSpoken(at: Int($0.number), total: Int(new.total)) } ?? L10n.findNone
-        let said = new.at.flatMap { list?.found($0) }
-        AccessibilityNotification.Announcement([place, said].compactMap(\.self).joined(separator: ", ")).post()
+    func show(_ new: FindCount) { if count != new { count = new } }
+
+    /// The user came to a place: `text` is there.
+    func announce(_ text: String?) {
+        guard let count else { return }
+        AccessibilityNotification.Announcement([count.spoken, text].compactMap(\.self).joined(separator: ", ")).post()
+    }
+
+    private func clear() {
+        count = nil
+        searched?.clear()
     }
 
     private func typed() {
@@ -269,8 +282,7 @@ final class Finder {
         typing = nil
         guard isOpen else { return }
         if text.isEmpty {
-            item = nil
-            list?.find(nil, at: nil)
+            clear()
             return look()
         }
         typing = Task { [weak self] in
@@ -285,6 +297,61 @@ final class Finder {
     }
 }
 
+extension FindCount {
+    fileprivate var shown: String { at.map { L10n.findCount(at: $0, total: total) } ?? L10n.findNone }
+    fileprivate var spoken: String { at.map { L10n.findCountSpoken(at: $0, total: total) } ?? L10n.findNone }
+}
+
+/// The search in the conversation that shows.
+final class ChatSearch: Findable {
+    let finder = Finder(label: L10n.findField)
+    /// What the host found, maybe for what was typed before.
+    private var item: FindItem?
+    private var session = ""
+    private weak var list: RowList?
+    private let send: (Action) -> Void
+
+    init(send: @escaping (Action) -> Void) {
+        self.send = send
+        finder.searched = self
+    }
+
+    func open(in list: RowList, of session: String) {
+        self.list = list
+        self.session = session
+        finder.open()
+    }
+
+    func look(for text: String) {
+        guard let list else { return }
+        send(.find(session: session, text: text, near: list.lastSeen))
+    }
+
+    func go(forward: Bool) {
+        send(.findBeside(session: session, forward: forward))
+        // The only one is gone to again, as the user may have scrolled away.
+        if item?.total == 1 { list?.seekAgain() }
+    }
+
+    func clear() {
+        item = nil
+        list?.find(nil, at: nil)
+    }
+
+    func takeKeyboard() { MessageEditor.focusChat() }
+
+    func apply(_ new: FindItem?) {
+        guard finder.isOpen, let new, new.text == finder.text, new != item else { return }
+        // One that an answer brought does not take the user away from where they are.
+        let comesByItself = new.text == item?.text && item?.at == nil
+        let isMoved = !comesByItself && (new.text != item?.text || new.at?.row != item?.at?.row || new.at?.nth != item?.at?.nth)
+        item = new
+        list?.find(new.text, at: new.at, goes: isMoved)
+        finder.show(FindCount(text: new.text, at: new.at.map { Int($0.number) }, total: Int(new.total)))
+        if isMoved { finder.announce(new.at.flatMap { list?.found($0) }) }
+    }
+}
+
 struct FindBar: View {
     let finder: Finder
     @State private var isFocused = false
@@ -293,19 +360,19 @@ struct FindBar: View {
         @Bindable var finder = finder
         HStack(spacing: Spacing.small) {
             TextInput(
-                text: $finder.text, label: L10n.findField, placeholder: L10n.findField,
+                text: $finder.text, label: finder.label, placeholder: finder.label,
                 onAccept: finder.look,
                 onCommand: press,
                 onFocusChange: { isFocused = $0 },
                 onMake: { finder.field = $0 }
             )
-            if let item = finder.item, item.text == finder.text {
-                Text(item.at.map { L10n.findCount(at: Int($0.number), total: Int(item.total)) } ?? L10n.findNone)
+            if let count = finder.count, count.text == finder.text {
+                Text(count.shown)
                     .textRole(.caption)
                     .monospacedDigit()
                     .foregroundStyle(ColorRole.secondaryText)
                     .fixedSize()
-                    .accessibilityLabel(item.at.map { L10n.findCountSpoken(at: Int($0.number), total: Int(item.total)) } ?? L10n.findNone)
+                    .accessibilityLabel(count.spoken)
             }
             HStack(spacing: 0) {
                 IconButton(L10n.menuFindPrevious, symbol: "chevron.up", tooltip: L10n.menuFindPrevious + " (⇧⌘G)") { finder.go(forward: false) }
@@ -325,7 +392,7 @@ struct FindBar: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var hasAny: Bool { finder.item?.at != nil }
+    private var hasAny: Bool { finder.count?.at != nil }
 
     private func press(_ command: Selector) -> Bool {
         switch command {

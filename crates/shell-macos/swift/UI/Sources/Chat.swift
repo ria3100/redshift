@@ -43,11 +43,12 @@ final class ChatModel {
     @ObservationIgnored private var answering: String?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
-    let finder: Finder
+    private let search: ChatSearch
+    var finder: Finder { search.finder }
 
     init(_ snapshot: ChatSnapshot, rust: RustBridge) {
         self.rust = rust
-        finder = Finder { rust.send($0) }
+        search = ChatSearch { rust.send($0) }
         list = RowList(snapshot.rows, earlier: Int(snapshot.earlier))
         self.snapshot = snapshot.withoutRows
     }
@@ -59,7 +60,7 @@ final class ChatModel {
             finder.end()
             list = RowList(new.rows, earlier: Int(new.earlier))
         }
-        finder.apply(new.find)
+        search.apply(new.find)
         let new = new.withoutRows
         // While text streams, only rows change.
         guard new != snapshot else { return }
@@ -132,7 +133,7 @@ final class ChatModel {
     /// What the menu or a button does about the text that the user looks for, as in `redshift_ui_find`.
     func find(_ step: UInt8) {
         guard let session = snapshot.session, !list.rows.isEmpty else { return }
-        guard step > 0, finder.isOpen else { return finder.open(in: list, of: session.id) }
+        guard step > 0, finder.isOpen else { return search.open(in: list, of: session.id) }
         finder.go(forward: step == 1)
     }
 
