@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(stage(&id), ShellStage::Goes, "it waits for a screen");
         let shell = shell(&id);
         show(&shell, 80);
-        type_line(&shell, "trap '' HUP; exec sleep 60");
+        type_line(&shell, "trap '' HUP; exec /bin/sleep 60");
         let start = Instant::now();
         while shell.programs() != ["sleep"] {
             assert!(start.elapsed() < PATIENCE);
@@ -704,7 +704,7 @@ mod tests {
     fn sleep(id: &str) -> Shell {
         let shell = shell(id);
         show(&shell, 80);
-        type_line(&shell, "exec sleep 60");
+        type_line(&shell, "exec /bin/sleep 60");
         let start = Instant::now();
         while shell.ran().iter().all(|program| program.name != "sleep") {
             assert!(start.elapsed() < PATIENCE);
@@ -779,7 +779,7 @@ mod tests {
         let shell = shell(&id);
         show(&shell, 80);
         // Each program gets a group of its own.
-        type_line(&shell, "set -m; sleep 60 &");
+        type_line(&shell, "set -m; /bin/sleep 60 &");
         let runs = |what: &str, count: usize| {
             let start = Instant::now();
             while shell.ran().len() != count {
@@ -798,7 +798,7 @@ mod tests {
         assert!(passes(12), "the user agreed");
 
         on(|state| state.depart(wish.clone()));
-        type_line(&shell, "kill %1; wait; sleep 60 &");
+        type_line(&shell, "kill %1; wait; /bin/sleep 60 &");
         let first = wish.agreed.clone();
         let start = Instant::now();
         while shell.ran().is_empty() || shell.ran()[0].id == first[0] {
@@ -812,7 +812,7 @@ mod tests {
         assert!(passes(12));
 
         on(|state| state.depart(wish));
-        type_line(&shell, "sleep 60 &");
+        type_line(&shell, "/bin/sleep 60 &");
         let start = Instant::now();
         while shell.programs().is_empty() {
             assert!(start.elapsed() < PATIENCE);
@@ -884,7 +884,7 @@ mod tests {
 
         let shell = shell(&id);
         show_at(far, &shell, 80);
-        type_line_at(far, &shell, "exec sleep 60");
+        type_line_at(far, &shell, "exec /bin/sleep 60");
         let start = Instant::now();
         while shell.ran().iter().all(|program| program.name != "sleep") {
             assert!(start.elapsed() < PATIENCE);

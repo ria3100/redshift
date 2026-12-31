@@ -117,7 +117,7 @@ fn let_go(device: Box<dyn Device>) {
 #[cfg(not(test))]
 const START: Start = in_terminal;
 #[cfg(test)]
-const START: Start = tests::without_terminal;
+const START: Start = tests::in_plain_shell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -649,8 +649,28 @@ pub(crate) mod tests {
         Ok((Box::new(Held(socket)), child))
     }
 
+    /// As [`without_terminal`], in a shell that is the same for everyone and reads no files of the user.
+    #[expect(clippy::needless_pass_by_value, reason = "as every `Start`")]
+    pub(crate) fn in_plain_shell(
+        chosen: Command,
+        size: Size,
+        cell: CellSize,
+    ) -> Result<(Box<dyn Device>, Child)> {
+        let mut command = Command::new("/bin/sh");
+        if let Some(folder) = chosen.get_current_dir() {
+            command.current_dir(folder);
+        }
+        for (name, value) in chosen.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        without_terminal(command, size, cell)
+    }
+
     /// Reads commands in a session of its own, and knows its size when it starts.
-    pub(crate) fn without_terminal(
+    fn without_terminal(
         command: Command,
         size: Size,
         _: CellSize,
