@@ -10,7 +10,7 @@ The parts, the values and the rules for glass are in
 
 ## 2. Input fields
 
-- Return commits, Esc cancels or closes. Keys never act on text an input method is still composing; `TextInput` and `MessageInput` handle this.
+- Return commits, Esc cancels or closes. In a dialog with Cancel, Esc and ⌘. choose it (`cocoa.rs`). Keys never act on text an input method is still composing; `TextInput` and `MessageInput` handle this.
 
 ## 3. Materials
 

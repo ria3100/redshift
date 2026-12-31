@@ -5,13 +5,16 @@
 //! Safe wrappers for Apple APIs that objc2 marks unsafe but whose preconditions always hold
 //! given the argument types and AppKit guarantees.
 
+use std::ptr::{self, NonNull};
+
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSDatePicker,
-    NSDatePickerElementFlags, NSDatePickerStyle, NSFont, NSFontWeightRegular, NSMenuItem,
-    NSTextView, NSView, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSButton, NSDatePicker,
+    NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventModifierFlags,
+    NSFont, NSFontWeightRegular, NSMenuItem, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
 use redshift_host::macos::after;
@@ -21,6 +24,7 @@ use redshift_host::tr;
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
 const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
+const ESCAPE: u16 = 53;
 
 /// Menu item. Without a target, the action is sent along the responder chain.
 pub(crate) fn menu_item(
@@ -94,7 +98,7 @@ pub(crate) fn ask_time(
     let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
     cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     alert.window().setInitialFirstResponder(Some(&picker));
-    (alert.runModal() == NSAlertFirstButtonReturn)
+    (run_with_cancel(mtm, &alert, cancel) == NSAlertFirstButtonReturn)
         .then(|| picker.dateValue().timeIntervalSince1970() as i64)
 }
 
@@ -106,8 +110,8 @@ fn date(seconds: i64) -> Retained<NSDate> {
     NSDate::dateWithTimeIntervalSince1970(seconds as f64)
 }
 
-/// Asks before something irreversible: Return and Esc cancel, and the button that goes on has no
-/// key. Runs a nested event loop, so hold no borrow.
+/// Asks before something irreversible: Return, Esc and ⌘. cancel, and the button that goes on has
+/// no key. Runs a nested event loop, so hold no borrow.
 pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button: &str) -> bool {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
@@ -117,7 +121,48 @@ pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button:
     let go_on = alert.addButtonWithTitle(&NSString::from_str(button));
     go_on.setHasDestructiveAction(true);
     go_on.setKeyEquivalent(&NSString::from_str(""));
-    alert.runModal() == NSAlertFirstButtonReturn + 1
+    run_with_cancel(mtm, &alert, cancel) == NSAlertFirstButtonReturn + 1
+}
+
+/// Runs the alert with Esc and ⌘. pressing `cancel`, whatever its one key equivalent is and whether
+/// or not the menu has ⌘. too.
+fn run_with_cancel(mtm: MainThreadMarker, alert: &NSAlert, cancel: Retained<NSButton>) -> isize {
+    let window = alert.window();
+    let press = RcBlock::new(move |event: NonNull<NSEvent>| {
+        // SAFETY: AppKit passes a valid event.
+        let key = unsafe { event.as_ref() };
+        if key.window(mtm).as_ref() != Some(&window) || !cancels(key) {
+            return event.as_ptr();
+        }
+        // SAFETY: The button takes any sender, and none is one.
+        unsafe { cancel.performClick(None) };
+        ptr::null_mut()
+    });
+    // SAFETY: The block returns the event that it was given, or null.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &press)
+    };
+    let answer = alert.runModal();
+    if let Some(monitor) = monitor {
+        // SAFETY: It is what adding the monitor returned, and it is removed once.
+        unsafe { NSEvent::removeMonitor(&monitor) };
+    }
+    answer
+}
+
+/// Whether it is Esc or ⌘., also where the keyboard layout has the period only with ⌘ or Shift.
+fn cancels(key: &NSEvent) -> bool {
+    let modifiers = key.modifierFlags()
+        & (NSEventModifierFlags::Command
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option);
+    if modifiers.is_empty() {
+        return key.keyCode() == ESCAPE;
+    }
+    let is_period =
+        |text: Option<Retained<NSString>>| text.is_some_and(|text| text.to_string() == ".");
+    modifiers == NSEventModifierFlags::Command
+        && (is_period(key.characters()) || is_period(key.charactersIgnoringModifiers()))
 }
 
 /// Asks what to do about something that wrote `output`, and returns the position of the answer.
@@ -165,4 +210,48 @@ pub(crate) fn choose(
         });
     }
     usize::try_from(alert.runModal() - NSAlertFirstButtonReturn).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::NSEventType;
+    use objc2_foundation::NSPoint;
+
+    use super::*;
+
+    #[test]
+    fn only_esc_and_command_period_cancel() {
+        let none = NSEventModifierFlags::empty();
+        let command = NSEventModifierFlags::Command;
+        let shift = NSEventModifierFlags::Shift;
+        let caps_lock = NSEventModifierFlags::CapsLock;
+        let option = NSEventModifierFlags::Option;
+        for (code, modifiers, characters, plain, expected) in [
+            (ESCAPE, none, "\u{1b}", "\u{1b}", true),
+            (ESCAPE, caps_lock, "\u{1b}", "\u{1b}", true),
+            (47, command, ".", ".", true),
+            (47, command, ".", "る", true),
+            (43, command | shift, ".", ".", true),
+            (47, none, ".", ".", false),
+            (47, command | option, ".", ".", false),
+            (ESCAPE, command | option, "\u{1b}", "\u{1b}", false),
+            (36, none, "\r", "\r", false),
+            (12, command, "q", "q", false),
+        ] {
+            let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                NSEventType::KeyDown,
+                NSPoint::ZERO,
+                modifiers,
+                0.0,
+                0,
+                None,
+                &NSString::from_str(characters),
+                &NSString::from_str(plain),
+                false,
+                code,
+            )
+            .unwrap();
+            assert_eq!(cancels(&key), expected, "{code} {characters:?} {plain:?}");
+        }
+    }
 }
