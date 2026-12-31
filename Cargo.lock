@@ -394,6 +394,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "redshift-host-only"
+version = "0.1.0"
+dependencies = [
+ "redshift-host",
+]
+
+[[package]]
 name = "redshift-i18n"
 version = "0.1.0"
 dependencies = [

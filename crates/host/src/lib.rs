@@ -18,9 +18,8 @@ use std::ffi::OsString;
 
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 pub use redshift_os::process::leave_sockets;
-use redshift_protocol::arguments::{
-    COMMAND_ARGUMENT, CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT,
-};
+pub use redshift_protocol::arguments::COMMAND_ARGUMENT;
+use redshift_protocol::arguments::{CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT};
 
 mod attach;
 mod command;

@@ -1,0 +1,18 @@
+[package]
+name = "redshift-host-only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Not `redshift`: that is the app, which `scripts/bundle.sh` takes from the same folder.
+[[bin]]
+name = "redshift-host"
+path = "src/main.rs"
+
+[dependencies]
+redshift-host.workspace = true
+
+[lints]
+workspace = true

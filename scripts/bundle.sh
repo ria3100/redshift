@@ -49,6 +49,17 @@ while (($# > 0)); do
     shift
 done
 
+# only_redshift <folder>: stops if a build before left another program there, which would be signed too.
+only_redshift() {
+    local others
+    others="$(ls -A "$1" | grep -vx redshift || true)"
+    if [[ -n "$others" ]]; then
+        echo "error: only redshift may be in $1:" >&2
+        echo "$others" >&2
+        exit 1
+    fi
+}
+
 cd "$root"
 scripts/licenses.sh --check
 
@@ -74,6 +85,7 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 # Delete before copying: rewriting a signed file in place gets the app killed at launch.
 rm -f "$contents/MacOS/redshift"
 cp "$root/target/$profile/redshift" "$contents/MacOS/redshift"
+only_redshift "$contents/MacOS"
 
 # The Nix toolchain links its own copy of Apple's libiconv (same exports and compatibility version as the
 # OS's); point the executable at the OS's. Stop if anything else outside the OS is loaded.

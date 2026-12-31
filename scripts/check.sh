@@ -59,6 +59,7 @@ may_rely_on() {
     agent) echo "core" ;;
     protocol) echo "core os vt" ;;
     host) echo "agent core git i18n os protocol vt" ;;
+    host-only) echo "host" ;;
     shell-macos) echo "core host i18n os protocol vt" ;;
     *) return 1 ;;
     esac
@@ -127,6 +128,17 @@ boundaries() {
     return "$found"
 }
 
+# Whether the host can be built without anything that draws. A dependency tree does not show what code
+# links by itself.
+host_only() {
+    local libraries
+    libraries="$(otool -L target/debug/redshift-host)" || return
+    if grep -E 'AppKit|SwiftUI|UserNotifications|Sparkle|libswift' <<<"$libraries"; then
+        echo "error: the host without the app loads these; it must not" >&2
+        return 1
+    fi
+}
+
 run format "${format[@]}"
 run licenses scripts/licenses.sh --check
 run symbols scripts/symbols.sh --check
@@ -135,6 +147,9 @@ run boundaries boundaries
 run tests cargo test -q --workspace &
 run clippy env CARGO_TARGET_DIR=target/clippy cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings &
 finish format licenses symbols boundaries tests clippy
+# The tests build it.
+run host-only host_only
+finish host-only
 
 if $bundle && ((${#failed[@]} == 0)); then
     run bundle scripts/bundle.sh
