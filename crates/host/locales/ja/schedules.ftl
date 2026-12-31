@@ -78,6 +78,7 @@ schedules-unsaved = 保存できなかったため、実行しませんでした
 schedules-gave-up = 3回続けて失敗したため、オフにしました。もう一度試すには、オンにしてください。
 schedules-incomplete = Bot、プロジェクト、時刻を選び、指示を入力してください。
 schedules-gone = この予定は削除されています。
+schedules-changed = この予定は、開いている間に別の画面で変更されました。閉じて開き直すと、今の内容を確認できます。
 schedules-notify-blocked = 予定を実行できません
 schedules-notify-gave-up = 3回続けて失敗したため、予定をオフにしました
 schedules-lost-title = 予定を読み込めませんでした

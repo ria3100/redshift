@@ -28,6 +28,8 @@ pub(super) enum About {
     Notice {
         title: String,
         message: String,
+        /// Every screen has it.
+        is_everywhere: bool,
     },
     AddProject,
     Attach {
@@ -70,6 +72,18 @@ pub(super) enum About {
     },
 }
 
+impl About {
+    /// The window has to ask it if the screen is gone: something waits for the answer, or the user
+    /// would not know. Without an answer to any other nothing happens.
+    fn outlasts_screen(&self) -> bool {
+        match self {
+            Self::Cleanup { .. } | Self::Changed { .. } => true,
+            Self::Notice { is_everywhere, .. } => !is_everywhere,
+            _ => false,
+        }
+    }
+}
+
 /// The dialogs of a screen.
 #[derive(Default)]
 pub(super) struct Questions {
@@ -87,17 +101,39 @@ struct Asked {
 
 impl State {
     pub(super) fn ask_user(&mut self, at: ScreenId, about: About) {
+        let at = if about.outlasts_screen() {
+            self.screens.or_window(at)
+        } else {
+            at
+        };
         if let Some(screen) = self.screens.get_mut(at) {
             screen.questions.waiting.push_back(about);
             self.ask_next(at);
         }
     }
 
+    /// Has the window ask what still matters of a screen that is gone.
+    pub(super) fn hand_over(&mut self, questions: Questions) {
+        let asked = questions.asked.map(|asked| asked.about);
+        for about in asked.into_iter().chain(questions.waiting) {
+            if about.outlasts_screen() {
+                self.ask_user(ScreenId::WINDOW, about);
+            }
+        }
+    }
+
     /// Without `at`, on every screen. `words` are the title and the message.
     pub(super) fn tell_user(&mut self, at: Option<ScreenId>, words: impl Fn() -> (String, String)) {
-        for at in at.map_or_else(|| self.screens.ids(), |at| vec![at]) {
+        let is_everywhere = at.is_none();
+        let all = at.map_or_else(|| self.screens.ids(), |at| vec![self.screens.or_window(at)]);
+        for at in all {
             if let Some((title, message)) = self.made_for(at, |_| words()) {
-                self.ask_user(at, About::Notice { title, message });
+                let about = About::Notice {
+                    title,
+                    message,
+                    is_everywhere,
+                };
+                self.ask_user(at, about);
             }
         }
     }
@@ -143,7 +179,7 @@ impl State {
 
     fn question_about(&self, about: &About) -> Option<Question> {
         Some(match about {
-            About::Notice { title, message } => Question::Notice {
+            About::Notice { title, message, .. } => Question::Notice {
                 title: title.clone(),
                 message: message.clone(),
             },
@@ -433,7 +469,7 @@ mod tests {
     use redshift_git::Left;
 
     use super::super::testing::{open, with_sessions};
-    use super::super::{STATE, perform, shown};
+    use super::super::{STATE, add_screen, close_screen, open_screen, perform, shown};
     use super::*;
     use crate::contract::Action;
     use crate::contract::SnoozeUntil;
@@ -917,5 +953,119 @@ mod tests {
         answered(AT, &one, Answer::Cancelled);
         on(|state| state.tell_user(None, || ("t".into(), "m".into())));
         assert_eq!((sent(AT).len(), sent(other).len()), (1, 1));
+    }
+
+    /// Another Mac's screen.
+    fn far() -> ScreenId {
+        let far = add_screen().unwrap();
+        open_screen(far, "ja");
+        far
+    }
+
+    fn told(message: &str) -> impl Fn() -> (String, String) {
+        move || ("t".into(), message.into())
+    }
+
+    /// The session "a" is being deleted, but the user has to agree again; and they are told "m".
+    fn leave_open(at: ScreenId) {
+        on(|state| {
+            let about = About::Changed {
+                removal: state.removals[0].id.clone(),
+                session: "a".into(),
+                kept: kept(1),
+                then: Vec::new(),
+            };
+            state.ask_user(at, about);
+            state.tell_user(Some(at), told("m"));
+        });
+    }
+
+    /// The window asks what [`leave_open`] left, and nothing else.
+    fn asks_the_rest() {
+        let changed = asked();
+        assert!(matches!(changed.1, Question::Confirm { .. }));
+        answered(AT, &changed.0, Answer::Confirmed);
+        assert!(!has_session("a"), "the removal goes on");
+        let notice = asked();
+        assert_eq!(message(&notice), "m");
+        answered(AT, &notice.0, Answer::Cancelled);
+        assert!(is_quiet());
+    }
+
+    #[test]
+    fn the_window_asks_what_a_screen_that_is_gone_left_open() {
+        for is_asked_already in [true, false] {
+            for window_is_open in [true, false] {
+                let _app = App::new();
+                let far = far();
+                delete("a");
+                answered(AT, &asked().0, Answer::Confirmed);
+                if is_asked_already {
+                    leave_open(far);
+                }
+                // Nothing happens without an answer to the first, and the window has the other too.
+                on(|state| {
+                    let (session, kept) = ("b".into(), None);
+                    state.ask_user(far, About::DeleteSession { session, kept });
+                    state.tell_user(None, told("all"));
+                });
+                let (all, _) = asked();
+                answered(AT, &all, Answer::Cancelled);
+                if !window_is_open {
+                    close_screen(AT);
+                }
+                close_screen(far);
+                if !is_asked_already {
+                    leave_open(far);
+                }
+                if !window_is_open {
+                    let is_for_window = |(to, what): &(ScreenId, ToScreen)| {
+                        *to == AT && matches!(what, ToScreen::Ask { .. })
+                    };
+                    assert!(!on(|state| state.for_screens.iter().any(is_for_window)));
+                    open_screen(AT, "en");
+                }
+                asks_the_rest();
+                assert!(has_session("b"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_answer_from_a_screen_that_is_gone_does_nothing() {
+        let _app = App::new();
+        let far = far();
+        let session = "a".into();
+        perform(far, Action::DeleteSession { session });
+        let (id, _) = sent(far).remove(0);
+        close_screen(far);
+        answered(far, &id, Answer::Confirmed);
+        assert!(!is_removing("a") && is_quiet());
+    }
+
+    #[test]
+    fn another_mac_chooses_no_files_here() {
+        let app = App::new();
+        let far = far();
+        let session = "a".to_owned();
+        let paths = vec![app.data.to_string_lossy().into_owned()];
+        for action in [
+            Action::AddProject,
+            Action::ChooseFiles {
+                session: session.clone(),
+            },
+            Action::Attach { session, paths },
+            Action::RevealProject {
+                project: app.project.clone(),
+            },
+        ] {
+            perform(far, action);
+        }
+        assert_eq!(sent(far), Vec::new());
+        on(|state| {
+            let reveals = |(_, what): &(ScreenId, ToScreen)| matches!(what, ToScreen::Reveal(_));
+            assert!(!state.for_screens.iter().any(reveals));
+            assert_eq!(state.lives["a"].attaching, 0);
+        });
     }
 }

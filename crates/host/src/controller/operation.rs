@@ -14,7 +14,7 @@ use redshift_core::launched::LaunchedGroup;
 use redshift_core::operation::{Exit, Kind, Operation, Outcome, Phase, port_for, tidy};
 use redshift_core::rewind::overlap;
 use redshift_core::text::visible;
-use redshift_core::workspace::Session;
+use redshift_core::workspace::{Project, Session};
 
 use super::screen::{Screen, ScreenId};
 use super::{State, clearing, now, removal, with};
@@ -72,6 +72,27 @@ pub(super) struct SentOutput {
 pub(super) struct Sheet {
     id: String,
     project: String,
+    /// As they were when it was opened.
+    shown: Commands,
+    /// They were not saved, as others were meanwhile.
+    is_outdated: bool,
+}
+
+#[derive(PartialEq)]
+struct Commands {
+    setup: String,
+    cleanup: String,
+    operations: Vec<Operation>,
+}
+
+impl Commands {
+    fn of(project: &Project) -> Self {
+        Self {
+            setup: project.setup.clone(),
+            cleanup: project.cleanup.clone(),
+            operations: project.operations.clone(),
+        }
+    }
 }
 
 impl Operations {
@@ -194,15 +215,19 @@ impl State {
                         text: format!("{text}\n\n"),
                         mentions: Vec::new(),
                     };
-                    self.send_to(at, ToScreen::Insert(insertion));
+                    self.insert(at, insertion);
                 }
             }
             Action::EditCommands { project } => {
-                if self.workspace.project(&project).is_some()
+                if let Some(shown) = self.workspace.project(&project).map(Commands::of)
                     && let Some(screen) = self.screens.get_mut(at)
                 {
-                    let id = new_id();
-                    screen.command_sheet = Some(Sheet { id, project });
+                    screen.command_sheet = Some(Sheet {
+                        id: new_id(),
+                        project,
+                        shown,
+                        is_outdated: false,
+                    });
                 }
             }
             Action::CloseCommands { sheet } => {
@@ -214,10 +239,17 @@ impl State {
                 cleanup,
                 operations,
             } => {
-                let Some(open) = self.take_command_sheet(at, &sheet) else {
+                let Some(mut open) = self.take_command_sheet(at, &sheet) else {
                     return;
                 };
                 if let Some(project) = self.workspace.project_mut(&open.project) {
+                    if Commands::of(project) != open.shown {
+                        if let Some(screen) = self.screens.get_mut(at) {
+                            open.is_outdated = true;
+                            screen.command_sheet = Some(open);
+                        }
+                        return;
+                    }
                     setup.trim().clone_into(&mut project.setup);
                     cleanup.trim().clone_into(&mut project.cleanup);
                     project.operations = tidy(operations.into_iter().map(operation).collect());
@@ -574,9 +606,10 @@ impl State {
         Some(CommandSheet {
             id: sheet.id.clone(),
             project: project.name.clone(),
-            setup: project.setup.clone(),
-            cleanup: project.cleanup.clone(),
-            operations: project.operations.iter().map(draft).collect(),
+            setup: sheet.shown.setup.clone(),
+            cleanup: sheet.shown.cleanup.clone(),
+            operations: sheet.shown.operations.iter().map(draft).collect(),
+            problem: (sheet.is_outdated).then(|| tr!("operation-edit-changed")),
         })
     }
 

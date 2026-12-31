@@ -7,9 +7,10 @@
 
 use super::operation::SentOutput;
 use super::screen::{Screen, ScreenId};
-use super::{State, with};
+use super::{State, refresh_soon, with};
 use crate::contract::{
-    ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel, SidebarSnapshot,
+    ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, Insertion, SettingsSnapshot, SidePanel,
+    SidebarSnapshot,
 };
 use crate::i18n;
 use crate::message::{Menus, Sight, Snapshot, ToScreen};
@@ -56,20 +57,24 @@ pub fn open_screen(at: ScreenId, language: &str) {
         screen.feed.is_open = true;
         screen.go_on();
         state.send_all(at);
+        state.return_text(at);
     });
 }
 
-/// Nobody has the screen before them any more.
-pub fn close_screen(at: ScreenId) {
+/// Makes a screen for an app on another Mac.
+pub fn add_screen() -> Option<ScreenId> {
     with(|state| {
-        if let Some(screen) = state.screens.get_mut(at) {
-            screen.sight = Sight::default();
-            screen.feed = Feed {
-                last: screen.feed.last,
-                ..Feed::default()
-            };
-        }
-    });
+        let at = state.screens.add(state.workspace.selected.clone());
+        state.open_selected();
+        state.follow_selection();
+        at
+    })
+}
+
+/// Nobody has the screen before them any more. Only the window comes back.
+pub fn close_screen(at: ScreenId) {
+    with(|state| state.close_screen(at));
+    refresh_soon();
 }
 
 /// The screen shows the update `number`, and all before it.
@@ -149,6 +154,52 @@ impl Screen {
 }
 
 impl State {
+    fn close_screen(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.sight = Sight::default();
+            let feed = Feed {
+                last: screen.feed.last,
+                ..Feed::default()
+            };
+            let held = std::mem::replace(&mut screen.feed, feed).held;
+            screen
+                .returned
+                .extend(held.into_iter().filter_map(|what| match what {
+                    ToScreen::Insert(insertion) => Some(insertion),
+                    _ => None,
+                }));
+        }
+        if let Some(mut gone) = self.screens.remove(at) {
+            if let Some(asking) = gone.asking.take() {
+                self.give_back(at, asking);
+            }
+            for insertion in gone.returned {
+                self.insert(at, insertion);
+            }
+            self.hand_over(gone.questions);
+        }
+    }
+
+    /// Puts text after what the user is writing, on the window if the screen is gone.
+    pub(super) fn insert(&mut self, at: ScreenId, insertion: Insertion) {
+        let at = self.screens.or_window(at);
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.returned.push(insertion);
+        }
+        self.return_text(at);
+    }
+
+    /// Not before the screen is open.
+    fn return_text(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at)
+            && screen.feed.is_open
+        {
+            for insertion in std::mem::take(&mut screen.returned) {
+                self.send_to(at, ToScreen::Insert(insertion));
+            }
+        }
+    }
+
     /// Never comes before a snapshot of what was so by now.
     pub(super) fn send_to(&mut self, at: ScreenId, what: ToScreen) {
         match self.screens.get_mut(at) {

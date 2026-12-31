@@ -176,6 +176,7 @@ struct CommandEditor: View {
             }
             .focusSection()
             .frame(height: editorHeight)
+            if let problem = sheet.problem { Problem(problem).padding(.horizontal, Spacing.section) }
             HStack(spacing: Spacing.standard) {
                 Spacer()
                 Button(L10n.dialogCancel) { send(.closeCommands(sheet: sheet.id)) }

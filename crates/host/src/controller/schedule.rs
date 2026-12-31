@@ -34,6 +34,7 @@ use crate::contract::{
     ScheduleDraft, ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused,
     ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
+use crate::i18n;
 use crate::macos::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 use crate::message::{Notification, ToScreen};
 use crate::profile;
@@ -124,6 +125,8 @@ pub(super) type OnlyBot = (Option<String>, String);
 pub(super) struct Sheet {
     id: String,
     schedule: Option<String>,
+    /// As it was when the sheet was opened.
+    shown: Option<Plan>,
     refused: Option<ScheduleRefused>,
 }
 
@@ -754,7 +757,16 @@ impl State {
     }
 
     fn save_schedule(&mut self, at: ScreenId, draft: ScheduleDraft) {
-        let kept = self.keep_schedule(&draft);
+        let Some(language) = self.screens.get(at).map(|screen| screen.language) else {
+            return;
+        };
+        let kept = i18n::within(language, || {
+            if self.is_schedule_as_shown(at) {
+                self.keep_schedule(&draft)
+            } else {
+                Err(tr!("schedules-changed"))
+            }
+        });
         let Some(screen) = self.screens.get_mut(at) else {
             return;
         };
@@ -769,6 +781,16 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Whether nobody changed the schedule since it was opened on the screen.
+    fn is_schedule_as_shown(&self, at: ScreenId) -> bool {
+        let sheet = self.screens.get(at).and_then(|s| s.schedule_sheet.as_ref());
+        sheet.is_none_or(|sheet| {
+            let schedule = sheet.schedule.as_deref();
+            let schedule = schedule.and_then(|id| self.scheduling.kept.get(id));
+            schedule.is_none_or(|schedule| Some(&schedule.plan) == sheet.shown.as_ref())
+        })
     }
 
     fn keep_schedule(&mut self, draft: &ScheduleDraft) -> Result<(), String> {
@@ -859,6 +881,8 @@ impl State {
         }
         screen.schedule_sheet = Some(Sheet {
             id: new_id(),
+            shown: (schedule.as_ref())
+                .and_then(|id| Some(self.scheduling.kept.get(id)?.plan.clone())),
             schedule,
             refused: None,
         });

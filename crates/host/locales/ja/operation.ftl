@@ -75,3 +75,4 @@ operation-edit-cleanup-help = worktree を削除する直前に実行。セッ�
 operation-edit-cleanup-placeholder = docker compose down --volumes
 operation-unclear-item = { $name }（プロセスグループ { $group }）
 operation-edit-missing = コマンドを入力するか、この項目を取り除く
+operation-edit-changed = コマンドは、開いている間に別の画面で変更されました。閉じて開き直すと、今の内容を確認できます。

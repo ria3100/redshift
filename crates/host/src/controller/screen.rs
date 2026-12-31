@@ -16,7 +16,9 @@ use super::question::Questions;
 use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
 use crate::changes::Changes;
-use crate::contract::{BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace};
+use crate::contract::{
+    BotSaved, Completing, CompletionList, Insertion, Panels, SidePanel, SidebarPlace,
+};
 use crate::exchange::{Done, Opened};
 use crate::i18n::language;
 use crate::message::Sight;
@@ -25,8 +27,13 @@ use crate::message::Sight;
 pub struct ScreenId(u32);
 
 impl ScreenId {
-    /// The app's own window, with its menus and the settings.
+    /// The app's own window, with its menus and the settings. It is kept while no app has it.
     pub const WINDOW: Self = Self(0);
+
+    /// It is on another Mac, where the files of this one are not.
+    pub(super) fn is_far(self) -> bool {
+        self != Self::WINDOW
+    }
 }
 
 pub(crate) struct Screen {
@@ -55,6 +62,8 @@ pub(crate) struct Screen {
     pub(crate) memory: Option<Remembered>,
     /// A message that waits until the user agreed to the bots it points at.
     pub(super) asking: Option<Asking>,
+    /// Text of the user that goes back to the screen once it is open.
+    pub(super) returned: Vec<Insertion>,
     pub(super) command_sheet: Option<CommandSheet>,
     pub(super) schedule_sheet: Option<ScheduleSheet>,
     /// The agent whose commands the settings show, as something went wrong with it.
@@ -121,6 +130,7 @@ impl Screen {
             bot_saved: None,
             memory: None,
             asking: None,
+            returned: Vec::new(),
             command_sheet: None,
             schedule_sheet: None,
             guides: None,
@@ -148,28 +158,35 @@ impl Screen {
     }
 }
 
-pub(super) struct Screens(Vec<Screen>);
+pub(super) struct Screens {
+    all: Vec<Screen>,
+    /// No two screens ever have the same, as what was begun for one may end after it.
+    next: u32,
+}
 
 impl Screens {
     /// With the app's window, which begins with `selected`.
     pub(super) fn new(selected: Option<String>) -> Self {
-        Self(vec![Screen::new(ScreenId::WINDOW, selected)])
+        Self {
+            all: vec![Screen::new(ScreenId::WINDOW, selected)],
+            next: ScreenId::WINDOW.0 + 1,
+        }
     }
 
     pub(super) fn get(&self, id: ScreenId) -> Option<&Screen> {
-        self.0.iter().find(|screen| screen.id == id)
+        self.all.iter().find(|screen| screen.id == id)
     }
 
     pub(super) fn get_mut(&mut self, id: ScreenId) -> Option<&mut Screen> {
-        self.0.iter_mut().find(|screen| screen.id == id)
+        self.all.iter_mut().find(|screen| screen.id == id)
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Screen> {
-        self.0.iter()
+        self.all.iter()
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Screen> {
-        self.0.iter_mut()
+        self.all.iter_mut()
     }
 
     pub(super) fn ids(&self) -> Vec<ScreenId> {
@@ -268,11 +285,22 @@ impl Screens {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn add(&mut self, selected: Option<String>) -> ScreenId {
-        let id = ScreenId(u32::try_from(self.0.len()).expect("few screens"));
-        self.0.push(Screen::new(id, selected));
+        let id = ScreenId(self.next);
+        self.next += 1;
+        self.all.push(Screen::new(id, selected));
         id
+    }
+
+    /// The window stays.
+    pub(super) fn remove(&mut self, id: ScreenId) -> Option<Screen> {
+        let index = self.all.iter().position(|screen| screen.id == id)?;
+        id.is_far().then(|| self.all.remove(index))
+    }
+
+    /// The screen, or the window if it is gone.
+    pub(super) fn or_window(&self, id: ScreenId) -> ScreenId {
+        self.get(id).map_or(ScreenId::WINDOW, |screen| screen.id)
     }
 }
 
@@ -283,14 +311,16 @@ mod tests {
     use redshift_agent::{Command, Event};
     use redshift_core::detail::{Detail, Excerpt};
     use redshift_core::errand::{Errand, Record, State as ErrandState};
+    use redshift_core::schedule::{BotRef, Plan, Schedule, Trigger};
     use redshift_core::timeline::{Item, ToolKind, TurnChanges};
-    use redshift_core::workspace::{Outcome, Place};
+    use redshift_core::workspace::{Mode, Outcome, Place};
 
     use super::super::State;
     use super::super::testing::{open, with_sessions};
     use super::*;
     use crate::changes::Loaded;
     use crate::contract::Action;
+    use crate::contract::{AgentMode, ScheduleDraft, ScheduleTrigger};
     use crate::contract::{ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus};
 
     const ONE: ScreenId = ScreenId::WINDOW;
@@ -838,5 +868,125 @@ mod tests {
         app.state.screens.get_mut(app.other).unwrap().panel = None;
         app.state.follow_errands();
         assert_eq!(talks(&app), ["e2"]);
+    }
+
+    #[test]
+    fn a_screen_comes_and_goes_and_its_id_is_not_used_again() {
+        let mut app = App::new();
+        app.select(app.other, "b");
+        assert_eq!(app.state.screens.or_window(app.other), app.other);
+        assert!(app.state.screens.remove(app.other).is_some());
+        assert!(!app.state.screens.is_shown("b"));
+        assert_eq!(app.state.screens.or_window(app.other), ONE);
+        assert!(app.state.screens.remove(ONE).is_none(), "the window stays");
+        let next = app.state.screens.add(None);
+        assert!(next != app.other && next != ONE);
+        // What was begun for it before.
+        app.select(app.other, "c");
+        assert_eq!(app.state.screens.selected(ONE), Some("a"));
+        assert_eq!(app.state.screens.selected(next), None);
+    }
+
+    #[test]
+    fn commands_that_changed_meanwhile_are_not_saved_over() {
+        let mut app = App::new();
+        let project = app.state.workspace.projects[0].id.clone();
+        let edit = |app: &mut App, at| {
+            let project = project.clone();
+            app.state.perform(at, Action::EditCommands { project });
+        };
+        let save = |app: &mut App, at, setup: &str| {
+            let sheet = app.chat(at).commands.unwrap();
+            let action = Action::SaveCommands {
+                sheet: sheet.id,
+                setup: setup.into(),
+                cleanup: sheet.cleanup,
+                operations: sheet.operations,
+            };
+            app.state.perform(at, action);
+        };
+        let other = app.other;
+        edit(&mut app, ONE);
+        edit(&mut app, other);
+        save(&mut app, ONE, "one");
+        assert_eq!(app.chat(ONE).commands, None);
+        for _ in 0..2 {
+            save(&mut app, other, "two");
+            let sheet = app.chat(other).commands.unwrap();
+            assert!(sheet.problem.is_some());
+            assert_eq!(sheet.setup, "", "as it was opened");
+            assert_eq!(app.state.workspace.projects[0].setup, "one");
+        }
+        edit(&mut app, other);
+        save(&mut app, other, "two");
+        assert_eq!(app.chat(other).commands, None);
+        assert_eq!(app.state.workspace.projects[0].setup, "two");
+    }
+
+    #[test]
+    fn a_schedule_that_changed_meanwhile_is_not_saved_over() {
+        let mut app = App::new();
+        let project = app.state.workspace.projects[0].id.clone();
+        let schedule = Schedule::new(
+            Plan {
+                bot: BotRef::Own("checker".into()),
+                project: project.clone(),
+                instruction: "Look".into(),
+                trigger: Trigger::Hourly { minute: 0 },
+                agent: AgentId::ClaudeCode,
+                model: None,
+                effort: None,
+                mode: Mode::Ask,
+            },
+            0,
+        );
+        let id = schedule.id.clone();
+        app.state.scheduling.kept.all.push(schedule);
+        let edit = |app: &mut App, at| {
+            let schedule = Some(id.clone());
+            app.state.perform(at, Action::EditSchedule { schedule });
+        };
+        let save = |app: &mut App, at, instruction: &str| {
+            let draft = ScheduleDraft {
+                id: "d".into(),
+                schedule: Some(id.clone()),
+                bot: "checker".into(),
+                is_of_project: false,
+                project: project.clone(),
+                instruction: instruction.into(),
+                trigger: ScheduleTrigger::Hourly { minute: 0 },
+                agent: AgentId::ClaudeCode.into(),
+                model: None,
+                effort: None,
+                mode: AgentMode::Ask,
+            };
+            app.state.perform(at, Action::SaveSchedule { draft });
+            let sheet = app.state.schedule_sheet(app.screen(at));
+            sheet.map(|sheet| sheet.refused.unwrap().problem)
+        };
+        let instruction = |app: &App| {
+            let kept = &app.state.scheduling.kept;
+            kept.get(&id).unwrap().plan.instruction.clone()
+        };
+        let other = app.other;
+        edit(&mut app, ONE);
+        edit(&mut app, other);
+        // That is not in the sheet.
+        app.state
+            .scheduling
+            .kept
+            .get_mut(&id)
+            .unwrap()
+            .turn(false, 1);
+        assert_eq!(save(&mut app, ONE, "one"), None);
+        for _ in 0..2 {
+            assert_eq!(save(&mut app, other, "two"), Some(tr!("schedules-changed")));
+            assert_eq!(instruction(&app), "one");
+        }
+        let sheet = app.state.schedule_sheet(app.screen(other)).unwrap().id;
+        app.state.perform(other, Action::CloseSchedule { sheet });
+        edit(&mut app, other);
+        assert_eq!(save(&mut app, other, "two"), None);
+        assert_eq!(instruction(&app), "two");
     }
 }

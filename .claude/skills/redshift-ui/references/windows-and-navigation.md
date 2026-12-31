@@ -181,7 +181,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   the output. The name is left out in a bar below 640pt; below 380pt only the menu is left, which then has the changes
   too, and the monogram goes. Without commands there is only an outlined play symbol that opens the editor. When nothing
   can run, the tooltip and the menu say why. The Run menu has the same: ⌘R, ⌥⌘R stops.
-- **The command editor** is one sheet with the commands in their order, setup and cleanup. A command with a name but no
+- **The command editor** is one sheet with the commands in their order, setup and cleanup. If they were changed on another
+  screen since it was opened, saving keeps it open with a warning above the buttons, as in the schedule editor. A command with a name but no
   text is not saved; its field says so.
 - **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its bot, times, project, a switch, and what goes on,
   the next run or what is in the way, with a button that helps. The last run is in the tooltip. Schedules in a bot's menu

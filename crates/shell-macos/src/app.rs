@@ -145,6 +145,11 @@ define_class!(
                 Quitting::Leaves => return NSApplicationTerminateReply::TerminateNow,
                 Quitting::No | Quitting::Asks => {}
             }
+            if crate::debug::is_far() {
+                QUITTING.set(Quitting::Leaves);
+                link::send(FromScreen::Bye);
+                return NSApplicationTerminateReply::TerminateNow;
+            }
             QUITTING.set(Quitting::Asks);
             link::send(FromScreen::Hold);
             let working = if link::is_host_running() {

@@ -520,13 +520,15 @@ nonisolated public struct CommandSheet: Codable, Hashable, Sendable {
     public var setup: String
     public var cleanup: String
     public var operations: [OperationDraft]
+    public var problem: String?
 
-    public init(id: String, project: String, setup: String, cleanup: String, operations: [OperationDraft]) {
+    public init(id: String, project: String, setup: String, cleanup: String, operations: [OperationDraft], problem: String?) {
         self.id = id
         self.project = project
         self.setup = setup
         self.cleanup = cleanup
         self.operations = operations
+        self.problem = problem
     }
 }
 

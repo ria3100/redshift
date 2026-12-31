@@ -15,7 +15,6 @@ use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
 use crate::contract::{BotMention, BotSheetPurpose, Insertion, PointedBot};
 use crate::macos::on_main;
-use crate::message::ToScreen;
 use crate::snapshot;
 use crate::work::spawn;
 
@@ -107,7 +106,7 @@ impl State {
             });
             let read = read.collect();
             on_main(move || {
-                with(|state| state.check_agreed(at, session, said, then, read));
+                with(|state| state.check_agreed(at, &session, said, then, read));
                 refresh_soon();
             });
         });
@@ -116,18 +115,24 @@ impl State {
     fn check_agreed(
         &mut self,
         at: ScreenId,
-        session: String,
+        session: &str,
         said: Said,
         then: Then,
         bots: Vec<(String, Result<Read, Problem>)>,
     ) {
-        if let Some(live) = self.lives.get_mut(&session) {
+        if let Some(live) = self.lives.get_mut(session) {
             live.agreeing = live.agreeing.saturating_sub(1);
         }
-        let project = self.workspace.session(&session);
+        let project = self.workspace.session(session);
         let project = project.and_then(|entry| self.workspace.project(&entry.project));
         let Some(project) = project else {
             return;
+        };
+        let asking = |sheet| Asking {
+            session: session.to_owned(),
+            said: said.clone(),
+            then,
+            sheet,
         };
         for (bot, read) in bots {
             let read = match read {
@@ -135,7 +140,7 @@ impl State {
                 Err(problem) => {
                     let words = || (tr!("bots-read-failed-title"), problem.text());
                     self.tell_user(Some(at), words);
-                    self.give_back(at, session, said, then);
+                    self.give_back(at, asking(String::new()));
                     return;
                 }
             };
@@ -149,20 +154,16 @@ impl State {
             let project = project.id.clone();
             let before = self.screens.get_mut(at);
             if let Some(before) = before.and_then(|screen| screen.asking.take()) {
-                self.give_back(at, before.session, before.said, before.then);
+                self.give_back(at, before);
             }
             let sheet = self.show_bot(at, purpose, Some(project), bot, read);
-            if let Some(screen) = self.screens.get_mut(at) {
-                screen.asking = sheet.map(|sheet| Asking {
-                    session,
-                    said,
-                    then,
-                    sheet,
-                });
+            match (self.screens.get_mut(at), sheet) {
+                (Some(screen), Some(sheet)) => screen.asking = Some(asking(sheet)),
+                _ => self.give_back(at, asking(String::new())),
             }
             return;
         }
-        self.say_or_redo(&session, said, then);
+        self.say_or_redo(session, said, then);
     }
 
     pub(super) fn holds_text(&self, session: &str) -> bool {
@@ -192,7 +193,7 @@ impl State {
     /// The user closed the sheet.
     pub(super) fn give_up_asking(&mut self, at: ScreenId, sheet: &str) {
         if let Some(asking) = self.take_asking(at, sheet) {
-            self.give_back(at, asking.session, asking.said, asking.then);
+            self.give_back(at, asking);
         }
     }
 
@@ -201,15 +202,16 @@ impl State {
         asking.take_if(|asking| asking.sheet == sheet)
     }
 
-    /// Puts a message that is not sent back into its field, which still has one to start over with.
-    fn give_back(&mut self, at: ScreenId, session: String, said: Said, then: Then) {
-        if matches!(then, Then::Say(_)) {
+    /// Puts a message that is not sent back into its field, which still has one to start over with
+    /// unless the screen is gone.
+    pub(super) fn give_back(&mut self, at: ScreenId, asking: Asking) {
+        if matches!(asking.then, Then::Say(_)) || self.screens.get(at).is_none() {
             let insertion = Insertion {
-                session,
-                text: said.text,
-                mentions: snapshot::mentions(&said.mentions),
+                session: asking.session,
+                text: asking.said.text,
+                mentions: snapshot::mentions(&asking.said.mentions),
             };
-            self.send_to(at, ToScreen::Insert(insertion));
+            self.insert(at, insertion);
         }
     }
 
@@ -271,5 +273,92 @@ impl State {
             Some(item(false, &found.folder, found.bot.as_ref().ok()?, &look))
         });
         theirs.chain(own).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{open, take, with_sessions};
+    use super::super::{STATE, add_screen, close_screen, open_screen};
+    use super::*;
+    use crate::message::ToScreen;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    /// The text that came to the window.
+    fn inserted() -> Vec<String> {
+        let all = on(|state| take(state, AT)).into_iter();
+        all.filter_map(|what| match what {
+            ToScreen::Insert(insertion) => {
+                assert_eq!(insertion.session, "b");
+                Some(insertion.text)
+            }
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn asking(text: &str, then: Then) -> Asking {
+        Asking {
+            session: "b".into(),
+            said: Said::new(text, Vec::new()),
+            then,
+            sheet: "s".into(),
+        }
+    }
+
+    #[test]
+    fn text_of_a_screen_that_is_gone_goes_to_the_window() {
+        for then in [Then::Say(When::Now), Then::Redo] {
+            for window_is_open in [true, false] {
+                let (state, data) = with_sessions();
+                STATE.set(Some(state));
+                let far = add_screen().unwrap();
+                on(|state| {
+                    open(state, far);
+                    state.screens.get_mut(far).unwrap().asking = Some(asking("one", then));
+                });
+                if !window_is_open {
+                    close_screen(AT);
+                }
+                close_screen(far);
+                assert!(!on(|state| state.holds_text("b")));
+                // The bot was still being read when the screen went.
+                on(|state| state.give_back(far, asking("two", then)));
+                if !window_is_open {
+                    assert_eq!(inserted(), [""; 0], "nobody is there");
+                    open_screen(AT, "en");
+                }
+                assert_eq!(inserted(), ["one", "two"]);
+                close_screen(AT);
+                open_screen(AT, "en");
+                assert_eq!(inserted(), [""; 0], "it has them already");
+                drop(STATE.take());
+                let _ = std::fs::remove_dir_all(data);
+            }
+        }
+    }
+
+    #[test]
+    fn text_that_waits_for_an_update_is_not_lost_with_the_connection() {
+        let (state, data) = with_sessions();
+        STATE.set(Some(state));
+        on(|state| {
+            for title in ["one", "two"] {
+                state.workspace.session_mut("a").unwrap().title = title.into();
+                state.refresh();
+            }
+            state.give_back(AT, asking("text", Then::Say(When::Now)));
+        });
+        assert_eq!(inserted(), [""; 0]);
+        close_screen(AT);
+        open_screen(AT, "en");
+        assert_eq!(inserted(), ["text"]);
+        drop(STATE.take());
+        let _ = std::fs::remove_dir_all(data);
     }
 }

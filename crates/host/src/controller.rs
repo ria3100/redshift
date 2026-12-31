@@ -75,7 +75,7 @@ use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
 use self::screen::{Screen, ScreenId, Screens};
-pub use self::show::{close_screen, lost, open_screen, shown};
+pub use self::show::{add_screen, close_screen, lost, open_screen, shown};
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;
@@ -338,6 +338,19 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
         .ok()
 }
 
+/// Whether the action names or chooses files, or shows them, which only works on the Mac that has
+/// them.
+fn is_about_files_there(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::AddProject
+            | Action::ChooseFiles { .. }
+            | Action::Attach { .. }
+            | Action::RevealProject { .. }
+            | Action::RevealBot { .. }
+    )
+}
+
 /// Loads what was saved. Screens get what is for them through `carry_out`, once they are open.
 pub fn load(carry_out: CarryOut) {
     CARRY_OUT.set(Some(carry_out));
@@ -588,6 +601,9 @@ pub fn open_notified(at: ScreenId, id: String) {
 
 /// Runs an action from a screen or its menus.
 pub fn perform(at: ScreenId, action: Action) {
+    if at.is_far() && is_about_files_there(&action) {
+        return;
+    }
     match action {
         Action::RemoveProject { project } => removal::remove_project(at, project),
         Action::DeleteSession { session } => removal::delete_session(at, &session),

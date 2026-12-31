@@ -91,6 +91,12 @@ if [[ -n "$outside" ]]; then
     exit 1
 fi
 
+# Only a debug build may take an app of this Mac for one of another (`socket::AS_FAR`).
+if [[ "$profile" == release ]] && grep -q -a -e '--as-far' "$binary"; then
+    echo "error: a release must not know --as-far" >&2
+    exit 1
+fi
+
 plist="$contents/Info.plist"
 cp "$root/crates/shell-macos/Info.plist" "$plist"
 set_key() { plutil -replace "$1" -string "$2" "$plist"; }

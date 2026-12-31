@@ -567,7 +567,7 @@ private struct Note: View {
     }
 }
 
-private struct Problem: View {
+struct Problem: View {
     let text: String
     let onGlass: Bool
 

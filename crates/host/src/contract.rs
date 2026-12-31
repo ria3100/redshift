@@ -575,6 +575,8 @@ contract! {
         setup: String,
         cleanup: String,
         operations: Vec<OperationDraft>,
+        /// Why they were not saved.
+        problem: Option<String>,
     }
 
     /// Bots that work by themselves.

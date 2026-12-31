@@ -10,12 +10,18 @@ use std::sync::LazyLock;
 
 use redshift_host::contract::Action;
 use redshift_host::macos::on_main;
+use redshift_host::socket::AS_FAR;
 
 pub(crate) fn reads_actions() -> bool {
     static READS: LazyLock<bool> = LazyLock::new(|| {
         cfg!(debug_assertions) && std::env::var_os("REDSHIFT_DEBUG_ACTIONS").is_some()
     });
     *READS
+}
+
+/// Whether this app counts as one on another Mac: the host goes on without it.
+pub(crate) fn is_far() -> bool {
+    AS_FAR.is_some_and(|far| std::env::args_os().any(|argument| argument == far))
 }
 
 /// Whether `REDSHIFT_DEBUG_ACCESSIBILITY` asks to look as with `setting` on (`opaque`, `contrast`).

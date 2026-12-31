@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The host as a process of its own: it lets the screen in and passes on what that and the
+//! The host as a process of its own: it lets screens in and passes on what they and the
 //! controller have for each other. It outlives an app that crashed, for as long as an agent works.
 
 use std::cell::{Cell, RefCell};
@@ -29,7 +29,7 @@ use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, ToScreen};
 use crate::profile;
-use crate::socket::{self, Door, Lock};
+use crate::socket::{self, Door, Lock, Role};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -47,6 +47,7 @@ struct Guest {
     id: u64,
     /// Its process.
     pid: i32,
+    role: Role,
     /// Shows that it hears.
     key: String,
     link: Link<ToScreen>,
@@ -127,8 +128,8 @@ fn listen(data: &Path) -> Result<()> {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        if let Some(token) = socket::admit(&stream) {
-                            soon(move || let_in(&stream, token));
+                        if let Some((token, role)) = socket::admit(&stream) {
+                            soon(move || let_in(&stream, token, role));
                         } else {
                             eprintln!("redshift: refused a process that is not a screen");
                         }
@@ -170,14 +171,16 @@ fn has_screen() -> bool {
 fn end() {
     controller::shut_down();
     drop(DOOR.take());
-    carry_out(ScreenId::WINDOW, ToScreen::Ended);
     for guest in GUESTS.take() {
+        if guest.screen.is_some() {
+            guest.link.send(ToScreen::Ended);
+        }
         guest.link.finish(PARTING);
     }
     std::process::exit(0);
 }
 
-fn let_in(stream: &UnixStream, token: Token) {
+fn let_in(stream: &UnixStream, token: Token, role: Role) {
     let id = NEXT.replace(NEXT.get() + 1);
     // The other end can be handed to another process, or that can run another program.
     let trusts = move |stream: &UnixStream| Token::of(stream) == Some(token);
@@ -196,6 +199,7 @@ fn let_in(stream: &UnixStream, token: Token) {
             let guest = Guest {
                 id,
                 pid: token.pid(),
+                role,
                 key,
                 link,
                 screen: None,
@@ -215,6 +219,10 @@ fn screen_of(guest: u64) -> Option<ScreenId> {
     GUESTS.with_borrow(|guests| guests.iter().find(|other| other.id == guest)?.screen)
 }
 
+fn role_of(guest: u64) -> Option<Role> {
+    GUESTS.with_borrow(|guests| Some(guests.iter().find(|other| other.id == guest)?.role))
+}
+
 fn forget(guest: u64) {
     GUESTS.with_borrow_mut(|guests| guests.retain(|other| other.id != guest));
 }
@@ -231,17 +239,27 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
                 ..
             }),
         ) if has_key(guest, &key) => welcome(guest, protocol, &language),
+        (Some(_), Heard::Message(FromScreen::Bye)) => {
+            if role_of(guest) == Some(Role::Window) {
+                end();
+            } else {
+                leave(guest);
+            }
+        }
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.
         (Some(at), Heard::Unreadable | Heard::Unsent) => controller::lost(at),
-        (screen, Heard::Closed) => {
-            forget(guest);
-            if let Some(at) = screen {
-                controller::close_screen(at);
-                await_screen();
-            }
-        }
+        (_, Heard::Closed) => leave(guest),
         (None, _) => {}
+    }
+}
+
+fn leave(guest: u64) {
+    let screen = screen_of(guest);
+    forget(guest);
+    if let Some(at) = screen {
+        controller::close_screen(at);
+        await_screen();
     }
 }
 
@@ -253,48 +271,68 @@ fn has_key(guest: u64, key: &str) -> bool {
 }
 
 fn welcome(guest: u64, protocol: u32, language: &str) {
-    let at = ScreenId::WINDOW;
-    let working = controller::working();
-    let is_there = GUESTS.with_borrow_mut(|guests| {
+    send(
+        guest,
+        ToScreen::Welcome {
+            protocol: PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            working: controller::working(),
+        },
+    );
+    let at = match role_of(guest) {
+        _ if protocol != PROTOCOL => None,
+        Some(Role::Window) => match app_with_window(guest) {
+            Some(app) => {
+                send(guest, ToScreen::Taken { app });
+                None
+            }
+            None => Some(ScreenId::WINDOW),
+        },
+        Some(Role::Far) => screen_of(guest).or_else(controller::add_screen),
+        None => None,
+    };
+    let Some(at) = at else {
+        return forget(guest);
+    };
+    GUESTS.with_borrow_mut(|guests| {
+        if let Some(guest) = guests.iter_mut().find(|other| other.id == guest) {
+            guest.screen = Some(at);
+        }
+    });
+    controller::open_screen(at, language);
+}
+
+/// Has the app that has the window already come forward, and returns its process.
+fn app_with_window(guest: u64) -> Option<i32> {
+    let at = Some(ScreenId::WINDOW);
+    GUESTS.with_borrow_mut(|guests| {
         let own = guests.iter().find(|other| other.id == guest)?.pid;
         // One that connects again, or that ended, may not have been heard of yet.
         guests.retain(|other| {
             other.id == guest
-                || other.screen != Some(at)
+                || other.screen != at
                 || (other.pid != own && info(other.pid).is_some())
         });
-        let first = guests.iter().find(|other| other.screen == Some(at));
-        let first = first.filter(|_| protocol == PROTOCOL).map(|first| {
-            first.link.send(ToScreen::ComeForward);
-            first.pid
-        });
-        let own = guests.iter_mut().find(|other| other.id == guest)?;
-        own.link.send(ToScreen::Welcome {
-            protocol: PROTOCOL,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            working,
-        });
-        if protocol != PROTOCOL {
-            return None;
+        let first = guests
+            .iter()
+            .find(|other| other.id != guest && other.screen == at)?;
+        first.link.send(ToScreen::ComeForward);
+        Some(first.pid)
+    })
+}
+
+fn send(guest: u64, what: ToScreen) {
+    GUESTS.with_borrow(|guests| {
+        if let Some(guest) = guests.iter().find(|other| other.id == guest) {
+            guest.link.send(what);
         }
-        if let Some(app) = first {
-            own.link.send(ToScreen::Taken { app });
-            return None;
-        }
-        own.screen = Some(at);
-        own.screen
     });
-    if is_there.is_some() {
-        controller::open_screen(at, language);
-    } else {
-        forget(guest);
-    }
 }
 
 fn take(at: ScreenId, message: FromScreen) {
     match message {
         // Heard before.
-        FromScreen::Hello { .. } => {}
+        FromScreen::Hello { .. } | FromScreen::Bye => {}
         FromScreen::Act { action, number } => {
             let session = match &*action {
                 Action::Send { session, .. } | Action::Queue { session, .. } => session.clone(),
@@ -318,7 +356,6 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack(number) => controller::shown(at, number),
         FromScreen::Lost => controller::lost(at),
-        FromScreen::Bye => end(),
     }
 }
 

@@ -178,6 +178,22 @@ pub enum Refusal {
     Stranger(Option<Peer>),
 }
 
+/// Has the app of a debug build count as one on another Mac.
+pub const AS_FAR: Option<&str> = if cfg!(debug_assertions) {
+    Some("--as-far")
+} else {
+    None
+};
+
+/// What a screen is. Its process does not say so itself: what it was started with tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// The app's window on this Mac.
+    Window,
+    /// The app on another Mac.
+    Far,
+}
+
 impl From<Error> for Refusal {
     fn from(error: Error) -> Self {
         Self::NoHost(error)
@@ -245,16 +261,21 @@ fn is_own_user(stream: &UnixStream) -> bool {
     peer_user(stream) == Some(own_user())
 }
 
-/// Whether this program runs as the app. As a relay it would pass on what anybody gives it.
-fn is_app(pid: i32) -> bool {
-    has_argument(pid, &[RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT]) == Some(false)
+/// What this program runs as, if that has a screen. As a relay it would pass on what anybody gives
+/// it.
+fn role(pid: i32) -> Option<Role> {
+    if has_argument(pid, &[RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT])? {
+        return None;
+    }
+    let is_far = AS_FAR.map_or(Some(false), |far| has_argument(pid, &[far]))?;
+    Some(if is_far { Role::Far } else { Role::Window })
 }
 
 /// The screen that wants in, if it may.
-pub(crate) fn admit(stream: &UnixStream) -> Option<Token> {
+pub(crate) fn admit(stream: &UnixStream) -> Option<(Token, Role)> {
     let token = Token::of(stream)?;
-    (is_own(stream, token) && is_app(token.pid()) && !is_from(token.pid(), std::process::id()))
-        .then_some(token)
+    let role = role(token.pid())?;
+    (is_own(stream, token) && !is_from(token.pid(), std::process::id())).then_some((token, role))
 }
 
 /// Whether `pid` was started by what the process `host` started. If those between have ended, its
@@ -295,14 +316,21 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
+        let as_far = if cfg!(debug_assertions) {
+            Role::Far
+        } else {
+            Role::Window
+        };
         for (first, second, is) in [
-            (RELAY_ARGUMENT, "", false),
-            ("", RELAY_ARGUMENT, false),
-            ("a", "b", true),
+            (RELAY_ARGUMENT, "", None),
+            ("", RELAY_ARGUMENT, None),
+            ("a", "b", Some(Role::Window)),
+            ("a", "--as-far", Some(as_far)),
+            (HOST_ARGUMENT, "--as-far", None),
         ] {
             let mut child = shell(first, second);
             let pid = i32::try_from(child.id()).unwrap();
-            assert_eq!(is_app(pid), is, "{first:?} {second:?}");
+            assert_eq!(role(pid), is, "{first:?} {second:?}");
             child.kill().unwrap();
             child.wait().unwrap();
         }
