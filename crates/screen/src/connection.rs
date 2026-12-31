@@ -38,11 +38,12 @@ const AGAIN: u32 = 60;
 /// The user is not asked by themselves so soon after a key, which would answer it.
 const TYPING: Duration = Duration::from_millis(1500);
 
-/// For a silent host to end by itself, and until nothing more can be done.
+/// For a silent host to end by itself.
 const SILENT_PATIENCE: Duration = Duration::from_secs(5);
-const KILL_PATIENCE: Duration = Duration::from_secs(15);
 /// For a host of another version or build, which may have work to end.
 const OTHER_PATIENCE: Duration = Duration::from_secs(60);
+/// From then on, for one that is killed to be gone.
+const KILL_PATIENCE: Duration = Duration::from_secs(10);
 /// One that is started again is mostly there before anybody has to be told.
 const MISSING: Duration = Duration::from_millis(500);
 
@@ -109,6 +110,15 @@ pub enum Who {
     Last,
     /// The one that could not be connected to, as it is of another build.
     Other,
+}
+
+impl Who {
+    fn runs(self, own: OwnHost) -> bool {
+        match self {
+            Self::Last => own.runs,
+            Self::Other => own.other_runs,
+        }
+    }
 }
 
 /// What a wait is for. Of each there is only one: a new one takes the place of the last.
@@ -232,6 +242,8 @@ pub enum Trouble {
     NoHost,
     /// The last one does not answer, and either cannot be killed or may be another process now.
     Stuck,
+    /// The same of one of another build or version, which did answer.
+    OtherStuck(Who),
     /// Something that is not Redshift.
     Stranger,
     /// A host of another build or version, which this app may end.
@@ -771,10 +783,7 @@ impl Connection {
         let Some(ending) = &mut self.ending else {
             return;
         };
-        let runs = match ending.who {
-            Who::Last => own.runs,
-            Who::Other => own.other_runs,
-        };
+        let runs = ending.who.runs(own);
         if ending.is_silent && quits == Quits::Leaves {
             self.ending = None;
             return;
@@ -783,37 +792,42 @@ impl Connection {
             self.ending = None;
             return self.connect(now, does);
         }
+        let patience = if ending.is_silent {
+            SILENT_PATIENCE
+        } else {
+            OTHER_PATIENCE
+        };
         let waited = now.duration_since(ending.since);
-        if !ending.is_silent {
-            if waited > OTHER_PATIENCE {
-                does.push(Effect::Note("the other host does not end".into()));
-                does.push(Effect::Kill(ending.who));
-            }
-        } else if !ending.is_killed {
-            if waited > SILENT_PATIENCE {
-                ending.is_killed = true;
-                does.push(Effect::Kill(ending.who));
-            }
-        } else if waited > KILL_PATIENCE {
+        if ending.is_killed && waited > patience + KILL_PATIENCE {
             return self.is_stuck(quits, does);
+        }
+        if !ending.is_killed && waited > patience {
+            ending.is_killed = true;
+            does.push(Effect::Kill(ending.who));
         }
         self.wait(Timer::End, LONGEST_PAUSE, does);
     }
 
     fn not_killed(&mut self, own: OwnHost, quits: Quits, does: &mut Vec<Effect>) {
+        let ending = self.ending.as_ref();
         // It may have ended just now.
-        if own.runs && self.ending.as_ref().is_some_and(|ending| ending.is_silent) {
+        if ending.is_some_and(|ending| ending.who.runs(own)) {
             self.is_stuck(quits, does);
         }
     }
 
     fn is_stuck(&mut self, quits: Quits, does: &mut Vec<Effect>) {
-        self.ending = None;
         self.alarms.remove(&Timer::End);
-        does.push(Effect::Note(
-            "the host that does not answer could not be ended".into(),
-        ));
-        self.give_up(Trouble::Stuck, quits, does);
+        let Some(ending) = self.ending.take() else {
+            return;
+        };
+        does.push(Effect::Note("a host could not be ended".into()));
+        let trouble = if ending.is_silent {
+            Trouble::Stuck
+        } else {
+            Trouble::OtherStuck(ending.who)
+        };
+        self.give_up(trouble, quits, does);
     }
 }
 
@@ -1162,7 +1176,10 @@ mod tests {
         let to_kill = until(&mut trial, "Kill(Last)");
         assert_eq!(to_kill, SILENT_PATIENCE + LONGEST_PAUSE);
         let to_tell = until(&mut trial, "Ask(Stuck)");
-        assert_eq!(to_kill + to_tell, KILL_PATIENCE + LONGEST_PAUSE);
+        assert_eq!(
+            to_kill + to_tell,
+            SILENT_PATIENCE + KILL_PATIENCE + LONGEST_PAUSE
+        );
         assert!(!trial.waits.contains_key(&Timer::End));
     }
 
@@ -1199,6 +1216,42 @@ mod tests {
         );
         trial.own.runs = false;
         assert_eq!(trial.pass(Timer::End), ["open"]);
+    }
+
+    #[test]
+    fn another_host_that_cannot_be_killed_is_told_of() {
+        let mut trial = Trial::new();
+        trial.own.runs = true;
+        trial.on(Event::Connects);
+        trial.opened();
+        trial.say(welcome(PROTOCOL + 1));
+        trial.on(Event::Replaces(trial.own));
+        let to_kill = until(&mut trial, "Kill(Last)");
+        let to_tell = until(&mut trial, "Ask(OtherStuck(Last))");
+        assert_eq!(
+            to_kill + to_tell,
+            OTHER_PATIENCE + KILL_PATIENCE + LONGEST_PAUSE
+        );
+        assert!(!trial.waits.contains_key(&Timer::End));
+        // Trying again leads back to the question about it.
+        assert_eq!(trial.on(Event::Connects), ["open"]);
+    }
+
+    #[test]
+    fn another_host_that_is_not_the_same_process_any_more_is_told_of_at_once() {
+        let mut trial = Trial::new();
+        trial.on(Event::Connects);
+        trial.own.other_runs = true;
+        trial.not_opened(Unreached::Other {
+            program: "/B.app/Contents/MacOS/redshift".into(),
+        });
+        trial.on(Event::Replaces(trial.own));
+        until(&mut trial, "Kill(Other)");
+        assert_eq!(
+            trial.on(Event::NotKilled(trial.own)),
+            ["Ask(OtherStuck(Other))"]
+        );
+        assert_eq!(trial.pass(Timer::End), [""; 0]);
     }
 
     #[test]
