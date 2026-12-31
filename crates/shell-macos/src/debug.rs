@@ -11,8 +11,9 @@
 //! once the work is done.
 //!
 //! For the text fields of the window, without real keys: `fields` prints them and which one has the
-//! keyboard, `focus <number>` gives it to one, `type <text>` types there, `erase` empties it, and
-//! `compose <text>` leaves that as an input method does before the user accepts it.
+//! keyboard, `focus <number>` gives it to one, `type <text>` types there (`\n` begins a line),
+//! `erase` empties it, and `compose <text>` leaves that as an input method does before the user
+//! accepts it.
 
 use std::sync::LazyLock;
 
@@ -122,7 +123,7 @@ fn use_fields(line: &str) {
     let (what, with) = line.split_once(' ').unwrap_or((line, ""));
     let typed_in = window.firstResponder();
     let typed_in = typed_in.and_then(|responder| responder.downcast::<NSTextView>().ok());
-    let text = NSString::from_str(with);
+    let text = NSString::from_str(&with.replace("\\n", "\n"));
     let here = NSRange::new(NSNotFound.unsigned_abs(), 0);
     match (what, typed_in) {
         ("focus", _) => {
@@ -167,6 +168,7 @@ fn print_fields(window: &NSWindow, fields: &[Retained<NSView>]) {
             "text": view.string().to_string(),
             "cursor": [selected.location, selected.length],
             "composed": if view.hasMarkedText() { marked.length } else { 0 },
+            "height": view.enclosingScrollView().map(|scroll| scroll.frame().size.height),
         })
     };
     let index = keyboard.as_ref().and_then(|keyboard| {

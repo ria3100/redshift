@@ -7,6 +7,8 @@ import DesignSystem
 import SwiftUI
 
 private let maxLines: CGFloat = 10
+/// Characters measured at first; they mostly fill the lines.
+private let firstMeasured = 1000
 
 /// A key that acts on the list of completions while it is open.
 enum CompletionKey { case up, down, accept, submit, close }
@@ -91,14 +93,21 @@ struct MessageInput: NSViewRepresentable {
         guard width > 0, width.isFinite else { return nil }
         let font = TextRole.listRow.nsFont()
         let line = ceil(font.ascender - font.descender + font.leading) + 1
-        let measured = (text.isEmpty || text.hasSuffix("\n") ? text + " " : text) as NSString
-        let height = ceil(measured.boundingRect(
-            with: NSSize(width: width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: [.font: font]
-        ).height)
         let most = min(proposal.height ?? .infinity, line * maxLines)
-        return CGSize(width: width, height: max(min(height, most), line))
+        // Text that goes on is only as high or higher, so the start of a long one may tell enough.
+        var length = firstMeasured
+        while true {
+            let start = text.prefix(length)
+            let isAll = start.endIndex == text.endIndex
+            let measured = (isAll && (text.isEmpty || text.hasSuffix("\n")) ? text + " " : String(start)) as NSString
+            let height = ceil(measured.boundingRect(
+                with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font]
+            ).height)
+            if isAll || height >= most { return CGSize(width: width, height: max(min(height, most), line)) }
+            length *= 4
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
