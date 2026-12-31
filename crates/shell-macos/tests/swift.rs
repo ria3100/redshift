@@ -82,6 +82,18 @@ fn only_links_that_can_be_opened_are_links() {
     assert_eq!(read, [["https://a.b"]; 3]);
 }
 
+#[test]
+fn a_text_is_told_before_composing_ends() {
+    let program = build(
+        "message-text-view",
+        "MessageTextView.swift",
+        "MessageTextViewTest.swift",
+    );
+    let output = Command::new(&program).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+}
+
 /// The host finds a text by its own reading of the Markdown, and the screen marks it by that of
 /// Foundation.
 #[test]

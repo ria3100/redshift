@@ -165,7 +165,14 @@ impl Guard {
     }
 
     fn compose(&mut self, spot: Spot, on: bool, now: Instant) {
-        self.composed = on.then(|| spot.clone());
+        let ended = if on {
+            self.composed.replace(spot.clone())
+        } else {
+            self.composed.take_if(|composed| *composed == spot)
+        };
+        if let Some(ended) = ended {
+            self.begin_or_end(ended, now);
+        }
         self.begin_or_end(spot, now);
     }
 
@@ -568,6 +575,21 @@ mod tests {
         );
         guard.compose(message("a"), true, at(6200));
         assert_eq!(guard.state(at(6200)).denies, ["x"]);
+    }
+
+    #[test]
+    fn composing_elsewhere_ends_it_before() {
+        let (mut guard, at) = begin();
+        guard.compose(message("a"), true, at(0));
+        guard.compose(message("b"), true, at(1000));
+        guard.show(chat("a", &["x"], &[]), at(2000));
+        guard.write(message("a"), "n", at(5000));
+        assert_eq!(guard.state(at(5000)).denies, ["x"], "it began just now");
+        // An end that comes late is not about the other.
+        guard.compose(message("a"), false, at(5000));
+        guard.show(chat("b", &["y"], &[]), at(6000));
+        guard.write(message("b"), "n", at(9000));
+        assert_eq!(guard.state(at(9000)).denies.len(), 0);
     }
 
     #[test]

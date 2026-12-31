@@ -222,6 +222,7 @@ final class ChangesModel {
     /// Starts a comment on a line, or extends the one being written to it.
     func comment(on line: DiffSpot, extends: Bool = false) {
         guard case let .line(path, side, number) = line else { return }
+        editor.accept()
         if extends, var draft, draft.comment == nil, draft.path == path, draft.side == side {
             draft.first = min(draft.anchor, number)
             draft.last = max(draft.anchor, number)
@@ -236,6 +237,7 @@ final class ChangesModel {
 
     /// Writes on in a comment that was saved.
     fileprivate func edit(_ comment: CommentItem) {
+        editor.accept()
         attempts += 1
         draft = CommentDraft(
             comment: comment.id, path: comment.path, side: comment.side,

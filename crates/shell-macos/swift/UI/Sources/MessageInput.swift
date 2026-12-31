@@ -189,7 +189,7 @@ struct MessageInput: NSViewRepresentable {
 final class MessageEditor {
     /// Its view takes the keys when nothing else does.
     let isChat: Bool
-    fileprivate(set) weak var view: NSTextView?
+    fileprivate(set) weak var view: MessageTextView?
     /// What the text in the view is of.
     fileprivate var shown: String?
     /// The text changes, but the user does not change it.
@@ -234,11 +234,7 @@ final class MessageEditor {
     }
 
     /// Ends what an input method composes there, as text.
-    func accept() {
-        guard let view, view.hasMarkedText() else { return }
-        view.unmarkText()
-        view.inputContext?.discardMarkedText()
-    }
+    func accept() { view?.accept() }
 
     /// Takes the keys from a field that goes away, after the text and after what is about to come.
     func goOn() {
@@ -333,116 +329,5 @@ extension String {
 
     fileprivate func suffix(while belongs: (Character) -> Bool) -> Substring {
         self[(lastIndex { !belongs($0) }.map { index(after: $0) } ?? startIndex)...]
-    }
-}
-
-/// Takes files and images from the pasteboard and from drags, besides text.
-final class MessageTextView: NSTextView {
-    var onFiles: (([String]) -> Void)?
-    var onImage: ((Data) -> Void)?
-    var onSubmitLater: (() -> Void)?
-    var onComposing: ((Bool) -> Void)?
-    /// Takes the focus when the part that has it goes away and nobody or, behind a sheet, just the next part gets it.
-    /// A text that goes away without a sheet leaves it to nobody.
-    var takesLostFocus = false
-    private var focusChange: NSKeyValueObservation?
-    private weak var focused: NSView?
-    private var losesText = false
-    private var isTaking = false
-    private var isComposing = false { didSet { if isComposing != oldValue { onComposing?(isComposing) } } }
-
-    private static let returns: Set<String> = ["\r", "\u{3}"]
-    private static let images: [NSPasteboard.PasteboardType] = [.png, .tiff]
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focusChange = takesLostFocus ? window?.observe(\.firstResponder) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.followFocus() }
-        } : nil
-    }
-
-    private func followFocus() {
-        guard let window else { return }
-        let before = focused
-        let hasSheet = window.attachedSheet != nil
-        if let view = window.firstResponder as? NSView {
-            focused = view
-            losesText = view is NSText
-            // AppKit gives it to the next part when one goes away. Behind a sheet nobody chose that.
-            guard hasSheet, view !== self else { return }
-        } else if losesText, !hasSheet {
-            return
-        }
-        // SwiftUI may give it to a part that takes the place of the one before.
-        DispatchQueue.main.async { [weak self, weak before] in
-            guard let self, let window = self.window, hasSheet || window.firstResponder === window else { return }
-            let isThere = before.map { $0.window === window && !$0.isHiddenOrHasHiddenAncestor } ?? false
-            if !isThere { window.makeFirstResponder(self) }
-        }
-    }
-
-    // AppKit does not say that the text changed while one is composed.
-    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        take { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
-    }
-
-    override func unmarkText() {
-        take {
-            super.unmarkText()
-            // Else nobody hears of the text that stays.
-            if isComposing, !hasMarkedText() { didChangeText() }
-        }
-    }
-
-    override func insertText(_ string: Any, replacementRange: NSRange) {
-        take { super.insertText(string, replacementRange: replacementRange) }
-    }
-
-    /// Says whether a text is composed once all that `change` does is done, so that what is accepted
-    /// counts as written before. AppKit does one of these within another.
-    private func take(_ change: () -> Void) {
-        let isOutermost = !isTaking
-        isTaking = true
-        change()
-        guard isOutermost else { return }
-        isTaking = false
-        isComposing = hasMarkedText()
-    }
-
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard let onSubmitLater, modifiers == .command, Self.returns.contains(event.charactersIgnoringModifiers ?? ""),
-              window?.firstResponder === self, !hasMarkedText()
-        else { return super.performKeyEquivalent(with: event) }
-        onSubmitLater()
-        return true
-    }
-
-    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
-        ours(super.readablePasteboardTypes)
-    }
-
-    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
-        ours(super.acceptableDragTypes)
-    }
-
-    private func ours(_ types: [NSPasteboard.PasteboardType]) -> [NSPasteboard.PasteboardType] {
-        (onFiles == nil ? [] : [.fileURL]) + types + (onImage == nil ? [] : Self.images)
-    }
-
-    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
-        if let onFiles,
-           let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty {
-            onFiles(urls.map { $0.path(percentEncoded: false) })
-            return true
-        }
-        // An app that offers text with its picture means the text.
-        if let onImage, pasteboard.string(forType: .string) == nil,
-           let image = Self.images.lazy.compactMap({ pasteboard.data(forType: $0) }).first {
-            onImage(image)
-            return true
-        }
-        return super.readSelection(from: pasteboard, type: type)
     }
 }
