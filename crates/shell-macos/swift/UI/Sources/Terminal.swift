@@ -467,7 +467,7 @@ private struct RunHeader: View {
                 IconButton(L10n.operationStop, symbol: "stop.fill", size: .toolbar) {
                     send(.stopRun(session: session, run: run.id))
                 }
-                .disabled(run.state == .stops)
+                .disabled(!run.canStop)
             }
         }
     }

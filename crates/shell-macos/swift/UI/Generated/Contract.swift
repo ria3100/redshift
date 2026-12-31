@@ -245,9 +245,10 @@ nonisolated public struct ProgramItem: Codable, Hashable, Sendable {
     public var needed: String?
     public var isChecked: Bool
     public var steps: [SetupStep]
+    public var showsSteps: Bool
     public var page: String
 
-    public init(id: String, name: String, state: ProgramState, needsSetup: Bool, version: String?, needed: String?, isChecked: Bool, steps: [SetupStep], page: String) {
+    public init(id: String, name: String, state: ProgramState, needsSetup: Bool, version: String?, needed: String?, isChecked: Bool, steps: [SetupStep], showsSteps: Bool, page: String) {
         self.id = id
         self.name = name
         self.state = state
@@ -256,6 +257,7 @@ nonisolated public struct ProgramItem: Codable, Hashable, Sendable {
         self.needed = needed
         self.isChecked = isChecked
         self.steps = steps
+        self.showsSteps = showsSteps
         self.page = page
     }
 }
@@ -281,13 +283,12 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
     public var clearsWorktrees: Bool
     public var keepsAwake: Bool
     public var optionIsMeta: Bool
-    public var guides: String?
     public var delegation: DelegationChoice
     public var workerModels: [WorkerModel]
     public var sharing: Sharing?
     public var notifications: NotificationSettings
 
-    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, optionIsMeta: Bool, guides: String?, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?, notifications: NotificationSettings) {
+    public init(agents: [ProgramItem], github: ProgramItem, defaultAgent: String, defaultMode: AgentMode, defaultModels: [DefaultModel], autoPush: Bool, autoResume: Bool, clearsWorktrees: Bool, keepsAwake: Bool, optionIsMeta: Bool, delegation: DelegationChoice, workerModels: [WorkerModel], sharing: Sharing?, notifications: NotificationSettings) {
         self.agents = agents
         self.github = github
         self.defaultAgent = defaultAgent
@@ -298,7 +299,6 @@ nonisolated public struct SettingsSnapshot: Codable, Hashable, Sendable {
         self.clearsWorktrees = clearsWorktrees
         self.keepsAwake = keepsAwake
         self.optionIsMeta = optionIsMeta
-        self.guides = guides
         self.delegation = delegation
         self.workerModels = workerModels
         self.sharing = sharing
@@ -522,7 +522,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var efforts: [EffortItem]
     public var publish: PublishItem?
     public var watch: WatchItem?
-    public var canWatch: UInt32?
+    public var watchedPull: UInt32?
     public var offersWatch: UInt32?
     public var archived: Bool
     public var archiveStops: Bool
@@ -536,7 +536,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
@@ -564,7 +564,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.efforts = efforts
         self.publish = publish
         self.watch = watch
-        self.canWatch = canWatch
+        self.watchedPull = watchedPull
         self.offersWatch = offersWatch
         self.archived = archived
         self.archiveStops = archiveStops
@@ -582,12 +582,14 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
 
 nonisolated public struct UsageItem: Codable, Hashable, Sendable {
     public var used: Double
+    public var isHigh: Bool
     public var windows: [UsageWindow]
     public var models: String?
     public var at: Double
 
-    public init(used: Double, windows: [UsageWindow], models: String?, at: Double) {
+    public init(used: Double, isHigh: Bool, windows: [UsageWindow], models: String?, at: Double) {
         self.used = used
+        self.isHigh = isHigh
         self.windows = windows
         self.models = models
         self.at = at
@@ -597,11 +599,13 @@ nonisolated public struct UsageItem: Codable, Hashable, Sendable {
 nonisolated public struct UsageWindow: Codable, Hashable, Sendable {
     public var span: UsageSpan
     public var used: Double?
+    public var isHigh: Bool
     public var resetsAt: Double?
 
-    public init(span: UsageSpan, used: Double?, resetsAt: Double?) {
+    public init(span: UsageSpan, used: Double?, isHigh: Bool, resetsAt: Double?) {
         self.span = span
         self.used = used
+        self.isHigh = isHigh
         self.resetsAt = resetsAt
     }
 }
@@ -610,16 +614,18 @@ nonisolated public struct LimitItem: Codable, Hashable, Sendable {
     public var state: LimitState
     public var at: Double
     public var isOver: Bool
+    public var isDue: Bool
     public var refused: UInt32
     public var forWatch: Bool
     public var offer: LimitOffer?
     public var canTry: Bool
     public var canCancel: Bool
 
-    public init(state: LimitState, at: Double, isOver: Bool, refused: UInt32, forWatch: Bool, offer: LimitOffer?, canTry: Bool, canCancel: Bool) {
+    public init(state: LimitState, at: Double, isOver: Bool, isDue: Bool, refused: UInt32, forWatch: Bool, offer: LimitOffer?, canTry: Bool, canCancel: Bool) {
         self.state = state
         self.at = at
         self.isOver = isOver
+        self.isDue = isDue
         self.refused = refused
         self.forWatch = forWatch
         self.offer = offer
@@ -909,10 +915,11 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
     public var took: Double?
     public var addresses: [String]
     public var canQuote: Bool
+    public var canStop: Bool
     public var canRunAgain: Bool
     public var canClose: Bool
 
-    public init(id: String, name: String, command: String, state: RunState, meaning: StateMeaning, result: String?, since: Double, took: Double?, addresses: [String], canQuote: Bool, canRunAgain: Bool, canClose: Bool) {
+    public init(id: String, name: String, command: String, state: RunState, meaning: StateMeaning, result: String?, since: Double, took: Double?, addresses: [String], canQuote: Bool, canStop: Bool, canRunAgain: Bool, canClose: Bool) {
         self.id = id
         self.name = name
         self.command = command
@@ -923,6 +930,7 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
         self.took = took
         self.addresses = addresses
         self.canQuote = canQuote
+        self.canStop = canStop
         self.canRunAgain = canRunAgain
         self.canClose = canClose
     }

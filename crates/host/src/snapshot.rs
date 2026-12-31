@@ -167,14 +167,14 @@ fn asks_to_do(live: &Live, folder: Option<&Path>) -> Option<String> {
     Some(headline(approval, folder))
 }
 
-/// `guides` is the agent whose commands are shown.
+/// `guides` is the agent whose steps the user asked for.
 pub(crate) fn settings(
     agents: &Agents,
     github: &Github,
     guides: Option<&AgentId>,
 ) -> SettingsSnapshot {
     SettingsSnapshot {
-        agents: agent_items(agents),
+        agents: agent_items(agents, guides),
         github: github_item(github),
         default_agent: agents.first().into(),
         default_mode: agent_mode(agents.settings.mode.unwrap_or_default()),
@@ -184,7 +184,6 @@ pub(crate) fn settings(
         clears_worktrees: !agents.settings.keep_worktrees,
         keeps_awake: agents.settings.keeps_awake,
         option_is_meta: agents.settings.option_is_meta,
-        guides: guides.cloned().map(String::from),
         delegation: delegation(agents.settings.delegation),
         worker_models: worker_models(agents),
         sharing: crate::sharing::item(),
@@ -274,15 +273,20 @@ fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<ModelItem> 
         .collect()
 }
 
-/// The agents that this version works with.
-fn agent_items(agents: &Agents) -> Vec<ProgramItem> {
+/// The agents that this version works with. With one that can be used there is nothing to do, so
+/// steps show by themselves only if all need some, or for the agent in `guides`.
+fn agent_items(agents: &Agents, guides: Option<&AgentId>) -> Vec<ProgramItem> {
+    let all_need_setup = AgentId::KNOWN.iter().all(|id| agents.needs_setup(id));
     let known = AgentId::KNOWN.into_iter();
     known
         .filter_map(|id| {
             let agent = redshift_agent::agent(&id)?;
             let (found, is_checked) = (agents.found(&id), agents.is_checked(&id));
             let (name, guide) = (agent.name(), agent.guide());
-            Some(program_item(id.into(), name, guide, found, is_checked))
+            Some(ProgramItem {
+                shows_steps: all_need_setup || guides == Some(&id),
+                ..program_item(id.clone().into(), name, guide, found, is_checked)
+            })
         })
         .collect()
 }
@@ -326,6 +330,7 @@ fn program_item(
         needed,
         is_checked,
         steps,
+        shows_steps: false,
         page: guide.page.to_owned(),
     }
 }
@@ -394,10 +399,11 @@ pub(crate) fn chat(
     ChatSnapshot {
         departure: None,
         has_projects: !workspace.projects.is_empty(),
-        agents: agent_items(agents),
+        agents: agent_items(agents, None),
         session: session.and_then(|session| {
             let mut header = header(workspace, session, branches, bots, agents, live)?;
-            header.watch = watch_item(session, live, watching.views.get(&session.id));
+            let view = watching.views.get(&session.id);
+            (header.watch, header.watched_pull) = watched(session, live, view);
             Some(header)
         }),
         keep: 0,
@@ -698,9 +704,6 @@ fn header(
     let offers: Option<&Offers> = agents.offers.get(&session.agent);
     let works = live.is_some_and(|live| live.working_since.is_some());
     let project = workspace.project(&session.project)?;
-    let can_watch = live
-        .and_then(|live| live.publish.watch())
-        .map(|watch| watch.pull);
     Some(SessionHeader {
         id: session.id.clone(),
         title: session.name().to_owned(),
@@ -745,8 +748,8 @@ fn header(
         }),
         publish: None,
         watch: None,
-        can_watch,
-        offers_watch: can_watch.filter(|pull| session.offers_watch(*pull)),
+        watched_pull: None,
+        offers_watch: can_watch(live).filter(|pull| session.offers_watch(*pull)),
         archived: session.archived,
         archive_stops: false,
         worktree_note: worktree_note(session, live),
@@ -796,6 +799,25 @@ fn worktree_note(session: &Session, live: Option<&Live>) -> Option<WorktreeNote>
         Hindrance::Refused => tr!("clearing-refused"),
     };
     Some(WorktreeNote::Told { text })
+}
+
+/// The open pull request that can be watched.
+fn can_watch(live: Option<&Live>) -> Option<u32> {
+    Some(live?.publish.watch()?.pull)
+}
+
+/// The watch, and the pull request that it is about or could be. A watch that ended makes room for
+/// another pull request.
+fn watched(
+    session: &Session,
+    live: Option<&Live>,
+    view: Option<&View>,
+) -> (Option<WatchItem>, Option<u32>) {
+    let can_watch = can_watch(live);
+    let watch = watch_item(session, live, view)
+        .filter(|watch| watch.on || can_watch.is_none_or(|pull| pull == watch.pull));
+    let pull = watch.as_ref().map(|watch| watch.pull).or(can_watch);
+    (watch, pull)
 }
 
 fn watch_item(session: &Session, live: Option<&Live>, view: Option<&View>) -> Option<WatchItem> {

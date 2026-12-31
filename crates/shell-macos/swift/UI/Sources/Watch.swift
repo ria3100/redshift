@@ -16,30 +16,24 @@ struct WatchControls: View {
     @State private var isShown = false
 
     var body: some View {
-        if let pull {
+        if let pull = session.watchedPull {
             IconButton(label, symbol: symbol, isOn: isOn, size: .toolbar) { isShown.toggle() }
                 .materialInk()
                 .popover(isPresented: $isShown, arrowEdge: .bottom) {
-                    WatchPanel(pull: pull, watch: current, session: session.id, isOperated: !session.stops.isEmpty, send: send)
+                    WatchPanel(pull: pull, watch: session.watch, session: session.id, isOperated: !session.stops.isEmpty, send: send)
                 }
         }
     }
 
-    /// The watch, unless it was over another pull request than the one that can be watched now.
-    private var current: WatchItem? {
-        session.watch.flatMap { $0.on || session.canWatch == nil || session.canWatch == $0.pull ? $0 : nil }
-    }
-
-    private var pull: UInt32? { current?.pull ?? session.canWatch }
-    private var isOn: Bool { current?.on ?? false }
+    private var isOn: Bool { session.watch?.on ?? false }
 
     private var label: String {
-        guard let current else { return L10n.watchButton }
-        return current.on ? L10n.watchButtonState(number: String(current.pull), state: current.state) : current.state
+        guard let watch = session.watch else { return L10n.watchButton }
+        return watch.on ? L10n.watchButtonState(number: String(watch.pull), state: watch.state) : watch.state
     }
 
     private var symbol: String {
-        switch current?.mark {
+        switch session.watch?.mark {
         case .stuck: "eye.trianglebadge.exclamationmark"
         case .none, .ended: "eye"
         case .quiet, .working, .awaitsPush, .paused: "eye.fill"

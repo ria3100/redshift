@@ -197,6 +197,7 @@ impl State {
                 _ => limit.resets_at,
             }),
             is_over: limit.is_over(now),
+            is_due: limit.is_due(now),
             refused: limit.refused.into(),
             for_watch: limit.for_watch,
             offer: limit.offer(now).map(|offer| match offer {
@@ -419,6 +420,24 @@ mod tests {
         assert_eq!(entry.queue_state(now()), QueueState::AfterReset);
         assert!(matches!(entry.limit.unwrap().stage, Stage::Booked { .. }));
         assert_eq!(state.lives["a"].activity(), Activity::Idle);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn only_what_is_booked_is_due_when_its_time_has_come() {
+        let (mut state, data) = with_sessions();
+        let now = now();
+        let (past, later) = (now - 1, now + 5000);
+        for (stage, resets_at, is_due) in [
+            (Stage::Booked { at: later }, past - 5000, false),
+            (Stage::Booked { at: past }, later, true),
+            (Stage::Reached, past - 5000, false),
+        ] {
+            at_limit(&mut state, stage);
+            let limit = &mut state.workspace.session_mut("a").unwrap().limit;
+            limit.as_mut().unwrap().resets_at = resets_at;
+            assert_eq!(state.limit_item("a").unwrap().is_due, is_due, "{stage:?}");
+        }
         std::fs::remove_dir_all(data).unwrap();
     }
 

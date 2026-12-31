@@ -18,12 +18,11 @@ struct SettingsScreen: View {
 
     var body: some View {
         let snapshot = model.snapshot
-        let allNeedSetup = snapshot.agents.allSatisfy(\.needsSetup)
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.section) {
                 FormSection(L10n.settingsAgents) {
                     ForEach(snapshot.agents, id: \.id) { agent in
-                        AgentRow(agent: agent, opens: allNeedSetup || snapshot.guides == agent.id) { rust.send($0) }
+                        AgentRow(agent: agent) { rust.send($0) }
                     }
                 }
                 FormSection(L10n.settingsNewSessions) {
@@ -65,7 +64,7 @@ struct SettingsScreen: View {
                     }
                 }
                 FormSection(L10n.settingsWatch) {
-                    ProgramRow(program: snapshot.github, opens: false, unclear: L10n.githubUnclear) { rust.send(.checkGithub) }
+                    ProgramRow(program: snapshot.github, unclear: L10n.githubUnclear) { rust.send(.checkGithub) }
                     SettingsRow(L10n.settingsAutoPush, description: L10n.settingsAutoPushDetail) {
                         Toggle(L10n.settingsAutoPush, isOn: autoPush).formSwitch()
                     }

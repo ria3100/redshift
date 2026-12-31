@@ -179,6 +179,8 @@ redshift_shape::contract! {
         is_checked: bool,
         /// What the user runs in a terminal before it can be used.
         steps: Vec<SetupStep>,
+        /// They show without being asked for.
+        shows_steps: bool,
         /// The page with that.
         page: String,
     }
@@ -206,8 +208,6 @@ redshift_shape::contract! {
         keeps_awake: bool,
         /// In shells, Option is the Meta key.
         option_is_meta: bool,
-        /// The agent whose steps are shown at once.
-        guides: Option<String>,
         /// Of new sessions.
         delegation: DelegationChoice,
         /// Those that can have workers.
@@ -382,10 +382,11 @@ redshift_shape::contract! {
         efforts: Vec<EffortItem>,
         /// `None` when there is nothing to publish from.
         publish: Option<PublishItem>,
+        /// One that ended is left out once another pull request can be watched.
         watch: Option<WatchItem>,
-        /// The open pull request that can be watched.
-        can_watch: Option<u32>,
-        /// The same, if the user was not asked about it yet.
+        /// The pull request of `watch`, or else the open one that can be watched.
+        watched_pull: Option<u32>,
+        /// The open one that can be watched, if the user was not asked about it yet.
         offers_watch: Option<u32>,
         archived: bool,
         /// Commands run there, which archiving it stops.
@@ -413,6 +414,8 @@ redshift_shape::contract! {
     struct UsageItem {
         /// The highest of those in `windows`; 1 is all of it.
         used: f64,
+        /// It is nearly used up.
+        is_high: bool,
         windows: Vec<UsageWindow>,
         /// The names of the models that share it, if not all do.
         models: Option<String>,
@@ -424,6 +427,8 @@ redshift_shape::contract! {
         span: UsageSpan,
         /// `None` if it was reset since.
         used: Option<f64>,
+        /// It is nearly used up.
+        is_high: bool,
         /// Seconds since 1970.
         resets_at: Option<f64>,
     }
@@ -435,6 +440,8 @@ redshift_shape::contract! {
         at: f64,
         /// It was reset.
         is_over: bool,
+        /// The time at which it goes on by itself has come.
+        is_due: bool,
         /// How often it was told to go on and could not.
         refused: u32,
         /// The watch goes on by itself.
@@ -631,6 +638,8 @@ redshift_shape::contract! {
         addresses: Vec<String>,
         /// The end of its output can go into the message.
         can_quote: bool,
+        /// It runs and was not told to stop yet, or did not end when it was.
+        can_stop: bool,
         can_run_again: bool,
         can_close: bool,
     }

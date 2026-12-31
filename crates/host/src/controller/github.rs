@@ -220,7 +220,7 @@ mod tests {
     use std::path::PathBuf;
 
     use redshift_core::timeline::{Item, NotAsked, Notice};
-    use redshift_core::watch::Ended;
+    use redshift_core::watch::{Ended, Watch};
 
     use super::super::testing::with_sessions;
     use super::*;
@@ -441,6 +441,32 @@ mod tests {
         let item = settings(&state);
         assert_eq!(item.state, ProgramState::SignedOut);
         assert_eq!(kinds(item.steps), [SetupKind::SignIn]);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_watch_that_ended_makes_room_for_another_pull_request() {
+        let (mut state, data) = with_changes();
+        let mut show = |watched: Option<(u32, Option<Ended>)>, is_open: bool| {
+            let watch = watched.map(|(number, ended)| {
+                let mut watch = Watch::new(number, ("github.com", "o/r"), "work", "work");
+                watch.ended = ended;
+                watch
+            });
+            state.workspace.session_mut("a").unwrap().watch = watch;
+            state.lives.get_mut("a").unwrap().publish.pull = is_open.then(|| pull(""));
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            let session = state.chat(screen).session.unwrap();
+            (session.watch.map(|watch| watch.pull), session.watched_pull)
+        };
+        let ended = Some(Ended::Closed);
+        assert_eq!(show(None, false), (None, None));
+        assert_eq!(show(None, true), (None, Some(12)));
+        assert_eq!(show(Some((12, None)), true), (Some(12), Some(12)));
+        assert_eq!(show(Some((11, None)), true), (Some(11), Some(11)));
+        assert_eq!(show(Some((12, ended)), true), (Some(12), Some(12)));
+        assert_eq!(show(Some((11, ended)), true), (None, Some(12)));
+        assert_eq!(show(Some((11, ended)), false), (Some(11), Some(11)));
         std::fs::remove_dir_all(data).unwrap();
     }
 

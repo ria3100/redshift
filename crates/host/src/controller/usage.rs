@@ -21,6 +21,8 @@ use redshift_protocol::contract::{UsageItem, UsageSpan, UsageWindow};
 pub(super) const STALE: i64 = 5 * 60;
 /// As that, after a turn and when the user looks closer.
 pub(super) const RECENT: i64 = 60;
+/// From this part on, an allowance is nearly used up.
+const HIGH: f64 = 0.9;
 
 #[derive(Default)]
 pub(super) struct Allowances {
@@ -58,19 +60,23 @@ fn item(
         .into_iter()
         .map(|window| {
             let holds = reading.holds(window, now);
+            let used = holds.then_some(window.used);
             UsageWindow {
                 span: match window.span {
                     Span::FiveHours => UsageSpan::FiveHours,
                     Span::Week => UsageSpan::Week,
                 },
-                used: holds.then_some(window.used),
+                used,
+                is_high: used.is_some_and(|used| used >= HIGH),
                 resets_at: window.resets_at.filter(|_| holds).map(seconds),
             }
         })
         .collect();
     let used = windows.iter().filter_map(|window| window.used);
+    let used = used.reduce(f64::max)?;
     Some(UsageItem {
-        used: used.reduce(f64::max)?,
+        used,
+        is_high: used >= HIGH,
         windows,
         models: pool
             .models
@@ -178,14 +184,34 @@ mod tests {
             ..Offers::default()
         };
         let at = |model, now| item(&reading, model, Some(&offers), now);
-        let used = |item: Option<UsageItem>| item.map(|item| item.used);
-        assert_eq!(used(at(Some("a"), 50)), Some(0.9));
+        let before = at(Some("a"), 50).unwrap();
+        assert_eq!((before.used, before.is_high), (0.9, true));
+        assert!(before.windows[0].is_high && !before.windows[1].is_high);
         let later = at(Some("a"), 100).unwrap();
-        assert_eq!(later.used, 0.3);
+        assert_eq!((later.used, later.is_high), (0.3, false));
         assert_eq!(later.windows[0].used, None);
+        assert!(!later.windows[0].is_high, "it was reset");
         assert_eq!(later.windows[0].resets_at, None);
         assert_eq!(at(Some("a"), 200), None);
         assert_eq!(at(Some("b"), 50), None);
         assert_eq!(at(None, 50), None);
+    }
+
+    #[test]
+    fn an_allowance_is_nearly_used_up_from_nine_tenths_on() {
+        for (used, is_high) in [(0.89, false), (0.9, true), (1.2, true)] {
+            let window = Window {
+                span: Span::Week,
+                used,
+                resets_at: None,
+            };
+            let pool = Pool {
+                models: None,
+                windows: vec![window],
+            };
+            let usage = Usage { pools: vec![pool] };
+            let item = item(&Reading { usage, at: 10 }, None, None, 50).unwrap();
+            assert_eq!((item.is_high, item.windows[0].is_high), (is_high, is_high));
+        }
     }
 }

@@ -42,12 +42,10 @@ extension ProgramItem {
 /// A program with its state, and the commands that make it usable.
 struct ProgramRow: View {
     let program: ProgramItem
-    /// The commands show without being asked for.
-    let opens: Bool
     /// What is said if it is not known whether it can be used.
     let unclear: String
     let check: () -> Void
-    /// What the user chose, in place of `opens`.
+    /// What the user chose, in place of `showsSteps`.
     @State private var isOpen: Bool?
 
     var body: some View {
@@ -85,7 +83,7 @@ struct ProgramRow: View {
                 }
                 .padding(.leading, textInset)
             } else if !program.steps.isEmpty {
-                DisclosureGroup(isExpanded: Binding(get: { isOpen ?? opens }, set: { isOpen = $0 })) {
+                DisclosureGroup(isExpanded: Binding(get: { isOpen ?? program.showsSteps }, set: { isOpen = $0 })) {
                     SetupGuide(steps: program.steps, name: program.name, page: program.page)
                         .padding(.top, Spacing.standard)
                 } label: {
@@ -98,7 +96,7 @@ struct ProgramRow: View {
         .padding(.vertical, Spacing.medium)
         .padding(.horizontal, Spacing.formInset)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onChange(of: opens) { isOpen = nil }
+        .onChange(of: program.showsSteps) { isOpen = nil }
     }
 
     private var textInset: CGFloat { Sizing.icon + Spacing.standard }
@@ -166,12 +164,10 @@ private struct CommandLine: View {
 /// An agent as a program that is or is not ready.
 struct AgentRow: View {
     let agent: ProgramItem
-    /// The commands show without being asked for.
-    let opens: Bool
     let send: (Action) -> Void
 
     var body: some View {
-        ProgramRow(program: agent, opens: opens, unclear: L10n.agentSetupUnclear) { send(.checkAgent(agent: agent.id)) }
+        ProgramRow(program: agent, unclear: L10n.agentSetupUnclear) { send(.checkAgent(agent: agent.id)) }
     }
 }
 
@@ -181,10 +177,8 @@ struct AgentGuide: View {
     let send: (Action) -> Void
 
     var body: some View {
-        // With one that can be used there is nothing to do.
-        let allNeedSetup = agents.allSatisfy(\.needsSetup)
         FormSection(L10n.settingsAgents) {
-            ForEach(agents, id: \.id) { AgentRow(agent: $0, opens: allNeedSetup, send: send) }
+            ForEach(agents, id: \.id) { AgentRow(agent: $0, send: send) }
         }
         .frame(maxWidth: guideWidth)
     }

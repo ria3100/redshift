@@ -156,6 +156,11 @@ impl Course {
         self.phase != Phase::Over
     }
 
+    /// Telling it to stop makes a difference.
+    pub fn can_stop(&self) -> bool {
+        !matches!(self.phase, Phase::Stops | Phase::Over)
+    }
+
     /// What came of it, as soon as that is known.
     pub fn outcome(&self) -> Option<Outcome> {
         let is_over = self.phase == Phase::Over;

@@ -97,7 +97,7 @@ impl Agents {
         known.is_some_and(|known| known.awaited.is_some())
     }
 
-    fn needs_setup(&self, agent: &AgentId) -> bool {
+    pub(crate) fn needs_setup(&self, agent: &AgentId) -> bool {
         self.found(agent).is_some_and(Found::needs_setup)
     }
 
@@ -372,7 +372,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::super::{STATE, perform, shown};
     use super::*;
-    use redshift_protocol::contract::AgentMode;
+    use redshift_protocol::contract::{AgentMode, ProgramItem};
     use redshift_protocol::message::{Answer, ToScreen};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -648,5 +648,36 @@ mod tests {
             assert_eq!(agents.len(), AgentId::KNOWN.len());
             assert!(agents.iter().all(|agent| agent.mode == expected));
         }
+    }
+
+    #[test]
+    fn steps_show_if_no_agent_can_be_used_or_the_user_asked_for_them() {
+        let (mut state, data) = with_sessions();
+        let [first, second] = AgentId::KNOWN;
+        let mut show = |missing: &[&AgentId], guides: Option<&AgentId>| {
+            for id in [&first, &second] {
+                let there = Found::There(Health {
+                    version: None,
+                    standing: Standing::Usable,
+                });
+                let is_missing = missing.contains(&id);
+                let found = if is_missing { Found::Missing } else { there };
+                state.agents.known.entry(id.clone()).or_default().found = Some(found);
+            }
+            state.screens.get_mut(AT).unwrap().guides = guides.cloned();
+            let screen = state.screens.get(AT).unwrap();
+            let shows = |agents: Vec<ProgramItem>| -> Vec<bool> {
+                agents.iter().map(|agent| agent.shows_steps).collect()
+            };
+            let settings = shows(state.settings(screen).agents);
+            (settings, shows(state.chat(screen).agents))
+        };
+        let (none, all) = (vec![false, false], vec![true, true]);
+        assert_eq!(show(&[], None), (none.clone(), none.clone()));
+        assert_eq!(show(&[&second], None), (none.clone(), none.clone()));
+        assert_eq!(show(&[&first, &second], None), (all.clone(), all));
+        let asked = show(&[&second], Some(&second));
+        assert_eq!(asked, (vec![false, true], none));
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

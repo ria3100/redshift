@@ -8,8 +8,6 @@ import SwiftUI
 private let ringSize: CGFloat = 10
 private let ringWidth: CGFloat = 2
 private let barHeight: CGFloat = 4
-/// From this part on, the allowance is nearly used up.
-private let highUse = 0.9
 
 /// How much of the agent's allowance is used: the highest value, and all of them when pressed. It
 /// needs nothing from the place it is in.
@@ -26,7 +24,7 @@ struct UsageButton: View {
             if isShown { read() }
         } label: {
             HStack(spacing: Spacing.small) {
-                UsageRing(used: usage.used)
+                UsageRing(used: usage.used, isHigh: usage.isHigh)
                 Text(verbatim: percent(usage.used)).monospacedDigit()
             }
             .fixedSize()
@@ -48,6 +46,7 @@ struct UsageButton: View {
 
 private struct UsageRing: View {
     let used: Double
+    let isHigh: Bool
 
     var body: some View {
         Circle()
@@ -55,7 +54,7 @@ private struct UsageRing: View {
             .overlay {
                 Circle()
                     .trim(from: 0, to: min(used, 1))
-                    .stroke(color(of: used), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                    .stroke(color(isHigh: isHigh), style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
             .frame(width: ringSize, height: ringSize)
@@ -101,7 +100,7 @@ private struct UsageRow: View {
                 .overlay {
                     GeometryReader { area in
                         Capsule()
-                            .fill(color(of: window.used ?? 0))
+                            .fill(color(isHigh: window.isHigh))
                             .frame(width: area.size.width * min(window.used ?? 0, 1))
                     }
                 }
@@ -135,6 +134,6 @@ private func percent(_ part: Double) -> String {
     part.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .down))
 }
 
-private func color(of used: Double) -> Color {
-    used >= highUse ? ColorRole.warning : ColorRole.secondaryText
+private func color(isHigh: Bool) -> Color {
+    isHigh ? ColorRole.warning : ColorRole.secondaryText
 }

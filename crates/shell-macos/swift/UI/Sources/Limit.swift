@@ -33,7 +33,7 @@ struct LimitNote: View {
         switch limit.state {
         case .reached: return limit.isOver ? L10n.limitReachedOver : L10n.limitReached(time: time)
         case .booked:
-            if limit.at <= Date.now.timeIntervalSince1970 { return L10n.limitBookedNow }
+            if limit.isDue { return L10n.limitBookedNow }
             return limit.refused > 0 ? L10n.limitBookedAgain(count: Int(limit.refused), time: time) : L10n.limitBooked(time: time)
         case .asks: return limit.isOver ? L10n.limitAsksOver : L10n.limitAsks(time: time)
         case .gaveUp: return L10n.limitGaveUp(count: Int(limit.refused))

@@ -727,6 +727,7 @@ impl State {
                 Vec::new()
             },
             can_quote: outcome == Some(Outcome::Failed) && !entry.is_cleanup,
+            can_stop: course.can_stop(),
             can_run_again: !entry.is_cleanup && self.cannot_run(&entry.session).is_none(),
             can_close: self.can_close(entry),
         }
@@ -992,6 +993,31 @@ mod tests {
         assert!(asked().is_some(), "the user is told");
         end("sleep 60");
         assert_eq!(tabs(), ["sleep 60"]);
+    }
+
+    #[test]
+    fn a_command_can_be_stopped_until_it_was() {
+        let _app = App::new(&["sleep 60"]);
+        start("sleep 60");
+        let id = id("sleep 60");
+        let run = || runs().next().unwrap();
+        let stop = || {
+            let (session, run) = ("a".into(), id.clone());
+            perform(AT, Action::StopRun { session, run });
+        };
+        assert!(run().can_stop);
+        stop();
+        assert!(!run().can_stop);
+        on(|state| {
+            let run = state.operations.run(&id).unwrap();
+            run.state().course.gave_up();
+        });
+        assert!(run().can_stop, "it did not end");
+        end("sleep 60");
+        let ended = run();
+        assert!(!ended.can_stop);
+        stop();
+        assert_eq!(run(), ended);
     }
 
     #[test]
