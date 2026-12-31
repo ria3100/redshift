@@ -95,8 +95,8 @@ redshift_shape::contract! {
         /// What the agent asks the user, while it waits.
         question: Option<String>,
         branch: Option<String>,
-        /// Seconds since 1970.
-        updated_at: f64,
+        /// When it was archived, or else when something happened there last, in seconds since 1970.
+        changed_at: f64,
         /// Seconds since 1970.
         snoozed_until: Option<f64>,
         /// `None` for the usual one, which goes without saying.

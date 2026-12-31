@@ -904,6 +904,19 @@ mod tests {
     }
 
     #[test]
+    fn an_archived_session_tells_when_it_was_archived() {
+        let mut app = App::new();
+        for (session, updated, archived) in [("b", 9, 20), ("c", 10, 30)] {
+            let session = app.state.workspace.session_mut(session).unwrap();
+            session.updated_at = updated;
+            session.archive(archived);
+        }
+        let project = app.state.sidebar(app.screen(ONE)).projects.remove(0);
+        let times = project.archived.iter().map(|it| (&*it.id, it.changed_at));
+        assert_eq!(times.collect::<Vec<_>>(), [("c", 30.0), ("b", 20.0)]);
+    }
+
+    #[test]
     fn an_errand_stays_as_long_as_a_screen_shows_it() {
         let mut app = App::new();
         for id in ["e1", "e2"] {

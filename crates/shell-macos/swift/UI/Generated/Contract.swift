@@ -126,7 +126,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var waitingFor: String?
     public var question: String?
     public var branch: String?
-    public var updatedAt: Double
+    public var changedAt: Double
     public var snoozedUntil: Double?
     public var agent: String?
     public var bot: BotItem?
@@ -139,7 +139,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var hasFolder: Bool
     public var canReveal: Bool
 
-    public init(id: String, title: String, status: SessionStatus, meaning: StateMeaning?, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
+    public init(id: String, title: String, status: SessionStatus, meaning: StateMeaning?, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, changedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
         self.id = id
         self.title = title
         self.status = status
@@ -149,7 +149,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.waitingFor = waitingFor
         self.question = question
         self.branch = branch
-        self.updatedAt = updatedAt
+        self.changedAt = changedAt
         self.snoozedUntil = snoozedUntil
         self.agent = agent
         self.bot = bot

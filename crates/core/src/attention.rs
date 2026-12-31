@@ -117,6 +117,13 @@ impl Session {
         self.settle();
     }
 
+    /// When it was archived, or else when something happened there last.
+    pub fn changed_at(&self) -> i64 {
+        self.archived_at
+            .filter(|_| self.archived)
+            .unwrap_or(self.updated_at)
+    }
+
     pub fn unarchive(&mut self) {
         self.unarchived |= self.archived;
         self.archived = false;
@@ -185,7 +192,8 @@ impl Session {
     }
 }
 
-/// The sessions of a project as they are listed, each list in the order of all.
+/// The sessions of a project as they are listed. The active ones keep the places they were given when
+/// they began; of the others, the last that changed comes first.
 #[derive(Debug, Default)]
 pub struct Listed<'a> {
     pub active: Vec<&'a Session>,
@@ -224,6 +232,9 @@ impl Workspace {
                 &mut listed.active
             };
             list.push(session);
+        }
+        for list in [&mut listed.inactive, &mut listed.archived] {
+            list.sort_by_key(|session| Reverse(session.changed_at()));
         }
         listed
     }
@@ -638,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn sessions_are_inactive_after_a_day_in_their_order() {
+    fn sessions_are_inactive_after_a_day_the_latest_first() {
         let mut workspace = workspace(&["c", "b", "a"]);
         workspace.session_mut("b").unwrap().updated_at = 5;
         let at = |now| listed(&workspace, now, Activity::Idle, true);
@@ -646,11 +657,62 @@ mod tests {
         assert_eq!(at(DAY - 1), [vec!["c", "b", "a"], none.to_vec()]);
         assert_eq!(at(DAY), [vec!["c", "b"], vec!["a"]]);
         assert_eq!(at(DAY + 4), [vec!["b"], vec!["c", "a"]]);
-        assert_eq!(at(DAY + 5), [none.to_vec(), vec!["c", "b", "a"]]);
+        assert_eq!(at(DAY + 5), [none.to_vec(), vec!["b", "c", "a"]]);
         workspace.session_mut("b").unwrap().archive(0);
         let project = &workspace.projects[0];
         let all = workspace.listed(project, None, 2 * DAY, |_| Activity::Idle, |_| true);
         assert_eq!((all.inactive.len(), all.archived.len()), (2, 1));
+    }
+
+    #[test]
+    fn only_what_is_put_away_goes_by_its_time() {
+        let mut workspace = workspace(&["d", "c", "b", "a", "z", "y", "x"]);
+        for (id, at) in [("d", 1), ("c", 3), ("b", 3), ("a", 4)] {
+            workspace.session_mut(id).unwrap().updated_at = at;
+        }
+        for (id, updated, archived) in [("z", 9, 10), ("y", 1, 12), ("x", 5, 11)] {
+            let session = workspace.session_mut(id).unwrap();
+            session.updated_at = updated;
+            session.archive(archived);
+        }
+        let project = &mut workspace.projects[0];
+        (project.inactive_expanded, project.archive_expanded) = (true, true);
+        let lists = |workspace: &Workspace, now, works: &[&str]| {
+            let activity = |id: &str| {
+                if works.contains(&id) {
+                    Activity::Working
+                } else {
+                    Activity::Idle
+                }
+            };
+            let all = workspace.listed(&workspace.projects[0], None, now, activity, |_| true);
+            let lists = [all.active, all.inactive, all.archived]
+                .map(|list| list.iter().map(|it| &*it.id).collect::<Vec<_>>().join(" "));
+            let shown = lists.join(" ");
+            let shown: Vec<_> = shown.split_whitespace().collect();
+            for (index, id) in shown.iter().enumerate() {
+                let next = shown[(index + 1) % shown.len()];
+                let beside = |from, forward| {
+                    let found = workspace.beside(Some(from), forward, now, activity, |_| true);
+                    found.unwrap().id.clone()
+                };
+                assert_eq!(beside(id, true), next, "as it looks");
+                assert_eq!(beside(next, false), *id);
+            }
+            lists
+        };
+        assert_eq!(lists(&workspace, 20, &[]), ["d c b a", "", "y x z"]);
+        let later = 2 * DAY;
+        assert_eq!(lists(&workspace, later, &[]), ["", "a c b d", "y x z"]);
+        assert_eq!(
+            lists(&workspace, later, &["d", "b"]),
+            ["d b", "a c", "y x z"],
+            "what goes on keeps its place"
+        );
+        workspace.session_mut("b").unwrap().updated_at = later;
+        assert_eq!(lists(&workspace, later, &["d"]), ["d b", "a c", "y x z"]);
+        workspace.session_mut("x").unwrap().bring_back();
+        assert_eq!(lists(&workspace, later, &["x"]), ["b x", "a c d", "y z"]);
     }
 
     #[test]

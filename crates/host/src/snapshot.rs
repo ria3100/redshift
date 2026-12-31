@@ -130,7 +130,7 @@ pub(crate) fn sidebar(
             waiting_for: live.and_then(|live| asks_to_do(live, workspace.folder_of(session))),
             question: live.and_then(asked_in),
             branch: branch_of(workspace, session, branches),
-            updated_at: seconds(session.updated_at),
+            changed_at: seconds(session.changed_at()),
             snoozed_until: session.snoozed_until.map(seconds),
             agent: (session.agent != AgentId::ClaudeCode).then(|| agent_name(&session.agent)),
             bot: bot_of(workspace, bots, session),

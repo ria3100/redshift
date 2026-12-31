@@ -86,9 +86,11 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:
   those whose age is a day or more and where nothing goes on, waits, is new or is unsent (`Workspace::listed`). The
   selected session is never hidden: while the list is closed it stands in its usual place, while it is open in the list.
-  The number is what the list has or would show. The project's own number counts them too.
+  The number is what the list has or would show. The project's own number counts them too. The one where something
+  happened last comes first, while the sessions above keep their places.
 - **Archived** is a folded list at the end of a project, there only if it has sessions. The selected session is not hidden
-  here either: while the list is closed it stands in its usual place.
+  here either: while the list is closed it stands in its usual place. The last one archived comes first, and the time in a
+  row is when it was archived.
 - Both lists have the same header (`FoldHeader`), start closed and stay as the user leaves them. VoiceOver says how many
   sessions there are and whether the list is expanded.
 - **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen

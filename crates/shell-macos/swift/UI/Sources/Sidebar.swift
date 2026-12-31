@@ -561,7 +561,7 @@ private struct SessionRow: View {
                             if let until = session.snoozedUntil {
                                 Text(shortTime(until))
                             } else {
-                                Text(age(since: session.updatedAt, now: context.date))
+                                Text(age(since: session.changedAt, now: context.date))
                             }
                         }
                         .fixedSize()
