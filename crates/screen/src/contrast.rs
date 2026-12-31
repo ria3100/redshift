@@ -27,7 +27,7 @@ const MOST_KEPT: usize = 4096;
 type Linear = [f32; 3];
 
 /// Colors are alpha, red, green and blue.
-pub(crate) struct Contrast {
+pub struct Contrast {
     /// What the background of the terminal looks like.
     surface: u32,
     least: f32,
@@ -36,7 +36,7 @@ pub(crate) struct Contrast {
 }
 
 impl Contrast {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             surface: 0,
             least: 1.0,
@@ -46,7 +46,7 @@ impl Contrast {
     }
 
     /// `is_own` is one that a program chose for the whole terminal, which hides the glass.
-    pub(crate) fn set_background(&mut self, background: u32, is_own: bool) {
+    pub fn set_background(&mut self, background: u32, is_own: bool) {
         let is_light = luminance(linear(background)) > MIDDLE;
         let surface = if is_own || is_light {
             background
@@ -62,12 +62,12 @@ impl Contrast {
     }
 
     /// Whether to go for more, from the next [`Self::set_background`] on. Returns whether that is new.
-    pub(crate) fn set_strong(&mut self, is_strong: bool) -> bool {
+    pub fn set_strong(&mut self, is_strong: bool) -> bool {
         std::mem::replace(&mut self.is_strong, is_strong) != is_strong
     }
 
     /// The color for text of the color `text` on `behind`, which is 0 for the terminal's own.
-    pub(crate) fn readable(&mut self, text: u32, behind: u32, is_faint: bool) -> u32 {
+    pub fn readable(&mut self, text: u32, behind: u32, is_faint: bool) -> u32 {
         let key = (text, behind, is_faint);
         if let Some(color) = self.kept.get(&key) {
             return *color;
@@ -101,7 +101,7 @@ impl Contrast {
 }
 
 /// Shapes, which are to look like one with a background or a line beside them.
-pub(crate) fn is_shape(text: &str) -> bool {
+pub fn is_shape(text: &str) -> bool {
     let shapes = [
         '\u{2500}'..='\u{259f}',
         '\u{e0b0}'..='\u{e0d7}',
@@ -112,7 +112,7 @@ pub(crate) fn is_shape(text: &str) -> bool {
 }
 
 /// Symbols that a program and its user have agreed on, such as those of Nerd Fonts.
-pub(crate) fn is_symbol(text: &str) -> bool {
+pub fn is_symbol(text: &str) -> bool {
     let is_private = |char| matches!(char, '\u{e000}'..='\u{f8ff}' | '\u{f0000}'..='\u{10ffff}');
     text.chars().next().is_some_and(is_private) && !is_shape(text)
 }

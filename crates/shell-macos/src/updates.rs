@@ -20,7 +20,7 @@ use redshift_protocol::message::{Choice, Wish, Work};
 
 use crate::app;
 use crate::cocoa::{choose, confirm, menu_item};
-use crate::quitting::{Answer, question, stays};
+use redshift_screen::quitting::{Answer, question, stays};
 
 /// `SPUUserUpdateChoice`. Of an update that is ready it says that it is dropped, and may be offered
 /// again.

@@ -320,7 +320,11 @@ mod tests {
             .map(|(id, _)| id)
             .collect();
         let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut stack = vec![own.join("../host/src"), own.join("../shell-macos/src")];
+        let mut stack = vec![
+            own.join("../host/src"),
+            own.join("../screen/src"),
+            own.join("../shell-macos/src"),
+        ];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir)
                 .expect("readable source directory")

@@ -60,7 +60,8 @@ may_rely_on() {
     protocol) echo "core os shape vt" ;;
     host) echo "agent core git i18n os protocol vt" ;;
     host-only) echo "host" ;;
-    shell-macos) echo "core host i18n os protocol vt" ;;
+    screen) echo "core i18n os protocol vt" ;;
+    shell-macos) echo "core host i18n os protocol screen vt" ;;
     *) return 1 ;;
     esac
 }
@@ -116,9 +117,14 @@ boundaries() {
         found=1
     fi
     # Rules that a screen needs too: which texts are the same, and which addresses can be opened.
-    if in_code 'redshift_core' crates/shell-macos/src |
+    if in_code 'redshift_core' crates/screen/src crates/shell-macos/src |
         sed -E 's/redshift_core::(address|fold)([^a-z_]|$)//g' | grep redshift_core; then
-        echo "error: these are not among the parts of crates/core that the app may use" >&2
+        echo "error: these are not among the parts of crates/core that a screen may use" >&2
+        found=1
+    fi
+    if in_code '(Instant|SystemTime)::now|redshift_os::|redshift_protocol::(marks|reach)|Link(<|::)|thread_local!|std::(fs|process|thread)' \
+        crates/screen/src | grep -v '^crates/screen/src/\(lib\|wire\)\.rs:'; then
+        echo "error: these do something or read the clock; in crates/screen only wire.rs may" >&2
         found=1
     fi
     if in_code 'UnixListener' crates/protocol/src | grep .; then

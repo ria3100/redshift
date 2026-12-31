@@ -15,7 +15,7 @@ use redshift_vt::{
 const MOST_LINES: f32 = 100.0;
 
 #[derive(Default)]
-pub(crate) struct Pointer {
+pub struct Pointer {
     /// Buttons that the program knows are held.
     held: Vec<MouseButton>,
     /// Who the wheel is for until the fingers are lifted and it has come to rest.
@@ -26,18 +26,18 @@ pub(crate) struct Pointer {
 
 /// How the wheel was turned.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Turn {
+pub struct Turn {
     /// It is not the same movement as before.
-    pub(crate) is_new: bool,
+    pub is_new: bool,
     /// Up, if it is above 0.
-    pub(crate) lines: f32,
-    pub(crate) modifiers: Modifiers,
-    pub(crate) at: (f32, f32),
+    pub lines: f32,
+    pub modifiers: Modifiers,
+    pub at: (f32, f32),
 }
 
 impl Pointer {
     /// What the program is to be told, if it is for it.
-    pub(crate) fn go(&mut self, terminal: &Terminal, event: MouseEvent) -> Option<Input> {
+    pub fn go(&mut self, terminal: &Terminal, event: MouseEvent) -> Option<Input> {
         let gives = || terminal.gives_mouse(event.modifiers);
         let is_told = match (event.action, event.button) {
             (MouseAction::Press, Some(button)) => {
@@ -61,7 +61,7 @@ impl Pointer {
     }
 
     /// What the program is to be told. `None` if the view is to scroll.
-    pub(crate) fn turn(&mut self, terminal: &Terminal, turn: Turn) -> Option<Vec<Input>> {
+    pub fn turn(&mut self, terminal: &Terminal, turn: Turn) -> Option<Vec<Input>> {
         let now = terminal.wheel(turn.modifiers);
         if turn.is_new || self.wheel.is_none() {
             self.wheel = Some(now);
@@ -106,7 +106,7 @@ impl Pointer {
     }
 
     /// The program does not hear of the end of anything.
-    pub(crate) fn forget(&mut self) {
+    pub fn forget(&mut self) {
         *self = Self::default();
     }
 }

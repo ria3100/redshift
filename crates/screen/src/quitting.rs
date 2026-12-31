@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How the app comes to quit: what follows from what the user, macOS and the host say. Doing it is
-//! up to `app.rs`.
+//! up to the app.
 
 use redshift_i18n::tr;
 use redshift_protocol::contract::Departure;
@@ -26,7 +26,7 @@ enum Stage {
 }
 
 #[derive(Default)]
-pub(crate) struct Quitting {
+pub struct Quitting {
     stage: Stage,
     /// What the app does once the work is done. The host waits for that.
     wish: Option<Wish>,
@@ -40,7 +40,7 @@ pub(crate) struct Quitting {
 
 /// What comes next when the app was asked to quit.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Reply {
+pub enum Reply {
     /// It quits.
     Quit,
     /// It quits once the host has answered.
@@ -58,7 +58,7 @@ pub(crate) enum Reply {
 
 /// What the user says to the question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Answer {
+pub enum Answer {
     WhenDone,
     Now,
     Cancel,
@@ -66,7 +66,7 @@ pub(crate) enum Answer {
 
 /// What follows from the end of the work.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Done {
+pub enum Done {
     /// The user changed their mind, or is about to.
     Nothing,
     /// The user is in a dialog. The host is told, and if that `is_new`, the app looks from now on
@@ -79,7 +79,7 @@ pub(crate) enum Done {
 
 /// Whether the user still is in a dialog that the host was told of.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Use {
+pub enum Use {
     Goes,
     /// The host waits anew.
     Ended(Wish),
@@ -89,7 +89,7 @@ pub(crate) enum Use {
 
 /// What a host is told that lets the app in. One that is new does not know of it.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Greeting {
+pub enum Greeting {
     End,
     Part,
     Go(Option<Wish>),
@@ -97,27 +97,27 @@ pub(crate) enum Greeting {
 
 impl Quitting {
     /// No dialog of the host may open.
-    pub(crate) fn has_begun(&self) -> bool {
+    pub fn has_begun(&self) -> bool {
         self.stage != Stage::No
     }
 
     /// The user quits, and the host is to end.
-    pub(crate) fn is_ending(&self) -> bool {
+    pub fn is_ending(&self) -> bool {
         self.stage == Stage::Ends
     }
 
-    pub(crate) fn is_parting(&self) -> bool {
+    pub fn is_parting(&self) -> bool {
         self.stage == Stage::Parts
     }
 
     /// The app quits, whatever becomes of the host.
-    pub(crate) fn is_leaving(&self) -> bool {
+    pub fn is_leaving(&self) -> bool {
         matches!(self.stage, Stage::Stops | Stage::Leaves)
     }
 
     /// macOS asks the app to quit. `parts` is whether the host goes on without it, else
     /// `work` would be cut off.
-    pub(crate) fn asked(&mut self, parts: bool, work: &Work) -> Reply {
+    pub fn asked(&mut self, parts: bool, work: &Work) -> Reply {
         let agreed = self.agreed.take();
         let (stage, step) = match self.stage {
             Stage::Ends | Stage::Parts => return Reply::Wait,
@@ -138,7 +138,7 @@ impl Quitting {
         step
     }
 
-    pub(crate) fn answered(&mut self, answer: Answer) -> Reply {
+    pub fn answered(&mut self, answer: Answer) -> Reply {
         match self.stage {
             // The host was stopped meanwhile.
             Stage::Stops | Stage::Leaves => return Reply::Quit,
@@ -162,30 +162,30 @@ impl Quitting {
 
     /// Whether changes that cannot be saved are lost if the user no longer waits for the work.
     /// `parts` is as in [`Self::asked`].
-    pub(crate) fn would_lose(&self, parts: bool, work: &Work) -> bool {
+    pub fn would_lose(&self, parts: bool, work: &Work) -> bool {
         work.is_unsaved && (!parts || self.is_to_update())
     }
 
     /// It waits for the work to update then.
-    pub(crate) fn is_to_update(&self) -> bool {
+    pub fn is_to_update(&self) -> bool {
         let wish = self.wish.as_ref();
         wish.is_some_and(|wish| wish.purpose == Departure::Update)
     }
 
-    pub(crate) fn wish_for(&mut self, wish: Wish) {
+    pub fn wish_for(&mut self, wish: Wish) {
         self.wish = Some(wish);
     }
 
-    pub(crate) fn forget_wish(&mut self) {
+    pub fn forget_wish(&mut self) {
         self.wish = None;
     }
 
-    pub(crate) fn set_agreed(&mut self, agreed: Option<Departure>) {
+    pub fn set_agreed(&mut self, agreed: Option<Departure>) {
         self.agreed = agreed;
     }
 
     /// The host says that the work is done. `is_busy` is whether the user is in a dialog or a menu.
-    pub(crate) fn work_is_done(&mut self, is_busy: bool) -> Done {
+    pub fn work_is_done(&mut self, is_busy: bool) -> Done {
         match self.wish.clone() {
             Some(_) if self.stage == Stage::No && is_busy => Done::InUse {
                 is_new: !std::mem::replace(&mut self.is_in_use, true),
@@ -199,7 +199,7 @@ impl Quitting {
     }
 
     /// Whether the user, who was in a dialog as the work was done, still is.
-    pub(crate) fn look_at_use(&mut self, is_busy: bool) -> Use {
+    pub fn look_at_use(&mut self, is_busy: bool) -> Use {
         let Some(wish) = self.wish.clone() else {
             self.is_in_use = false;
             return Use::Moot;
@@ -212,14 +212,14 @@ impl Quitting {
     }
 
     /// Goes on with what was wished for. The user is not asked again.
-    pub(crate) fn go(&mut self) -> Option<Departure> {
+    pub fn go(&mut self) -> Option<Departure> {
         self.agreed = self.wish.take().map(|wish| wish.purpose);
         self.agreed.clone()
     }
 
     /// The user stopped the host from elsewhere. Returns whether the app did not know yet that it
     /// quits.
-    pub(crate) fn host_stopped(&mut self) -> bool {
+    pub fn host_stopped(&mut self) -> bool {
         let is_new = !self.is_ending() && !self.is_leaving();
         if is_new {
             self.stage = Stage::Stops;
@@ -227,11 +227,11 @@ impl Quitting {
         is_new
     }
 
-    pub(crate) fn leave(&mut self) {
+    pub fn leave(&mut self) {
         self.stage = Stage::Leaves;
     }
 
-    pub(crate) fn welcomed(&self) -> Greeting {
+    pub fn welcomed(&self) -> Greeting {
         match self.stage {
             Stage::Ends => Greeting::End,
             Stage::Parts => Greeting::Part,
@@ -265,7 +265,7 @@ fn lines(work: &Work, purpose: &Departure) -> Vec<String> {
 
 /// What the user can choose from while work goes on. The app's own words are for waiting and for
 /// not waiting.
-pub(crate) fn choices(when_done: String, now: String) -> [Choice; 3] {
+pub fn choices(when_done: String, now: String) -> [Choice; 3] {
     [
         Choice::Safe(when_done),
         Choice::Cancel(tr!("dialog-cancel")),
@@ -274,7 +274,7 @@ pub(crate) fn choices(when_done: String, now: String) -> [Choice; 3] {
 }
 
 /// What the position in [`choices`] stands for.
-pub(crate) fn chosen(position: usize) -> Answer {
+pub fn chosen(position: usize) -> Answer {
     match position {
         0 => Answer::WhenDone,
         2 => Answer::Now,
@@ -283,7 +283,7 @@ pub(crate) fn chosen(position: usize) -> Answer {
 }
 
 /// What goes on, and what becomes of it if `purpose` does not wait for it.
-pub(crate) fn question(work: &Work, purpose: &Departure) -> String {
+pub fn question(work: &Work, purpose: &Departure) -> String {
     let mut parts = lines(work, purpose);
     if !work.shells.is_empty() {
         parts.push(tr!("dialog-quit-shells-message"));
@@ -301,7 +301,7 @@ pub(crate) fn question(work: &Work, purpose: &Departure) -> String {
 }
 
 /// The commands that do not end by themselves, if there are any.
-pub(crate) fn stays(work: &Work, purpose: &Departure) -> Option<String> {
+pub fn stays(work: &Work, purpose: &Departure) -> Option<String> {
     let names = work.stays.join(", ");
     (!names.is_empty()).then(|| match purpose {
         Departure::Quit => tr!("dialog-quit-stays", names = names),

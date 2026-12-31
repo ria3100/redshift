@@ -14,8 +14,8 @@ use redshift_protocol::message::{
     Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
 };
 use redshift_vt::{
-    Change, Cursor, Error, KeyAction, MouseAction, MouseButton, MouseEvent, Place, Rgb, RowId,
-    Span, Style, Terminal, Unit, View,
+    Change, Cursor, Error, Key, KeyAction, KeyEvent, Modifiers, MouseAction, MouseButton,
+    MouseEvent, OptionKey, Place, Rgb, RowId, Span, Style, Terminal, Unit, View,
 };
 
 use crate::contrast::{Contrast, is_shape, is_symbol};
@@ -33,62 +33,62 @@ const LINES: u16 = 0b111_1100_0000;
 /// line with this ID was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
-pub(crate) struct Row {
-    pub(crate) id: RowId,
+pub struct Row {
+    pub id: RowId,
     /// 0 is the first that is seen.
-    pub(crate) y: i32,
+    pub y: i32,
     /// Where its cells are among all.
-    pub(crate) first: u32,
-    pub(crate) count: u32,
+    pub first: u32,
+    pub count: u32,
     /// The cells that are selected, from the first to before the end.
-    pub(crate) selected: [u16; 2],
-    pub(crate) is_new: bool,
+    pub selected: [u16; 2],
+    pub is_new: bool,
 }
 
 /// One that shows something. Colors are alpha, red, green and blue, and 0 if there is none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
-pub(crate) struct Cell {
+pub struct Cell {
     /// Where its text is among all, in UTF-8.
-    pub(crate) text: u32,
-    pub(crate) length: u32,
-    pub(crate) foreground: u32,
-    pub(crate) background: u32,
+    pub text: u32,
+    pub length: u32,
+    pub foreground: u32,
+    pub background: u32,
     /// Of the lines at the text.
-    pub(crate) underline: u32,
-    pub(crate) x: u16,
+    pub underline: u32,
+    pub x: u16,
     /// [`Style::bits`].
-    pub(crate) style: u16,
-    pub(crate) is_wide: bool,
+    pub style: u16,
+    pub is_wide: bool,
     /// A symbol that can reach into the next cell, which shows nothing.
-    pub(crate) has_room: bool,
+    pub has_room: bool,
 }
 
 /// A page that something in the terminal leads to.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Page {
-    pub(crate) address: String,
-    pub(crate) spans: Vec<Span>,
+pub struct Page {
+    pub address: String,
+    pub spans: Vec<Span>,
 }
 
 /// What is to be drawn.
 #[derive(Debug, Default)]
-pub(crate) struct Frame {
-    pub(crate) rows: Vec<Row>,
-    pub(crate) cells: Vec<Cell>,
-    pub(crate) text: String,
-    pub(crate) cursor: Option<Cursor>,
+pub struct Frame {
+    pub rows: Vec<Row>,
+    pub cells: Vec<Cell>,
+    pub text: String,
+    pub cursor: Option<Cursor>,
     /// Of what is under a block cursor.
-    pub(crate) cursor_text: u32,
+    pub cursor_text: u32,
     /// If a program chose one.
-    pub(crate) background: u32,
+    pub background: u32,
     /// No line is as one that was there before.
-    pub(crate) is_all_new: bool,
+    pub is_all_new: bool,
 }
 
 /// What came of [`Replica::go_on`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Next {
+pub enum Next {
     /// Nothing changed.
     Same,
     /// [`Replica::frame`] is another.
@@ -107,7 +107,7 @@ enum Answer {
     Shown,
 }
 
-pub(crate) struct Replica {
+pub struct Replica {
     terminal: Option<Terminal>,
     view: View,
     /// All there is came with the last [`Display::Whole`].
@@ -132,7 +132,7 @@ pub(crate) struct Replica {
 
 /// Why something that the user typed or pasted here did not arrive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Miss {
+pub enum Miss {
     Dropped(Loss),
     NotConnected,
 }
@@ -179,7 +179,7 @@ fn is_typed(input: &Input) -> bool {
 
 impl Replica {
     /// It watches from the start.
-    pub(crate) fn new() -> Result<Self, Error> {
+    pub fn new() -> Result<Self, Error> {
         let mut replica = Self {
             terminal: None,
             view: View::new()?,
@@ -202,12 +202,12 @@ impl Replica {
     }
 
     /// What the host is to be told, in this order.
-    pub(crate) fn said(&mut self) -> Vec<ToShell> {
+    pub fn said(&mut self) -> Vec<ToShell> {
         std::mem::take(&mut self.said)
     }
 
     /// Begins anew: something was lost, or the host is another one.
-    pub(crate) fn watch(&mut self) {
+    pub fn watch(&mut self) {
         self.coming.clear();
         self.answer = Answer::Awaited;
         self.said.push(ToShell::Watch);
@@ -215,7 +215,7 @@ impl Replica {
     }
 
     /// Nothing changes before [`Self::go_on`].
-    pub(crate) fn hear(&mut self, what: FromShell) {
+    pub fn hear(&mut self, what: FromShell) {
         match what {
             FromShell::Fitted { number, is_done } => {
                 self.said.extend(self.asks.answered(number, is_done));
@@ -234,7 +234,7 @@ impl Replica {
     }
 
     /// How this window would show it.
-    pub(crate) fn set_fit(&mut self, fit: Fit) {
+    pub fn set_fit(&mut self, fit: Fit) {
         if self.asks.wanted.as_ref() == Some(&fit) {
             return;
         }
@@ -249,22 +249,22 @@ impl Replica {
     }
 
     /// Whether the user wants more contrast than usual.
-    pub(crate) fn set_strong_contrast(&mut self, is_strong: bool) {
+    pub fn set_strong_contrast(&mut self, is_strong: bool) {
         self.is_all_new |= self.contrast.set_strong(is_strong);
     }
 
     /// The window has nothing of the lines that it drew any more: each comes with its cells again.
-    pub(crate) fn draw_anew(&mut self) {
+    pub fn draw_anew(&mut self) {
         self.is_all_new = true;
     }
 
     /// The user goes on in this window, which decides from now on.
-    pub(crate) fn focus(&mut self) {
+    pub fn focus(&mut self) {
         self.said.extend(self.asks.take_over());
     }
 
     /// The user does something for the program in this window.
-    pub(crate) fn enter(&mut self, input: Input) {
+    pub fn enter(&mut self, input: Input) {
         if is_typed(&input) {
             if !self.entered.awaits_taken {
                 self.entered.miss = None;
@@ -281,14 +281,14 @@ impl Replica {
     }
 
     /// The same without a host that takes it. It is not kept: later it could do something else.
-    pub(crate) fn miss(&mut self, input: &Input) {
+    pub fn miss(&mut self, input: &Input) {
         if is_typed(input) {
             self.entered.missed(Miss::NotConnected);
         }
     }
 
     /// What it takes to enter `text`, if it is not too much.
-    pub(crate) fn text(&mut self, text: String, is_pasted: bool) -> Option<Input> {
+    pub fn text(&mut self, text: String, is_pasted: bool) -> Option<Input> {
         let text = Typed(text);
         if !text.fits() {
             self.entered.missed(Miss::Dropped(Loss::TooLong));
@@ -303,7 +303,7 @@ impl Replica {
     }
 
     /// The connection is. Nobody knows whether what the host has not settled arrived.
-    pub(crate) fn lost(&mut self) {
+    pub fn lost(&mut self) {
         self.entered.question = None;
         self.entered.awaits_taken = false;
         if !self.entered.texts.is_empty() {
@@ -314,33 +314,33 @@ impl Replica {
 
     /// What the user is to be asked: whether to paste the text with this number, which has so many
     /// lines.
-    pub(crate) fn question(&mut self) -> Option<(u64, usize)> {
+    pub fn question(&mut self) -> Option<(u64, usize)> {
         self.entered.question.take()
     }
 
-    pub(crate) fn awaits_answer(&self, number: u64) -> bool {
+    pub fn awaits_answer(&self, number: u64) -> bool {
         self.entered.texts.contains(&number)
     }
 
     /// Why the last that the user had for the program did not arrive.
-    pub(crate) fn missed(&self) -> Option<Miss> {
+    pub fn missed(&self) -> Option<Miss> {
         self.entered.miss
     }
 
     /// The user has read that.
-    pub(crate) fn forget_miss(&mut self) {
+    pub fn forget_miss(&mut self) {
         self.entered.miss = None;
     }
 
-    pub(crate) fn terminal(&self) -> Option<&Terminal> {
+    pub fn terminal(&self) -> Option<&Terminal> {
         self.terminal.as_ref()
     }
 
-    pub(crate) fn is_full_screen(&self) -> bool {
+    pub fn is_full_screen(&self) -> bool {
         self.terminal.as_ref().is_some_and(Terminal::is_full_screen)
     }
 
-    pub(crate) fn place(&self) -> Place {
+    pub fn place(&self) -> Place {
         self.terminal.as_ref().map_or(
             Place {
                 total: 0,
@@ -351,27 +351,27 @@ impl Replica {
         )
     }
 
-    pub(crate) fn grid(&self) -> (u16, u16) {
+    pub fn grid(&self) -> (u16, u16) {
         let size = self.terminal.as_ref().map(Terminal::size);
         size.map_or((0, 0), |size| (size.columns, size.rows))
     }
 
     /// Has the line `first` of all be the first that is seen.
-    pub(crate) fn scroll_to(&mut self, first: u64) {
+    pub fn scroll_to(&mut self, first: u64) {
         if let Some(terminal) = &mut self.terminal {
             terminal.scroll_to(first);
         }
         self.see_to_history();
     }
 
-    pub(crate) fn scroll_to_end(&mut self) {
+    pub fn scroll_to_end(&mut self) {
         if let Some(terminal) = &mut self.terminal {
             terminal.scroll_to_end();
         }
     }
 
     /// The mouse does what is not for the program. `unit` is that of a press.
-    pub(crate) fn select(&mut self, event: MouseEvent, unit: Unit) {
+    pub fn select(&mut self, event: MouseEvent, unit: Unit) {
         let Some(terminal) = &mut self.terminal else {
             return;
         };
@@ -397,7 +397,7 @@ impl Replica {
     }
 
     /// The page that is at a place, where it really leads.
-    pub(crate) fn page_at(&self, at: (f32, f32)) -> Option<Page> {
+    pub fn page_at(&self, at: (f32, f32)) -> Option<Page> {
         let line = report("read", self.terminal.as_ref()?.line_at(at)).flatten()?;
         if let Some((address, spans)) = line.link() {
             return is_page(address).then(|| Page {
@@ -413,17 +413,17 @@ impl Replica {
         })
     }
 
-    pub(crate) fn select_all(&mut self) {
+    pub fn select_all(&mut self) {
         if let Some(terminal) = &mut self.terminal {
             report("select in", terminal.select_all());
         }
     }
 
-    pub(crate) fn has_selection(&self) -> bool {
+    pub fn has_selection(&self) -> bool {
         (self.terminal.as_ref()).is_some_and(|terminal| terminal.selected_lines() > 0)
     }
 
-    pub(crate) fn selected_text(&self) -> Option<String> {
+    pub fn selected_text(&self) -> Option<String> {
         let text = self.terminal.as_ref()?.selected_text();
         report("read", text).flatten()
     }
@@ -436,12 +436,12 @@ impl Replica {
     }
 
     /// As it was after the last [`Next::Draw`].
-    pub(crate) fn frame(&self) -> &Frame {
+    pub fn frame(&self) -> &Frame {
         &self.frame
     }
 
     /// Takes in what came, once the window is to show something new.
-    pub(crate) fn go_on(&mut self, now: Instant) -> Next {
+    pub fn go_on(&mut self, now: Instant) -> Next {
         self.take_in();
         self.see_to_history();
         let Some(terminal) = &mut self.terminal else {
@@ -711,7 +711,7 @@ fn flat(
     })
 }
 
-pub(crate) fn argb(Rgb([red, green, blue]): Rgb) -> u32 {
+pub fn argb(Rgb([red, green, blue]): Rgb) -> u32 {
     u32::from_be_bytes([0xff, red, green, blue])
 }
 
@@ -787,12 +787,26 @@ impl Asks {
     }
 }
 
+/// Stops a program, as Control-C does.
+pub fn interrupt() -> Input {
+    Input::Key(KeyEvent {
+        key: Key::C,
+        action: KeyAction::Press,
+        modifiers: Modifiers {
+            control: true,
+            ..Modifiers::default()
+        },
+        text: "c".into(),
+        alone: Some('c'),
+        option: OptionKey::Types,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use redshift_vt::{CellSize, Size, screen_length};
 
     use super::*;
-    use crate::keys::interrupt;
 
     const MOST_AHEAD: usize = 256 * 1024;
 

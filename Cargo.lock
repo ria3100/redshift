@@ -435,6 +435,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "redshift-screen"
+version = "0.1.0"
+dependencies = [
+ "redshift-core",
+ "redshift-i18n",
+ "redshift-protocol",
+ "redshift-vt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "redshift-shape"
 version = "0.1.0"
 dependencies = [
@@ -457,6 +469,7 @@ dependencies = [
  "redshift-i18n",
  "redshift-os",
  "redshift-protocol",
+ "redshift-screen",
  "redshift-vt",
  "serde",
  "serde_json",

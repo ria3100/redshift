@@ -22,10 +22,10 @@ use redshift_vt::{
 
 use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
-use crate::pointer::{Pointer, Turn};
-use crate::replica::{Cell, Miss, Next, Replica, Row, argb};
 use crate::swift_ui::{guarded, passed, shell_changed, shell_takes_keyboard};
 use crate::{app, cocoa, keys, link};
+use redshift_screen::pointer::{Pointer, Turn};
+use redshift_screen::replica::{Cell, Miss, Next, Replica, Row, argb};
 
 /// What keys go to.
 type Keyboard = Option<Retained<NSResponder>>;
@@ -558,7 +558,7 @@ pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_
             if shown.is_composing {
                 KeyDone::Discard
             } else {
-                KeyDone::typed(shown.enter(keys::interrupt()))
+                KeyDone::typed(shown.enter(redshift_screen::replica::interrupt()))
             }
         });
         done.unwrap_or(KeyDone::Nothing)

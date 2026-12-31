@@ -34,11 +34,13 @@ use redshift_protocol::message::{
 };
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
-use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, Use, choices, chosen, question};
 use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
 use crate::{drafts, front, guard, link, views};
+use redshift_screen::quitting::{
+    Answer, Done, Greeting, Quitting, Reply, Use, choices, chosen, question,
+};
 
 /// Seconds that the host has to end its work. It may have to put files back that it was changing.
 const END_PATIENCE: f64 = 60.0;
@@ -88,7 +90,7 @@ thread_local! {
     static SETTINGS: OnceCell<Retained<NSWindow>> = const { OnceCell::new() };
     static MENUS: RefCell<Menus> = RefCell::default();
     /// The approval that the items of the open menu answer.
-    static MENU_TARGET: RefCell<Option<guard::Target>> = const { RefCell::new(None) };
+    static MENU_TARGET: RefCell<Option<redshift_screen::guard::Target>> = const { RefCell::new(None) };
     /// Until the window is open.
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
@@ -1164,7 +1166,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             heard,
             goes_on,
         } => {
-            let came = drafts::Came {
+            let came = redshift_screen::drafts::Came {
                 writing,
                 revision,
                 goes_on,

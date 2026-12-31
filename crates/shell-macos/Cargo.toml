@@ -15,6 +15,7 @@ redshift-core.workspace = true
 redshift-host.workspace = true
 redshift-i18n.workspace = true
 redshift-protocol.workspace = true
+redshift-screen.workspace = true
 redshift-os.workspace = true
 redshift-vt.workspace = true
 serde.workspace = true

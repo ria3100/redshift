@@ -11,7 +11,7 @@ use redshift_vt::{
     Unit,
 };
 
-use crate::pointer::Turn;
+use redshift_screen::pointer::Turn;
 
 /// Of the buttons that are neither left nor right.
 const MIDDLE_NUMBER: isize = 2;
@@ -199,21 +199,6 @@ pub(crate) fn meaning(event: KeyEvent, is_full_screen: bool) -> Meaning {
         }
     }
     Meaning::Enter(Input::Key(event))
-}
-
-/// Stops a program, as Control-C does.
-pub(crate) fn interrupt() -> Input {
-    Input::Key(KeyEvent {
-        key: Key::C,
-        action: KeyAction::Press,
-        modifiers: Modifiers {
-            control: true,
-            ..Modifiers::default()
-        },
-        text: "c".into(),
-        alone: Some('c'),
-        option: OptionKey::Types,
-    })
 }
 
 /// By the virtual key code that macOS has for it (`kVK_…`).

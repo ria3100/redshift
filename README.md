@@ -71,6 +71,7 @@ In the modes that ask before commands and edits, both need your permission. Rule
 | `crates/os` | What the crates without a screen need of macOS: processes, private files, the login shell, images |
 | `crates/host` | What Redshift does: its state, the running agents and commands, and the UI strings |
 | `crates/host-only` | The host as a program without the app, which shows that it needs no screen |
+| `crates/screen` | What a screen decides by itself, whatever draws it |
 | `crates/shell-macos` | The app: windows, dialogs, and the SwiftUI screens in `swift/` |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Data is in `~/Library/Application Support/redshift`, worktrees are in `~/.redshift/worktrees`, your own bots and the memory of all bots in `~/.redshift/bots`.

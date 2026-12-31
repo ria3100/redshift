@@ -6,7 +6,6 @@
 
 mod app;
 mod cocoa;
-mod contrast;
 mod debug;
 mod drafts;
 mod front;
@@ -15,9 +14,6 @@ mod keys;
 mod link;
 mod menu;
 mod notify;
-mod pointer;
-mod quitting;
-mod replica;
 mod shells;
 mod swift_ui;
 mod updates;
