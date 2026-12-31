@@ -63,11 +63,12 @@ host_alone() {
 
 run format "${format[@]}"
 run licenses scripts/licenses.sh --check
+run symbols scripts/symbols.sh --check
 run host-alone host_alone
 # Clippy has a target folder of its own, so the two do not wait for each other.
 run tests cargo test -q --workspace &
 run clippy env CARGO_TARGET_DIR=target/clippy cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings &
-finish format licenses host-alone tests clippy
+finish format licenses symbols host-alone tests clippy
 
 if $bundle && ((${#failed[@]} == 0)); then
     run bundle scripts/bundle.sh

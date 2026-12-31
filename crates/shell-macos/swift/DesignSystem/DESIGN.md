@@ -56,7 +56,7 @@ Corners inside a rounded container are concentric with it: rows use `ConcentricR
 | `lead` | 14 | introductory text under a display title |
 | `display` | 30 | the title of a page that greets (the tour's first and last pages) |
 
-The system font only; monospaced only for code (`codeText()`). Set text apart by color first (text, secondary, tertiary), then weight, then size; at most three sizes on one screen. Text that can be cut off truncates (titles at the end, addresses in the middle) and shows the whole text in a tooltip.
+The system font only; monospaced only for code (`codeText()`). `Symbols.ttf` is only for what programs show in a terminal: its logos are trademarks of others, and are never used in Redshift's own screens, icon or promotion. Set text apart by color first (text, secondary, tertiary), then weight, then size; at most three sizes on one screen. Text that can be cut off truncates (titles at the end, addresses in the middle) and shows the whole text in a tooltip.
 
 ### Sizing (`Sizing`)
 

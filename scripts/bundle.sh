@@ -157,8 +157,11 @@ if [[ "$(cat "$icon_out/hash" 2>/dev/null)" != "$icon_hash" ]]; then
 fi
 cp "$icon_out/Assets.car" "$icon_out/AppIcon.icns" "$contents/Resources/"
 
-# The app's menu opens the licenses.
-cp LICENSE licenses/ThirdPartyLicenses.html licenses/RustStandardLibrary.html "$contents/Resources/"
+# Not registered with macOS: only the terminal takes it, by its file (`ShellLook.swift`).
+cp crates/shell-macos/Symbols.ttf "$contents/Resources/"
+
+# The app's menu opens the licenses. The font names its own.
+cp LICENSE licenses/ThirdPartyLicenses.html licenses/RustStandardLibrary.html licenses/Symbols.txt "$contents/Resources/"
 
 # Signed as a release is (scripts/release.sh), but ad hoc. A debugger may attach to a debug build.
 entitlements="$root/target/$profile/Redshift.entitlements"

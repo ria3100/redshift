@@ -1,0 +1,4 @@
+cff686a49565b6565c55bfdcd881e8b3c5a4231f6a0dfc5ae0213be3b739bc9f  crates/shell-macos/Symbols.ttf
+24a61b9ef478b248e2428b90597f0ef967bb5d6324697a657afc532c3ba23e5d  scripts/symbols/make.py
+0431350a3d8ddf1ac1cc9f1c8297edc31baf7119ac82f39bd9122fe8bcbf8a5e  scripts/symbols/left-out.txt
+8569446490e7ae5a1c812e4cafa569b61f414dbf09d9e3025a0a4e5683045f4f  scripts/symbols/stand-ins.txt

@@ -1,0 +1,212 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# Symbols of Nerd Fonts 3.5.1 (SymbolsNerdFontMono-Regular.ttf) that are never in the font of the app.
+# Each line: a code point or a range, in hexadecimal, then the names.
+
+# Pomicons 1.001, https://github.com/gabrielelana/pomicons
+# SIL OFL 1.1 with a reserved name: may only be distributed under that license, "in part or in whole".
+E000-E00A  clean_code pomodoro_done pomodoro_estimated pomodoro_ticking pomodoro_squashed short_pause long_pause away pair_programming internal_interruption external_interruption
+
+# Weather Icons 2.0.10, https://github.com/erikflowers/weather-icons
+# SIL OFL 1.1, as above; its copyright notice was never filled in.
+E300-E3E3  day_cloudy_gusts day_cloudy_windy day_cloudy day_fog day_hail day_lightning day_rain_mix day_rain_wind day_rain day_showers day_snow day_sprinkle day_sunny_overcast day_sunny day_storm_showers day_thunderstorm cloudy_gusts cloudy_windy cloudy fog hail lightning rain_mix rain_wind rain showers snow sprinkle storm_showers thunderstorm windy night_alt_cloudy_gusts night_alt_cloudy_windy night_alt_hail night_alt_lightning night_alt_rain_mix night_alt_rain_wind night_alt_rain night_alt_showers night_alt_snow night_alt_sprinkle night_alt_storm_showers night_alt_thunderstorm night_clear night_cloudy_gusts night_cloudy_windy night_cloudy night_hail night_lightning night_rain_mix night_rain_wind night_rain night_showers night_snow night_sprinkle night_storm_showers night_thunderstorm celsius cloud_down cloud_refresh cloud_up cloud degrees direction_down_left direction_down fahrenheit horizon_alt horizon direction_left aliens night_fog refresh_alt refresh direction_right raindrops strong_wind sunrise sunset thermometer_exterior thermometer_internal thermometer tornado direction_up_right direction_up wind_west wind_south_west wind_south_east wind_south wind_north_west wind_north_east wind_north wind_east smoke dust snow_wind day_snow_wind night_snow_wind night_alt_snow_wind day_sleet_storm night_sleet_storm night_alt_sleet_storm day_snow_thunderstorm night_snow_thunderstorm night_alt_snow_thunderstorm solar_eclipse lunar_eclipse meteor hot hurricane smog alien snowflake_cold stars raindrop barometer humidity na flood day_cloudy_high night_alt_cloudy_high night_cloudy_high night_alt_partly_cloudy sandstorm night_partly_cloudy umbrella day_windy night_alt_cloudy direction_up_left direction_down_right time_12 time_1 time_2 time_3 time_4 time_5 time_6 time_7 time_8 time_9 time_10 time_11 moon_new moon_waxing_crescent_1 moon_waxing_crescent_2 moon_waxing_crescent_3 moon_waxing_crescent_4 moon_waxing_crescent_5 moon_waxing_crescent_6 moon_first_quarter moon_waxing_gibbous_1 moon_waxing_gibbous_2 moon_waxing_gibbous_3 moon_waxing_gibbous_4 moon_waxing_gibbous_5 moon_waxing_gibbous_6 moon_full moon_waning_gibbous_1 moon_waning_gibbous_2 moon_waning_gibbous_3 moon_waning_gibbous_4 moon_waning_gibbous_5 moon_waning_gibbous_6 moon_third_quarter moon_waning_crescent_1 moon_waning_crescent_2 moon_waning_crescent_3 moon_waning_crescent_4 moon_waning_crescent_5 moon_waning_crescent_6 wind_direction day_sleet night_sleet night_alt_sleet sleet day_haze wind_beaufort_0 wind_beaufort_1 wind_beaufort_2 wind_beaufort_3 wind_beaufort_4 wind_beaufort_5 wind_beaufort_6 wind_beaufort_7 wind_beaufort_8 wind_beaufort_9 wind_beaufort_10 wind_beaufort_11 wind_beaufort_12 day_light_wind tsunami earthquake fire volcano moonrise moonset train small_craft_advisory gale_warning storm_warning hurricane_warning moon_alt_waxing_crescent_1 moon_alt_waxing_crescent_2 moon_alt_waxing_crescent_3 moon_alt_waxing_crescent_4 moon_alt_waxing_crescent_5 moon_alt_waxing_crescent_6 moon_alt_first_quarter moon_alt_waxing_gibbous_1 moon_alt_waxing_gibbous_2 moon_alt_waxing_gibbous_3 moon_alt_waxing_gibbous_4 moon_alt_waxing_gibbous_5 moon_alt_waxing_gibbous_6 moon_alt_full moon_alt_waning_gibbous_1 moon_alt_waning_gibbous_2 moon_alt_waning_gibbous_3 moon_alt_waning_gibbous_4 moon_alt_waning_gibbous_5 moon_alt_waning_gibbous_6 moon_alt_third_quarter moon_alt_waning_crescent_1 moon_alt_waning_crescent_2 moon_alt_waning_crescent_3 moon_alt_waning_crescent_4 moon_alt_waning_crescent_5 moon_alt_waning_crescent_6 moon_alt_new
+
+# Heavy angle brackets and progress indicators, from src/glyphs/extraglyphs.sfd of Nerd Fonts
+# The file names Hack and Bitstream Vera as its origin; the terms of the latter ask for more than MIT.
+276C-2771  heavy angle brackets
+EE00-EE0B  progress_empty_left progress_empty_mid progress_empty_right progress_full_left progress_full_mid progress_full_right progress_spinner_1 progress_spinner_2 progress_spinner_3 progress_spinner_4 progress_spinner_5 progress_spinner_6
+
+# Material Design Icons, tagged "Brand / Logo", https://github.com/Templarian/MaterialDesign-SVG (meta.json)
+# Its makers say that only these are not under Apache 2.0, and to keep away from them:
+# https://github.com/Templarian/MaterialDesign/issues/5777 and /6602
+F0032  android
+F0034-F003A  android-studio apple apple-finder apple-ios apple-icloud apple-safari font-awesome
+F00A4  microsoft-bing
+F00A8-F00A9  bitbucket black-mesa
+F00AB  blender-software
+F00D4  box
+F0175  codepen
+F01C7  deviantart
+F01D2  disqus
+F01E3-F01E4  dropbox drupal
+F01E9  microsoft-edge
+F0204  evernote
+F020C  facebook
+F020E  facebook-messenger
+F0239  firefox
+F024E  folder-google-drive
+F02A2  git
+F02A4  github
+F02AB-F02B3  gmail gnome google google-cardboard google-chrome google-circles google-circles-communities google-circles-extended google-circles-group
+F02B6-F02B8  google-drive google-earth google-glass
+F02BB-F02BD  microsoft-teams google-play google-plus
+F02BF-F02C0  google-translate google-classroom
+F02C9  google-hangouts
+F02FE  instagram
+F0300  microsoft-internet-explorer
+F0303-F0304  jira jsfiddle
+F0314  kodi
+F031B-F0320  language-csharp language-css3 language-html5 language-javascript language-php language-python
+F033B  linkedin
+F033D  linux
+F0346  lumx
+F0354  language-markdown
+F0357  material-ui
+F0359  stackpath
+F0372-F0373  microsoft minecraft
+F0396  nfc
+F0399  nodejs
+F03C5-F03C6  odnoklassniki microsoft-office
+F03CA  microsoft-onedrive
+F03CD-F03CE  openid opera
+F03DB  pandora
+F0407  pinterest
+F0414  sony-playstation
+F0421  polymer
+F0446  lastpass
+F0448  youtube-tv
+F044D  reddit
+F04AF-F04B1  skype skype-business slack
+F04B6  snapchat
+F04C0  soundcloud
+F04C7  spotify
+F04CC  stack-overflow
+F04D3  steam
+F0500  teamviewer
+F0532  trello
+F0543-F0544  twitch twitter
+F0548-F0549  ubuntu umbraco
+F0577  vimeo
+F057C  vlc
+F05A3  whatsapp
+F05AB-F05AC  nintendo-wii wikipedia
+F05B3-F05B4  microsoft-windows wordpress
+F05B9  microsoft-xbox
+F05C3  youtube
+F05F5  google-maps
+F0605  qqchat
+F060B  stack-exchange
+F0610-F0611  microsoft-visual-studio wechat
+F0629  meteor
+F0671-F0673  language-c language-cpp language-xaml
+F06AF  unity
+F06B2-F06B4  angular dolby emby
+F06BA  plex
+F06BF  angularjs
+F06C6  bootstrap
+F06DC  google-keep
+F06E5-F06E6  language-swift language-typescript
+F06F7  npm
+F0708  react
+F0721  svg
+F072B  webpack
+F072D  nintendo-wiiu
+F0744-F0747  humble-bundle kickstarter netflix microsoft-onenote
+F07CC-F07CD  google-analytics google-assistant
+F07D0  home-assistant
+F07D3-F07D4  language-go language-r
+F07DD  facebook-gaming
+F07E1  nintendo-switch
+F07EC  sass
+F07FF  xmpp
+F0804-F0805  atlassian microsoft-azure
+F0813  bitcoin
+F0829  hulu
+F0844-F0845  vuejs xamarin
+F0847-F0848  youtube-studio youtube-gaming
+F0868  docker
+F086A  ethereum
+F0877  graphql
+F087D  jquery
+F0880-F0882  nativescript onepassword patreon
+F088E  salesforce
+F08B1  language-lua
+F08C7  arch
+F08DA-F08DB  debian fedora
+F08E0  freebsd
+F08E8  gentoo
+F08ED  linux-mint
+F08F1  midi
+F0958-F0959  cordova cryengine
+F0967  firebase
+F096C  google-fit
+F0986  material-design
+F0988  microsoft-dynamics-365
+F0999  qi
+F09B1  unreal
+F09F6  google-lens
+F0A09  pokemon-go
+F0A1E  microsoft-visual-studio-code
+F0A21  microsoft-windows-classic
+F0A25  babel
+F0A41  dlna
+F0A61  litecoin
+F0AAE  dot-net
+F0ACF-F0AD1  language-ruby-on-rails laravel mastodon
+F0ADF  sina-weibo
+F0AE6  symfony
+F0AEA-F0AEB  z-wave zend
+F0B30-F0B31  ember facebook-workplace
+F0B37  language-java
+F0B43  origin
+F0B4F  yahoo
+F0B5B  artstation
+F0BA0-F0BA1  gitlab gog
+F0BAA  mapbox
+F0BAE  open-source-initiative
+F0BC0  rollupjs
+F0BDA  ubisoft
+F0BDE  waze
+F0C7A  eslint
+F0C87  google-ads
+F0C92  language-haskell
+F0D22  microsoft-outlook
+F0D2D  language-ruby
+F0D40-F0D41  youtube-subscription zigbee
+F0D6B  creative-commons
+F0D6E  dev-to
+F0D7B  goodreads
+F0DD5  jabber
+F0DF1  pi-hole
+F0E0F  aws
+F0E43  gatsby
+F0E6D  vuetify
+F0ED0  unicode
+F0F5B  language-markdown-outline
+F0FD5  microsoft-azure-devops
+F100F  apache-kafka
+F1024  electron-framework
+F1062  terraform
+F109A  ansible
+F10FE  kubernetes
+F1105-F1106  nix nuxt
+F111A-F111B  centos redhat
+F11F6  google-cloud
+F1219-F121A  language-kotlin language-fortran
+F1237  digital-ocean
+F1248  webrtc
+F12E7-F12E9  bulma iobroker oci
+F1316  semantic-web
+F131D  simple-icons
+F138E-F1392  microsoft-access microsoft-excel microsoft-powerpoint microsoft-sharepoint microsoft-word
+F13FF  tailwind
+F160A  manjaro
+F1617  language-rust
+
+# Material Design Icons without that tag, but named after a company and (but for one) deprecated like those.
+F02B9  google-nearby
+F05BA-F05BB  microsoft-xbox-controller microsoft-xbox-controller-off
+F074B-F0750  microsoft-xbox-controller-battery-alert microsoft-xbox-controller-battery-empty microsoft-xbox-controller-battery-full microsoft-xbox-controller-battery-low microsoft-xbox-controller-battery-medium microsoft-xbox-controller-battery-unknown
+F09F7  google-spreadsheet
+F0A22  microsoft-xbox-controller-battery-charging
+F0C88  google-street-view
+F0D29  quora
+F0E6F-F0E70  microsoft-xbox-controller-menu microsoft-xbox-controller-view
+F0EB9  google-podcast
+F1048  google-my-business
+F1362  google-downasaur
+
+# Separators, which the app draws itself so that they fill the cell.
+E0B0-E0B7  separators

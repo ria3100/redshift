@@ -37,30 +37,55 @@
             unzip -q "$src" 'ghostty-vt.xcframework/macos-arm64_x86_64/*'
             mv ghostty-vt.xcframework/macos-arm64_x86_64 "$out"
           '';
+      # What the symbols of the terminal are made from (scripts/symbols.sh). For another version, renew
+      # scripts/symbols and licenses/Symbols.txt too.
+      symbolsNerdFont =
+        let
+          version = "3.5.1";
+        in
+        pkgs.runCommandLocal "SymbolsNerdFontMono-${version}.ttf"
+          {
+            src = pkgs.fetchurl {
+              url = "https://github.com/ryanoasis/nerd-fonts/releases/download/v${version}/NerdFontsSymbolsOnly.zip";
+              sha256 = "fdca3682534f6f65e1ccb2345b0362ccf67d9b8eca7c8025330946e93e2473bc";
+            };
+            nativeBuildInputs = [ pkgs.unzip ];
+          }
+          ''
+            unzip -p "$src" SymbolsNerdFontMono-Regular.ttf >"$out"
+          '';
     in
     {
-      devShells.${system}.default = pkgs.mkShell {
-        packages = [
-          rustToolchain
-          # TypeScript tooling for the embedded scripts (crates/shell-macos/js); packages come from pnpm.
-          pkgs.nodejs_24
-          pkgs.pnpm
-          # Generates the Rust part of the third-party licenses (scripts/licenses.sh).
-          pkgs.cargo-about
-        ];
+      devShells.${system} = {
+        # Only for scripts/symbols.sh: a build takes the font from the repository.
+        symbols = pkgs.mkShellNoCC {
+          packages = [ (pkgs.python3.withPackages (packages: [ packages.fonttools ])) ];
+          SYMBOLS_NERD_FONT = symbolsNerdFont;
+        };
 
-        # The SDK and minimum version go in buildInputs; in packages they clash with the stdenv default SDK.
-        buildInputs = [
-          pkgs.apple-sdk_26
-          (pkgs.darwinMinVersionHook "26.0")
-        ];
+        default = pkgs.mkShell {
+          packages = [
+            rustToolchain
+            # TypeScript tooling for the embedded scripts (crates/shell-macos/js); packages come from pnpm.
+            pkgs.nodejs_24
+            pkgs.pnpm
+            # Generates the Rust part of the third-party licenses (scripts/licenses.sh).
+            pkgs.cargo-about
+          ];
 
-        LIBGHOSTTY_VT = libghosttyVt;
+          # The SDK and minimum version go in buildInputs; in packages they clash with the stdenv default SDK.
+          buildInputs = [
+            pkgs.apple-sdk_26
+            (pkgs.darwinMinVersionHook "26.0")
+          ];
 
-        shellHook = ''
-          # Prefer this project's toolchain over rustup's (~/.cargo/bin).
-          export PATH="${rustToolchain}/bin:$PATH"
-        '';
+          LIBGHOSTTY_VT = libghosttyVt;
+
+          shellHook = ''
+            # Prefer this project's toolchain over rustup's (~/.cargo/bin).
+            export PATH="${rustToolchain}/bin:$PATH"
+          '';
+        };
       };
 
       formatter.${system} = pkgs.nixfmt-rfc-style;

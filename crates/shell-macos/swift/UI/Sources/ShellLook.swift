@@ -13,6 +13,13 @@ private let lineWidth: CGFloat = 1
 private let mostKept = 8192
 /// The separators of prompts that are drawn as shapes.
 private let firstSeparators: ClosedRange<UInt32> = 0xE0B0...0xE0B7
+/// Those that fill a cell with a glyph of `symbols`.
+private let otherSeparators: ClosedRange<UInt32> = 0xE0B8...0xE0D7
+
+/// Symbols and logos for the numbers of Nerd Fonts, which mean nothing to the fonts of macOS
+/// (`scripts/symbols.sh`). Each lies in a square as high as the font.
+private let symbols: CTFontDescriptor? = Bundle.main.url(forResource: "Symbols", withExtension: "ttf")
+    .flatMap { CTFontManagerCreateFontDescriptorsFromURL($0 as CFURL) as? [CTFontDescriptor] }?.first
 
 /// The fonts of a terminal, and what they need to stay in its cells.
 final class ShellFont {
@@ -21,10 +28,11 @@ final class ShellFont {
     let baseline: CGFloat
     /// Regular, bold, italic, and both.
     private let fonts: [CTFont]
+    private let symbolFont: CTFont?
     private var kept: [Key: Glyph] = [:]
     /// Of ASCII, for each of `fonts`; 0 if the font does not have it.
     private let plain: [[CGGlyph]]
-    private let separators: [CGPath]
+    private let separators: [UInt32: CGPath]
 
     private struct Key: Hashable {
         let text: String
@@ -42,6 +50,8 @@ final class ShellFont {
         let shape: Shape
         /// From the left of its cell.
         let x: CGFloat
+        /// From the top of its cell to its baseline.
+        let baseline: CGFloat
         /// Smaller than 1 if it would not fit.
         let scale: CGFloat
     }
@@ -51,6 +61,7 @@ final class ShellFont {
         let bold = NSFont.monospacedSystemFont(ofSize: size, weight: .bold)
         let italic = { (font: NSFont) in NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
         fonts = [regular, bold, italic(regular), italic(bold)].map { $0 as CTFont }
+        symbolFont = symbols.map { CTFontCreateWithFontDescriptor($0, size, nil) }
         plain = fonts.map { font in
             var glyphs = [CGGlyph](repeating: 0, count: 128)
             CTFontGetGlyphsForCharacters(font, (0..<128).map(UniChar.init), &glyphs, 128)
@@ -67,12 +78,16 @@ final class ShellFont {
         let height = onPixels(ascent + descent + lineGap)
         cell = CGSize(width: (advance.width * scale).rounded() / scale, height: height)
         baseline = onPixels(ascent + (height - ascent - descent) / 2)
-        separators = firstSeparators.map { [cell] in separator($0, in: cell) }
+        var separators = Dictionary(uniqueKeysWithValues: firstSeparators.map { [cell] in ($0, separator($0, in: cell)) })
+        if let symbolFont {
+            for scalar in otherSeparators { separators[scalar] = filling(cell, with: scalar, of: symbolFont) }
+        }
+        self.separators = separators
     }
 
     /// From the top left of its cell.
     func separatorPath(_ scalar: UInt32) -> CGPath? {
-        firstSeparators.contains(scalar) ? separators[Int(scalar - firstSeparators.lowerBound)] : nil
+        separators[scalar]
     }
 
     /// Its advance is that of a cell.
@@ -95,6 +110,11 @@ final class ShellFont {
         let isOne = text.unicodeScalars.count == 1
         var glyphs = [CGGlyph](repeating: 0, count: units.count)
         var font = own
+        if isOne, let symbolFont, text.unicodeScalars.first?.properties.generalCategory == .privateUse,
+            CTFontGetGlyphsForCharacters(symbolFont, &units, &glyphs, units.count)
+        {
+            return symbol(glyphs[0], of: symbolFont, in: width)
+        }
         if !CTFontGetGlyphsForCharacters(font, &units, &glyphs, units.count) {
             // Programs mean the character, unless they ask for the picture.
             let isText = isOne && text.unicodeScalars.allSatisfy { !$0.properties.isEmojiPresentation }
@@ -114,10 +134,19 @@ final class ShellFont {
         return place(.line(attributed), length, in: width)
     }
 
+    /// In the middle of its cell, also from top to bottom.
+    private func symbol(_ glyph: CGGlyph, of font: CTFont, in width: CGFloat) -> Glyph {
+        let (ascent, descent) = (CTFontGetAscent(font), CTFontGetDescent(font))
+        let square = ascent + descent
+        let scale = min(width / square, 1)
+        let top = (cell.height - square * scale) / 2
+        return Glyph(shape: .glyph(font, glyph), x: (width - square * scale) / 2, baseline: top + ascent * scale, scale: scale)
+    }
+
     private func place(_ shape: Glyph.Shape, _ length: CGFloat, in width: CGFloat) -> Glyph {
         // What is a little wider than it should be does not touch its neighbor yet.
         let scale = length > width * 1.05 ? width / length : 1
-        return Glyph(shape: shape, x: (width - length * scale) / 2, scale: scale)
+        return Glyph(shape: shape, x: (width - length * scale) / 2, baseline: baseline, scale: scale)
     }
 }
 
@@ -197,7 +226,7 @@ struct ShellRowLook {
                 continue
             }
             let glyph = font.glyph(text, style: style, isWide: cell.is_wide)
-            let at = CGPoint(x: x + glyph.x, y: font.baseline)
+            let at = CGPoint(x: x + glyph.x, y: glyph.baseline)
             switch glyph.shape {
             case .glyph(let used, let id) where glyph.scale == 1:
                 add(id, used, at: CGPoint(x: at.x, y: -at.y), cell.foreground)
@@ -310,6 +339,17 @@ struct ShellRowLook {
         default: context.fill(line(below))
         }
     }
+}
+
+/// The glyph that `font` has for `scalar`, with its square as wide and high as `cell`.
+private func filling(_ cell: CGSize, with scalar: UInt32, of font: CTFont) -> CGPath? {
+    var unit = UniChar(scalar)
+    var glyph = CGGlyph()
+    guard CTFontGetGlyphsForCharacters(font, &unit, &glyph, 1) else { return nil }
+    let (ascent, descent) = (CTFontGetAscent(font), CTFontGetDescent(font))
+    let square = ascent + descent
+    var place = CGAffineTransform(scaleX: cell.width / square, y: -cell.height / square).translatedBy(x: 0, y: -ascent)
+    return CTFontCreatePathForGlyph(font, glyph, &place)
 }
 
 extension CGColor {

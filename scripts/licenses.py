@@ -83,6 +83,7 @@ def main():
         "<p>It includes the software below, and <a href='RustStandardLibrary.html'>the Rust standard library</a>.</p>",
         *own_text("Sparkle", "https://sparkle-project.org", Path(output).with_name("Sparkle.txt")),
         *own_text("libghostty-vt", "https://ghostty.org", Path(output).with_name("libghostty-vt.txt")),
+        *own_text("Symbols of the terminal", "https://github.com/ryanoasis/nerd-fonts", Path(output).with_name("Symbols.txt")),
         "<h2>Rust crates</h2>",
         *body,
         "</body></html>",

@@ -279,7 +279,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **A shell** (`Shell.swift`, `ShellLook.swift`; no tab shows one yet) is drawn in cells: the font of code in the chat, 8pt from
   the edges, in the colors of the window, on the panel itself unless a program chooses a background. Characters of two cells lie in the
   middle of them, one that is too wide is made smaller, and blocks (U+2580–259F)
-  and the separators of prompts (U+E0B0–E0B7) are shapes without gaps; the thin ones have the width of an underline.
+  and the separators of prompts (U+E0B0–E0D7) are shapes without gaps; the thin ones up to U+E0B7 have the width of an underline.
+  Other symbols with the numbers of Nerd Fonts are from `Symbols.ttf`, one cell wide and in its middle.
 - Text of a program that could not be read on what is behind it gets lighter or darker, just enough and without a setting; its hue stays.
 - A shell stays at its end until the user scrolls up, with the same button back. New lines do not move what the user looks at. If
   another window made it wider than this one, it is scrolled sideways.
