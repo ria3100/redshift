@@ -29,7 +29,7 @@ use redshift_core::spent::Tokens;
 use redshift_core::store::Whose;
 use redshift_core::timeline::{AppEnd, Item, Notice, Reason, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
-use redshift_os::{after, on_main, short_time};
+use redshift_os::{after, on_main};
 
 use super::bots::{Asked, At, copy_of, launch_as, refuses_auto};
 use super::screen::{Screen, ScreenId, Visit};
@@ -814,17 +814,19 @@ impl State {
                     TurnEnd::Failed(text) => (errand::State::Failed, Some(Notice::failed(text))),
                     TurnEnd::Limited { resets_at, .. } => {
                         let is_worker = self.runs_worker(session, id);
-                        let text = tr!("errand-limit", time = short_time(resets_at));
-                        if is_worker && !self.worker_at_limit(session, id, resets_at) {
-                            (errand::State::Failed, Some(Notice::failed(text)))
+                        let at_limit = !is_worker || self.worker_at_limit(session, id, resets_at);
+                        let notice = Notice::Failed {
+                            text: String::new(),
+                            needs_setup: false,
+                            at_limit,
+                            resets_at: Some(resets_at),
+                        };
+                        let state = if at_limit {
+                            errand::State::Limited
                         } else {
-                            let notice = Notice::Failed {
-                                text,
-                                needs_setup: false,
-                                at_limit: true,
-                            };
-                            (errand::State::Limited, Some(notice))
-                        }
+                            errand::State::Failed
+                        };
+                        (state, Some(notice))
                     }
                 };
                 self.end_errand(session, id, state, notice);
@@ -1376,6 +1378,39 @@ mod tests {
         };
         goes_on(&mut live, "a", false, vec![approval()]);
         assert!(!live.works_alone(), "the agent waits for a bot that asks");
+    }
+
+    #[test]
+    fn a_limit_is_told_with_the_time_it_is_reset() {
+        let later = now() + 3600;
+        for (is_worker, resets_at, at_limit) in
+            [(true, later, true), (true, 7, false), (false, later, true)]
+        {
+            let (mut state, data) = with_sessions();
+            let live = state.lives.get_mut("a").unwrap();
+            goes_on(live, "e", is_worker, Vec::new());
+            let how = TurnEnd::Limited {
+                resets_at,
+                text: "limit".into(),
+            };
+            state.settle_errand("a", "e", Event::TurnEnded { how, last: None });
+            let items = state.lives["a"].errands.talks["e"]
+                .exchange
+                .timeline
+                .items();
+            let notice = items.iter().find_map(|item| match item {
+                Item::Notice(notice) => Some(notice),
+                _ => None,
+            });
+            let expected = Notice::Failed {
+                text: String::new(),
+                needs_setup: false,
+                at_limit,
+                resets_at: Some(resets_at),
+            };
+            assert_eq!(notice, Some(&expected));
+            std::fs::remove_dir_all(data).unwrap();
+        }
     }
 
     #[test]

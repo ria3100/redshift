@@ -107,6 +107,7 @@ impl State {
             text,
             needs_setup: false,
             at_limit,
+            resets_at: None,
         };
         // One that goes on by itself needs nobody.
         let outcome = (!goes_on).then_some(Outcome::Failed);

@@ -72,7 +72,6 @@ schedules-go-too =
     }
 schedules-agree-message = This bot of { $project } is to work by itself. The agent will follow these files. If they change, it waits until you have looked at them again:
 schedules-agree-button = Agree
-schedules-session = { $bot }, { $time }
 schedules-row = Asked by a schedule
 schedules-no-project = The project is no longer in Redshift.
 schedules-no-repository = The project has no Git repository with a commit, so no worktree can be made.

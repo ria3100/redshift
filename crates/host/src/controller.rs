@@ -1210,6 +1210,11 @@ impl State {
             .is_some_and(|agent| agent.abilities().hears(activity))
     }
 
+    /// A message that waits can be said at once.
+    fn can_send_queued(&self, session: &str) -> bool {
+        self.can_hear(session) && self.hears(session)
+    }
+
     /// Says something to the session's agent or to the bot on an errand, if it runs, and takes in
     /// what came of it.
     fn tell_agent(
@@ -1745,8 +1750,7 @@ impl State {
                 denies,
             } => {
                 let denies = self.seen(at, &session, denies);
-                if self.can_hear(&session)
-                    && self.hears(&session)
+                if self.can_send_queued(&session)
                     && let Some(message) = self.take_queued(&session, &id)
                 {
                     self.say_queued(&session, message, &denies);
@@ -2543,6 +2547,7 @@ impl State {
                     Trouble::Missing | Trouble::TooOld { .. } | Trouble::SignedOut
                 ),
                 at_limit: false,
+                resets_at: None,
             }
         };
         if let Notice::Failed {
@@ -3005,6 +3010,12 @@ impl State {
                     _ => None,
                 });
                 cut.take(1).for_each(|can_continue| *can_continue = true);
+            }
+            chat.takes_message = self.takes_message(&session.id);
+            chat.can_send_queued = self.can_send_queued(&session.id);
+            chat.stop = self.stop_item(&session.id);
+            if let Some(redo) = &mut chat.redo {
+                redo.can_do = self.can_redo(&session.id);
             }
             if let Some(since) = self.removing_since(&session.id) {
                 chat.progress = SessionProgress::Removing;

@@ -111,6 +111,27 @@ impl Going {
     }
 }
 
+#[cfg(test)]
+impl Removal {
+    /// Of a session, with nothing done for it yet.
+    pub(super) fn begun(session: &str) -> Self {
+        Self {
+            id: new_id(),
+            at: ScreenId::WINDOW,
+            subject: Subject::Session {
+                id: session.to_owned(),
+                shown: Kept::default(),
+            },
+            since: 1,
+            then: Vec::new(),
+            rest: Vec::new(),
+            cleanup: None,
+            asks: false,
+            goes_on: false,
+        }
+    }
+}
+
 /// A removal that the user agreed to and that is not done yet.
 pub(super) struct Removal {
     pub(super) id: String,

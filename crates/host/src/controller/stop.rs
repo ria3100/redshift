@@ -12,6 +12,7 @@ use redshift_os::after;
 
 use super::{Live, Message, State, now, refresh_soon, with};
 use crate::agent::Running;
+use redshift_protocol::contract::StopItem;
 
 /// Seconds that an agent gets to end its turn before the user can force that.
 const PATIENCE: f64 = 10.0;
@@ -93,6 +94,21 @@ impl State {
         }
     }
 
+    pub(super) fn stop_item(&self, session: &str) -> Option<StopItem> {
+        let live = self.lives.get(session)?;
+        if self.is_removing(session) {
+            return None;
+        }
+        live.busy_since()?;
+        Some(if live.can_force_stop() {
+            StopItem::Force
+        } else if live.is_stopping() {
+            StopItem::Stopping
+        } else {
+            StopItem::Stop
+        })
+    }
+
     fn await_stop(&mut self, session: &str) {
         self.next_serial += 1;
         let serial = self.next_serial;
@@ -168,6 +184,7 @@ mod tests {
     use redshift_core::queue::{QueueState, Queued};
     use redshift_core::timeline::Item;
 
+    use super::super::removal::Removal;
     use super::super::testing::with_sessions;
     use super::super::{From, ScreenId};
     use super::*;
@@ -202,6 +219,7 @@ mod tests {
     fn looks(state: &State) -> (SessionProgress, SessionStatus, [bool; 3]) {
         let screen = state.screens.get(ScreenId::WINDOW).unwrap();
         let chat = state.chat(screen);
+        assert_eq!(chat.stop, state.stop_item("a"));
         let sidebar = state.sidebar(screen);
         let menus = state.menus(screen).selected.unwrap();
         (
@@ -227,6 +245,21 @@ mod tests {
             }
         }
         stops
+    }
+
+    #[test]
+    fn what_can_be_stopped_is_offered() {
+        let (mut state, data) = with_sessions();
+        assert_eq!(state.stop_item("a"), None);
+        work(&mut state);
+        assert_eq!(state.stop_item("a"), Some(StopItem::Stop));
+        state.stop("a");
+        assert_eq!(state.stop_item("a"), Some(StopItem::Stopping));
+        state.stop_is_late("a", serial(&state));
+        assert_eq!(state.stop_item("a"), Some(StopItem::Force));
+        state.removals.push(Removal::begun("a"));
+        assert_eq!(state.stop_item("a"), None, "it goes anyway");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

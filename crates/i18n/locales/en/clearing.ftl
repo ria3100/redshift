@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 clearing-runs = The worktree is being deleted.
-clearing-done = The worktree was deleted on { $time }. A message makes it again.
+clearing-done = Worktree deleted { $time }. A message makes it again.
 clearing-moved = The worktree was made again. The branch “{ $branch }” has changed since, and it is as that is now.
 clearing-cleanup-failed = The worktree was kept: the cleanup command failed.
 clearing-cleanup-long = The worktree was kept: the cleanup command took more than a minute.

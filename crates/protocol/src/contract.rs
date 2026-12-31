@@ -387,7 +387,7 @@ redshift_shape::contract! {
         /// Commands run there, which archiving it stops.
         archive_stops: bool,
         /// That its worktree was deleted, or why it was not.
-        worktree_note: Option<String>,
+        worktree_note: Option<WorktreeNote>,
         /// Seconds since 1970.
         snoozed_until: Option<f64>,
         /// The merged pull request that is a reason to archive the session.
@@ -756,9 +756,7 @@ redshift_shape::contract! {
         insert: String,
         title: String,
         detail: String,
-        is_folder: bool,
-        /// If it is one.
-        bot: Option<PointedBot>,
+        kind: CompletionKind,
     }
 
     struct QuestionAnswer {
@@ -837,6 +835,13 @@ redshift_shape::contract! {
         /// The agent and its workers went back and forth many times, and go on only when the user
         /// says so.
         asks_to_go_on: bool,
+        /// A message can be sent now, if only to wait for later. What is prepared in `redo` counts
+        /// as one.
+        takes_message: bool,
+        /// A message of the queue can be said at once.
+        can_send_queued: bool,
+        /// What the user can do about the work that goes on.
+        stop: Option<StopItem>,
         /// The app quits once the work is done.
         departure: Option<DepartureItem>,
         /// A message reaches the agent also while an approval waits; else once its turn is over.
@@ -886,6 +891,8 @@ redshift_shape::contract! {
         files: bool,
         can_files: bool,
         state: RedoState,
+        /// It can be done now, if only to stop the agent and see what changes.
+        can_do: bool,
         /// What that does to the files, at most the first of them.
         changed: Vec<RedoFile>,
         /// How many there are.
@@ -1125,6 +1132,27 @@ redshift_shape::contract! {
         GaveUp,
     }
 
+    enum StopItem {
+        Stop,
+        /// It was stopped, and has time to end.
+        Stopping,
+        /// It did not end in that time.
+        Force,
+    }
+
+    enum CompletionKind {
+        Command,
+        File,
+        Folder,
+        Bot { bot: PointedBot },
+    }
+
+    enum WorktreeNote {
+        /// `at` is in seconds since 1970.
+        Cleared { at: f64 },
+        Told { text: String },
+    }
+
     enum LimitOffer { AfterReset, Now, Again }
 
     /// What the messages in the queue wait for.
@@ -1221,8 +1249,9 @@ redshift_shape::contract! {
         Work { id: u32, summary: String, is_open: bool, entries: Vec<WorkEntry> },
         Errand { id: u32, errand: ErrandItem },
         Interrupted { id: u32, by: Interruption, can_continue: bool },
-        /// `agent` is the one to set up before it can go on.
-        Failed { id: u32, text: String, agent: Option<String>, failure: Failure },
+        /// `agent` is the one to set up before it can go on. With `resets_at`, in seconds since
+        /// 1970, the usage limit is the reason, and there is no `text`.
+        Failed { id: u32, text: String, resets_at: Option<f64>, agent: Option<String>, failure: Failure },
         /// A new conversation goes on from here, and was told `text` of the one before.
         Renewed { id: u32, text: String, turns: u32 },
         /// `file` is the page of the bot's memory that has more, if there is more.

@@ -146,6 +146,31 @@ impl State {
             && self.agent_of(session).is_some()
     }
 
+    /// The user can send a message, if only to wait for later, or start over with it.
+    pub(super) fn takes_message(&self, session: &str) -> bool {
+        let live = self.lives.get(session);
+        let prepares = live.is_some_and(|live| live.redo.is_some());
+        self.agent_of(session).is_some()
+            && !self.is_unfinished(session)
+            && (!prepares || self.can_redo(session))
+    }
+
+    /// What is prepared can be done now, if only to stop the agent and see what changes.
+    pub(super) fn can_redo(&self, session: &str) -> bool {
+        let Some(live) = self.lives.get(session) else {
+            return false;
+        };
+        let Some(redo) = &live.redo else {
+            return false;
+        };
+        let is_open = match redo.purpose {
+            Purpose::Again { .. } => !self.is_closed(session),
+            Purpose::Undo => !redo.runs && !self.is_removing(session),
+        };
+        let works = live.activity() != Activity::Idle;
+        is_open && (!redo.files || works || matches!(redo.plan, Some(Ok(_))))
+    }
+
     fn begin_redo(&mut self, session: &str, item: usize) {
         self.open(session);
         let starts_over = |agent: &dyn Agent| agent.abilities().starts_over;
@@ -302,10 +327,9 @@ impl State {
 
     /// Does what was prepared: takes the session back and says that, or undoes it.
     pub(super) fn redo(&mut self, session: &str, said: Said) {
-        if self.is_removing(session) {
+        if !self.can_redo(session) {
             return;
         }
-        let is_unfinished = self.is_unfinished(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -313,20 +337,15 @@ impl State {
         let drafts = self.drafts.get(session);
         let has_files = drafts.is_some_and(|drafts| !drafts.attachments().is_empty());
         let says = !said.text.is_empty() || has_files || attaches;
-        let works = live.activity() != Activity::Idle;
-        let Some(redo) = live.redo.as_mut().filter(|redo| !redo.runs) else {
+        let Some(redo) = &mut live.redo else {
             return;
         };
         let undoes = matches!(redo.purpose, Purpose::Undo);
-        if !undoes && (!says || is_unfinished) {
+        if !undoes && !says {
             return;
         }
         if !undoes && attaches {
             redo.held = Some(said);
-            return;
-        }
-        let is_ready = !redo.files || works || matches!(redo.plan, Some(Ok(_)));
-        if !is_ready {
             return;
         }
         redo.runs = true;
@@ -597,4 +616,129 @@ pub(super) fn sent_files<'a>(
         })
         .flatten()
         .map(|file| &file.path)
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_core::agent::AgentId;
+    use redshift_core::queue::Queued;
+
+    use super::super::removal::Removal;
+    use super::super::screen::ScreenId;
+    use super::super::testing::with_sessions;
+    use super::*;
+
+    fn moment() -> Moment {
+        Moment {
+            head: String::new(),
+            branch: None,
+            index: String::new(),
+            tree: String::new(),
+            rules: String::new(),
+        }
+    }
+
+    /// The user prepares to start over from a message of "a", with its files.
+    fn prepare(state: &mut State, purpose: Purpose) {
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.timeline.push(Item::user("old"));
+        live.redo = Some(Redo::new(purpose, Some(moment()), true));
+    }
+
+    fn redo_of(state: &mut State) -> &mut Redo {
+        state.lives.get_mut("a").unwrap().redo.as_mut().unwrap()
+    }
+
+    /// What the screen is told: whether a message can be sent, and what is prepared be done.
+    fn shown(state: &State) -> (bool, Option<bool>) {
+        let chat = state.chat(state.screens.get(ScreenId::WINDOW).unwrap());
+        (chat.takes_message, chat.redo.map(|redo| redo.can_do))
+    }
+
+    #[test]
+    fn a_message_is_taken_unless_nothing_could_become_of_it() {
+        let (mut state, data) = with_sessions();
+        assert_eq!(shown(&state), (true, None));
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.halfway = Some(Halfway::Begun);
+        assert_eq!(shown(&state), (false, None), "files were left in between");
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.halfway = None;
+        entry.agent = AgentId::Unknown("other".into());
+        assert_eq!(shown(&state), (false, None), "nobody is there");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_message_waits_where_the_conversation_is_lost() {
+        let (mut state, data) = with_sessions();
+        state.lose_talk("a");
+        assert!(!state.can_hear("a"));
+        assert_eq!(shown(&state), (true, None));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_done_before_it_can_be() {
+        for undoes in [true, false] {
+            let (mut state, data) = with_sessions();
+            let purpose = if undoes {
+                Purpose::Undo
+            } else {
+                Purpose::Again { item: 0 }
+            };
+            prepare(&mut state, purpose);
+            assert_eq!(shown(&state), (false, Some(false)), "it is looked at");
+            state.redo("a", Said::new("new", Vec::new()));
+            assert!(!redo_of(&mut state).runs);
+
+            redo_of(&mut state).plan = Some(Err("no".into()));
+            assert_eq!(shown(&state), (false, Some(false)), "it cannot be");
+
+            redo_of(&mut state).files = false;
+            assert_eq!(shown(&state), (true, Some(true)), "only the conversation");
+            state.removals.push(Removal::begun("a"));
+            assert_eq!(shown(&state), (false, Some(false)), "the session goes");
+            state.redo("a", Said::new("new", Vec::new()));
+            assert!(!redo_of(&mut state).runs);
+            state.removals.clear();
+
+            let redo = redo_of(&mut state);
+            (redo.files, redo.plan) = (true, None);
+            state.lives.get_mut("a").unwrap().working_since = Some(1);
+            assert_eq!(shown(&state), (true, Some(true)), "the agent stops first");
+            redo_of(&mut state).runs = true;
+            assert_eq!(shown(&state), (false, Some(false)), "it is being done");
+            std::fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_message_of_the_queue_stays_until_it_can_be_said() {
+        let (mut state, data) = with_sessions();
+        let queue = &mut state.workspace.session_mut("a").unwrap().queue;
+        queue.push(Queued {
+            id: "q".into(),
+            text: "Next".into(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+        });
+        let can_send = |state: &State| {
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            state.chat(screen).can_send_queued
+        };
+        assert!(can_send(&state));
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.halfway = Some(Halfway::Begun);
+        assert!(!can_send(&state));
+        let action = Action::SendQueued {
+            session: "a".into(),
+            id: "q".into(),
+            denies: Vec::new(),
+        };
+        state.perform(ScreenId::WINDOW, action);
+        let queue = &state.workspace.session("a").unwrap().queue;
+        assert_eq!(queue.items().len(), 1);
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }

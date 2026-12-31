@@ -67,7 +67,7 @@ struct RedoPanel: View {
             if redo.undoes {
                 Button(L10n.rewindUndo) { send(.undo(session: session)) }
                     .buttonStyle(.primary)
-                    .disabled(!redo.isReady)
+                    .disabled(!redo.canDo)
             }
         }
         .fixedSize()
@@ -206,11 +206,6 @@ struct Caution: View {
         }
         .textRole(.body)
     }
-}
-
-extension RedoItem {
-    /// It can be done, if only to stop the agent and see what changes.
-    var isReady: Bool { state == .ready || state == .stopsFirst }
 }
 
 /// Says that files were left in between, until the user decides.

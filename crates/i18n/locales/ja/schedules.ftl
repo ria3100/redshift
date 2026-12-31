@@ -68,7 +68,6 @@ schedules-delete-message = これまでのセッションと worktree は残り�
 schedules-go-too = 予定 { $count } 件も削除されます。
 schedules-agree-message = { $project } の Bot が、決めた時刻にひとりで作業します。エージェントは次のファイルに従います。内容が変わったときは、もう一度確認するまで動きません。
 schedules-agree-button = 同意
-schedules-session = { $bot }、{ $time }
 schedules-row = 予定からの依頼
 schedules-no-project = プロジェクトが Redshift にありません。
 schedules-no-repository = コミットのある Git リポジトリではないため、worktree を作れません。

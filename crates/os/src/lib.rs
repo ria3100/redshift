@@ -33,8 +33,8 @@ use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes, kCFRunLoopDefaultMode};
 use objc2_foundation::{
-    NSBundle, NSDate, NSDateFormatter, NSDateFormatterStyle, NSFileManager, NSOperationQueue,
-    NSRunLoop, NSRunLoopCommonModes, NSString, NSTimeZone, NSTimer, NSURL,
+    NSBundle, NSDate, NSFileManager, NSOperationQueue, NSRunLoop, NSRunLoopCommonModes, NSString,
+    NSTimeZone, NSTimer, NSURL,
 };
 
 /// As the one of `std`, but goes on if nobody takes what is logged any more: a process can outlive
@@ -181,16 +181,6 @@ pub fn time_zone() -> String {
     // Without this, a change while the app runs is not seen.
     NSTimeZone::resetSystemTimeZone();
     NSTimeZone::localTimeZone().name().to_string()
-}
-
-/// A day and time in the user's format.
-pub fn short_time(at: i64) -> String {
-    NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
-        &date(at),
-        NSDateFormatterStyle::ShortStyle,
-        NSDateFormatterStyle::ShortStyle,
-    )
-    .to_string()
 }
 
 /// The ID of the app that this program is in, if it is in one.

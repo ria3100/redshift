@@ -12,6 +12,7 @@ private let maxRows = 4
 struct QueueList: View {
     let items: [QueuedItem]
     let state: QueueState
+    let canSend: Bool
     /// Sending one now denies approvals.
     let denies: Bool
     let sendNow: (QueuedItem) -> Void
@@ -75,7 +76,7 @@ struct QueueList: View {
                     .accessibilityLabel(item.files.joined(separator: ", "))
             }
             Spacer(minLength: Spacing.standard)
-            if state != .lost { IconButton(denies ? L10n.chatSendDeny : L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) } }
+            if state != .lost { IconButton(denies ? L10n.chatSendDeny : L10n.queueSendNow, symbol: "arrow.up") { sendNow(item) }.disabled(!canSend) }
             IconButton(L10n.queueEdit, symbol: "pencil") { edit(item) }
             IconButton(L10n.queueRemove, symbol: "xmark") { remove(item) }
         }

@@ -90,7 +90,7 @@ final class RowModel {
             [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
         case let .redone(_, canUndo): canUndo ? [.main] : []
         case let .interrupted(_, _, canContinue): canContinue ? [.main] : []
-        case let .failed(_, _, agent, _): agent == nil ? [] : [.main]
+        case let .failed(_, _, _, agent, _): agent == nil ? [] : [.main]
         case let .turnEnd(_, _, tokens, changes, hasAnswer):
             (tokens == nil ? [] : [.tokens]) + (hasAnswer ? [.answer] : []) + (changes == nil ? [] : [.main])
         case .unreadable, .notRemembered: []
@@ -605,7 +605,7 @@ struct RowActions {
             }
         case let (.errand(_, errand), .stop): rust.send(.stopWorker(session: session, errand: errand.id))
         case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
-        case let (.failed(_, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
+        case let (.failed(_, _, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
         case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))
         case (.turnEnd, .tokens): model.showsTokens.toggle()
         case let (.turnEnd(id, _, _, _, _), .answer):

@@ -472,6 +472,11 @@ impl Record {
 
     fn failure(&self) -> Option<&str> {
         self.latest().iter().rev().find_map(|item| match item {
+            Item::Notice(Notice::Failed {
+                resets_at: Some(_), ..
+            }) => {
+                Some("The usage limit was reached. Asking again before it is reset does not help.")
+            }
             Item::Notice(Notice::Failed { text, .. }) => Some(text.as_str()),
             _ => None,
         })
@@ -793,6 +798,14 @@ mod tests {
             .push(Item::Notice(Notice::failed("boom".into())));
         let report = errand(State::Failed).report(&record, None).unwrap_err();
         assert!(report.contains("> boom") && report.contains("> begun"));
+        record.items.push(Item::Notice(Notice::Failed {
+            text: String::new(),
+            needs_setup: false,
+            at_limit: false,
+            resets_at: Some(5),
+        }));
+        let report = errand(State::Failed).report(&record, None).unwrap_err();
+        assert!(report.contains("> The usage limit was reached."));
         let none = errand(State::Done).report(&Record::default(), None);
         assert!(none.unwrap().contains("without an answer"));
     }

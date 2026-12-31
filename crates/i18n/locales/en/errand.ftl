@@ -4,7 +4,7 @@
 
 errand-changed = The files of “{ $bot }” have changed since you agreed to them. Point at it with @ again to look at them.
 errand-no-bot = “{ $bot }” does not exist any more.
-errand-limit = The usage limit was reached. It resets at { $time }.
+errand-limit = The usage limit was reached. It resets { $time }.
 errand-timed-out = Stopped, as it was not done after { $minutes } minutes.
 errand-running = Asked { $bot }, working for { $time }
 errand-done = Asked { $bot } · { $time }

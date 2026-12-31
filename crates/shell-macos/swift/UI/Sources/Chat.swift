@@ -208,7 +208,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id, _, _),
-             let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _, _, _): id
+             let .failed(id, _, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _, _, _): id
         }
     }
 }
@@ -844,7 +844,8 @@ struct RowView: View, Equatable {
             }
         case let .renewed(_, text, turns):
             RenewedRow(turns: turns, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
-        case let .failed(_, text, agent, failure):
+        case let .failed(_, text, resetsAt, agent, failure):
+            let text = resetsAt.map { L10n.errandLimit(time: shortTime($0, in: .middleOfSentence)) } ?? text
             VStack(alignment: .leading, spacing: Spacing.standard) {
                 Label(failure.title, systemImage: failure == .limit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
                     .textRole(.body, weight: .semibold)
@@ -1234,8 +1235,10 @@ private struct PutAwayNote: View {
 
     var body: some View {
         state
-        if let text = session.worktreeNote {
-            note("arrow.triangle.branch", text) {}
+        switch session.worktreeNote {
+        case let .cleared(at): note("arrow.triangle.branch", L10n.clearingDone(time: shortTime(at, in: .middleOfSentence))) {}
+        case let .told(text): note("arrow.triangle.branch", text) {}
+        case nil: EmptyView()
         }
     }
 
@@ -1499,7 +1502,7 @@ private struct Composer: View {
     }
 
     private func take(_ item: CompletionItem) {
-        model.editor.complete(with: item.insert, bot: item.bot)
+        model.editor.complete(with: item.insert, bot: item.kind.bot)
     }
 
     private func press(_ key: CompletionKey) -> Bool {
@@ -1513,7 +1516,7 @@ private struct Composer: View {
         case .accept: take(items[current])
         case .submit:
             // It is written out already.
-            if items[current].bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
+            if items[current].kind.bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
             take(items[current])
         }
         return true
@@ -1559,7 +1562,7 @@ private struct Composer: View {
 
     private var queue: some View {
         let denies = model.guarded?.settled ?? []
-        return QueueList(items: model.snapshot.queue, state: model.snapshot.queueState, denies: !denies.isEmpty && model.snapshot.approvals.contains { $0.asker == nil && denies.contains($0.id) }) {
+        return QueueList(items: model.snapshot.queue, state: model.snapshot.queueState, canSend: model.snapshot.canSendQueued, denies: !denies.isEmpty && model.snapshot.approvals.contains { $0.asker == nil && denies.contains($0.id) }) {
             rust.send(.sendQueued(session: session.id, id: $0.id, denies: denies))
         } edit: {
             rust.send(.editQueued(session: session.id, id: $0.id))
@@ -1594,15 +1597,16 @@ private struct Composer: View {
     }
 
     private var canSend: Bool {
-        Connection.shared.isOpen && !isBlank && session.cannotGoOn == nil && model.snapshot.unfinished == nil && model.snapshot.redo?.isReady != false
+        Connection.shared.isOpen && !isBlank && model.snapshot.takesMessage
     }
 
     /// Stops a working agent, unless there is text to send it.
     private var sendButton: some View {
         let redoes = model.snapshot.redo != nil
-        let stops = model.snapshot.workingSince != nil && isBlank && !redoes && model.snapshot.progress != .removing
-        let forces = stops && model.snapshot.progress == .stopIsLate
-        let isStopping = stops && model.snapshot.progress == .stopping
+        let stop = isBlank && !redoes ? model.snapshot.stop : nil
+        let stops = stop != nil
+        let forces = stop == .force
+        let isStopping = stop == .stopping
         let label = forces ? L10n.chatForceStop : isStopping ? L10n.chatStopping : stops ? L10n.chatStop : redoes ? L10n.rewindSend : sendingDenies ? L10n.chatSendDeny : L10n.chatSend
         return Button {
             if forces { rust.send(.forceStop(session: session.id)) } else if stops { rust.send(.stop(session: session.id)) } else { send() }
@@ -1847,12 +1851,21 @@ private struct Composer: View {
 private struct Completion: Identifiable {
     let item: CompletionItem
 
-    var id: String { item.bot.map { "\($0.ofProject)/\($0.bot.id)" } ?? item.insert }
+    var id: String { item.kind.bot.map { "\($0.ofProject)/\($0.bot.id)" } ?? item.insert }
 
     var symbol: String {
-        if let bot = item.bot?.bot { return bot.symbol }
-        if item.insert.hasPrefix("/") { return "command" }
-        return item.isFolder ? "folder" : "doc"
+        switch item.kind {
+        case .command: "command"
+        case .file: "doc"
+        case .folder: "folder"
+        case let .bot(bot): bot.bot.symbol
+        }
+    }
+}
+
+extension CompletionKind {
+    fileprivate var bot: PointedBot? {
+        if case let .bot(bot) = self { bot } else { nil }
     }
 }
 

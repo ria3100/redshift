@@ -75,6 +75,10 @@ pub enum Notice {
         /// The agent reached its usage limit.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         at_limit: bool,
+        /// The usage limit is the reason, which is reset then, in seconds since 1970. There is no
+        /// `text`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<i64>,
     },
     /// The agent did not begin, as its folder or something else it needs was not ready.
     Unprepared { text: String },
@@ -104,6 +108,7 @@ impl Notice {
             text,
             needs_setup: false,
             at_limit: false,
+            resets_at: None,
         }
     }
 }
@@ -1094,6 +1099,12 @@ mod tests {
             Item::user("hi"),
             tool("a", ToolKind::Command, "ls"),
             Item::Notice(Notice::failed("no".into())),
+            Item::Notice(Notice::Failed {
+                text: String::new(),
+                needs_setup: false,
+                at_limit: true,
+                resets_at: Some(5),
+            }),
             Item::TurnEnd {
                 seconds: 1,
                 request: Some(9),

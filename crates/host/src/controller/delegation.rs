@@ -710,6 +710,7 @@ mod tests {
                 text: String::new(),
                 needs_setup: false,
                 at_limit: true,
+                resets_at: None,
             })
         };
         let end = || Item::TurnEnd {

@@ -29,7 +29,6 @@ use redshift_core::workspace::{
     Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Workspace, monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
-use redshift_os::short_time;
 
 use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
@@ -49,15 +48,15 @@ use crate::rewind::saved_name;
 use redshift_protocol::contract::{
     AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
     ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
-    Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice, EffortItem,
-    ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
-    HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
+    Completing, CompletionItem, CompletionKind, CompletionList, DefaultModel, DelegationChoice,
+    EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile,
+    GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
     NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
     PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
     RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace, SessionProgress,
     SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage, SidebarPlace,
     SidebarSnapshot, StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
-    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -500,6 +499,9 @@ pub(crate) fn chat(
             .zip(live)
             .and_then(|(session, live)| unfinished(session, live)),
         asks_to_go_on: live.is_some_and(Live::asks_to_go_on),
+        takes_message: false,
+        can_send_queued: false,
+        stop: None,
         unsaved: None,
     }
 }
@@ -567,6 +569,7 @@ fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
             None if live.activity() == Activity::Idle => RedoState::Looking,
             None => RedoState::StopsFirst,
         },
+        can_do: false,
         changed: changed
             .iter()
             .take(MAX_REDO_FILES)
@@ -802,20 +805,23 @@ fn asked_in(live: &Live) -> Option<String> {
 }
 
 /// What the user should know about the session's worktree.
-fn worktree_note(session: &Session, live: Option<&Live>) -> Option<String> {
+fn worktree_note(session: &Session, live: Option<&Live>) -> Option<WorktreeNote> {
     if let Place::Cleared(cleared) = &session.place {
         let is_made = live.is_some_and(Live::prepares);
-        return (!is_made).then(|| tr!("clearing-done", time = short_time(cleared.at)));
+        return (!is_made).then(|| WorktreeNote::Cleared {
+            at: seconds(cleared.at),
+        });
     }
     if let Some(note) = live.and_then(|live| live.note.clone()) {
-        return Some(note);
+        return Some(WorktreeNote::Told { text: note });
     }
-    Some(match session.hindered.as_ref()?.why {
+    let text = match session.hindered.as_ref()?.why {
         Hindrance::CleanupFailed => tr!("clearing-cleanup-failed"),
         Hindrance::CleanupTookLong => tr!("clearing-cleanup-long"),
         Hindrance::CleanupChanged => tr!("clearing-cleanup-changed"),
         Hindrance::Refused => tr!("clearing-refused"),
-    })
+    };
+    Some(WorktreeNote::Told { text })
 }
 
 fn watch_item(session: &Session, live: Option<&Live>, view: Option<&View>) -> Option<WatchItem> {
@@ -1165,6 +1171,7 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
             text,
             needs_setup,
             at_limit,
+            resets_at,
         } => ChatRow::Failed {
             id,
             failure: if *at_limit {
@@ -1173,18 +1180,21 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
                 Failure::Error
             },
             text: text.clone(),
+            resets_at: resets_at.map(seconds),
             agent: agent.filter(|_| *needs_setup).cloned().map(String::from),
         },
         Notice::Unprepared { text } => ChatRow::Failed {
             id,
             failure: Failure::Unprepared,
             text: text.clone(),
+            resets_at: None,
             agent: None,
         },
         Notice::Lost => ChatRow::Failed {
             id,
             failure: Failure::Lost,
             text: String::new(),
+            resets_at: None,
             agent: None,
         },
         Notice::Renewed { text, turns } => ChatRow::Renewed {
@@ -1422,8 +1432,7 @@ pub(crate) fn completion(
                     let parts: Vec<String> = project.into_iter().chain(role).collect();
                     parts.join(" · ")
                 },
-                is_folder: false,
-                bot: Some(bot.clone()),
+                kind: CompletionKind::Bot { bot: bot.clone() },
             })
             .chain(ranked_files(agent, text, files))
             .collect(),
@@ -1438,8 +1447,7 @@ pub(crate) fn completion(
             insert: format!("/{} ", command.name),
             title: format!("/{}", visible(&command.name)),
             detail: visible(first_line(&command.description)).into_owned(),
-            is_folder: false,
-            bot: None,
+            kind: CompletionKind::Command,
         })
         .collect(),
     };
@@ -1469,8 +1477,11 @@ fn ranked_files(
             ),
             title: name.to_owned(),
             detail: parent.to_owned(),
-            is_folder,
-            bot: None,
+            kind: if is_folder {
+                CompletionKind::Folder
+            } else {
+                CompletionKind::File
+            },
         }
     })
 }
@@ -1725,6 +1736,39 @@ mod tests {
             assert_eq!(of(status), None, "{status:?}");
         }
         assert_eq!(meaning(&SessionStatus::Stopping), of(Status::Working));
+    }
+
+    #[test]
+    fn what_is_offered_says_what_it_is() {
+        let agent = redshift_agent::agent(&AgentId::ClaudeCode).unwrap();
+        let command = |name: &str| Command {
+            name: name.into(),
+            description: String::new(),
+        };
+        let bot = PointedBot {
+            of_project: false,
+            bot: bot("reviewer", "a reviewer", &Look::default()),
+        };
+        let files = ["a.rs".to_owned(), "a/".to_owned()];
+        let kinds = |of: Completing| -> Vec<CompletionKind> {
+            let bots = [(bot.clone(), String::new())];
+            let list = completion(agent, of, &files, &[command("a")], &bots).unwrap();
+            list.items.into_iter().map(|item| item.kind).collect()
+        };
+        let text = || "a".to_owned();
+        assert_eq!(
+            kinds(Completing::Command { text: text() }),
+            [CompletionKind::Command]
+        );
+        let found = kinds(Completing::File { text: text() });
+        assert_eq!(found.len(), 3);
+        for kind in [
+            CompletionKind::File,
+            CompletionKind::Folder,
+            CompletionKind::Bot { bot: bot.clone() },
+        ] {
+            assert!(found.contains(&kind), "{kind:?}");
+        }
     }
 
     #[test]

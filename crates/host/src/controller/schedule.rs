@@ -22,8 +22,10 @@ use redshift_core::schedule::{
 use redshift_core::store::{Saved, Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
-use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace, Worktree};
-use redshift_os::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
+use redshift_core::workspace::{
+    Activity, Mode, Outcome, Project, Session, Workspace, Worktree, title_of,
+};
+use redshift_os::{after, on_main, time_offset, time_offset_in, time_zone};
 
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
@@ -644,11 +646,7 @@ impl State {
             .workspace
             .project(&schedule.plan.project)
             .ok_or(Obstacle::NoProject)?;
-        let title = tr!(
-            "schedules-session",
-            bot = read.name.clone(),
-            time = short_time(now)
-        );
+        let title = title_of(&visible(&schedule.plan.instruction));
         let beginning = match &schedule.plan.bot {
             BotRef::Own(folder) => Beginning::own(folder, title),
             BotRef::Project(folder) => {
@@ -1511,6 +1509,34 @@ mod tests {
 
     fn blocked() -> Vec<String> {
         vec![tr!("schedules-notify-blocked")]
+    }
+
+    #[test]
+    fn a_run_is_called_after_its_instruction() {
+        let app = App::new();
+        let read = Read {
+            name: "Checker".into(),
+            description: String::new(),
+            soul: redshift_core::bot::Soul::default(),
+            skills: Vec::new(),
+            files: vec![("SOUL.md".into(), String::new())],
+            mark: String::new(),
+        };
+        let long = "x".repeat(100);
+        for (instruction, title) in [
+            (
+                "\nLook at\u{200B} it\nand more",
+                "Look at⟨U+200B⟩ it".to_owned(),
+            ),
+            (&long, title_of(&long)),
+        ] {
+            app.edit(|entry| entry.plan.instruction = instruction.into());
+            on(|state| {
+                assert!(state.begin_run(&app.schedule, Cause::Hand, &read).is_ok());
+                let session = state.workspace.begun_by(&app.schedule).next().unwrap();
+                assert_eq!(session.title, title);
+            });
+        }
     }
 
     #[test]
