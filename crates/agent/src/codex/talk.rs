@@ -111,6 +111,10 @@ enum Verdict {
     Cancel,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, not a state among others"
+)]
 pub(super) struct Talk {
     purpose: Purpose,
     stage: Stage,
@@ -123,6 +127,8 @@ pub(super) struct Talk {
     turn: Option<String>,
     /// The turn before.
     ended: Option<String>,
+    /// Something was sent for the turn that runs or is to begin.
+    said: bool,
     /// The user stopped the turn that runs or begins.
     stopping: bool,
     /// Codex has a record of the conversation, which begins with the first turn.
@@ -182,6 +188,7 @@ impl Talk {
             held: Vec::new(),
             turn: None,
             ended: None,
+            said: false,
             stopping: false,
             recorded: false,
             speaking: None,
@@ -465,6 +472,7 @@ impl Talk {
         if let Some(effort) = &talk.launch.effort {
             params["effort"] = json!(effort);
         }
+        self.said = true;
         self.request(Sent::Begin, "turn/start", &params, output);
     }
 
@@ -477,6 +485,7 @@ impl Talk {
             return;
         }
         self.turn = Some(turn.to_owned());
+        self.said = true;
         self.reset = None;
         self.other_reset = None;
         self.forget(|sent| matches!(sent, Sent::Begin));
@@ -586,6 +595,7 @@ impl Talk {
         self.refuse_all(output);
         self.items.clear();
         self.stopping = false;
+        self.said = false;
         self.turn = None;
         if self.rerouted.take().is_some() {
             output.events.extend(self.model.clone().map(Event::Using));
@@ -1035,6 +1045,10 @@ impl Connection for Talk {
         } else {
             Onward::Nothing
         }
+    }
+
+    fn is_as_before(&self) -> bool {
+        !self.said
     }
 
     fn interrupt(&mut self) -> Output {

@@ -235,6 +235,16 @@ impl Running {
         }
     }
 
+    /// Whether the conversation is certainly where it was before the turn that `trouble` ended.
+    pub(crate) fn is_as_before(&self, trouble: &Trouble) -> bool {
+        match trouble {
+            // No process began.
+            Trouble::Missing => true,
+            Trouble::NoConversation => false,
+            _ => self.connection.is_as_before(),
+        }
+    }
+
     pub(crate) fn onward(&self) -> Onward {
         self.connection.onward()
     }
@@ -361,7 +371,11 @@ pub(crate) mod testing {
     /// An agent that runs as `process`, and what its calls return.
     pub(crate) fn caller(process: Process) -> (Running, Receiver<Returned>) {
         let (returns, returned) = channel();
-        let running = Running {
+        (running(process, Box::new(Caller(returns))), returned)
+    }
+
+    pub(crate) fn running(process: Process, connection: Box<dyn Connection>) -> Running {
+        Running {
             serial: 1,
             launch: Launch {
                 conversation: None,
@@ -373,12 +387,11 @@ pub(crate) mod testing {
                 bot: None,
                 role: Role::Errand,
             },
-            connection: Box::new(Caller(returns)),
+            connection,
             process,
             gate: None,
             report: Rc::new(|_| {}),
             timed: None,
-        };
-        (running, returned)
+        }
     }
 }

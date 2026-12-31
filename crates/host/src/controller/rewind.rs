@@ -623,15 +623,18 @@ pub(super) fn sent_files<'a>(
 
 #[cfg(test)]
 mod tests {
-    use redshift_agent::{Event, Last, TurnEnd};
+    use redshift_agent::{Event, Last, Launch, Role, Trouble, TurnEnd, agent};
     use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
     use redshift_core::rewind::Cut;
+    use redshift_core::workspace::Mode;
 
     use super::super::removal::Removal;
     use super::super::screen::ScreenId;
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::agent::{Prompt, testing::running};
+    use crate::process::testing::idle;
 
     fn moment() -> Moment {
         Moment {
@@ -711,6 +714,77 @@ mod tests {
         let entry = state.workspace.session_mut("a").unwrap();
         entry.talk_from(cut("u1").unwrap());
         assert_eq!(end(&mut state, Last::AsBefore), cut("u1"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// An agent of "a", which did not say yet that it can be talked to.
+    fn with_agent(state: &mut State, id: &AgentId) {
+        let launch = Launch {
+            conversation: Some("t".into()),
+            resume: true,
+            cut: None,
+            mode: Mode::Ask,
+            model: None,
+            effort: None,
+            bot: None,
+            role: Role::Errand,
+        };
+        let host = crate::agent::host(&std::env::temp_dir()).unwrap();
+        let mut connection = agent(id).unwrap().launch(&launch, &host).connection;
+        connection.start();
+        let live = state.lives.get_mut("a").unwrap();
+        live.working_since = Some(0);
+        live.exchange.agent = Some(running(idle(), connection));
+    }
+
+    #[test]
+    fn an_agent_that_breaks_leaves_the_conversation_only_if_it_heard_nothing() {
+        let (mut state, data) = with_sessions();
+        let last = |state: &State| state.workspace.session("a").unwrap().last.clone();
+        let refused = Trouble::Refused("no".into());
+        let kept = Some("u1".to_owned());
+        for (id, trouble, expected) in [
+            (AgentId::Codex, &refused, &kept),
+            (AgentId::Antigravity, &refused, &kept),
+            (AgentId::ClaudeCode, &refused, &None),
+            (AgentId::Codex, &Trouble::NoConversation, &None),
+        ] {
+            let entry = state.workspace.session_mut("a").unwrap();
+            entry.talk_copied("t".into(), "u1".into());
+            state.turn_asked("a");
+            with_agent(&mut state, &id);
+            state.tell_agent("a", None, |agent| {
+                agent.say(&[Prompt {
+                    material: None,
+                    text: "Go".into(),
+                    images: Vec::new(),
+                }])
+            });
+            state.happened("a", Event::Broken(trouble.clone()));
+            assert_eq!(&last(&state), expected, "{id:?}: {trouble:?}");
+        }
+        with_agent(&mut state, &AgentId::ClaudeCode);
+        let live = state.lives.get("a").unwrap();
+        let running = live.exchange.agent.as_ref().unwrap();
+        assert!(running.is_as_before(&Trouble::Missing), "it never ran");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn where_a_turn_that_was_cut_off_began_is_not_taken_for_a_later_one() {
+        let (mut state, data) = with_sessions();
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.talk_copied("t".into(), "u1".into());
+        state.turn_asked("a");
+        with_agent(&mut state, &AgentId::Codex);
+        state.happened("a", Event::TurnStarted);
+        state.lose_agent("a", Notice::failed("gone".into()));
+        // This one began without being asked for.
+        with_agent(&mut state, &AgentId::Codex);
+        state.happened("a", Event::TurnStarted);
+        let (how, last) = (TurnEnd::Interrupted, Last::AsBefore);
+        state.happened("a", Event::TurnEnded { how, last });
+        assert_eq!(state.workspace.session("a").unwrap().last, None);
         std::fs::remove_dir_all(data).unwrap();
     }
 

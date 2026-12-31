@@ -509,6 +509,26 @@ fn what_keeps_it_from_starting_is_told() {
 }
 
 #[test]
+fn it_is_as_before_until_a_message_is_sent() {
+    let mut talk = Talk::new(&launch(Mode::Ask), &host());
+    talk.start();
+    talk.prompt(None, "Go", &[]);
+    let (awaited, _) = talk.awaits().unwrap();
+    talk.give_up(awaited);
+    assert!(talk.is_as_before(), "it was held");
+
+    let mut talk = working(Mode::Ask);
+    assert!(!talk.is_as_before());
+    say(&mut talk, "msg_9");
+    own(&mut talk, "execution.succeeded", &json!({}));
+    assert!(!talk.is_as_before(), "the other one is on its way");
+    own(&mut talk, "execution.started", &json!({}));
+    own(&mut talk, "inbox.delivered", &json!({ "inboxID": "msg_9" }));
+    own(&mut talk, "execution.succeeded", &json!({}));
+    assert!(talk.is_as_before());
+}
+
+#[test]
 fn a_changed_mode_holds_at_once_and_for_subagents() {
     let mut talk = working(Mode::Full);
     let child = json!({ "parentID": OWN, "permissions": given(Mode::Full) });

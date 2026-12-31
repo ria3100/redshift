@@ -517,7 +517,7 @@ fn stopping_before_it_is_open_ends_the_turn_at_once() {
             Event::Spent(None),
             Event::TurnEnded {
                 how: TurnEnd::Interrupted,
-                ..
+                last: Last::AsBefore,
             }
         ]
     ));
@@ -526,6 +526,33 @@ fn stopping_before_it_is_open_ends_the_turn_at_once() {
         all.iter().all(|m| m["method"] != "session/prompt"),
         "it is not said later"
     );
+}
+
+#[test]
+fn it_is_as_before_until_a_message_is_sent() {
+    let ended = |output: &Output| match output.events.last() {
+        Some(Event::TurnEnded { last, .. }) => last.clone(),
+        other => panic!("ended: {other:?}"),
+    };
+    let mut acp = opened(&launch(Mode::Ask), "/w");
+    assert!(acp.is_as_before());
+    let id = say(&mut acp, "hi");
+    assert!(!acp.is_as_before(), "it may have arrived");
+    let output = hear(&mut acp, &answer(id, &json!({ "stopReason": "cancelled" })));
+    assert_eq!(ended(&output), Last::Unknown);
+    assert!(acp.is_as_before(), "as it was at that end");
+
+    let id = say(&mut acp, "go");
+    hear(&mut acp, &text("Yes", "m1"));
+    let output = hear(&mut acp, &answer(id, &json!({ "stopReason": "end_turn" })));
+    assert_eq!(ended(&output), Last::At("m1".into()));
+
+    let mut acp = Acp::talk(&Antigravity, &launch(Mode::Ask), &host("/w"));
+    acp.start();
+    acp.prompt(None, "hi", &[]);
+    let (first, _) = acp.awaits().unwrap();
+    acp.give_up(first);
+    assert!(acp.is_as_before(), "it was held");
 }
 
 /// As [`open`], for one that was started.

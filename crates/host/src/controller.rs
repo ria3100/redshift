@@ -191,7 +191,7 @@ pub(crate) struct Live {
     epoch: u64,
     /// The message that begins the turn, and what it comes after, until the folder is ready.
     asked: Option<(usize, Origin)>,
-    /// Where the conversation was when the agent was last asked to begin a turn.
+    /// Where the conversation was when the agent was asked to begin the turn.
     left: Option<String>,
     /// What the user prepares: to start over from a message, or to undo that.
     pub(crate) redo: Option<Redo>,
@@ -2652,6 +2652,14 @@ impl State {
     }
 
     fn broke(&mut self, session: &str, trouble: &Trouble) {
+        if let Some(live) = self.lives.get_mut(session)
+            && let Some(running) = &live.exchange.agent
+            && running.is_as_before(trouble)
+            && let Some(left) = live.left.take()
+            && let Some(entry) = self.workspace.session_mut(session)
+        {
+            entry.last.get_or_insert(left);
+        }
         let Some(agent) = self.agent_of(session) else {
             return;
         };
@@ -2860,6 +2868,7 @@ impl State {
         live.waiting.clear();
         live.resumes_worker = false;
         live.asked = None;
+        live.left = None;
         let Some(since) = live.working_since.take() else {
             return;
         };

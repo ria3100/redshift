@@ -335,6 +335,12 @@ pub trait Connection: Send {
         Onward::Nothing
     }
 
+    /// Whether nothing was sent for a turn since the last one ended, so that the conversation is
+    /// still where it was then. `false` if that is not certain.
+    fn is_as_before(&self) -> bool {
+        false
+    }
+
     /// Holds from the next edit on. An agent with a [`Gate`] hears it there.
     fn set_edits(&mut self, _edits: Edits) {}
 

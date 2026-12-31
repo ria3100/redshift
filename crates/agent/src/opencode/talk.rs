@@ -151,6 +151,8 @@ pub(super) struct Talk {
     /// Those that the agent got before the server answered.
     early: HashSet<String>,
     works: bool,
+    /// Something was sent for the turn that runs or is to begin.
+    said: bool,
     /// The user stopped the turn that runs or begins.
     stopping: bool,
     /// Nothing was said since the user stopped it.
@@ -212,6 +214,7 @@ impl Talk {
             queued: HashSet::new(),
             early: HashSet::new(),
             works: false,
+            said: false,
             stopping: false,
             halted: false,
             agents: Vec::new(),
@@ -577,6 +580,7 @@ impl Talk {
         for body in std::mem::take(&mut self.held) {
             self.halted = false;
             self.waking = None;
+            self.said = true;
             self.request(Sent::Prompt, Method::Post, &path, &body, output);
         }
     }
@@ -629,6 +633,7 @@ impl Talk {
         }
         self.waking = None;
         self.last = None;
+        self.said = true;
         output.events.push(Event::TurnStarted);
         // Also what a subagent reports of the stop does not set it to work again.
         if self.stopping || self.halted {
@@ -652,6 +657,7 @@ impl Talk {
     fn end_turn(&mut self, how: TurnEnd, output: &mut Output) {
         self.end_text(output);
         self.works = false;
+        self.said = self.is_saying() || !self.queued.is_empty();
         self.stopping = false;
         let last = self.last.take().into();
         output.events.extend([
@@ -1060,6 +1066,10 @@ impl Connection for Talk {
         } else {
             Onward::Nothing
         }
+    }
+
+    fn is_as_before(&self) -> bool {
+        !self.said
     }
 
     fn interrupt(&mut self) -> Output {

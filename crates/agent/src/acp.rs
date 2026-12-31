@@ -27,8 +27,8 @@ use crate::form::{Field, filled, form};
 use crate::mcp::{RELAY_ARGUMENT, Served, Server};
 use crate::places::{Places, Verdict};
 use crate::{
-    Answer, Approval, Command, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch,
-    Model, Output, Reply, Role, Scope, Trouble, TurnEnd,
+    Answer, Approval, Command, Connection, Context, Effort, Event, Host, Image, Inquiry, Last,
+    Launch, Model, Output, Reply, Role, Scope, Trouble, TurnEnd,
 };
 
 const PROTOCOL: u64 = 1;
@@ -144,6 +144,10 @@ struct Setting {
     options: Vec<(String, String)>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a fact of its own, not a state among others"
+)]
 pub(crate) struct Acp {
     dialect: &'static dyn Dialect,
     purpose: Purpose,
@@ -163,6 +167,8 @@ pub(crate) struct Acp {
     wanted: HashMap<&'static str, String>,
     /// The turn was told to stop.
     stopping: bool,
+    /// Something was sent for the turn that runs or is to begin.
+    said: bool,
     /// The agent has begun to answer.
     begun: bool,
     /// The message whose text arrives.
@@ -225,6 +231,7 @@ impl Acp {
             settings: HashMap::new(),
             wanted: HashMap::new(),
             stopping: false,
+            said: false,
             begun: false,
             speaking: None,
             last: None,
@@ -468,6 +475,7 @@ impl Acp {
 
     fn say(&mut self, content: &Value, output: &mut Output) {
         let params = json!({ "sessionId": self.session, "prompt": content });
+        self.said = true;
         self.request(Sent::Prompt, "session/prompt", &params, output);
     }
 
@@ -494,7 +502,12 @@ impl Acp {
         self.stopping = false;
         self.begun = false;
         self.failure = None;
-        let last = self.last.take().into();
+        let last = self.last.take();
+        let last = if std::mem::take(&mut self.said) {
+            last.into()
+        } else {
+            Last::AsBefore
+        };
         let spent = Event::Spent(std::mem::take(&mut self.spent).total());
         output
             .events
@@ -852,6 +865,10 @@ impl Connection for Acp {
             self.set_next(&mut output);
         }
         Some(output)
+    }
+
+    fn is_as_before(&self) -> bool {
+        !self.said
     }
 
     fn interrupt(&mut self) -> Output {

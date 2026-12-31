@@ -1154,6 +1154,30 @@ fn a_turn_that_only_begins_can_be_stopped() {
 }
 
 #[test]
+fn it_is_as_before_until_a_turn_is_asked_for() {
+    let mut talk = Talk::new(&launch(Mode::Ask), &host());
+    talk.start();
+    talk.prompt(None, "Go", &[]);
+    talk.give_up(1);
+    assert!(talk.is_as_before(), "it was held");
+
+    let mut talk = working(Mode::Ask);
+    assert!(!talk.is_as_before());
+    let error = json!({ "message": "No", "codexErrorInfo": "unauthorized" });
+    hear(&mut talk, &over("u1", "failed", &error));
+    assert!(
+        !talk.is_as_before(),
+        "the message may be in the conversation"
+    );
+
+    let mut talk = working(Mode::Ask);
+    hear(&mut talk, &over("u1", "completed", &Value::Null));
+    assert!(talk.is_as_before());
+    talk.prompt(None, "Go on", &[]);
+    assert!(!talk.is_as_before(), "it may have arrived");
+}
+
+#[test]
 fn a_failed_turn_says_why() {
     // `TurnError` and `CodexErrorInfo`
     let ends = |info: &Value| {
