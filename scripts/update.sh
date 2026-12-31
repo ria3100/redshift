@@ -14,8 +14,8 @@
 # an agent in Redshift.
 #
 # If Redshift allows connections from other machines and has no window, this waits until the work is
-# done, for as long as that takes, and says how to give up or not to wait. Started by such an agent
-# itself, it goes on in the background then.
+# done and nothing runs in its terminals, for as long as that takes, and says how to give up or not to
+# wait. Started by such an agent or in such a terminal itself, it goes on in the background then.
 #
 # REDSHIFT_UPDATE_TEST=<folder> tries it with a test build (<ID>.test), and with the app, the one kept
 # and the data in that folder. Other test builds that run are left alone. REDSHIFT_UPDATE_MARK_SECONDS
@@ -146,7 +146,7 @@ check_trial() {
 }
 
 # While the mark is there, no host is started for the user, and one that is asked to end waits for its
-# agents. A host of the new app takes it away.
+# agents and the programs in its terminals. A host of the new app takes it away.
 begin_mark() {
     : >"$data/host.update"
     [[ -z "$marker" ]] || return 0
@@ -166,9 +166,23 @@ end_mark() {
     rm -f "$data/host.update"
 }
 
-# Ends the shared host that works without a window, once its agents are done.
+# told <text>: what the host waits for, from the text of its file: a number, and a line for each terminal
+# with the names of what runs there. Nothing if it waits for nothing.
+told() {
+    local count names text=""
+    count="$(sed -n 1p <<<"$1")"
+    names="$(sed 1d <<<"$1" | awk 'NF { all = all (all == "" ? "" : ", ") $0 } END { print all }')"
+    # A name is any text, so only what is a number is compared as one.
+    [[ "$count" =~ ^[0-9]+$ ]] || return 0
+    [[ "$count" == 0 ]] || text="what is still at work: $count"
+    [[ -z "$names" ]] || text+="${text:+; }programs in the terminal: $names"
+    printf '%s' "$text"
+}
+
+# Ends the shared host that works without a window, once its agents and the programs in its terminals
+# are done.
 end_shared_host() {
-    local host waits last="" end=$((SECONDS + QUIT_SECONDS)) window
+    local host waits text last="" is_told=false end=$((SECONDS + QUIT_SECONDS)) window
     host="$(cat "$data/host.lock" 2>/dev/null || true)"
     # From before hosts wrote this.
     [[ -n "$host" ]] || return 0
@@ -182,12 +196,14 @@ end_shared_host() {
     while is_running "$host"; do
         waits="$(cat "$data/host.waits" 2>/dev/null || true)"
         if [[ -n "$waits" && "$waits" != "$last" ]]; then
-            if ((waits > 0)); then
-                say "Waiting for what is still at work: $waits."
-                if [[ -z "$last" ]]; then
+            text="$(told "$waits")"
+            if [[ -n "$text" ]]; then
+                say "Waiting for $text"
+                if ! $is_told; then
+                    is_told=true
                     say "To give up the update:         kill $$"
                     say "To stop them and update now:   kill $host"
-                    # An agent that waits for this would be waited for.
+                    # An agent or a terminal that waits for this would be waited for.
                     [[ -z "${REDSHIFT_HOST:-}" ]] || : >"$result.apart"
                 fi
             fi
@@ -487,7 +503,7 @@ main() {
         follow
         if [[ -f "$result.apart" ]]; then
             rm -f "$result.apart"
-            say "The update goes on in the background once this agent is done too. What comes of it: $log"
+            say "The update goes on in the background once this agent or terminal is done too. What comes of it: $log"
             exit 0
         fi
         sleep 0.3

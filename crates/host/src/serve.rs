@@ -28,6 +28,7 @@ use crate::leftovers::identity;
 use crate::link::{Heard, Link, Outlet};
 use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
+use crate::update::Waits;
 use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, shells, update};
 
 /// Seconds that who connects has to say hello.
@@ -249,8 +250,8 @@ fn stop() {
     }
 }
 
-/// Ends once the work is done, also that which waits for the user, unless the update is given up. A
-/// window is left to the script, as it would start another host.
+/// Ends once the work is done, also that which waits for the user, and nothing runs in a shell,
+/// unless the update is given up. A window is left to the script, as it would start another host.
 fn make_way() {
     if STOPS.get() {
         return;
@@ -261,13 +262,11 @@ fn make_way() {
         update::end_wait(&data);
         return;
     }
-    let work = controller::work();
-    // What else goes on is waited for too, but only agents are counted.
-    let waits = work.agents.max(usize::from(work.goes_on()));
-    if waits == 0 && !has_screen() {
+    let waits = Waits::of(&controller::work());
+    if waits.is_over() && !has_screen() {
         end();
     }
-    update::wait_for(&data, waits);
+    update::wait_for(&data, &waits);
     after(UPDATE_POLL, make_way);
 }
 
