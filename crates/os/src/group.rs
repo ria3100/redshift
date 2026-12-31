@@ -34,6 +34,8 @@ pub enum Signal {
     End,
     /// That its terminal is gone. It hears of it also if it was stopped (⌃Z).
     HangUp,
+    /// To go no further until it is told something else. It has no choice.
+    Hold,
     /// It has no choice.
     Kill,
 }
@@ -43,6 +45,7 @@ impl Signal {
         match self {
             Self::End => libc::SIGTERM,
             Self::HangUp => libc::SIGHUP,
+            Self::Hold => libc::SIGSTOP,
             Self::Kill => libc::SIGKILL,
         }
     }
@@ -183,8 +186,13 @@ impl Pack {
     }
 
     pub fn tell(&self, signal: Signal) {
+        self.tell_others(0, signal);
+    }
+
+    /// All but `one`.
+    pub fn tell_others(&self, one: i32, signal: Signal) {
         for process in &self.members {
-            if process.runs_still() {
+            if process.pid != one && process.runs_still() {
                 tell(process.pid, signal);
             }
         }

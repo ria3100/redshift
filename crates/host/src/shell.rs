@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use redshift_core::id::new_id;
 use redshift_core::operation::{Step, Stop};
-use redshift_os::group::{Exit, Pack, Signal, exit_of};
+use redshift_os::group::{Exit, Pack, Signal, exit_of, tell};
 use redshift_os::on_main;
 use redshift_os::process::{children, in_group, in_session, info, program, session};
 use redshift_os::pty::{Extent, Pty};
@@ -31,6 +31,10 @@ use redshift_protocol::reach;
 const LOOK: Duration = Duration::from_secs(1);
 /// The same while it ends.
 const LAST_LOOK: Duration = Duration::from_millis(50);
+/// How long all else has to end after SIGKILL before the shell gets it too.
+const SHELL_LAST: Duration = Duration::from_millis(500);
+/// How long the end may take once the terminal is closed.
+const AFTER_CLOSING: Duration = Duration::from_secs(2);
 /// A shell that fails so soon did not get to its first prompt, as a rule.
 const SOON: Duration = Duration::from_secs(3);
 /// Begins the variables that are for Redshift itself.
@@ -67,13 +71,11 @@ pub(crate) fn name_of(program: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// What is between a shell and its line.
-pub(crate) trait Device: Send + Sync {
+/// What is between a shell and its line. Closed when it is dropped, see [`let_go`].
+pub(crate) trait Device: Send {
     /// Reading and writing do not wait.
     fn side(&self) -> &File;
     fn resize(&self, size: Size, cell: CellSize) -> Result<()>;
-    /// The group of processes that has the keyboard.
-    fn foreground(&self) -> Option<i32>;
 }
 
 impl Device for Pty {
@@ -83,10 +85,6 @@ impl Device for Pty {
 
     fn resize(&self, size: Size, cell: CellSize) -> Result<()> {
         self.resize(extent(size, cell))
-    }
-
-    fn foreground(&self) -> Option<i32> {
-        self.foreground()
     }
 }
 
@@ -103,11 +101,17 @@ fn extent(size: Size, cell: CellSize) -> Extent {
 }
 
 /// Starts a command with a terminal of this size.
-type Start = fn(Command, Size, CellSize) -> Result<(Arc<dyn Device>, Child)>;
+type Start = fn(Command, Size, CellSize) -> Result<(Box<dyn Device>, Child)>;
 
-fn in_terminal(command: Command, size: Size, cell: CellSize) -> Result<(Arc<dyn Device>, Child)> {
+fn in_terminal(command: Command, size: Size, cell: CellSize) -> Result<(Box<dyn Device>, Child)> {
     let (pty, child) = Pty::start(command, extent(size, cell))?;
-    Ok((Arc::new(pty), child))
+    Ok((Box::new(pty), child))
+}
+
+/// Closes it on a thread of its own: macOS may not return from that while something that used the
+/// terminal does not end.
+fn let_go(device: Box<dyn Device>) {
+    crate::work::spawn(move || drop(device));
 }
 
 /// No test opens a terminal by the way.
@@ -136,7 +140,8 @@ pub(crate) struct State {
     pub(crate) failure: Option<Exit>,
     /// As [`Shell::programs`], when it was looked at last.
     pub(crate) ran: Vec<Program>,
-    lives: Option<Lives>,
+    /// Of the shell, while there are processes of it.
+    pid: Option<i32>,
     closes: bool,
 }
 
@@ -147,12 +152,6 @@ pub(crate) struct Program {
     pub(crate) id: String,
     group: i32,
     pub(crate) name: String,
-}
-
-#[derive(Clone)]
-struct Lives {
-    pid: i32,
-    device: Arc<dyn Device>,
 }
 
 struct Shared {
@@ -194,7 +193,7 @@ impl Shell {
                 problem: None,
                 failure: None,
                 ran: Vec::new(),
-                lives: None,
+                pid: None,
                 closes: false,
             }),
             ended: Condvar::new(),
@@ -260,13 +259,11 @@ impl Shell {
 
     /// The groups that run, and their names.
     fn look(&self) -> Vec<(i32, String)> {
-        let lives = {
+        let pid = {
             let state = self.state();
-            state.lives.clone().filter(|_| state.phase == Phase::Runs)
+            state.pid.filter(|_| state.phase == Phase::Runs)
         };
-        lives.map_or_else(Vec::new, |lives| {
-            programs(lives.pid, lives.device.foreground())
-        })
+        pid.map_or_else(Vec::new, programs)
     }
 
     fn set_phase(&self, phase: Phase) {
@@ -300,19 +297,16 @@ impl Shell {
                 Ok((device, child)) => {
                     let mut state = self.state();
                     state.phase = Phase::Runs;
-                    state.lives = Some(Lives {
-                        pid: child.id().cast_signed(),
-                        device: device.clone(),
-                    });
+                    state.pid = Some(child.id().cast_signed());
                     drop(state);
                     self.report(report);
-                    self.follow(session, child, &*device, &mut carrier, report);
+                    self.follow(session, child, device, &mut carrier, report);
                 }
                 Err(error) => self.state().problem = Some(error.to_string()),
             }
         }
         let mut state = self.state();
-        state.lives = None;
+        state.pid = None;
         state.ran.clear();
         drop(state);
         self.set_phase(Phase::Over);
@@ -325,25 +319,25 @@ impl Shell {
         &self,
         session: &str,
         mut child: Child,
-        device: &dyn Device,
+        device: Box<dyn Device>,
         carrier: &mut Carrier,
         report: &Report,
     ) {
+        let mut device = Some(device);
         let began = Instant::now();
         let shell = child.id().cast_signed();
         let mut kept = KeptGroup::in_terminal(session, shell);
         let mut pack = Pack::of(shell);
         let mut looked: Option<Instant> = None;
-        let mut stop: Option<(Instant, Stop)> = None;
+        let mut stop: Option<(Instant, Ending)> = None;
         let mut has_exit = false;
-        let mut is_open = true;
         loop {
             let pause = if stop.is_some() { LAST_LOOK } else { LOOK };
-            carrier.wait(is_open.then(|| device.side()), pause);
-            if is_open {
-                is_open = carry(carrier, device) == Flow::Open;
-            } else {
-                carrier.go_on();
+            carrier.wait(device.as_ref().map(|device| device.side()), pause);
+            match device.take() {
+                Some(open) if carry(carrier, &*open) == Flow::Open => device = Some(open),
+                Some(closed) => let_go(closed),
+                None => carrier.go_on(),
             }
             let closes = std::mem::take(&mut self.state().closes);
             // The process is not waited for until its group is empty: nobody else gets its ID.
@@ -353,18 +347,30 @@ impl Shell {
                 self.state().failure = (failed && began.elapsed() < SOON).then_some(exit);
             }
             if (closes || has_exit && self.state().phase == Phase::Runs) && stop.is_none() {
-                stop = Some((Instant::now(), Stop::default()));
+                stop = Some((Instant::now(), Ending::default()));
                 self.set_phase(Phase::Ends);
                 self.report(report);
             }
             if let Some((since, order)) = &mut stop {
-                let runs = gather(&mut pack, shell);
-                match order.next(since.elapsed(), runs || !has_exit) {
-                    Step::Terminate => pack.tell(Signal::HangUp),
-                    Step::Kill => pack.tell(Signal::Kill),
-                    Step::Wait => {}
-                    Step::Ended => break,
-                    Step::GiveUp => {
+                let left = if !gather(&mut pack, shell) && has_exit {
+                    Left::Nothing
+                } else if pack.members.iter().all(|member| member.pid == shell) {
+                    Left::Shell
+                } else {
+                    Left::More
+                };
+                match order.next(since.elapsed(), left, device.is_some()) {
+                    End::HangUp => pack.tell(Signal::HangUp),
+                    End::KillOthers => {
+                        // Else it would go on with the next command.
+                        tell(shell, Signal::Hold);
+                        pack.tell_others(shell, Signal::Kill);
+                    }
+                    End::KillAll => pack.tell(Signal::Kill),
+                    End::LetGo => device.take().into_iter().for_each(let_go),
+                    End::Wait => {}
+                    End::Ended => break,
+                    End::GiveUp => {
                         stop = None;
                         self.set_phase(Phase::Stuck);
                         self.report(report);
@@ -389,10 +395,70 @@ impl Shell {
                 }
             }
         }
-        if is_open {
-            carry(carrier, device);
+        if let Some(device) = device {
+            carry(carrier, &*device);
+            let_go(device);
         }
         let _ = child.wait();
+    }
+}
+
+/// What still runs of a shell that is being ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Left {
+    Nothing,
+    Shell,
+    More,
+}
+
+/// What to do next to end a shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    HangUp,
+    /// All but the shell.
+    KillOthers,
+    KillAll,
+    /// Close the terminal.
+    LetGo,
+    Wait,
+    Ended,
+    GiveUp,
+}
+
+/// As the shell ends, macOS takes the terminal from all who use it, and waits for them. So the shell
+/// is killed last, and what waits for the terminal itself is freed by closing it.
+#[derive(Default)]
+struct Ending {
+    stop: Stop,
+    /// When the others were killed, until the shell is.
+    killed: Option<Duration>,
+    closed: Option<Duration>,
+}
+
+impl Ending {
+    /// `elapsed` is the time since the first step.
+    fn next(&mut self, elapsed: Duration, left: Left, is_open: bool) -> End {
+        match self.stop.next(elapsed, left != Left::Nothing) {
+            Step::Ended => End::Ended,
+            Step::Terminate => End::HangUp,
+            Step::Kill => {
+                self.killed = Some(elapsed);
+                End::KillOthers
+            }
+            _ if (self.killed)
+                .take_if(|at| left == Left::Shell || elapsed >= *at + SHELL_LAST)
+                .is_some() =>
+            {
+                End::KillAll
+            }
+            Step::Wait => End::Wait,
+            Step::GiveUp if is_open => {
+                self.closed = Some(elapsed);
+                End::LetGo
+            }
+            Step::GiveUp if self.closed.is_some_and(|at| elapsed < at + AFTER_CLOSING) => End::Wait,
+            Step::GiveUp => End::GiveUp,
+        }
     }
 }
 
@@ -465,7 +531,8 @@ fn recognized(ran: &[Program], runs: Vec<(i32, String)>) -> Vec<Program> {
     runs.into_iter().map(program).collect()
 }
 
-fn programs(shell: i32, front: Option<i32>) -> Vec<(i32, String)> {
+fn programs(shell: i32) -> Vec<(i32, String)> {
+    let front = info(shell).and_then(|info| info.front);
     let mut found: Vec<Found> = std::iter::once(shell)
         .chain(children(shell))
         .filter_map(Found::of)
@@ -522,9 +589,9 @@ fn names(
 pub(crate) mod tests {
     use std::os::fd::OwnedFd;
     use std::os::unix::net::UnixStream;
-    use std::process::Stdio;
 
-    use redshift_os::group::{exists, lead_session, tell};
+    use redshift_os::group::{exists, lead_session};
+    use redshift_os::pty::start_on;
     use redshift_vt::{Key, KeyAction, KeyEvent, Modifiers, OptionKey};
 
     use super::*;
@@ -546,28 +613,49 @@ pub(crate) mod tests {
         fn resize(&self, _: Size, _: CellSize) -> Result<()> {
             Ok(())
         }
+    }
 
-        fn foreground(&self) -> Option<i32> {
-            None
+    /// One that macOS does not return from closing.
+    struct Held(Socket);
+
+    impl Device for Held {
+        fn side(&self) -> &File {
+            self.0.side()
         }
+
+        fn resize(&self, size: Size, cell: CellSize) -> Result<()> {
+            self.0.resize(size, cell)
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            std::thread::sleep(PATIENCE * 2);
+        }
+    }
+
+    fn with_held(command: Command, size: Size, _: CellSize) -> Result<(Box<dyn Device>, Child)> {
+        let (socket, child) = with_socket(command, size)?;
+        Ok((Box::new(Held(socket)), child))
     }
 
     /// Reads commands in a session of its own, and knows its size when it starts.
     pub(crate) fn without_terminal(
-        mut command: Command,
+        command: Command,
         size: Size,
         _: CellSize,
-    ) -> Result<(Arc<dyn Device>, Child)> {
+    ) -> Result<(Box<dyn Device>, Child)> {
+        let (socket, child) = with_socket(command, size)?;
+        Ok((Box::new(socket), child))
+    }
+
+    fn with_socket(mut command: Command, size: Size) -> Result<(Socket, Child)> {
         let (own, theirs) = UnixStream::pair()?;
         own.set_nonblocking(true)?;
-        let theirs: OwnedFd = theirs.into();
-        command
-            .env("COLUMNS", size.columns.to_string())
-            .stdin(theirs.try_clone()?)
-            .stdout(theirs)
-            .stderr(Stdio::null());
-        let child = lead_session(&mut command).spawn()?;
-        Ok((Arc::new(Socket(OwnedFd::from(own).into())), child))
+        command.env("COLUMNS", size.columns.to_string());
+        lead_session(&mut command);
+        let child = start_on(command, theirs.into())?;
+        Ok((Socket(OwnedFd::from(own).into()), child))
     }
 
     const CONTROL: Modifiers = Modifiers {
@@ -615,6 +703,8 @@ pub(crate) mod tests {
     struct Tried {
         shell: Shell,
         folder: PathBuf,
+        /// Locked while it has a terminal.
+        _turn: Option<File>,
     }
 
     impl Drop for Tried {
@@ -626,8 +716,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Without the user's settings, and without a main thread to report to.
     fn tried(program: &[&str], start: Start) -> Tried {
+        in_turn(program, start, None)
+    }
+
+    /// Without the user's settings, and without a main thread to report to.
+    fn in_turn(program: &[&str], start: Start, turn: Option<File>) -> Tried {
         let folder = std::env::temp_dir().join(format!("redshift-shell-{}", new_id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut command = Command::new(program[0]);
@@ -639,20 +733,27 @@ pub(crate) mod tests {
             let report: Report = Arc::new(|| {});
             theirs.supervise("s", command, start, carrier, &report);
         });
-        Tried { shell, folder }
+        Tried {
+            shell,
+            folder,
+            _turn: turn,
+        }
     }
 
     fn plain() -> Tried {
         tried(&["/bin/sh"], without_terminal)
     }
 
-    /// In a terminal, with a size and with its first prompt.
+    /// In a terminal, with a size and with its first prompt. Only one is open at a time, however many
+    /// threads and programs run the tests.
     fn in_a_terminal() -> Tried {
         assert!(
             std::env::var_os(OPENS_TERMINALS).is_some(),
             "opens a terminal, so it only begins with {OPENS_TERMINALS} set"
         );
-        let tried = tried(&["/bin/zsh", "-f", "-i"], in_terminal);
+        let turn = File::create(std::env::temp_dir().join("redshift-terminal.lock")).unwrap();
+        turn.lock().unwrap();
+        let tried = in_turn(&["/bin/zsh", "-f", "-i"], in_terminal, Some(turn));
         tried.fit(80);
         tried
     }
@@ -696,7 +797,7 @@ pub(crate) mod tests {
         }
 
         fn pid_of_shell(&self) -> i32 {
-            self.shell.state().lives.as_ref().unwrap().pid
+            self.shell.state().pid.unwrap()
         }
 
         fn is(&self, phase: Phase) {
@@ -790,6 +891,53 @@ pub(crate) mod tests {
         assert_eq!(tried.shell.state().phase, Phase::Over);
         until("the end of all", || !pids.into_iter().any(exists));
         assert!(tell(daemon, Signal::Kill), "it runs");
+    }
+
+    #[test]
+    fn a_shell_that_does_not_listen_does_not_get_to_its_next_command() {
+        let tried = plain();
+        tried.fit(80);
+        tried.line("trap '' HUP; echo > ready; /bin/sleep 57; echo > next");
+        tried.told("ready");
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert!(!tried.folder.join("next").exists());
+    }
+
+    #[test]
+    fn a_terminal_that_cannot_be_closed_holds_nothing_up() {
+        let tried = tried(&["/bin/sh"], with_held);
+        tried.fit(80);
+        tried.is(Phase::Runs);
+        tried.shell.close();
+        tried.is(Phase::Over);
+    }
+
+    #[test]
+    fn the_shell_is_killed_last_and_the_terminal_closed_before_giving_up() {
+        let seconds = Duration::from_secs;
+        let mut ending = Ending::default();
+        let mut next = |elapsed, left, is_open| ending.next(elapsed, left, is_open);
+        assert_eq!(next(seconds(0), Left::More, true), End::HangUp);
+        assert_eq!(next(seconds(1), Left::More, true), End::Wait);
+        assert_eq!(next(seconds(5), Left::More, true), End::KillOthers);
+        assert_eq!(next(seconds(5), Left::More, true), End::Wait);
+        assert_eq!(
+            next(seconds(5) + SHELL_LAST, Left::More, true),
+            End::KillAll
+        );
+        assert_eq!(next(seconds(6), Left::Shell, true), End::Wait);
+        assert_eq!(next(seconds(7), Left::Shell, true), End::LetGo);
+        assert_eq!(next(seconds(8), Left::Shell, false), End::Wait);
+        assert_eq!(next(seconds(9), Left::Shell, false), End::GiveUp);
+
+        let mut ending = Ending::default();
+        let mut next = |elapsed, left| ending.next(elapsed, left, true);
+        assert_eq!(next(seconds(0), Left::Shell), End::HangUp);
+        assert_eq!(next(seconds(5), Left::Shell), End::KillOthers);
+        assert_eq!(next(seconds(5), Left::Shell), End::KillAll, "it is alone");
+        assert_eq!(next(seconds(7), Left::Shell), End::LetGo);
+        assert_eq!(next(seconds(7), Left::Nothing), End::Ended, "that helped");
     }
 
     #[test]

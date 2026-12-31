@@ -7,7 +7,7 @@
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
-use std::os::fd::{AsRawFd as _, FromRawFd as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
@@ -63,17 +63,12 @@ impl Pty {
             .open(OsStr::from_bytes(path.to_bytes()))?;
         let pty = Self(side);
         pty.resize(extent)?;
-        command
-            .stdin(other.try_clone()?)
-            .stdout(other.try_clone()?)
-            .stderr(other);
         lead_session(&mut command);
         // SAFETY: It may be called between `fork` and `exec`.
         unsafe {
             command.pre_exec(|| done(libc::ioctl(0, libc::c_ulong::from(libc::TIOCSCTTY), 0)));
         }
-        let child = command.spawn()?;
-        Ok((pty, child))
+        Ok((pty, start_on(command, other.into())?))
     }
 
     pub fn side(&self) -> &File {
@@ -90,13 +85,16 @@ impl Pty {
         // SAFETY: The descriptor is open, and the request reads a `winsize`.
         done(unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCSWINSZ, &raw const size) })
     }
+}
 
-    /// The group of processes that has the keyboard.
-    pub fn foreground(&self) -> Option<i32> {
-        // SAFETY: The descriptor is open.
-        let group = unsafe { libc::tcgetpgrp(self.0.as_raw_fd()) };
-        (group > 1).then_some(group)
-    }
+/// Starts `command` with `side` as all it reads and writes. This process does not keep that: it would
+/// hold up the end of the terminal, and wait for that when it ends itself.
+pub fn start_on(mut command: Command, side: OwnedFd) -> Result<Child> {
+    command
+        .stdin(side.try_clone()?)
+        .stdout(side.try_clone()?)
+        .stderr(side);
+    command.spawn()
 }
 
 fn open() -> Result<libc::c_int> {
@@ -128,8 +126,23 @@ fn done(result: libc::c_int) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::io::Read as _;
+    use std::os::unix::net::UnixStream;
 
     use super::*;
+
+    #[test]
+    fn only_what_was_started_has_the_other_side() {
+        let (mut own, other) = UnixStream::pair().unwrap();
+        own.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo out; echo err >&2"]);
+        let mut child = start_on(command, other.into()).unwrap();
+        let mut text = String::new();
+        own.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "out\nerr\n", "and then it is closed");
+        child.wait().unwrap();
+    }
 
     #[test]
     fn a_device_is_opened_again_but_not_for_ever() {

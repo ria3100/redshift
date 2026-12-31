@@ -19,6 +19,8 @@ const MAX_PROCESSES: usize = 20_000;
 pub struct Info {
     pub parent: u32,
     pub group: u32,
+    /// The group that has the keyboard in the terminal of its session, if that has one.
+    pub front: Option<i32>,
     /// In microseconds since 1970.
     pub started: u64,
 }
@@ -42,6 +44,7 @@ pub fn info(pid: i32) -> Option<Info> {
     Some(Info {
         parent: info.pbi_ppid,
         group: info.pbi_pgid,
+        front: Some(info.e_tpgid.cast_signed()).filter(|group| *group > 1),
         started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
     })
 }
