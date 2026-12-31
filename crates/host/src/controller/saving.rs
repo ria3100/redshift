@@ -178,7 +178,7 @@ mod tests {
     use super::super::now;
     use super::super::testing::{take, with_sessions};
     use super::*;
-    use crate::contract::Departure;
+    use crate::contract::{Departure, DepartureStage};
     use crate::message::ToScreen;
 
     const LONG: Duration = Duration::from_secs(20);
@@ -230,10 +230,20 @@ mod tests {
         state.look_at_departure(after(60));
         assert!(!is_told(&mut state));
         assert!(!state.work().goes_on(), "logging out is not held up");
+        assert!(state.work().needs_consent());
+        let waits_for = |state: &State| {
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            state.departure_item(screen).unwrap().stage
+        };
+        assert_eq!(waits_for(&state), DepartureStage::Unsaved);
+        state.lives.get_mut("b").unwrap().working_since = Some(1);
+        assert_eq!(waits_for(&state), DepartureStage::Works);
+        state.lives.get_mut("b").unwrap().working_since = None;
 
         std::fs::remove_dir_all(&talk).unwrap();
         let trouble = heard.recv_timeout(LONG).unwrap();
         state.save_what_can_be(trouble);
+        assert!(!state.work().needs_consent());
         state.look_at_departure(after(61));
         state.look_at_departure(after(80));
         assert!(is_told(&mut state));

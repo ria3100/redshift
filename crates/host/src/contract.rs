@@ -1476,6 +1476,8 @@ contract! {
         Works,
         /// So it does, and an agent waits for the user.
         Waits,
+        /// Only some changes cannot be saved.
+        Unsaved,
         /// Only a dialog or a sheet is open.
         Edits,
         /// Nothing goes on, and the app is about to quit.

@@ -33,7 +33,9 @@ use redshift_host::{serve, tr};
 use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
-use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, Use, lines};
+use crate::quitting::{
+    Answer, Done, Greeting, Quitting, Reply, Use, choices, chosen, lines, outcome,
+};
 use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
@@ -160,8 +162,12 @@ define_class!(
                 with_quitting(Quitting::leave);
                 link::send(FromScreen::Bye);
             }
-            let parts = !ENDS_ALL.take() && serve::is_shared() && !serve::is_updated();
-            let work = work();
+            let parts = !ENDS_ALL.take() && host_goes_on();
+            let mut work = work();
+            // A disk that is full is not to hold up macOS.
+            if crate::cocoa::ends_login() && !work.goes_on() {
+                work.is_unsaved = false;
+            }
             let reply = with_quitting(|quitting| quitting.asked(parts, &work));
             let reply = if reply == Reply::Ask {
                 self.ask_whether_to_quit(&work)
@@ -789,6 +795,10 @@ pub(crate) fn perform(action: Action) {
         Action::OpenNotificationSettings => crate::notify::open_settings(),
         Action::CancelDeparture => stay(),
         Action::DepartNow => {
+            let loses = with_quitting(|quitting| quitting.would_lose(host_goes_on(), &work()));
+            if loses && !agrees_to_lose() {
+                return;
+            }
             if let Some(purpose) = with_quitting(Quitting::go) {
                 go(&purpose);
             }
@@ -802,6 +812,32 @@ pub(crate) fn perform(action: Action) {
         Action::Compose { session, place, on } => guard::compose(&session, place, on),
         action => link::act(action),
     }
+}
+
+/// Whether the host is shared, so that it stays when the app quits.
+fn host_goes_on() -> bool {
+    serve::is_shared() && !serve::is_updated()
+}
+
+/// Asks the user whether something that would stop the work waits for it.
+pub(crate) fn ask_about_work(
+    mtm: MainThreadMarker,
+    title: &str,
+    message: &str,
+    when_done: String,
+    now: String,
+) -> Answer {
+    chosen(choose(mtm, title, message, "", &choices(when_done, now)))
+}
+
+/// Asks the user whether to quit although some changes cannot be saved.
+pub(crate) fn agrees_to_lose() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let title = tr!("dialog-quit-unsaved-title");
+    let message = tr!("dialog-quit-unsaved-message");
+    confirm(mtm, &title, &message, &tr!("dialog-quit-button"))
 }
 
 /// What would be cut off if the app quit now.
@@ -1260,10 +1296,16 @@ impl AppDelegate {
     fn ask_whether_to_quit(&self, work: &Work) -> Reply {
         link::send(FromScreen::Hold);
         let mut parts = lines(work);
-        parts.push(tr!("dialog-quit-message"));
+        parts.push(outcome(work));
         let message = parts.join("\n");
-        // It would hold up macOS to wait for the work.
-        let answer = if crate::cocoa::ends_login() {
+        let answer = if !work.goes_on() {
+            if agrees_to_lose() {
+                Answer::Now
+            } else {
+                Answer::Cancel
+            }
+        } else if crate::cocoa::ends_login() {
+            // It would hold up macOS to wait for the work.
             let title = tr!("dialog-quit-title-now");
             if confirm(self.mtm(), &title, &message, &tr!("dialog-quit-now")) {
                 Answer::Now
@@ -1271,22 +1313,13 @@ impl AppDelegate {
                 Answer::Cancel
             }
         } else {
-            let choices = [
-                Choice::Safe(tr!("dialog-quit-when-done")),
-                Choice::Cancel(tr!("dialog-cancel")),
-                Choice::Destructive(tr!("dialog-quit-now")),
-            ];
-            match choose(
+            ask_about_work(
                 self.mtm(),
                 &tr!("dialog-quit-title"),
                 &message,
-                "",
-                &choices,
-            ) {
-                0 => Answer::WhenDone,
-                2 => Answer::Now,
-                _ => Answer::Cancel,
-            }
+                tr!("dialog-quit-when-done"),
+                tr!("dialog-quit-now"),
+            )
         };
         with_quitting(|quitting| quitting.answered(answer))
     }

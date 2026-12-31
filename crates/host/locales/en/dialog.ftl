@@ -39,6 +39,9 @@ dialog-quit-booked =
        *[other] { $count } sessions are waiting for their usage limits to reset. If you quit, you are asked about them next time.
     }
 dialog-quit-message = If you quit now, the work is stopped. The conversations are kept.
+dialog-quit-message-unsaved = If you quit now, the work is stopped, and the changes that can’t be saved are lost.
+dialog-quit-unsaved-title = Some changes can’t be saved. Quit anyway?
+dialog-quit-unsaved-message = If you quit, the changes that can’t be saved are lost.
 dialog-quit-when-done = Quit When Done
 dialog-quit-now = Quit Now
 dialog-quit-button = Quit

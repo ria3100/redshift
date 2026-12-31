@@ -6,7 +6,7 @@
 //! up to `app.rs`.
 
 use redshift_host::contract::Departure;
-use redshift_host::message::Work;
+use redshift_host::message::{Choice, Work};
 use redshift_host::tr;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -126,7 +126,7 @@ impl Quitting {
                 self.wish = None;
                 (Stage::Parts, Reply::Part)
             }
-            _ if work.goes_on() && agreed.is_none() => (Stage::Asks, Reply::Ask),
+            _ if work.needs_consent() && agreed.is_none() => (Stage::Asks, Reply::Ask),
             _ => (Stage::Ends, Reply::End),
         };
         self.stage = stage;
@@ -150,6 +150,12 @@ impl Quitting {
             // What was wished before stays.
             Answer::Cancel => Reply::Stay,
         }
+    }
+
+    /// Whether changes that cannot be saved are lost if the user no longer waits for the work.
+    /// `parts` is as in [`Self::asked`].
+    pub(crate) fn would_lose(&self, parts: bool, work: &Work) -> bool {
+        work.is_unsaved && (!parts || self.wish == Some(Departure::Update))
     }
 
     pub(crate) fn wish_for(&mut self, purpose: Departure) {
@@ -242,6 +248,34 @@ pub(crate) fn lines(work: &Work) -> Vec<String> {
     lines
 }
 
+/// What the user can choose from while work goes on. The app's own words are for waiting and for
+/// not waiting.
+pub(crate) fn choices(when_done: String, now: String) -> [Choice; 3] {
+    [
+        Choice::Safe(when_done),
+        Choice::Cancel(tr!("dialog-cancel")),
+        Choice::Destructive(now),
+    ]
+}
+
+/// What the position in [`choices`] stands for.
+pub(crate) fn chosen(position: usize) -> Answer {
+    match position {
+        0 => Answer::WhenDone,
+        2 => Answer::Now,
+        _ => Answer::Cancel,
+    }
+}
+
+/// What becomes of `work` if the app quits now.
+pub(crate) fn outcome(work: &Work) -> String {
+    if work.is_unsaved {
+        tr!("dialog-quit-message-unsaved")
+    } else {
+        tr!("dialog-quit-message")
+    }
+}
+
 /// The commands that do not end by themselves, if there are any.
 pub(crate) fn stays(work: &Work) -> Option<String> {
     (!work.stays.is_empty()).then(|| tr!("dialog-quit-stays", names = work.stays.join(", ")))
@@ -254,6 +288,13 @@ mod tests {
     fn works() -> Work {
         Work {
             agents: 1,
+            ..Work::default()
+        }
+    }
+
+    fn unsaved() -> Work {
+        Work {
+            is_unsaved: true,
             ..Work::default()
         }
     }
@@ -275,6 +316,27 @@ mod tests {
             Reply::Wait,
             "it quits already"
         );
+    }
+
+    #[test]
+    fn the_user_is_asked_once_before_unsaved_changes_are_lost() {
+        let mut quitting = Quitting::default();
+        assert_eq!(quitting.asked(false, &unsaved()), Reply::Ask);
+        assert_eq!(quitting.answered(Answer::Cancel), Reply::Stay);
+        assert_eq!(quitting.asked(true, &unsaved()), Reply::Part);
+
+        let mut quitting = Quitting::default();
+        quitting.wish_for(Departure::Quit);
+        assert!(quitting.would_lose(false, &unsaved()));
+        assert!(!quitting.would_lose(true, &unsaved()), "the host goes on");
+        assert!(!quitting.would_lose(false, &works()));
+        // The user agreed to that.
+        quitting.go();
+        assert_eq!(quitting.asked(false, &unsaved()), Reply::End);
+
+        let mut quitting = Quitting::default();
+        quitting.wish_for(Departure::Update);
+        assert!(quitting.would_lose(true, &unsaved()), "the host ends");
     }
 
     #[test]
@@ -398,6 +460,18 @@ mod tests {
     }
 
     #[test]
+    fn esc_cancels_and_only_the_button_stops_the_work() {
+        for (at, choice) in choices("Later".into(), "Now".into()).iter().enumerate() {
+            let expected = match choice {
+                Choice::Safe(_) => Answer::WhenDone,
+                Choice::Cancel(_) => Answer::Cancel,
+                Choice::Destructive(_) => Answer::Now,
+            };
+            assert_eq!(chosen(at), expected);
+        }
+    }
+
+    #[test]
     fn the_question_says_what_goes_on() {
         assert_eq!(lines(&Work::default()), [""; 0]);
         let work = Work {
@@ -407,6 +481,7 @@ mod tests {
             stays: vec!["Server".into()],
             has_others: true,
             booked: 1,
+            is_unsaved: false,
         };
         let lines = lines(&work);
         assert_eq!(lines.len(), 6, "{lines:?}");

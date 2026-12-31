@@ -3,7 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 update-title = Update when the work is done?
-update-quits = To update, Redshift has to quit, which stops that work.
+update-message = If you update now, the work is stopped. The conversations are kept.
+update-message-unsaved = If you update now, the work is stopped, and the changes that can’t be saved are lost.
 update-later = Update When Done
 update-now = Update Now
 update-stays-title = Some commands are stopped for the update

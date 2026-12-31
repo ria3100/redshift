@@ -95,6 +95,7 @@ impl State {
             runs: self.operations.active_that_end(),
             stays: self.operations.active_that_stay(),
             has_others: self.has_other_work(),
+            is_unsaved: self.saving.is_troubled(),
             ..Work::default()
         };
         for session in &self.workspace.sessions {
@@ -171,7 +172,7 @@ impl State {
     }
 
     pub(super) fn look_at_departure(&mut self, now: Instant) {
-        let is_done = !self.work().goes_on() && !self.has_dialog() && !self.saving.is_troubled();
+        let is_done = !self.work().needs_consent() && !self.has_dialog();
         let Some(departing) = &mut self.departing else {
             return;
         };
@@ -199,8 +200,10 @@ impl State {
         let work = self.work();
         let stage = if work.waiting > 0 {
             DepartureStage::Waits
-        } else if work.goes_on() || self.saving.is_troubled() {
+        } else if work.goes_on() {
             DepartureStage::Works
+        } else if work.is_unsaved {
+            DepartureStage::Unsaved
         } else if self.has_dialog() {
             DepartureStage::Edits
         } else {

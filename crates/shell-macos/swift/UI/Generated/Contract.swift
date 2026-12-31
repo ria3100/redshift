@@ -3290,6 +3290,7 @@ nonisolated public enum Departure: Codable, Hashable, Sendable {
 nonisolated public enum DepartureStage: Codable, Hashable, Sendable {
     case works
     case waits
+    case unsaved
     case edits
     case ending
 
@@ -3304,6 +3305,8 @@ nonisolated public enum DepartureStage: Codable, Hashable, Sendable {
             self = .works
         case "waits":
             self = .waits
+        case "unsaved":
+            self = .unsaved
         case "edits":
             self = .edits
         case "ending":
@@ -3320,6 +3323,8 @@ nonisolated public enum DepartureStage: Codable, Hashable, Sendable {
             try container.encode("works", forKey: .type)
         case .waits:
             try container.encode("waits", forKey: .type)
+        case .unsaved:
+            try container.encode("unsaved", forKey: .type)
         case .edits:
             try container.encode("edits", forKey: .type)
         case .ending:

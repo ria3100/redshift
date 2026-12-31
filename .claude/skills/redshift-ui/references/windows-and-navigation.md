@@ -21,9 +21,11 @@
 - The message field grows to 10 lines, or to as many as the chat has room for, and scrolls beyond that.
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while work goes on asks first. Return
   stands for quitting once it is done, and “Quit Now” is red and has no key. At a logout only “Quit Now” and Cancel are
-  there, and Return cancels.
+  there, and Return cancels. While changes cannot be saved, the question says that they would be lost. If nothing else goes
+  on, it has only “Quit” and Cancel, Return cancels, and a logout does not ask.
 - While the app waits for that, a line at the top of the chat's panel says so (`Departure.swift`), whatever is selected. It
-  says too if a session waits for the user, with a button that goes round those, or if a dialog is open. The same line is
+  says too if a session waits for the user, with a button that goes round those, if changes cannot be saved, or if a dialog
+  is open. The same line is
   there for an update.
 - Delete and Remove from Redshift are disabled while the session, or one of the project's, is being deleted or starts over.
 - Without the host (`Connection.swift`), what shows is dimmed and disabled after half a second (`.needsHost()`), and a line
@@ -35,8 +37,8 @@
   finds that as a button in the line.
 - Another build of Redshift that still has the data is named with the place of its app. Ending it is never the default,
   and is asked for once more with the number of agents that it stops.
-- An update waits for work to end unless the user chooses “now”; “when done” is the default. Commands that would never
-  end are named before they are stopped.
+- An update asks the same way as quitting, with the same three buttons and keys: “when done” is the default, and after
+  Cancel nothing is updated until the user asks for it again. Commands that would never end are named before they are stopped.
 
 ## 2. Sidebar (`Sidebar.swift`)
 
@@ -201,7 +203,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Whether to use Workers** is a menu of three with a line under each: "No Workers", "Workers when useful", "Always
   Workers". It is off while anything works, and says why. Agents that cannot have Workers have no such menu.
 - While changes cannot be saved, a line over the composer of every session says so, with what the user can do if the disk is
-  full. It goes by itself.
+  full. Without a selected session it is at the bottom of the panel. It goes by itself.
 - When the agent and its Workers went back and forth many times, a line over the composer asks whether to go on, with "Stop
   Here" and "Continue". The Session menu has "Stop Worker" and "Continue with Workers".
 - When the row below does not fit, the names of the place, the approval mode and the choice about Workers go (VoiceOver still reads them) and a branch is cut in

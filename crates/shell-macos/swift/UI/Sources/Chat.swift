@@ -290,6 +290,12 @@ struct ChatScreen: View {
                     }
                 } else {
                     empty.needsHost()
+                    if let unsaved = model.snapshot.unsaved {
+                        UnsavedNote(text: unsaved)
+                            .padding(.horizontal, Spacing.section)
+                            .padding(.bottom, Spacing.large)
+                            .frame(maxWidth: columnWidth)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1297,6 +1303,14 @@ struct NoteLine<Actions: View>: View {
     }
 }
 
+private struct UnsavedNote: View {
+    let text: String
+
+    var body: some View {
+        NoteLine(symbol: "externaldrive.badge.exclamationmark", text: text) {}
+    }
+}
+
 private struct Composer: View {
     @Bindable var model: ChatModel
     let session: SessionHeader
@@ -1325,7 +1339,7 @@ private struct Composer: View {
                 }
             }
             if let unsaved = snapshot.unsaved {
-                NoteLine(symbol: "externaldrive.badge.exclamationmark", text: unsaved) {}
+                UnsavedNote(text: unsaved)
             }
             VStack(spacing: Spacing.standard) { notes }.needsHost()
             VStack(alignment: .leading, spacing: Spacing.medium) {

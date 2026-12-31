@@ -40,7 +40,7 @@ The names of the certificate and the profile stay out of the repository.
 - `FEED` in `scripts/release.sh` is where every released copy looks. If it has to change, the old address has to go on working until nobody has the old copies.
 - GitHub does not count drafts and prereleases as the latest release, so they are offered to nobody. A release can also be [marked as the latest](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) by hand; do not do that to an older one.
 - The update and the appcast are both signed with the key below, and the appcast names the bundle ID. The app refuses anything else, before it unpacks it.
-- While agents work or commands run, Redshift asks whether to update when they are done or now. It also asks before it quits while agents are working. If the user cancels, the update stays ready and is installed when Redshift quits; Redshift then opens again by itself.
+- While agents work or commands run, Redshift asks whether to update when they are done or now. If the user cancels, the update is dropped and offered again at the next check. One that waits for the work and is put off with “Update Later” is installed when Redshift quits.
 - The system profile that Sparkle can send is off, and stays off.
 
 To try an update, make two versions with `--unsigned --test`, a throwaway key in a file (`--key`, `--public-key`) and a server on this Mac (`--feed http://127.0.0.1:<port>/appcast.xml`). A test build has its own ID, so the installed Redshift is left alone. Never use the real key for that.
