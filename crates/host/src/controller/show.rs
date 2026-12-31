@@ -9,8 +9,7 @@ use super::operation::SentOutput;
 use super::screen::{Earlier, Row, Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::contract::{
-    ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, Insertion, SettingsSnapshot, SidePanel,
-    SidebarSnapshot, WrittenComment,
+    ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel, SidebarSnapshot,
 };
 use crate::i18n;
 use crate::message::{Menus, Sight, Snapshot, ToScreen};
@@ -73,9 +72,9 @@ pub fn open_screen(at: ScreenId, language: &str) {
         screen.language = i18n::supported(language).unwrap_or(i18n::SOURCE_LANGUAGE);
         screen.feed.is_open = true;
         screen.go_on();
+        screen.copies.forget_all();
         state.send_standing(at);
         state.send_all(at);
-        state.return_text(at);
     });
 }
 
@@ -99,20 +98,6 @@ pub fn part_screen(at: ScreenId) {
 /// Nobody has the screen before them any more. Only the window comes back.
 pub fn close_screen(at: ScreenId) {
     with(|state| state.close_screen(at));
-    refresh_soon();
-}
-
-/// The same, with what the user was writing there. It waits for the next one.
-pub fn leave_screen(at: ScreenId, messages: Vec<Insertion>, comments: Vec<WrittenComment>) {
-    with(|state| {
-        state.close_screen(at);
-        for message in messages {
-            state.give(at, ToScreen::Insert(message));
-        }
-        for comment in comments {
-            state.give(at, ToScreen::InsertComment(comment));
-        }
-    });
     refresh_soon();
 }
 
@@ -257,12 +242,7 @@ impl State {
                 last: screen.feed.last,
                 ..Feed::default()
             };
-            let held = std::mem::replace(&mut screen.feed, feed).held;
-            screen.returned.extend(
-                held.into_iter().filter(|what| {
-                    matches!(what, ToScreen::Insert(_) | ToScreen::InsertComment(_))
-                }),
-            );
+            screen.feed = feed;
         }
         self.take_back_notices(at);
     }
@@ -271,36 +251,9 @@ impl State {
         self.part_screen(at);
         if let Some(mut gone) = self.screens.remove(at) {
             if let Some(asking) = gone.asking.take() {
-                self.give_back(at, asking);
-            }
-            for what in gone.returned {
-                self.give(at, what);
+                self.give_back(asking);
             }
             self.hand_over(gone.questions);
-        }
-    }
-
-    /// Puts text after what the user is writing, on the window if the screen is gone.
-    pub(super) fn insert(&mut self, at: ScreenId, insertion: Insertion) {
-        self.give(at, ToScreen::Insert(insertion));
-    }
-
-    fn give(&mut self, at: ScreenId, what: ToScreen) {
-        let at = self.screens.or_window(at);
-        if let Some(screen) = self.screens.get_mut(at) {
-            screen.returned.push(what);
-        }
-        self.return_text(at);
-    }
-
-    /// Not before the screen is open.
-    fn return_text(&mut self, at: ScreenId) {
-        if let Some(screen) = self.screens.get_mut(at)
-            && screen.feed.is_open
-        {
-            for what in std::mem::take(&mut screen.returned) {
-                self.send_to(at, what);
-            }
         }
     }
 
@@ -336,6 +289,7 @@ impl State {
             screen.feed.sent = None;
             screen.feed.shown = screen.feed.last;
             screen.feed.is_unsure = true;
+            screen.copies.doubt();
         }
         self.catch_up(at);
     }
@@ -379,6 +333,7 @@ impl State {
         self.withdraw_notifications();
         self.follow_errands();
         self.keep_awake();
+        self.let_go_of_answers();
         for at in self.screens.ids() {
             if self.may_send(at) {
                 self.refresh_screen(at);
@@ -391,6 +346,7 @@ impl State {
         if self.screens.get(at).is_some_and(is_new) {
             return self.send_whole(at);
         }
+        self.refresh_drafts(at);
         self.refresh_sidebar(at);
         self.refresh_menus(at);
         self.refresh_settings(at);
@@ -439,6 +395,7 @@ impl State {
             Snapshot::Terminal(output),
             Snapshot::Errands(sent.errands.clone()),
         ];
+        self.refresh_drafts(at);
         self.send_to(at, ToScreen::Menus(Box::new(sent.menus.clone())));
         if let Some(screen) = self.screens.get_mut(at) {
             screen.changes_differ = false;
@@ -995,69 +952,6 @@ mod tests {
         assert_eq!((titles(&all), snapshots(&all).count()), (vec!["one"], 5));
         assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
         assert_eq!(on(|state| state.screens.get(AT).unwrap().language), "ja");
-    }
-
-    #[test]
-    fn text_that_waits_comes_when_the_app_connects_again() {
-        for is_known_to_be_gone in [true, false] {
-            let _app = App::new();
-            on(|state| rename(state, "one"));
-            on(|state| take(state, AT));
-            on(|state| {
-                rename(state, "two");
-                let (session, text) = ("a".into(), "text".into());
-                let mentions = Vec::new();
-                state.insert(
-                    AT,
-                    Insertion {
-                        session,
-                        text,
-                        mentions,
-                    },
-                );
-            });
-            assert_eq!(on(|state| take(state, AT)), [], "it waits");
-            if is_known_to_be_gone {
-                close_screen(AT);
-            }
-            open_screen(AT, "en");
-            let all = on(|state| take(state, AT));
-            let texts = all.iter().filter(|w| matches!(w, ToScreen::Insert(_)));
-            assert_eq!(texts.count(), 1, "{all:?}");
-        }
-    }
-
-    #[test]
-    fn what_was_being_written_waits_for_the_next_window() {
-        let _app = App::new();
-        on(|state| take(state, AT));
-        let message = |text: &str| Insertion {
-            session: "a".into(),
-            text: text.into(),
-            mentions: Vec::new(),
-        };
-        let comment = WrittenComment {
-            session: "a".into(),
-            id: None,
-            path: "f".into(),
-            side: crate::contract::LineSide::New,
-            first: 1,
-            last: 2,
-            text: "why".into(),
-        };
-        leave_screen(AT, vec![message("one")], vec![comment.clone()]);
-        // Something that was sent before comes back only now.
-        on(|state| state.insert(AT, message("two")));
-        assert_eq!(on(|state| take(state, AT)), []);
-        open_screen(AT, "en");
-        let mut all = on(|state| take(state, AT));
-        all.retain(|what| matches!(what, ToScreen::Insert(_) | ToScreen::InsertComment(_)));
-        let [one, two] = ["one", "two"].map(|text| ToScreen::Insert(message(text)));
-        assert_eq!(all, [one, ToScreen::InsertComment(comment), two]);
-        close_screen(AT);
-        open_screen(AT, "en");
-        let again = on(|state| take(state, AT));
-        assert!(!again.iter().any(|what| matches!(what, ToScreen::Insert(_))));
     }
 
     /// What the screen passes on is just as the host made it.

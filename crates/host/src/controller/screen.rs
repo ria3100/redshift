@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use redshift_core::agent::AgentId;
 
 use super::bots::{Remembered, Sheet as BotSheet};
+use super::draft::Copies;
 use super::mention::Asking;
 use super::operation::Sheet as CommandSheet;
 use super::question::Questions;
@@ -19,7 +20,7 @@ use crate::changes::Changes;
 use crate::contract::{BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace};
 use crate::exchange::{Done, Opened};
 use crate::i18n::language;
-use crate::message::{Sight, ToScreen};
+use crate::message::Sight;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenId(u32);
@@ -67,8 +68,7 @@ pub(crate) struct Screen {
     pub(crate) memory: Option<Remembered>,
     /// A message that waits until the user agreed to the bots it points at.
     pub(super) asking: Option<Asking>,
-    /// Text of the user that goes back to the screen once it is open.
-    pub(super) returned: Vec<ToScreen>,
+    pub(super) copies: Copies,
     pub(super) command_sheet: Option<CommandSheet>,
     pub(super) schedule_sheet: Option<ScheduleSheet>,
     /// The agent whose commands the settings show, as something went wrong with it.
@@ -103,8 +103,6 @@ pub(crate) struct Visit {
     pub(super) completing: Option<Completing>,
     /// The files that can be named, read each time the user begins to name one.
     pub(super) files: Vec<String>,
-    /// The user has begun a message.
-    pub(super) drafting: bool,
     /// In the conversation with the agent.
     opened: Opened,
     /// In those of bots and workers, by the ID of the conversation.
@@ -154,7 +152,7 @@ impl Screen {
             bot_saved: None,
             memory: None,
             asking: None,
-            returned: Vec::new(),
+            copies: Copies::default(),
             command_sheet: None,
             schedule_sheet: None,
             guides: None,
@@ -245,12 +243,6 @@ impl Screens {
         self.iter().any(|screen| screen.sight.is_active)
     }
 
-    /// The user has begun a message to the session on a screen.
-    pub(super) fn is_drafted(&self, session: &str) -> bool {
-        let mut visits = self.iter().filter_map(|screen| screen.visit(session));
-        visits.any(|visit| visit.drafting)
-    }
-
     pub(super) fn showing(&self, session: &str) -> Vec<ScreenId> {
         let showing = self.iter().filter(|screen| screen.shows(session));
         showing.map(|screen| screen.id).collect()
@@ -270,6 +262,7 @@ impl Screens {
     pub(super) fn forget(&mut self, session: &str) {
         for screen in self.iter_mut() {
             screen.visits.remove(session);
+            screen.copies.forget(session);
         }
     }
 
@@ -344,7 +337,7 @@ mod tests {
 
     use redshift_agent::{Command, Event};
     use redshift_core::detail::{Detail, Excerpt};
-    use redshift_core::errand::{Errand, Record, State as ErrandState};
+    use redshift_core::errand::{Errand, Record, Said, State as ErrandState};
     use redshift_core::schedule::{BotRef, Plan, Schedule, Trigger};
     use redshift_core::timeline::{Item, ToolKind, TurnChanges};
     use redshift_core::workspace::{Mode, Outcome, Place};
@@ -582,18 +575,17 @@ mod tests {
     }
 
     #[test]
-    fn a_message_is_begun_as_long_as_it_is_on_one_screen() {
+    fn a_session_with_something_begun_is_not_at_rest() {
         let mut app = App::new();
-        let other = app.other;
-        let mut draft = |at, on| {
-            let session = "a".to_owned();
-            app.state.perform(at, Action::SetDrafting { session, on });
+        assert!(app.state.is_at_rest("a"));
+        let mut write = |text: &str| {
+            let said = Said::marked(text.into(), Vec::new());
+            app.state
+                .change_drafts("a", |drafts| drafts.message.change(said));
             app.state.is_at_rest("a")
         };
-        assert!(!draft(ONE, true));
-        assert!(!draft(other, true));
-        assert!(!draft(ONE, false));
-        assert!(draft(other, false));
+        assert!(!write("x"));
+        assert!(write(" "));
     }
 
     #[test]

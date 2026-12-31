@@ -9,13 +9,14 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use redshift_core::id::new_id;
 use redshift_vt::{CellSize, Colors, Edit, KeyEvent, MouseEvent, Rgb, Scheme, Size};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
 use crate::contract::{
-    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, LimitOffer,
-    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, WrittenComment,
+    Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, LimitOffer, SettingsSnapshot, Sharing,
+    SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
 };
 use crate::link::{Sent, Way};
 
@@ -42,8 +43,21 @@ pub enum FromScreen {
     },
     Act {
         action: Box<Action>,
-        /// Has it answered with [`ToScreen::Took`].
-        number: Option<u64>,
+        /// With what the user sends, which leaves its field.
+        sent: Option<Revision>,
+    },
+    /// What the user is writing. It is never waited for.
+    Write {
+        session: String,
+        writing: Writing,
+        revision: Revision,
+    },
+    /// An [`FromScreen::Act`] with `sent` that was not answered before the connection broke off. If
+    /// it did not arrive, it is not done, but its text goes back into its field: nobody knows whether
+    /// the user still wants it.
+    GiveBack {
+        action: Box<Action>,
+        sent: Revision,
     },
     /// From a command, which shows nothing: to be told a [`Report`].
     AskReport,
@@ -90,8 +104,30 @@ pub enum FromScreen {
         shell: String,
         what: ToShell,
     },
+    /// The window closes, but the host goes on. Answered with [`ToScreen::Parted`].
+    Leave,
     /// The user quits, and all work ends.
     Bye,
+}
+
+/// The name that a screen gives to how a field is from now on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    /// Random.
+    pub id: String,
+    /// The revisions that it comes from, the last one at last: the one that the host is known to
+    /// have, and those sent since. If the field has none of them now, both texts are kept.
+    pub after: Vec<String>,
+}
+
+impl Revision {
+    #[must_use]
+    pub fn new(after: Vec<String>) -> Self {
+        Self {
+            id: new_id(),
+            after,
+        }
+    }
 }
 
 /// `S` is a snapshot as each side has it.
@@ -119,8 +155,18 @@ pub enum ToScreen<S = Snapshot> {
     /// The user opened the app once more.
     ComeForward,
     Pong,
-    /// What [`FromScreen::Act`] asked for with this number is done and saved.
-    Took(u64),
+    /// The [`Revision`] with this ID is saved. If it came with something that was sent, so is that.
+    Kept(String),
+    /// How a field is now that the screen has otherwise. It comes before a snapshot that shows it,
+    /// and [`ToScreen::Kept`] follows.
+    Draft {
+        session: String,
+        writing: Writing,
+        revision: String,
+        /// The last revision of the field that the host heard of on this connection. If the screen
+        /// has sent another since, this is outdated, and what the host makes of both follows.
+        heard: Option<String>,
+    },
     /// All that changed by then. To be answered with [`FromScreen::Ack`]; until then no other is made.
     Show {
         number: u64,
@@ -131,10 +177,6 @@ pub enum ToScreen<S = Snapshot> {
         id: String,
         question: Question,
     },
-    /// Text to put after what the user is writing.
-    Insert(Insertion),
-    /// A comment to go on with.
-    InsertComment(WrittenComment),
     /// In the browser.
     OpenUrl(String),
     /// The settings of macOS, at what starts at login.
@@ -176,7 +218,7 @@ pub enum ToScreen<S = Snapshot> {
     /// The user stopped the host from elsewhere. Nobody is to start another by themselves; a screen
     /// says [`FromScreen::Bye`] and goes too.
     Stopped,
-    /// The host has all that came before [`Action::Leave`], and goes on without the window.
+    /// The host has all that came before [`FromScreen::Leave`], and goes on without the window.
     Parted,
     /// All work ended after [`FromScreen::Bye`], and everything is saved.
     Ended,
@@ -427,8 +469,7 @@ impl Sent for FromScreen {
             Self::Ping => Way::First,
             Self::Shell { .. } => Way::Beside,
             // The host lets go of the connection then.
-            Self::Bye => Way::Last,
-            Self::Act { action, .. } if matches!(**action, Action::Leave { .. }) => Way::Last,
+            Self::Leave | Self::Bye => Way::Last,
             _ => Way::InOrder,
         }
     }
@@ -660,7 +701,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "72d9322aa125ac9c1f8549a04820858b42d7db8f65f683cfccd749b6e171e4d7",
+        "abf265612f33a53deaeca930d43c68487123c56cefb0ab240967b9fc6f9a5835",
     );
 
     /// The declarations in this file, without comments and layout.
@@ -695,13 +736,10 @@ mod tests {
     /// The host lets go of the connection with these, so they wait for what goes beside too.
     #[test]
     fn what_ends_the_connection_goes_last() {
-        let leave = Action::Leave {
-            messages: Vec::new(),
-            comments: Vec::new(),
-        };
-        let leave = FromScreen::Act {
-            action: Box::new(leave),
-            number: None,
+        let write = FromScreen::Write {
+            session: "a".into(),
+            writing: Writing::Comment { comment: None },
+            revision: Revision::new(Vec::new()),
         };
         let shell = FromScreen::Shell {
             shell: "s".into(),
@@ -709,7 +747,8 @@ mod tests {
         };
         for (message, way) in [
             (FromScreen::Bye, Way::Last),
-            (leave, Way::Last),
+            (FromScreen::Leave, Way::Last),
+            (write, Way::InOrder),
             (FromScreen::Hold, Way::InOrder),
             (FromScreen::Ping, Way::First),
             (shell, Way::Beside),

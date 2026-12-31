@@ -71,9 +71,10 @@ pub struct Mention {
 }
 
 /// What the user wrote.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Said {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<Mention>,
 }
 
@@ -82,22 +83,44 @@ impl Said {
     pub fn new(text: &str, mentions: Vec<Mention>) -> Self {
         let begins = text.trim_start();
         let before = text[..text.len() - begins.len()].encode_utf16().count();
-        let text = begins.trim_end();
+        let moved = mentions.into_iter().filter_map(|mention| {
+            let at = mention.at.checked_sub(before)?;
+            Some(Mention { at, ..mention })
+        });
+        Self::marked(begins.trim_end().to_owned(), moved.collect())
+    }
+
+    /// All of the text, without marks that it does not have.
+    pub fn marked(text: String, mut mentions: Vec<Mention>) -> Self {
         let units: Vec<u16> = text.encode_utf16().collect();
-        let mut mentions: Vec<Mention> = mentions
-            .into_iter()
-            .filter_map(|mention| {
-                let at = mention.at.checked_sub(before)?;
-                let written: Vec<u16> =
-                    format!("@{}", mention.helper.name).encode_utf16().collect();
-                let is_there = units.get(at..at + written.len()) == Some(&*written);
-                is_there.then_some(Mention { at, ..mention })
-            })
-            .collect();
+        mentions.retain(|Mention { at, helper }| {
+            let written: Vec<u16> = format!("@{}", helper.name).encode_utf16().collect();
+            units.get(*at..*at + written.len()) == Some(&*written)
+        });
         mentions.sort_by_key(|mention| mention.at);
+        mentions.dedup_by_key(|mention| mention.at);
+        Self { text, mentions }
+    }
+
+    /// With `other` as a paragraph after it.
+    #[must_use]
+    pub fn followed_by(&self, other: &Self) -> Self {
+        if self.text.is_empty() {
+            return other.clone();
+        }
+        if other.text.is_empty() {
+            return self.clone();
+        }
+        let mut text = format!("{}\n\n", self.text);
+        let before = text.encode_utf16().count();
+        text.push_str(&other.text);
+        let moved = other.mentions.iter().map(|mention| Mention {
+            at: mention.at + before,
+            helper: mention.helper.clone(),
+        });
         Self {
-            text: text.to_owned(),
-            mentions,
+            text,
+            mentions: self.mentions.iter().cloned().chain(moved).collect(),
         }
     }
 }

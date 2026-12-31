@@ -1,0 +1,1143 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the user is writing, by session. Each screen has a copy to type into. It tells the host what
+//! changed in that, and is told what changed here, and by [`ToScreen::Kept`] what a crash does not
+//! lose any more.
+
+use std::collections::{HashMap, HashSet};
+
+use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, Waiting};
+use redshift_core::errand::{Errand, Said};
+use redshift_core::id::new_id;
+use redshift_core::store::Store;
+use redshift_core::workspace::{Comment, Session, Side};
+
+use super::mention::{Then, mention};
+use super::screen::ScreenId;
+use super::{SAVE_INTERVAL, State, When, discard, refresh_soon, report_error, with};
+use crate::contract::{
+    Action, BotMention, Field, LineSide, Writing, WrittenAnswer, WrittenComment,
+};
+use crate::message::{Revision, ToScreen};
+use crate::snapshot;
+use redshift_os::after;
+
+#[derive(Default)]
+struct Entry {
+    drafts: Drafts,
+    is_save_due: bool,
+    /// Revisions that are told of once they are saved.
+    unsaved: Vec<(ScreenId, String)>,
+}
+
+/// By session.
+#[derive(Default)]
+pub(super) struct Drafting(HashMap<String, Entry>);
+
+/// What a screen has of a field.
+#[derive(Default)]
+struct Copy {
+    /// The revision that it has; empty as long as nothing was written.
+    has: String,
+    /// The last one that it wrote on this connection.
+    heard: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Copies(HashMap<(String, Field), Copy>);
+
+impl Copies {
+    /// Everything is sent again. The screen still wrote what it wrote.
+    pub(super) fn doubt(&mut self) {
+        for copy in self.0.values_mut() {
+            copy.has.clear();
+        }
+    }
+
+    /// The app connects again, or it is another one.
+    pub(super) fn forget_all(&mut self) {
+        self.0.clear();
+    }
+
+    pub(super) fn forget(&mut self, session: &str) {
+        self.0.retain(|(of, _), _| of != session);
+    }
+
+    fn of(&mut self, session: &str, field: Field) -> &mut Copy {
+        self.0.entry((session.to_owned(), field)).or_default()
+    }
+}
+
+/// The screen changed something that it writes.
+pub fn write(at: ScreenId, session: &str, writing: Writing, revision: &Revision) {
+    with(|state| state.write(at, session, writing, revision));
+    refresh_soon();
+}
+
+/// Does what sends something that the user wrote, once.
+pub fn send(at: ScreenId, action: Action, sent: &Revision) {
+    with(|state| state.send_written(at, action, sent));
+    super::settle();
+}
+
+/// Puts what was sent with a connection that broke off back into its field, if it did not arrive.
+pub fn give_back(at: ScreenId, action: Action, sent: &Revision) {
+    with(|state| state.give_written_back(at, action, sent));
+    refresh_soon();
+}
+
+/// Saves all that is being written now.
+pub fn save_drafts() {
+    with(State::save_all_drafts);
+}
+
+impl Drafting {
+    pub(super) fn load(store: &Store, sessions: &[Session]) -> Self {
+        let mut all = Self::default();
+        for session in sessions {
+            let read = report_error(
+                "read what was being written",
+                store.load_drafts(&session.id),
+            );
+            if let Some(drafts) = read.flatten() {
+                let items = if drafts.is_saying() {
+                    let items = store.load_items(&session.id);
+                    report_error("read a conversation", items).flatten()
+                } else {
+                    None
+                };
+                let items = items.unwrap_or_default();
+                let entry = Entry {
+                    drafts: drafts.restored(&items, session.queue.items()),
+                    ..Entry::default()
+                };
+                all.0.insert(session.id.clone(), entry);
+            }
+        }
+        all
+    }
+
+    pub(super) fn get(&self, session: &str) -> Option<&Drafts> {
+        Some(&self.0.get(session)?.drafts)
+    }
+
+    /// The user prepares something there.
+    pub(super) fn has_any(&self, session: &str) -> bool {
+        self.get(session).is_some_and(Drafts::has_any)
+    }
+
+    pub(super) fn has_message(&self, session: &str) -> bool {
+        self.get(session).is_some_and(Drafts::has_message)
+    }
+
+    pub(super) fn forget(&mut self, session: &str) {
+        self.0.remove(session);
+    }
+}
+
+fn said(text: String, mentions: Vec<BotMention>) -> Said {
+    Said::marked(text, mentions.into_iter().map(mention).collect())
+}
+
+fn remark(comment: WrittenComment) -> Remark {
+    let WrittenComment {
+        id,
+        path,
+        side,
+        first,
+        last,
+        text,
+    } = comment;
+    Remark {
+        id,
+        path,
+        side: match side {
+            LineSide::Old => Side::Old,
+            LineSide::New => Side::New,
+        },
+        first,
+        last,
+        text,
+    }
+}
+
+fn written_comment(remark: &Remark) -> WrittenComment {
+    WrittenComment {
+        id: remark.id.clone(),
+        path: remark.path.clone(),
+        side: match remark.side {
+            Side::Old => LineSide::Old,
+            Side::New => LineSide::New,
+        },
+        first: remark.first,
+        last: remark.last,
+        text: remark.text.clone(),
+    }
+}
+
+fn filled(answer: WrittenAnswer) -> Filled {
+    Filled {
+        choices: answer.choices,
+        own: answer.own,
+        uses_own: answer.uses_own,
+    }
+}
+
+fn written_answer(filled: &Filled) -> WrittenAnswer {
+    WrittenAnswer {
+        choices: filled.choices.clone(),
+        own: filled.own.clone(),
+        uses_own: filled.uses_own,
+    }
+}
+
+/// The fields of the session, with the revision that each has.
+fn fields(drafts: &Drafts) -> Vec<(Field, &str)> {
+    let mut all = vec![
+        (Field::Message, drafts.message.revision()),
+        (Field::Comment, drafts.remark.revision()),
+    ];
+    if let Some(again) = &drafts.again {
+        let redo = again.redo.clone();
+        all.push((Field::Again { redo }, again.said.revision()));
+    }
+    for answers in &drafts.answers {
+        let Inquiry { errand, id } = answers.to.clone();
+        let field = Field::Answers {
+            errand,
+            inquiry: id,
+        };
+        all.push((field, answers.filled.revision()));
+    }
+    all
+}
+
+fn writing(drafts: &Drafts, field: &Field) -> Option<Writing> {
+    Some(match field {
+        Field::Message => {
+            let said = drafts.message.value();
+            Writing::Message {
+                text: said.text.clone(),
+                mentions: snapshot::mentions(&said.mentions),
+            }
+        }
+        Field::Again { redo } => {
+            let said = drafts.again.as_ref()?.said.value();
+            Writing::Again {
+                redo: redo.clone(),
+                text: said.text.clone(),
+                mentions: snapshot::mentions(&said.mentions),
+            }
+        }
+        Field::Comment => Writing::Comment {
+            comment: drafts.remark.value().as_ref().map(written_comment),
+        },
+        Field::Answers { errand, inquiry } => {
+            let mut all = drafts.answers.iter();
+            let answers = all.find(|other| other.to.errand == *errand && other.to.id == *inquiry);
+            Writing::Answers {
+                errand: errand.clone(),
+                inquiry: inquiry.clone(),
+                answers: (answers?.filled.value().iter())
+                    .map(written_answer)
+                    .collect(),
+            }
+        }
+    })
+}
+
+impl State {
+    /// Changes what is being written, and saves it soon.
+    pub(super) fn change_drafts<R>(
+        &mut self,
+        session: &str,
+        change: impl FnOnce(&mut Drafts) -> R,
+    ) -> R {
+        let entry = self.drafts.0.entry(session.to_owned()).or_default();
+        let result = change(&mut entry.drafts);
+        if !std::mem::replace(&mut entry.is_save_due, true) {
+            let session = session.to_owned();
+            after(SAVE_INTERVAL, move || {
+                with(|state| {
+                    let entry = state.drafts.0.get(&session);
+                    if entry.is_some_and(|entry| entry.is_save_due) {
+                        state.save_drafts(&session);
+                    }
+                });
+            });
+        }
+        result
+    }
+
+    /// Tells the screens what is saved. What is not is tried again with the next change.
+    pub(super) fn save_drafts(&mut self, session: &str) {
+        let Some(entry) = self.drafts.0.get_mut(session) else {
+            return;
+        };
+        entry.is_save_due = false;
+        let saved = self.store.save_drafts(session, &entry.drafts);
+        if report_error("save what is being written", saved).is_some() {
+            for (at, revision) in std::mem::take(&mut entry.unsaved) {
+                self.send_to(at, ToScreen::Kept(revision));
+            }
+        }
+    }
+
+    pub(super) fn save_all_drafts(&mut self) {
+        let all: Vec<String> = self.drafts.0.keys().cloned().collect();
+        for session in all {
+            self.save_drafts(&session);
+        }
+    }
+
+    /// The screen wrote the revision, and is told once that is saved.
+    fn heard(&mut self, at: ScreenId, session: &str, field: Field, revision: &str) {
+        if let Some(screen) = self.screens.get_mut(at) {
+            let copy = screen.copies.of(session, field);
+            revision.clone_into(&mut copy.has);
+            copy.heard = Some(revision.to_owned());
+        }
+        if let Some(entry) = self.drafts.0.get_mut(session) {
+            entry.unsaved.push((at, revision.to_owned()));
+        }
+    }
+
+    /// Whether there is nothing to write in. The screen is not to ask again for that.
+    fn is_gone(&mut self, at: ScreenId, session: &str, revision: &str) -> bool {
+        self.open(session);
+        let is_gone = !self.lives.contains_key(session);
+        if is_gone {
+            self.send_to(at, ToScreen::Kept(revision.to_owned()));
+        }
+        is_gone
+    }
+
+    fn write(&mut self, at: ScreenId, session: &str, writing: Writing, revision: &Revision) {
+        if self.is_gone(at, session, &revision.id) {
+            return;
+        }
+        let field = writing.field();
+        let (id, after) = (&*revision.id, &*revision.after);
+        match writing {
+            Writing::Message { text, mentions } => {
+                let said = said(text, mentions);
+                self.change_drafts(session, |drafts| drafts.message.write(id, after, said));
+            }
+            Writing::Again {
+                redo,
+                text,
+                mentions,
+            } => {
+                let said = said(text, mentions);
+                self.change_drafts(session, |drafts| drafts.write_again(&redo, id, after, said));
+            }
+            Writing::Comment { comment } => {
+                let remark = comment.map(remark);
+                self.change_drafts(session, |drafts| drafts.remark.write(id, after, remark));
+            }
+            Writing::Answers {
+                errand,
+                inquiry,
+                answers,
+            } => {
+                let to = Inquiry {
+                    errand,
+                    id: inquiry,
+                };
+                let questions = self.questions(session, &to);
+                let filled = answers.into_iter().map(filled).collect();
+                self.change_drafts(session, |drafts| {
+                    drafts.write_answers(to, questions, (id, after), filled);
+                });
+            }
+        }
+        self.heard(at, session, field, &revision.id);
+    }
+
+    /// Those that wait for an answer.
+    fn questions(&self, session: &str, to: &Inquiry) -> Option<Vec<String>> {
+        let mut exchanges = self.lives.get(session)?.exchanges();
+        exchanges.find_map(|(asker, talk)| {
+            if asker.map(Errand::talk) != to.errand.as_deref() {
+                return None;
+            }
+            let inquiry = talk.inquiries.iter().find(|other| other.id == to.id)?;
+            let questions = inquiry.questions.iter();
+            Some(questions.map(|question| question.text.clone()).collect())
+        })
+    }
+
+    /// Without `sent` from a screen, what is in the field stays there.
+    pub(super) fn send_by_itself(&mut self, at: ScreenId, action: Action) {
+        self.send_written(at, action, &Revision::new(Vec::new()));
+    }
+
+    fn send_written(&mut self, at: ScreenId, action: Action, sent: &Revision) {
+        let Some((session, field)) = action.sends() else {
+            return self.perform(at, action);
+        };
+        if self.is_gone(at, &session, &sent.id) {
+            return;
+        }
+        if self.take_written(at, &session, field, &action, sent) {
+            self.do_written(at, &session, action, &sent.id);
+        }
+        // Last, so that a crash rather leaves the text in both places than in none.
+        self.save_workspace();
+        self.save_drafts(&session);
+    }
+
+    /// The field is as the screen has it once that is sent: empty, but one that the session starts
+    /// over with keeps its text until that is done. Returns `false` for what arrived before.
+    fn take_written(
+        &mut self,
+        at: ScreenId,
+        session: &str,
+        field: Field,
+        action: &Action,
+        sent: &Revision,
+    ) -> bool {
+        let (id, after) = (&*sent.id, &*sent.after);
+        let is_new = self.change_drafts(session, |drafts| {
+            if drafts.has_taken(id) {
+                return false;
+            }
+            drafts.took(id);
+            match action {
+                Action::SaveComment { .. } => drafts.remark.write(id, after, None),
+                Action::Redo {
+                    redo,
+                    text,
+                    mentions,
+                    ..
+                } => {
+                    let said = said(text.clone(), mentions.clone());
+                    drafts.write_again(redo, id, after, said);
+                }
+                _ => drafts.message.write(id, after, Said::default()),
+            }
+            true
+        });
+        self.heard(at, session, field, id);
+        is_new
+    }
+
+    fn do_written(&mut self, at: ScreenId, session: &str, action: Action, id: &str) {
+        let (text, mentions, then) = match action {
+            Action::Send { text, mentions, .. } => (text, mentions, Then::Say(When::Now)),
+            Action::Queue { text, mentions, .. } => (text, mentions, Then::Say(When::Done)),
+            Action::Redo {
+                redo,
+                text,
+                mentions,
+                ..
+            } => {
+                if !self.prepares(session, &redo) {
+                    return;
+                }
+                (text, mentions, Then::Redo)
+            }
+            other => return self.add_comment(at, session, other),
+        };
+        let waiting = Waiting::new(id.to_owned(), self.said(session, &text, mentions));
+        if matches!(then, Then::Say(_)) {
+            self.change_drafts(session, |drafts| drafts.wait_with(waiting.clone()));
+        }
+        self.say_if_agreed(at, session, waiting, then);
+    }
+
+    fn add_comment(&mut self, at: ScreenId, session: &str, action: Action) {
+        let Action::SaveComment {
+            id,
+            path,
+            side,
+            first,
+            last,
+            text,
+            ..
+        } = action
+        else {
+            return;
+        };
+        let side = match side {
+            LineSide::Old => Side::Old,
+            LineSide::New => Side::New,
+        };
+        let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
+            screen.changes.excerpt(&path, side, first, last)
+        });
+        let comment = Comment {
+            id: id.unwrap_or_else(new_id),
+            path,
+            side,
+            first,
+            last,
+            excerpt,
+            text: text.trim().to_owned(),
+        };
+        self.save_comment(session, comment);
+    }
+
+    fn give_written_back(&mut self, at: ScreenId, action: Action, sent: &Revision) {
+        let Some((session, field)) = action.sends() else {
+            return;
+        };
+        if self.is_gone(at, &session, &sent.id) {
+            return;
+        }
+        if self.take_written(at, &session, field, &action, sent) {
+            self.change_drafts(&session, |drafts| match action {
+                Action::Send { text, mentions, .. } | Action::Queue { text, mentions, .. } => {
+                    drafts.give_back(&Waiting::new(sent.id.clone(), said(text, mentions)));
+                }
+                Action::SaveComment {
+                    id,
+                    path,
+                    side,
+                    first,
+                    last,
+                    text,
+                    ..
+                } => drafts.add_remark(remark(WrittenComment {
+                    id,
+                    path,
+                    side,
+                    first,
+                    last,
+                    text,
+                })),
+                // To start over with; it stayed in its field.
+                _ => {}
+            });
+        }
+        self.save_drafts(&session);
+    }
+
+    /// Sends the screen what differs from what it has in the session that is selected there.
+    pub(super) fn refresh_drafts(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        let Some(session) = screen.selected.clone() else {
+            return;
+        };
+        let Some(entry) = self.drafts.0.get_mut(&session) else {
+            return;
+        };
+        let mut new = Vec::new();
+        for (field, revision) in fields(&entry.drafts) {
+            let copy = screen.copies.of(&session, field.clone());
+            if copy.has == revision {
+                continue;
+            }
+            let Some(writing) = writing(&entry.drafts, &field) else {
+                continue;
+            };
+            revision.clone_into(&mut copy.has);
+            new.push(ToScreen::Draft {
+                session: session.clone(),
+                writing,
+                revision: revision.to_owned(),
+                heard: copy.heard.clone(),
+            });
+            let kept = revision.to_owned();
+            if entry.is_save_due {
+                entry.unsaved.push((at, kept));
+            } else {
+                new.push(ToScreen::Kept(kept));
+            }
+        }
+        for what in new {
+            self.send_to(at, what);
+        }
+    }
+
+    /// Questions can go away with the agent, or as the user says something else instead.
+    pub(super) fn let_go_of_answers(&mut self) {
+        let mut gone: Vec<(String, Inquiry)> = Vec::new();
+        for (session, entry) in &self.drafts.0 {
+            for answers in &entry.drafts.answers {
+                if self.questions(session, &answers.to).is_none() {
+                    gone.push((session.clone(), answers.to.clone()));
+                }
+            }
+        }
+        for (session, to) in gone {
+            self.change_drafts(&session, |drafts| drafts.lose_answers(&to));
+        }
+    }
+
+    /// The user answered the questions, or closed them.
+    pub(super) fn end_answers(&mut self, session: &str, errand: Option<String>, inquiry: String) {
+        let to = Inquiry {
+            errand,
+            id: inquiry,
+        };
+        if self.questions(session, &to).is_none() {
+            self.change_drafts(session, |drafts| drafts.end_answers(&to));
+        }
+    }
+
+    /// Removes copies of images that nothing has any more.
+    pub(super) fn discard_unsent(&self, session: &str, files: Vec<super::Attachment>) {
+        let used: HashSet<_> = (self.drafts.get(session).into_iter())
+            .flat_map(Drafts::files)
+            .map(|file| &file.path)
+            .collect();
+        for file in files {
+            let live = self.lives.get(session);
+            if !used.contains(&file.path) && !live.is_some_and(|live| live.has_sent(&file.path)) {
+                discard(file);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use redshift_agent::{Event, Question as Asked};
+    use redshift_core::queue::Queued;
+    use redshift_core::rewind::{Origin, Point};
+    use redshift_core::timeline::{Attachment, Item};
+
+    use super::super::mention::Asking;
+    use super::super::testing::{open, take, with_sessions};
+    use super::super::{STATE, close_screen, lost, open_screen, shown};
+    use super::*;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    /// The state of [`with_sessions`] in its place.
+    struct App {
+        data: PathBuf,
+        /// Shows "a", as the window does.
+        other: ScreenId,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let (mut state, data) = with_sessions();
+            let other = state.screens.add(state.workspace.selected.clone());
+            open(&mut state, other);
+            STATE.set(Some(state));
+            Self { data, other }
+        }
+
+        /// As after a host was killed: what is on disk is all there is.
+        fn start_again(&self) {
+            let store = || Store::new(self.data.join("data"));
+            on(|state| {
+                state.lives.clear();
+                state.drafts = Drafting::load(&store(), &state.workspace.sessions);
+                for session in ["a", "b", "c"] {
+                    state.open(session);
+                }
+            });
+            for at in [AT, self.other] {
+                open_screen(at, "en");
+            }
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            drop(STATE.take());
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    fn message(text: &str) -> Writing {
+        Writing::Message {
+            text: text.into(),
+            mentions: Vec::new(),
+        }
+    }
+
+    fn revision(id: &str, after: &[&str]) -> Revision {
+        Revision {
+            id: id.into(),
+            after: after.iter().map(|name| (*name).to_owned()).collect(),
+        }
+    }
+
+    fn says(text: &str) -> Action {
+        Action::Send {
+            session: "a".into(),
+            text: text.into(),
+            mentions: Vec::new(),
+        }
+    }
+
+    fn drafts<R>(f: impl FnOnce(&Drafts) -> R) -> R {
+        on(|state| f(state.drafts.get("a").unwrap()))
+    }
+
+    fn text() -> String {
+        drafts(|drafts| drafts.message.value().text.clone())
+    }
+
+    /// What the screen is told of drafts: the texts with the revision heard, and what is kept.
+    fn told(at: ScreenId) -> (Vec<(String, Option<String>)>, Vec<String>) {
+        let (mut texts, mut kept) = (Vec::new(), Vec::new());
+        for _ in 0..2 {
+            on(State::refresh);
+            shown(at, u64::MAX);
+        }
+        for what in on(|state| take(state, at)) {
+            match what {
+                ToScreen::Draft { writing, heard, .. } => {
+                    let text = match writing {
+                        Writing::Message { text, .. } | Writing::Again { text, .. } => text,
+                        Writing::Comment { comment } => {
+                            comment.map_or_else(String::new, |comment| comment.text)
+                        }
+                        Writing::Answers { answers, .. } => answers[0].own.clone(),
+                    };
+                    texts.push((text, heard));
+                }
+                ToScreen::Kept(id) => kept.push(id),
+                _ => {}
+            }
+        }
+        (texts, kept)
+    }
+
+    fn save() {
+        on(|state| state.save_drafts("a"));
+    }
+
+    /// Texts that the user said, in the conversation or the queue.
+    fn said_by_user() -> Vec<String> {
+        on(|state| {
+            let items = state.lives["a"].exchange.timeline.items().iter();
+            let said = items.filter_map(|item| match item {
+                Item::User { text, .. } => Some(text.clone()),
+                _ => None,
+            });
+            let queue = state.workspace.session("a").unwrap().queue.items();
+            said.chain(queue.iter().map(|queued| queued.text.clone()))
+                .collect()
+        })
+    }
+
+    fn hold_messages() {
+        // Sent messages wait in the queue rather than start an agent.
+        on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
+    }
+
+    fn queues(text: &str) -> Action {
+        Action::Queue {
+            session: "a".into(),
+            text: text.into(),
+            mentions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_told_of_once_it_is_saved() {
+        let app = App::new();
+        on(|state| state.write(AT, "a", message("one"), &revision("1", &[""])));
+        assert_eq!(told(AT), (vec![], vec![]), "not saved, and it has it");
+        let texts = vec![("one".into(), None)];
+        assert_eq!(told(app.other), (texts, vec![]));
+        save();
+        assert_eq!(told(AT), (vec![], vec!["1".into()]));
+        assert_eq!(told(app.other), (vec![], vec!["1".into()]));
+        app.start_again();
+        assert_eq!(text(), "one");
+        let expected = (vec![("one".into(), None)], vec!["1".into()]);
+        assert_eq!(told(AT), expected);
+    }
+
+    #[test]
+    fn two_screens_write_the_same_message() {
+        let app = App::new();
+        on(|state| {
+            state.write(AT, "a", message("one two"), &revision("1", &[""]));
+            state.refresh();
+            state.write(AT, "a", message("zero one two"), &revision("2", &["1"]));
+            state.write(app.other, "a", message("one two!"), &revision("x", &["1"]));
+        });
+        assert_eq!(text(), "zero one two!");
+        let (texts, _) = told(AT);
+        assert_eq!(texts, [("zero one two!".into(), Some("2".into()))]);
+        let (texts, _) = told(app.other);
+        let last = texts.last().unwrap();
+        assert_eq!(last, &("zero one two!".into(), Some("x".into())));
+    }
+
+    #[test]
+    fn a_message_is_sent_once() {
+        let app = App::new();
+        hold_messages();
+        on(|state| {
+            state.write(AT, "a", message("he"), &revision("1", &[""]));
+            state.write(
+                app.other,
+                "a",
+                message("he\n\nmore"),
+                &revision("x", &["1"]),
+            );
+            let sent = revision("2", &["1"]);
+            state.send_written(AT, queues("hello"), &sent);
+            state.send_written(AT, queues("hello"), &sent);
+            state.give_written_back(AT, queues("hello"), &sent);
+        });
+        assert_eq!(said_by_user(), ["hello"]);
+        assert_eq!(text(), "\n\nmore", "that of the other screen stays");
+        assert!(told(AT).1.contains(&"2".to_owned()));
+        app.start_again();
+        on(|state| state.give_written_back(AT, queues("hello"), &revision("2", &["1"])));
+        assert_eq!(text(), "\n\nmore", "nor after a restart");
+    }
+
+    #[test]
+    fn what_did_not_arrive_goes_back_and_is_not_sent() {
+        let app = App::new();
+        on(|state| {
+            state.write(AT, "a", message("hel"), &revision("1", &[""]));
+            state.save_drafts("a");
+        });
+        app.start_again();
+        let sent = revision("2", &["1"]);
+        on(|state| {
+            state.give_written_back(AT, says("hello"), &sent);
+            state.give_written_back(AT, says("hello"), &sent);
+        });
+        assert_eq!((text(), said_by_user().len()), ("hello".into(), 0));
+        // What the user wrote since does not take its place.
+        on(|state| state.write(AT, "a", message("next"), &revision("3", &["1", "2"])));
+        assert_eq!(text(), "hello\n\nnext");
+        let (texts, _) = told(AT);
+        let last = ("hello\n\nnext".into(), Some("3".into()));
+        assert_eq!(texts.last(), Some(&last));
+        save();
+        app.start_again();
+        assert_eq!(text(), "hello\n\nnext");
+    }
+
+    #[test]
+    fn a_message_that_waits_for_files_survives() {
+        let app = App::new();
+        hold_messages();
+        on(|state| {
+            state.lives.get_mut("a").unwrap().attaching = 1;
+            state.write(AT, "a", message("one"), &revision("1", &[""]));
+            state.send_written(AT, queues("one"), &revision("2", &["1"]));
+        });
+        assert_eq!((text(), said_by_user().len()), (String::new(), 0));
+        assert!(!on(|state| state.is_at_rest("a")));
+        assert_eq!(told(AT).1.last().unwrap(), "2", "the app can forget it");
+        app.start_again();
+        assert_eq!(text(), "one");
+        app.start_again();
+        assert_eq!(text(), "one", "once");
+    }
+
+    #[test]
+    fn a_message_that_a_bot_was_refused_for_goes_back() {
+        for screen_closes in [true, false] {
+            let app = App::new();
+            on(|state| {
+                state.write(AT, "a", message("later"), &revision("1", &[""]));
+                let waiting = Waiting::new("s".into(), Said::new("@bot do", Vec::new()));
+                state.change_drafts("a", |drafts| drafts.wait_with(waiting.clone()));
+                let asking = Asking::new("a", waiting, Then::Say(When::Now), "sheet");
+                state.screens.get_mut(app.other).unwrap().asking = Some(asking);
+            });
+            if screen_closes {
+                close_screen(app.other);
+            } else {
+                on(|state| state.give_up_asking(app.other, "sheet"));
+            }
+            assert_eq!(text(), "later\n\n@bot do");
+            save();
+            app.start_again();
+            assert_eq!(text(), "later\n\n@bot do", "once");
+        }
+    }
+
+    #[test]
+    fn a_host_that_is_killed_while_it_says_something_has_it_once() {
+        for is_said in [true, false] {
+            let app = App::new();
+            on(|state| {
+                let waiting = Waiting::new("s".into(), Said::new("one", Vec::new()));
+                state.change_drafts("a", |drafts| {
+                    drafts.wait_with(waiting);
+                    drafts.begin_to_say("s", 0);
+                });
+                state.save_drafts("a");
+                if is_said {
+                    let live = state.lives.get_mut("a").unwrap();
+                    live.exchange.timeline.push(Item::User {
+                        text: "one".into(),
+                        mentions: Vec::new(),
+                        attachments: Vec::new(),
+                        point: None,
+                    });
+                    state.save_items("a");
+                }
+            });
+            app.start_again();
+            let expected = if is_said { "" } else { "one" };
+            assert_eq!(
+                (text(), said_by_user().len()),
+                (expected.into(), usize::from(is_said))
+            );
+        }
+    }
+
+    fn begin_redo() -> String {
+        on(|state| {
+            let timeline = &mut state.lives.get_mut("a").unwrap().exchange.timeline;
+            timeline.push(Item::User {
+                text: "old".into(),
+                mentions: Vec::new(),
+                attachments: Vec::new(),
+                point: None,
+            });
+            let (origin, moment) = (Origin::Start, None);
+            timeline.set_point(0, Point { origin, moment });
+            let (session, row) = ("a".into(), 0);
+            state.perform(AT, Action::BeginRedo { session, row });
+            state.lives["a"].redo.as_ref().unwrap().id.clone()
+        })
+    }
+
+    #[test]
+    fn a_message_to_start_over_with_has_a_field_of_its_own() {
+        for user_cancels in [true, false] {
+            let app = App::new();
+            on(|state| state.write(AT, "a", message("own"), &revision("1", &[""])));
+            told(AT);
+            let redo = begin_redo();
+            assert_eq!(told(AT).0, [("old".into(), None)]);
+            let writing = Writing::Again {
+                redo,
+                text: "new".into(),
+                mentions: Vec::new(),
+            };
+            let last = drafts(|drafts| {
+                let again = drafts.again.as_ref().unwrap();
+                again.said.revision().to_owned()
+            });
+            on(|state| {
+                state.write(AT, "a", writing, &revision("2", &[&last]));
+                if user_cancels {
+                    state.leave_redo("a");
+                } else {
+                    state.lose_redo("a");
+                }
+            });
+            let expected = if user_cancels { "own" } else { "own\n\nnew" };
+            assert_eq!(text(), expected);
+            save();
+            app.start_again();
+            assert_eq!(text(), expected);
+        }
+    }
+
+    fn image(app: &App, name: &str) -> Attachment {
+        let store = Store::new(app.data.join("data"));
+        let folder = store.files_folder("a").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, "x").unwrap();
+        Attachment {
+            name: name.into(),
+            path,
+            is_image: true,
+        }
+    }
+
+    #[test]
+    fn files_are_kept_as_long_as_something_has_them() {
+        let app = App::new();
+        let (own, left) = (image(&app, "own.png"), image(&app, "left.png"));
+        on(|state| {
+            state.save_items("a");
+            state.change_drafts("a", |drafts| drafts.attachments.push(own.clone()));
+            state.save_drafts("a");
+        });
+        app.start_again();
+        assert!(own.path.exists() && !left.path.exists());
+        let shown = on(|state| state.chat(state.screens.get(AT).unwrap()).attachments);
+        assert_eq!(shown.len(), 1);
+        on(|state| state.remove_attachment("a", &own.path));
+        assert!(!own.path.exists());
+    }
+
+    #[test]
+    fn a_queued_message_is_edited_in_the_field() {
+        let app = App::new();
+        let file = image(&app, "own.png");
+        on(|state| {
+            state.write(AT, "a", message("one"), &revision("1", &[""]));
+            let queue = &mut state.workspace.session_mut("a").unwrap().queue;
+            queue.push(Queued {
+                id: "q".into(),
+                text: "two".into(),
+                mentions: Vec::new(),
+                attachments: vec![file.clone()],
+            });
+            let (session, id) = ("a".into(), "q".into());
+            state.perform(AT, Action::EditQueued { session, id });
+        });
+        assert_eq!(text(), "one\n\ntwo");
+        assert!(drafts(|drafts| drafts.attachments == [file]));
+        assert_eq!(told(AT).0, [("one\n\ntwo".into(), Some("1".into()))]);
+    }
+
+    fn comment(text: &str) -> WrittenComment {
+        WrittenComment {
+            id: None,
+            path: "f".into(),
+            side: LineSide::New,
+            first: 1,
+            last: 2,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn a_comment_is_kept_until_it_is_saved() {
+        let app = App::new();
+        let written = |text| Writing::Comment {
+            comment: Some(comment(text)),
+        };
+        on(|state| {
+            state.write(AT, "a", written("wh"), &revision("1", &[""]));
+            state.save_drafts("a");
+        });
+        app.start_again();
+        assert_eq!(told(AT).0, [("wh".into(), None)]);
+        let save = |text: &str| Action::SaveComment {
+            session: "a".into(),
+            id: None,
+            path: "f".into(),
+            side: LineSide::New,
+            first: 1,
+            last: 2,
+            text: text.into(),
+        };
+        on(|state| state.give_written_back(AT, save("why"), &revision("2", &["1"])));
+        assert_eq!(told(AT).0, [("why".into(), Some("2".into()))]);
+        let last = drafts(|drafts| drafts.remark.revision().to_owned());
+        on(|state| state.send_written(AT, save("why?"), &revision("3", &[&last])));
+        assert!(drafts(|drafts| drafts.remark.value().is_none()));
+        let texts = on(|state| {
+            let comments = &state.workspace.session("a").unwrap().comments;
+            comments.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(texts, ["why?"]);
+    }
+
+    fn ask(state: &mut State) {
+        let question = Asked {
+            text: "Which?".into(),
+            header: String::new(),
+            choices: Vec::new(),
+            multiple: false,
+        };
+        let inquiry = redshift_agent::Inquiry {
+            id: "q".into(),
+            questions: vec![question],
+        };
+        state.happened("a", Event::Asked(inquiry));
+    }
+
+    fn answers(own: &str) -> Writing {
+        Writing::Answers {
+            errand: None,
+            inquiry: "q".into(),
+            answers: vec![WrittenAnswer {
+                choices: vec![0],
+                own: own.into(),
+                uses_own: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn answers_go_to_the_message_when_nobody_can_get_them() {
+        for host_ends in [true, false] {
+            let app = App::new();
+            on(|state| {
+                ask(state);
+                state.write(AT, "a", answers("this"), &revision("1", &[""]));
+                state.save_drafts("a");
+            });
+            assert_eq!(told(app.other).0, [("this".into(), None)]);
+            assert_eq!(text(), "");
+            if host_ends {
+                app.start_again();
+            } else {
+                on(|state| {
+                    state.lives.get_mut("a").unwrap().exchange.settle();
+                    state.refresh();
+                });
+            }
+            assert_eq!(text(), "Which?\nthis");
+            // The app had more than the host.
+            on(|state| state.write(AT, "a", answers("this one"), &revision("2", &["1"])));
+            assert_eq!(text(), "Which?\nthis one");
+        }
+    }
+
+    #[test]
+    fn answers_that_are_given_leave_nothing() {
+        let _app = App::new();
+        on(|state| {
+            ask(state);
+            state.write(AT, "a", answers("this"), &revision("1", &[""]));
+            let action = Action::AnswerQuestions {
+                session: "a".into(),
+                errand: None,
+                inquiry: "q".into(),
+                answers: None,
+            };
+            state.perform(AT, action);
+            state.refresh();
+            state.write(AT, "a", answers("late"), &revision("2", &["1"]));
+        });
+        assert!(!drafts(Drafts::has_any));
+    }
+
+    #[test]
+    fn what_is_written_for_a_session_that_is_gone_is_not_asked_for_again() {
+        let _app = App::new();
+        on(|state| state.write(AT, "gone", message("x"), &revision("1", &[""])));
+        assert_eq!(told(AT).1, ["1"]);
+        assert!(on(|state| state.drafts.get("gone").is_none()));
+        on(|state| state.write(AT, "a", message("x"), &revision("2", &[""])));
+        on(|state| {
+            state.workspace.remove_session("a");
+            state.forget("a");
+            state.write(AT, "a", message("xy"), &revision("3", &["2"]));
+        });
+        assert!(on(|state| state.drafts.get("a").is_none()));
+    }
+
+    #[test]
+    fn a_screen_that_lost_something_gets_the_draft_again() {
+        let app = App::new();
+        on(|state| {
+            state.write(AT, "a", message("one"), &revision("1", &[""]));
+            state.write(app.other, "a", message("one two"), &revision("x", &["1"]));
+        });
+        let expected = [("one two".into(), Some("1".into()))];
+        assert_eq!(told(AT).0, expected);
+        lost(AT);
+        assert_eq!(told(AT).0, expected, "it still wrote what it wrote");
+        assert_eq!(told(AT).0, []);
+    }
+}

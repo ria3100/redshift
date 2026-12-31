@@ -30,14 +30,14 @@ impl State {
         });
         // What the user prepares may need that conversation.
         let is_in_vain = live.redo.as_ref().is_some_and(|redo| match &redo.purpose {
-            Purpose::Again { item, .. } => {
+            Purpose::Again { item } => {
                 let point = live.exchange.timeline.point(*item);
                 !redo.runs && !point.is_some_and(|point| entry.can_start_over(point))
             }
             Purpose::Undo => false,
         });
         if is_in_vain {
-            self.leave_redo(session);
+            self.lose_redo(session);
         }
         self.save_workspace();
     }
@@ -54,7 +54,7 @@ impl State {
         let Some(from) = entry.and_then(Session::renew_talk) else {
             return;
         };
-        self.leave_redo(session);
+        self.lose_redo(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };

@@ -12,6 +12,19 @@ struct AnswerDraft: Hashable {
     /// `own` is part of the answer. It stays in its field when another choice is taken.
     var usesOwn = false
 
+    init() {}
+
+    init(_ written: WrittenAnswer) {
+        choices = Set(written.choices.map(Int.init))
+        own = written.own
+        usesOwn = written.usesOwn
+    }
+
+    /// As it is now, also if it is no answer yet.
+    var written: WrittenAnswer {
+        WrittenAnswer(choices: choices.sorted().map(UInt32.init), own: own, usesOwn: usesOwn)
+    }
+
     var isAnswer: Bool { !choices.isEmpty || !ownAnswer.isEmpty }
 
     var answer: QuestionAnswer {

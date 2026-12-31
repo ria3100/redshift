@@ -15,15 +15,6 @@ private let markFill: Double = 0.22
 struct Draft: Equatable {
     var text = ""
     var mentions: [BotMention] = []
-
-    /// With another one after it.
-    func adding(_ other: Draft) -> Draft {
-        if text.isEmpty { return other }
-        if other.text.isEmpty { return self }
-        let start = text + "\n\n"
-        let moved = other.mentions.map { BotMention(at: $0.at + UInt32(start.utf16.count), bot: $0.bot) }
-        return Draft(text: start + other.text, mentions: mentions + moved)
-    }
 }
 
 extension BotMention {
@@ -83,6 +74,19 @@ extension NSTextView {
         let range = NSRange(location: location, length: bot.written.utf16.count)
         guard let textStorage, NSMaxRange(range) <= textStorage.length, (string as NSString).substring(with: range) == bot.written else { return }
         textStorage.addAttributes([.botMark: BotMark(bot), .backgroundColor: NSColor(bot.bot.tint.color).withAlphaComponent(markFill)], range: range)
+    }
+
+    /// Marks these bots and no others.
+    func setMarks(_ mentions: [BotMention]) {
+        guard let textStorage else { return }
+        let whole = NSRange(location: 0, length: textStorage.length)
+        textStorage.beginEditing()
+        textStorage.removeAttribute(.botMark, range: whole)
+        textStorage.removeAttribute(.backgroundColor, range: whole)
+        mentions.forEach { mark($0.bot, at: Int($0.at)) }
+        textStorage.endEditing()
+        typingAttributes[.botMark] = nil
+        typingAttributes[.backgroundColor] = nil
     }
 
     /// What is typed at the end of a name is not part of it, and a name that was changed means

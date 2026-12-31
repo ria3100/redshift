@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use redshift_core::attention::Alert;
+use redshift_core::errand::Said;
 use redshift_core::id::new_id;
 use redshift_core::launched::LaunchedGroup;
 use redshift_core::operation::{Exit, Kind, Operation, Outcome, Phase, port_for, tidy};
@@ -21,8 +22,8 @@ use super::screen::{Screen, ScreenId};
 use super::{State, clearing, now, removal, with};
 use crate::contract::Action;
 use crate::contract::{
-    CommandSheet, Insertion, OperationDraft, OperationItem, OperationKind, OperationMark,
-    OperationMarkState, RunItem, RunState, TerminalSnapshot,
+    CommandSheet, OperationDraft, OperationItem, OperationKind, OperationMark, OperationMarkState,
+    RunItem, RunState, TerminalSnapshot,
 };
 use crate::message::{Question, ToScreen};
 use crate::operation::{Order, Run, is_free};
@@ -220,12 +221,11 @@ impl State {
                     && entry.session == session
                     && let Some(text) = entry.quotation()
                 {
-                    let insertion = Insertion {
-                        session,
+                    let said = Said {
                         text: format!("{text}\n\n"),
                         mentions: Vec::new(),
                     };
-                    self.insert(at, insertion);
+                    self.change_drafts(&session, |drafts| drafts.add(&said));
                 }
             }
             Action::EditCommands { project } => {

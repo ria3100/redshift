@@ -15,6 +15,7 @@ pub(crate) mod bots;
 mod clearing;
 mod cut_off;
 pub(crate) mod delegation;
+mod draft;
 pub(crate) mod errand;
 pub(crate) mod github;
 pub(crate) mod limit;
@@ -50,9 +51,9 @@ use redshift_agent::{
 use redshift_core::agent::AgentId;
 use redshift_core::bot::Soul;
 use redshift_core::delegation::{Next, Request};
+use redshift_core::draft::{Drafts, Waiting};
 use redshift_core::errand::{Said, State as ErrandState};
 use redshift_core::git;
-use redshift_core::id::new_id;
 use redshift_core::limit::Limit;
 use redshift_core::queue::Queued;
 use redshift_core::rewind::{Halfway, Origin, Rewind};
@@ -62,7 +63,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{AppEnd, Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, Comment, Look, Mode, Outcome, Place, Project, Session, Side, Tint, Worker, Workspace,
+    Activity, Comment, Look, Mode, Outcome, Place, Project, Session, Tint, Worker, Workspace,
     Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
@@ -72,9 +73,10 @@ use self::agents::Agents;
 use self::awake::Awake;
 use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
+use self::draft::Drafting;
+pub use self::draft::{give_back, save_drafts, send, write};
 use self::errand::Errands;
 use self::github::Github;
-use self::mention::Then;
 use self::notices::Notices;
 use self::operation::Operations;
 use self::question::About;
@@ -82,9 +84,7 @@ use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
 use self::screen::{Earlier, Row, Screen, ScreenId, Screens};
-pub use self::show::{
-    add_screen, close_screen, leave_screen, lost, open_screen, part_screen, shown,
-};
+pub use self::show::{add_screen, close_screen, lost, open_screen, part_screen, shown};
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;
@@ -94,7 +94,7 @@ use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
 use crate::contract::{
     Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    Decision, LineSide, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
+    Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
     SidebarSnapshot,
 };
 use crate::exchange::{Done, Exchange, Taken};
@@ -148,14 +148,10 @@ pub(crate) struct Live {
     unheard: Vec<Message>,
     /// The position of the first thing that the agent was told in the turn.
     said_from: usize,
-    /// Go with the next message.
-    pub(crate) attachments: Vec<Attachment>,
     /// Times that files are being read to attach.
     attaching: usize,
-    /// Messages whose bots are being looked at before they are sent.
-    agreeing: usize,
     /// Said by the user while files were being read; sent with them.
-    held: Vec<(Said, When)>,
+    held: Vec<(Waiting, When)>,
     /// The tree of the session's folder before the request.
     before: Option<String>,
     pub(crate) publish: Publish,
@@ -293,6 +289,7 @@ struct State {
     workspace: Workspace,
     /// Sessions opened or worked in since launch.
     lives: HashMap<String, Live>,
+    drafts: Drafting,
     branches: Branches,
     /// The commands of an agent in a project; empty while they are asked for.
     commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
@@ -410,7 +407,9 @@ pub fn load(carry_out: CarryOut) {
     }
     let scheduling = Scheduling::load(&store, &workspace);
     let bots = Bots::new(read_all(&home));
+    let drafts = Drafting::load(&store, &workspace.sessions);
     let mut state = State::new(store, workspace, agents, bots, scheduling);
+    state.drafts = drafts;
     state.find_cut_off();
     state.end_snoozes();
     state.open_selected();
@@ -589,6 +588,7 @@ pub fn shut_down() {
         }
         state.withdraw_notifications();
         state.save();
+        state.save_all_drafts();
     });
     // Dropped while it is not borrowed.
     drop(STATE.take());
@@ -615,11 +615,6 @@ pub fn report(screens: usize) -> message::Report {
         sharing: crate::sharing::item(),
     })
     .unwrap_or_default()
-}
-
-/// Whether a message of the user to the session is not in its conversation or its queue yet.
-pub fn holds_text(session: &str) -> bool {
-    with(|state| state.holds_text(session)).unwrap_or_default()
 }
 
 /// The settings are open on the screen.
@@ -723,6 +718,7 @@ impl State {
             screens: Screens::new(workspace.selected.clone()),
             workspace,
             lives: HashMap::new(),
+            drafts: Drafting::default(),
             branches: Branches::new(),
             commands: HashMap::new(),
             agents,
@@ -889,12 +885,14 @@ impl State {
             | Action::AttachImage { .. }
             | Action::RemoveAttachment { .. }
             | Action::AnswerQuestions { .. }
-            | Action::Send { .. }
-            | Action::Queue { .. }
             | Action::SendQueued { .. }
             | Action::EditQueued { .. }
             | Action::RemoveQueued { .. }
             | Action::ResumeQueue { .. }) => self.compose(at, action),
+            action @ (Action::Send { .. }
+            | Action::Queue { .. }
+            | Action::Redo { .. }
+            | Action::SaveComment { .. }) => self.send_by_itself(at, action),
             action @ (Action::SetAgent { .. }
             | Action::CheckAgent { .. }
             | Action::SetDefaultAgent { .. }
@@ -923,8 +921,7 @@ impl State {
             | Action::ResumeWatch { .. }
             | Action::RetryWatch { .. }
             | Action::SetAutoPush { .. }
-            | Action::DeclineWatch { .. }
-            | Action::SetDrafting { .. }) => self.perform_watch(at, action),
+            | Action::DeclineWatch { .. }) => self.perform_watch(action),
             action @ (Action::ShowPlace { .. }
             | Action::ShowSchedules { .. }
             | Action::EditSchedule { .. }
@@ -937,10 +934,9 @@ impl State {
             action @ (Action::BeginRedo { .. }
             | Action::SetRedoFiles { .. }
             | Action::CancelRedo { .. }
-            | Action::Redo { .. }
             | Action::BeginUndo { .. }
             | Action::Undo { .. }
-            | Action::KeepUnfinished { .. }) => self.perform_rewind(at, action),
+            | Action::KeepUnfinished { .. }) => self.perform_rewind(action),
             other => self.edit(at, other),
         }
     }
@@ -1057,35 +1053,6 @@ impl State {
                     session.place = place(in_folder);
                 }
                 self.read_publish(&session);
-            }
-            Action::SaveComment {
-                session,
-                id,
-                path,
-                side,
-                first,
-                last,
-                text,
-            } => {
-                let side = match side {
-                    LineSide::Old => Side::Old,
-                    LineSide::New => Side::New,
-                };
-                let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
-                    screen.changes.excerpt(&path, side, first, last)
-                });
-                self.save_comment(
-                    &session,
-                    Comment {
-                        id: id.unwrap_or_else(new_id),
-                        path,
-                        side,
-                        first,
-                        last,
-                        excerpt,
-                        text: text.trim().to_owned(),
-                    },
-                );
             }
             Action::DeleteComment { session, id } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
@@ -1298,8 +1265,10 @@ impl State {
             let queued = queued.flat_map(|entry| entry.queue.items());
             let queued = queued.flat_map(|message| &message.attachments);
             let undone = rewind.iter().flat_map(|rewind| &rewind.items);
+            let drafted = self.drafts.get(session).into_iter();
+            let drafted = drafted.flat_map(Drafts::files);
             let used = sent_files(items.iter().chain(undone))
-                .chain(queued.map(|file| &file.path))
+                .chain(queued.chain(drafted).map(|file| &file.path))
                 .cloned()
                 .collect();
             let kept = self.store.keep_files(session, &used);
@@ -1339,6 +1308,7 @@ impl State {
     /// Ends a removed session's agent and removes its data.
     fn forget(&mut self, session: &str) {
         self.lives.remove(session);
+        self.drafts.forget(session);
         self.operations.forget(session);
         report_error("remove a conversation", self.store.remove_session(session));
     }
@@ -1520,7 +1490,17 @@ impl State {
     }
 
     /// Says it to the agent with the comments on the changes and the attached files.
-    fn send(&mut self, session: &str, said: Said, when: When) {
+    fn send(&mut self, session: &str, waiting: Waiting, when: When) {
+        let id = waiting.id.clone();
+        if self.send_now(session, waiting, when) {
+            self.save_workspace();
+            self.change_drafts(session, |drafts| drafts.end_wait(&id));
+            self.save_drafts(session);
+        }
+    }
+
+    /// Returns `false` if it has to wait.
+    fn send_now(&mut self, session: &str, waiting: Waiting, when: When) -> bool {
         self.open(session);
         let when = if self.can_hear(session) {
             when
@@ -1529,16 +1509,20 @@ impl State {
             When::Done
         };
         let hears = self.hears(session);
-        let attachments = match self.lives.get_mut(session) {
-            Some(live) if live.attaching > 0 => {
-                live.held.push((said, when));
-                return;
-            }
-            Some(live) => std::mem::take(&mut live.attachments),
-            None => return,
+        let Some(live) = self.lives.get_mut(session) else {
+            return true;
         };
+        if live.attaching > 0 {
+            live.held.push((waiting, when));
+            return false;
+        }
+        let length = live.exchange.timeline.items().len();
+        let Waiting { id, said, .. } = waiting;
+        let attachments = self.change_drafts(session, |drafts| drafts.begin_to_say(&id, length));
+        // If the app ends in between, the next one finds out whether it was said.
+        self.save_drafts(session);
         let Some(entry) = self.workspace.session_mut(session) else {
-            return;
+            return true;
         };
         // The comments come after, so what is marked in the text stays where it is.
         let text = message_with(&said.text, &entry.comments);
@@ -1548,32 +1532,31 @@ impl State {
             self.screens.mark_changes(session);
         }
         if text.is_empty() && attachments.is_empty() {
-            return;
+            return true;
         }
         match when {
             When::Now if hears => self.say_as_user(session, Said { text, mentions }, attachments),
             When::Now => {
                 entry.queue.push_first(Queued {
-                    id: new_id(),
+                    id,
                     text,
                     mentions,
                     attachments,
                 });
                 self.turn_down(session);
-                self.save_workspace();
             }
             When::Done => {
                 entry.bring_back();
                 entry.queue.push(Queued {
-                    id: new_id(),
+                    id,
                     text,
                     mentions,
                     attachments,
                 });
                 self.go_on(session);
-                self.save_workspace();
             }
         }
+        true
     }
 
     /// What the user says, and does to say it.
@@ -1599,22 +1582,7 @@ impl State {
             } => {
                 let talk = self.talk_of(&session, errand);
                 self.answer_questions(&session, talk.as_deref(), &inquiry, answers.as_deref());
-            }
-            Action::Send {
-                session,
-                text,
-                mentions,
-            } => {
-                let said = self.said(&session, &text, mentions);
-                self.say_if_agreed(at, &session, said, Then::Say(When::Now));
-            }
-            Action::Queue {
-                session,
-                text,
-                mentions,
-            } => {
-                let said = self.said(&session, &text, mentions);
-                self.say_if_agreed(at, &session, said, Then::Say(When::Done));
+                self.end_answers(&session, talk, inquiry);
             }
             Action::SendQueued { session, id } => {
                 if self.can_hear(&session)
@@ -1626,10 +1594,18 @@ impl State {
             }
             Action::EditQueued { session, id } => {
                 self.open(&session);
-                if let Some(message) = self.take_queued(&session, &id)
-                    && let Some(live) = self.lives.get_mut(&session)
-                {
-                    live.attachments.extend(message.attachments);
+                if let Some(message) = self.take_queued(&session, &id) {
+                    let Queued {
+                        text,
+                        mentions,
+                        attachments,
+                        ..
+                    } = message;
+                    self.change_drafts(&session, |drafts| {
+                        drafts.add(&Said { text, mentions });
+                        drafts.attachments_mut().extend(attachments);
+                    });
+                    self.save_drafts(&session);
                 }
             }
             Action::RemoveQueued { session, id } => {
@@ -1693,10 +1669,12 @@ impl State {
 
     fn attach(&mut self, at: ScreenId, session: &str, mut sources: Vec<Source>) {
         self.open(session);
-        let Some(live) = self.lives.get_mut(session) else {
+        if !self.lives.contains_key(session) {
             return;
-        };
-        let room = MAX_ATTACHMENTS.saturating_sub(live.attachments.len());
+        }
+        let drafts = self.drafts.get(session);
+        let attached = drafts.map_or(0, |drafts| drafts.attachments().len());
+        let room = MAX_ATTACHMENTS.saturating_sub(attached);
         if sources.len() > room {
             sources.truncate(room);
             self.tell_user(Some(at), || {
@@ -1730,31 +1708,30 @@ impl State {
             return;
         };
         live.attaching -= 1;
-        live.attachments.extend(attached.files);
         let held = (live.attaching == 0).then(|| std::mem::take(&mut live.held));
+        self.change_drafts(session, |drafts| {
+            drafts.attachments_mut().extend(attached.files);
+        });
         if !attached.failed.is_empty() {
             let names: Vec<_> = attached.failed.iter().map(|name| visible(name)).collect();
             self.tell_user(Some(at), || (tr!("attach-failed-title"), names.join("\n")));
         }
         if let Some(held) = held {
-            for (said, when) in held {
-                self.send(session, said, when);
+            for (waiting, when) in held {
+                self.send(session, waiting, when);
             }
             self.go_on_with_redo(session);
         }
     }
 
     fn remove_attachment(&mut self, session: &str, path: &Path) {
-        let Some(live) = self.lives.get_mut(session) else {
-            return;
-        };
-        let Some(index) = live.attachments.iter().position(|file| file.path == path) else {
-            return;
-        };
-        let file = live.attachments.remove(index);
-        if !live.has_sent(&file.path) {
-            discard(file);
-        }
+        let removed = self.change_drafts(session, |drafts| {
+            let files = drafts.attachments_mut();
+            let index = files.iter().position(|file| file.path == path)?;
+            Some(files.remove(index))
+        });
+        self.save_drafts(session);
+        self.discard_unsent(session, removed.into_iter().collect());
     }
 
     /// Offers what fits what is typed; what it chooses from may have to be read first.
@@ -2781,6 +2758,14 @@ impl State {
             }
         }
         chat.commands = self.commands_shown(screen);
+        let drafts = screen.selected.as_deref();
+        if let Some(drafts) = drafts.and_then(|session| self.drafts.get(session)) {
+            chat.attachments = drafts
+                .attachments()
+                .iter()
+                .map(snapshot::attachment)
+                .collect();
+        }
         chat
     }
 

@@ -851,14 +851,9 @@ fn is_parting() -> bool {
     QUITTING.get() == Quitting::Parts
 }
 
-/// Hands the host what the user is writing, after what they did before. It answers `Parted`.
+/// Tells the host, after what the user did before. It answers `Parted`.
 fn part() {
-    if !views::leave() {
-        link::act(Action::Leave {
-            messages: Vec::new(),
-            comments: Vec::new(),
-        });
-    }
+    link::send(FromScreen::Leave);
     after(PART_PATIENCE, || {
         if is_parting() && link::is_welcome() {
             ask_to_wait();
@@ -905,7 +900,6 @@ fn welcomed() {
         return;
     }
     if is_parting() {
-        // After what was put back.
         return part();
     }
     tell_sight();
@@ -948,8 +942,12 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             quit_without_host();
         }
         ToScreen::ComeForward => show_window(),
-        ToScreen::Insert(insertion) => views::insert(&insertion),
-        ToScreen::InsertComment(comment) => views::insert_comment(&comment),
+        ToScreen::Draft {
+            session,
+            writing,
+            revision,
+            heard,
+        } => crate::drafts::came(&session, writing, revision, heard.as_deref()),
         ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::OpenLoginItems => redshift_os::login_item::open_login_items(),
@@ -983,10 +981,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             crate::updates::go_on_if_idle();
         }
         ToScreen::Stopped => stop_with_host(),
-        ToScreen::Parted => {
-            link::parted();
-            quit_without_host();
-        }
+        ToScreen::Parted => quit_without_host(),
         ToScreen::Shell { shell, what } => crate::shells::hear(&shell, what),
         ToScreen::Lost => crate::shells::watch_again(),
         // The link takes in the first four, and only a command gets a report. After the last the
@@ -994,7 +989,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::Greet { .. }
         | ToScreen::Ticket(_)
         | ToScreen::Pong
-        | ToScreen::Took(_)
+        | ToScreen::Kept(_)
         | ToScreen::Report(_)
         | ToScreen::Ended => {}
     }

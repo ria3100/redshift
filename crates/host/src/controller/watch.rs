@@ -99,7 +99,7 @@ impl State {
         watch.filter(|watch| watch.is_on())
     }
 
-    pub(super) fn perform_watch(&mut self, at: ScreenId, action: Action) {
+    pub(super) fn perform_watch(&mut self, action: Action) {
         match action {
             Action::SetWatch { session, on } => {
                 let live = self.lives.get(&session).filter(|_| on);
@@ -145,13 +145,6 @@ impl State {
                     && let Some(offered) = offered
                 {
                     entry.watch_answered = Some(offered.pull);
-                }
-            }
-            Action::SetDrafting { session, on } => {
-                if self.lives.contains_key(&session)
-                    && let Some(screen) = self.screens.get_mut(at)
-                {
-                    screen.visit_mut(&session).drafting = on;
                 }
             }
             _ => {}
@@ -308,7 +301,7 @@ impl State {
             busy: live.judges || live.publish.pushing,
             unsent: !live.unheard.is_empty() || live.attaching > 0 || !live.held.is_empty(),
             // A text that was left behind does not hold up the watch.
-            drafting: self.screens.is_drafted(session) && is_seen,
+            drafting: self.drafts.has_message(session) && is_seen,
             ..Input::default()
         });
         let input = Input {

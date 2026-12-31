@@ -26,7 +26,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_host::contract::{Action, Insertion, WrittenComment};
+use redshift_host::contract::{Action, Writing};
 use redshift_host::message::Part;
 
 /// Identifies one Swift view, so its actions reach its handler.
@@ -160,6 +160,14 @@ pub(crate) fn defer_to_swift(call: impl FnOnce() + 'static) {
     enqueue(Queued::Call(Box::new(call)));
 }
 
+/// Whether an action from Swift like this was not run yet.
+pub(crate) fn is_queued(is_wanted: impl Fn(&Action) -> bool) -> bool {
+    QUEUE.with_borrow(|queue| {
+        let mut queue = queue.iter();
+        queue.any(|item| matches!(item, Queued::Action(_, action) if is_wanted(action)))
+    })
+}
+
 mod ffi {
     use std::ffi::c_void;
 
@@ -195,17 +203,12 @@ mod ffi {
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_set_connected(on: bool);
         pub(super) fn redshift_ui_set_silence(silence: u8);
-        pub(super) fn redshift_ui_insert(
+        pub(super) fn redshift_ui_show_draft(
             host: *mut c_void,
             json: *const u8,
             len: usize,
-            is_unsure: bool,
-        );
-        pub(super) fn redshift_ui_let_go_of_redos(host: *mut c_void);
-        pub(super) fn redshift_ui_insert_comment(host: *mut c_void, json: *const u8, len: usize);
-        pub(super) fn redshift_ui_leave(chat: *mut c_void, changes: *mut c_void);
+        ) -> bool;
         pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
-        pub(super) fn redshift_ui_give_back_comment(host: *mut c_void, json: *const u8, len: usize);
     }
 }
 
@@ -230,7 +233,7 @@ pub(crate) fn update(view: &NSView, json: &str) -> bool {
     unsafe { ffi::redshift_ui_update(pointer(view), json.as_ptr(), json.len()) }
 }
 
-/// Whether the screens can be used. As [`update`], this and the next three are only for what
+/// Whether the screens can be used. As [`update`], this and the next two are only for what
 /// [`defer_to_swift`] runs.
 pub(crate) fn set_connected(on: bool) {
     // SAFETY: Takes a value and is called on the main thread, where the queue runs.
@@ -243,43 +246,19 @@ pub(crate) fn set_silence(silence: crate::link::Silence) {
     unsafe { ffi::redshift_ui_set_silence(silence as u8) };
 }
 
-/// Puts text after what the user is writing in the chat. If it `is_unsure` whether that was sent,
-/// they are told.
-pub(crate) fn insert(chat: &NSView, insertion: &Insertion, is_unsure: bool) {
-    with_json(insertion, |json| {
-        // SAFETY: `chat` is the host view that Swift made, and `json` outlives the call.
-        unsafe {
-            ffi::redshift_ui_insert(pointer(chat), json.as_ptr(), json.len(), is_unsure);
+/// Shows what the user is writing. Returns whether the view could.
+pub(crate) fn show_draft(view: &NSView, session: &str, writing: Writing) -> bool {
+    let session = session.to_owned();
+    match serde_json::to_vec(&Action::Write { session, writing }) {
+        // SAFETY: `view` is a host view that Swift made, and `json` outlives the call.
+        Ok(json) => unsafe {
+            ffi::redshift_ui_show_draft(pointer(view), json.as_ptr(), json.len())
+        },
+        Err(error) => {
+            eprintln!("swift_ui: could not write a draft: {error}");
+            false
         }
-    });
-}
-
-/// Moves what was written for messages to start over from to the drafts of the chat.
-pub(crate) fn let_go_of_redos(chat: &NSView) {
-    // SAFETY: `chat` is the host view that Swift made.
-    unsafe { ffi::redshift_ui_let_go_of_redos(pointer(chat)) };
-}
-
-/// Opens a comment that was being written again.
-pub(crate) fn insert_comment(changes: &NSView, comment: &WrittenComment) {
-    with_json(comment, |json| {
-        // SAFETY: `changes` is the host view that Swift made, and `json` outlives the call.
-        unsafe { ffi::redshift_ui_insert_comment(pointer(changes), json.as_ptr(), json.len()) };
-    });
-}
-
-/// Has the chat send `Action::Leave` with what the user is writing.
-pub(crate) fn leave(chat: &NSView, changes: &NSView) {
-    // SAFETY: Both are host views that Swift made.
-    unsafe { ffi::redshift_ui_leave(pointer(chat), pointer(changes)) };
-}
-
-/// Opens the comment that `action` was to save again, as it may not have been.
-pub(crate) fn give_back_comment(changes: &NSView, action: &Action) {
-    with_json(action, |json| {
-        // SAFETY: `changes` is the host view that Swift made, and `json` outlives the call.
-        unsafe { ffi::redshift_ui_give_back_comment(pointer(changes), json.as_ptr(), json.len()) };
-    });
+    }
 }
 
 /// There is something new in the shell that `view` shows, a view that `redshift_shell_open` was given
@@ -287,13 +266,6 @@ pub(crate) fn give_back_comment(changes: &NSView, action: &Action) {
 pub(crate) fn shell_changed(view: *mut std::ffi::c_void) {
     // SAFETY: The view is there until it closes the shell.
     unsafe { ffi::redshift_ui_shell_changed(view) };
-}
-
-fn with_json(value: &impl serde::Serialize, f: impl FnOnce(&[u8])) {
-    match serde_json::to_vec(value) {
-        Ok(json) => f(&json),
-        Err(error) => eprintln!("swift_ui: could not write a value: {error}"),
-    }
 }
 
 fn pointer(view: &NSView) -> *mut std::ffi::c_void {

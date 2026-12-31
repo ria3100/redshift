@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
-use redshift_host::contract::{Action, Insertion, SidePanel, WrittenComment};
+use redshift_host::contract::{Action, SidePanel, Writing};
 use redshift_host::message::{Part, Shown};
 
 use crate::link::Silence;
@@ -61,69 +61,15 @@ pub(crate) fn set_silence(silence: Silence) {
     crate::swift_ui::set_silence(silence);
 }
 
-/// The host is another one, which knows nothing of messages that the user was starting over from:
-/// what they wrote for those goes to the drafts of their sessions.
-pub(crate) fn let_go_of_redos() {
-    on_view(Part::Chat, crate::swift_ui::let_go_of_redos);
-}
-
-/// Puts text after what the user is writing.
-pub(crate) fn insert(insertion: &Insertion) {
-    on_view(Part::Chat, |view| {
-        crate::swift_ui::insert(view, insertion, false);
-    });
-}
-
-/// Puts back what the user wrote, and tells them that it may have arrived.
-pub(crate) fn give_back(action: Action) {
-    match action {
-        Action::Send {
-            session,
-            text,
-            mentions,
-        }
-        | Action::Queue {
-            session,
-            text,
-            mentions,
-        } => {
-            let insertion = Insertion {
-                session,
-                text,
-                mentions,
-            };
-            on_view(Part::Chat, |view| {
-                crate::swift_ui::insert(view, &insertion, true);
-            });
-        }
-        comment => on_view(Part::Changes, |view| {
-            crate::swift_ui::give_back_comment(view, &comment);
-        }),
-    }
-}
-
-/// Puts back a comment that the user was writing in a window before.
-pub(crate) fn insert_comment(comment: &WrittenComment) {
-    on_view(Part::Changes, |view| {
-        crate::swift_ui::insert_comment(view, comment);
-    });
-}
-
-/// Has the views send `Action::Leave` with what the user is writing. Returns whether there are any.
-pub(crate) fn leave() -> bool {
-    let view = |part| VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));
-    let Some((chat, changes)) = view(Part::Chat).zip(view(Part::Changes)) else {
-        return false;
+/// Shows what the user is writing in the place of what they had there. Returns `false` if that is not
+/// possible now, as while an input method composes a text.
+pub(crate) fn show_draft(session: &str, writing: Writing) -> bool {
+    let part = match writing {
+        Writing::Comment { .. } => Part::Changes,
+        _ => Part::Chat,
     };
-    crate::swift_ui::leave(&chat, &changes);
-    true
-}
-
-fn on_view(part: Part, f: impl FnOnce(&NSView)) {
     let view = VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));
-    if let Some(view) = view {
-        f(&view);
-    }
+    view.is_some_and(|view| crate::swift_ui::show_draft(&view, session, writing))
 }
 
 /// Makes the views of the window once there is something to show in each, which send what the user

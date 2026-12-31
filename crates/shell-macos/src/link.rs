@@ -7,7 +7,6 @@
 //! for before.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
@@ -22,7 +21,7 @@ use redshift_host::socket::{self, Peer, Reached, Refusal};
 use redshift_os::{after, soon};
 
 use crate::swift_ui::defer_to_swift;
-use crate::{app, front, shells, views};
+use crate::{app, drafts, front, shells, views};
 
 /// Seconds until it is tried to connect again: at first, and at most.
 const FIRST_WAIT: f64 = 0.01;
@@ -114,19 +113,14 @@ thread_local! {
     static CONNECTION: RefCell<Option<Connection>> = const { RefCell::new(None) };
     /// The host of the last connection.
     static HOST: RefCell<Option<Peer>> = const { RefCell::new(None) };
-    /// That of the last that let this app in.
-    static WELCOMED_BY: RefCell<Option<Peer>> = const { RefCell::new(None) };
     /// The host that this app started last.
     static CHILD: RefCell<Option<Child>> = const { RefCell::new(None) };
     static FAILURES: Cell<u32> = const { Cell::new(0) };
     /// A host that had let this app in is gone, and there was none since.
     static IS_LOST: Cell<bool> = const { Cell::new(false) };
-    static NEXT_NUMBER: Cell<u64> = const { Cell::new(1) };
     static CONNECTIONS: Cell<u64> = const { Cell::new(0) };
     /// For the screen that the host keeps for a while if the connection breaks off.
     static TICKET: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// Text of the user that the host has not said to have.
-    static ON_THE_WAY: RefCell<VecDeque<(u64, Action)>> = const { RefCell::new(VecDeque::new()) };
 }
 
 /// As the user wants it.
@@ -352,9 +346,7 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
             });
         }
         Heard::Message(ToScreen::Ticket(ticket)) => TICKET.set(Some(ticket)),
-        Heard::Message(ToScreen::Took(number)) => ON_THE_WAY.with_borrow_mut(|on_the_way| {
-            on_the_way.retain(|(other, _)| *other > number);
-        }),
+        Heard::Message(ToScreen::Kept(id)) => drafts::kept(&id),
         Heard::Message(message) => app::carry_out(message),
         Heard::Unreadable => {
             send(FromScreen::Lost);
@@ -393,8 +385,7 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
     }
 }
 
-/// The host is there, and will show everything. What it may not have heard before goes back to
-/// where the user wrote it: sent again, it could be there twice.
+/// The host is there, and will show everything.
 pub(crate) fn welcomed() {
     views::set_connected(true);
     IS_LOST.set(false);
@@ -404,13 +395,7 @@ pub(crate) fn welcomed() {
         }
     });
     shells::watch_again();
-    let host = HOST.with_borrow(Clone::clone);
-    if WELCOMED_BY.replace(host.clone()) != host {
-        views::let_go_of_redos();
-    }
-    for (_, action) in ON_THE_WAY.take() {
-        views::give_back(action);
-    }
+    drafts::welcomed();
 }
 
 /// The host is of another version, and takes nothing.
@@ -493,6 +478,9 @@ pub(crate) fn kill_host() {
 
 /// Without a connection it is dropped.
 pub(crate) fn send(message: FromScreen) {
+    if matches!(message, FromScreen::Leave | FromScreen::Bye) {
+        drafts::tell_all();
+    }
     with_link(|link| link.send(message));
 }
 
@@ -504,40 +492,32 @@ fn with_link(f: impl FnOnce(&Link<FromScreen>)) {
     });
 }
 
-/// Forgets text on its way: the host has it.
-pub(crate) fn parted() {
-    ON_THE_WAY.take();
-}
-
 pub(crate) fn act(action: Action) {
+    if !matches!(action, Action::Complete { .. } | Action::Write { .. }) {
+        // It may be about that.
+        drafts::tell_all();
+    }
     match action {
+        Action::Write { session, writing } => drafts::write(&session, writing),
         Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
             with_link(|link| {
                 link.send_made(|| {
                     let data = small_enough(data);
                     FromScreen::Act {
                         action: Box::new(Action::AttachImage { session, data }),
-                        number: None,
+                        sent: None,
                     }
                 });
             });
         }
-        Action::Send { .. } | Action::Queue { .. } | Action::SaveComment { .. } => {
-            let number = NEXT_NUMBER.replace(NEXT_NUMBER.get() + 1);
-            ON_THE_WAY.with_borrow_mut(|on_the_way| {
-                on_the_way.push_back((number, action.clone()));
-            });
-            if is_open() {
-                send(FromScreen::Act {
-                    action: Box::new(action),
-                    number: Some(number),
-                });
+        action => {
+            let sent = drafts::send(&action);
+            // Without a connection it is given back with the next one.
+            if sent.is_none() || is_welcome() {
+                let action = Box::new(action);
+                send(FromScreen::Act { action, sent });
             }
         }
-        action => send(FromScreen::Act {
-            action: Box::new(action),
-            number: None,
-        }),
     }
 }
 
@@ -561,7 +541,7 @@ mod tests {
         }
         for what in [
             Heard::Message(ToScreen::Pong),
-            Heard::Message(ToScreen::Took(1)),
+            Heard::Message(ToScreen::Kept("r".into())),
             Heard::Part,
             Heard::Closed,
         ] {

@@ -21,7 +21,6 @@ use redshift_os::peer::Token;
 use redshift_os::process::{info, own_program, when_asked_to_end};
 use redshift_os::{after, run_main_loop, soon};
 
-use crate::contract::Action;
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
 use crate::envelope::{FROM_SCREEN, TO_SCREEN};
@@ -45,8 +44,6 @@ const PARTING: Duration = Duration::from_secs(2);
 const RETURN: f64 = 120.0;
 /// Seconds between looks at whether a command can be told what came of sharing.
 const SHARING_POLL: f64 = 0.25;
-/// Seconds between looks whether text of the user is saved.
-const SAVED_POLL: f64 = 0.1;
 
 /// One that connected.
 struct Guest {
@@ -366,14 +363,10 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
                 leave(guest);
             }
         }
-        (Some(at), Heard::Message(FromScreen::Act { action, .. }))
-            if matches!(*action, Action::Leave { .. }) =>
-        {
-            if let Action::Leave { messages, comments } = *action {
-                controller::leave_screen(at, messages, comments);
-                send(guest, ToScreen::Parted);
-                leave(guest);
-            }
+        (Some(_), Heard::Message(FromScreen::Leave)) => {
+            controller::save_drafts();
+            send(guest, ToScreen::Parted);
+            leave(guest);
         }
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.
@@ -604,21 +597,22 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::Hello { .. }
         | FromScreen::Return { .. }
         | FromScreen::Ping
+        | FromScreen::Leave
         | FromScreen::Bye
         // Only commands ask for these.
         | FromScreen::AskReport
         | FromScreen::Share
         | FromScreen::Stop { .. } => {}
-        FromScreen::Act { action, number } => {
-            let session = match &*action {
-                Action::Send { session, .. } | Action::Queue { session, .. } => session.clone(),
-                _ => String::new(),
-            };
-            controller::perform(at, *action);
-            if let Some(number) = number {
-                tell_once_saved(at, number, session);
-            }
-        }
+        FromScreen::Act { action, sent } => match sent {
+            Some(sent) => controller::send(at, *action, &sent),
+            None => controller::perform(at, *action),
+        },
+        FromScreen::Write {
+            session,
+            writing,
+            revision,
+        } => controller::write(at, &session, writing, &revision),
+        FromScreen::GiveBack { action, sent } => controller::give_back(at, *action, &sent),
         FromScreen::Seen(sight) => attention::seen(at, sight),
         FromScreen::Activated => controller::activated(),
         FromScreen::CameForward => controller::window_came_forward(),
@@ -638,15 +632,6 @@ fn take(at: ScreenId, message: FromScreen) {
                 shells::take(at, shell, what, outlet);
             }
         }
-    }
-}
-
-/// A message can wait for a file that is read, or for the user to agree to a bot.
-fn tell_once_saved(at: ScreenId, number: u64, session: String) {
-    if controller::holds_text(&session) {
-        after(SAVED_POLL, move || tell_once_saved(at, number, session));
-    } else {
-        carry_out(at, ToScreen::Took(number));
     }
 }
 

@@ -4,13 +4,18 @@
 
 //! For checking the app without its window in front: with `REDSHIFT_DEBUG_ACTIONS` set, a debug
 //! build stays in the background and runs each line of its standard input as an action of a
-//! screen (the JSON of `Action`).
+//! screen (the JSON of `Action`). `write` also shows what it writes, as if typed. The line
+//! `drafts` prints what the screen has of what the user is writing, and `quit` quits.
 
 use std::sync::LazyLock;
 
-use redshift_host::contract::Action;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+use redshift_host::contract::{Action, Writing};
 use redshift_host::socket::AS_FAR;
 use redshift_os::on_main;
+
+use crate::swift_ui::defer_to_swift;
 
 pub(crate) fn reads_actions() -> bool {
     static READS: LazyLock<bool> = LazyLock::new(|| {
@@ -37,10 +42,37 @@ pub(crate) fn start() {
     }
     std::thread::spawn(|| {
         for line in std::io::stdin().lines().map_while(Result::ok) {
+            match line.as_str() {
+                "drafts" => {
+                    on_main(|| eprintln!("drafts {}", crate::drafts::debug()));
+                    continue;
+                }
+                "quit" => {
+                    on_main(quit);
+                    continue;
+                }
+                _ => {}
+            }
             match serde_json::from_str::<Action>(&line) {
+                Ok(Action::Write { session, writing }) => on_main(move || write(session, writing)),
                 Ok(action) => on_main(move || crate::app::perform(action)),
                 Err(error) => eprintln!("redshift: unreadable action: {error}"),
             }
         }
     });
+}
+
+fn write(session: String, writing: Writing) {
+    defer_to_swift(move || {
+        if !crate::views::show_draft(&session, writing.clone()) {
+            eprintln!("redshift: the screen could not show that");
+        }
+        crate::app::perform(Action::Write { session, writing });
+    });
+}
+
+fn quit() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).terminate(None);
+    }
 }

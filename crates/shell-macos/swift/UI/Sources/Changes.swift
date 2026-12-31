@@ -19,14 +19,43 @@ struct CommentDraft: Equatable {
     var first: UInt32
     var last: UInt32
     var text = ""
-    /// Tells one begun again on the same line apart.
+    /// Tells one begun again on the same line apart. 0 if it was not begun here since the app runs.
     var attempt = 0
-    /// It may have been saved.
-    var isUnsure = false
+
+    /// What its editor stands under.
+    struct Place: Equatable {
+        let comment: String?
+        let path: String
+        let side: LineSide
+        let last: UInt32
+    }
+
+    var place: Place { Place(comment: comment, path: path, side: side, last: last) }
+
+    /// What the text in its editor is of.
+    var focus: String { "\(path)/\(anchor)/\(comment ?? "")/\(attempt)" }
 
     func covers(_ line: LineItem) -> Bool {
         guard line.side == side, let number = line.number else { return false }
         return (first...last).contains(number)
+    }
+}
+
+extension CommentDraft {
+    /// The one that the host has. It goes on from where `old` began, if that is the same.
+    init(_ written: WrittenComment, after old: CommentDraft?) {
+        let isSame = old.map { $0.comment == written.id && $0.path == written.path && $0.side == written.side } ?? false
+        let old = isSame ? old : nil
+        let began = old.flatMap { (written.first...max(written.first, written.last)).contains($0.anchor) ? $0.anchor : nil }
+        self.init(
+            comment: written.id, path: written.path, side: written.side, anchor: began ?? written.first,
+            first: written.first, last: written.last, text: written.text, attempt: old?.attempt ?? 0
+        )
+    }
+
+    /// One without a text is only where it is open.
+    var written: WrittenComment? {
+        text.isEmpty ? nil : WrittenComment(id: comment, path: path, side: side, first: first, last: last, text: text)
     }
 }
 
@@ -76,8 +105,11 @@ final class ChangesModel {
     private(set) var returns = 0
     private var folded: Set<String> = []
     private var drafts: [String: CommentDraft] = [:]
+    private let rust: RustBridge
+    fileprivate let editor = MessageEditor()
 
-    init(_ snapshot: ChangesSnapshot) {
+    init(_ snapshot: ChangesSnapshot, rust: RustBridge) {
+        self.rust = rust
         self.snapshot = snapshot
         arrange()
     }
@@ -91,32 +123,30 @@ final class ChangesModel {
         arrange()
     }
 
-    /// Opens `comment` again, after what has been written since.
-    fileprivate func giveBack(_ comment: CommentDraft, in session: String, isUnsure: Bool) {
-        var back = drafts[session] ?? comment
-        if drafts[session] != nil { back.text += "\n\n" + comment.text }
-        back.isUnsure = back.isUnsure || isUnsure
-        drafts[session] = back
-        arrange()
-    }
-
-    func unfinished() -> [WrittenComment] {
-        drafts.filter { !$0.value.text.isEmpty }.map { session, draft in
-            WrittenComment(
-                session: session, id: draft.comment, path: draft.path, side: draft.side,
-                first: draft.first, last: draft.last, text: draft.text
-            )
+    /// Shows the comment that the host has in the place of the one being written. Returns whether that
+    /// is possible now.
+    func show(_ writing: Writing, in session: String) -> Bool {
+        guard case let .comment(comment) = writing else { return false }
+        let isShown = snapshot.session == session
+        if isShown, MessageEditor.isComposing { return false }
+        let old = drafts[session]
+        let new = comment.map { CommentDraft($0, after: old) }
+        drafts[session] = new
+        if isShown {
+            if let new { editor.show(Draft(text: new.text), of: new.focus) }
+            if old?.place != new?.place { arrange() }
         }
+        return true
     }
 
     /// The comment being written for the session.
     var draft: CommentDraft? {
         get { snapshot.session.flatMap { drafts[$0] } }
         set {
-            guard let session = snapshot.session else { return }
-            let moves = drafts[session]?.path != newValue?.path || drafts[session]?.last != newValue?.last
-                || drafts[session]?.side != newValue?.side || drafts[session]?.comment != newValue?.comment
+            guard let session = snapshot.session, newValue != draft else { return }
+            let moves = draft?.place != newValue?.place
             drafts[session] = newValue
+            rust.send(.write(session: session, writing: .comment(comment: newValue?.written)))
             if moves { arrange() }
         }
     }
@@ -198,6 +228,15 @@ final class ChangesModel {
             let text = draft.flatMap { $0.comment == nil ? $0.text : nil } ?? ""
             draft = CommentDraft(path: path, side: side, anchor: number, first: number, last: number, text: text, attempt: attempts)
         }
+    }
+
+    /// Writes on in a comment that was saved.
+    fileprivate func edit(_ comment: CommentItem) {
+        attempts += 1
+        draft = CommentDraft(
+            comment: comment.id, path: comment.path, side: comment.side,
+            anchor: comment.first, first: comment.first, last: comment.last, text: comment.text, attempt: attempts
+        )
     }
 
     /// Ends the comment being written. A key that does so goes back to its line.
@@ -656,12 +695,7 @@ private struct CommentCard: View {
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
                 Spacer(minLength: 0)
-                IconButton(L10n.changesCommentEdit, symbol: "pencil") {
-                    model.draft = CommentDraft(
-                        comment: comment.id, path: comment.path, side: comment.side,
-                        anchor: comment.first, first: comment.first, last: comment.last, text: comment.text
-                    )
-                }
+                IconButton(L10n.changesCommentEdit, symbol: "pencil") { model.edit(comment) }
                 IconButton(L10n.changesCommentDelete, symbol: "trash") {
                     if let session = model.snapshot.session { rust.send(.deleteComment(session: session, id: comment.id)) }
                     model.goBack(to: .line(path: comment.path, side: comment.side, number: comment.last))
@@ -691,14 +725,11 @@ private struct CommentEditor: View {
                 MessageInput(
                     text: Binding(get: { model.draft?.text ?? "" }, set: { model.draft?.text = $0 }),
                     label: L10n.changesCommentPlaceholder,
-                    focus: "\(draft.path)/\(draft.anchor)/\(draft.comment ?? "")/\(draft.attempt)",
+                    focus: draft.focus,
+                    takesFocus: draft.attempt > 0,
+                    editor: model.editor,
                     onSubmit: save
                 )
-                if draft.isUnsure {
-                    Label(L10n.hostUnsureComment, systemImage: "questionmark.circle")
-                        .textRole(.caption)
-                        .foregroundStyle(ColorRole.secondaryText)
-                }
                 HStack(spacing: Spacing.standard) {
                     Spacer(minLength: 0)
                     Button(L10n.dialogCancel) { model.endDraft() }
@@ -734,29 +765,10 @@ private struct CommentEditor: View {
 public func redshiftUIChangesView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(ChangesSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: ChangesModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(viewID: view, model: ChangesModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(ChangesSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true
     }, content: { ChangesScreen(model: $0, rust: rust).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
-}
-
-/// Opens the comment of a JSON `Action.saveComment` again in the changes panel `host` is.
-@_cdecl("redshift_ui_give_back_comment")
-public func redshiftUIGiveBackComment(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
-    guard case let .saveComment(session, id, path, side, first, last, text) = decode(Action.self, json, len) else { return }
-    let comment = CommentDraft(comment: id, path: path, side: side, anchor: first, first: first, last: last, text: text)
-    model(ChangesModel.self, of: host)?.giveBack(comment, in: session, isUnsure: true)
-}
-
-/// Opens a JSON `WrittenComment` in the changes panel `host` is.
-@_cdecl("redshift_ui_insert_comment")
-public func redshiftUIInsertComment(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
-    guard let written = decode(WrittenComment.self, json, len) else { return }
-    let comment = CommentDraft(
-        comment: written.id, path: written.path, side: written.side, anchor: written.first,
-        first: written.first, last: written.last, text: written.text
-    )
-    model(ChangesModel.self, of: host)?.giveBack(comment, in: written.session, isUnsure: false)
 }

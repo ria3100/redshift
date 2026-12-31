@@ -9,16 +9,15 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use redshift_agent::Agent;
+use redshift_core::draft::{Again, Drafts};
 use redshift_core::errand::{self, Said};
 use redshift_core::id::new_id;
 use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
 use redshift_core::spent::Tally;
-use redshift_core::timeline::{Attachment, Item, Notice};
+use redshift_core::timeline::{Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session};
 
-use super::mention::Then;
-use super::screen::ScreenId;
-use super::{State, discard, now, refresh_soon, report_error, with, worktree_of};
+use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::agent::Running;
 use crate::contract::Action;
 use crate::leftovers;
@@ -46,11 +45,8 @@ pub(crate) struct Redo {
 
 pub(crate) enum Purpose {
     Again {
-        /// The position of the message.
+        /// The position of the message. What is written in its place is in [`Drafts::again`].
         item: usize,
-        said: Said,
-        /// Those of the message that the user was writing.
-        kept: Vec<Attachment>,
     },
     Undo,
 }
@@ -79,7 +75,7 @@ impl State {
             && !self.is_cleared(session)
     }
 
-    pub(super) fn perform_rewind(&mut self, at: ScreenId, action: Action) {
+    pub(super) fn perform_rewind(&mut self, action: Action) {
         match action {
             Action::BeginRedo { session, row } => {
                 self.begin_redo(&session, usize::try_from(row).unwrap_or_default());
@@ -96,14 +92,6 @@ impl State {
                     self.leave_redo(&session);
                 }
             }
-            Action::Redo {
-                session,
-                text,
-                mentions,
-            } => {
-                let said = self.said(&session, &text, mentions);
-                self.say_if_agreed(at, &session, said, Then::Redo);
-            }
             Action::BeginUndo { session } => self.begin_undo(&session),
             Action::Undo { session } => self.redo(&session, Said::default()),
             Action::KeepUnfinished { session } => {
@@ -119,7 +107,7 @@ impl State {
                         _ => self.store.remove_rewind(&session),
                     };
                     report_error("forget an undo", forgot);
-                    self.leave_redo(&session);
+                    self.lose_redo(&session);
                 }
             }
             _ => {}
@@ -193,9 +181,10 @@ impl State {
             mentions: mentions.clone(),
         };
         let attachments = attachments.clone();
-        let kept = std::mem::replace(&mut live.attachments, attachments);
-        let purpose = Purpose::Again { item, said, kept };
-        live.redo = Some(Redo::new(purpose, wanted, true));
+        let redo = Redo::new(Purpose::Again { item }, wanted, true);
+        let again = Again::new(redo.id.clone(), said, attachments);
+        live.redo = Some(redo);
+        self.change_drafts(session, |drafts| drafts.again = Some(again));
         self.look_back(session);
     }
 
@@ -219,19 +208,32 @@ impl State {
 
     /// The composer goes back to the message there was.
     pub(super) fn leave_redo(&mut self, session: &str) {
-        let Some(live) = self.lives.get_mut(session) else {
-            return;
-        };
-        if let Some(redo) = live.redo.take()
-            && let Purpose::Again { kept, .. } = redo.purpose
-        {
-            let left = std::mem::replace(&mut live.attachments, kept);
-            for file in left {
-                if !live.has_sent(&file.path) {
-                    discard(file);
-                }
-            }
+        if self.end_redo(session) {
+            let again = self.change_drafts(session, Drafts::end_again);
+            let files = again.map_or_else(Vec::new, |again| again.attachments);
+            self.discard_unsent(session, files);
         }
+    }
+
+    /// The same, but not because the user wanted that. What they changed stays.
+    pub(super) fn lose_redo(&mut self, session: &str) {
+        if self.end_redo(session) {
+            let files = self.change_drafts(session, Drafts::lose_again);
+            self.discard_unsent(session, files);
+        }
+    }
+
+    fn end_redo(&mut self, session: &str) -> bool {
+        let redo = self
+            .lives
+            .get_mut(session)
+            .and_then(|live| live.redo.take());
+        redo.is_some()
+    }
+
+    /// The session is about to start over with what is in that field.
+    pub(super) fn prepares(&mut self, session: &str, redo: &str) -> bool {
+        self.redo_mut(session).is_some_and(|other| other.id == redo)
     }
 
     fn has_worktree(&self, session: &str) -> bool {
@@ -308,7 +310,9 @@ impl State {
             return;
         };
         let attaches = live.attaching > 0;
-        let says = !said.text.is_empty() || !live.attachments.is_empty() || attaches;
+        let drafts = self.drafts.get(session);
+        let has_files = drafts.is_some_and(|drafts| !drafts.attachments().is_empty());
+        let says = !said.text.is_empty() || has_files || attaches;
         let works = live.activity() != Activity::Idle;
         let Some(redo) = live.redo.as_mut().filter(|redo| !redo.runs) else {
             return;
@@ -381,7 +385,7 @@ impl State {
             _ => None,
         };
         let (trial, record, undoes) = match &redo.purpose {
-            Purpose::Again { item, .. } => {
+            Purpose::Again { item } => {
                 let at = live.exchange.timeline.cut_for(*item);
                 let trial = match &live.exchange.timeline.point(*item)?.origin {
                     Origin::Start => None,
@@ -479,7 +483,7 @@ impl State {
             watch.rewind();
         }
         let again = match redo.purpose {
-            Purpose::Again { item, kept, .. } => {
+            Purpose::Again { item } => {
                 let origin = live
                     .exchange
                     .timeline
@@ -491,7 +495,7 @@ impl State {
                 }
                 let mark = vec![Item::Notice(Notice::Redone)];
                 live.exchange.timeline.replace_from(record.at, mark);
-                Some(std::mem::replace(&mut live.attachments, kept))
+                true
             }
             Purpose::Undo => {
                 live.exchange
@@ -499,7 +503,7 @@ impl State {
                     .replace_from(record.at, std::mem::take(&mut record.items));
                 let end = live.exchange.timeline.items().len();
                 entry.return_to(record.talk.clone(), end);
-                None
+                false
             }
         };
         for screen in self.screens.iter_mut() {
@@ -510,13 +514,15 @@ impl State {
         self.save_items(session);
         self.save_workspace();
         // Last: until then the next launch says that this was not finished.
-        if let Some(attachments) = again {
+        if again {
             record.stage = Stage::Done;
             report_error("save an undo", self.store.save_rewind(session, &record));
             if let Some(live) = self.lives.get_mut(session) {
                 live.rewind = Some(record);
             }
-            self.say_as_user(session, said, attachments);
+            let again = self.change_drafts(session, |drafts| drafts.end_again_with(&said));
+            self.say_as_user(session, said, again);
+            self.save_drafts(session);
         } else {
             report_error("forget an undo", self.store.remove_rewind(session));
             if let Some(live) = self.lives.get_mut(session) {

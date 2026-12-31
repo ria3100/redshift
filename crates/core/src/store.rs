@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
+use crate::draft::Drafts;
 use crate::errand::{Given, Record, Talk};
 use crate::id::is_valid_id;
 use crate::launched::{Keeper, Launched, LaunchedGroup, Login};
@@ -41,6 +42,9 @@ const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
 const ERRANDS: &str = "errands";
+
+/// The extension of the file with what is being written in a session.
+const DRAFT: &str = "draft";
 
 /// Bytes of a session's tool results after which no more are kept.
 const MAX_DETAILS: u64 = 64_000_000;
@@ -220,6 +224,20 @@ impl Store {
         remove_file(&path)
     }
 
+    /// What is being written in the session.
+    pub fn load_drafts(&self, session: &str) -> io::Result<Option<Drafts>> {
+        read(&self.session_file(session, DRAFT)?)
+    }
+
+    pub fn save_drafts(&self, session: &str, drafts: &Drafts) -> io::Result<()> {
+        let path = self.session_file(session, DRAFT)?;
+        if drafts.is_empty() {
+            remove_file(&path)
+        } else {
+            write(&path, drafts)
+        }
+    }
+
     /// Keeps what came of the tool call `id`.
     pub fn add_detail(&self, of: Whose<'_>, id: &str, detail: &Detail) -> io::Result<()> {
         let path = self.made_for(of, "details")?;
@@ -319,7 +337,7 @@ impl Store {
     }
 
     pub fn remove_session(&self, session: &str) -> io::Result<()> {
-        for extension in ["json", "log", "details", "rewind"] {
+        for extension in ["json", "log", "details", "rewind", DRAFT] {
             remove_file(&self.session_file(session, extension)?)?;
         }
         for extension in ["files", "bot", ERRANDS] {
@@ -548,8 +566,17 @@ mod tests {
         store.save_rewind("a", &rewind).unwrap();
         assert_eq!(store.load_rewind("a").unwrap(), Some(rewind));
         assert_eq!(store.load_items("a").unwrap().as_deref(), Some(&items[..]));
+        assert_eq!(store.load_drafts("a").unwrap(), None);
+        let mut drafts = Drafts::default();
+        drafts.took("s");
+        store.save_drafts("a", &drafts).unwrap();
+        assert_eq!(store.load_drafts("a").unwrap(), Some(drafts.clone()));
+        store.save_drafts("a", &Drafts::default()).unwrap();
+        assert_eq!(store.load_drafts("a").unwrap(), None);
+        store.save_drafts("a", &drafts).unwrap();
         store.remove_session("a").unwrap();
         store.remove_session("a").unwrap();
+        assert_eq!(store.load_drafts("a").unwrap(), None);
         assert_eq!(store.load_items("a").unwrap(), None);
         assert_eq!(store.load_rewind("a").unwrap(), None);
         std::fs::remove_dir_all(&store.root).unwrap();

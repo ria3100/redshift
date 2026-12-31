@@ -768,16 +768,8 @@ contract! {
         kind: OperationKind,
     }
 
-    /// Text to put after what the user is writing in the session.
-    struct Insertion {
-        session: String,
-        text: String,
-        mentions: Vec<BotMention>,
-    }
-
     /// A comment that the user is writing; `id` is the one it changes.
     struct WrittenComment {
-        session: String,
         id: Option<String>,
         path: String,
         side: LineSide,
@@ -912,6 +904,15 @@ contract! {
         own: String,
     }
 
+    /// What the user has filled in for a question.
+    struct WrittenAnswer {
+        /// Indices of the choices taken.
+        choices: Vec<u32>,
+        own: String,
+        /// `own` is part of the answer. It stays in its field when another choice is taken.
+        uses_own: bool,
+    }
+
     /// The chat of the selected session. The first `keep` rows are those the screen already has for
     /// this session; `rows` follow them.
     struct ChatSnapshot {
@@ -944,7 +945,7 @@ contract! {
         panels: Panels,
         memory: Option<MemorySheet>,
         commands: Option<CommandSheet>,
-        /// Takes the place of the message the user was writing.
+        /// Its text takes the place of the message the user was writing.
         redo: Option<RedoItem>,
         /// Files were left in between when the session started over.
         unfinished: Option<Unfinished>,
@@ -957,9 +958,6 @@ contract! {
     struct RedoItem {
         id: String,
         undoes: bool,
-        /// What the message said.
-        text: String,
-        mentions: Vec<BotMention>,
         /// The files are taken back too.
         files: bool,
         can_files: bool,
@@ -1386,6 +1384,17 @@ contract! {
         Failed { text: String },
     }
 
+    /// Something that the user is writing and has not sent, as it is now.
+    enum Writing {
+        Message { text: String, mentions: Vec<BotMention> },
+        /// The message to start over with, for the [`RedoItem`] with the ID `redo`.
+        Again { redo: String, text: String, mentions: Vec<BotMention> },
+        /// `None` once it was ended.
+        Comment { comment: Option<WrittenComment> },
+        /// One for each question, or none yet.
+        Answers { errand: Option<String>, inquiry: String, answers: Vec<WrittenAnswer> },
+    }
+
     enum Decision { Allow, AllowForSession, Deny }
 
     /// What a screen asks Rust to do. It names what it acts on, which may be gone by then.
@@ -1435,7 +1444,7 @@ contract! {
         Queue { session: String, text: String, mentions: Vec<BotMention> },
         /// Sends a queued message now.
         SendQueued { session: String, id: String },
-        /// Takes a queued message back; the screen has its text.
+        /// Puts a queued message back into the field.
         EditQueued { session: String, id: String },
         RemoveQueued { session: String, id: String },
         ResumeQueue { session: String },
@@ -1445,8 +1454,8 @@ contract! {
         SetRedoFiles { session: String, on: bool },
         /// Also when an undo is prepared.
         CancelRedo { session: String },
-        /// Goes back and says the text.
-        Redo { session: String, text: String, mentions: Vec<BotMention> },
+        /// Goes back and says the text, if the [`RedoItem`] with the ID `redo` is still there.
+        Redo { session: String, redo: String, text: String, mentions: Vec<BotMention> },
         /// Prepares to undo that.
         BeginUndo { session: String },
         Undo { session: String },
@@ -1541,8 +1550,8 @@ contract! {
         DeclineWatch { session: String },
         /// In the browser.
         OpenRemark { session: String, remark: String },
-        /// The user has begun a message or has none any more.
-        SetDrafting { session: String, on: bool },
+        /// The user changed what they are writing. The app keeps it, and passes it on now and then.
+        Write { session: String, writing: Writing },
         ToggleChanges,
         ShowChanges { scope: ChangesScope },
         /// A new comment without `id`.
@@ -1571,8 +1580,6 @@ contract! {
         OpenLoginItems,
         /// Ends a host that does not answer, if the user agrees, and starts another. The app does it.
         RestartHost,
-        /// The window closes, but the host goes on. It keeps what was being written for the next window.
-        Leave { messages: Vec<Insertion>, comments: Vec<WrittenComment> },
         /// Lets the session go on once its usage limit is reset, or now if it was.
         ResumeAfterLimit { session: String },
         /// Does not wait for the reset. What is booked stays if the limit is not over.
@@ -1601,6 +1608,75 @@ impl ChatRow {
             | Self::NotRemembered { id, .. }
             | Self::TurnEnd { id, .. }
             | Self::Unreadable { id, .. } => *id,
+        }
+    }
+}
+
+/// Which field something is written in, besides the session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Field {
+    Message,
+    Again {
+        redo: String,
+    },
+    Comment,
+    Answers {
+        errand: Option<String>,
+        inquiry: String,
+    },
+}
+
+impl Action {
+    /// The session and the field of which it sends what the user wrote.
+    #[must_use]
+    pub fn sends(&self) -> Option<(String, Field)> {
+        let (session, field) = match self {
+            Self::Send { session, .. } | Self::Queue { session, .. } => (session, Field::Message),
+            Self::Redo { session, redo, .. } => (session, Field::Again { redo: redo.clone() }),
+            Self::SaveComment { session, .. } => (session, Field::Comment),
+            _ => return None,
+        };
+        Some((session.clone(), field))
+    }
+}
+
+impl Writing {
+    #[must_use]
+    pub fn field(&self) -> Field {
+        match self {
+            Self::Message { .. } => Field::Message,
+            Self::Again { redo, .. } => Field::Again { redo: redo.clone() },
+            Self::Comment { .. } => Field::Comment,
+            Self::Answers {
+                errand, inquiry, ..
+            } => Field::Answers {
+                errand: errand.clone(),
+                inquiry: inquiry.clone(),
+            },
+        }
+    }
+
+    /// The same field with nothing in it.
+    #[must_use]
+    pub fn emptied(&self) -> Self {
+        match self {
+            Self::Message { .. } => Self::Message {
+                text: String::new(),
+                mentions: Vec::new(),
+            },
+            Self::Again { redo, .. } => Self::Again {
+                redo: redo.clone(),
+                text: String::new(),
+                mentions: Vec::new(),
+            },
+            Self::Comment { .. } => Self::Comment { comment: None },
+            Self::Answers {
+                errand, inquiry, ..
+            } => Self::Answers {
+                errand: errand.clone(),
+                inquiry: inquiry.clone(),
+                answers: Vec::new(),
+            },
         }
     }
 }

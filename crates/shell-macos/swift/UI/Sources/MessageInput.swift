@@ -19,8 +19,9 @@ struct MessageInput: NSViewRepresentable {
     /// The bots marked in it.
     var mentions: Binding<[BotMention]> = .constant([])
     let label: String
-    /// A change gives it the focus.
+    /// What the text is of. A change gives it the focus.
     let focus: String
+    var takesFocus = true
     var editor: MessageEditor?
     let onSubmit: () -> Void
     /// ⌘Return.
@@ -41,8 +42,9 @@ struct MessageInput: NSViewRepresentable {
         scroll.autohidesScrollers = true
         guard let view = scroll.documentView as? MessageTextView else { return scroll }
         editor?.view = view
-        if editor != nil { MessageEditor.chat = view }
-        view.takesLostFocus = editor != nil
+        let isChat = editor?.isChat == true
+        if isChat { MessageEditor.chat = view }
+        view.takesLostFocus = isChat
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
         if onSubmitLater != nil { view.onSubmitLater = { context.coordinator.parent.onSubmitLater?() } }
@@ -69,16 +71,15 @@ struct MessageInput: NSViewRepresentable {
         guard let view = scroll.documentView as? NSTextView else { return }
         if !view.hasMarkedText(), view.string != text || view.mentions != mentions.wrappedValue {
             view.string = text
-            // It took on what the text before began with.
-            view.trimMarks()
-            mentions.wrappedValue.forEach { view.mark($0.bot, at: Int($0.at)) }
+            view.setMarks(mentions.wrappedValue)
             view.undoManager?.removeAllActions(withTarget: view)
         }
+        editor?.shown = focus
         view.setAccessibilityLabel(label)
         if context.coordinator.focused != focus {
             context.coordinator.focused = focus
             // The view may not be in its window yet.
-            DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+            if takesFocus { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
         }
     }
 
@@ -120,7 +121,7 @@ struct MessageInput: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView else { return }
+            guard let view = notification.object as? NSTextView, parent.editor?.isShowing != true else { return }
             if !view.hasMarkedText() { view.trimMarks() }
             read(view)
         }
@@ -173,9 +174,42 @@ struct MessageInput: NSViewRepresentable {
 
 /// Reaches the text view of a `MessageInput` to change its text as if typed, so it can be undone.
 final class MessageEditor {
+    /// Its view takes the keys when nothing else does.
+    let isChat: Bool
     fileprivate(set) weak var view: NSTextView?
+    /// What the text in the view is of.
+    fileprivate var shown: String?
+    /// The text changes, but the user does not change it.
+    fileprivate var isShowing = false
     /// That of the chat.
     fileprivate static weak var chat: NSTextView?
+
+    init(isChat: Bool = false) { self.isChat = isChat }
+
+    /// An input method composes a text, which nothing may take the place of.
+    static var isComposing: Bool {
+        NSApp.windows.contains { ($0.firstResponder as? NSTextView)?.hasMarkedText() == true }
+    }
+
+    /// Puts what differs in `draft` in the place of what is there, if the view shows `focus`. What
+    /// the user selected and can undo stays.
+    func show(_ draft: Draft, of focus: String) {
+        guard let view, shown == focus, let storage = view.textStorage else { return }
+        isShowing = true
+        defer { isShowing = false }
+        let change = view.string.change(to: draft.text)
+        if change.range.length > 0 || !change.text.isEmpty {
+            let selected = view.selectedRange()
+            view.breakUndoCoalescing()
+            guard view.shouldChangeText(in: change.range, replacementString: change.text) else { return }
+            storage.replaceCharacters(in: change.range, with: NSAttributedString(string: change.text, attributes: view.typingAttributes))
+            view.didChangeText()
+            view.breakUndoCoalescing()
+            let start = change.moved(selected.location)
+            view.setSelectedRange(NSRange(location: start, length: max(change.moved(NSMaxRange(selected)) - start, 0)))
+        }
+        view.setMarks(draft.mentions)
+    }
 
     /// Takes the keys to the chat's message field, from anywhere in its window.
     static func focusChat() {
@@ -225,7 +259,38 @@ extension NSTextView {
     }
 }
 
+/// A piece of a text that gets another one in its place.
+private struct TextChange {
+    let range: NSRange
+    let text: String
+
+    /// Where a position is afterwards. What comes at the insertion point goes after it.
+    func moved(_ position: Int) -> Int {
+        if position <= range.location { return position }
+        let end = range.location + text.utf16.count
+        return position < NSMaxRange(range) ? end : position - NSMaxRange(range) + end
+    }
+}
+
 extension String {
+    /// The least that makes `other` of it, in whole characters.
+    fileprivate func change(to other: String) -> TextChange {
+        let start = commonPrefix(with: other, options: .literal).utf16.count
+        let old = self as NSString, new = other as NSString
+        var end = 0
+        while end < min(old.length, new.length) - start, old.character(at: old.length - end - 1) == new.character(at: new.length - end - 1) { end += 1 }
+        // Not between the halves of a character.
+        let isWhole = { (text: NSString) in
+            let position = text.length - end
+            return position == text.length || text.rangeOfComposedCharacterSequence(at: position).location == position
+        }
+        while end > 0, !isWhole(old) || !isWhole(new) { end -= 1 }
+        return TextChange(
+            range: NSRange(location: start, length: old.length - end - start),
+            text: new.substring(with: NSRange(location: start, length: new.length - end - start))
+        )
+    }
+
     fileprivate func suffix(while belongs: (Character) -> Bool) -> Substring {
         self[(lastIndex { !belongs($0) }.map { index(after: $0) } ?? startIndex)...]
     }

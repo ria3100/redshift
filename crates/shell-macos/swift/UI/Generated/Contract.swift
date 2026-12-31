@@ -812,20 +812,7 @@ nonisolated public struct OperationDraft: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated public struct Insertion: Codable, Hashable, Sendable {
-    public var session: String
-    public var text: String
-    public var mentions: [BotMention]
-
-    public init(session: String, text: String, mentions: [BotMention]) {
-        self.session = session
-        self.text = text
-        self.mentions = mentions
-    }
-}
-
 nonisolated public struct WrittenComment: Codable, Hashable, Sendable {
-    public var session: String
     public var id: String?
     public var path: String
     public var side: LineSide
@@ -833,8 +820,7 @@ nonisolated public struct WrittenComment: Codable, Hashable, Sendable {
     public var last: UInt32
     public var text: String
 
-    public init(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
-        self.session = session
+    public init(id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
         self.id = id
         self.path = path
         self.side = side
@@ -1046,6 +1032,18 @@ nonisolated public struct QuestionAnswer: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct WrittenAnswer: Codable, Hashable, Sendable {
+    public var choices: [UInt32]
+    public var own: String
+    public var usesOwn: Bool
+
+    public init(choices: [UInt32], own: String, usesOwn: Bool) {
+        self.choices = choices
+        self.own = own
+        self.usesOwn = usesOwn
+    }
+}
+
 nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var hasProjects: Bool
     public var agents: [ProgramItem]
@@ -1103,8 +1101,6 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
 nonisolated public struct RedoItem: Codable, Hashable, Sendable {
     public var id: String
     public var undoes: Bool
-    public var text: String
-    public var mentions: [BotMention]
     public var files: Bool
     public var canFiles: Bool
     public var state: RedoState
@@ -1115,11 +1111,9 @@ nonisolated public struct RedoItem: Codable, Hashable, Sendable {
     public var commits: String?
     public var problem: String?
 
-    public init(id: String, undoes: Bool, text: String, mentions: [BotMention], files: Bool, canFiles: Bool, state: RedoState, changed: [RedoFile], count: UInt32, removed: UInt32, kept: UInt32, commits: String?, problem: String?) {
+    public init(id: String, undoes: Bool, files: Bool, canFiles: Bool, state: RedoState, changed: [RedoFile], count: UInt32, removed: UInt32, kept: UInt32, commits: String?, problem: String?) {
         self.id = id
         self.undoes = undoes
-        self.text = text
-        self.mentions = mentions
         self.files = files
         self.canFiles = canFiles
         self.state = state
@@ -3311,6 +3305,56 @@ nonisolated public enum ChangesState: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum Writing: Codable, Hashable, Sendable {
+    case message(text: String, mentions: [BotMention])
+    case again(redo: String, text: String, mentions: [BotMention])
+    case comment(comment: WrittenComment?)
+    case answers(errand: String?, inquiry: String, answers: [WrittenAnswer])
+
+    private enum CodingKeys: String, CodingKey {
+        case type, answers, comment, errand, inquiry, mentions, redo, text
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "message":
+            self = .message(text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
+        case "again":
+            self = .again(redo: try container.decode(String.self, forKey: .redo), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
+        case "comment":
+            self = .comment(comment: try container.decodeIfPresent(WrittenComment.self, forKey: .comment))
+        case "answers":
+            self = .answers(errand: try container.decodeIfPresent(String.self, forKey: .errand), inquiry: try container.decode(String.self, forKey: .inquiry), answers: try container.decode([WrittenAnswer].self, forKey: .answers))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .message(text, mentions):
+            try container.encode("message", forKey: .type)
+            try container.encode(text, forKey: .text)
+            try container.encode(mentions, forKey: .mentions)
+        case let .again(redo, text, mentions):
+            try container.encode("again", forKey: .type)
+            try container.encode(redo, forKey: .redo)
+            try container.encode(text, forKey: .text)
+            try container.encode(mentions, forKey: .mentions)
+        case let .comment(comment):
+            try container.encode("comment", forKey: .type)
+            try container.encodeIfPresent(comment, forKey: .comment)
+        case let .answers(errand, inquiry, answers):
+            try container.encode("answers", forKey: .type)
+            try container.encodeIfPresent(errand, forKey: .errand)
+            try container.encode(inquiry, forKey: .inquiry)
+            try container.encode(answers, forKey: .answers)
+        }
+    }
+}
+
 nonisolated public enum Decision: Codable, Hashable, Sendable {
     case allow
     case allowForSession
@@ -3386,7 +3430,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case beginRedo(session: String, row: UInt32)
     case setRedoFiles(session: String, on: Bool)
     case cancelRedo(session: String)
-    case redo(session: String, text: String, mentions: [BotMention])
+    case redo(session: String, redo: String, text: String, mentions: [BotMention])
     case beginUndo(session: String)
     case undo(session: String)
     case renewConversation(session: String)
@@ -3443,7 +3487,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setAutoPush(session: String, on: Bool)
     case declineWatch(session: String)
     case openRemark(session: String, remark: String)
-    case setDrafting(session: String, on: Bool)
+    case write(session: String, writing: Writing)
     case toggleChanges
     case showChanges(scope: ChangesScope)
     case saveComment(session: String, id: String?, path: String, side: LineSide, first: UInt32, last: UInt32, text: String)
@@ -3465,14 +3509,13 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setSharing(on: Bool)
     case openLoginItems
     case restartHost
-    case leave(messages: [Insertion], comments: [WrittenComment])
     case resumeAfterLimit(session: String)
     case tryAtLimit(session: String)
     case cancelResume(session: String)
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, comments, data, decision, delegation, draft, effort, errand, file, first, forward, full, id, inFolder, inquiry, last, mark, mentions, messages, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, draft, effort, errand, file, first, forward, full, id, inFolder, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, redo, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3555,7 +3598,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "cancelRedo":
             self = .cancelRedo(session: try container.decode(String.self, forKey: .session))
         case "redo":
-            self = .redo(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
+            self = .redo(session: try container.decode(String.self, forKey: .session), redo: try container.decode(String.self, forKey: .redo), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions))
         case "beginUndo":
             self = .beginUndo(session: try container.decode(String.self, forKey: .session))
         case "undo":
@@ -3668,8 +3711,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .declineWatch(session: try container.decode(String.self, forKey: .session))
         case "openRemark":
             self = .openRemark(session: try container.decode(String.self, forKey: .session), remark: try container.decode(String.self, forKey: .remark))
-        case "setDrafting":
-            self = .setDrafting(session: try container.decode(String.self, forKey: .session), on: try container.decode(Bool.self, forKey: .on))
+        case "write":
+            self = .write(session: try container.decode(String.self, forKey: .session), writing: try container.decode(Writing.self, forKey: .writing))
         case "toggleChanges":
             self = .toggleChanges
         case "showChanges":
@@ -3712,8 +3755,6 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .openLoginItems
         case "restartHost":
             self = .restartHost
-        case "leave":
-            self = .leave(messages: try container.decode([Insertion].self, forKey: .messages), comments: try container.decode([WrittenComment].self, forKey: .comments))
         case "resumeAfterLimit":
             self = .resumeAfterLimit(session: try container.decode(String.self, forKey: .session))
         case "tryAtLimit":
@@ -3875,9 +3916,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .cancelRedo(session):
             try container.encode("cancelRedo", forKey: .type)
             try container.encode(session, forKey: .session)
-        case let .redo(session, text, mentions):
+        case let .redo(session, redo, text, mentions):
             try container.encode("redo", forKey: .type)
             try container.encode(session, forKey: .session)
+            try container.encode(redo, forKey: .redo)
             try container.encode(text, forKey: .text)
             try container.encode(mentions, forKey: .mentions)
         case let .beginUndo(session):
@@ -4092,10 +4134,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("openRemark", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(remark, forKey: .remark)
-        case let .setDrafting(session, on):
-            try container.encode("setDrafting", forKey: .type)
+        case let .write(session, writing):
+            try container.encode("write", forKey: .type)
             try container.encode(session, forKey: .session)
-            try container.encode(on, forKey: .on)
+            try container.encode(writing, forKey: .writing)
         case .toggleChanges:
             try container.encode("toggleChanges", forKey: .type)
         case let .showChanges(scope):
@@ -4162,10 +4204,6 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("openLoginItems", forKey: .type)
         case .restartHost:
             try container.encode("restartHost", forKey: .type)
-        case let .leave(messages, comments):
-            try container.encode("leave", forKey: .type)
-            try container.encode(messages, forKey: .messages)
-            try container.encode(comments, forKey: .comments)
         case let .resumeAfterLimit(session):
             try container.encode("resumeAfterLimit", forKey: .type)
             try container.encode(session, forKey: .session)

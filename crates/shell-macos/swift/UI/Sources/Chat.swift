@@ -34,20 +34,15 @@ final class ChatModel {
     private(set) var list: RowList
     /// Unsent text by session.
     private var drafts: [String: Draft] = [:]
+    /// Texts for messages that the user starts over from, by the ID of the `RedoItem`.
+    private var redrafts: [String: Draft] = [:]
     /// Answers not yet given, by session and inquiry.
     fileprivate var answers: [String: [AnswerDraft]] = [:]
+    fileprivate let rust: RustBridge
+    fileprivate let editor = MessageEditor(isChat: true)
 
-    /// The sessions of the drafts for messages that the user starts over from.
-    @ObservationIgnored private var redos: [String: String] = [:]
-    /// Those of them that were sent. Their drafts stay until the session has started over.
-    @ObservationIgnored fileprivate var sentRedos: Set<String> = []
-    /// What the snapshot still has from a host that is gone.
-    private var goneRedo: String?
-
-    /// Sessions whose draft has text that may have been sent.
-    private(set) var unsure: Set<String> = []
-
-    init(_ snapshot: ChatSnapshot) {
+    init(_ snapshot: ChatSnapshot, rust: RustBridge) {
+        self.rust = rust
         list = RowList(snapshot.rows, earlier: Int(snapshot.earlier))
         self.snapshot = snapshot.withoutRows
     }
@@ -59,69 +54,56 @@ final class ChatModel {
             list = RowList(new.rows, earlier: Int(new.earlier))
         }
         let new = new.withoutRows
-        for (redo, session) in redos where session == new.session?.id && redo != new.redo?.id {
-            drafts[redo] = nil
-            redos[redo] = nil
-            sentRedos.remove(redo)
-        }
-        if goneRedo != nil { goneRedo = nil }
         // While text streams, only rows change.
         if new != snapshot { snapshot = new }
     }
 
-    /// After what the user is writing.
-    fileprivate func insert(_ insertion: Insertion, isUnsure: Bool) {
-        if isUnsure { unsure.insert(insertion.session) }
-        let redo = snapshot.session?.id == insertion.session ? redo : nil
-        if let redo { redos[redo.id] = insertion.session }
-        let key = redo?.id ?? insertion.session
-        let draft = drafts[key] ?? redo?.draft ?? Draft()
-        drafts[key] = draft.adding(Draft(text: insertion.text, mentions: insertion.mentions))
-    }
-
-    /// What was not changed is no draft yet.
-    fileprivate func keepSentRedo() {
-        guard let redo else { return }
-        let draft = draft
-        self.draft = draft
-        sentRedos.insert(redo.id)
-    }
-
-    /// The host that knew of them is gone.
-    fileprivate func letGoOfRedos() {
-        for (redo, session) in redos {
-            guard let draft = drafts.removeValue(forKey: redo) else { continue }
-            drafts[session] = (drafts[session] ?? Draft()).adding(draft)
-            if sentRedos.contains(redo) { unsure.insert(session) }
+    /// Shows what the host has in the place of what the user was writing. Returns whether that is
+    /// possible now.
+    fileprivate func show(_ writing: Writing, in session: String) -> Bool {
+        let isShown = snapshot.session?.id == session
+        if isShown, MessageEditor.isComposing { return false }
+        switch writing {
+        case let .message(text, mentions):
+            let draft = Draft(text: text, mentions: mentions)
+            drafts[session] = draft
+            if isShown, redo == nil { editor.show(draft, of: session) }
+        case let .again(id, text, mentions):
+            let draft = Draft(text: text, mentions: mentions)
+            redrafts[id] = draft
+            if isShown, redo?.id == id { editor.show(draft, of: id) }
+        case let .answers(errand, inquiry, written):
+            answers[answersKey(session, errand, inquiry)] = written.map(AnswerDraft.init)
+        case .comment:
+            return false
         }
-        redos = [:]
-        sentRedos = []
-        goneRedo = snapshot.redo?.id
+        return true
     }
 
-    /// What the user is writing, also to start over from a message.
-    fileprivate func unfinished() -> [Insertion] {
-        letGoOfRedos()
-        return drafts.filter { !$0.value.text.isEmpty }
-            .map { Insertion(session: $0.key, text: $0.value.text, mentions: $0.value.mentions) }
-    }
-
-    fileprivate func settle(_ session: String) { unsure.remove(session) }
-
-    private var redo: RedoItem? { snapshot.redo.flatMap { $0.id == goneRedo ? nil : $0 } }
+    /// What the user starts over from, if that has a text.
+    private var redo: RedoItem? { snapshot.redo.flatMap { $0.undoes ? nil : $0 } }
 
     /// While the user starts over from a message, that takes the place of the draft.
     var draft: Draft {
         get {
-            if let redo { return drafts[redo.id] ?? redo.draft }
+            if let redo { return redrafts[redo.id] ?? Draft() }
             return snapshot.session.flatMap { drafts[$0.id] } ?? Draft()
         }
         set {
-            guard let session = snapshot.session?.id else { return }
-            if let redo { redos[redo.id] = session }
-            drafts[redo?.id ?? session] = newValue
+            guard let session = snapshot.session?.id, newValue != draft else { return }
+            if let redo {
+                redrafts[redo.id] = newValue
+                rust.send(.write(session: session, writing: .again(redo: redo.id, text: newValue.text, mentions: newValue.mentions)))
+            } else {
+                drafts[session] = newValue
+                rust.send(.write(session: session, writing: .message(text: newValue.text, mentions: newValue.mentions)))
+            }
         }
     }
+}
+
+private func answersKey(_ session: String, _ errand: String?, _ inquiry: String) -> String {
+    "\(session)/\(errand ?? "")/\(inquiry)"
 }
 
 extension ChatSnapshot {
@@ -136,10 +118,6 @@ extension ChatSnapshot {
     }
 }
 
-extension RedoItem {
-    fileprivate var draft: Draft { Draft(text: text, mentions: mentions) }
-}
-
 /// The agent and a bot may give two things the same ID.
 extension ApprovalItem {
     fileprivate var key: String { (asker?.errand ?? "") + "/" + id }
@@ -151,9 +129,18 @@ extension InquiryItem {
 
 extension ChatModel {
     func answers(to inquiry: InquiryItem, in session: String) -> Binding<[AnswerDraft]> {
-        let key = "\(session)/\(inquiry.key)"
-        let none = Array(repeating: AnswerDraft(), count: inquiry.questions.count)
-        return Binding(get: { self.answers[key] ?? none }, set: { self.answers[key] = $0 })
+        let errand = inquiry.asker?.errand
+        let key = answersKey(session, errand, inquiry.id)
+        let count = inquiry.questions.count
+        return Binding {
+            // Of an answer that was not begun there may be none.
+            let known = (self.answers[key] ?? []).prefix(count)
+            return known + Array(repeating: AnswerDraft(), count: count - known.count)
+        } set: {
+            guard $0 != self.answers[key] else { return }
+            self.answers[key] = $0
+            self.rust.send(.write(session: session, writing: .answers(errand: errand, inquiry: inquiry.id, answers: $0.map(\.written))))
+        }
     }
 }
 
@@ -1198,16 +1185,10 @@ struct NoteLine<Actions: View>: View {
     }
 }
 
-private struct Drafting: Equatable {
-    let session: String
-    let on: Bool
-}
-
 private struct Composer: View {
     @Bindable var model: ChatModel
     let session: SessionHeader
     let rust: RustBridge
-    @State private var editor = MessageEditor()
     @State private var typed: Completing?
     /// What the user closed the list for.
     @State private var closed: Completing?
@@ -1227,10 +1208,6 @@ private struct Composer: View {
                     } else {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
                     }
-                }
-            } else if model.unsure.contains(session.id) {
-                NoteLine(symbol: "questionmark.circle", text: L10n.hostUnsure) {
-                    IconButton(L10n.hostUnsureClose, symbol: "xmark") { model.settle(session.id) }
                 }
             }
             VStack(spacing: Spacing.standard) { notes }.needsHost()
@@ -1270,13 +1247,6 @@ private struct Composer: View {
             rust.send(.complete(session: session.id, of: typed))
         }
         .onChange(of: session.id) { typed = nil }
-        .onChange(of: isDrafting, initial: true) {
-            rust.send(.setDrafting(session: isDrafting.session, on: isDrafting.on))
-        }
-        .onChange(of: Connection.shared.isOpen) { _, isOpen in
-            // A new host has not heard of it.
-            if isOpen { rust.send(.setDrafting(session: isDrafting.session, on: isDrafting.on)) }
-        }
         .padding(.horizontal, Spacing.section)
         .padding(.bottom, Spacing.large)
         .frame(maxWidth: columnWidth)
@@ -1315,7 +1285,7 @@ private struct Composer: View {
     }
 
     private var input: some View {
-        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: editor, onSubmit: send, onSubmitLater: sendLater) {
+        MessageInput(text: $model.draft.text, mentions: $model.draft.mentions, label: placeholder, focus: model.snapshot.redo?.id ?? session.id, editor: model.editor, onSubmit: send, onSubmitLater: sendLater) {
             typed = $0
         } onKey: {
             press($0)
@@ -1360,7 +1330,7 @@ private struct Composer: View {
     }
 
     private func take(_ item: CompletionItem) {
-        editor.complete(with: item.insert, bot: item.bot)
+        model.editor.complete(with: item.insert, bot: item.bot)
     }
 
     private func press(_ key: CompletionKey) -> Bool {
@@ -1374,7 +1344,7 @@ private struct Composer: View {
         case .accept: take(items[current])
         case .submit:
             // It is written out already.
-            if items[current].bot == nil, editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
+            if items[current].bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
             take(items[current])
         }
         return true
@@ -1391,9 +1361,6 @@ private struct Composer: View {
         if model.snapshot.inquiries.contains(where: { $0.asker == nil }) { return L10n.chatPlaceholderQuestion }
         return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking
     }
-
-    /// Of which session it is, so that going to another one tells that too.
-    private var isDrafting: Drafting { Drafting(session: session.id, on: model.draft.text.contains { !$0.isWhitespace }) }
 
     /// There is nothing to send.
     private var isBlank: Bool {
@@ -1418,7 +1385,6 @@ private struct Composer: View {
         QueueList(items: model.snapshot.queue, state: model.snapshot.queueState) {
             rust.send(.sendQueued(session: session.id, id: $0.id))
         } edit: {
-            model.draft = model.draft.adding(Draft(text: $0.text, mentions: $0.mentions))
             rust.send(.editQueued(session: session.id, id: $0.id))
         } remove: {
             rust.send(.removeQueued(session: session.id, id: $0.id))
@@ -1663,20 +1629,17 @@ private struct Composer: View {
         if model.snapshot.redo != nil { return send() }
         rust.send(.queue(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
         model.draft = Draft()
-        model.settle(session.id)
     }
 
     private func send() {
         guard canSend else { return }
-        if model.snapshot.redo != nil {
+        if let redo = model.snapshot.redo {
             // The text stays until it is sent: it may turn out that something else would change.
-            model.keepSentRedo()
-            rust.send(.redo(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
+            rust.send(.redo(session: session.id, redo: redo.id, text: model.draft.text, mentions: model.draft.mentions))
             return
         }
         rust.send(.send(session: session.id, text: model.draft.text, mentions: model.draft.mentions))
         model.draft = Draft()
-        model.settle(session.id)
     }
 }
 
@@ -1747,7 +1710,7 @@ extension AgentMode {
 public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(ChatSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: ChatModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(viewID: view, model: ChatModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(ChatSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true
@@ -1755,25 +1718,11 @@ public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ 
     return Unmanaged.passRetained(host as NSView).toOpaque()
 }
 
-/// Moves what was written for messages to start over from to the drafts, in the chat `host` is.
-@_cdecl("redshift_ui_let_go_of_redos")
-public func redshiftUILetGoOfRedos(_ host: UnsafeMutableRawPointer?) {
-    model(ChatModel.self, of: host)?.letGoOfRedos()
-}
-
-/// Sends `Action.leave` with what the user is writing in `chat` and `changes`.
-@_cdecl("redshift_ui_leave")
-public func redshiftUILeave(_ chat: UnsafeMutableRawPointer?, _ changes: UnsafeMutableRawPointer?) {
-    guard let view = viewID(of: chat) else { return }
-    RustBridge(view: view).send(.leave(
-        messages: model(ChatModel.self, of: chat)?.unfinished() ?? [],
-        comments: model(ChangesModel.self, of: changes)?.unfinished() ?? []
-    ))
-}
-
-/// Puts the text of a JSON `Insertion` after what the user is writing in the chat `host` is.
-@_cdecl("redshift_ui_insert")
-public func redshiftUIInsert(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int, _ isUnsure: Bool) {
-    guard let insertion = decode(Insertion.self, json, len) else { return }
-    model(ChatModel.self, of: host)?.insert(insertion, isUnsure: isUnsure)
+/// Shows the writing of a JSON `Action.write` in the chat or the changes panel `host` is. Returns
+/// whether that is possible now.
+@_cdecl("redshift_ui_show_draft")
+public func redshiftUIShowDraft(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool {
+    guard case let .write(session, writing) = decode(Action.self, json, len) else { return false }
+    if let chat = model(ChatModel.self, of: host) { return chat.show(writing, in: session) }
+    return model(ChangesModel.self, of: host)?.show(writing, in: session) ?? false
 }

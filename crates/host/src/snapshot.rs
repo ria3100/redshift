@@ -392,9 +392,7 @@ pub(crate) fn chat(
         working_since: live.and_then(Live::busy_since).map(seconds),
         others_waiting: count(others_waiting),
         comments: session.map_or(0, |session| count(session.comments.len())),
-        attachments: live.map_or_else(Vec::new, |live| {
-            live.attachments.iter().map(attachment).collect()
-        }),
+        attachments: Vec::new(),
         completion: visit.and_then(|visit| visit.completion.clone()),
         queue: session.map_or_else(Vec::new, |session| {
             session.queue.items().iter().map(queued).collect()
@@ -482,14 +480,6 @@ fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
     RedoItem {
         id: redo.id.clone(),
         undoes: matches!(redo.purpose, Purpose::Undo),
-        text: match &redo.purpose {
-            Purpose::Again { said, .. } => said.text.clone(),
-            Purpose::Undo => String::new(),
-        },
-        mentions: match &redo.purpose {
-            Purpose::Again { said, .. } => mentions(&said.mentions),
-            Purpose::Undo => Vec::new(),
-        },
         files: redo.files,
         can_files: redo.wanted.is_some(),
         state: match plan {
@@ -1332,7 +1322,7 @@ fn queued(message: &Queued) -> QueuedItem {
     }
 }
 
-fn attachment(file: &Attachment) -> AttachmentItem {
+pub(crate) fn attachment(file: &Attachment) -> AttachmentItem {
     AttachmentItem {
         name: visible(&file.name).into_owned(),
         path: file.path.to_string_lossy().into_owned(),

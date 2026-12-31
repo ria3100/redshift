@@ -159,10 +159,9 @@ impl State {
             live.preparing.is_none()
                 && live.redo.is_none()
                 && !live.judges
-                && live.attachments.is_empty()
                 && live.attaching == 0
                 && live.unheard.is_empty()
-        }) && !self.screens.is_drafted(id)
+        }) && !self.drafts.has_any(id)
             && !self.operations.of(id).any(|entry| entry.run.is_active())
             && !self.is_removing(id)
     }

@@ -8,6 +8,7 @@ mod app;
 mod cocoa;
 mod contrast;
 mod debug;
+mod drafts;
 mod front;
 mod keys;
 mod link;

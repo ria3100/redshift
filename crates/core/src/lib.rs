@@ -12,6 +12,7 @@ pub mod clearing;
 pub mod completion;
 pub mod delegation;
 pub mod detail;
+pub mod draft;
 pub mod errand;
 pub mod git;
 pub mod id;
