@@ -590,6 +590,11 @@ impl Connection {
         }
         match what {
             Heard::Message(message) => self.told(message.into(), quits, does),
+            // Any version can read what comes before that.
+            Heard::Unreadable if !self.is_welcome() => {
+                self.answered(does);
+                self.refuse(Agents::Running, quits, does);
+            }
             Heard::Unreadable => {
                 does.extend([Effect::Send(FromScreen::Lost), Effect::WatchShells]);
             }
@@ -630,14 +635,14 @@ impl Connection {
                 does.push(Effect::Note(format!(
                     "the host is of another version: {version}"
                 )));
-                self.refuse(working, quits, does);
+                self.refuse(Agents::Working(working), quits, does);
             }
             Said::Rest(message) => does.push(Effect::Pass(message)),
         }
     }
 
     /// The host is of another version, and takes nothing.
-    fn refuse(&mut self, working: usize, quits: Quits, does: &mut Vec<Effect>) {
+    fn refuse(&mut self, agents: Agents, quits: Quits, does: &mut Vec<Effect>) {
         let Some(open) = self.let_go() else {
             return;
         };
@@ -649,7 +654,7 @@ impl Connection {
         self.other = Some(Who::Last);
         let trouble = Trouble::Other {
             program: open.program,
-            agents: Agents::Working(working),
+            agents,
         };
         self.give_up(trouble, quits, does);
     }
@@ -1321,6 +1326,37 @@ mod tests {
         let mut trial = Trial::connected();
         assert_eq!(trial.hear(Heard::Unreadable), ["send Lost", "WatchShells"]);
         assert_eq!(trial.hear(Heard::Unsent), [""; 0]);
+    }
+
+    /// All versions can read what comes until then.
+    #[test]
+    fn a_host_that_cannot_be_read_before_it_lets_the_app_in_is_another() {
+        let mut trial = Trial::new();
+        trial.on(Event::Connects);
+        trial.own.runs = true;
+        trial.opened();
+        for _ in 0..LATE {
+            trial.pass(Timer::Look);
+        }
+        assert_eq!(trial.connection.state().silence, Silence::Late);
+        let refused = [
+            "show closed None",
+            "EndAskingAboutSilence",
+            "Close",
+            "ask Other Running",
+        ];
+        assert_eq!(trial.hear(Heard::Unreadable), refused);
+        assert_eq!(trial.hear(Heard::Unreadable), [""; 0], "it is let go of");
+        assert_eq!(trial.on(Event::Replaces(trial.own)), ["End(Last)"]);
+
+        let mut trial = Trial::new();
+        trial.on(Event::Connects);
+        trial.opened();
+        trial.quits = Quits::Ends;
+        assert_eq!(
+            trial.hear(Heard::Unreadable)[1..],
+            ["Close", "End(Last)", "QuitOnceGone"]
+        );
     }
 
     #[test]
