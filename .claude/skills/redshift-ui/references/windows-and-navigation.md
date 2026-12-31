@@ -389,7 +389,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   on this Mac, Run Again and Stop. In a narrow window the command goes below, then the buttons too.
 - The text is plain, monospaced and can be selected. It stays at its end until the user scrolls up; a round button goes
   back. It says when the start was left out.
-- After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
+- While a command runs, and after it failed, a button puts the end of the output into the composer, as a quotation
   after what is written there. It never sends.
 - **A shell** (`Shell.swift`, `ShellLook.swift`, `ShellWord.swift`) is drawn in cells: the font of code in the chat, 8pt from
   the edges, in the colors of the window, on the panel itself unless a program chooses a background. Characters of two cells lie in the

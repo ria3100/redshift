@@ -37,6 +37,7 @@ pub(crate) struct Prompt {
 pub(crate) struct Site {
     pub(crate) session: String,
     pub(crate) folder: PathBuf,
+    pub(crate) port: Option<u16>,
     pub(crate) log: PathBuf,
     /// Ends what has to be gone before it begins.
     pub(crate) after: Option<JoinHandle<()>>,
@@ -133,6 +134,7 @@ impl Running {
         let Site {
             session,
             folder,
+            port,
             log,
             after,
         } = site;
@@ -152,6 +154,7 @@ impl Running {
             program: agent.program(),
             arguments,
             folder,
+            port,
             log,
             after,
             door,

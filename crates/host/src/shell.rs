@@ -25,6 +25,7 @@ use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
 use crate::display::Fit;
 use crate::leftovers::{self, KeptGroup};
 use crate::line::{Carrier, Flow, Line};
+use crate::operation::give_port;
 use redshift_protocol::reach;
 
 /// Between looks at what runs.
@@ -56,9 +57,7 @@ pub(crate) fn command(folder: &Path, project: &Path, port: Option<u16>) -> Comma
         .env("COLORTERM", "truecolor")
         .env("TERM_PROGRAM", "Redshift")
         .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-    if let Some(port) = port {
-        command.env("REDSHIFT_PORT", port.to_string());
-    }
+    give_port(&mut command, port);
     let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if !["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(is_set) {
         command.env("LANG", "en_US.UTF-8");

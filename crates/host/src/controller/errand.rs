@@ -699,6 +699,7 @@ impl State {
         };
         let prompt = talk.prompt();
         let log = self.store.log_file(Whose::Errand { session, id })?;
+        let port = self.port(session);
         self.next_serial += 1;
         let serial = self.next_serial;
         let (owner, errand) = (session.to_owned(), id.to_owned());
@@ -709,6 +710,7 @@ impl State {
             Site {
                 session: session.to_owned(),
                 folder,
+                port,
                 log,
                 after: None,
             },

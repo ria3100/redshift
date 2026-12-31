@@ -2503,6 +2503,9 @@ impl State {
         if keep {
             return Ok(());
         }
+        // While the old one keeps it.
+        let port = self.port(session);
+        let live = self.lives.get_mut(session).ok_or_else(gone)?;
         // The old process ends before the new one resumes the conversation.
         live.exchange.agent = None;
         self.next_serial += 1;
@@ -2515,6 +2518,7 @@ impl State {
             Site {
                 session: session.to_owned(),
                 folder,
+                port,
                 log: self.store.log_file(Whose::Session(session))?,
                 after: live.ending.take(),
             },

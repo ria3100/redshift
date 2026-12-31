@@ -20,6 +20,7 @@ use redshift_os::shell::{INSTALLED, own_programs};
 
 use crate::gate::Guard;
 use crate::login_path::login_path;
+use crate::operation::give_port;
 use crate::relay::Door;
 
 /// Bytes at the end of the error output shown when a program fails.
@@ -48,6 +49,8 @@ pub(crate) struct Spawn {
     pub(crate) program: Program,
     pub(crate) arguments: Vec<String>,
     pub(crate) folder: PathBuf,
+    /// The first of the session's ports.
+    pub(crate) port: Option<u16>,
     pub(crate) log: PathBuf,
     /// Ends what has to be gone before it begins.
     pub(crate) after: Option<JoinHandle<()>>,
@@ -255,6 +258,7 @@ fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr);
+    give_port(&mut command, spawn.port);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Report::Unstarted(error.to_string()),

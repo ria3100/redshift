@@ -488,15 +488,19 @@ impl State {
         Some(id)
     }
 
-    /// The port for the session's commands. It stays the same while one of them runs or
-    /// a shell is open.
+    /// The first port for what the session runs. It stays the same while a command or an agent runs
+    /// or a shell is open, as each of them was told.
     pub(super) fn port(&mut self, session: &str) -> Option<u16> {
         let before = self.workspace.session(session)?.port;
         let runs = self
             .operations
             .of(session)
             .any(|entry| entry.run.is_active());
-        if before.is_some() && (runs || self.shells.are_open(session)) {
+        let has_agent = self.lives.get(session).is_some_and(|live| {
+            let mut exchanges = live.exchanges();
+            exchanges.any(|(_, exchange)| exchange.agent.is_some())
+        });
+        if before.is_some() && (runs || has_agent || self.shells.are_open(session)) {
             return before;
         }
         let others = (self.workspace.sessions.iter()).filter(|other| other.id != session);
@@ -729,7 +733,7 @@ impl State {
             } else {
                 Vec::new()
             },
-            can_quote: outcome == Some(Outcome::Failed) && !entry.is_cleanup,
+            can_quote: entry.can_quote(outcome),
             can_stop,
             can_run_again: !entry.is_cleanup && self.cannot_run(&entry.session).is_none(),
             can_close: self.can_close(entry),
@@ -764,22 +768,36 @@ impl Entry {
         self.run.state().course.outcome() == Some(Outcome::Failed) && !self.is_cleanup
     }
 
-    /// The end of what it wrote, marked as a quotation, once it has failed.
+    /// Whether the user may want to ask the agent about it: it goes on or has failed.
+    fn can_quote(&self, outcome: Option<Outcome>) -> bool {
+        matches!(outcome, None | Some(Outcome::Failed)) && !self.is_cleanup
+    }
+
+    /// The end of what it wrote, marked as a quotation.
     fn quotation(&self) -> Option<String> {
-        if !self.has_failed() {
+        let state = self.run.state();
+        let outcome = state.course.outcome();
+        if !self.can_quote(outcome) {
             return None;
         }
-        let state = self.run.state();
         let name = visible(&self.operation.name).into_owned();
-        let result = result(&state).unwrap_or_default();
-        Some(match state.output.quoted_end() {
-            quoted if quoted.is_empty() => {
-                tr!("operation-quote-empty", name = name, result = result)
+        let quoted = state.output.quoted_end();
+        let intro = match (outcome, quoted.is_empty()) {
+            (None, false) => tr!("operation-quote-running", name = name),
+            (None, true) => tr!("operation-quote-running-empty", name = name),
+            (Some(_), is_empty) => {
+                let result = result(&state).unwrap_or_default();
+                if is_empty {
+                    tr!("operation-quote-empty", name = name, result = result)
+                } else {
+                    tr!("operation-quote", name = name, result = result)
+                }
             }
-            quoted => {
-                let intro = tr!("operation-quote", name = name, result = result);
-                format!("{intro}\n\n{quoted}")
-            }
+        };
+        Some(if quoted.is_empty() {
+            intro
+        } else {
+            format!("{intro}\n\n{quoted}")
         })
     }
 }
@@ -821,12 +839,16 @@ fn draft(operation: &Operation) -> OperationDraft {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
     use std::time::Instant;
 
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, perform};
     use super::*;
+    use crate::agent::testing::caller;
     use crate::controller::question::answered;
+    use crate::process::testing::idle;
+    use redshift_core::errand::Said;
     use redshift_protocol::contract::{TabItem, TerminalSnapshot};
     use redshift_protocol::message::Answer;
 
@@ -1067,5 +1089,56 @@ mod tests {
             (&work.runs[..], work.goes_on()),
             (&["sleep 30".to_owned()][..], true)
         );
+    }
+    #[test]
+    fn a_command_can_be_quoted_while_it_runs_and_after_it_failed() {
+        let runs_on = "echo one; sleep 60";
+        let _app = App::new(&[runs_on, "sleep 61", "echo two; exit 3", "echo three"]);
+        let quoted = |command: &str| {
+            let run = runs().find(|run| run.name == command).unwrap();
+            let (session, id) = ("a".into(), run.id);
+            perform(AT, Action::QuoteRun { session, run: id });
+            let message = on(|state| {
+                state.change_drafts("a", |drafts| {
+                    let text = drafts.message.value().text.clone();
+                    drafts.message.change(Said::default());
+                    text
+                })
+            });
+            assert_eq!(run.can_quote, !message.is_empty(), "{command}");
+            message.trim_end().to_owned()
+        };
+        start(runs_on);
+        let begun = Instant::now();
+        while !quoted(runs_on).ends_with("\n\n> one") {
+            assert!(begun.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let running = tr!("operation-quote-running", name = runs_on);
+        assert!(quoted(runs_on).starts_with(&running));
+        start("sleep 61");
+        let silent = tr!("operation-quote-running-empty", name = "sleep 61");
+        assert_eq!(quoted("sleep 61"), silent);
+        for command in ["echo two; exit 3", "echo three"] {
+            start(command);
+            end(command);
+        }
+        assert!(quoted("echo two; exit 3").ends_with("\n\n> two"));
+        assert_eq!(quoted("echo three"), "", "it went well");
+    }
+
+    #[test]
+    fn a_port_stays_while_an_agent_was_told_it() {
+        let _app = App::new(&[]);
+        on(|state| {
+            let port = state.port("a").unwrap();
+            let used = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let (agent, _heard) = caller(idle());
+            state.lives.get_mut("a").unwrap().exchange.agent = Some(agent);
+            assert_eq!(state.port("a"), Some(port));
+            state.lives.get_mut("a").unwrap().exchange.agent = None;
+            assert_ne!(state.port("a"), Some(port));
+            drop(used);
+        });
     }
 }

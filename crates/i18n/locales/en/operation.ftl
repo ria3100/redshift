@@ -52,6 +52,8 @@ operation-unclear-message =
     { $names }
 operation-quote = “{ $name }” failed ({ $result }). The end of its output, as a quotation:
 operation-quote-empty = “{ $name }” failed ({ $result }) without any output.
+operation-quote-running = “{ $name }” is still running. The end of its output so far, as a quotation:
+operation-quote-running-empty = “{ $name }” is still running. It has no output yet.
 operation-edit = Edit Commands…
 operation-edit-title = Commands of { $project }
 operation-edit-message = They run in the session’s folder with the same settings as your terminal, and are kept on this Mac only. $REDSHIFT_PROJECT is the project’s folder. $REDSHIFT_PORT is a port of the session’s own; it and the nine after it are for the session.

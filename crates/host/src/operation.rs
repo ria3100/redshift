@@ -41,11 +41,16 @@ pub(crate) fn shell(command: &str, folder: &Path, project: &Path, port: Option<u
         .current_dir(folder)
         .env("REDSHIFT_PROJECT", project)
         .stdin(Stdio::null());
-    match port {
-        Some(port) => shell.env("REDSHIFT_PORT", port.to_string()),
-        None => shell.env_remove("REDSHIFT_PORT"),
-    };
+    give_port(&mut shell, port);
     shell
+}
+
+/// Tells `command` the first port of its session, and nothing of one that this process was given.
+pub(crate) fn give_port(command: &mut Command, port: Option<u16>) {
+    match port {
+        Some(port) => command.env("REDSHIFT_PORT", port.to_string()),
+        None => command.env_remove("REDSHIFT_PORT"),
+    };
 }
 
 /// Whether nothing on this Mac listens on `port`.
@@ -348,6 +353,19 @@ mod tests {
 
     fn is_alive(pid: i32) -> bool {
         group::exists(pid)
+    }
+
+    #[test]
+    fn a_port_of_the_host_is_not_passed_on() {
+        let given = |port| {
+            let mut command = Command::new("true");
+            command.env("REDSHIFT_PORT", "1");
+            give_port(&mut command, port);
+            let port = command.get_envs().next().unwrap().1;
+            port.map(|port| port.to_str().unwrap().to_owned())
+        };
+        assert_eq!(given(Some(20_010)).as_deref(), Some("20010"));
+        assert_eq!(given(None), None);
     }
 
     #[test]

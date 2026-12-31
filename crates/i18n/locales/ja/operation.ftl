@@ -52,6 +52,8 @@ operation-unclear-message =
     { $names }
 operation-quote = 「{ $name }」が失敗しました（{ $result }）。以下は出力の末尾の引用です。
 operation-quote-empty = 「{ $name }」が失敗しました（{ $result }）。出力はありません。
+operation-quote-running = 「{ $name }」は実行中です。以下は今までの出力の末尾の引用です。
+operation-quote-running-empty = 「{ $name }」は実行中です。出力はまだありません。
 operation-edit = コマンドを編集…
 operation-edit-title = { $project } のコマンド
 operation-edit-message = セッションのフォルダで、ターミナルと同じ設定を使って実行します。設定はこの Mac にだけ保存します。$REDSHIFT_PROJECT はプロジェクトのフォルダ、$REDSHIFT_PORT はセッションごとのポート番号です。続く 9 個の番号も使えます。
