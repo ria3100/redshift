@@ -23,6 +23,8 @@ pub struct Info {
     pub front: Option<i32>,
     /// In microseconds since 1970.
     pub started: u64,
+    /// The start of the name of the file that it runs, also when that file is gone.
+    pub name: String,
 }
 
 /// `None` also for a process of another user.
@@ -46,7 +48,19 @@ pub fn info(pid: i32) -> Option<Info> {
         group: info.pbi_pgid,
         front: Some(info.e_tpgid.cast_signed()).filter(|group| *group > 1),
         started: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        name: [&info.pbi_name[..], &info.pbi_comm[..]]
+            .into_iter()
+            .map(text)
+            .find(|name| !name.is_empty())
+            .unwrap_or_default(),
     })
+}
+
+/// Up to the first zero.
+fn text(chars: &[libc::c_char]) -> String {
+    let bytes = chars.iter().map(|char| char.cast_unsigned());
+    let bytes: Vec<u8> = bytes.take_while(|byte| *byte != 0).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Where this program was when it was asked first, which the host does at its start.
@@ -60,7 +74,7 @@ pub fn own_program() -> std::io::Result<&'static Path> {
         .ok_or_else(|| std::io::ErrorKind::NotFound.into())
 }
 
-/// The file that it runs.
+/// The file that it runs. `None` also once that was deleted, although the process goes on.
 pub fn program(pid: i32) -> Option<PathBuf> {
     let size = u32::try_from(libc::PROC_PIDPATHINFO_MAXSIZE).ok()?;
     let mut path = vec![0_u8; usize::try_from(size).ok()?];

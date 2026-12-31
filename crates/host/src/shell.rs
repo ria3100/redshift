@@ -19,7 +19,7 @@ use redshift_os::group::{Exit, Pack, Signal, exit_of, tell};
 use redshift_os::on_main;
 use redshift_os::process::{children, in_group, in_session, info, program, session};
 use redshift_os::pty::{Extent, Pty};
-use redshift_os::shell::{is_shell, shell_in_terminal};
+use redshift_os::shell::{is_name_of_shell, is_shell, shell_in_terminal};
 use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
 
 use crate::display::Fit;
@@ -505,6 +505,8 @@ struct Found {
     group: i32,
     session: Option<i32>,
     program: Option<PathBuf>,
+    /// What macOS calls it, also without the file of its program.
+    name: String,
 }
 
 impl Found {
@@ -516,7 +518,20 @@ impl Found {
             group: info.group.cast_signed(),
             session: session(pid),
             program: program(pid),
+            name: info.name,
         })
+    }
+
+    fn name(&self) -> String {
+        let of_file = self.program.as_deref().map(name_of);
+        of_file.unwrap_or_else(|| self.name.clone())
+    }
+
+    fn is_shell(&self) -> bool {
+        match &self.program {
+            Some(program) => is_shell(program),
+            None => is_name_of_shell(&self.name),
+        }
     }
 }
 
@@ -543,7 +558,7 @@ fn programs(shell: i32) -> Vec<(i32, String)> {
             found.push(one);
         }
     }
-    names(shell, front, &found, is_shell)
+    names(shell, front, &found, Found::is_shell)
 }
 
 /// The programs that run in `shell` as [`Shell::programs`] has them, with their groups. `front` is the group that has the
@@ -552,7 +567,7 @@ fn names(
     shell: i32,
     front: Option<i32>,
     found: &[Found],
-    is_shell: impl Fn(&Path) -> bool,
+    is_shell: impl Fn(&Found) -> bool,
 ) -> Vec<(i32, String)> {
     // The parts of a prompt can have a session of their own.
     let jobs = (found.iter())
@@ -567,17 +582,13 @@ fn names(
     let name = |group: &i32| {
         let of = || found.iter().filter(|one| one.group == *group);
         let first = of().find(|one| one.pid == *group);
-        let program = first
-            .into_iter()
-            .chain(of())
-            .find_map(|one| one.program.as_deref());
-        program.map(|program| (*group, name_of(program)))
+        let one = first.or_else(|| of().next());
+        one.map(|one| (*group, one.name()))
     };
     let own = found.iter().find(|one| one.pid == shell);
-    let own = own.and_then(|own| own.program.as_deref());
     // It runs another program in its own place.
-    let instead = own.filter(|program| !is_shell(program));
-    let instead = instead.map(|program| (shell, name_of(program)));
+    let instead = own.filter(|own| !is_shell(own));
+    let instead = instead.map(|own| (shell, own.name()));
     instead
         .into_iter()
         .chain(groups.iter().filter_map(name))
@@ -963,13 +974,14 @@ pub(crate) mod tests {
     #[test]
     fn what_runs_is_told_from_a_shell_that_waits() {
         const SHELL: i32 = 10;
-        let is_shell = |program: &Path| program == Path::new("/bin/zsh");
+        let is_shell = |one: &Found| one.name() == "zsh";
         let one = |pid, parent, group, session, program: &str| Found {
             pid,
             parent,
             group,
             session: Some(session),
-            program: (!program.is_empty()).then(|| program.into()),
+            program: Path::new(program).is_absolute().then(|| program.into()),
+            name: program.to_owned(),
         };
         let own = one(SHELL, 1, SHELL, SHELL, "/bin/zsh");
         let told = |front, others: &[Found]| {
@@ -991,11 +1003,43 @@ pub(crate) mod tests {
         // The first of a pipeline has ended.
         let less = one(61, SHELL, 60, SHELL, "/usr/bin/less");
         assert_eq!(told(60, &[less]), ["less"]);
-        assert_eq!(told(70, &[one(70, SHELL, 70, SHELL, "")]), none);
+        let gone = one(70, SHELL, 70, SHELL, "server");
+        assert_eq!(told(70, &[gone]), ["server"], "its file was deleted");
+        assert_eq!(told(80, &[]), none, "nothing is left of the one in front");
         // `exec`
         let own = one(SHELL, 1, SHELL, SHELL, "/bin/cat");
         let all = names(SHELL, Some(SHELL), &[own], is_shell);
         assert_eq!(all, [(SHELL, "cat".to_owned())]);
+        for (name, runs) in [("zsh", 0), ("server", 1)] {
+            let own = one(SHELL, 1, SHELL, SHELL, name);
+            let all = names(SHELL, Some(SHELL), &[own], is_shell);
+            assert_eq!(all.len(), runs, "{name}, whose file was deleted");
+        }
+    }
+
+    #[test]
+    fn a_program_runs_on_without_its_file() {
+        let tried = plain();
+        // This program, as macOS lets no copies of its own ones run.
+        let own = std::env::current_exe().unwrap();
+        let server = tried.folder.join("server");
+        std::fs::copy(own, &server).unwrap();
+        tried.fit(80);
+        tried.line("set -m; ./server --ignored --exact admit::tests::waits > said &");
+        tried.awaits(&["server"]);
+        let said = || std::fs::read_to_string(tried.folder.join("said")).unwrap();
+        until("its start, for which it needs its file", || {
+            said().contains("running")
+        });
+        until("a look", || !tried.shell.ran().is_empty());
+        let before = tried.shell.ran();
+        std::fs::remove_file(&server).unwrap();
+        assert_eq!(program(before[0].group), None, "its file is not known");
+        assert_eq!(tried.shell.programs(), ["server"]);
+        assert!(!tried.shell.runs_only(&[]));
+        assert!(tried.shell.runs_only(&[before[0].id.clone()]));
+        std::thread::sleep(LOOK * 2);
+        assert_eq!(tried.shell.ran()[0].id, before[0].id);
     }
 
     #[test]

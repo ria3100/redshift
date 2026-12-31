@@ -46,8 +46,15 @@ pub fn shell_in_terminal() -> Command {
 
 /// Whether `program` waits for commands, as far as the system and the user's choice tell.
 pub fn is_shell(program: &Path) -> bool {
-    let is_same =
-        |path: &Path| path == program || path.canonicalize().is_ok_and(|path| path == program);
+    is_any_shell(|path| path == program || path.canonicalize().is_ok_and(|path| path == program))
+}
+
+/// As [`is_shell`], for a program whose file is gone, so that only its name is known.
+pub fn is_name_of_shell(name: &str) -> bool {
+    is_any_shell(|path| path.file_name().is_some_and(|own| own == name))
+}
+
+fn is_any_shell(is_same: impl Fn(&Path) -> bool) -> bool {
     is_same(&own_shell())
         || std::fs::read_to_string(SHELLS)
             .is_ok_and(|shells| shells.lines().any(|line| is_same(Path::new(line.trim()))))
@@ -73,5 +80,12 @@ mod tests {
         assert_eq!(chosen(None), Path::new(SHELL));
         assert_eq!(chosen(Some(OsString::new())), Path::new(SHELL));
         assert_eq!(chosen(Some("/bin/bash".into())), Path::new("/bin/bash"));
+    }
+
+    #[test]
+    fn a_shell_is_known_by_its_file_or_by_its_name_alone() {
+        assert!(is_shell(Path::new("/bin/zsh")) && is_name_of_shell("zsh"));
+        assert!(!is_shell(Path::new("/bin/sleep")) && !is_name_of_shell("sleep"));
+        assert!(!is_name_of_shell(""));
     }
 }

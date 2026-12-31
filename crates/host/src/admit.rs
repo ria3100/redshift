@@ -349,7 +349,7 @@ mod tests {
         print \"$$\\n\"; exec @ARGV";
 
     #[test]
-    #[ignore = "a process for the test below, which waits to be ended"]
+    #[ignore = "a process for other tests, which waits to be ended"]
     fn waits() {
         std::thread::sleep(Duration::from_secs(60));
     }

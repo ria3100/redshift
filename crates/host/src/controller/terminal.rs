@@ -808,7 +808,13 @@ mod tests {
         while shell.programs().is_empty() {
             assert!(start.elapsed() < PATIENCE);
         }
-        assert!(!passes(12), "also if it began since the last look");
+        assert!(
+            !passes(12),
+            "also if it began since the last look: {:?}, {:?}, {:?}",
+            shell.programs(),
+            shell.ran(),
+            shell.state().phase
+        );
     }
 
     #[test]
