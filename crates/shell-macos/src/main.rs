@@ -9,6 +9,7 @@ mod cocoa;
 mod contrast;
 mod debug;
 mod front;
+mod keys;
 mod link;
 mod menu;
 mod notify;

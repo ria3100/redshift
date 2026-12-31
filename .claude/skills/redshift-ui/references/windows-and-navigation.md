@@ -301,6 +301,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - Text of a program that could not be read on what is behind it gets lighter or darker, just enough and without a setting; its hue stays.
 - A shell stays at its end until the user scrolls up, with the same button back. New lines do not move what the user looks at. If
   another window made it wider than this one, it is scrolled sideways.
+- Keys go to the program while a shell has the focus, and typing brings the end back. ⌥ types characters, but ⌥← and ⌥→ go by
+  words, ⌘← and ⌘→ to the ends of the line, and ⌘⌫ deletes to its start. ⌘. is ⌃C there; "Stop" in the menu always stops the
+  agent. ⇧ with Page Up, Page Down, Home and End scrolls, unless the program has the whole screen. Other keys with ⌘ are the app's.
 - The cursor is as the program wants it, but never blinks; without the focus it is an outline. For VoiceOver a shell is a text area
   with the lines that can be seen, and new lines are read out once programs are quiet.
 - Without a run it says what will show here, also after the last tab was closed.

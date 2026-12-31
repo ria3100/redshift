@@ -26,6 +26,8 @@
 - That does not notice a control that SwiftUI draws by itself, such as a button of the design system. So the loop is also
   recalculated right before Tab or Shift-Tab moves the focus, in both windows and their sheets (`cocoa::keep_tab_order`),
   but not while text is being converted. A part has nothing to do for it.
+- In a shell, Tab and ⇧Tab are for the program. ⌃Tab goes to the next control and ⌃⇧Tab to the one before, as macOS has it
+  for fields that take Tab.
 - If a control goes with the focus, its part decides who has the focus next: in the settings, the switch that the button
   belongs to.
 

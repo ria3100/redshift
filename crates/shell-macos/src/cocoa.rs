@@ -22,6 +22,8 @@ use redshift_host::macos::after;
 use redshift_host::message::Choice;
 use redshift_host::tr;
 
+use crate::shells;
+
 /// Width a time field gets beyond that of its first value, which may have fewer digits.
 const TIME_ROOM: f64 = 24.0;
 const OUTPUT_SIZE: NSSize = NSSize::new(440.0, 160.0);
@@ -163,17 +165,25 @@ fn run_with_cancel(
 
 /// Whether it is Esc or ⌘., also where the keyboard layout has the period only with ⌘ or Shift.
 fn cancels(key: &NSEvent) -> bool {
-    let modifiers = key.modifierFlags()
-        & (NSEventModifierFlags::Command
-            | NSEventModifierFlags::Control
-            | NSEventModifierFlags::Option);
-    if modifiers.is_empty() {
+    if held(key).is_empty() {
         return key.keyCode() == ESCAPE;
     }
+    is_command_period(key)
+}
+
+pub(crate) fn is_command_period(key: &NSEvent) -> bool {
     let is_period =
         |text: Option<Retained<NSString>>| text.is_some_and(|text| text.to_string() == ".");
-    modifiers == NSEventModifierFlags::Command
+    held(key) == NSEventModifierFlags::Command
         && (is_period(key.characters()) || is_period(key.charactersIgnoringModifiers()))
+}
+
+/// Of those that make another key of it.
+fn held(key: &NSEvent) -> NSEventModifierFlags {
+    key.modifierFlags()
+        & (NSEventModifierFlags::Command
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option)
 }
 
 /// Calls `pressed` with each key that is pressed in the app from now on, before anything takes it:
@@ -207,16 +217,19 @@ pub(crate) fn keep_tab_order(mtm: MainThreadMarker) {
 }
 
 fn moves_focus(key: &NSEvent, window: &NSWindow) -> bool {
-    let others = NSEventModifierFlags::Command
-        | NSEventModifierFlags::Control
-        | NSEventModifierFlags::Option;
     let is_composing = || {
         let responder = window.firstResponder();
         let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
         text.is_some_and(|text| text.hasMarkedText())
     };
+    // In a shell Tab is for the program.
+    let wanted = if shells::has_focus() {
+        NSEventModifierFlags::Control
+    } else {
+        NSEventModifierFlags::empty()
+    };
     key.keyCode() == TAB
-        && !key.modifierFlags().intersects(others)
+        && held(key) == wanted
         && (window.autorecalculatesKeyViewLoop() || window.sheetParent().is_some())
         && !is_composing()
 }

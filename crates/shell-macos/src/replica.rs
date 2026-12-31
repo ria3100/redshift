@@ -9,8 +9,8 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::time::{Duration, Instant};
 
-use redshift_host::message::{Bytes, Display, Fit, FromShell, Grid, ToShell};
-use redshift_vt::{Change, Cursor, Error, Place, Rgb, RowId, Style, Terminal, View};
+use redshift_host::message::{Bytes, Display, Fit, FromShell, Grid, Input, ToShell};
+use redshift_vt::{Change, Cursor, Error, KeyAction, Place, Rgb, RowId, Style, Terminal, View};
 
 use crate::contrast::{Contrast, is_shape, is_symbol};
 
@@ -195,12 +195,24 @@ impl Replica {
         self.said.extend(self.asks.take_over());
     }
 
-    /// The user types in this window.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no key goes to a shell yet"))]
-    pub(crate) fn typed(&mut self) {
-        if !self.asks.decides {
-            self.focus();
+    /// The user does something for the program in this window.
+    pub(crate) fn enter(&mut self, input: Input) {
+        let is_typed = match &input {
+            Input::Key(event) => event.action != KeyAction::Release,
+            Input::Edit(_) | Input::Text { .. } => true,
+            Input::Answer { .. } | Input::Mouse(_) | Input::Focus(_) => false,
+        };
+        if is_typed {
+            if !self.asks.decides {
+                self.focus();
+            }
+            self.scroll_to_end();
         }
+        self.said.push(ToShell::Input(input));
+    }
+
+    pub(crate) fn is_full_screen(&self) -> bool {
+        self.terminal.as_ref().is_some_and(Terminal::is_full_screen)
     }
 
     pub(crate) fn place(&self) -> Place {
@@ -574,6 +586,7 @@ mod tests {
     use redshift_vt::{CellSize, Size, screen_length};
 
     use super::*;
+    use crate::keys::interrupt;
 
     const MOST_AHEAD: usize = 256 * 1024;
 
@@ -943,11 +956,46 @@ mod tests {
             two.set_fit(fit(61));
             two.set_fit(fit(60));
             assert_eq!(pass(&mut one, &mut two), 0);
-            two.typed();
-            two.typed();
+            two.enter(interrupt());
+            two.enter(interrupt());
             assert_eq!(pass(&mut one, &mut two), 1);
             assert_eq!((one.grid().0, two.grid().0), (60, 60));
         }
+    }
+
+    #[test]
+    fn the_window_goes_to_the_end_when_the_user_types_but_not_for_the_rest() {
+        let (mut host, mut replica) = both();
+        replica.hear(host.write("line\r\n".repeat(50).as_bytes()).unwrap());
+        host.settle(&mut replica);
+        let release = || {
+            let Input::Key(event) = interrupt() else {
+                unreachable!()
+            };
+            Input::Key(redshift_vt::KeyEvent {
+                action: KeyAction::Release,
+                ..event
+            })
+        };
+        replica.scroll_to(3);
+        for input in [release(), Input::Focus(true)] {
+            replica.enter(input.clone());
+            assert_eq!(replica.said(), [ToShell::Input(input)]);
+            assert_eq!(replica.place().first, 3);
+        }
+        replica.enter(interrupt());
+        assert!(replica.is_at_end());
+        // The program is to know the size when it reads the key.
+        let said = replica.said();
+        assert!(matches!(
+            said[..],
+            [ToShell::Fit { .. }, ToShell::Input(Input::Key(_))]
+        ));
+
+        assert!(!replica.is_full_screen());
+        replica.hear(host.write(b"\x1b[?1049h").unwrap());
+        replica.go_on(Instant::now());
+        assert!(replica.is_full_screen());
     }
 
     #[test]
@@ -968,9 +1016,9 @@ mod tests {
         // It cannot be had, and is not asked for again.
         replica.hear(answer(2, false));
         replica.focus();
-        replica.typed();
+        replica.enter(interrupt());
         replica.set_fit(fit(79));
-        assert_eq!(replica.said(), []);
+        assert_eq!(replica.said(), [ToShell::Input(interrupt())]);
         replica.set_fit(fit(78));
         assert_eq!(sizes(&replica.said()), [78]);
         // What is lost is asked for once more, and an answer from before does not count.

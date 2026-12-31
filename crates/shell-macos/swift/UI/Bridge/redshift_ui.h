@@ -98,8 +98,29 @@ void redshift_shell_fit(uint64_t id, const RedshiftShellFit *fit);
 /// The view has nothing of the lines that it drew any more, so the next frame has all of them.
 void redshift_shell_draw_anew(uint64_t id);
 
-/// The user goes on in the view.
-void redshift_shell_focus(uint64_t id);
+/// Whether keys go to the view now, whenever that changes.
+void redshift_shell_focus(uint64_t id, bool has_focus);
+
+/// What the view is to do about a key.
+typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
+    /// It is not for the shell.
+    RedshiftShellKeyOther,
+    /// Something was typed, so the view follows the end.
+    RedshiftShellKeyTyped,
+    RedshiftShellKeyNothing,
+    RedshiftShellKeyPageUp,
+    RedshiftShellKeyPageDown,
+    RedshiftShellKeyStart,
+    RedshiftShellKeyEnd,
+    /// The focus goes to the next control of the window, or to the one before.
+    RedshiftShellKeyNext,
+    RedshiftShellKeyPrevious,
+} RedshiftShellKey;
+
+/// The user presses or releases a key in the view; `event` is the `NSEvent`.
+RedshiftShellKey redshift_shell_key(uint64_t id, const void *event);
+/// The same before the menu gets it. Returns whether it was for the shell.
+bool redshift_shell_key_equivalent(uint64_t id, const void *event);
 
 /// Has the line `first` of all be the first that is seen, or has the view follow the end.
 void redshift_shell_scroll(uint64_t id, uint64_t first);

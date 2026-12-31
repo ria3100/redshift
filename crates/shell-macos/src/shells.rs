@@ -9,12 +9,14 @@ use std::cell::{Cell as Slot, RefCell};
 use std::ffi::c_void;
 use std::time::Instant;
 
-use redshift_host::message::{Fit, FromScreen, FromShell, Grid, ToShell};
-use redshift_vt::CursorShape;
+use objc2_app_kit::NSEvent;
+use redshift_host::message::{Fit, FromScreen, FromShell, Grid, Input, ToShell};
+use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent};
 
-use crate::link;
+use crate::keys::{Meaning, Scroll};
 use crate::replica::{Cell, Next, Replica, Row, argb};
 use crate::swift_ui::{guarded, shell_changed};
+use crate::{cocoa, keys, link};
 
 struct Shown {
     id: u64,
@@ -22,6 +24,10 @@ struct Shown {
     replica: Replica,
     /// The view, which closes this before it is gone.
     view: *mut c_void,
+    /// It has the focus of the window that keys go to.
+    has_focus: bool,
+    /// Keys that the program knows are held.
+    held: Vec<Key>,
 }
 
 thread_local! {
@@ -47,12 +53,58 @@ pub(crate) fn watch_again() {
     SHOWN.with_borrow_mut(|all| {
         for shown in all {
             shown.replica.watch();
+            // A host that has just been reached knows nothing of it.
+            if shown.has_focus {
+                shown.enter(Input::Focus(true));
+            }
             shown.tell();
         }
     });
 }
 
+/// Whether keys go to a shell.
+pub(crate) fn has_focus() -> bool {
+    SHOWN.with_borrow(|all| all.iter().any(|shown| shown.has_focus))
+}
+
 impl Shown {
+    /// Without a host that takes it, it is dropped: later it could do something else.
+    fn enter(&mut self, input: Input) -> bool {
+        let is_heard = link::is_welcome();
+        if is_heard {
+            self.replica.enter(input);
+        }
+        is_heard
+    }
+
+    fn press(&mut self, event: KeyEvent) -> KeyDone {
+        let (key, action) = (event.key, event.action);
+        // One that did something else when it was pressed, or in another view.
+        if action == KeyAction::Release && !self.held.contains(&key) {
+            return KeyDone::Nothing;
+        }
+        self.held.retain(|other| *other != key);
+        match keys::meaning(event, self.replica.is_full_screen()) {
+            Meaning::Enter(input) => {
+                if action != KeyAction::Release && matches!(input, Input::Key(_)) {
+                    self.held.push(key);
+                }
+                if self.enter(input) && action != KeyAction::Release {
+                    KeyDone::Typed
+                } else {
+                    KeyDone::Nothing
+                }
+            }
+            Meaning::Scroll(Scroll::PageUp) => KeyDone::PageUp,
+            Meaning::Scroll(Scroll::PageDown) => KeyDone::PageDown,
+            Meaning::Scroll(Scroll::Start) => KeyDone::Start,
+            Meaning::Scroll(Scroll::End) => KeyDone::End,
+            Meaning::Leave { is_back: false } => KeyDone::Next,
+            Meaning::Leave { is_back: true } => KeyDone::Previous,
+            Meaning::Other => KeyDone::Other,
+        }
+    }
+
     fn tell(&mut self) {
         for what in self.replica.said() {
             say(&self.shell, what);
@@ -142,6 +194,8 @@ pub unsafe extern "C" fn redshift_shell_open(
             shell,
             replica,
             view,
+            has_focus: false,
+            held: Vec::new(),
         };
         shown.tell();
         SHOWN.with_borrow_mut(|all| {
@@ -206,12 +260,66 @@ pub extern "C" fn redshift_shell_draw_anew(id: u64) {
     });
 }
 
-/// The user goes on in the view.
+/// Whether keys go to the view now. The user goes on in one that gets them.
 #[unsafe(no_mangle)]
-pub extern "C" fn redshift_shell_focus(id: u64) {
+pub extern "C" fn redshift_shell_focus(id: u64, has_focus: bool) {
     guarded("redshift_shell_focus", (), || {
-        on(id, |shown| shown.replica.focus());
+        on(id, |shown| {
+            if has_focus {
+                shown.replica.focus();
+            }
+            shown.has_focus = has_focus;
+            shown.held.clear();
+            shown.enter(Input::Focus(has_focus));
+        });
     });
+}
+
+/// What the view is to do about a key.
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum KeyDone {
+    /// It is not for the shell.
+    Other,
+    /// Something was typed, so the view follows the end.
+    Typed,
+    Nothing,
+    PageUp,
+    PageDown,
+    Start,
+    End,
+    Next,
+    Previous,
+}
+
+/// The user presses or releases a key in the view.
+///
+/// # Safety
+///
+/// `event` points to an `NSEvent` of a key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_key(id: u64, event: *const c_void) -> KeyDone {
+    guarded("redshift_shell_key", KeyDone::Other, || {
+        // SAFETY: The caller passes one.
+        let event = keys::read(unsafe { &*event.cast::<NSEvent>() });
+        on(id, |shown| shown.press(event)).unwrap_or(KeyDone::Other)
+    })
+}
+
+/// A key that the menu would take. Returns whether it was for the shell.
+///
+/// # Safety
+///
+/// `event` points to an `NSEvent` of a key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_void) -> bool {
+    guarded("redshift_shell_key_equivalent", false, || {
+        // SAFETY: The caller passes one.
+        let event = unsafe { &*event.cast::<NSEvent>() };
+        // As in Terminal, and not what stops the agent.
+        let stops = cocoa::is_command_period(event);
+        stops && on(id, |shown| shown.enter(keys::interrupt())).is_some()
+    })
 }
 
 /// Has the line `first` of all be the first that is seen.

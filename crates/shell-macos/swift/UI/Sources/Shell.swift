@@ -84,10 +84,15 @@ final class ShellView: NSScrollView {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(restyle), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
-        surface.onFocus = { [weak self] in
+        surface.onFocus = { [weak self] hasFocus in
             guard let self else { return }
-            sendFit()
-            redshift_shell_focus(id)
+            if hasFocus { sendFit() }
+            redshift_shell_focus(id, hasFocus)
+        }
+        surface.onKey = { [weak self] in self?.press($0) ?? false }
+        surface.onKeyEquivalent = { [weak self] in
+            guard let self else { return false }
+            return redshift_shell_key_equivalent(id, Unmanaged.passUnretained($0).toOpaque())
         }
         let link = displayLink(target: self, selector: #selector(tick))
         link.isPaused = true
@@ -127,6 +132,31 @@ final class ShellView: NSScrollView {
         isChanging = true
         defer { isChanging = wasChanging }
         body()
+    }
+
+    // MARK: Keys
+
+    /// Returns whether the key was for the shell.
+    private func press(_ event: NSEvent) -> Bool {
+        let page = contentView.bounds.height - surface.font.cell.height
+        switch redshift_shell_key(id, Unmanaged.passUnretained(event).toOpaque()) {
+        case .other: return false
+        case .nothing: break
+        case .typed: if !state.follows { jump() }
+        case .pageUp: scroll(to: contentView.bounds.minY - page)
+        case .pageDown: scroll(to: contentView.bounds.minY + page)
+        case .start: scroll(to: 0)
+        case .end: jump()
+        case .next: window?.selectKeyView(following: surface)
+        case .previous: window?.selectKeyView(preceding: surface)
+        }
+        return true
+    }
+
+    private func scroll(to y: CGFloat) {
+        let wanted = CGRect(origin: CGPoint(x: contentView.bounds.minX, y: y), size: contentView.bounds.size)
+        contentView.scroll(to: contentView.constrainBoundsRect(wanted).origin)
+        reflectScrolledClipView(contentView)
     }
 
     // MARK: Size and colors
@@ -292,7 +322,11 @@ final class ShellSurface: NSView {
     /// Where the first line that is seen is.
     fileprivate var top: CGFloat = 0 { didSet { if top != oldValue { needsDisplay = true } } }
     fileprivate var left: CGFloat = 0 { didSet { if left != oldValue { needsDisplay = true } } }
-    fileprivate var onFocus = {}
+    fileprivate var onFocus: (Bool) -> Void = { _ in }
+    fileprivate var onKey: (NSEvent) -> Bool = { _ in false }
+    fileprivate var onKeyEquivalent: (NSEvent) -> Bool = { _ in false }
+    /// As `onFocus` was told last.
+    private var hasFocus = false
 
     private struct Key: Hashable {
         let one: UInt64
@@ -422,19 +456,26 @@ final class ShellSurface: NSView {
     private var isFocused: Bool { window?.firstResponder === self && window?.isKeyWindow == true }
 
     override func becomeFirstResponder() -> Bool {
-        redrawCursor()
         // The window names it after this.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, window?.firstResponder === self else { return }
-            redrawCursor()
-            onFocus()
-        }
+        DispatchQueue.main.async { [weak self] in self?.focusChanged() }
         return true
     }
 
     override func resignFirstResponder() -> Bool {
-        DispatchQueue.main.async { [weak self] in self?.redrawCursor() }
+        DispatchQueue.main.async { [weak self] in self?.focusChanged() }
         return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if !onKey(event) { super.keyDown(with: event) }
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if !onKey(event) { super.keyUp(with: event) }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        (isFocused && onKeyEquivalent(event)) || super.performKeyEquivalent(with: event)
     }
 
     override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
@@ -444,13 +485,15 @@ final class ShellSurface: NSView {
         let center = NotificationCenter.default
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             if let window { center.removeObserver(self, name: name, object: window) }
-            if let new { center.addObserver(self, selector: #selector(keyChanged), name: name, object: new) }
+            if let new { center.addObserver(self, selector: #selector(focusChanged), name: name, object: new) }
         }
     }
 
-    @objc private func keyChanged() {
+    @objc private func focusChanged() {
+        guard isFocused != hasFocus else { return }
+        hasFocus = isFocused
         redrawCursor()
-        if isFocused { onFocus() }
+        onFocus(hasFocus)
     }
 
     private func redrawCursor() { setNeedsDisplay(rect(of: cursor.y)) }
