@@ -1313,6 +1313,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::super::{From, Message};
     use super::*;
+    use redshift_protocol::contract::{SessionProgress, StopItem};
 
     fn approval() -> Approval {
         Approval {
@@ -1378,6 +1379,41 @@ mod tests {
         };
         goes_on(&mut live, "a", false, vec![approval()]);
         assert!(!live.works_alone(), "the agent waits for a bot that asks");
+    }
+
+    #[test]
+    fn a_worker_that_works_alone_can_be_stopped() {
+        let (mut state, data) = with_sessions();
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.timeline.push(Item::Errand(Errand {
+            id: "e".into(),
+            helper: None,
+            worker: Some(errand::Worker {
+                id: "e".into(),
+                title: "Fix it".into(),
+            }),
+            state: errand::State::Running,
+            began: 1,
+            seconds: 0,
+            remembered: 0,
+            is_owed: false,
+            is_sent: false,
+        }));
+        goes_on(live, "e", true, Vec::new());
+        assert_eq!(live.own_activity(), Activity::Idle);
+        let shown = |state: &State| {
+            let chat = state.chat(state.screens.get(ScreenId::WINDOW).unwrap());
+            (chat.stop, chat.progress)
+        };
+        assert_eq!(
+            shown(&state),
+            (Some(StopItem::Stop), SessionProgress::Workers)
+        );
+        state.stop("a");
+        assert_eq!(shown(&state).0, None);
+        let errand = state.errand("a", "e").unwrap();
+        assert_eq!(errand.state, errand::State::Stopped);
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

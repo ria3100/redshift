@@ -707,6 +707,7 @@ mod tests {
     use redshift_core::timeline::{Attachment, Item};
 
     use super::super::mention::Asking;
+    use super::super::removal::Removal;
     use super::super::testing::{open, take, with_sessions};
     use super::super::{STATE, close_screen, lost, open_screen, shown};
     use super::*;
@@ -1048,6 +1049,36 @@ mod tests {
             app.start_again();
             assert_eq!(text(), expected);
         }
+    }
+
+    #[test]
+    fn a_message_to_start_over_with_stays_if_that_cannot_be_done() {
+        let app = App::new();
+        let redo = begin_redo();
+        on(|state| {
+            state.lives.get_mut("a").unwrap().attaching = 1;
+            state.removals.push(Removal::begun("a"));
+            let again = state.drafts.get("a").unwrap().again.as_ref().unwrap();
+            let sent = revision("1", &[again.said.revision()]);
+            let action = Action::Redo {
+                session: "a".into(),
+                redo: redo.clone(),
+                text: "new".into(),
+                mentions: Vec::new(),
+            };
+            state.send_written(AT, action, &sent);
+            // The files are read now, and the session stays after all.
+            state.removals.clear();
+            state.lives.get_mut("a").unwrap().attaching = 0;
+            state.go_on_with_redo("a");
+            assert!(!state.is_rewinding("a"), "the user did not ask again");
+        });
+        let again = || drafts(|drafts| drafts.again.as_ref().unwrap().said.value().text.clone());
+        assert_eq!(again(), "new");
+        assert_eq!(said_by_user(), ["old"]);
+        save();
+        app.start_again();
+        assert_eq!(text(), "new", "also after a restart");
     }
 
     fn image(app: &App, name: &str) -> Attachment {
