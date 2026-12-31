@@ -1425,7 +1425,16 @@ impl State {
         }
     }
 
-    fn ask_for_pull(&mut self, session: &str) {
+    /// To commit and push.
+    fn ask_to_push(&mut self, session: &str) {
+        let local = (self.lives.get(session)).and_then(|live| live.publish.local.as_ref());
+        if let Some(branch) = local.map(|local| local.branch.clone()) {
+            self.ask(session, &tr!("publish-ask-push", branch = branch));
+        }
+    }
+
+    /// With `commits`, what is not committed yet goes with it.
+    fn ask_for_pull(&mut self, session: &str, commits: bool) {
         if let Some(live) = self.lives.get_mut(session) {
             live.publish.expects_new = true;
         }
@@ -1438,9 +1447,11 @@ impl State {
             .made
             .filter(|made| Some(&made.branch) == branch)
             .and_then(|made| made.base_branch);
-        let text = match base {
-            Some(base) => tr!("publish-ask-pull-from", base = base),
-            None => tr!("publish-ask-pull"),
+        let text = match (commits, base) {
+            (true, Some(base)) => tr!("publish-ask-pull-from", base = base),
+            (true, None) => tr!("publish-ask-pull"),
+            (false, Some(base)) => tr!("publish-ask-pull-only-from", base = base),
+            (false, None) => tr!("publish-ask-pull-only"),
         };
         self.ask(session, &text);
     }

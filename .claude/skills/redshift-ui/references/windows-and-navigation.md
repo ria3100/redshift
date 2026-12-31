@@ -278,10 +278,15 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
   triangle (conflicts), red cross (checks failed), gray clock (running), blue pause (cancelled or waiting for a person),
   green check mark (passed), merged, closed, in the colors of `StatusColor`. Its title
-  and state are the tooltip. Then one button for the next step, and a menu when there are more: Commit, Push, Resolve
-  Conflicts, Fix Checks, Create Pull Request. The number of commits stands in the Push button, that
-  of files in the tooltip. All steps are in the Session menu too, without keys, since they make work public. The host sends
-  the steps in their order and whether each can be taken.
+  and state are the tooltip. Then one button that goes as far as it can at once: Commit, Push & Create PR; Commit &
+  Push while a pull request is open or on the default branch; Commit when a push would not go through; then Push & Create PR,
+  Push, Resolve Conflicts, Fix Checks or Create Pull Request. The number of commits stands in Push, that of files in the
+  tooltip. In a narrow bar (`roomyBar`) it is a symbol, with its name in the tooltip. The menu beside it always has Commit,
+  Push and Create Pull Request, each alone, with the reason under one that cannot be taken; also what solves conflicts and
+  checks, if there are any. With nothing to do there is neither. What the menu has is in the Session menu too, without keys,
+  since it makes work public. The host sends the button, the menu and the reasons (`StepItem`).
+- A push to the default branch, with or without a commit, is asked about every time, with the branch and the remote. Return
+  is Cancel.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
 - Steps the agent does are off while it works; what they ask appears as the user's message. A push that fails shows an

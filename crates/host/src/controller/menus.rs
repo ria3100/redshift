@@ -83,8 +83,8 @@ impl State {
             can_resume_watch: watch.is_some_and(|watch| can_resume_watch(watch, live)),
             can_retry_watch: watch.is_some_and(Watch::can_retry),
             has_pull: live.is_some_and(|live| live.publish.pull.is_some()),
-            steps: (self.steps(session).into_iter())
-                .filter_map(|(step, can_take)| can_take.then_some(step))
+            steps: (self.steps(session).1.into_iter())
+                .filter_map(|item| item.obstacle.is_none().then_some(item.step))
                 .collect(),
         }
     }

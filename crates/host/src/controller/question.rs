@@ -22,6 +22,7 @@ use super::{State, attention, now, removal, settle, with};
 use crate::memory::Memory;
 use crate::work::Kept;
 use crate::{bots, profile, snapshot};
+use redshift_protocol::contract::Step;
 use redshift_protocol::message::{Answer, Question, ToScreen};
 
 /// What a question is about.
@@ -90,6 +91,12 @@ pub(super) enum About {
     },
     /// New sessions begin with full access.
     FullByDefault,
+    /// `step` pushes to the branch that others start from.
+    PushToMain {
+        session: String,
+        step: Step,
+        branch: String,
+    },
 }
 
 impl About {
@@ -250,6 +257,11 @@ impl State {
                 message: tr!("dialog-default-full-message"),
                 button: tr!("dialog-default-full-confirm"),
             },
+            About::PushToMain {
+                session,
+                step,
+                branch,
+            } => self.question_of_main(session, *step, branch)?,
             About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
@@ -273,15 +285,7 @@ impl State {
                     button: tr!("dialog-delete-button"),
                 }
             }
-            About::Tidy { goes } => {
-                let goes = goes.iter().filter(|(session, _)| self.may_tidy(session));
-                let count = goes.count();
-                (count > 0).then(|| Question::Confirm {
-                    title: tr!("schedules-tidy-title", count = count),
-                    message: tr!("schedules-tidy-message"),
-                    button: tr!("dialog-delete-button"),
-                })?
-            }
+            About::Tidy { goes } => self.question_of_tidying(goes)?,
             About::Cleanup { removal, run, runs } => {
                 self.question_of_cleanup(removal, run, *runs)?
             }
@@ -310,6 +314,16 @@ impl State {
             About::CloseShell { shell } => self.question_of_shell(shell)?,
             About::Archive { session } => self.question_of_archive(session)?,
             About::DeleteBot { project, bot } => self.question_of_bot(project.as_deref(), bot)?,
+        })
+    }
+
+    fn question_of_tidying(&self, goes: &[Tidied]) -> Option<Question> {
+        let goes = goes.iter().filter(|(session, _)| self.may_tidy(session));
+        let count = goes.count();
+        (count > 0).then(|| Question::Confirm {
+            title: tr!("schedules-tidy-title", count = count),
+            message: tr!("schedules-tidy-message"),
+            button: tr!("dialog-delete-button"),
         })
     }
 
@@ -459,6 +473,9 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         }
         (About::FullByDefault, Answer::Confirmed) => {
             with(|state| state.set_default_mode(Mode::Full));
+        }
+        (About::PushToMain { session, step, .. }, Answer::Confirmed) => {
+            with(|state| state.go_step(at, &session, step));
         }
         (About::Snooze { session }, Answer::Time(until)) => {
             with(|state| state.snooze(&session, until));

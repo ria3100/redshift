@@ -4,16 +4,20 @@
 
 //! What is known of the `gh` command, and what the user can do about a branch on its way to GitHub.
 
+use redshift_core::text::visible;
 use redshift_core::workspace::{Activity, Place, Session};
+use redshift_git::{Destination, Publication};
 use redshift_os::on_main;
 
 use super::agents::Found;
+use super::question::About;
 use super::screen::ScreenId;
 use super::{State, refresh_soon, with};
 use crate::github;
 use crate::publish::Publish;
 use crate::snapshot;
-use redshift_protocol::contract::{PublishItem, Step};
+use redshift_protocol::contract::{PublishItem, Step, StepItem, StepObstacle};
+use redshift_protocol::message::Question;
 
 /// Whether `gh` can be used, as far as it was asked.
 #[derive(Default)]
@@ -63,42 +67,132 @@ impl State {
             || self.workspace.session(session).is_some_and(remembers)
     }
 
-    /// What the user can do about the session's branch, the next step first, and whether that can be
-    /// done now. The agent takes all steps but the push, which it cannot while anything goes on.
-    pub(super) fn steps(&self, session: &Session) -> Vec<(Step, bool)> {
-        let id = session.id.as_str();
+    /// What the user can do about the session's branch: with the main button, and each step on its own.
+    pub(super) fn steps(&self, session: &Session) -> (Option<StepItem>, Vec<StepItem>) {
         let Some(publish) = self.publish_of(session) else {
-            return Vec::new();
+            return (None, Vec::new());
         };
-        let is_idle = snapshot::activity_of(&self.lives, id) == Activity::Idle;
-        let hears = is_idle && self.can_hear(id);
-        let pushes = !publish.pushing && !self.is_closed(id);
-        let steps = publish.steps().into_iter();
-        steps
-            .map(|step| (step, if step == Step::Push { pushes } else { hears }))
-            .collect()
+        let item = |step, obstacle: Option<StepObstacle>| StepItem {
+            step,
+            obstacle: obstacle.or_else(|| self.obstacle_now(&session.id, step)),
+        };
+        let each = publish.steps().into_iter();
+        (
+            publish.next_step().map(|step| item(step, None)),
+            each.map(|(step, obstacle)| item(step, obstacle)).collect(),
+        )
+    }
+
+    /// What keeps `step` from being taken now, whatever the branch is like. The agent takes all steps
+    /// but the push, which it cannot while anything goes on.
+    fn obstacle_now(&self, session: &str, step: Step) -> Option<StepObstacle> {
+        if step == Step::Push {
+            let is_pushing = (self.lives.get(session)).is_some_and(|live| live.publish.pushing);
+            return if is_pushing {
+                Some(StepObstacle::Pushing)
+            } else {
+                self.is_closed(session).then_some(StepObstacle::Closed)
+            };
+        }
+        if snapshot::activity_of(&self.lives, session) != Activity::Idle {
+            return Some(StepObstacle::Working);
+        }
+        (!self.can_hear(session)).then_some(StepObstacle::Closed)
+    }
+
+    /// Whether the user can take `step` now.
+    fn offers(&self, session: &str, step: Step) -> bool {
+        let Some(entry) = self.workspace.session(session) else {
+            return false;
+        };
+        let (next, each) = self.steps(entry);
+        let mut all = next.into_iter().chain(each);
+        all.any(|item| item.step == step && item.obstacle.is_none())
     }
 
     pub(super) fn publish_item(&self, session: &str) -> Option<PublishItem> {
         let session = self.workspace.session(session)?;
-        snapshot::publish_item(self.publish_of(session)?, self.steps(session))
+        let (next, steps) = self.steps(session);
+        snapshot::publish_item(self.publish_of(session)?, next, steps)
     }
 
     pub(super) fn take_step(&mut self, at: ScreenId, session: &str, step: Step) {
-        let Some(entry) = self.workspace.session(session) else {
-            return;
-        };
-        if !self.steps(entry).contains(&(step, true)) {
+        if !self.offers(session, step) {
             return;
         }
+        let local = (self.lives.get(session)).and_then(|live| live.publish.local.as_ref());
+        match local {
+            Some(local) if pushes_to_main(local, step) => {
+                let about = About::PushToMain {
+                    session: session.to_owned(),
+                    step,
+                    branch: local.branch.clone(),
+                };
+                self.ask_user(at, about);
+            }
+            _ => self.go_step(at, session, step),
+        }
+    }
+
+    /// `None` if the step is not what the user would agree to any more.
+    pub(super) fn question_of_main(
+        &self,
+        session: &str,
+        step: Step,
+        branch: &str,
+    ) -> Option<Question> {
+        let local = self.lives.get(session)?.publish.local.as_ref()?;
+        let still = local.branch == branch && pushes_to_main(local, step);
+        if !still || !self.offers(session, step) {
+            return None;
+        }
+        let Destination::To {
+            remote,
+            branch: name,
+        } = &local.destination
+        else {
+            return None;
+        };
+        let (name, remote) = (visible(name).into_owned(), visible(remote).into_owned());
+        let title = tr!("publish-main-title", branch = name.clone());
+        Some(if step == Step::Push {
+            Question::Confirm {
+                title,
+                message: tr!(
+                    "publish-main-push",
+                    count = local.unpushed,
+                    branch = name,
+                    remote = remote
+                ),
+                button: tr!("publish-push"),
+            }
+        } else {
+            Question::Confirm {
+                title,
+                message: tr!("publish-main-commit", branch = name, remote = remote),
+                button: tr!("publish-commit-push"),
+            }
+        })
+    }
+
+    pub(super) fn go_step(&mut self, at: ScreenId, session: &str, step: Step) {
         match step {
             Step::Commit => self.ask(session, &tr!("publish-ask-commit")),
+            Step::CommitAndPush => self.ask_to_push(session),
+            Step::CommitAndCreatePull => self.ask_for_pull(session, true),
             Step::Push => self.push(at, session),
-            Step::CreatePull => self.ask_for_pull(session),
+            Step::PushAndCreatePull | Step::CreatePull => self.ask_for_pull(session, false),
             Step::FixChecks => self.ask_to_fix(session),
             Step::ResolveConflicts => self.ask_to_resolve(session),
         }
     }
+}
+
+/// It would reach the branch that others start from, without a pull request.
+fn pushes_to_main(local: &Publication, step: Step) -> bool {
+    local.is_main
+        && matches!(local.destination, Destination::To { .. })
+        && matches!(step, Step::Push | Step::CommitAndPush)
 }
 
 #[cfg(test)]
@@ -107,7 +201,6 @@ mod tests {
     use std::path::PathBuf;
 
     use redshift_core::watch::Ended;
-    use redshift_git::{Destination, Publication};
 
     use super::super::testing::with_sessions;
     use super::*;
@@ -133,31 +226,119 @@ mod tests {
         (state, data)
     }
 
-    fn offered(state: &State) -> Vec<(Step, bool)> {
+    /// The main button, then each step on its own.
+    fn offered(state: &State) -> (Option<StepItem>, Vec<StepItem>) {
         let item = state.publish_item("a").unwrap();
-        let steps = item.steps.into_iter();
-        steps.map(|step| (step.step, step.can_take)).collect()
+        (item.next, item.steps)
+    }
+
+    fn item(step: Step, obstacle: Option<StepObstacle>) -> StepItem {
+        StepItem { step, obstacle }
+    }
+
+    fn said_to_agent(state: &State) -> Vec<String> {
+        let items = state.lives["a"].exchange.timeline.items().iter();
+        let said = items.filter_map(|item| match item {
+            redshift_core::timeline::Item::User { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        said.collect()
     }
 
     #[test]
     fn a_step_is_offered_only_if_it_would_be_taken() {
         let (mut state, data) = with_changes();
-        assert_eq!(offered(&state), [(Step::Commit, true), (Step::Push, true)]);
+        let all = |commit, push, create| {
+            [
+                item(Step::Commit, commit),
+                item(Step::Push, push),
+                item(Step::CreatePull, create),
+            ]
+        };
+        let unknown = Some(StepObstacle::Unknown);
+        let (next, each) = offered(&state);
+        assert_eq!(next, Some(item(Step::CommitAndPush, None)));
+        assert_eq!(each, all(None, None, unknown));
         state.lives.get_mut("a").unwrap().working_since = Some(1);
-        let working = [(Step::Commit, false), (Step::Push, true)];
-        assert_eq!(offered(&state), working, "a push needs no agent");
+        let working = Some(StepObstacle::Working);
+        let (next, each) = offered(&state);
+        assert_eq!(next, Some(item(Step::CommitAndPush, working)));
+        assert_eq!(each, all(working, None, unknown), "a push needs no agent");
         state.take_step(ScreenId::WINDOW, "a", Step::Commit);
         let live = state.lives.get_mut("a").unwrap();
         assert!(live.exchange.timeline.is_empty(), "nothing was asked");
         live.working_since = None;
         live.publish.pushing = true;
-        assert_eq!(offered(&state), [(Step::Commit, true), (Step::Push, false)]);
+        let pushing = Some(StepObstacle::Pushing);
+        assert_eq!(offered(&state).1, all(None, pushing, unknown));
         state.workspace.session_mut("a").unwrap().lose_talk(0);
-        let lost = [(Step::Commit, false), (Step::Push, false)];
-        assert_eq!(offered(&state), lost, "the agent would not hear it");
+        assert_eq!(
+            offered(&state).1[0].obstacle,
+            Some(StepObstacle::Closed),
+            "the agent would not hear it"
+        );
         state.take_step(ScreenId::WINDOW, "a", Step::FixChecks);
         assert!(state.lives["a"].exchange.timeline.is_empty());
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_push_to_the_main_branch_is_asked_about_every_time() {
+        let (mut state, data) = with_changes();
+        let change = |state: &mut State, change: &dyn Fn(&mut Publication)| {
+            let live = state.lives.get_mut("a").unwrap();
+            change(live.publish.local.as_mut().unwrap());
+        };
+        change(&mut state, &|local| {
+            local.branch = "main".into();
+            local.is_main = true;
+            local.destination = Destination::To {
+                remote: "origin".into(),
+                branch: "main".into(),
+            };
+        });
+        for step in [Step::CommitAndPush, Step::Push] {
+            state.take_step(ScreenId::WINDOW, "a", step);
+            assert!(said_to_agent(&state).is_empty() && !state.lives["a"].publish.pushing);
+            let question = state.question_of_main("a", step, "main");
+            assert!(
+                matches!(question, Some(Question::Confirm { .. })),
+                "{step:?}"
+            );
+        }
+        let screen = state.screens.get_mut(ScreenId::WINDOW).unwrap();
+        assert!(screen.questions.are_open());
+        assert_eq!(state.question_of_main("a", Step::Push, "other"), None);
+        change(&mut state, &|local| local.unpushed = 0);
+        assert_eq!(state.question_of_main("a", Step::Push, "main"), None);
+        state.take_step(ScreenId::WINDOW, "a", Step::Commit);
+        assert_eq!(said_to_agent(&state).len(), 1, "a commit stays here");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_agent_is_asked_for_no_more_than_the_step_says() {
+        for (step, wanted) in [
+            (Step::Commit, "publish-ask-commit"),
+            (Step::CommitAndPush, "publish-ask-push"),
+            (Step::CommitAndCreatePull, "publish-ask-pull"),
+            (Step::PushAndCreatePull, "publish-ask-pull-only"),
+            (Step::CreatePull, "publish-ask-pull-only"),
+        ] {
+            let (mut state, data) = with_changes();
+            state.go_step(ScreenId::WINDOW, "a", step);
+            let wanted = match wanted {
+                "publish-ask-commit" => tr!("publish-ask-commit"),
+                "publish-ask-push" => tr!("publish-ask-push", branch = "work"),
+                "publish-ask-pull" => tr!("publish-ask-pull"),
+                _ => tr!("publish-ask-pull-only"),
+            };
+            assert_eq!(said_to_agent(&state), [wanted], "{step:?}");
+            let expects = state.lives["a"].publish.expects_new;
+            let creates = !matches!(step, Step::Commit | Step::CommitAndPush);
+            assert_eq!(expects, creates, "{step:?}");
+            std::fs::remove_dir_all(data).unwrap();
+        }
     }
 
     #[test]

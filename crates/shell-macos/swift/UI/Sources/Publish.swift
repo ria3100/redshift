@@ -7,10 +7,12 @@ import SwiftUI
 
 private let troubleWidth: CGFloat = 340
 
-/// The pull request, the next step on the way to it, and the other steps in a menu.
+/// The pull request, one button that goes as far as it can, and a menu with each step.
 struct PublishControls: View {
     let publish: PublishItem
     let session: String
+    /// Without it, the button is only a symbol.
+    let hasRoom: Bool
     let send: (Action) -> Void
 
     var body: some View {
@@ -19,19 +21,17 @@ struct PublishControls: View {
             if let pull = publish.pull { chip(pull) }
             if publish.pushing {
                 ProgressView().controlSize(.small).accessibilityLabel(L10n.publishPushing).help(L10n.publishPushing)
-            } else if let next = publish.steps.first {
-                Button { take(next) } label: {
-                    Text(next.step == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next.step)).materialInk()
-                }
-                    .monospacedDigit()
-                    .buttonStyle(.normal)
-                    .disabled(!next.canTake)
-                    .help(help(next.step))
+            } else if let next = publish.next {
+                main(next)
             }
-            if publish.steps.count > 1 {
+            if !publish.steps.isEmpty {
                 Menu {
                     ForEach(publish.steps, id: \.step) { item in
-                        Button(title(item.step)) { take(item) }.disabled(!item.canTake)
+                        Button { take(item) } label: {
+                            Text(title(item.step))
+                            if let obstacle = item.obstacle { Text(reason(obstacle)) }
+                        }
+                        .disabled(item.obstacle != nil)
                     }
                 } label: {
                     Image(systemName: "chevron.down").textRole(.caption).padding(Spacing.small)
@@ -47,10 +47,40 @@ struct PublishControls: View {
         .fixedSize()
     }
 
+    private func main(_ next: StepItem) -> some View {
+        let label = next.step == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next.step)
+        let about = next.obstacle.map(reason) ?? help(next.step)
+        return Button { take(next) } label: {
+            if hasRoom {
+                Text(label).materialInk()
+            } else {
+                Image(systemName: symbol(next.step)).materialInk()
+            }
+        }
+        .monospacedDigit()
+        .buttonStyle(.normal)
+        .disabled(next.obstacle != nil)
+        .help(hasRoom ? about : label + "\n" + about)
+        .accessibilityLabel(label)
+    }
+
+    private func symbol(_ step: Step) -> String {
+        switch step {
+        case .commit: "checkmark.circle"
+        case .commitAndPush, .push: "icloud.and.arrow.up"
+        case .commitAndCreatePull, .pushAndCreatePull, .createPull: "arrow.triangle.pull"
+        case .resolveConflicts: "arrow.triangle.merge"
+        case .fixChecks: "wrench.adjustable"
+        }
+    }
+
     private func title(_ step: Step) -> String {
         switch step {
         case .commit: L10n.publishCommit
+        case .commitAndPush: L10n.publishCommitPush
+        case .commitAndCreatePull: L10n.publishCommitCreate
         case .push: L10n.publishPush
+        case .pushAndCreatePull: L10n.publishPushCreate
         case .resolveConflicts: L10n.publishConflicts
         case .fixChecks: L10n.publishFix
         case .createPull: L10n.publishCreate
@@ -60,10 +90,27 @@ struct PublishControls: View {
     private func help(_ step: Step) -> String {
         switch step {
         case .commit: L10n.publishCommitHelp(count: Int(publish.uncommitted))
+        case .commitAndPush: L10n.publishCommitPushHelp
+        case .commitAndCreatePull: L10n.publishCreateHelp
         case .push: L10n.publishPushHelp(count: Int(publish.unpushed))
         case .resolveConflicts: L10n.publishConflictsHelp
         case .fixChecks: L10n.publishFixHelp
-        case .createPull: L10n.publishCreateHelp
+        case .pushAndCreatePull, .createPull: L10n.publishPushCreateHelp
+        }
+    }
+
+    private func reason(_ obstacle: StepObstacle) -> String {
+        switch obstacle {
+        case .noChanges: L10n.publishNoChanges
+        case .nowhere: L10n.publishNowhere
+        case .nothingToPush: L10n.publishNothingToPush
+        case .noCommits: L10n.publishNoCommits
+        case .mainBranch: L10n.publishMainBranch
+        case .hasPull: L10n.publishHasPull
+        case .unknown: L10n.publishUnknown
+        case .pushing: L10n.publishPushing
+        case .working: L10n.publishWorking
+        case .closed: L10n.publishUnheard
         }
     }
 

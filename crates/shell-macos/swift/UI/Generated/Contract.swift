@@ -389,14 +389,16 @@ nonisolated public struct EffortItem: Codable, Hashable, Sendable {
 nonisolated public struct PublishItem: Codable, Hashable, Sendable {
     public var uncommitted: UInt32
     public var unpushed: UInt32
+    public var next: StepItem?
     public var steps: [StepItem]
     public var pushing: Bool
     public var pull: PullItem?
     public var trouble: GithubTrouble?
 
-    public init(uncommitted: UInt32, unpushed: UInt32, steps: [StepItem], pushing: Bool, pull: PullItem?, trouble: GithubTrouble?) {
+    public init(uncommitted: UInt32, unpushed: UInt32, next: StepItem?, steps: [StepItem], pushing: Bool, pull: PullItem?, trouble: GithubTrouble?) {
         self.uncommitted = uncommitted
         self.unpushed = unpushed
+        self.next = next
         self.steps = steps
         self.pushing = pushing
         self.pull = pull
@@ -406,11 +408,11 @@ nonisolated public struct PublishItem: Codable, Hashable, Sendable {
 
 nonisolated public struct StepItem: Codable, Hashable, Sendable {
     public var step: Step
-    public var canTake: Bool
+    public var obstacle: StepObstacle?
 
-    public init(step: Step, canTake: Bool) {
+    public init(step: Step, obstacle: StepObstacle?) {
         self.step = step
-        self.canTake = canTake
+        self.obstacle = obstacle
     }
 }
 
@@ -2697,7 +2699,10 @@ nonisolated public enum ChecksState: Codable, Hashable, Sendable {
 
 nonisolated public enum Step: Codable, Hashable, Sendable {
     case commit
+    case commitAndPush
+    case commitAndCreatePull
     case push
+    case pushAndCreatePull
     case createPull
     case fixChecks
     case resolveConflicts
@@ -2711,8 +2716,14 @@ nonisolated public enum Step: Codable, Hashable, Sendable {
         switch try container.decode(String.self, forKey: .type) {
         case "commit":
             self = .commit
+        case "commitAndPush":
+            self = .commitAndPush
+        case "commitAndCreatePull":
+            self = .commitAndCreatePull
         case "push":
             self = .push
+        case "pushAndCreatePull":
+            self = .pushAndCreatePull
         case "createPull":
             self = .createPull
         case "fixChecks":
@@ -2729,14 +2740,91 @@ nonisolated public enum Step: Codable, Hashable, Sendable {
         switch self {
         case .commit:
             try container.encode("commit", forKey: .type)
+        case .commitAndPush:
+            try container.encode("commitAndPush", forKey: .type)
+        case .commitAndCreatePull:
+            try container.encode("commitAndCreatePull", forKey: .type)
         case .push:
             try container.encode("push", forKey: .type)
+        case .pushAndCreatePull:
+            try container.encode("pushAndCreatePull", forKey: .type)
         case .createPull:
             try container.encode("createPull", forKey: .type)
         case .fixChecks:
             try container.encode("fixChecks", forKey: .type)
         case .resolveConflicts:
             try container.encode("resolveConflicts", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum StepObstacle: Codable, Hashable, Sendable {
+    case noChanges
+    case nowhere
+    case nothingToPush
+    case noCommits
+    case mainBranch
+    case hasPull
+    case unknown
+    case pushing
+    case working
+    case closed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "noChanges":
+            self = .noChanges
+        case "nowhere":
+            self = .nowhere
+        case "nothingToPush":
+            self = .nothingToPush
+        case "noCommits":
+            self = .noCommits
+        case "mainBranch":
+            self = .mainBranch
+        case "hasPull":
+            self = .hasPull
+        case "unknown":
+            self = .unknown
+        case "pushing":
+            self = .pushing
+        case "working":
+            self = .working
+        case "closed":
+            self = .closed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .noChanges:
+            try container.encode("noChanges", forKey: .type)
+        case .nowhere:
+            try container.encode("nowhere", forKey: .type)
+        case .nothingToPush:
+            try container.encode("nothingToPush", forKey: .type)
+        case .noCommits:
+            try container.encode("noCommits", forKey: .type)
+        case .mainBranch:
+            try container.encode("mainBranch", forKey: .type)
+        case .hasPull:
+            try container.encode("hasPull", forKey: .type)
+        case .unknown:
+            try container.encode("unknown", forKey: .type)
+        case .pushing:
+            try container.encode("pushing", forKey: .type)
+        case .working:
+            try container.encode("working", forKey: .type)
+        case .closed:
+            try container.encode("closed", forKey: .type)
         }
     }
 }

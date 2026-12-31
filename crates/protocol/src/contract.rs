@@ -271,7 +271,9 @@ redshift_shape::contract! {
     struct PublishItem {
         uncommitted: u32,
         unpushed: u32,
-        /// Those that make sense now, the next one first.
+        /// What the main button does.
+        next: Option<StepItem>,
+        /// Each step on its own; empty if there is nothing to do.
         steps: Vec<StepItem>,
         pushing: bool,
         pull: Option<PullItem>,
@@ -281,8 +283,8 @@ redshift_shape::contract! {
 
     struct StepItem {
         step: Step,
-        /// It can be taken now, not only once the agent is done.
-        can_take: bool,
+        /// Why it cannot be taken now.
+        obstacle: Option<StepObstacle>,
     }
 
     /// What keeps GitHub from being asked.
@@ -1236,7 +1238,36 @@ redshift_shape::contract! {
 
     /// What the user can do about a branch.
     #[derive(Copy, Eq)]
-    enum Step { Commit, Push, CreatePull, FixChecks, ResolveConflicts }
+    enum Step {
+        Commit,
+        CommitAndPush,
+        CommitAndCreatePull,
+        Push,
+        PushAndCreatePull,
+        /// Pushes what is not pushed yet, but commits nothing.
+        CreatePull,
+        FixChecks,
+        ResolveConflicts,
+    }
+
+    /// Why a step cannot be taken now.
+    #[derive(Copy, Eq)]
+    enum StepObstacle {
+        NoChanges,
+        /// There is no remote.
+        Nowhere,
+        NothingToPush,
+        NoCommits,
+        /// A pull request is not made from this branch.
+        MainBranch,
+        HasPull,
+        /// GitHub did not tell whether there is a pull request.
+        Unknown,
+        Pushing,
+        Working,
+        /// The agent would not hear it.
+        Closed,
+    }
 
     enum TroubleKind { Missing, SignedOut, NoAnswer }
 

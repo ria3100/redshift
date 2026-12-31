@@ -18,6 +18,8 @@ private let sendSide: CGFloat = 28
 private let end = "end"
 /// A top bar narrower than this shows the operation without its name, and the terminal in the menu.
 private let compactBar: CGFloat = 640
+/// A top bar from this on has words on the button for the next step to GitHub.
+private let roomyBar: CGFloat = 760
 /// Without the window's own buttons.
 private let tightBar: CGFloat = 380
 private let titleMinWidth: CGFloat = 48
@@ -348,7 +350,7 @@ struct ChatScreen: View {
             if let session = model.snapshot.session {
                 RunControls(session: session, size: isTight ? .tight : barWidth < compactBar ? .compact : .full) { rust.send($0) }
                 if let publish = session.publish {
-                    PublishControls(publish: publish, session: session.id) { rust.send($0) }
+                    PublishControls(publish: publish, session: session.id, hasRoom: barWidth >= roomyBar) { rust.send($0) }
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
                 if barWidth >= compactBar {

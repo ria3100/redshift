@@ -20,6 +20,27 @@ publish-push-failed = The branch could not be pushed
 publish-push-unclear = The branch “{ $branch }” follows “{ $upstream }” at “{ $remote }”, so it is not clear where to push it. Ask the agent to push it to the right place.
 publish-create = Create Pull Request
 publish-create-help = Ask the agent to commit, push and create a pull request
+publish-commit-push = Commit & Push
+publish-commit-push-help = Ask the agent to commit the changes and push
+publish-commit-create = Commit, Push & Create PR
+publish-push-create = Push & Create PR
+publish-push-create-help = Ask the agent to push the commits and create a pull request
+publish-main-title = Push to the default branch “{ $branch }”?
+publish-main-push =
+    { $count ->
+        [one] { $count } commit goes to “{ $branch }” at “{ $remote }”, without a pull request.
+       *[other] { $count } commits go to “{ $branch }” at “{ $remote }”, without a pull request.
+    }
+publish-main-commit = The agent commits the changes and pushes them to “{ $branch }” at “{ $remote }”, without a pull request.
+publish-no-changes = Nothing to commit
+publish-nowhere = No remote to push to
+publish-nothing-to-push = Nothing to push
+publish-no-commits = No commits for a pull request
+publish-main-branch = Not from the default branch
+publish-has-pull = Already has a pull request
+publish-unknown = GitHub has not answered yet
+publish-working = The agent is working
+publish-unheard = The agent cannot be asked now
 publish-fix = Fix Checks
 publish-fix-help = Ask the agent to fix the checks that failed and commit. You push the fix.
 publish-conflicts = Resolve Conflicts
@@ -37,6 +58,9 @@ publish-has-conflicts = Has conflicts
 publish-ask-commit = Commit the changes of this work, and leave out what does not belong to it. Do not push.
 publish-ask-pull = Commit what is not committed yet, push this branch and create a pull request. Follow the repository’s template and conventions.
 publish-ask-pull-from = Commit what is not committed yet, push this branch and create a pull request. Follow the repository’s template and conventions. The branch began from { $base }.
+publish-ask-push = Commit the changes of this work, and leave out what does not belong to it. Then push the branch “{ $branch }”. Do not create a pull request.
+publish-ask-pull-only = Push this branch and create a pull request. Do not commit anything more. Follow the repository’s template and conventions.
+publish-ask-pull-only-from = Push this branch and create a pull request. Do not commit anything more. Follow the repository’s template and conventions. The branch began from { $base }.
 publish-ask-fix =
     These checks of pull request #{ $number } failed. Find out why, fix it and commit. Do not push; the user does that.
 

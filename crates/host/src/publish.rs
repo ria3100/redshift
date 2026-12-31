@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::checks::{self, Check, Outcome};
 use crate::github::{Output, Trouble, gh, is_github, owner};
-use redshift_protocol::contract::Step;
+use redshift_protocol::contract::{Step, StepObstacle};
 
 const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,\
     statusCheckRollup";
@@ -203,30 +203,63 @@ impl Publish {
         self.trouble.is_some() || self.pull.as_ref().is_some_and(Pull::is_open)
     }
 
-    /// What the user can do about the branch, the next step first.
-    pub(crate) fn steps(&self) -> Vec<Step> {
-        let Some(local) = &self.local else {
+    /// What the main button does: as much of the way to a pull request as can be gone at once.
+    pub(crate) fn next_step(&self) -> Option<Step> {
+        let local = self.local.as_ref()?;
+        let open = self.pull.as_ref().filter(|pull| pull.is_open());
+        let creates = self.can_create_pull();
+        Some(if local.uncommitted > 0 {
+            let goes_somewhere = matches!(local.destination, Destination::To { .. });
+            match (local.behind > 0, creates) {
+                (false, true) => Step::CommitAndCreatePull,
+                (false, false) if goes_somewhere => Step::CommitAndPush,
+                _ => Step::Commit,
+            }
+        } else if self.can_push() {
+            if creates {
+                Step::PushAndCreatePull
+            } else {
+                Step::Push
+            }
+        } else if open.is_some_and(|pull| pull.conflicts) {
+            Step::ResolveConflicts
+        } else if open.is_some_and(|pull| pull.checks == Some(Outcome::Failed)) {
+            Step::FixChecks
+        } else if creates {
+            Step::CreatePull
+        } else {
+            return None;
+        })
+    }
+
+    /// Each step on its own, and what about the branch keeps it from being taken. None if there is
+    /// nothing to do.
+    pub(crate) fn steps(&self) -> Vec<(Step, Option<StepObstacle>)> {
+        let Some(local) = self.local.as_ref().filter(|_| self.next_step().is_some()) else {
             return Vec::new();
         };
+        let commit = (local.uncommitted == 0).then_some(StepObstacle::NoChanges);
+        let push = match local.destination {
+            Destination::Nowhere => Some(StepObstacle::Nowhere),
+            _ => (local.unpushed == 0).then_some(StepObstacle::NothingToPush),
+        };
         let open = self.pull.as_ref().filter(|pull| pull.is_open());
-        let has_conflicts = open.is_some_and(|pull| pull.conflicts);
-        let has_failed = open.is_some_and(|pull| pull.checks == Some(Outcome::Failed));
-        let creates = self.can_create_pull();
-        let pushes = self.can_push();
-        // What was committed may be what solves it.
-        let pushes_first = pushes && (has_conflicts || has_failed);
+        let conflicts = open.is_some_and(|pull| pull.conflicts);
+        let failed = open.is_some_and(|pull| pull.checks == Some(Outcome::Failed));
         let steps = [
-            (Step::Push, pushes_first),
-            (Step::Commit, local.uncommitted > 0),
-            // Creating a pull request pushes too.
-            (Step::Push, pushes && !pushes_first && !creates),
-            (Step::ResolveConflicts, has_conflicts),
-            (Step::FixChecks, has_failed),
-            (Step::CreatePull, creates),
-            (Step::Push, pushes && creates),
+            (Step::Commit, commit),
+            (Step::Push, push),
+            (Step::CreatePull, self.obstacle_to_pull(local, false)),
         ];
-        let steps = steps.into_iter().filter(|(_, makes_sense)| *makes_sense);
-        steps.map(|(step, _)| step).collect()
+        let solves = [
+            (Step::ResolveConflicts, conflicts),
+            (Step::FixChecks, failed),
+        ];
+        let solves = solves.into_iter().filter(|(_, makes_sense)| *makes_sense);
+        steps
+            .into_iter()
+            .chain(solves.map(|(step, _)| (step, None)))
+            .collect()
     }
 
     /// The pull request in the terms of Git.
@@ -250,19 +283,32 @@ impl Publish {
         Some(Watch::new(pull.number, place, &local.branch, &pull.head))
     }
 
+    /// With what is not committed yet.
     pub(crate) fn can_create_pull(&self) -> bool {
-        let Some(local) = &self.local else {
-            return false;
-        };
+        self.local
+            .as_ref()
+            .is_some_and(|local| self.obstacle_to_pull(local, true).is_none())
+    }
+
+    fn obstacle_to_pull(&self, local: &Publication, commits: bool) -> Option<StepObstacle> {
         let work = match &self.pull {
             None => local.ahead,
-            Some(pull) if pull.is_open() => return false,
+            Some(pull) if pull.is_open() => return Some(StepObstacle::HasPull),
             // There may be an open one by now.
-            Some(_) if self.trouble.is_some() => return false,
+            Some(_) if self.trouble.is_some() => return Some(StepObstacle::Unknown),
             // What was merged or closed is no reason for another one.
             Some(_) => local.unpushed,
         };
-        self.answer == Answer::Heard && !local.is_main && (work > 0 || local.uncommitted > 0)
+        if local.is_main {
+            Some(StepObstacle::MainBranch)
+        } else if local.destination == Destination::Nowhere {
+            Some(StepObstacle::Nowhere)
+        } else if self.answer != Answer::Heard {
+            Some(StepObstacle::Unknown)
+        } else {
+            let has_work = work > 0 || (commits && local.uncommitted > 0);
+            (!has_work).then_some(StepObstacle::NoCommits)
+        }
     }
 }
 
@@ -532,44 +578,99 @@ pub(crate) mod tests {
         assert!(!publish.can_create_pull(), "it is open");
         publish.pull.as_mut().unwrap().state = PullState::Merged;
         assert!(!publish.can_create_pull(), "nothing new since");
-        assert_eq!(publish.steps(), [], "merged");
+        assert_eq!((publish.next_step(), publish.steps()), (None, Vec::new()));
         publish.pull.as_mut().unwrap().state = PullState::Open;
-        assert_eq!(publish.steps(), [Step::ResolveConflicts]);
+        assert_eq!(publish.next_step(), Some(Step::ResolveConflicts));
     }
 
-    #[test]
-    fn the_next_step_comes_first() {
-        const FAILED: &str = r#"{"context":"deploy","state":"FAILURE"}"#;
-        let steps = |uncommitted, unpushed, pull: Option<Pull>| {
-            let local = Publication {
+    const FAILED: &str = r#"{"context":"deploy","state":"FAILURE"}"#;
+
+    /// On branch "work" with one commit, and GitHub has answered.
+    fn on_the_way(uncommitted: usize, unpushed: usize, pull: Option<Pull>) -> Publish {
+        Publish {
+            local: Some(Publication {
                 destination: to("work"),
                 ahead: 1,
                 uncommitted,
                 unpushed,
                 ..Publication::default()
-            };
-            let publish = Publish {
-                local: Some(local),
-                answer: Answer::Heard,
-                pull,
-                ..Publish::default()
-            };
-            publish.steps()
-        };
-        assert_eq!(steps(0, 0, None), [Step::CreatePull]);
-        let all = [Step::Commit, Step::CreatePull, Step::Push];
-        assert_eq!(steps(1, 1, None), all, "creating one pushes too");
-        let sound = || Pull {
+            }),
+            answer: Answer::Heard,
+            pull,
+            ..Publish::default()
+        }
+    }
+
+    fn sound() -> Pull {
+        Pull {
             conflicts: false,
             ..pull("")
+        }
+    }
+
+    #[test]
+    fn the_main_button_goes_as_far_as_it_can() {
+        let next =
+            |uncommitted, unpushed, pull| on_the_way(uncommitted, unpushed, pull).next_step();
+        assert_eq!(next(1, 0, None), Some(Step::CommitAndCreatePull));
+        assert_eq!(next(1, 1, None), Some(Step::CommitAndCreatePull));
+        assert_eq!(next(0, 1, None), Some(Step::PushAndCreatePull));
+        assert_eq!(next(0, 0, None), Some(Step::CreatePull));
+        assert_eq!(next(1, 1, Some(sound())), Some(Step::CommitAndPush));
+        assert_eq!(next(0, 1, Some(sound())), Some(Step::Push));
+        assert_eq!(next(0, 0, Some(sound())), None);
+        // What was committed may be what solves it.
+        assert_eq!(next(1, 1, Some(pull(FAILED))), Some(Step::CommitAndPush));
+        assert_eq!(next(0, 1, Some(pull(FAILED))), Some(Step::Push));
+        assert_eq!(next(0, 0, Some(pull(FAILED))), Some(Step::ResolveConflicts));
+
+        let with = |uncommitted, change: &dyn Fn(&mut Publication)| {
+            let mut publish = on_the_way(uncommitted, 1, None);
+            change(publish.local.as_mut().unwrap());
+            publish.next_step()
         };
-        assert_eq!(steps(0, 0, Some(sound())), []);
-        assert_eq!(steps(1, 1, Some(sound())), [Step::Commit, Step::Push]);
-        let (resolve, fix) = (Step::ResolveConflicts, Step::FixChecks);
-        assert_eq!(steps(0, 0, Some(pull(FAILED))), [resolve, fix]);
-        let resolve = Step::ResolveConflicts;
-        let fixed = [Step::Push, Step::Commit, resolve, Step::FixChecks];
-        assert_eq!(steps(1, 1, Some(pull(FAILED))), fixed, "it may be solved");
+        let main = |local: &mut Publication| local.is_main = true;
+        assert_eq!(with(1, &main), Some(Step::CommitAndPush));
+        assert_eq!(with(0, &main), Some(Step::Push));
+        let behind = |local: &mut Publication| local.behind = 1;
+        assert_eq!(with(1, &behind), Some(Step::Commit), "a push would fail");
+        let nowhere = |local: &mut Publication| {
+            (local.destination, local.unpushed) = (Destination::Nowhere, 0);
+        };
+        assert_eq!(with(1, &nowhere), Some(Step::Commit));
+        assert_eq!(with(0, &nowhere), None);
+        let mut unheard = on_the_way(1, 1, None);
+        unheard.answer = Answer::Unknown;
+        assert_eq!(unheard.next_step(), Some(Step::CommitAndPush));
+    }
+
+    #[test]
+    fn each_step_tells_what_is_in_its_way() {
+        use StepObstacle::{
+            HasPull, MainBranch, NoChanges, NoCommits, NothingToPush, Nowhere, Unknown,
+        };
+        let steps = |publish: &Publish| {
+            let steps = publish.steps();
+            let all: Vec<Step> = steps.iter().map(|(step, _)| *step).collect();
+            assert_eq!(all[..3], [Step::Commit, Step::Push, Step::CreatePull]);
+            [steps[0].1, steps[1].1, steps[2].1]
+        };
+        let mut publish = on_the_way(1, 1, None);
+        assert_eq!(steps(&publish), [None, None, None]);
+        publish.answer = Answer::Unknown;
+        assert_eq!(steps(&publish), [None, None, Some(Unknown)]);
+        publish.local.as_mut().unwrap().is_main = true;
+        assert_eq!(steps(&publish), [None, None, Some(MainBranch)]);
+        publish = on_the_way(1, 0, None);
+        publish.local.as_mut().unwrap().ahead = 0;
+        let new = [None, Some(NothingToPush), Some(NoCommits)];
+        assert_eq!(steps(&publish), new, "it commits nothing by itself");
+        publish.local.as_mut().unwrap().destination = Destination::Nowhere;
+        assert_eq!(steps(&publish), [None, Some(Nowhere), Some(Nowhere)]);
+        let publish = on_the_way(0, 1, Some(pull(FAILED)));
+        assert_eq!(steps(&publish), [Some(NoChanges), None, Some(HasPull)]);
+        let solves = [(Step::ResolveConflicts, None), (Step::FixChecks, None)];
+        assert_eq!(publish.steps()[3..], solves);
     }
 
     #[test]

@@ -56,9 +56,8 @@ use redshift_protocol::contract::{
     PublishItem, PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem,
     RedoState, RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace,
     SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage,
-    SidebarPlace, SidebarSnapshot, StateMeaning, Step, StepItem, TokenCounts, TroubleKind,
-    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
-    WorktreeNote,
+    SidebarPlace, SidebarSnapshot, StateMeaning, StepItem, TokenCounts, TroubleKind, Unfinished,
+    WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -899,16 +898,17 @@ fn watch_state(
     (mark, state)
 }
 
-/// `steps` are those there are, and whether each can be taken now.
-pub(crate) fn publish_item(publish: &Publish, steps: Vec<(Step, bool)>) -> Option<PublishItem> {
+pub(crate) fn publish_item(
+    publish: &Publish,
+    next: Option<StepItem>,
+    steps: Vec<StepItem>,
+) -> Option<PublishItem> {
     let local = publish.local.as_ref()?;
     Some(PublishItem {
         uncommitted: count(local.uncommitted),
         unpushed: count(local.unpushed),
-        steps: steps
-            .into_iter()
-            .map(|(step, can_take)| StepItem { step, can_take })
-            .collect(),
+        next,
+        steps,
         trouble: publish.trouble().map(trouble_item),
         pushing: publish.pushing,
         pull: publish.pull.as_ref().map(pull_item),

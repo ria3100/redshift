@@ -56,6 +56,8 @@ pub struct Publication {
     pub ahead: usize,
     /// Commits that are not known to be where a push goes.
     pub unpushed: usize,
+    /// Commits that are known to be where a push goes, but not here.
+    pub behind: usize,
     pub destination: Destination,
     /// Work usually starts from this branch.
     pub is_main: bool,
@@ -468,10 +470,23 @@ impl Repository {
             uncommitted: self.uncommitted()?,
             ahead,
             unpushed,
+            behind: self.behind(&destination)?,
             destination,
             is_main: self.main_name().as_ref() == Some(&branch),
             branch,
         })
+    }
+
+    fn behind(&self, destination: &Destination) -> io::Result<usize> {
+        let Destination::To { remote, branch } = destination else {
+            return Ok(0);
+        };
+        let tracked = format!("refs/remotes/{remote}/{branch}");
+        // An address has no branches here.
+        if self.commit(&tracked).is_err() {
+            return Ok(0);
+        }
+        self.count(&[&tracked, "--not", "HEAD"])
     }
 
     /// What is known to be where a push goes.
@@ -1162,6 +1177,12 @@ pub(crate) mod tests {
         let pushed = there.run(&["rev-parse", "origin/work", "HEAD"]).unwrap();
         let (remote, local) = pushed.split_once('\n').unwrap();
         assert_eq!(remote, local);
+        assert_eq!(state().behind, 0);
+        there.runs(&[
+            &["reset", "-q", "--hard", "HEAD~"],
+            &["commit", "-q", "--allow-empty", "-m", "other"],
+        ]);
+        assert_eq!((state().unpushed, state().behind), (1, 1));
 
         there
             .run(&["switch", "-q", "-c", "next", "origin/main"])
