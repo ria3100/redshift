@@ -306,16 +306,13 @@ fn left_of(saved: &LaunchedGroup) -> Pack {
     Pack::found(has_group.then_some(saved.group), members)
 }
 
-/// Ends the operations that are left and returns those that may still run.
-fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
-    let left = (groups.iter()).filter(|group| group_verdict(group) == Verdict::Left);
-    let (told, mut packs): (Vec<i32>, Vec<Pack>) =
-        left.map(|group| (group.group, left_of(group))).unzip();
+/// Ends all of them: they are asked to, and killed if they do not. Not for the main thread.
+pub(crate) fn end_packs(packs: &mut [Pack]) {
     let mut stop = Stop::default();
     let began = Instant::now();
     loop {
         let mut runs = false;
-        for pack in &mut packs {
+        for pack in &mut *packs {
             runs |= pack.gather();
         }
         match stop.next(began.elapsed(), runs) {
@@ -325,6 +322,15 @@ fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
             Step::Ended | Step::GiveUp => break,
         }
     }
+}
+
+/// Ends the operations that are left and returns those that may still run.
+fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
+    let left = (groups.iter()).filter(|group| group_verdict(group) == Verdict::Left);
+    let (told, mut packs): (Vec<i32>, Vec<Pack>) =
+        left.map(|group| (group.group, left_of(group))).unzip();
+    let began = Instant::now();
+    end_packs(&mut packs);
     let rest = (GRACE + LAST_WAIT).saturating_sub(began.elapsed());
     let was_told = |group: &LaunchedGroup| told.contains(&group.group);
     wait_for(&mut groups, was_told, group_verdict, rest.min(ENDING));

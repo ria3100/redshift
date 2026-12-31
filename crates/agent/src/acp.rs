@@ -40,8 +40,6 @@ const INTERNAL_ERROR: i64 = -32603;
 
 /// For each step until a conversation is open. The agent starts its MCP servers in one of them.
 const STEP_LIMIT: Duration = Duration::from_secs(60);
-/// For a turn to end after it was stopped.
-const STOP_LIMIT: Duration = Duration::from_secs(10);
 
 const MODEL: &str = "model";
 const EFFORT: &str = "thought_level";
@@ -175,7 +173,7 @@ pub(crate) struct Acp {
     /// The value each setting was last asked to have.
     wanted: HashMap<&'static str, String>,
     /// The turn was told to stop.
-    stopping: Option<u64>,
+    stopping: bool,
     /// The agent has begun to answer.
     begun: bool,
     /// The message whose text arrives.
@@ -237,7 +235,7 @@ impl Acp {
             held: Vec::new(),
             settings: HashMap::new(),
             wanted: HashMap::new(),
-            stopping: None,
+            stopping: false,
             begun: false,
             speaking: None,
             last: None,
@@ -504,7 +502,7 @@ impl Acp {
     fn end_turn(&mut self, how: TurnEnd, output: &mut Output) {
         self.end_text(output);
         self.cancel_requests(output);
-        self.stopping = None;
+        self.stopping = false;
         self.begun = false;
         self.failure = None;
         let last = self.last.take();
@@ -681,7 +679,7 @@ impl Acp {
             option["optionId"].as_str().map(str::to_owned)
         };
         let (allow, deny) = (option("allow_once"), option("reject_once"));
-        if self.stopping.is_some() {
+        if self.stopping {
             output.send.push(chosen(request, None));
             return;
         }
@@ -751,7 +749,7 @@ impl Acp {
 
     fn asks_user(&mut self, request: &Value, params: &Value, output: &mut Output) {
         let (fields, questions) = form(&params["requestedSchema"]);
-        if questions.is_empty() || self.stopping.is_some() {
+        if questions.is_empty() || self.stopping {
             let action = if questions.is_empty() {
                 "decline"
             } else {
@@ -839,7 +837,7 @@ impl Connection for Acp {
         let text = (!text.is_empty()).then(|| block(text));
         let material = material.map(block).into_iter();
         let content: Value = material.chain(images).chain(text).collect();
-        self.stopping = None;
+        self.stopping = false;
         if self.stage == Stage::Open {
             self.say(&content, &mut output);
         } else {
@@ -873,8 +871,7 @@ impl Connection for Acp {
         let params = json!({ "sessionId": self.session });
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params });
         output.send.push(cancel.to_string());
-        self.requests += 1;
-        self.stopping = Some(self.requests);
+        self.stopping = true;
         output
     }
 
@@ -935,8 +932,7 @@ impl Connection for Acp {
 
     fn awaits(&self) -> Option<(u64, Duration)> {
         let step = self.sent.iter().find(|(_, sent)| **sent != Sent::Prompt);
-        let step = step.map(|(id, _)| (*id, STEP_LIMIT));
-        step.or(self.stopping.map(|id| (id, STOP_LIMIT)))
+        step.map(|(id, _)| (*id, STEP_LIMIT))
     }
 
     fn give_up(&mut self, id: u64) -> Output {

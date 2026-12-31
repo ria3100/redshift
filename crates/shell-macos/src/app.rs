@@ -374,7 +374,14 @@ define_class!(
 
         #[unsafe(method(stopSession:))]
         fn stop_session(&self, _sender: Option<&AnyObject>) {
-            on_selected(|session| Action::Stop { session });
+            let forces = selected().is_some_and(|selected| selected.can_force_stop);
+            on_selected(|session| {
+                if forces {
+                    Action::ForceStop { session }
+                } else {
+                    Action::Stop { session }
+                }
+            });
         }
 
         #[unsafe(method(resumeQueue:))]
@@ -607,6 +614,14 @@ define_class!(
     }
 );
 
+fn stop_title(selected: &Selected) -> String {
+    if selected.can_force_stop {
+        tr!("chat-force-stop")
+    } else {
+        tr!("menu-stop")
+    }
+}
+
 /// Whether the item can be chosen; also gives it the title and the mark that it has now.
 fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     let action = item.action();
@@ -631,7 +646,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     let none = Selected::default();
     let selected = menus.selected.as_ref().unwrap_or(&none);
     if action == Some(sel!(stopSession:)) {
-        selected.is_working
+        item.setTitle(&NSString::from_str(&stop_title(selected)));
+        selected.is_working && (!selected.is_stopping || selected.can_force_stop)
     } else if action == Some(sel!(resumeQueue:)) {
         selected.has_queue_on_hold
     } else if action == Some(sel!(resumeAfterLimit:)) {

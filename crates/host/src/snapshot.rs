@@ -120,7 +120,7 @@ pub(crate) fn sidebar(
         SessionItem {
             id: session.id.clone(),
             title: session.name().to_owned(),
-            status: status(session.status(activity)),
+            status: status_of(session, live, activity),
             can_archive: session.can_be_archived(activity),
             can_snooze: session.can_be_snoozed(activity),
             waiting_for: live
@@ -408,6 +408,10 @@ pub(crate) fn chat(
             && live.is_some_and(Live::prepares)
         {
             SessionProgress::Preparing
+        } else if live.is_some_and(Live::can_force_stop) {
+            SessionProgress::StopIsLate
+        } else if live.is_some_and(Live::is_stopping) {
+            SessionProgress::Stopping
         } else if live.is_some_and(|live| live.working_since.is_none() && live.workers() > 0) {
             SessionProgress::Workers
         } else if live.is_some_and(|live| live.waits_for_subagents() && !live.errands.is_running())
@@ -1469,6 +1473,14 @@ pub(crate) fn queue_state(state: queue::QueueState) -> QueueState {
         queue::QueueState::AtLimit => QueueState::AtLimit,
         queue::QueueState::AfterReset => QueueState::AfterReset,
         queue::QueueState::Lost => QueueState::Lost,
+    }
+}
+
+fn status_of(session: &Session, live: Option<&Live>, activity: Activity) -> SessionStatus {
+    let is_stopping = live.is_some_and(Live::is_stopping);
+    match status(session.status(activity)) {
+        SessionStatus::Working if is_stopping => SessionStatus::Stopping,
+        status => status,
     }
 }
 

@@ -1014,6 +1014,7 @@ extension WorkingRow {
         case .preparing: L10n.chatPreparing(time: time)
         case .rewinding: L10n.rewindRuns
         case .removing: L10n.removalRuns
+        case .stopping, .stopIsLate: L10n.chatStopping
         case .workers: L10n.delegationWaits(time: time)
         case .subagents: L10n.chatSubagents(time: time)
         }
@@ -1269,6 +1270,11 @@ private struct Composer: View {
         }
         PutAwayNote(session: session) { rust.send($0) }
         if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }
+        if snapshot.progress == .stopIsLate {
+            NoteLine(symbol: "exclamationmark.octagon", text: L10n.chatStopLate) {
+                Button(L10n.chatForceStop) { rust.send(.forceStop(session: session.id)) }
+            }
+        }
         if snapshot.asksToGoOn {
             NoteLine(symbol: "person.2", text: L10n.delegationAsks) {
                 Button(L10n.delegationEnd) { rust.send(.stop(session: session.id)) }
@@ -1424,19 +1430,21 @@ private struct Composer: View {
     private var sendButton: some View {
         let redoes = model.snapshot.redo != nil
         let stops = model.snapshot.workingSince != nil && isBlank && !redoes && model.snapshot.progress != .removing
-        let label = stops ? L10n.chatStop : redoes ? L10n.rewindSend : L10n.chatSend
+        let forces = stops && model.snapshot.progress == .stopIsLate
+        let isStopping = stops && model.snapshot.progress == .stopping
+        let label = forces ? L10n.chatForceStop : isStopping ? L10n.chatStopping : stops ? L10n.chatStop : redoes ? L10n.rewindSend : L10n.chatSend
         return Button {
-            if stops { rust.send(.stop(session: session.id)) } else { send() }
+            if forces { rust.send(.forceStop(session: session.id)) } else if stops { rust.send(.stop(session: session.id)) } else { send() }
         } label: {
-            Image(systemName: stops ? "stop.fill" : "arrow.up")
+            Image(systemName: forces ? "xmark" : stops ? "stop.fill" : "arrow.up")
                 .font(TextRole.body.font(.semibold))
                 .foregroundStyle(ColorRole.page)
                 .frame(width: sendSide, height: sendSide)
                 .background(ColorRole.text, in: RoundedRectangle.rounded(Radius.row))
         }
         .buttonStyle(.bare(radius: Radius.row, ring: .around))
-        .disabled(!Connection.shared.isOpen || !stops && !canSend)
-        .opacity(!Connection.shared.isOpen || !stops && !canSend ? Sizing.disabledOpacity : 1)
+        .disabled(!Connection.shared.isOpen || isStopping || !stops && !canSend)
+        .opacity(!Connection.shared.isOpen || isStopping || !stops && !canSend ? Sizing.disabledOpacity : 1)
         .help(stops ? label + " (⌘.)" : label)
         .accessibilityLabel(label)
     }

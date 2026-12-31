@@ -33,6 +33,15 @@ pub(crate) struct Prompt {
     pub(crate) images: Vec<Image>,
 }
 
+/// Where an agent runs.
+pub(crate) struct Site {
+    pub(crate) session: String,
+    pub(crate) folder: PathBuf,
+    pub(crate) log: PathBuf,
+    /// Ends what has to be gone before it begins.
+    pub(crate) after: Option<JoinHandle<()>>,
+}
+
 pub(crate) enum Heard {
     Events(Vec<Event>),
     /// The agent is gone; why, as far as is known.
@@ -118,11 +127,15 @@ impl Running {
         agent: &dyn Agent,
         serial: u64,
         launch: Launch,
-        session: String,
-        folder: PathBuf,
-        log: PathBuf,
+        site: Site,
         report: impl Fn(Report) + Clone + Send + 'static,
     ) -> std::io::Result<(Self, Vec<Event>)> {
+        let Site {
+            session,
+            folder,
+            log,
+            after,
+        } = site;
         let host = host(&folder)?;
         let Start {
             arguments,
@@ -140,6 +153,7 @@ impl Running {
             arguments,
             folder,
             log,
+            after,
             door,
             guard: gate.as_ref().map(gate::Attended::guard),
         };
@@ -250,6 +264,11 @@ impl Running {
     /// Stops it. The thread ends when it is gone.
     pub(crate) fn end(self) -> Option<JoinHandle<()>> {
         self.process.end()
+    }
+
+    /// Stops it and all that it started, whether they listen or not. The thread ends with them.
+    pub(crate) fn force_end(self) -> Option<JoinHandle<()>> {
+        self.process.force_end()
     }
 
     fn pass(&mut self, output: Output) -> Vec<Event> {

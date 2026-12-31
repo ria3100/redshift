@@ -52,6 +52,8 @@ impl State {
             session: id.to_owned(),
             project: session.project.clone(),
             is_working: activity != Activity::Idle,
+            is_stopping: live.is_some_and(super::Live::is_stopping),
+            can_force_stop: live.is_some_and(super::Live::can_force_stop),
             has_queue_on_hold: matches!(
                 session.queue_state(now()),
                 QueueState::OnHold | QueueState::AtLimit

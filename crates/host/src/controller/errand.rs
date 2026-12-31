@@ -37,7 +37,7 @@ use super::screen::{Screen, ScreenId, Visit};
 use super::{
     Exchange, Live, Prompt, Running, State, go_on_soon, now, refresh_soon, report_error, with,
 };
-use crate::agent::{Heard, explain};
+use crate::agent::{Heard, Site, explain};
 use crate::bots::{self, Home, Problem, Read};
 use crate::changes;
 use crate::contract::Action;
@@ -641,9 +641,12 @@ impl State {
             agent,
             serial,
             launch,
-            session.to_owned(),
-            folder,
-            log,
+            Site {
+                session: session.to_owned(),
+                folder,
+                log,
+                after: None,
+            },
             move |report| {
                 with(|state| state.errand_reported(&owner, &errand, serial, report));
                 refresh_soon();

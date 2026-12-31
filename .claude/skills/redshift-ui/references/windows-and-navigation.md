@@ -246,6 +246,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   No key acts and nothing is offered while an input method is composing.
 - **Attachments**: the paperclip, "Attach Files…" in the Session menu, paste, or a drop anywhere on the chat, which gets
   an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.
+- **Stop**: once it is pressed, the working row and the sidebar's dot say "Stopping", and the button and ⌘. are off. If the
+  agent does not answer within 10 s, a line over the composer says what a forced stop cuts off and has "Force Stop"; the
+  button, the menu item and ⌘. mean that too then. Nothing asks again.
 - **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
   is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
   scrolls after four. On hold, it says so and has a Resume button, also in the Session menu. While a usage limit is not over,

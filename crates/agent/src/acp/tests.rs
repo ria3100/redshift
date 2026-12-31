@@ -423,9 +423,7 @@ fn a_step_without_an_answer_is_given_up() {
     say(&mut acp, "hi");
     assert_eq!(acp.awaits(), None, "a turn takes as long as it takes");
     assert_eq!(sent(&acp.interrupt())[0]["method"], "session/cancel");
-    let (stop, limit) = acp.awaits().unwrap();
-    assert_eq!(limit, STOP_LIMIT);
-    assert_eq!(acp.give_up(stop).events, [Event::Broken(Trouble::NoAnswer)]);
+    assert_eq!(acp.awaits(), None, "the user decides about that");
 }
 
 #[test]

@@ -1155,7 +1155,7 @@ contract! {
 
     enum BotTint { Green, Orange, Yellow, Blue, Purple }
 
-    enum SessionStatus { NeedsApproval, Working, Halfway, Failed, CutOff, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
+    enum SessionStatus { NeedsApproval, Working, Stopping, Halfway, Failed, CutOff, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
 
     enum OperationMarkState { Runs, Failed, Removing }
 
@@ -1342,6 +1342,10 @@ contract! {
         Preparing,
         Rewinding,
         Removing,
+        /// The user stopped the agent, and its turn has not ended.
+        Stopping,
+        /// As that, but it does not answer, so the user can end it by force.
+        StopIsLate,
         /// Only workers work; the agent hears of them when they are done.
         Workers,
         /// Only subagents of the agent work; it goes on when they are done.
@@ -1449,6 +1453,8 @@ contract! {
         RemoveQueued { session: String, id: String },
         ResumeQueue { session: String },
         Stop { session: String },
+        /// Ends an agent that does not answer that.
+        ForceStop { session: String },
         /// Prepares to start over from the message of a row.
         BeginRedo { session: String, row: u32 },
         SetRedoFiles { session: String, on: bool },

@@ -31,6 +31,7 @@ pub(crate) mod rewind;
 pub(crate) mod schedule;
 pub mod screen;
 mod show;
+mod stop;
 #[cfg(test)]
 mod testing;
 pub mod to_screen;
@@ -40,6 +41,7 @@ pub(crate) mod watch;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -88,7 +90,7 @@ pub use self::show::{add_screen, close_screen, lost, open_screen, part_screen, s
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;
-use crate::agent::{Heard, Prompt, Running, explain};
+use crate::agent::{Heard, Prompt, Running, Site, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
@@ -138,6 +140,9 @@ pub(crate) struct Live {
     met_limit: bool,
     /// The user had the agent do something for it although the usage limit may not be over.
     asked_at_limit: bool,
+    stopping: Option<stop::Stopping>,
+    /// Ends the agent before this one, which was stopped by force.
+    ending: Option<JoinHandle<()>>,
     /// Goes on before the agent hears the first message of a turn.
     preparing: Option<Preparing>,
     /// A worker goes on once that is done, rather than the agent.
@@ -874,6 +879,7 @@ impl State {
             | Action::SaveMemory { .. }
             | Action::CloseMemory { .. }) => self.perform_bot(at, action),
             Action::Stop { session } => self.stop(&session),
+            Action::ForceStop { session } => self.force_stop(&session),
             action @ (Action::OpenWork { .. }
             | Action::ShowEarlier { .. }
             | Action::ShowResult { .. }
@@ -1862,6 +1868,7 @@ impl State {
         if live.preparing.is_some() {
             live.waiting.push(message);
         } else if live.working_since.is_some() {
+            live.keep_said(&message);
             self.say(session, true, &[message]);
         } else {
             live.working_since = Some(now());
@@ -2116,9 +2123,12 @@ impl State {
             agent,
             serial,
             launch,
-            session.to_owned(),
-            folder,
-            self.store.log_file(Whose::Session(session))?,
+            Site {
+                session: session.to_owned(),
+                folder,
+                log: self.store.log_file(Whose::Session(session))?,
+                after: live.ending.take(),
+            },
             move |report| reported(&owner, serial, report),
         )?;
         running.set_edits(edits(&live.request));
@@ -2193,46 +2203,6 @@ impl State {
         });
     }
 
-    fn stop(&mut self, session: &str) {
-        let Some(live) = self.lives.get_mut(session) else {
-            return;
-        };
-        if live.activity() == Activity::Idle {
-            return;
-        }
-        if live.preparing.take().is_some() {
-            let waiting = std::mem::take(&mut live.waiting);
-            live.keep_unheard(waiting);
-            if live.exchange.onward() != Onward::Nothing {
-                self.tell_agent(session, None, Running::interrupt);
-            }
-            self.end_errands(session, ErrandState::Stopped);
-            self.end_turn(session, Some(Notice::Interrupted), None);
-            return;
-        }
-        live.exchange.settle();
-        let goes_on = live.goes_on_since().is_some();
-        live.take_up();
-        // An idle agent would take the stop for one of its next turn.
-        let is_working = live.own_activity() != Activity::Idle;
-        if live.leaves_errand()
-            && let Some(entry) = self.workspace.session_mut(session)
-        {
-            entry.queue.hold();
-        }
-        self.end_errands(session, ErrandState::Stopped);
-        if is_working {
-            self.tell_agent(session, None, Running::interrupt);
-            if goes_on {
-                // No turn runs whose end would tell.
-                self.end_turn(session, Some(Notice::Interrupted), None);
-            }
-        } else {
-            // It may have waited for the user to let it go on.
-            self.settle_request(session);
-        }
-    }
-
     fn reported(&mut self, session: &str, serial: u64, report: Report) {
         let Some(live) = self.lives.get_mut(session) else {
             return;
@@ -2251,6 +2221,8 @@ impl State {
                     self.happened(session, event);
                 }
             }
+            // That is how it answered the stop.
+            Heard::Gone(_) if live.is_stopping() => self.stop_ended(session),
             Heard::Gone(reason) => self.lose_agent(session, Notice::failed(reason)),
             Heard::Unstarted(text) => self.lose_agent(session, Notice::Unprepared { text }),
         }
@@ -2455,6 +2427,7 @@ impl State {
         if onward != Onward::Subagents {
             live.exchange.settle();
         }
+        live.stopping = None;
         live.waiting.clear();
         live.resumes_worker = false;
         live.asked = None;

@@ -640,6 +640,9 @@ pub struct Selected {
     pub session: String,
     pub project: String,
     pub is_working: bool,
+    /// The user stopped it, and it has not ended.
+    pub is_stopping: bool,
+    pub can_force_stop: bool,
     pub has_queue_on_hold: bool,
     /// It goes on by itself after the usage limit, unless the user says that it is not to.
     pub is_booked: bool,
@@ -701,7 +704,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "abf265612f33a53deaeca930d43c68487123c56cefb0ab240967b9fc6f9a5835",
+        "8fca3b66b5afa770145d3d013bbf7a30af0c55d32217f9d5529d6b239f4e620a",
     );
 
     /// The declarations in this file, without comments and layout.

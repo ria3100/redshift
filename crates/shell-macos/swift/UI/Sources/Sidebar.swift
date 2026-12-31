@@ -595,7 +595,7 @@ private struct SessionRow: View {
         if session.operation?.state == .failed { return true }
         return switch session.status {
         case .needsApproval, .halfway, .failed, .cutOff, .stuck, .awaitsPush, .rewound, .done, .returned, .pullEnded, .asksToResume: true
-        case .working, .snoozed, .booked, .idle: false
+        case .working, .stopping, .snoozed, .booked, .idle: false
         }
     }
 
@@ -694,6 +694,10 @@ private struct StatusMark: View {
                 BlinkingDot()
                     .help(L10n.sidebarStatusWorking)
                     .accessibilityLabel(L10n.sidebarStatusWorking)
+            case .stopping:
+                BlinkingDot()
+                    .help(L10n.chatStopping)
+                    .accessibilityLabel(L10n.chatStopping)
             case .halfway:
                 symbol("exclamationmark.triangle.fill", ColorRole.warning, L10n.rewindStatusUnfinished)
             case .failed:

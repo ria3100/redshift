@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use redshift_agent::Program;
-use redshift_os::group::{Signal, tell_child};
+use redshift_os::group::{Member, Pack, Signal, tell_child};
 use redshift_os::local::UnixStream;
 use redshift_os::on_main;
 use redshift_os::shell::{INSTALLED, own_programs};
@@ -49,6 +49,8 @@ pub(crate) struct Spawn {
     pub(crate) arguments: Vec<String>,
     pub(crate) folder: PathBuf,
     pub(crate) log: PathBuf,
+    /// Ends what has to be gone before it begins.
+    pub(crate) after: Option<JoinHandle<()>>,
     /// Where the agent finds the app's tools, if it does not over its connection.
     pub(crate) door: Option<Door>,
     /// Hears which process may ask about edits.
@@ -99,6 +101,21 @@ impl Process {
     /// Stops the process. The thread ends when it is gone.
     pub(crate) fn end(mut self) -> Option<JoinHandle<()>> {
         self.thread.take()
+    }
+
+    /// Stops the process and all that it started, and kills those that do not listen. The thread ends
+    /// when none is left. `None` if it did not run yet; then it ends as it begins.
+    pub(crate) fn force_end(self) -> Option<JoinHandle<()>> {
+        let pid = lock(&self.shared).child.as_ref().map(Child::id)?;
+        let agent = Member::find(i32::try_from(pid).ok()?)?;
+        let mut packs = [Pack::found(None, vec![agent])];
+        // While it is there to tell what it started.
+        packs[0].gather();
+        let ends = std::thread::Builder::new()
+            .name("agent-end".into())
+            .spawn(move || crate::leftovers::end_packs(&mut packs));
+        ends.inspect_err(|error| eprintln!("redshift: could not start a thread: {error}"))
+            .ok()
     }
 
     pub(crate) fn started(&mut self, stdin: ChildStdin) {
@@ -171,6 +188,9 @@ fn run(
     report: &(impl Fn(Report) + Clone + Send + 'static),
 ) -> Report {
     crate::leftovers::wait();
+    if let Some(before) = spawn.after.take() {
+        let _ = before.join();
+    }
     if !spawn.folder.is_dir() {
         return Report::Unstarted(tr!(
             "agent-no-folder",
@@ -264,4 +284,81 @@ pub(crate) fn find_program(name: &str, folders: &[&str]) -> Option<PathBuf> {
         .chain(INSTALLED.map(PathBuf::from))
         .map(|dir| dir.join(name))
         .find(|path| path.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_os::group::exists;
+    use redshift_os::process::program;
+
+    use super::*;
+
+    /// A process that runs `script`, and the ID that it writes on its first line.
+    fn process(script: &str) -> (Process, i32) {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        output.read_line(&mut line).unwrap();
+        let shared = Arc::new(Mutex::new(Shared {
+            child: Some(child),
+            stopped: false,
+        }));
+        let theirs = shared.clone();
+        // As `run` does.
+        let thread = std::thread::spawn(move || {
+            let _ = output.read_line(&mut String::new());
+            let child = lock(&theirs).child.take();
+            child.map(|mut child| child.wait());
+        });
+        let process = Process {
+            lines: None,
+            waiting: Vec::new(),
+            relay: None,
+            shared,
+            thread: Some(thread),
+        };
+        (process, line.trim().parse().unwrap())
+    }
+
+    /// Returns what it runs, and what it started.
+    fn ids(process: &Process, child: i32) -> [i32; 2] {
+        while !program(child).is_some_and(|program| program.ends_with("sleep")) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let id = lock(&process.shared).child.as_ref().unwrap().id();
+        [i32::try_from(id).unwrap(), child]
+    }
+
+    #[test]
+    fn a_process_that_does_not_listen_is_ended_with_what_it_started() {
+        for script in [
+            // Neither listens.
+            "trap '' TERM; /bin/sleep 60 & echo $!; while :; do wait; done",
+            // It leaves what it started.
+            "/bin/sleep 60 & echo $!; wait",
+        ] {
+            let (process, child) = process(script);
+            let all = ids(&process, child);
+            process.force_end().unwrap().join().unwrap();
+            assert_eq!(all.map(exists), [false; 2], "{script}");
+        }
+    }
+
+    #[test]
+    fn one_that_did_not_begin_yet_ends_as_it_does() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let process = Process {
+            lines: None,
+            waiting: Vec::new(),
+            relay: None,
+            shared: shared.clone(),
+            thread: None,
+        };
+        assert!(process.force_end().is_none());
+        assert!(lock(&shared).stopped);
+    }
 }

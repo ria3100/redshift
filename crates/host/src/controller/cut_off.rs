@@ -34,6 +34,7 @@ impl Live {
             } else {
                 0
             },
+            stopped: self.is_given_up(),
         })
     }
 }
@@ -75,6 +76,9 @@ impl State {
 
     /// The app ended while `work` went on in the session.
     pub(super) fn cut_off(&mut self, session: &str, by: AppEnd, work: AtWork) {
+        if work.stopped {
+            return self.stopped_with_app(session);
+        }
         let notice = Notice::CutOff {
             by,
             unheard: work.unheard,
@@ -88,6 +92,24 @@ impl State {
         let last = live.exchange.timeline.last_reason();
         if let Some(entry) = self.workspace.session_mut(session) {
             entry.cut_off = !goes_on_with_watch(entry, last);
+        }
+        self.save_items(session);
+    }
+
+    /// The app ended while the agent was being stopped, so nothing is to go on.
+    fn stopped_with_app(&mut self, session: &str) {
+        let runs = self
+            .lives
+            .get(session)
+            .is_some_and(|live| live.working_since.is_some());
+        self.end_turn(session, Some(Notice::Interrupted), None);
+        if !runs && let Some(live) = self.lives.get_mut(session) {
+            live.exchange
+                .timeline
+                .push(Item::Notice(Notice::Interrupted));
+        }
+        if let Some(entry) = self.workspace.session_mut(session) {
+            entry.queue.hold();
         }
         self.save_items(session);
     }
@@ -304,7 +326,14 @@ mod tests {
     fn what_the_agent_did_not_hear_is_kept_for_it() {
         let (mut state, data) = with_sessions();
         said(&mut state, Item::user("Fix it"));
-        state.cut_off("a", AppEnd::Quit, AtWork { unheard: 1 });
+        state.cut_off(
+            "a",
+            AppEnd::Quit,
+            AtWork {
+                unheard: 1,
+                stopped: false,
+            },
+        );
         launch_again(&mut state);
         state.open("a");
         let texts = |state: &State| -> Vec<String> {
@@ -344,7 +373,14 @@ mod tests {
     fn it_is_offered_only_when_the_agent_can_hear_it() {
         let (mut state, data) = with_sessions();
         said(&mut state, Item::user("Fix it"));
-        state.cut_off("a", AppEnd::Quit, AtWork { unheard: 0 });
+        state.cut_off(
+            "a",
+            AppEnd::Quit,
+            AtWork {
+                unheard: 0,
+                stopped: false,
+            },
+        );
         assert!(state.can_continue("a"));
         state.workspace.session_mut("a").unwrap().lose_talk(0);
         assert!(!state.can_continue("a"), "only in a new conversation");

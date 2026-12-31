@@ -327,6 +327,9 @@ pub enum Outcome {
 pub struct AtWork {
     /// How many of the last things in the conversation the agent has not heard yet.
     pub unheard: usize,
+    /// The user stopped it, and it has not ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 /// What a session's agent is doing now.

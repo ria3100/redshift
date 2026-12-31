@@ -1540,6 +1540,7 @@ nonisolated public enum BotTint: Codable, Hashable, Sendable {
 nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case needsApproval
     case working
+    case stopping
     case halfway
     case failed
     case cutOff
@@ -1565,6 +1566,8 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             self = .needsApproval
         case "working":
             self = .working
+        case "stopping":
+            self = .stopping
         case "halfway":
             self = .halfway
         case "failed":
@@ -1603,6 +1606,8 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("needsApproval", forKey: .type)
         case .working:
             try container.encode("working", forKey: .type)
+        case .stopping:
+            try container.encode("stopping", forKey: .type)
         case .halfway:
             try container.encode("halfway", forKey: .type)
         case .failed:
@@ -3011,6 +3016,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case preparing
     case rewinding
     case removing
+    case stopping
+    case stopIsLate
     case workers
     case subagents
 
@@ -3029,6 +3036,10 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             self = .rewinding
         case "removing":
             self = .removing
+        case "stopping":
+            self = .stopping
+        case "stopIsLate":
+            self = .stopIsLate
         case "workers":
             self = .workers
         case "subagents":
@@ -3049,6 +3060,10 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             try container.encode("rewinding", forKey: .type)
         case .removing:
             try container.encode("removing", forKey: .type)
+        case .stopping:
+            try container.encode("stopping", forKey: .type)
+        case .stopIsLate:
+            try container.encode("stopIsLate", forKey: .type)
         case .workers:
             try container.encode("workers", forKey: .type)
         case .subagents:
@@ -3427,6 +3442,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case removeQueued(session: String, id: String)
     case resumeQueue(session: String)
     case stop(session: String)
+    case forceStop(session: String)
     case beginRedo(session: String, row: UInt32)
     case setRedoFiles(session: String, on: Bool)
     case cancelRedo(session: String)
@@ -3591,6 +3607,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .resumeQueue(session: try container.decode(String.self, forKey: .session))
         case "stop":
             self = .stop(session: try container.decode(String.self, forKey: .session))
+        case "forceStop":
+            self = .forceStop(session: try container.decode(String.self, forKey: .session))
         case "beginRedo":
             self = .beginRedo(session: try container.decode(String.self, forKey: .session), row: try container.decode(UInt32.self, forKey: .row))
         case "setRedoFiles":
@@ -3904,6 +3922,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
         case let .stop(session):
             try container.encode("stop", forKey: .type)
+            try container.encode(session, forKey: .session)
+        case let .forceStop(session):
+            try container.encode("forceStop", forKey: .type)
             try container.encode(session, forKey: .session)
         case let .beginRedo(session, row):
             try container.encode("beginRedo", forKey: .type)
