@@ -17,7 +17,7 @@ use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
 use crate::errand::{Given, Record, Talk};
 use crate::id::is_valid_id;
-use crate::launched::{Launched, LaunchedGroup};
+use crate::launched::{Launched, LaunchedGroup, Login};
 use crate::rewind::Rewind;
 use crate::schedule::Schedules;
 use crate::settings::Settings;
@@ -35,6 +35,7 @@ const OPERATIONS_FILE: &str = "operations.json";
 const SETTINGS_FILE: &str = "settings.json";
 const OFFERS_FILE: &str = "offers.json";
 const SCHEDULES_FILE: &str = "schedules.json";
+const REST_FILE: &str = "host.rest";
 const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
@@ -113,6 +114,22 @@ impl Store {
 
     pub fn save_operations(&self, groups: &[LaunchedGroup]) -> io::Result<()> {
         write(&self.root.join(OPERATIONS_FILE), &groups)
+    }
+
+    /// The login in which the user stopped the host, unless it started again since.
+    pub fn load_rest(&self) -> io::Result<Option<Login>> {
+        read(&self.root.join(REST_FILE))
+    }
+
+    pub fn save_rest(&self, login: &Login) -> io::Result<()> {
+        write(&self.root.join(REST_FILE), login)
+    }
+
+    pub fn remove_rest(&self) -> io::Result<()> {
+        match std::fs::remove_file(self.root.join(REST_FILE)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     pub fn load_settings(&self) -> io::Result<Option<Settings>> {

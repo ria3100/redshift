@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 
+use redshift_core::launched::Login;
+
 /// Processes that are listed at most.
 pub(crate) const MAX_CHILDREN: usize = 1000;
 
@@ -170,6 +172,50 @@ pub(crate) fn session(pid: i32) -> Option<i32> {
     // SAFETY: It has no preconditions.
     let session = unsafe { libc::getsid(pid) };
     (session > 0).then_some(session)
+}
+
+/// The login that this process belongs to. It stays in it when the user logs out.
+pub(crate) fn login() -> Option<Login> {
+    /// `auditinfo_addr` of `bsm/audit.h`.
+    #[repr(C)]
+    struct Audit {
+        user: u32,
+        mask: [u32; 2],
+        terminal: [u32; 6],
+        session: i32,
+        flags: u64,
+    }
+    unsafe extern "C" {
+        fn getaudit_addr(audit: *mut Audit, size: libc::c_int) -> libc::c_int;
+    }
+    let size = libc::c_int::try_from(size_of::<Audit>()).ok()?;
+    let mut audit = std::mem::MaybeUninit::<Audit>::zeroed();
+    // SAFETY: The buffer has the size that is passed.
+    let result = unsafe { getaudit_addr(audit.as_mut_ptr(), size) };
+    // SAFETY: Integers for which zero is a value.
+    let audit = (result == 0).then(|| unsafe { audit.assume_init() })?;
+    Some(Login {
+        boot: boot()?,
+        session: audit.session,
+    })
+}
+
+fn boot() -> Option<String> {
+    let mut text = [0_u8; 64];
+    let mut size = text.len();
+    // SAFETY: The name ends with a zero, and the buffer has the size that is passed.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            text.as_mut_ptr().cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let text = text.get(..size).filter(|_| result == 0)?;
+    let text = std::ffi::CStr::from_bytes_until_nul(text).ok()?;
+    Some(text.to_str().ok()?.to_owned())
 }
 
 /// Runs `act` on a thread when this process is asked to end, instead of ending it. What it starts

@@ -43,7 +43,9 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 ### When one of them ends
 
-- **Quit** ends both. The app sends `Bye`, the host stops all work, saves, says `Ended` and exits, and the app waits until the process is gone. After 60 s it kills it, if the process still has the start time and the program that it had when it was connected to. Without a connection, `Bye` goes with the next one. How many sessions work, which the user is told before, is the last number that came (`Menus`). `SIGTERM` ends a host as `Bye` does.
+- **Quit** ends both. The app sends `Bye`, the host stops all work, saves, says `Ended` and exits, and the app waits until the process is gone. After 60 s it kills it, if the process still has the start time and the program that it had when it was connected to. Without a connection, `Bye` goes with the next one. How many sessions work, which the user is told before, is the last number that came (`Menus`).
+- **The host is stopped from elsewhere**, by `redshift host stop` or `SIGTERM`. It sends the screens `Stopped`, and each says `Bye` and quits its app, as a window that stayed would start another host. What the user did there before still counts, as it comes before the `Bye`. A screen that does not answer is waited for 2 s.
+- A host that ends for the user, in one of these ways, first writes `host.rest` in the data folder: the start of the Mac and the login it belongs to (`rest.rs`). It counts until a host starts or the user logs in again, so that nothing starts the host against their will.
 - **The app is gone without `Bye`.** The host and its agents go on. If no screen comes within 60 s, it ends as soon as no agent works (`Live::works_alone`). Subagents in the background, workers, bots and reports that the agent is about to get count as work. An agent that waits for the user does not, but does not hide the others either; nor does a command of the project, as when quitting. Until then a new app finds everything as it is.
 - **The host is gone.** The app starts another, which ends the agents that were left and loads what was saved. After half a second the screens say that they connect again; what the user writes stays, and only that can go on. The state of a sheet is the host's, so an open sheet closes.
 - If no host can be reached for 10 s, or three in a row are gone within 10 s of being connected to, the user is asked whether to try again or to quit.
@@ -52,9 +54,22 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - A host has no terminal and may outlive the one the app was started from, so its log (`eprintln!`, a macro of the crate) may fail without harm.
 - A temporary profile gets its name from the app, which passes it on in `REDSHIFT_TEMPORARY_PROFILE`; the host removes it.
 
+### From a terminal
+
+`redshift host status [--json]` and `redshift host stop [--now]` (`command.rs`) ask the host over the same socket. They start neither the app nor a host, and get `Report` or `Stopped`, no snapshots.
+
+| Exit code | |
+|---|---|
+| 0 | it runs; it is stopped, or was not running |
+| 1 | `stop` without `--now` while an agent works or a command that ends by itself runs; no answer |
+| 2 | not a known command; the usage is shown |
+| 3 | `status`: it is not running |
+
+A host of another build or version is not asked. Its agents are counted from the data folder, or as it says in `Welcome`, and it is stopped by `SIGTERM`.
+
 ### Who gets in
 
-Agents run as the same user, and could otherwise approve what they ask for. So the host asks the system about the process at the other end (`socket::admit`): it has to be of the same user, run code that is signed as the host itself is (`macos/code.rs`), and not be from below the host, by its parents or, if those ended, by its session. The app asks the same about the host, but for the last.
+Agents run as the same user, and could otherwise approve what they ask for. So the host asks the system about the process at the other end (`socket::admit`): it has to be of the same user, run code that is signed as the host itself is (`macos/code.rs`), and not be from below the host, by its parents or, if those ended, by its session. The app asks the same about the host, but for the last. What the process was started with tells whether it is a window or a command (`socket::Role`); a command can only ask for a report or to stop.
 
 The other end of a socket can change hands: it can be passed on to a child, and a process can run another program after it connected. The system names whoever used that end last (`LOCAL_PEERTOKEN`), as that process is when it is asked. So:
 

@@ -736,6 +736,36 @@ mod tests {
         assert_eq!(on(|state| state.screens.get(AT).unwrap().language), "ja");
     }
 
+    #[test]
+    fn text_that_waits_comes_when_the_app_connects_again() {
+        for is_known_to_be_gone in [true, false] {
+            let _app = App::new();
+            on(|state| rename(state, "one"));
+            on(|state| take(state, AT));
+            on(|state| {
+                rename(state, "two");
+                let (session, text) = ("a".into(), "text".into());
+                let mentions = Vec::new();
+                state.insert(
+                    AT,
+                    Insertion {
+                        session,
+                        text,
+                        mentions,
+                    },
+                );
+            });
+            assert_eq!(on(|state| take(state, AT)), [], "it waits");
+            if is_known_to_be_gone {
+                close_screen(AT);
+            }
+            open_screen(AT, "en");
+            let all = on(|state| take(state, AT));
+            let texts = all.iter().filter(|w| matches!(w, ToScreen::Insert(_)));
+            assert_eq!(texts.count(), 1, "{all:?}");
+        }
+    }
+
     /// What the screen passes on is just as the host made it.
     #[test]
     fn a_screen_can_read_every_part() {

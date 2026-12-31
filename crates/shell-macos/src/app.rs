@@ -80,6 +80,8 @@ enum Quitting {
     Asks,
     /// The host ends all work.
     Ends,
+    /// So it does, but the user asked for it elsewhere.
+    Stops,
     /// There is nothing to end.
     Leaves,
 }
@@ -142,7 +144,9 @@ define_class!(
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
             match QUITTING.get() {
                 Quitting::Ends => return NSApplicationTerminateReply::TerminateLater,
-                Quitting::Leaves => return NSApplicationTerminateReply::TerminateNow,
+                Quitting::Stops | Quitting::Leaves => {
+                    return NSApplicationTerminateReply::TerminateNow;
+                }
                 Quitting::No | Quitting::Asks => {}
             }
             if crate::debug::is_far() {
@@ -165,6 +169,10 @@ define_class!(
                     &tr!("dialog-quit-message"),
                     &tr!("dialog-quit-button"),
                 );
+            if QUITTING.get() != Quitting::Asks {
+                // The host was stopped meanwhile.
+                return NSApplicationTerminateReply::TerminateNow;
+            }
             if !sure {
                 QUITTING.set(Quitting::No);
                 link::send(FromScreen::GoOn);
@@ -176,11 +184,7 @@ define_class!(
             }
             // Without a connection it goes with the next one.
             link::send(FromScreen::Bye);
-            after(END_PATIENCE, || {
-                eprintln!("redshift: the host does not end");
-                link::kill_host();
-                quit_once_gone();
-            });
+            end_host_in_time();
             NSApplicationTerminateReply::TerminateLater
         }
     }
@@ -662,17 +666,35 @@ pub(crate) fn is_ending() -> bool {
     QUITTING.get() == Quitting::Ends
 }
 
-/// The app quits without the host.
+/// The app quits, whatever becomes of the host.
 pub(crate) fn is_leaving() -> bool {
-    QUITTING.get() == Quitting::Leaves
+    matches!(QUITTING.get(), Quitting::Stops | Quitting::Leaves)
+}
+
+fn end_host_in_time() {
+    after(END_PATIENCE, || {
+        eprintln!("redshift: the host does not end");
+        link::kill_host();
+        quit_once_gone();
+    });
+}
+
+/// The user stopped the host from elsewhere. Without the app nobody starts another.
+fn stop_with_host() {
+    link::send(FromScreen::Bye);
+    if !is_ending() && !is_leaving() {
+        QUITTING.set(Quitting::Stops);
+        end_host_in_time();
+        quit_once_gone();
+    }
 }
 
 /// Quits after the host, so that nothing of Redshift runs once the app is gone.
 pub(crate) fn quit_once_gone() {
     if link::is_host_running() {
         after(END_POLL, quit_once_gone);
-    } else if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
+    } else {
+        quit_without_host();
     }
 }
 
@@ -763,8 +785,10 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             MENUS.set(*menus);
             crate::updates::go_on_if_idle();
         }
-        // The link takes in the first two. After the last the connection ends, and the host soon after.
-        ToScreen::Greet { .. } | ToScreen::Took(_) | ToScreen::Ended => {}
+        ToScreen::Stopped => stop_with_host(),
+        // The link takes in the first two, and only a command gets a report. After the last the
+        // connection ends, and the host soon after.
+        ToScreen::Greet { .. } | ToScreen::Took(_) | ToScreen::Report(_) | ToScreen::Ended => {}
     }
 }
 

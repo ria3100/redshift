@@ -22,9 +22,13 @@ pub mod i18n;
 /// Makes this program the host.
 pub const HOST_ARGUMENT: &str = "--host";
 
+/// Makes this program a command about the host ([`command`]).
+pub const COMMAND_ARGUMENT: &str = "host";
+
 pub use macos::process::leave_sockets;
 
 pub mod attach;
+pub mod command;
 pub mod contract;
 pub mod envelope;
 pub mod gate;
@@ -49,6 +53,7 @@ mod operation;
 mod places;
 mod process;
 mod publish;
+mod rest;
 mod rewind;
 mod snapshot;
 mod watch;

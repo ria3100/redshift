@@ -35,6 +35,13 @@ pub enum FromScreen {
         /// Has it answered with [`ToScreen::Took`].
         number: Option<u64>,
     },
+    /// From a command, which shows nothing: to be told a [`Report`].
+    AskReport,
+    /// From a command: the host is to end, but if something is at work only with `now`. Answered with
+    /// [`ToScreen::Stopped`], or with a [`Report`] if it goes on.
+    Stop {
+        now: bool,
+    },
     /// How the user has the screen before them changed.
     Seen(Sight),
     /// The user came back to the app.
@@ -121,8 +128,32 @@ pub enum ToScreen<S = Snapshot> {
     /// Draws attention if another app is in front.
     CallUser,
     Menus(Box<Menus>),
+    Report(Report),
+    /// The user stopped the host from elsewhere. Nobody is to start another by themselves; a screen
+    /// says [`FromScreen::Bye`] and goes too.
+    Stopped,
     /// All work ended after [`FromScreen::Bye`], and everything is saved.
     Ended,
+}
+
+/// What goes on in the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// That are connected.
+    pub screens: usize,
+    /// Sessions that an agent works in.
+    pub working: usize,
+    /// Commands that run and end by themselves.
+    pub runs: usize,
+    /// The names of those that do not.
+    pub stays: Vec<String>,
+}
+
+impl Report {
+    pub(crate) fn is_at_work(&self) -> bool {
+        self.working > 0 || self.runs > 0
+    }
 }
 
 /// What a part of the screen shows from now on, without what it has already.
@@ -310,7 +341,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "b005f313cfb9badd464eac8b0e1efa1feffbe7a98635e36cab58d9804cc81431",
+        "2847502be293348dc19bd7bfd4e203d905ccc6eafad15f83a66c40fdf8955b6b",
     );
 
     /// The declarations in this file, without comments and layout.

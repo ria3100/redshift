@@ -91,7 +91,7 @@ use crate::contract::{
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
 use crate::macos::{after, on_main};
-use crate::message::{Step, ToScreen};
+use crate::message::{self, Step, ToScreen};
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading};
@@ -570,6 +570,17 @@ pub fn works_alone() -> bool {
 /// How many sessions an agent works in, also if it waits for the user.
 pub fn working() -> usize {
     with(|state| state.working()).unwrap_or_default()
+}
+
+/// What would be stopped with the host, for `screens` that are open.
+pub fn report(screens: usize) -> message::Report {
+    with(|state| message::Report {
+        screens,
+        working: state.working(),
+        runs: state.operations.active_that_end(),
+        stays: state.operations.active_that_stay(),
+    })
+    .unwrap_or_default()
 }
 
 /// Whether a message of the user to the session is not in its conversation or its queue yet.

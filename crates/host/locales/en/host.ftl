@@ -31,3 +31,34 @@ host-other-running =
 host-retry = Try Again
 host-older-title = Another Redshift is open
 host-older-message = It is an older version that uses the same data. Quit it, or conversations may be lost.
+host-command-usage =
+    Usage: redshift host <command>
+
+      status [--json]  Whether Redshift is running, and what works in it
+      stop [--now]     Stops Redshift with all that runs in it. While something is at work, only with --now
+host-command-refused = Redshift did not answer. It does not listen to what runs in one of its sessions.
+host-status-none = Redshift is not running.
+host-status-running = Redshift is running (version { $version }).
+host-status-other = Another build of Redshift is running: { $program }
+host-status-screens = Connected screens: { $count }
+host-status-working = Agents at work: { $count }
+host-status-runs = Commands running: { $count }
+host-status-agents = Agents running, at work or not: { $count }
+host-status-stop = To stop it, quit Redshift or run: { $program } host stop
+host-stop-done = Redshift has stopped.
+host-stop-working =
+    { $count ->
+        [one] An agent is working.
+       *[other] { $count } agents are working.
+    } Nothing was stopped. To stop anyway, add --now.
+host-stop-running =
+    { $count ->
+        [one] An agent runs and may be working.
+       *[other] { $count } agents run and may be working.
+    } Nothing was stopped. To stop anyway, add --now.
+host-stop-runs =
+    { $count ->
+        [one] A command is running.
+       *[other] { $count } commands are running.
+    } Nothing was stopped. To stop anyway, add --now.
+host-stop-slow = Redshift is still ending its work.

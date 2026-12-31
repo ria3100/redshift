@@ -28,8 +28,8 @@ use crate::macos::code::Token;
 use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, ToScreen};
-use crate::profile;
 use crate::socket::{self, Door, Lock, Role};
+use crate::{profile, rest};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -53,6 +53,8 @@ struct Guest {
     link: Link<ToScreen>,
     /// Once it said hello.
     screen: Option<ScreenId>,
+    /// It said hello and has no screen.
+    is_command: bool,
 }
 
 thread_local! {
@@ -61,6 +63,8 @@ thread_local! {
     static DOOR: RefCell<Option<Door>> = const { RefCell::new(None) };
     /// How often the host began to wait for a screen.
     static WAITS: Cell<u64> = const { Cell::new(0) };
+    /// The user stopped the host, and it ends once the screens are gone.
+    static STOPS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Starts the host apart from this process, so that it does not end with it.
@@ -101,7 +105,8 @@ pub fn run() -> Result<()> {
     let Some(_lock) = Lock::take(&data)? else {
         return Ok(());
     };
-    when_asked_to_end(|| soon(end))?;
+    rest::end(&profile::store());
+    when_asked_to_end(|| soon(stop))?;
     own_program()?;
     controller::load(carry_out);
     listen(&data)?;
@@ -131,7 +136,7 @@ fn listen(data: &Path) -> Result<()> {
                         if let Some((token, role)) = socket::admit(&stream) {
                             soon(move || let_in(&stream, token, role));
                         } else {
-                            eprintln!("redshift: refused a process that is not a screen");
+                            eprintln!("redshift: refused a process that may not ask for anything");
                         }
                     }
                     Err(error) => {
@@ -165,6 +170,25 @@ fn end_when_idle(wait: u64) {
 
 fn has_screen() -> bool {
     GUESTS.with_borrow(|guests| guests.iter().any(|guest| guest.screen.is_some()))
+}
+
+/// Ends for the user, who did not ask in a screen. The screens go first, so that what was done there
+/// before still counts.
+fn stop() {
+    if STOPS.replace(true) {
+        return;
+    }
+    rest::begin(&profile::store());
+    GUESTS.with_borrow(|guests| {
+        for guest in guests.iter().filter(|guest| guest.screen.is_some()) {
+            guest.link.send(ToScreen::Stopped);
+        }
+    });
+    if has_screen() {
+        after(PARTING.as_secs_f64(), end);
+    } else {
+        end();
+    }
 }
 
 /// Ends the work, saves everything, and ends this process.
@@ -203,6 +227,7 @@ fn let_in(stream: &UnixStream, token: Token, role: Role) {
                 key,
                 link,
                 screen: None,
+                is_command: false,
             };
             GUESTS.with_borrow_mut(|guests| guests.push(guest));
         }
@@ -240,7 +265,8 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
             }),
         ) if has_key(guest, &key) => welcome(guest, protocol, &language),
         (Some(_), Heard::Message(FromScreen::Bye)) => {
-            if role_of(guest) == Some(Role::Window) {
+            if !STOPS.get() && role_of(guest) == Some(Role::Window) {
+                rest::begin(&profile::store());
                 end();
             } else {
                 leave(guest);
@@ -250,6 +276,7 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         // It may have been an `Ack`.
         (Some(at), Heard::Unreadable | Heard::Unsent) => controller::lost(at),
         (_, Heard::Closed) => leave(guest),
+        (None, Heard::Message(message)) if is_command(guest) => obey(guest, &message),
         (None, _) => {}
     }
 }
@@ -259,7 +286,33 @@ fn leave(guest: u64) {
     forget(guest);
     if let Some(at) = screen {
         controller::close_screen(at);
+        if STOPS.get() && !has_screen() {
+            end();
+        }
         await_screen();
+    }
+}
+
+fn is_command(guest: u64) -> bool {
+    GUESTS.with_borrow(|guests| {
+        let mut guests = guests.iter();
+        guests.any(|other| other.id == guest && other.is_command)
+    })
+}
+
+fn obey(guest: u64, message: &FromScreen) {
+    let screens = GUESTS.with_borrow(|guests| {
+        let screens = guests.iter().filter(|guest| guest.screen.is_some());
+        screens.count()
+    });
+    let report = controller::report(screens);
+    match message {
+        FromScreen::Stop { now } if *now || !report.is_at_work() => {
+            send(guest, ToScreen::Stopped);
+            stop();
+        }
+        FromScreen::AskReport | FromScreen::Stop { .. } => send(guest, ToScreen::Report(report)),
+        _ => {}
     }
 }
 
@@ -281,6 +334,14 @@ fn welcome(guest: u64, protocol: u32, language: &str) {
     );
     let at = match role_of(guest) {
         _ if protocol != PROTOCOL => None,
+        Some(Role::Command) => {
+            GUESTS.with_borrow_mut(|guests| {
+                if let Some(guest) = guests.iter_mut().find(|other| other.id == guest) {
+                    guest.is_command = true;
+                }
+            });
+            return;
+        }
         Some(Role::Window) => match app_with_window(guest) {
             Some(app) => {
                 send(guest, ToScreen::Taken { app });
@@ -332,7 +393,11 @@ fn send(guest: u64, what: ToScreen) {
 fn take(at: ScreenId, message: FromScreen) {
     match message {
         // Heard before.
-        FromScreen::Hello { .. } | FromScreen::Bye => {}
+        FromScreen::Hello { .. }
+        | FromScreen::Bye
+        // Only commands ask for these.
+        | FromScreen::AskReport
+        | FromScreen::Stop { .. } => {}
         FromScreen::Act { action, number } => {
             let session = match &*action {
                 Action::Send { session, .. } | Action::Queue { session, .. } => session.clone(),

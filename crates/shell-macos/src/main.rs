@@ -20,7 +20,7 @@ use objc2::MainThreadMarker;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
-use redshift_host::{HOST_ARGUMENT, gate, relay, serve};
+use redshift_host::{COMMAND_ARGUMENT, HOST_ARGUMENT, command, gate, relay, serve};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -37,6 +37,12 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if first
+        .as_ref()
+        .is_some_and(|first| first == COMMAND_ARGUMENT)
+    {
+        std::process::exit(command::run(arguments));
     }
     if first.is_some_and(|first| first == GATE_ARGUMENT) {
         let is_answered = arguments

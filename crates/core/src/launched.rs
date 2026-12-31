@@ -37,6 +37,15 @@ pub struct Known {
     pub identity: Identity,
 }
 
+/// One time that the user logged in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    /// Other at each start of the Mac.
+    pub boot: String,
+    /// Other for each login since then.
+    pub session: i32,
+}
+
 /// The processes of an operation as they are saved. The shell leads a process group, which goes on
 /// without it as long as anything it started does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

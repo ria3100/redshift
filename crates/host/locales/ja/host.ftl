@@ -23,3 +23,22 @@ host-other-running = { $count } 件のエージェントが起動していて、
 host-retry = もう一度試す
 host-older-title = 別の Redshift が動いています
 host-older-message = 同じデータを使う古いバージョンです。会話が失われないよう、そちらを終了してください。
+host-command-usage =
+    使い方: redshift host <コマンド>
+
+      status [--json]  Redshift が動いているかと、作業の状況を表示します
+      stop [--now]     Redshift を、実行中のものも含めて止めます。作業中のものがあるときは --now が必要です
+host-command-refused = Redshift から応答がありません。Redshift のセッションの中で実行したコマンドには応答しません。
+host-status-none = Redshift は動いていません。
+host-status-running = Redshift は動いています（バージョン { $version }）。
+host-status-other = 別のビルドの Redshift が動いています: { $program }
+host-status-screens = つながっている画面: { $count }
+host-status-working = 作業中のエージェント: { $count }
+host-status-runs = 実行中のコマンド: { $count }
+host-status-agents = 起動しているエージェント（作業中とは限りません）: { $count }
+host-status-stop = 止めるには、Redshift を終了するか、次を実行してください: { $program } host stop
+host-stop-done = Redshift を止めました。
+host-stop-working = { $count } 件のエージェントが作業中のため、何も止めていません。それでも止めるには --now を付けてください。
+host-stop-running = { $count } 件のエージェントが起動していて、作業中の可能性があるため、何も止めていません。それでも止めるには --now を付けてください。
+host-stop-runs = { $count } 件のコマンドが実行中のため、何も止めていません。それでも止めるには --now を付けてください。
+host-stop-slow = Redshift はまだ作業を終えている途中です。

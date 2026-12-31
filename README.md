@@ -44,6 +44,7 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - A worktree and branch for each session, prepared by a command of the project and cleaned up by another before it is deleted, or work directly in the project's folder (⇧⌘N) for small things
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message
 - The way to GitHub from the chat's top bar: commit, push, create a pull request, see its checks and conflicts, and have the agent fix them. To go on with an existing pull request, ask the agent to `gh pr checkout` it
+- From a terminal: `/Applications/Redshift.app/Contents/MacOS/redshift host status` says what is at work, and `host stop` stops it
 
 Sessions that work in the project's folder see each other's changes.
 

@@ -19,12 +19,12 @@ use redshift_core::launched::Known;
 
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 
-use crate::HOST_ARGUMENT;
 use crate::leftovers::{identity, kill};
 use crate::macos::code::Token;
 use crate::macos::process::{has_argument, info, own_user, peer_user, session};
 use crate::macos::sha256;
 use crate::profile;
+use crate::{COMMAND_ARGUMENT, HOST_ARGUMENT};
 
 const NAME: &str = "host.sock";
 const LOCK: &str = "host.lock";
@@ -185,13 +185,15 @@ pub const AS_FAR: Option<&str> = if cfg!(debug_assertions) {
     None
 };
 
-/// What a screen is. Its process does not say so itself: what it was started with tells.
+/// What wants in. Its process does not say so itself: what it was started with tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
     /// The app's window on this Mac.
     Window,
     /// The app on another Mac.
     Far,
+    /// [`crate::command`], which shows nothing.
+    Command,
 }
 
 impl From<Error> for Refusal {
@@ -261,17 +263,20 @@ fn is_own_user(stream: &UnixStream) -> bool {
     peer_user(stream) == Some(own_user())
 }
 
-/// What this program runs as, if that has a screen. As a relay it would pass on what anybody gives
+/// What this program runs as, if that may ask for something. As a relay it would pass on what anybody gives
 /// it.
 fn role(pid: i32) -> Option<Role> {
     if has_argument(pid, &[RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT])? {
         return None;
     }
+    if has_argument(pid, &[COMMAND_ARGUMENT])? {
+        return Some(Role::Command);
+    }
     let is_far = AS_FAR.map_or(Some(false), |far| has_argument(pid, &[far]))?;
     Some(if is_far { Role::Far } else { Role::Window })
 }
 
-/// The screen that wants in, if it may.
+/// Who wants in, if they may.
 pub(crate) fn admit(stream: &UnixStream) -> Option<(Token, Role)> {
     let token = Token::of(stream)?;
     let role = role(token.pid())?;
@@ -327,6 +332,8 @@ mod tests {
             ("a", "b", Some(Role::Window)),
             ("a", "--as-far", Some(as_far)),
             (HOST_ARGUMENT, "--as-far", None),
+            (COMMAND_ARGUMENT, "--as-far", Some(Role::Command)),
+            (COMMAND_ARGUMENT, RELAY_ARGUMENT, None),
         ] {
             let mut child = shell(first, second);
             let pid = i32::try_from(child.id()).unwrap();

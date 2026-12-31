@@ -1,0 +1,377 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `redshift host …` in a terminal: how the host is, and stopping it. It starts nothing.
+
+use std::ffi::OsString;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::envelope::{FROM_SCREEN, TO_SCREEN};
+use crate::link::{Heard, Link};
+use crate::macos::process::own_program;
+use crate::message::{FromScreen, PROTOCOL, Report, Shown, ToScreen};
+use crate::socket::{self, Peer, Reached, Refusal};
+use crate::{i18n, profile, rest, serve};
+
+/// For the host to answer.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// For it to end its work.
+const END_PATIENCE: Duration = Duration::from_secs(60);
+const END_POLL: Duration = Duration::from_millis(50);
+/// macOS takes this and the value after it for the program's language.
+const LANGUAGES_ARGUMENT: &str = "-AppleLanguages";
+
+const DONE: i32 = 0;
+const FAILED: i32 = 1;
+const MISUSED: i32 = 2;
+const NOT_RUNNING: i32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Status(Form),
+    Stop { now: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Text,
+    Json,
+}
+
+fn order(arguments: impl IntoIterator<Item = OsString>) -> Option<Order> {
+    let mut words = Vec::new();
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        if argument == LANGUAGES_ARGUMENT {
+            arguments.next();
+        } else {
+            words.push(argument.into_string().ok()?);
+        }
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words[..] {
+        ["status"] => Some(Order::Status(Form::Text)),
+        ["status", "--json"] => Some(Order::Status(Form::Json)),
+        ["stop"] => Some(Order::Stop { now: false }),
+        ["stop", "--now"] => Some(Order::Stop { now: true }),
+        _ => None,
+    }
+}
+
+/// What there is in place of the host.
+enum Found {
+    Nothing,
+    Host(Asked),
+    /// Of another build or version. `working` is how many agents do, if it says so.
+    Other {
+        host: Peer,
+        working: Option<usize>,
+    },
+    /// It runs, but does not talk to this process.
+    Silent,
+    /// Something that is not Redshift.
+    Stranger,
+}
+
+struct Asked {
+    host: Peer,
+    version: String,
+    link: Link<FromScreen>,
+    heard: Receiver<Heard<ToScreen<Shown>>>,
+}
+
+impl Asked {
+    /// What it says next. `None` if it does not, or not in time.
+    fn next(&self) -> Option<ToScreen<Shown>> {
+        match self.heard.recv_timeout(PATIENCE) {
+            Ok(Heard::Message(message)) => Some(message),
+            _ => None,
+        }
+    }
+}
+
+fn find() -> Found {
+    let reached = match socket::connect() {
+        Ok(reached) => reached,
+        Err(Refusal::NoHost(_)) => return Found::Nothing,
+        Err(Refusal::Stranger(None)) => return Found::Stranger,
+        Err(Refusal::Stranger(Some(host))) => {
+            let working = None;
+            return Found::Other { host, working };
+        }
+    };
+    let trusts = reached.trusts();
+    let Reached { stream, host, .. } = reached;
+    let (hear, heard) = channel();
+    let limits = (FROM_SCREEN, TO_SCREEN);
+    let Ok(link) = Link::new(&stream, limits, trusts, move |what| drop(hear.send(what))) else {
+        return Found::Silent;
+    };
+    let mut asked = Asked {
+        host,
+        version: String::new(),
+        link,
+        heard,
+    };
+    loop {
+        match asked.next() {
+            Some(ToScreen::Greet { key }) => asked.link.send(FromScreen::Hello {
+                protocol: PROTOCOL,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                language: i18n::language().to_owned(),
+                key,
+            }),
+            Some(ToScreen::Welcome {
+                protocol,
+                version,
+                working,
+            }) => {
+                if protocol == PROTOCOL {
+                    asked.version = version;
+                    return Found::Host(asked);
+                }
+                let working = Some(working);
+                let host = asked.host;
+                return Found::Other { host, working };
+            }
+            Some(_) => {}
+            None if asked.host.is_running() => return Found::Silent,
+            None => return Found::Nothing,
+        }
+    }
+}
+
+/// Does what the arguments after `host` say, and returns the exit code.
+pub fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
+    match order(arguments) {
+        Some(Order::Status(form)) => status(form),
+        Some(Order::Stop { now }) => stop(now),
+        None => {
+            complain(&tr!("host-command-usage"));
+            MISUSED
+        }
+    }
+}
+
+/// `--json`. What is not known is left out.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    is_running: bool,
+    /// The user stopped it in this login.
+    is_stopped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    program: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    is_other_build: bool,
+    #[serde(flatten)]
+    report: Option<Report>,
+    /// Of another build: agents that run, whether they work or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents: Option<usize>,
+}
+
+fn status(form: Form) -> i32 {
+    let status = match find() {
+        Found::Nothing => Status {
+            is_stopped: rest::is_on(&profile::store()),
+            ..Status::default()
+        },
+        Found::Other { host, .. } => Status {
+            is_running: true,
+            program: Some(host.program().to_owned()),
+            is_other_build: true,
+            agents: Some(serve::running_agents()),
+            ..Status::default()
+        },
+        Found::Host(asked) => {
+            asked.link.send(FromScreen::AskReport);
+            let Some(ToScreen::Report(report)) = asked.next() else {
+                return no_answer();
+            };
+            Status {
+                is_running: true,
+                program: Some(asked.host.program().to_owned()),
+                version: Some(asked.version),
+                report: Some(report),
+                ..Status::default()
+            }
+        }
+        Found::Silent => return no_answer(),
+        Found::Stranger => return stranger(),
+    };
+    match form {
+        Form::Text => say(&described(&status)),
+        Form::Json => match serde_json::to_string(&status) {
+            Ok(json) => say(&json),
+            Err(error) => {
+                complain(&error.to_string());
+                return FAILED;
+            }
+        },
+    }
+    if status.is_running { DONE } else { NOT_RUNNING }
+}
+
+fn described(status: &Status) -> String {
+    if !status.is_running {
+        return tr!("host-status-none");
+    }
+    let mut lines = Vec::new();
+    if let Some(version) = &status.version {
+        lines.push(tr!("host-status-running", version = version.as_str()));
+    } else if let Some(program) = &status.program {
+        let program = program.display().to_string();
+        lines.push(tr!("host-status-other", program = program));
+    }
+    if let Some(report) = &status.report {
+        lines.push(tr!("host-status-screens", count = report.screens));
+        lines.push(tr!("host-status-working", count = report.working));
+        lines.push(tr!(
+            "host-status-runs",
+            count = report.runs + report.stays.len()
+        ));
+    }
+    if let Some(agents) = status.agents {
+        lines.push(tr!("host-status-agents", count = agents));
+    }
+    let program = own_program().map_or_else(|_| "redshift".into(), |own| own.display().to_string());
+    lines.push(tr!("host-status-stop", program = quoted(&program)));
+    lines.join("\n")
+}
+
+/// As it can be typed into a shell.
+fn quoted(path: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "/._-".contains(c);
+    if path.chars().all(is_plain) {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', r"'\''"))
+    }
+}
+
+fn stop(now: bool) -> i32 {
+    match find() {
+        Found::Nothing => {
+            say(&tr!("host-status-none"));
+            DONE
+        }
+        Found::Other { host, working } => {
+            let count = working.unwrap_or_else(serve::running_agents);
+            if count > 0 && !now {
+                let is_known = working.is_some();
+                complain(&if is_known {
+                    tr!("host-stop-working", count = count)
+                } else {
+                    tr!("host-stop-running", count = count)
+                });
+                return FAILED;
+            }
+            host.end();
+            await_end(&host)
+        }
+        Found::Host(asked) => {
+            asked.link.send(FromScreen::Stop { now });
+            match asked.next() {
+                Some(ToScreen::Report(report)) => {
+                    if report.working > 0 {
+                        complain(&tr!("host-stop-working", count = report.working));
+                    }
+                    if report.runs > 0 {
+                        complain(&tr!("host-stop-runs", count = report.runs));
+                    }
+                    FAILED
+                }
+                Some(ToScreen::Stopped) => await_end(&asked.host),
+                _ if !asked.host.is_running() => await_end(&asked.host),
+                _ => no_answer(),
+            }
+        }
+        Found::Silent => no_answer(),
+        Found::Stranger => stranger(),
+    }
+}
+
+fn await_end(host: &Peer) -> i32 {
+    let start = Instant::now();
+    while host.is_running() {
+        if start.elapsed() > END_PATIENCE {
+            complain(&tr!("host-stop-slow"));
+            return FAILED;
+        }
+        std::thread::sleep(END_POLL);
+    }
+    say(&tr!("host-stop-done"));
+    DONE
+}
+
+fn no_answer() -> i32 {
+    complain(&tr!("host-command-refused"));
+    FAILED
+}
+
+fn stranger() -> i32 {
+    complain(&tr!("host-stranger-message"));
+    FAILED
+}
+
+/// Whoever reads it may be gone.
+fn say(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
+}
+
+fn complain(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_words_are_taken() {
+        let order = |words: &str| order(words.split_whitespace().map(OsString::from));
+        assert_eq!(order("status"), Some(Order::Status(Form::Text)));
+        assert_eq!(order("status --json"), Some(Order::Status(Form::Json)));
+        assert_eq!(order("stop"), Some(Order::Stop { now: false }));
+        assert_eq!(order("stop --now"), Some(Order::Stop { now: true }));
+        let in_japanese = order("-AppleLanguages (ja) stop --now");
+        assert_eq!(in_japanese, Some(Order::Stop { now: true }));
+        for other in [
+            "",
+            "start",
+            "status --now",
+            "stop --json",
+            "stop now",
+            "stop --now --now",
+        ] {
+            assert_eq!(order(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_can_be_typed() {
+        assert_eq!(quoted("/A/b.app/c-d_e"), "/A/b.app/c-d_e");
+        assert_eq!(quoted("/A b/it's"), r"'/A b/it'\''s'");
+    }
+
+    #[test]
+    fn what_is_not_known_is_left_out() {
+        let json = |status: &Status| serde_json::to_value(status).unwrap();
+        let none =
+            serde_json::json!({"isRunning": false, "isStopped": false, "isOtherBuild": false});
+        assert_eq!(json(&Status::default()), none);
+        let status = Status {
+            report: Some(Report::default()),
+            ..Status::default()
+        };
+        assert_eq!(json(&status)["working"], 0);
+    }
+}
