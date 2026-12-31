@@ -10,6 +10,7 @@ use std::time::Instant;
 use redshift_protocol::contract::{Action, GuardState, Writing};
 use redshift_protocol::message::{Answer, Question, Shown, ToScreen, Work};
 
+use crate::about_host;
 use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
@@ -72,6 +73,14 @@ pub enum Event {
         id: String,
         answer: Answer,
     },
+    /// A dialog about why there is no connection is about to open.
+    OpensTrouble(Trouble),
+    /// Answers [`Effect::AskAboutHost`].
+    SaidOfHost {
+        question: about_host::Question,
+        answer: about_host::Answer,
+        own: OwnHost,
+    },
 }
 
 #[derive(Debug)]
@@ -81,10 +90,9 @@ pub enum Effect {
     /// Is told to the app in a turn of its own.
     Later(Box<Event>),
     ShowState(State),
-    AskAboutTrouble(Trouble),
-    AskAboutSilence {
-        is_shared: bool,
-    },
+    /// Answered with [`Event::SaidOfHost`].
+    AskAboutHost(about_host::Question),
+    /// The host answered, so that [`about_host::Question::Silence`] is moot.
     EndAskingAboutSilence,
     LoseShells,
     WatchShells,
@@ -186,6 +194,18 @@ impl App {
             Event::AnswersQuestion { id, answer } => {
                 does.push(Order::Send(self.own.answer_question(id, answer)).into());
             }
+            Event::OpensTrouble(trouble) => {
+                if self.quits() == Quits::Ends {
+                    self.leave(leaving::Event::Leaves, now, does);
+                } else {
+                    does.push(Effect::AskAboutHost(about_host::Question::Trouble(trouble)));
+                }
+            }
+            Event::SaidOfHost {
+                question,
+                answer,
+                own,
+            } => self.heard_of_host(question, answer, own, now, does),
         }
         effects
     }
@@ -229,6 +249,32 @@ impl App {
         if let Some(event) = self.own.connect(event, self.quits(), now, does) {
             self.leave(event, now, does);
         }
+    }
+
+    fn heard_of_host(
+        &mut self,
+        question: about_host::Question,
+        answer: about_host::Answer,
+        own: OwnHost,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) {
+        use about_host::{Answer, Question};
+        let event = match (answer, question) {
+            (Answer::Quits, _) => return self.leave(leaving::Event::Leaves, now, does),
+            (Answer::Ends, Question::Trouble(trouble)) => {
+                return does.push(Effect::AskAboutHost(Question::Ending(trouble)));
+            }
+            (Answer::Returns, Question::Ending(trouble)) => {
+                return does.push(Effect::Later(Box::new(Event::OpensTrouble(trouble))));
+            }
+            (Answer::Ends | Answer::Returns, _) => return,
+            (Answer::TriesAgain, _) => connection::Event::Connects,
+            (Answer::Agrees, _) => connection::Event::Replaces(own),
+            (Answer::Waits, _) => connection::Event::Waits,
+            (Answer::Restarts, _) => connection::Event::Restarts(own),
+        };
+        self.connect(event, now, does);
     }
 
     fn leave(&mut self, event: leaving::Event, now: Instant, does: &mut Vec<Effect>) {
@@ -451,6 +497,7 @@ mod tests {
                 Effect::Wire(order) => format!("{order:?}"),
                 Effect::Later(event) => match &**event {
                     Event::OpensQuestion { id, .. } => format!("later {id}"),
+                    Event::OpensTrouble(_) => "later trouble".into(),
                     other => format!("{other:?}"),
                 },
                 Effect::AskForHost { id, .. } => format!("ask {id}"),
@@ -639,6 +686,79 @@ mod tests {
             })),
             ["act"]
         );
+    }
+
+    fn other_host() -> Trouble {
+        Trouble::Other {
+            program: "/B.app/Contents/MacOS/redshift".into(),
+            agents: connection::Agents::Working(1),
+        }
+    }
+
+    fn answers(
+        trial: &mut Trial,
+        question: about_host::Question,
+        answer: about_host::Answer,
+    ) -> Vec<Effect> {
+        let own = trial.own;
+        let said = Event::SaidOfHost {
+            question,
+            answer,
+            own,
+        };
+        trial.app.on(said, trial.now)
+    }
+
+    #[test]
+    fn another_host_ends_only_after_the_user_agreed_twice() {
+        use about_host::{Answer, Question};
+        let mut trial = Trial::new();
+        trial.own.runs = true;
+        let number = trial.opened();
+        trial.hear(number, ToScreen::Greet { key: "k".into() });
+        let welcome = ToScreen::Welcome {
+            protocol: PROTOCOL + 1,
+            version: "2".into(),
+            working: 1,
+        };
+        assert_eq!(trial.hear(number, welcome), ["Close", "later trouble"]);
+        let asks = trial.app.on(Event::OpensTrouble(other_host()), trial.now);
+        assert!(matches!(
+            &asks[..],
+            [Effect::AskAboutHost(Question::Trouble(_))]
+        ));
+        let again = answers(&mut trial, Question::Trouble(other_host()), Answer::Ends);
+        assert!(matches!(
+            &again[..],
+            [Effect::AskAboutHost(Question::Ending(_))]
+        ));
+        let back = answers(&mut trial, Question::Ending(other_host()), Answer::Returns);
+        assert_eq!(brief(&back), ["later trouble"]);
+        let ends = answers(&mut trial, Question::Ending(other_host()), Answer::Agrees);
+        assert_eq!(brief(&ends), ["End(Last)"]);
+    }
+
+    #[test]
+    fn without_a_host_the_user_tries_again_or_quits() {
+        use about_host::{Answer, Question};
+        let mut trial = Trial::new();
+        let again = answers(
+            &mut trial,
+            Question::Trouble(other_host()),
+            Answer::TriesAgain,
+        );
+        assert!(brief(&again).contains(&"Open { number: 1 }".into()));
+        let quits = answers(&mut trial, Question::Trouble(other_host()), Answer::Quits);
+        assert_eq!(brief(&quits), ["Terminate"]);
+        assert_eq!(trial.app.quits(), Quits::Leaves);
+    }
+
+    #[test]
+    fn an_app_that_quits_does_not_ask_about_its_host() {
+        let mut trial = Trial::connected();
+        trial.quit(&Work::default());
+        let does = trial.on(Event::OpensTrouble(Trouble::NoHost));
+        assert_eq!(does, ["ReplyToMac"]);
     }
 
     #[test]

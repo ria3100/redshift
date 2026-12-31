@@ -17,6 +17,7 @@ use redshift_protocol::message::{FromScreen, Shown, ToScreen};
 use redshift_protocol::picture::small_enough;
 use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
+use crate::about_host::{Facts, Question};
 use crate::app::{Alarm, Look};
 use crate::connection::{Event, OwnHost, Unreached, Who};
 
@@ -181,8 +182,20 @@ impl Wire {
         }
     }
 
-    /// The process ID of a host, for the user to find it.
-    pub fn pid(&self, who: Who) -> Option<i32> {
+    /// What the user is told of when they are asked that.
+    pub fn facts(&self, question: &Question) -> Facts {
+        Facts {
+            pid: question.who().and_then(|who| self.pid(who)),
+            agents: if question.counts() {
+                marks::running_agents()
+            } else {
+                0
+            },
+        }
+    }
+
+    /// The process ID of a host.
+    fn pid(&self, who: Who) -> Option<i32> {
         let child = self.child.as_ref().filter(|_| who == Who::Last);
         let host = self.peer(who).filter(|host| host.is_running());
         // One that never let the app in is only known as the child.
@@ -215,11 +228,6 @@ impl Wire {
             is_updated: marks::is_updated(),
             is_shared: marks::is_shared(),
         }
-    }
-
-    /// How many agents a host that cannot be asked has started. Counted when the user is asked.
-    pub fn running_agents() -> usize {
-        marks::running_agents()
     }
 }
 

@@ -12,20 +12,24 @@ use redshift_protocol::message::{Choice, Work};
 use crate::quitting::{Answer, question, stays};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dialog {
+pub struct Dialog<A = Answer> {
     pub title: String,
     pub message: String,
     /// Return stands for the first, which is a safe one.
-    pub choices: Vec<(Choice, Answer)>,
+    pub choices: Vec<(Choice, A)>,
+    /// If the user made none of them.
+    pub otherwise: A,
+}
+
+impl<A: Copy> Dialog<A> {
+    /// What the choice at this position stands for.
+    pub fn answer(&self, position: usize) -> A {
+        let choice = self.choices.get(position);
+        choice.map_or(self.otherwise, |(_, answer)| *answer)
+    }
 }
 
 impl Dialog {
-    /// What the choice at this position stands for.
-    pub fn answer(&self, position: usize) -> Answer {
-        let choice = self.choices.get(position);
-        choice.map_or(Answer::Cancel, |(_, answer)| *answer)
-    }
-
     /// About something that cannot be taken back.
     fn confirm(title: String, message: String, button: String) -> Self {
         Self {
@@ -35,6 +39,7 @@ impl Dialog {
                 (Choice::Cancel(tr!("dialog-cancel")), Answer::Cancel),
                 (Choice::Destructive(button), Answer::Now),
             ],
+            otherwise: Answer::Cancel,
         }
     }
 
@@ -47,6 +52,7 @@ impl Dialog {
             choices: choices
                 .map(|(position, choice)| (choice, chosen(position)))
                 .collect(),
+            otherwise: Answer::Cancel,
         }
     }
 
@@ -109,6 +115,7 @@ impl Dialog {
                     (Choice::Safe(tr!("update-button")), Answer::Now),
                     (Choice::Cancel(tr!("dialog-cancel")), Answer::Cancel),
                 ],
+                otherwise: Answer::Cancel,
             })
         }
     }
@@ -132,6 +139,7 @@ impl Dialog {
                 (Choice::Cancel(tr!("dialog-part-wait")), Answer::Cancel),
                 (Choice::Destructive(tr!("dialog-quit-button")), Answer::Now),
             ],
+            otherwise: Answer::Cancel,
         }
     }
 }

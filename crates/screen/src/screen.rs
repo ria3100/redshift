@@ -10,6 +10,7 @@ use redshift_protocol::contract::{Action, ApprovalKey, ComposePlace, Field, Guar
 use redshift_protocol::envelope::FROM_SCREEN;
 use redshift_protocol::message::{Answer, FromScreen, Revision, Shown, ToScreen};
 
+use crate::about_host::Question;
 use crate::app::{Alarm, Effect, Event, Look};
 use crate::asking::Asking;
 use crate::connection::{self, Connection, Quits};
@@ -91,9 +92,11 @@ impl Screen {
                 }
                 .into(),
                 connection::Effect::Show(state) => Effect::ShowState(state),
-                connection::Effect::Ask(trouble) => Effect::AskAboutTrouble(trouble),
+                connection::Effect::Ask(trouble) => {
+                    Effect::Later(Box::new(Event::OpensTrouble(trouble)))
+                }
                 connection::Effect::AskAboutSilence { is_shared } => {
-                    Effect::AskAboutSilence { is_shared }
+                    Effect::AskAboutHost(Question::Silence { is_shared })
                 }
                 connection::Effect::EndAskingAboutSilence => Effect::EndAskingAboutSilence,
                 connection::Effect::LoseShells => Effect::LoseShells,

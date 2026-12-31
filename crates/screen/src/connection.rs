@@ -253,8 +253,8 @@ pub enum Trouble {
 pub enum Agents {
     /// So many work, as the host says.
     Working(usize),
-    /// It cannot be asked, so whether those that run work is not known. Who asks the user counts them
-    /// right before.
+    /// It cannot be asked, so whether those that run work is not known. They are counted right
+    /// before the user is asked.
     Running,
 }
 

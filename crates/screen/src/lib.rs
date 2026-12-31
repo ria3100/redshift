@@ -10,6 +10,7 @@
 pub use redshift_core::address;
 pub use redshift_core::fold;
 
+pub mod about_host;
 pub mod alarms;
 pub mod app;
 pub mod asking;

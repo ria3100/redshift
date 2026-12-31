@@ -6,7 +6,6 @@
 //! Finder and the Dock.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -18,16 +17,12 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSBundle, NSDefaultRunLoopMode, NSRunLoop, NSString, NSURL};
 use redshift_i18n::tr;
 use redshift_os::after;
-use redshift_protocol::message::{Answer, Choice, Question};
+use redshift_protocol::message::{Answer, Question};
 use redshift_protocol::place;
-use redshift_screen::app::{App, Event};
-use redshift_screen::connection::{self, Agents, Quits, Trouble, Who};
+use redshift_screen::about_host;
 use redshift_screen::dialog::Dialog;
-use redshift_screen::wire::Wire;
-use redshift_screen::{leaving, quitting};
 
 use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
-use crate::run;
 
 /// Seconds that another app has to end by itself.
 const OLDER_WAIT: f64 = 5.0;
@@ -41,7 +36,7 @@ thread_local! {
 }
 
 /// Returns what the choice of the user stands for.
-pub(crate) fn ask(mtm: MainThreadMarker, dialog: &Dialog) -> quitting::Answer {
+pub(crate) fn ask<A: Copy>(mtm: MainThreadMarker, dialog: &Dialog<A>) -> A {
     let choices: Vec<_> = dialog
         .choices
         .iter()
@@ -50,61 +45,22 @@ pub(crate) fn ask(mtm: MainThreadMarker, dialog: &Dialog) -> quitting::Answer {
     dialog.answer(choose(mtm, &dialog.title, &dialog.message, "", &choices))
 }
 
-/// Asks whether to try again without a connection. Else the app quits: it has nothing to show.
-pub(crate) fn explain(trouble: Trouble) {
-    after(0.0, move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        if run::with(App::quits) == Quits::Ends {
-            return quit();
-        }
-        let message = match trouble {
-            Trouble::Other { program, agents } => return offer_to_replace(mtm, program, agents),
-            Trouble::Stranger => Some(tr!("host-stranger-message")),
-            Trouble::NoHost => None,
-            Trouble::Stuck => {
-                run::pid(Who::Last).map(|pid| tr!("host-stuck-message", pid = pid.to_string()))
-            }
-            Trouble::OtherStuck(who) => {
-                run::pid(who).map(|pid| tr!("host-other-stuck-message", pid = pid.to_string()))
-            }
-        };
-        let message = message.unwrap_or_else(|| tr!("host-missing-message"));
-        let choices = [tr!("host-retry"), tr!("dialog-quit-button")].map(Choice::Safe);
-        if choose(mtm, &tr!("host-missing-title"), &message, "", &choices) == 0 {
-            run::connect();
-        } else {
-            quit();
-        }
-    });
-}
-
-fn quit() {
-    run::tell(Event::Leaving(leaving::Event::Leaves));
-}
-
-/// Asks whether to end a host that does not answer.
-pub(crate) fn ask_about_silence(mtm: MainThreadMarker, is_shared: bool) {
-    let mut message = tr!("host-silent-message");
-    if is_shared {
-        message = format!("{message}\n\n{}", tr!("host-silent-shared"));
+/// As [`ask`], about the host.
+pub(crate) fn ask_about_host(
+    mtm: MainThreadMarker,
+    question: &about_host::Question,
+    facts: about_host::Facts,
+) -> about_host::Answer {
+    let dialog = question.dialog(facts);
+    if !matches!(question, about_host::Question::Silence { .. }) {
+        return ask(mtm, &dialog);
     }
     after(0.0, move || {
         SILENCE.set(NSApplication::sharedApplication(mtm).modalWindow());
     });
-    let choices = [
-        Choice::Cancel(tr!("host-silent-wait")),
-        Choice::Destructive(tr!("host-silent-restart")),
-    ];
-    let answer = choose(mtm, &tr!("host-silent-title"), &message, "", &choices);
+    let answer = ask(mtm, &dialog);
     SILENCE.take();
-    // If it answered meanwhile, nothing comes of this.
-    run::tell(Event::Connection(if answer == 1 {
-        connection::Event::Restarts(run::own_host())
-    } else {
-        connection::Event::Waits
-    }));
+    answer
 }
 
 /// The host answered.
@@ -145,45 +101,6 @@ pub(crate) fn is_busy(mtm: MainThreadMarker) -> bool {
         || app.modalWindow().is_some()
         || has_sheet()
         || is_composing()
-}
-
-/// Another host has the data. It may be at work, so it is only ended if the user says so twice.
-fn offer_to_replace(mtm: MainThreadMarker, program: PathBuf, agents: Agents) {
-    // The app that it is from.
-    let bundle = program.ancestors().find(|folder| {
-        let extension = folder.extension();
-        extension.is_some_and(|extension| extension == "app")
-    });
-    let shown = bundle.unwrap_or(&program).display().to_string();
-    let message = tr!("host-other-message", program = shown);
-    let choices = [
-        Choice::Safe(tr!("host-retry")),
-        Choice::Destructive(tr!("host-other-end")),
-        Choice::Safe(tr!("dialog-quit-button")),
-    ];
-    match choose(mtm, &tr!("host-other-title"), &message, "", &choices) {
-        0 => run::connect(),
-        1 => {
-            // One that cannot say how many work is told of by how many run.
-            let count = match agents {
-                Agents::Working(count) => count,
-                Agents::Running => Wire::running_agents(),
-            };
-            let message = match agents {
-                _ if count == 0 => tr!("host-other-idle"),
-                Agents::Working(_) => tr!("host-other-working", count = count),
-                Agents::Running => tr!("host-other-running", count = count),
-            };
-            let button = tr!("host-other-end-button");
-            if confirm(mtm, &tr!("host-other-end-title"), &message, &button) {
-                let own = run::own_host();
-                run::tell(Event::Connection(connection::Event::Replaces(own)));
-            } else {
-                explain(Trouble::Other { program, agents });
-            }
-        }
-        _ => quit(),
-    }
 }
 
 /// Tells the user once if an app without a host has the same data: it does not know of the lock, and

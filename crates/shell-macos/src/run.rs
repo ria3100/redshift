@@ -14,7 +14,7 @@ use redshift_i18n::language;
 use redshift_os::after;
 use redshift_protocol::message::FromScreen;
 use redshift_screen::app::{App, Effect, Event};
-use redshift_screen::connection::{self, OwnHost, User, Who};
+use redshift_screen::connection::{self, OwnHost, User};
 use redshift_screen::drafts::is_about;
 use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::wire::{Post, Wire};
@@ -68,11 +68,6 @@ pub(crate) fn own_host() -> OwnHost {
     WIRE.with_borrow_mut(Wire::own_host)
 }
 
-/// The process ID of a host.
-pub(crate) fn pid(who: Who) -> Option<i32> {
-    WIRE.with_borrow(|wire| wire.pid(who))
-}
-
 /// What the user is at.
 pub(crate) fn user() -> User {
     User {
@@ -120,8 +115,15 @@ fn do_one(effect: Effect) {
             views::set_silence(state.silence);
             views::set_connected(state.is_open);
         }
-        Effect::AskAboutTrouble(trouble) => front::explain(trouble),
-        Effect::AskAboutSilence { is_shared } => front::ask_about_silence(mtm, is_shared),
+        Effect::AskAboutHost(question) => {
+            let facts = WIRE.with_borrow(|wire| wire.facts(&question));
+            let answer = front::ask_about_host(mtm, &question, facts);
+            tell(Event::SaidOfHost {
+                question,
+                answer,
+                own: own_host(),
+            });
+        }
         Effect::EndAskingAboutSilence => front::end_asking_about_silence(),
         Effect::LoseShells => shells::lost(),
         Effect::WatchShells => shells::watch_again(),
