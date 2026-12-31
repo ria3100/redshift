@@ -15,7 +15,7 @@ use std::ptr::{NonNull, null, null_mut};
 
 pub use input::{
     Edit, Key, KeyAction, KeyEvent, Keyboard, Modifiers, Mouse, MouseAction, MouseButton,
-    MouseEvent, OptionKey, typed,
+    MouseEvent, OptionKey, Wheel, typed,
 };
 pub use view::{Cell, Change, Cursor, CursorShape, Row, RowId, Style, Underline, View};
 

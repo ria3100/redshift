@@ -13,6 +13,7 @@ mod keys;
 mod link;
 mod menu;
 mod notify;
+mod pointer;
 mod replica;
 mod shells;
 mod swift_ui;

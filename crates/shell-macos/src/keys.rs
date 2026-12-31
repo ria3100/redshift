@@ -2,11 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the keys of a Mac are to a shell. Which bytes come of them is up to the host.
+//! What the keys and the mouse of a Mac are to a shell. Which bytes come of them is up to the host.
 
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType};
 use redshift_host::message::Input;
-use redshift_vt::{Edit, Key, KeyAction, KeyEvent, Modifiers, OptionKey};
+use redshift_vt::{
+    Edit, Key, KeyAction, KeyEvent, Modifiers, MouseAction, MouseButton, MouseEvent, OptionKey,
+};
+
+use crate::pointer::Turn;
+
+/// Of the buttons that are neither left nor right.
+const MIDDLE_NUMBER: isize = 2;
 
 /// What a key is for that is pressed or released while a shell has the focus.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,13 +39,6 @@ pub(crate) enum Scroll {
 
 pub(crate) fn read(event: &NSEvent) -> KeyEvent {
     let flags = event.modifierFlags();
-    let modifiers = Modifiers {
-        shift: flags.contains(NSEventModifierFlags::Shift),
-        control: flags.contains(NSEventModifierFlags::Control),
-        option: flags.contains(NSEventModifierFlags::Option),
-        command: flags.contains(NSEventModifierFlags::Command),
-        caps_lock: flags.contains(NSEventModifierFlags::CapsLock),
-    };
     let with = |flags| {
         let typed = event.charactersByApplyingModifiers(flags);
         text(&typed.map_or_default(|typed| typed.to_string()))
@@ -55,10 +55,73 @@ pub(crate) fn read(event: &NSEvent) -> KeyEvent {
     KeyEvent {
         key: named(event.keyCode()),
         action,
-        modifiers,
+        modifiers: held(event),
         text: with(flags & of_text),
         alone: with(NSEventModifierFlags::empty()).chars().next(),
         option: OptionKey::Types,
+    }
+}
+
+fn held(event: &NSEvent) -> Modifiers {
+    let flags = event.modifierFlags();
+    Modifiers {
+        shift: flags.contains(NSEventModifierFlags::Shift),
+        control: flags.contains(NSEventModifierFlags::Control),
+        option: flags.contains(NSEventModifierFlags::Option),
+        command: flags.contains(NSEventModifierFlags::Command),
+        caps_lock: flags.contains(NSEventModifierFlags::CapsLock),
+    }
+}
+
+/// What the mouse does at the place `at`. `None` for a button that programs know nothing of.
+pub(crate) fn read_mouse(event: &NSEvent, at: (f32, f32)) -> Option<MouseEvent> {
+    const LEFT: Option<MouseButton> = Some(MouseButton::Left);
+    const RIGHT: Option<MouseButton> = Some(MouseButton::Right);
+    const MIDDLE: Option<MouseButton> = Some(MouseButton::Middle);
+    let (action, button) = match event.r#type() {
+        NSEventType::LeftMouseDown => (MouseAction::Press, LEFT),
+        NSEventType::LeftMouseDragged => (MouseAction::Move, LEFT),
+        NSEventType::LeftMouseUp => (MouseAction::Release, LEFT),
+        NSEventType::RightMouseDown => (MouseAction::Press, RIGHT),
+        NSEventType::RightMouseDragged => (MouseAction::Move, RIGHT),
+        NSEventType::RightMouseUp => (MouseAction::Release, RIGHT),
+        NSEventType::MouseMoved => (MouseAction::Move, None),
+        _ if event.buttonNumber() != MIDDLE_NUMBER => return None,
+        NSEventType::OtherMouseDown => (MouseAction::Press, MIDDLE),
+        NSEventType::OtherMouseDragged => (MouseAction::Move, MIDDLE),
+        NSEventType::OtherMouseUp => (MouseAction::Release, MIDDLE),
+        _ => return None,
+    };
+    Some(MouseEvent {
+        action,
+        button,
+        modifiers: held(event),
+        at,
+    })
+}
+
+/// How the wheel is turned. A line is `line` points high.
+pub(crate) fn read_wheel(event: &NSEvent, at: (f32, f32), line: f64) -> Turn {
+    let (phase, momentum) = (event.phase(), event.momentumPhase());
+    // A wheel with notches has no phases: each is a movement.
+    let is_new = phase.intersects(NSEventPhase::MayBegin | NSEventPhase::Began)
+        || (phase.is_empty() && momentum.is_empty());
+    let turned = event.scrollingDeltaY();
+    let lines = if event.hasPreciseScrollingDeltas() {
+        turned / line.max(1.0)
+    } else if turned == 0.0 {
+        0.0
+    } else {
+        // One that is turned slowly tells of less than a line.
+        turned.signum() * turned.abs().round().max(1.0)
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "a few lines")]
+    let lines = lines as f32;
+    Turn {
+        is_new,
+        lines,
+        modifiers: held(event),
+        at,
     }
 }
 

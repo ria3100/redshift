@@ -14,12 +14,13 @@ use objc2_app_kit::NSEvent;
 use redshift_host::macos::after;
 use redshift_host::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
 use redshift_host::tr;
-use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent};
+use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent};
 
 use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
+use crate::pointer::{Pointer, Turn};
 use crate::replica::{Cell, Miss, Next, Replica, Row, argb};
-use crate::swift_ui::{guarded, shell_changed};
+use crate::swift_ui::{guarded, passed, shell_changed};
 use crate::{cocoa, keys, link};
 
 struct Shown {
@@ -32,6 +33,7 @@ struct Shown {
     has_focus: bool,
     /// Keys that the program knows are held.
     held: Vec<Key>,
+    pointer: Pointer,
     /// Why something did not arrive, and how the user is told.
     missed: Option<(Miss, String)>,
 }
@@ -89,6 +91,7 @@ pub(crate) fn lost() {
         let views = all.iter_mut().map(|shown| {
             shown.replica.lost();
             shown.held.clear();
+            shown.pointer.forget();
             shown.view
         });
         views.collect::<Vec<_>>()
@@ -156,6 +159,22 @@ impl Shown {
             Meaning::Leave { is_back: true } => KeyDone::Previous,
             Meaning::Other => KeyDone::Other,
         }
+    }
+
+    fn point(&mut self, event: MouseEvent) -> bool {
+        let terminal = self.replica.terminal();
+        let input = terminal.and_then(|terminal| self.pointer.go(terminal, event));
+        input.is_some_and(|input| self.enter(input))
+    }
+
+    fn turn(&mut self, turn: Turn) -> bool {
+        let terminal = self.replica.terminal();
+        let told = terminal.and_then(|terminal| self.pointer.turn(terminal, turn));
+        let is_told = told.is_some();
+        for input in told.into_iter().flatten() {
+            self.enter(input);
+        }
+        is_told
     }
 
     fn paste(&mut self, text: String) -> KeyDone {
@@ -246,7 +265,7 @@ pub struct ShellFrame {
 ///
 /// # Safety
 ///
-/// `shell` points to `length` readable bytes, and `view` stays until `redshift_shell_close`.
+/// `shell` points to `length` readable bytes, if there are any, and `view` stays until `redshift_shell_close`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn redshift_shell_open(
     shell: *const u8,
@@ -255,7 +274,7 @@ pub unsafe extern "C" fn redshift_shell_open(
 ) -> u64 {
     guarded("redshift_shell_open", 0, || {
         // SAFETY: The caller passes `length` readable bytes.
-        let shell = unsafe { std::slice::from_raw_parts(shell, length) };
+        let shell = unsafe { passed(shell, length) };
         let shell = String::from_utf8_lossy(shell).into_owned();
         let replica = match Replica::new() {
             Ok(replica) => replica,
@@ -272,6 +291,7 @@ pub unsafe extern "C" fn redshift_shell_open(
             view,
             has_focus: false,
             held: Vec::new(),
+            pointer: Pointer::default(),
             missed: None,
         };
         shown.tell();
@@ -408,16 +428,60 @@ pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_
     })
 }
 
+/// The mouse does something in the view at the place of a cell, counted from the top left of the
+/// screen with parts of cells. Returns whether it was for the program.
+///
+/// # Safety
+///
+/// `event` points to an `NSEvent` of a button or a move.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_mouse(
+    id: u64,
+    event: *const c_void,
+    x: f32,
+    y: f32,
+) -> bool {
+    guarded("redshift_shell_mouse", false, || {
+        // SAFETY: The caller passes one.
+        let event = keys::read_mouse(unsafe { &*event.cast::<NSEvent>() }, (x, y));
+        event.and_then(|event| on(id, |shown| shown.point(event))) == Some(true)
+    })
+}
+
+/// The same with the wheel. `line` is how many points a line is high. The view scrolls if it was not
+/// for the program.
+///
+/// # Safety
+///
+/// `event` points to an `NSEvent` of the wheel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_wheel(
+    id: u64,
+    event: *const c_void,
+    x: f32,
+    y: f32,
+    line: f64,
+) -> bool {
+    guarded("redshift_shell_wheel", false, || {
+        // SAFETY: The caller passes one.
+        let turn = keys::read_wheel(unsafe { &*event.cast::<NSEvent>() }, (x, y), line);
+        on(id, |shown| shown.turn(turn)) == Some(true)
+    })
+}
+
 /// The user pastes a text in the view.
 ///
 /// # Safety
 ///
-/// `text` points to `length` readable bytes.
+/// `text` points to `length` readable bytes, if there are any.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn redshift_shell_paste(id: u64, text: *const u8, length: usize) -> KeyDone {
     guarded("redshift_shell_paste", KeyDone::Nothing, || {
         // SAFETY: The caller passes that many bytes.
-        let text = unsafe { std::slice::from_raw_parts(text, length) };
+        let text = unsafe { passed(text, length) };
+        if text.is_empty() {
+            return KeyDone::Nothing;
+        }
         let text = String::from_utf8_lossy(text).into_owned();
         on(id, |shown| shown.paste(text)).unwrap_or(KeyDone::Nothing)
     })

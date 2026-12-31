@@ -668,3 +668,46 @@ fn an_editor_has_the_whole_screen() {
     assert!(terminal("\x1b[?1049h").is_full_screen());
     assert!(!terminal("\x1b[?1049h\x1b[?1049l").is_full_screen());
 }
+
+#[test]
+fn the_mouse_is_for_the_user_in_the_history_and_with_shift_or_command() {
+    let caps = Modifiers {
+        caps_lock: true,
+        ..NONE
+    };
+    for asked in ["\x1b[?9h", "\x1b[?1000h", "\x1b[?1002h", "\x1b[?1003h"] {
+        let mut terminal = terminal(asked);
+        for held in [NONE, CONTROL, OPTION, caps] {
+            assert!(terminal.gives_mouse(held), "{asked:?}");
+            assert_eq!(terminal.wheel(held), Wheel::Mouse);
+        }
+        for held in [SHIFT, COMMAND, both(SHIFT, CONTROL)] {
+            assert!(!terminal.gives_mouse(held), "{asked:?}");
+            assert_eq!(terminal.wheel(held), Wheel::History);
+        }
+        assert_eq!(terminal.gives_all_moves(), asked == "\x1b[?1003h");
+        terminal.write("\r\n".repeat(200).as_bytes());
+        assert!(terminal.gives_mouse(NONE));
+        terminal.scroll_to(0);
+        assert!(!terminal.gives_mouse(NONE));
+        assert_eq!(terminal.wheel(NONE), Wheel::History);
+    }
+}
+
+#[test]
+fn the_wheel_is_the_arrows_only_where_there_is_no_history() {
+    for (asked, wanted) in [
+        ("", Wheel::History),
+        ("\x1b[?1007h", Wheel::History),
+        ("\x1b[?1049h", Wheel::Arrows),
+        ("\x1b[?1049h\x1b[?1007l", Wheel::History),
+        ("\x1b[?1049h\x1b[?1000h", Wheel::Mouse),
+    ] {
+        let terminal = terminal(asked);
+        let restored = Terminal::restore(&terminal.snapshot().unwrap(), 100).unwrap();
+        for terminal in [terminal, restored] {
+            assert_eq!(terminal.wheel(NONE), wanted, "{asked:?}");
+            assert_eq!(terminal.wheel(SHIFT), Wheel::History, "{asked:?}");
+        }
+    }
+}

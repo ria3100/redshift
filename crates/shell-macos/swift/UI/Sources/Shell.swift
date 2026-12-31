@@ -109,6 +109,11 @@ final class ShellView: NSScrollView {
             guard let self else { return false }
             return done(redshift_shell_key_equivalent(id, Unmanaged.passUnretained($0).toOpaque()))
         }
+        surface.onMouse = { [weak self] in
+            guard let self else { return false }
+            let at = surface.cell(at: $0)
+            return redshift_shell_mouse(id, Unmanaged.passUnretained($0).toOpaque(), Float(at.x), Float(at.y))
+        }
         surface.onPaste = { [weak self] text in
             guard let self else { return }
             var text = text
@@ -173,6 +178,20 @@ final class ShellView: NSScrollView {
         case .previous: window?.selectKeyView(preceding: surface)
         }
         return true
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let (at, line) = (surface.cell(at: event), surface.font.cell.height)
+        let isTaken = redshift_shell_wheel(id, Unmanaged.passUnretained(event).toOpaque(), Float(at.x), Float(at.y), line)
+        if isTaken {
+            // Arrows are typed.
+            changed()
+        } else if event.modifierFlags.contains(.shift), !event.hasPreciseScrollingDeltas, event.scrollingDeltaY == 0 {
+            // With Shift, a wheel with notches turns sideways.
+            scroll(to: contentView.bounds.minY - event.scrollingDeltaX * line)
+        } else {
+            super.scrollWheel(with: event)
+        }
     }
 
     private func scroll(to y: CGFloat) {
@@ -363,6 +382,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate var onKey: (NSEvent) -> Bool = { _ in false }
     fileprivate var onKeyEquivalent: (NSEvent) -> Bool = { _ in false }
     fileprivate var onPaste: (String) -> Void = { _ in }
+    fileprivate var onMouse: (NSEvent) -> Bool = { _ in false }
     /// As `onFocus` was told last.
     private var hasFocus = false
 
@@ -525,7 +545,38 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         item.action != #selector(pasteAsPlainText) || NSPasteboard.general.availableType(from: [.string]) != nil
     }
 
-    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self) }
+    // MARK: The mouse
+
+    /// In cells from the top left of the screen, which is what is seen first at the end.
+    fileprivate func cell(at event: NSEvent) -> CGPoint {
+        let point = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: (point.x - left) / font.cell.width, y: (point.y - top) / font.cell.height)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingAreas.isEmpty else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        _ = onMouse(event)
+    }
+
+    override func mouseDragged(with event: NSEvent) { _ = onMouse(event) }
+    override func mouseUp(with event: NSEvent) { _ = onMouse(event) }
+    override func mouseMoved(with event: NSEvent) { _ = onMouse(event) }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if !onMouse(event) { super.rightMouseDown(with: event) }
+    }
+
+    override func rightMouseDragged(with event: NSEvent) { _ = onMouse(event) }
+    override func rightMouseUp(with event: NSEvent) { _ = onMouse(event) }
+    override func otherMouseDown(with event: NSEvent) { _ = onMouse(event) }
+    override func otherMouseDragged(with event: NSEvent) { _ = onMouse(event) }
+    override func otherMouseUp(with event: NSEvent) { _ = onMouse(event) }
 
     override func viewWillMove(toWindow new: NSWindow?) {
         super.viewWillMove(toWindow: new)

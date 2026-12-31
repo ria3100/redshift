@@ -17,6 +17,11 @@ use crate::{CellSize, Error, Terminal, check, sys};
 const BRACKETED_PASTE: u16 = 2004;
 /// The program wants to hear when the terminal gets or loses the focus.
 const REPORT_FOCUS: u16 = 1004;
+/// The program wants to hear of clicks, of clicks and releases, of moves between them, and of all moves.
+const REPORT_MOUSE: [u16; 4] = [9, 1000, 1002, REPORT_MOVES];
+const REPORT_MOVES: u16 = 1003;
+/// The wheel is the arrows for a program that has the whole screen.
+const WHEEL_IS_ARROWS: u16 = 1007;
 /// Enough for a key with all that can be told of it, unless it types a lot of text.
 const USUAL_LENGTH: usize = 128;
 /// Of a paste, besides its text.
@@ -477,6 +482,17 @@ pub enum MouseButton {
     WheelDown,
 }
 
+/// Who the wheel is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wheel {
+    /// The program, which asked for the mouse.
+    Mouse,
+    /// The program, which gets arrows.
+    Arrows,
+    /// The user, who looks at the history.
+    History,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MouseEvent {
@@ -615,6 +631,40 @@ impl Terminal {
         // SAFETY: The value has the type that the header names, and it does not fail.
         unsafe { self.get(sys::DATA_ACTIVE_SCREEN, &mut screen) };
         screen != sys::SCREEN_PRIMARY
+    }
+
+    /// Whether what the mouse does with these keys held is for the program. It is not with those that
+    /// are for the user: Shift and Command. Nor while the user looks at the history, as the program
+    /// knows nothing of the lines there.
+    pub fn gives_mouse(&self, held: Modifiers) -> bool {
+        let is_for_user = held.shift || held.command;
+        !is_for_user && REPORT_MOUSE.iter().any(|mode| self.has_mode(*mode)) && self.is_at_end()
+    }
+
+    /// Whether the program wants to hear of the mouse also if no button is held.
+    pub fn gives_all_moves(&self) -> bool {
+        self.has_mode(REPORT_MOVES)
+    }
+
+    /// What the wheel does with these keys held.
+    pub fn wheel(&self, held: Modifiers) -> Wheel {
+        if self.gives_mouse(held) {
+            Wheel::Mouse
+        } else if self.is_full_screen()
+            && self.has_mode(WHEEL_IS_ARROWS)
+            && !held.shift
+            && !held.command
+        {
+            Wheel::Arrows
+        } else {
+            Wheel::History
+        }
+    }
+
+    /// Whether the last lines are seen.
+    pub fn is_at_end(&self) -> bool {
+        let place = self.place();
+        place.first + place.rows >= place.total
     }
 
     /// Whether the program can tell a paste from typing, and so does not run its lines by itself.

@@ -132,6 +132,20 @@ fn handle(item: Queued) {
     }
 }
 
+/// What Swift passes as a pointer and a length. The pointer to nothing can be null.
+///
+/// # Safety
+///
+/// Unless `length` is 0, `bytes` points to that many readable bytes, which stay as they are while the
+/// result is used.
+pub(crate) unsafe fn passed<'a>(bytes: *const u8, length: usize) -> &'a [u8] {
+    if length == 0 {
+        return &[];
+    }
+    // SAFETY: The caller sees to it.
+    unsafe { std::slice::from_raw_parts(bytes, length) }
+}
+
 /// Runs `f`, turning a panic into `fallback` and a log line.
 pub(crate) fn guarded<R>(what: &str, fallback: R, f: impl FnOnce() -> R) -> R {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
@@ -330,12 +344,12 @@ impl SwiftView {
 ///
 /// # Safety
 ///
-/// `json` points to `len` readable bytes.
+/// `json` points to `len` readable bytes, if there are any.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn redshift_ui_action(view: u64, json: *const u8, len: usize) {
     guarded("redshift_ui_action", (), || {
         // SAFETY: The caller passes `len` readable bytes.
-        let bytes = unsafe { std::slice::from_raw_parts(json, len) };
+        let bytes = unsafe { passed(json, len) };
         match serde_json::from_slice::<Action>(bytes) {
             Ok(action) => enqueue(Queued::Action(ViewId(view), Box::new(action))),
             Err(error) => eprintln!("swift_ui: unreadable action: {error}"),

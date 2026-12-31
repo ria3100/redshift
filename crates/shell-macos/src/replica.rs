@@ -314,6 +314,10 @@ impl Replica {
         self.entered.miss = None;
     }
 
+    pub(crate) fn terminal(&self) -> Option<&Terminal> {
+        self.terminal.as_ref()
+    }
+
     pub(crate) fn is_full_screen(&self) -> bool {
         self.terminal.as_ref().is_some_and(Terminal::is_full_screen)
     }
@@ -378,8 +382,7 @@ impl Replica {
     }
 
     fn is_at_end(&self) -> bool {
-        let place = self.place();
-        place.first + place.rows >= place.total
+        self.terminal.as_ref().is_none_or(Terminal::is_at_end)
     }
 
     /// The user looks for what was not sent.
