@@ -55,6 +55,16 @@ schedules-result-skipped =
         [1] 前回が実行中のため見送り
        *[other] 前回が実行中のため { $count } 回見送り
     }
+schedules-skipped-waiting =
+    { $count ->
+        [1] 前回が確認待ちのため見送り
+       *[other] 前回が確認待ちのため { $count } 回見送り
+    }
+schedules-skipped-in-use =
+    { $count ->
+        [1] 前回のセッションが使用中のため見送り
+       *[other] 前回のセッションが使用中のため { $count } 回見送り
+    }
 schedules-last = 前回: { $result }、{ $time }
 schedules-review = ファイルを確認…
 schedules-delete = 削除…

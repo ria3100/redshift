@@ -55,6 +55,16 @@ schedules-result-skipped =
         [one] Skipped, as the one before still ran
        *[other] Skipped { $count } times, as the one before still ran
     }
+schedules-skipped-waiting =
+    { $count ->
+        [one] Skipped, as the one before waited for you
+       *[other] Skipped { $count } times, as the one before waited for you
+    }
+schedules-skipped-in-use =
+    { $count ->
+        [one] Skipped, as the last session was in use
+       *[other] Skipped { $count } times, as the last session was in use
+    }
 schedules-last = Last: { $result }, { $time }
 schedules-review = Look at the Files…
 schedules-delete = Delete…

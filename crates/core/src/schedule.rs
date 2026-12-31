@@ -170,8 +170,22 @@ pub enum RunState {
     Interrupted,
     /// At the usage limit, and it does not go on by itself.
     Limited,
-    /// The one before still ran.
-    Skipped,
+    /// A time passed without one.
+    Skipped {
+        why: Why,
+    },
+}
+
+/// Why a time passed without a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Why {
+    /// The run before still went on.
+    Running,
+    /// The run before waited for the user.
+    Waiting,
+    /// The user went on in the last session.
+    InUse,
 }
 
 /// How a run ended.
@@ -193,16 +207,20 @@ pub struct Run {
     pub state: RunState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// How often in a row it was skipped.
+    /// How often in a row it was skipped for the same reason.
     pub times: u32,
 }
 
-/// Leaves out those of a later version, which are only history.
+/// Leaves out those of a later version, which are only history. Of one that was skipped without a
+/// reason, the run before is taken to have gone on.
 fn known_runs<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Run>, D::Error> {
     let runs = Vec::<serde_json::Value>::deserialize(input)?;
-    let known = runs
-        .into_iter()
-        .filter_map(|run| serde_json::from_value(run).ok());
+    let known = runs.into_iter().filter_map(|mut run| {
+        if run.get("state").is_some_and(|state| state == "skipped") {
+            run["state"] = serde_json::to_value(RunState::Skipped { why: Why::Running }).ok()?;
+        }
+        serde_json::from_value(run).ok()
+    });
     Ok(known.collect())
 }
 
@@ -327,11 +345,12 @@ impl Schedule {
         });
     }
 
-    /// The time passes, since the run before still goes on.
-    pub fn skip(&mut self, now: i64) {
+    /// The time passes without a run.
+    pub fn skip(&mut self, why: Why, now: i64) {
         self.owed = false;
+        let state = RunState::Skipped { why };
         if let Some(run) = self.runs.first_mut()
-            && run.state == RunState::Skipped
+            && run.state == state
         {
             run.at = now;
             run.times = run.times.saturating_add(1);
@@ -340,7 +359,7 @@ impl Schedule {
         self.add(Run {
             at: now,
             cause: Cause::Time,
-            state: RunState::Skipped,
+            state,
             session: None,
             times: 1,
         });
@@ -797,7 +816,7 @@ mod tests {
         schedule.begin(Cause::Time, "s", 1);
         for time in 2..60 {
             schedule.owed = true;
-            schedule.skip(time);
+            schedule.skip(Why::Running, time);
             assert!(!schedule.owed);
         }
         assert_eq!(schedule.runs.len(), 2);
@@ -805,6 +824,55 @@ mod tests {
         assert!(schedule.running().is_some());
         assert!(!schedule.finish("s", Ending::Done));
         assert!(schedule.running().is_none());
+    }
+
+    #[test]
+    fn times_that_pass_are_counted_as_long_as_the_reason_is_the_same() {
+        let mut schedule = daily(MONDAY);
+        schedule.begin(Cause::Time, "s", 1);
+        let reasons = [
+            Why::Running,
+            Why::Waiting,
+            Why::Waiting,
+            Why::InUse,
+            Why::Running,
+        ];
+        for (why, time) in reasons.into_iter().zip(2..) {
+            schedule.skip(why, time);
+        }
+        let skipped = |run: &Run| match run.state {
+            RunState::Skipped { why } => Some((why, run.times, run.at)),
+            _ => None,
+        };
+        let expected = [
+            (Why::Running, 1, 6),
+            (Why::InUse, 1, 5),
+            (Why::Waiting, 2, 4),
+            (Why::Running, 1, 2),
+        ];
+        let found: Vec<_> = schedule.runs.iter().map_while(skipped).collect();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn one_that_was_skipped_without_a_reason_is_read_and_counted_on() {
+        let mut schedule = daily(MONDAY);
+        schedule.begin(Cause::Time, "s", 1);
+        schedule.skip(Why::Waiting, 2);
+        let mut saved = serde_json::to_value(&schedule).unwrap();
+        let read = |saved: &serde_json::Value| -> Schedule {
+            serde_json::from_value(saved.clone()).unwrap()
+        };
+        assert_eq!(read(&saved), schedule);
+        saved["runs"][0]["state"] = "skipped".into();
+        let mut old = read(&saved);
+        assert_eq!(old.runs[0].state, RunState::Skipped { why: Why::Running });
+        assert_eq!(old.runs[1..], schedule.runs[1..]);
+        old.skip(Why::Running, 3);
+        assert_eq!((old.runs.len(), old.runs[0].times), (2, 2));
+        assert_eq!(read(&serde_json::to_value(&old).unwrap()), old);
+        saved["runs"][0]["state"] = "of a later version".into();
+        assert_eq!(read(&saved).runs, schedule.runs[1..]);
     }
 
     #[test]

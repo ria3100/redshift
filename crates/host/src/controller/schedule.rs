@@ -15,7 +15,7 @@ use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
 use redshift_core::schedule::{
     Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
-    Trigger, is_only_a_run,
+    Trigger, Why, is_only_a_run,
 };
 use redshift_core::store::{Store, Whose};
 use redshift_core::text::visible;
@@ -112,6 +112,24 @@ struct Examined {
     worktrees: usize,
 }
 
+/// What the user is told about a schedule while they do not look at it.
+#[derive(Clone, Copy)]
+enum Notice {
+    /// Something keeps it from running.
+    Blocked,
+    /// It was turned off as it kept failing.
+    GaveUp,
+}
+
+impl Notice {
+    fn text(self) -> String {
+        match self {
+            Self::Blocked => tr!("schedules-notify-blocked"),
+            Self::GaveUp => tr!("schedules-notify-gave-up"),
+        }
+    }
+}
+
 /// What can be chosen in a project.
 #[derive(Default)]
 struct Ground {
@@ -139,6 +157,8 @@ pub(super) struct Scheduling {
     /// Those that are looked at before they begin.
     begins: HashSet<String>,
     obstacles: HashMap<String, Obstacle>,
+    /// What no screen was there for. The next one that comes is sent it.
+    untold: HashMap<String, Notice>,
     notified: HashSet<String>,
     /// As last read, by project.
     grounds: HashMap<String, Ground>,
@@ -325,9 +345,9 @@ impl State {
             if self.scheduling.begins.contains(&id) {
                 continue;
             }
-            if self.is_busy(&id) {
+            if let Some(why) = self.busy(&id) {
                 if let Some(schedule) = self.scheduling.kept.get_mut(&id) {
-                    schedule.skip(now);
+                    schedule.skip(why, now);
                     skipped = true;
                 }
             } else if !self.is_held(&id, now) && self.working_runs() < MOST_AT_ONCE {
@@ -337,17 +357,27 @@ impl State {
         skipped
     }
 
-    /// Its last run goes on, or the user went on in that session.
     fn is_busy(&self, id: &str) -> bool {
-        let Some(schedule) = self.scheduling.kept.get(id) else {
-            return false;
+        self.busy(id).is_some()
+    }
+
+    /// Why no run of it can begin beside what goes on.
+    fn busy(&self, id: &str) -> Option<Why> {
+        let schedule = self.scheduling.kept.get(id)?;
+        let activity = |run: &Run| {
+            let session = run.session.as_ref();
+            session.map(|session| activity_of(&self.lives, session))
         };
-        let sessions = schedule.runs.iter().filter_map(|run| run.session.as_ref());
-        self.scheduling.begins.contains(id)
-            || schedule.running().is_some()
-            || sessions
-                .take(1)
-                .any(|session| activity_of(&self.lives, session) != Activity::Idle)
+        if let Some(run) = schedule.running() {
+            let waits = activity(run) == Some(Activity::NeedsApproval);
+            return Some(if waits { Why::Waiting } else { Why::Running });
+        }
+        if self.scheduling.begins.contains(id) {
+            return Some(Why::Running);
+        }
+        let last = schedule.runs.iter().find_map(activity);
+        last.is_some_and(|last| last != Activity::Idle)
+            .then_some(Why::InUse)
     }
 
     /// Its agent reached the usage limit. The time that has come waits for the reset.
@@ -513,28 +543,29 @@ impl State {
         Some(tr!("agent-state-named", agent = agent, state = state))
     }
 
-    /// Keeps what is in the way. The user is told once if a run did not begin because of it.
+    /// Keeps what is in the way. The user is told once if a run did not begin because of it, which
+    /// is noted only once a screen was sent it, so that it is not lost with the host.
     fn note(&mut self, id: &str, obstacle: Option<Obstacle>, cause: Option<Cause>) {
         let Some(schedule) = self.scheduling.kept.get_mut(id) else {
             return;
         };
-        let told = schedule.told;
-        schedule.told = obstacle.is_some() && (told || cause == Some(Cause::Time));
-        let (is_new, differs) = (schedule.told && !told, schedule.told != told);
         if let Some(obstacle) = obstacle {
-            if is_new {
-                self.tell_of_schedule(id, || tr!("schedules-notify-blocked"));
-            }
+            let is_new = !schedule.told && cause == Some(Cause::Time);
             self.scheduling.obstacles.insert(id.to_owned(), obstacle);
+            if is_new {
+                self.tell_of_schedule(id, Notice::Blocked);
+            }
         } else {
+            let was_told = std::mem::take(&mut schedule.told);
             self.scheduling.obstacles.remove(id);
+            self.scheduling.untold.remove(id);
             let old = format!("{NOTIFICATION}{id}");
             if self.scheduling.notified.remove(&old) {
                 self.send_to_all(|| ToScreen::Withdraw(vec![old.clone()]));
             }
-        }
-        if differs {
-            let _ = self.save_schedules();
+            if was_told {
+                let _ = self.save_schedules();
+            }
         }
     }
 
@@ -695,7 +726,7 @@ impl State {
         };
         let id = schedule.id.clone();
         if schedule.finish(session, ending_of(outcome)) {
-            self.tell_of_schedule(&id, || tr!("schedules-notify-gave-up"));
+            self.tell_of_schedule(&id, Notice::GaveUp);
         }
         let _ = self.save_schedules();
     }
@@ -708,7 +739,44 @@ impl State {
         let _ = self.save_schedules();
     }
 
-    fn tell_of_schedule(&mut self, id: &str, text: fn() -> String) {
+    /// Tells it on every screen that is there, or else on the first one that comes.
+    fn tell_of_schedule(&mut self, id: &str, notice: Notice) {
+        self.scheduling.untold.insert(id.to_owned(), notice);
+        let there = self.screens.iter().filter(|screen| screen.feed.is_open());
+        let there: Vec<ScreenId> = there.map(|screen| screen.id).collect();
+        self.send_untold(&there);
+    }
+
+    /// Sends what no screen was there for to one that came.
+    pub(super) fn tell_what_was_missed(&mut self, at: ScreenId) {
+        self.send_untold(&[at]);
+    }
+
+    fn send_untold(&mut self, to: &[ScreenId]) {
+        if to.is_empty() || self.scheduling.untold.is_empty() {
+            return;
+        }
+        let mut untold = std::mem::take(&mut self.scheduling.untold);
+        let ids = self.scheduling.kept.all.iter().map(|it| it.id.clone());
+        let mut must_save = false;
+        for id in ids.collect::<Vec<_>>() {
+            let Some(notice) = untold.remove(&id) else {
+                continue;
+            };
+            self.send_notice(to, &id, notice);
+            if matches!(notice, Notice::Blocked)
+                && let Some(schedule) = self.scheduling.kept.get_mut(&id)
+            {
+                schedule.told = true;
+                must_save = true;
+            }
+        }
+        if must_save {
+            let _ = self.save_schedules();
+        }
+    }
+
+    fn send_notice(&mut self, to: &[ScreenId], id: &str, notice: Notice) {
         let Some(schedule) = self.scheduling.kept.get(id) else {
             return;
         };
@@ -717,14 +785,19 @@ impl State {
         let title = self.bot_item(schedule).name;
         let id = format!("{NOTIFICATION}{id}");
         self.scheduling.notified.insert(id.clone());
-        self.send_to_all(|| {
-            ToScreen::Notify(Notification {
-                id: id.clone(),
-                title: title.clone(),
-                project: project.clone(),
-                text: text(),
-            })
-        });
+        for at in to {
+            let what = self.made_for(*at, |_| {
+                ToScreen::Notify(Notification {
+                    id: id.clone(),
+                    title: title.clone(),
+                    project: project.clone(),
+                    text: notice.text(),
+                })
+            });
+            if let Some(what) = what {
+                self.send_to(*at, what);
+            }
+        }
     }
 
     /// Removes schedules that the user deleted, or whose bot or project they did.
@@ -1082,7 +1155,11 @@ impl State {
                 RunState::Stopped => RunResult::Stopped,
                 RunState::Interrupted => RunResult::Interrupted,
                 RunState::Limited => RunResult::Limited,
-                RunState::Skipped => RunResult::Skipped,
+                RunState::Skipped { why } => match why {
+                    Why::Running => RunResult::Skipped,
+                    Why::Waiting => RunResult::SkippedWaiting,
+                    Why::InUse => RunResult::SkippedInUse,
+                },
             },
             times: run.times,
         }
@@ -1216,5 +1293,215 @@ fn trigger_item(trigger: &Trigger) -> ScheduleTrigger {
         Trigger::Weekdays { at } => ScheduleTrigger::Weekdays { at: *at },
         Trigger::Weekly { day, at } => ScheduleTrigger::Weekly { day: *day, at: *at },
         Trigger::Unknown(_) => ScheduleTrigger::Unknown {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_agent::{Approval, Event};
+    use redshift_core::timeline::ToolKind;
+
+    use super::super::testing::{take, with_sessions};
+    use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
+    use super::*;
+
+    const AT: ScreenId = ScreenId::WINDOW;
+
+    /// The sessions "a", "b" and "c", and a schedule whose run goes on in "a". No screen is there.
+    struct App {
+        data: PathBuf,
+        schedule: String,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let (mut state, data) = with_sessions();
+            let plan = Plan {
+                bot: BotRef::Own("checker".into()),
+                project: state.workspace.projects[0].id.clone(),
+                instruction: "Look".into(),
+                trigger: Trigger::Hourly { minute: 0 },
+                agent: AgentId::ClaudeCode,
+                model: None,
+                effort: None,
+                mode: Mode::Auto,
+            };
+            let mut entry = Schedule::new(plan, 0);
+            entry.begin(Cause::Time, "a", 1);
+            let schedule = entry.id.clone();
+            state.scheduling.kept.all.push(entry);
+            STATE.set(Some(state));
+            part_screen(AT);
+            Self { data, schedule }
+        }
+
+        fn edit<R>(&self, f: impl FnOnce(&mut Schedule) -> R) -> R {
+            on(|state| f(state.scheduling.kept.get_mut(&self.schedule).unwrap()))
+        }
+
+        /// The next time comes. Returns what is said of the last run then.
+        fn next(&self, now: i64) -> (RunResult, u32) {
+            self.edit(|entry| entry.owed = true);
+            assert!(on(|state| state.begin_what_is_owed(now)), "nothing begins");
+            let run = self.edit(|entry| {
+                assert!(!entry.owed);
+                entry.runs[0].clone()
+            });
+            let run = on(|state| state.run_of(&run));
+            (run.result, run.times)
+        }
+
+        fn note(&self, obstacle: Option<Obstacle>, cause: Option<Cause>) {
+            on(|state| state.note(&self.schedule, obstacle, cause));
+        }
+
+        /// It cannot run at its time.
+        fn block(&self) {
+            self.note(Some(Obstacle::NoRepository), Some(Cause::Time));
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            drop(STATE.take());
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    fn on<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        with(f).unwrap()
+    }
+
+    /// The host ends and begins again.
+    fn restart() {
+        on(|state| {
+            let _ = state.save_schedules();
+            state.scheduling = Scheduling::load(&state.store, &state.workspace);
+        });
+    }
+
+    /// The texts of the notices that were sent to the screen since the last time.
+    fn told(at: ScreenId) -> Vec<String> {
+        let sent = on(|state| take(state, at)).into_iter();
+        sent.filter_map(|what| match what {
+            ToScreen::Notify(notice) => Some(notice.text),
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn blocked() -> Vec<String> {
+        vec![tr!("schedules-notify-blocked")]
+    }
+
+    #[test]
+    fn a_time_that_passes_says_why() {
+        let app = App::new();
+        on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
+        assert_eq!(app.next(2), (RunResult::Skipped, 1));
+        assert_eq!(app.next(3), (RunResult::Skipped, 2));
+        let approval = Approval {
+            id: "x".into(),
+            tool: "Bash".into(),
+            kind: ToolKind::Command,
+            detail: "ls".into(),
+            text: "ls".into(),
+            reason: None,
+            session_scope: Vec::new(),
+        };
+        on(|state| state.happened("a", Event::ApprovalRequested(approval)));
+        assert_eq!(app.next(4), (RunResult::SkippedWaiting, 1));
+        assert_eq!(app.next(5), (RunResult::SkippedWaiting, 2));
+        app.edit(|entry| entry.finish("a", Ending::Done));
+        assert_eq!(
+            app.next(6),
+            (RunResult::SkippedInUse, 1),
+            "it asks the user"
+        );
+        on(|state| state.lives.get_mut("a").unwrap().exchange.approvals.clear());
+        assert_eq!(app.next(7), (RunResult::SkippedInUse, 2), "it works");
+        assert_eq!(app.edit(|entry| entry.runs.len()), 4);
+        on(|state| state.lives.get_mut("a").unwrap().working_since = None);
+        assert!(!on(|state| state.is_busy(&app.schedule)));
+    }
+
+    #[test]
+    fn a_notice_waits_for_the_first_screen_that_comes() {
+        let app = App::new();
+        app.block();
+        app.block();
+        assert!(!app.edit(|entry| entry.told), "nobody was");
+        let far = add_screen().unwrap();
+        open_screen(far, "en");
+        open_screen(AT, "en");
+        assert_eq!((told(far), told(AT)), (blocked(), Vec::new()));
+        assert!(app.edit(|entry| entry.told));
+        app.block();
+        part_screen(AT);
+        open_screen(AT, "en");
+        assert_eq!((told(far), told(AT)), (Vec::new(), Vec::new()), "once");
+        close_screen(far);
+    }
+
+    #[test]
+    fn every_screen_that_is_there_is_told_at_once() {
+        let app = App::new();
+        let far = add_screen().unwrap();
+        open_screen(far, "en");
+        open_screen(AT, "en");
+        app.block();
+        assert_eq!((told(far), told(AT)), (blocked(), blocked()));
+    }
+
+    #[test]
+    fn a_notice_that_is_over_is_not_sent_later() {
+        let app = App::new();
+        app.block();
+        app.note(None, None);
+        open_screen(AT, "en");
+        assert_eq!(told(AT), Vec::<String>::new(), "it can run again");
+        part_screen(AT);
+        app.block();
+        let schedule = app.schedule.clone();
+        on(|state| state.drop_schedules(|other| other.id == schedule));
+        open_screen(AT, "en");
+        assert_eq!(told(AT), Vec::<String>::new(), "it was deleted");
+    }
+
+    #[test]
+    fn what_was_seen_is_not_told_to_the_next_screen() {
+        let app = App::new();
+        app.block();
+        open_screen(AT, "en");
+        assert_eq!(told(AT), blocked());
+        on(|state| state.show_schedules(AT, None));
+        let far = add_screen().unwrap();
+        open_screen(far, "en");
+        assert_eq!(told(far), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_schedule_that_gave_up_with_no_screen_there_is_told_later() {
+        let app = App::new();
+        app.edit(|entry| entry.failures = 2);
+        on(|state| state.end_run("a", Some(Outcome::Failed), 1));
+        open_screen(AT, "en");
+        assert_eq!(told(AT), [tr!("schedules-notify-gave-up")]);
+        assert!(!app.edit(|entry| entry.told), "nothing is in its way");
+    }
+
+    #[test]
+    fn after_a_restart_only_what_nobody_was_told_is_told() {
+        let app = App::new();
+        app.block();
+        restart();
+        app.block();
+        open_screen(AT, "en");
+        assert_eq!(told(AT), blocked());
+        part_screen(AT);
+        restart();
+        app.block();
+        open_screen(AT, "en");
+        assert_eq!(told(AT), Vec::<String>::new());
     }
 }

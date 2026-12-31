@@ -608,6 +608,8 @@ extension ScheduleRun {
         case .interrupted: L10n.schedulesResultInterrupted
         case .limited: L10n.schedulesResultLimited
         case .skipped: L10n.schedulesResultSkipped(count: Int(times))
+        case .skippedWaiting: L10n.schedulesSkippedWaiting(count: Int(times))
+        case .skippedInUse: L10n.schedulesSkippedInUse(count: Int(times))
         }
     }
 }
@@ -621,7 +623,7 @@ extension RunResult {
         case .failed: "xmark.octagon.fill"
         case .stopped, .interrupted: "stop.circle"
         case .booked, .limited: "gauge.with.dots.needle.100percent"
-        case .skipped: "forward.end"
+        case .skipped, .skippedWaiting, .skippedInUse: "forward.end"
         }
     }
 
@@ -630,7 +632,8 @@ extension RunResult {
         case .waits: ColorRole.warning
         case .done: ColorRole.success
         case .failed: ColorRole.danger
-        case .running, .booked, .stopped, .interrupted, .limited, .skipped: ColorRole.secondaryText
+        case .running, .booked, .stopped, .interrupted, .limited, .skipped, .skippedWaiting, .skippedInUse:
+            ColorRole.secondaryText
         }
     }
 }

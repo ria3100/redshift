@@ -1975,6 +1975,8 @@ nonisolated public enum RunResult: Codable, Hashable, Sendable {
     case interrupted
     case limited
     case skipped
+    case skippedWaiting
+    case skippedInUse
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2001,6 +2003,10 @@ nonisolated public enum RunResult: Codable, Hashable, Sendable {
             self = .limited
         case "skipped":
             self = .skipped
+        case "skippedWaiting":
+            self = .skippedWaiting
+        case "skippedInUse":
+            self = .skippedInUse
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2027,6 +2033,10 @@ nonisolated public enum RunResult: Codable, Hashable, Sendable {
             try container.encode("limited", forKey: .type)
         case .skipped:
             try container.encode("skipped", forKey: .type)
+        case .skippedWaiting:
+            try container.encode("skippedWaiting", forKey: .type)
+        case .skippedInUse:
+            try container.encode("skippedInUse", forKey: .type)
         }
     }
 }

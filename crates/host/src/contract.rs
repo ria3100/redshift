@@ -705,7 +705,7 @@ contract! {
         /// `None` if there is none any more.
         session: Option<String>,
         result: RunResult,
-        /// How often in a row it was skipped.
+        /// How often in a row it was skipped for the same reason.
         times: u32,
     }
 
@@ -1220,7 +1220,12 @@ contract! {
         Interrupted,
         /// At the usage limit.
         Limited,
+        /// The run before still went on.
         Skipped,
+        /// The run before waited for the user.
+        SkippedWaiting,
+        /// The user went on in the last session.
+        SkippedInUse,
     }
 
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
