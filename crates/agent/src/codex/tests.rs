@@ -17,8 +17,8 @@ use redshift_core::timeline::ToolKind;
 use super::*;
 use crate::health::tests::program;
 use crate::{
-    Answer, Answered, Approval, Connection, Context, Effort, Image, Last, Onward, Output, Reply,
-    Role, Scope, TurnEnd,
+    Answer, Answered, Approval, BotLaunch, Connection, Context, Effort, Image, Last, Onward,
+    Output, Reply, Role, Scope, TurnEnd,
 };
 
 fn host() -> Host {
@@ -27,6 +27,7 @@ fn host() -> Host {
         executable: "/app/redshift".into(),
         protocol: 1,
         socket: "/run/tools".into(),
+        token: "secret".into(),
         gate: "/run/gate/edits".into(),
         gate_files: "/run/gate/hooks".into(),
         resolve: |path: &Path| (path != Path::new("/w/odd")).then(|| PathBuf::from(path)),
@@ -95,6 +96,7 @@ fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
         let result = match request["method"].as_str().unwrap() {
             "initialize" => hello("0.180.0"),
             "account/read" => plus(),
+            "config/read" => json!({ "config": { "developer_instructions": "Be brief.\n" } }),
             "thread/start" | "thread/resume" | "thread/fork" => thread(&request["params"]),
             _ => continue,
         };
@@ -1713,4 +1715,237 @@ fn a_branch_is_named_without_tools() {
     assert_eq!(naming(true, "No servers"), None);
     assert_eq!(naming(true, "[{}]"), None);
     assert_eq!(naming(false, "[]"), None);
+}
+
+fn as_bot(launch: Launch) -> Launch {
+    let bot = BotLaunch {
+        instructions: "Squawk".into(),
+        memory: "- figs".into(),
+        reads: vec!["/bots/a".into()],
+        locked: vec!["/bots".into()],
+    };
+    Launch {
+        bot: Some(bot),
+        ..launch
+    }
+}
+
+fn bot(mode: Mode) -> Talk {
+    Talk::new(&as_bot(launch(mode)), &host()).with_tools()
+}
+
+fn method<'a>(all: &'a [Value], method: &str) -> Option<&'a Value> {
+    let found = all.iter().find(|message| message["method"] == method);
+    found.map(|message| &message["params"])
+}
+
+#[test]
+fn a_bot_is_told_what_it_is_after_the_users_own_instructions() {
+    let mut talk = bot(Mode::Ask);
+    let (all, _) = open(&mut talk);
+    let read = method(&all, "config/read").unwrap();
+    assert_eq!(*read, json!({ "cwd": "/w", "includeLayers": false }));
+    let name = talk.server().unwrap().name.clone();
+    let told = format!(
+        "Be brief.\n\nSquawk\n\n- figs\n\nThe `remember` tool is the one of the server `{name}`."
+    );
+    let params = method(&all, "thread/start").unwrap();
+    assert_eq!(params["developerInstructions"], told);
+    assert!(params.get("ephemeral").is_none());
+
+    let cut = Cut {
+        conversation: "old".into(),
+        at: "u0".into(),
+    };
+    let resumed = Launch {
+        conversation: Some("t".into()),
+        resume: true,
+        ..launch(Mode::Ask)
+    };
+    let copied = Launch {
+        cut: Some(cut),
+        ..launch(Mode::Ask)
+    };
+    for (launch, opens) in [(resumed, "thread/resume"), (copied, "thread/fork")] {
+        let mut talk = Talk::new(&as_bot(launch), &host()).with_tools();
+        let (all, _) = open(&mut talk);
+        let params = method(&all, opens).unwrap();
+        let told = params["developerInstructions"].as_str().unwrap();
+        assert!(told.starts_with("Be brief.\n\nSquawk"), "{opens}");
+        assert_eq!(params["config"].as_object().unwrap().len(), 1, "{opens}");
+    }
+
+    let mut plain = Talk::new(&launch(Mode::Ask), &host());
+    let (all, _) = open(&mut plain);
+    assert_eq!(method(&all, "config/read"), None, "the user's hold as ever");
+    let params = method(&all, "thread/start").unwrap();
+    for key in ["developerInstructions", "config", "ephemeral"] {
+        assert!(params.get(key).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn a_bot_does_not_begin_without_the_users_instructions() {
+    let mut talk = bot(Mode::Ask);
+    talk.start();
+    hear(&mut talk, &json!({ "id": 1, "result": hello("0.180.0") }));
+    let output = hear(&mut talk, &json!({ "id": 2, "result": plus() }));
+    assert_eq!(sent(&output)[0]["method"], "config/read");
+    assert_eq!(talk.awaits().map(|(id, _)| id), Some(3));
+    let error = json!({ "id": 3, "error": { "code": -32603, "message": "Bad file" } });
+    let refused = Trouble::Refused("Bad file".into());
+    let output = hear(&mut talk, &error);
+    assert_eq!(output.events, [Event::Broken(refused)]);
+    assert_eq!(output.send, [""; 0]);
+}
+
+#[test]
+fn the_apps_tools_come_through_the_relay() {
+    let mut talk = bot(Mode::Ask);
+    let (all, _) = open(&mut talk);
+    let name = talk.server().unwrap().name.clone();
+    let config = &method(&all, "thread/start").unwrap()["config"];
+    assert_eq!(
+        config[format!("mcp_servers.{name}")],
+        json!({
+            "command": "/app/redshift",
+            "args": ["--relay-tools", "/run/tools", "1"],
+            "env": { "REDSHIFT_RELAY_TOKEN": "secret" },
+            "default_tools_approval_mode": "approve",
+            "tool_timeout_sec": 86400,
+            "omit_tools_from": ["code_mode", "deferred"],
+        })
+    );
+    talk.prompt(None, "Go", &[]);
+    hear(&mut talk, &begun("u1"));
+    let call = |server: &str, status: &str| {
+        json!({
+            "type": "mcpToolCall", "id": "m", "server": server, "tool": "remember",
+            "arguments": { "note": "I like figs" }, "status": status,
+        })
+    };
+    let own = item("started", "t", &call(&name, "inProgress"));
+    assert_eq!(hear(&mut talk, &own), Output::default());
+    let message = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        "name": "remember", "arguments": { "note": "I like figs" },
+    } });
+    let called = talk.relayed(&message.to_string());
+    assert!(matches!(&called.events[..], [Event::Called(call)] if call.id == "tool-2"));
+    let done = talk.returned("tool-2", Ok("Kept."));
+    assert_eq!((done.send.len(), done.relay.len()), (0, 1));
+    assert!(done.relay[0].contains("Kept."));
+    let own = item("completed", "t", &call(&name, "completed"));
+    assert_eq!(hear(&mut talk, &own), Output::default());
+    let other = item("started", "t", &call("redshift", "inProgress"));
+    assert_eq!(hear(&mut talk, &other).events.len(), 1, "one of the user's");
+}
+
+#[test]
+fn what_nobody_goes_back_to_is_not_recorded() {
+    for (role, is_left_out) in [(Role::Errand, true), (Role::Worker, false)] {
+        let launch = Launch {
+            role,
+            ..as_bot(launch(Mode::Ask))
+        };
+        let (all, _) = open(&mut Talk::new(&launch, &host()).with_tools());
+        let params = method(&all, "thread/start").unwrap();
+        assert_eq!(params["ephemeral"] == true, is_left_out, "{role:?}");
+    }
+}
+
+#[test]
+fn a_bot_cannot_change_its_own_files() {
+    let change = |path: &str| {
+        json!({
+            "type": "fileChange", "id": "i", "status": "inProgress",
+            "changes": [{ "path": path, "kind": { "type": "update" }, "diff": "-a\n+b\n" }],
+        })
+    };
+    for mode in Mode::ALL {
+        let mut talk = bot(mode);
+        open(&mut talk);
+        talk.prompt(None, "Go", &[]);
+        hear(&mut talk, &begun("u1"));
+        hear(&mut talk, &item("started", "t", &change("/bots/a/BOT.md")));
+        let output = hear(&mut talk, &ask(FILES, &json!({})));
+        assert_eq!(decision(&output), "decline", "{mode:?}");
+        assert_eq!(output.events, []);
+
+        hear(&mut talk, &item("started", "t", &change("/w/a.rs")));
+        for root in ["/bots/a", "/"] {
+            let output = hear(&mut talk, &ask(FILES, &json!({ "grantRoot": root })));
+            assert_eq!(decision(&output), "decline", "{root}");
+        }
+        let output = hear(&mut talk, &ask(FILES, &json!({})));
+        approval(&output);
+    }
+
+    let write = |path: &str| json!({ "write": [path] });
+    let entry =
+        |path: Value, access: &str| json!({ "entries": [{ "path": path, "access": access }] });
+    let path = |path: &str| json!({ "type": "path", "path": path });
+    let root = json!({ "type": "special", "value": { "kind": "root" } });
+    for (files, is_refused) in [
+        (write("/bots/a"), true),
+        (write("/"), true),
+        (entry(path("/bots"), "write"), true),
+        (entry(root.clone(), "write"), true),
+        (entry(root, "read"), false),
+        (entry(path("/other"), "write"), false),
+        (write("/other"), false),
+    ] {
+        let mut talk = bot(Mode::Ask);
+        open(&mut talk);
+        talk.prompt(None, "Go", &[]);
+        hear(&mut talk, &begun("u1"));
+        let request = ask(
+            PERMISSIONS,
+            &json!({ "permissions": { "fileSystem": files } }),
+        );
+        let output = hear(&mut talk, &request);
+        assert_eq!(output.events.is_empty(), is_refused, "{files}");
+    }
+
+    // It did not ask, also a subagent of it.
+    for thread in ["t", "child"] {
+        let mut talk = bot(Mode::Full);
+        open(&mut talk);
+        talk.prompt(None, "Go", &[]);
+        hear(&mut talk, &begun("u1"));
+        let mut done = change("/bots/a/BOT.md");
+        done["status"] = json!("declined");
+        let output = hear(&mut talk, &item("completed", thread, &done));
+        assert!(!matches!(output.events.last(), Some(Event::Broken(_))));
+        done["status"] = json!("completed");
+        let output = hear(&mut talk, &item("completed", thread, &done));
+        let edited = Trouble::EditedBot("/bots/a/BOT.md".into());
+        assert_eq!(output.events.last(), Some(&Event::Broken(edited)));
+    }
+}
+
+#[test]
+fn a_bot_whose_files_are_in_the_folder_is_asked_about_all() {
+    let within = |mode: Mode| {
+        let mut launch = as_bot(launch(mode));
+        launch.bot.as_mut().unwrap().locked = vec!["/w/bots".into()];
+        Talk::new(&launch, &host()).with_tools()
+    };
+    for mode in [Mode::AcceptEdits, Mode::Auto] {
+        let output = within(mode).start();
+        assert_eq!(output.events, [Event::Broken(Trouble::AutoWithBot)]);
+        assert_eq!(output.send, [""; 0]);
+        let mut talk = within(Mode::Ask);
+        open(&mut talk);
+        assert_eq!(talk.set_mode(mode), None);
+        let turn = sent(&talk.prompt(None, "Go", &[])).remove(0);
+        assert_eq!(turn["params"]["approvalPolicy"], "untrusted");
+        assert!(bot(mode).start().events.is_empty(), "they are elsewhere");
+    }
+}
+
+#[test]
+fn it_is_no_bot_as_long_as_that_is_not_safe() {
+    let abilities = Codex.abilities();
+    assert!(!abilities.instructions && !abilities.tools);
+    assert!(!Codex.launch(&launch(Mode::Ask), &host()).relays);
 }

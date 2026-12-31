@@ -555,12 +555,8 @@ fn find(pid: i32) -> Found {
     }
 }
 
-/// Whether `pid` runs the program `own` and was started by `parent`.
-pub(crate) fn is_child_running(pid: i32, parent: u32, own: &Path) -> bool {
-    info(pid).is_some_and(|info| info.parent == parent) && is_program(pid, own)
-}
-
-/// The same if there is another process between the two, such as a shell.
+/// Whether `pid` runs the program `own` and was started by `agent`, or by something that this
+/// started, such as a shell.
 pub(crate) fn is_running_below(pid: i32, agent: u32, own: &Path) -> bool {
     let parent = |pid: u32| Some(info(i32::try_from(pid).ok()?)?.parent);
     let first = info(pid).map(|info| info.parent);

@@ -14,6 +14,7 @@ use redshift_agent::{
     Agent, Answer, Connection, Edits, Event, Host, Image, Launch, Onward, Output, Reply, Start,
     Trouble,
 };
+use redshift_core::id::new_id;
 use redshift_core::text::visible;
 use redshift_core::workspace::Mode;
 use redshift_os::after;
@@ -71,6 +72,7 @@ pub(crate) fn host(folder: &Path) -> std::io::Result<Host> {
         executable: own_program()?.to_path_buf(),
         protocol: PROTOCOL,
         socket: relay::place(),
+        token: new_id(),
         gate,
         gate_files,
         resolve,
@@ -145,7 +147,9 @@ impl Running {
             relays,
             gate,
         } = agent.launch(&launch, &host);
-        let door = relays.then(|| Door::open(host.socket)).transpose()?;
+        let door = relays
+            .then(|| Door::open(host.socket, &host.token))
+            .transpose()?;
         let gate = gate
             .map(|gate| gate::Attended::open(host.gate, host.gate_files, gate))
             .transpose()?;

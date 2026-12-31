@@ -48,6 +48,10 @@ const NO_TOOLS: &[&str] = &[
     "web_search=\"disabled\"",
 ];
 
+/// What it gets as a bot is made here, but in a mode in which it runs commands without asking it
+/// could still change the bot's own files where these are in the same folder.
+const WORKS_AS_BOT: bool = false;
+
 pub(crate) struct Codex;
 
 impl Agent for Codex {
@@ -72,9 +76,9 @@ impl Agent for Codex {
             images: true,
             modes: &Mode::ALL,
             accepts: Accepts::Sandboxed,
-            instructions: false,
+            instructions: WORKS_AS_BOT,
             auto_needs_bot_apart: true,
-            tools: false,
+            tools: WORKS_AS_BOT,
             tool_patience: None,
         }
     }
@@ -144,7 +148,16 @@ impl Agent for Codex {
     }
 
     fn launch(&self, launch: &Launch, host: &Host) -> Start {
-        start(Talk::new(launch, host))
+        let talk = Talk::new(launch, host);
+        if !WORKS_AS_BOT {
+            return start(talk);
+        }
+        let talk = talk.with_tools();
+        let relays = talk.server().is_some();
+        Start {
+            relays,
+            ..start(talk)
+        }
     }
 
     /// It goes to the provider in the user's settings, as the session does, so these stay and what

@@ -31,6 +31,7 @@ fn host() -> Host {
         executable: "/app/redshift".into(),
         protocol: 1,
         socket: "/run/tools".into(),
+        token: "secret".into(),
         gate: "/run/gate/edits".into(),
         gate_files: "/run/gate/hooks".into(),
         resolve: |path: &Path| Some(PathBuf::from(path)),

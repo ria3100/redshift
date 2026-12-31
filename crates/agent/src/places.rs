@@ -104,6 +104,18 @@ impl Places {
         Some(path.to_string_lossy().into_owned())
     }
 
+    /// Whether what can change all within `path` could change such a file. `None` is a place that
+    /// is not known.
+    pub(crate) fn reaches_locked(&self, path: Option<&Path>) -> bool {
+        let reaches = |locked: &PathBuf| {
+            path.is_none_or(|path| {
+                let full = self.host.folder.join(path);
+                meets(locked, &self.resolve(path).unwrap_or(full))
+            })
+        };
+        self.locked.iter().any(reaches)
+    }
+
     /// Whether the agent could edit such a file as one of its own folder.
     pub(crate) fn has_locked_within(&self) -> bool {
         let folder = self.folder.as_ref().unwrap_or(&self.host.folder);

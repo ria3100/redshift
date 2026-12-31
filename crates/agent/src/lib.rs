@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub use antigravity::GATE_ARGUMENT;
 pub use health::{Answered, Ask, Guide, Health, Standing};
-pub use mcp::{Call, Memo, RELAY_ARGUMENT, Wanted};
+pub use mcp::{Call, Memo, RELAY_ARGUMENT, RELAY_TOKEN, Wanted};
 pub use places::meets;
 pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
 use redshift_core::delegation::Delegation;
@@ -133,6 +133,9 @@ pub struct Host {
     pub protocol: u32,
     /// Where that leads.
     pub socket: PathBuf,
+    /// What only the agent is told, for the relay to have as [`RELAY_TOKEN`]: it tells the relay
+    /// from what the agent's commands start.
+    pub token: String,
     /// Where a [`Gate`] is, for one start only. With [`GATE_ARGUMENT`] the program asks there.
     pub gate: PathBuf,
     /// The folder with the file of the gate and nothing else.

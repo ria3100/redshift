@@ -15,10 +15,12 @@ use redshift_core::id::new_id;
 use redshift_core::memory::RULES;
 use serde_json::{Value, json};
 
-use crate::{Launch, Role};
+use crate::{Event, Host, Launch, Output, Role};
 
 /// Makes this app's program such a relay; the path of the socket follows.
 pub const RELAY_ARGUMENT: &str = "--relay-tools";
+/// The variable of the relay with [`Host::token`].
+pub const RELAY_TOKEN: &str = "REDSHIFT_RELAY_TOKEN";
 
 pub(crate) const REMEMBER: &str = "remember";
 pub(crate) const ASK_BOT: &str = "ask_bot";
@@ -156,6 +158,30 @@ impl Server {
         self.tools.iter().copied()
     }
 
+    /// What came through the relay.
+    pub(crate) fn hear(&mut self, message: &str) -> Output {
+        let mut output = Output::default();
+        let Ok(message) = serde_json::from_str::<Value>(message) else {
+            return output;
+        };
+        match self.serve(&message) {
+            Served::Reply(reply) => output.relay.push(reply.to_string()),
+            Served::Call(call) => output.events.push(Event::Called(call)),
+            Served::Cancelled(id) => output.events.push(Event::Withdrawn { id }),
+            Served::Nothing => {}
+        }
+        output
+    }
+
+    /// As [`Self::returned`], through the relay.
+    pub(crate) fn tell(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+        let message = self.returned(id, result);
+        Output {
+            relay: message.iter().map(Value::to_string).collect(),
+            ..Output::default()
+        }
+    }
+
     pub(crate) fn serve(&mut self, message: &Value) -> Served {
         let params = &message["params"];
         let result = match message["method"].as_str().unwrap_or_default() {
@@ -231,6 +257,11 @@ impl Server {
             _ => None,
         }
     }
+}
+
+/// What the relay is started with.
+pub(crate) fn relay_arguments(host: &Host) -> Value {
+    json!([RELAY_ARGUMENT, host.socket, host.protocol.to_string()])
 }
 
 /// Apart from the IDs of what the agent asks the user in its own protocol.

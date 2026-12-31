@@ -11,6 +11,7 @@
 //! - What it asks is shown to the user, or refused if it cannot be shown for what it is.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::time::Duration;
 
 use redshift_core::rewind::Cut;
@@ -24,11 +25,12 @@ use super::item::{Item, Shown, command};
 use super::{OLDEST, OLDEST_NAME, rules};
 use crate::form::{Field, filled, form};
 use crate::health::{capitalized, numbers};
+use crate::mcp::{RELAY_TOKEN, Server, relay_arguments};
 use crate::places::Places;
 use crate::quota;
 use crate::{
     Answer, Approval, Choice, Connection, Context, Effort, Event, Host, Image, Inquiry, Last,
-    Launch, Model, Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
+    Launch, Model, Onward, Output, Question, Reply, Role, Scope, Trouble, TurnEnd,
 };
 
 const METHOD_NOT_FOUND: i32 = -32601;
@@ -38,6 +40,8 @@ const NO_RECORD: &str = "no rollout found";
 const STEP_LIMIT: Duration = Duration::from_secs(60);
 /// For what is left of the allowance, when a turn waits for that to end.
 const ALLOWANCE_LIMIT: Duration = Duration::from_secs(10);
+/// A bot may wait for the user as long as that takes. In seconds.
+const TOOL_TIMEOUT: u32 = 24 * 60 * 60;
 /// Models that it tells at once.
 const PAGE: u32 = 100;
 /// Folders of a project whose files can make it run commands or change what it may do.
@@ -57,6 +61,19 @@ struct Conversation {
     launch: Launch,
     host: Host,
     places: Places,
+    /// The app's tools.
+    server: Option<Server>,
+}
+
+impl Conversation {
+    fn instructions(&self) -> Option<String> {
+        self.launch.instructions(self.server.as_ref())
+    }
+
+    /// Codex would edit the bot's own files, or run commands that can, without asking.
+    fn cannot_work_in(&self, mode: Mode) -> bool {
+        matches!(mode, Mode::AcceptEdits | Mode::Auto) && self.places.has_locked_within()
+    }
 }
 
 struct Listed {
@@ -77,6 +94,8 @@ enum Stage {
 enum Sent {
     Hello,
     Account,
+    /// For the user's own instructions, which the app's would take the place of.
+    Settings,
     /// With the rules of this mode.
     Open(Mode),
     Models,
@@ -163,7 +182,29 @@ impl Talk {
             places: Places::new(host, launch.bot.as_ref(), SETTINGS),
             launch: launch.clone(),
             host: host.clone(),
+            server: None,
         })))
+    }
+
+    pub(super) fn with_tools(mut self) -> Self {
+        if let Purpose::Talk(talk) = &mut self.purpose {
+            talk.server = Server::of(&talk.launch, None);
+        }
+        self
+    }
+
+    pub(super) fn server(&self) -> Option<&Server> {
+        match &self.purpose {
+            Purpose::Talk(talk) => talk.server.as_ref(),
+            Purpose::Look(_) | Purpose::Try(..) | Purpose::Allowance => None,
+        }
+    }
+
+    fn server_mut(&mut self) -> Option<&mut Server> {
+        match &mut self.purpose {
+            Purpose::Talk(talk) => talk.server.as_mut(),
+            Purpose::Look(_) | Purpose::Try(..) | Purpose::Allowance => None,
+        }
     }
 
     pub(super) fn look() -> Self {
@@ -271,6 +312,10 @@ impl Talk {
             }
             (Sent::Hello, None) => self.greeted(result, output),
             (Sent::Account, None) => self.identified(result, output),
+            (Sent::Settings, None) => {
+                let theirs = result["config"]["developer_instructions"].as_str();
+                self.open(theirs, output);
+            }
             (Sent::Open(mode), None) => self.opened(result, mode, output),
             (Sent::Models, None) => self.listed(result, output),
             (Sent::Allowance, None) => {
@@ -311,7 +356,11 @@ impl Talk {
             return;
         }
         match &self.purpose {
-            Purpose::Talk(_) | Purpose::Try(..) => self.open(output),
+            Purpose::Talk(talk) if talk.instructions().is_some() => {
+                let params = json!({ "cwd": talk.host.folder, "includeLayers": false });
+                self.request(Sent::Settings, "config/read", &params, output);
+            }
+            Purpose::Talk(_) | Purpose::Try(..) => self.open(None, output),
             Purpose::Look(_) if needs_account.is_none() => self.breaks(Trouble::NoAnswer, output),
             Purpose::Look(_) => self.list(None, output),
             Purpose::Allowance => self.ask_for_allowance(output),
@@ -353,7 +402,8 @@ impl Talk {
         }
     }
 
-    fn open(&mut self, output: &mut Output) {
+    /// `theirs` are the user's own instructions.
+    fn open(&mut self, theirs: Option<&str>, output: &mut Output) {
         let (host, mode, model) = match &self.purpose {
             Purpose::Talk(talk) => (&talk.host, talk.launch.mode, talk.launch.model.as_ref()),
             Purpose::Try(_, host) => (host, Mode::Ask, None),
@@ -368,6 +418,21 @@ impl Talk {
         });
         if let Some(model) = model {
             params["model"] = json!(model);
+        }
+        if let Purpose::Talk(talk) = &self.purpose {
+            if let Some(own) = talk.instructions() {
+                let parts = [theirs.unwrap_or_default().trim(), &own];
+                let parts = parts.into_iter().filter(|part| !part.is_empty());
+                let all = parts.collect::<Vec<_>>().join("\n\n");
+                params["developerInstructions"] = json!(all);
+            }
+            if let Some(server) = &talk.server {
+                let name = format!("mcp_servers.{}", server.name);
+                params["config"] = json!({ name: tools(&talk.host) });
+            }
+            if talk.launch.role == Role::Errand {
+                params["ephemeral"] = json!(true);
+            }
         }
         let method = if let Some(cut) = self.cut() {
             params["threadId"] = json!(cut.conversation);
@@ -640,7 +705,10 @@ impl Talk {
         }
         match method {
             "item/started" => self.item(params, false, output),
-            "item/completed" => self.item(params, true, output),
+            "item/completed" => {
+                self.item(params, true, output);
+                self.check_edit(&params["item"], output);
+            }
             "item/fileChange/patchUpdated" => {
                 let id = params["itemId"].as_str().unwrap_or_default();
                 if let Some(item) = self.items.get_mut(id) {
@@ -701,6 +769,27 @@ impl Talk {
         output.events.push(Event::Text(text.to_owned()));
     }
 
+    /// Every edit of such a file that Codex asks about is refused, so this one it did not ask about.
+    fn check_edit(&mut self, item: &Value, output: &mut Output) {
+        let item = Item(item);
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        if item.kind() == "fileChange"
+            && !item.failed()
+            && let Some(path) = talk.places.locked(&item.paths())
+        {
+            self.breaks(Trouble::EditedBot(path), output);
+        }
+    }
+
+    /// The call is of one of the app's tools.
+    fn is_of_app(&self, item: &Value) -> bool {
+        let name = item["server"].as_str();
+        let mut server = self.server().into_iter();
+        item["type"] == "mcpToolCall" && server.any(|server| Some(&*server.name) == name)
+    }
+
     fn item(&mut self, params: &Value, is_over: bool, output: &mut Output) {
         let (value, is_own) = (&params["item"], self.is_own(params));
         let Some(id) = value["id"].as_str() else {
@@ -718,6 +807,10 @@ impl Talk {
                 }
                 self.end_text(output);
             }
+            return;
+        }
+        // What comes of those arrives through the relay.
+        if self.is_of_app(value) {
             return;
         }
         let is_new = self.items.insert(id.to_owned(), value.clone()).is_none();
@@ -794,6 +887,7 @@ impl Talk {
                 let item = params["itemId"].as_str().and_then(|id| self.items.get(id));
                 let item = item.map(Item);
                 let root = params["grantRoot"].as_str();
+                let edits_bot = changes_locked(item.as_ref(), root, &talk.places);
                 let is_open = root.is_none()
                     && item
                         .as_ref()
@@ -810,6 +904,7 @@ impl Talk {
                     };
                     Some(approval(item.call()?, text, scope))
                 });
+                let asks = asks.filter(|_| !edits_bot);
                 let waiting = Waiting::Call { is_edit: true };
                 if self.edits && is_open && asks.is_some() && !self.stopping {
                     output
@@ -821,7 +916,10 @@ impl Talk {
             }
             "item/permissions/requestApproval" => {
                 let wanted = &params["permissions"];
-                let asks = wanted.as_object().filter(|all| !all.is_empty()).map(|_| {
+                let asks = wanted.as_object().filter(|all| {
+                    !all.is_empty() && !gives_locked(&wanted["fileSystem"], &talk.places)
+                });
+                let asks = asks.map(|_| {
                     let shown = Shown {
                         name: "request_permissions".to_owned(),
                         kind: ToolKind::Other,
@@ -986,6 +1084,12 @@ impl Waiting {
 impl Connection for Talk {
     fn start(&mut self) -> Output {
         let mut output = Output::default();
+        if let Purpose::Talk(talk) = &self.purpose
+            && talk.cannot_work_in(talk.launch.mode)
+        {
+            self.breaks(Trouble::AutoWithBot, &mut output);
+            return output;
+        }
         let version = env!("CARGO_PKG_VERSION");
         let params = json!({
             "clientInfo": { "name": "redshift", "title": "Redshift", "version": version },
@@ -1033,6 +1137,11 @@ impl Connection for Talk {
     /// Holds from the next turn on, as Codex takes no other rules within one.
     fn set_mode(&mut self, mode: Mode) -> Option<Output> {
         if let Purpose::Talk(talk) = &mut self.purpose {
+            if talk.cannot_work_in(mode) {
+                // Nothing more than before is allowed until the next process refuses.
+                talk.launch.mode = Mode::Ask;
+                return None;
+            }
             talk.launch.mode = mode;
         }
         Some(Output::default())
@@ -1101,15 +1210,26 @@ impl Connection for Talk {
         output
     }
 
-    fn returned(&mut self, _id: &str, _result: Result<&str, &str>) -> Output {
-        Output::default()
+    fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+        let server = self.server_mut();
+        server.map_or_default(|server| server.tell(id, result))
+    }
+
+    fn relayed(&mut self, message: &str) -> Output {
+        let server = self.server_mut();
+        server.map_or_default(|server| server.hear(message))
     }
 
     fn awaits(&self) -> Option<(u64, Duration)> {
         let is_step = |sent: &Sent| {
             matches!(
                 sent,
-                Sent::Hello | Sent::Account | Sent::Open(_) | Sent::Models | Sent::Allowance
+                Sent::Hello
+                    | Sent::Account
+                    | Sent::Settings
+                    | Sent::Open(_)
+                    | Sent::Models
+                    | Sent::Allowance
             )
         };
         let step = self.sent.iter().find(|(_, sent)| is_step(sent));
@@ -1134,6 +1254,37 @@ impl Connection for Talk {
         }
         output
     }
+}
+
+/// The server for the app's tools, as the user's settings would have it.
+fn tools(host: &Host) -> Value {
+    json!({
+        "command": host.executable,
+        "args": relay_arguments(host),
+        "env": { RELAY_TOKEN: host.token },
+        // The app itself decides about its tools, and shows what it did.
+        "default_tools_approval_mode": "approve",
+        "tool_timeout_sec": TOOL_TIMEOUT,
+        // From within code the model would ask again and again for what takes long, and it would
+        // have to look for the others first.
+        "omit_tools_from": ["code_mode", "deferred"],
+    })
+}
+
+/// Whether an edit, or all edits within `root`, would change a bot's own files.
+fn changes_locked(item: Option<&Item<'_>>, root: Option<&str>, places: &Places) -> bool {
+    root.is_some_and(|root| places.reaches_locked(Some(root.as_ref())))
+        || item.is_some_and(|item| places.locked(&item.paths()).is_some())
+}
+
+/// Whether an `AdditionalFileSystemPermissions` would let a bot change its own files.
+fn gives_locked(wanted: &Value, places: &Places) -> bool {
+    let list = |key: &str| wanted[key].as_array().into_iter().flatten();
+    let paths = list("write").map(Value::as_str);
+    let entries = list("entries").filter(|entry| entry["access"] != "read");
+    let entries = entries.map(|entry| entry["path"]["path"].as_str());
+    let mut all = paths.chain(entries);
+    all.any(|path| places.reaches_locked(path.map(Path::new)))
 }
 
 fn respond(request: &Value, result: &Value) -> String {

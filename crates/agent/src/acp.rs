@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 pub(crate) use self::call::Call;
 use crate::form::{Field, filled, form};
-use crate::mcp::{RELAY_ARGUMENT, Served, Server};
+use crate::mcp::{RELAY_TOKEN, Server, relay_arguments};
 use crate::places::{Places, Verdict};
 use crate::{
     Answer, Approval, Command, Connection, Context, Effort, Event, Host, Image, Inquiry, Last,
@@ -350,8 +350,8 @@ impl Acp {
             params["mcpServers"] = json!([{
                 "name": server.name,
                 "command": self.host.executable,
-                "args": [RELAY_ARGUMENT, self.host.socket, self.host.protocol.to_string()],
-                "env": [],
+                "args": relay_arguments(&self.host),
+                "env": [{ "name": RELAY_TOKEN, "value": self.host.token }],
             }]);
         }
         let instructions = self.launch.instructions(self.server.as_ref());
@@ -919,26 +919,12 @@ impl Connection for Acp {
 
     fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
         let server = self.server.as_mut();
-        let message = server.and_then(|server| server.returned(id, result));
-        Output {
-            relay: message.iter().map(Value::to_string).collect(),
-            ..Output::default()
-        }
+        server.map_or_default(|server| server.tell(id, result))
     }
 
     fn relayed(&mut self, message: &str) -> Output {
-        let mut output = Output::default();
-        let message = serde_json::from_str::<Value>(message);
-        let (Some(server), Ok(message)) = (&mut self.server, message) else {
-            return output;
-        };
-        match server.serve(&message) {
-            Served::Reply(reply) => output.relay.push(reply.to_string()),
-            Served::Call(call) => output.events.push(Event::Called(call)),
-            Served::Cancelled(id) => output.events.push(Event::Withdrawn { id }),
-            Served::Nothing => {}
-        }
-        output
+        let server = self.server.as_mut();
+        server.map_or_default(|server| server.hear(message))
     }
 
     fn awaits(&self) -> Option<(u64, Duration)> {

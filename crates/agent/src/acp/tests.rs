@@ -41,6 +41,7 @@ fn host(folder: &str) -> Host {
         executable: "/app/redshift".into(),
         protocol: 1,
         socket: "/run/tools".into(),
+        token: "secret".into(),
         gate: "/run/gate/edits".into(),
         gate_files: "/run/gate/hooks".into(),
         resolve,
@@ -779,6 +780,8 @@ fn a_bot_remembers_through_the_relay() {
     assert_eq!(server["name"], name);
     assert_eq!(server["command"], "/app/redshift");
     assert_eq!(server["args"], json!(["--relay-tools", "/run/tools", "1"]));
+    let token = json!([{ "name": "REDSHIFT_RELAY_TOKEN", "value": "secret" }]);
+    assert_eq!(server["env"], token);
     let other = Acp::talk(&Antigravity, &bot(Mode::Ask), &host("/w"));
     assert_ne!(server_name(&other), name, "another one each time");
 

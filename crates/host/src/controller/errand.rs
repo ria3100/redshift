@@ -15,9 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use redshift_agent::{
-    Agent, BotLaunch, Call, Event, Launch, Onward, Role, Trouble, TurnEnd, Wanted,
-};
+use redshift_agent::{BotLaunch, Call, Event, Launch, Onward, Role, Trouble, TurnEnd, Wanted};
 use redshift_core::delegation::Next;
 use redshift_core::errand::{
     self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, PROMPT, Record, WORK,
@@ -31,7 +29,7 @@ use redshift_core::timeline::{AppEnd, Item, Notice, Reason, errands};
 use redshift_core::workspace::{Activity, Mode, Outcome};
 use redshift_os::{after, on_main};
 
-use super::bots::{Asked, At, copy_of, launch_as, refuses_auto};
+use super::bots::{Asked, At, copy_of, launch_as, mode_for_bot};
 use super::screen::{Screen, ScreenId, Visit};
 use super::{
     Exchange, Live, Prompt, Running, State, go_on_soon, now, refresh_soon, report_error, with,
@@ -579,14 +577,10 @@ impl State {
     fn errand_mode(&self, session: &str) -> Mode {
         let mode = self.workspace.session(session).map(|entry| entry.mode);
         let mode = mode.unwrap_or(Mode::Ask).min(Mode::Auto);
-        let refuses = |agent: &dyn Agent| {
-            let folder = self.folder(session);
-            folder.is_some_and(|folder| refuses_auto(agent, &folder))
-        };
-        if mode == Mode::Auto && self.agent_of(session).is_some_and(refuses) {
-            return Mode::AcceptEdits;
+        match (self.agent_of(session), self.folder(session)) {
+            (Some(agent), Some(folder)) => mode_for_bot(agent, mode, &folder),
+            _ => mode,
         }
-        mode
     }
 
     /// A stricter mode of the session holds for the others at once, a looser one from the next errand

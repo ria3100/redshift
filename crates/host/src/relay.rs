@@ -4,7 +4,9 @@
 
 //! The way to the app's tools for an agent that starts its MCP servers itself: it starts this
 //! program again, which carries the messages between the agent and a socket of the app. The app
-//! takes only the program that its own agent started.
+//! takes only the program that its own agent started for that. A command of the agent can start it
+//! too, and can find the socket, so where a process comes from does not tell the two apart. What
+//! does is a token that the app gives the agent for the relay alone.
 
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader, Write};
@@ -12,11 +14,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use redshift_agent::RELAY_TOKEN;
 use redshift_core::id::new_id;
 use redshift_os::files::make_folder;
 use redshift_os::local::{UnixListener, UnixStream};
 use redshift_os::on_main;
-use redshift_os::peer::peer;
+use redshift_os::peer::{has_argument, peer};
 use redshift_os::process::own_program;
 use redshift_os::wait::Reading;
 
@@ -43,6 +46,8 @@ pub(crate) fn place() -> PathBuf {
 pub(crate) struct Door {
     listener: UnixListener,
     path: PathBuf,
+    /// The variable that the relay has, with its value.
+    token: String,
 }
 
 /// Dropping it closes the door if nobody has come.
@@ -52,12 +57,16 @@ pub(crate) struct Attended {
 }
 
 impl Door {
-    pub(crate) fn open(path: PathBuf) -> std::io::Result<Self> {
+    pub(crate) fn open(path: PathBuf, token: &str) -> std::io::Result<Self> {
         if let Some(folder) = path.parent() {
             make_folder(folder)?;
         }
         let listener = UnixListener::bind(&path)?;
-        Ok(Self { listener, path })
+        Ok(Self {
+            listener,
+            path,
+            token: format!("{RELAY_TOKEN}={token}"),
+        })
     }
 
     /// Lets in the relay that the process `agent` starts, and reports what comes through it.
@@ -90,11 +99,17 @@ impl Door {
                 return None;
             }
             let peer = peer(&stream);
-            if peer.is_some_and(|peer| leftovers::is_child_running(peer, agent, own)) {
+            if peer.is_some_and(|peer| self.is_relay(peer, agent, own)) {
                 return Some(stream);
             }
             eprintln!("redshift: refused a process that is not the agent's relay: {peer:?}");
         }
+    }
+
+    /// An agent may be started by a program of its own, which stays between.
+    fn is_relay(&self, pid: i32, agent: u32, own: &Path) -> bool {
+        leftovers::is_running_below(pid, agent, own)
+            && has_argument(pid, &[&self.token]) == Some(true)
     }
 }
 
@@ -191,7 +206,7 @@ mod tests {
     #[test]
     fn a_stranger_is_not_let_in() {
         let path = place();
-        let door = Door::open(path.clone()).unwrap();
+        let door = Door::open(path.clone(), "secret").unwrap();
         let ended = Arc::new(AtomicBool::new(false));
         let theirs = ended.clone();
         let own = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -209,5 +224,71 @@ mod tests {
         });
         assert!(waits.join().unwrap());
         assert!(!path.parent().unwrap().exists());
+    }
+
+    const SOCKET: &str = "REDSHIFT_TEST_SOCKET";
+
+    /// Not a test: what `start` runs.
+    #[test]
+    fn as_a_relay() {
+        if let Some(socket) = std::env::var_os(SOCKET) {
+            carry(socket.as_ref(), Some(PROTOCOL.to_string().as_ref()));
+        }
+    }
+
+    /// Has a shell run `script`, in which `"$@"` is this program as a relay.
+    fn start(script: &str, socket: &Path, token: Option<&str>) -> std::process::Child {
+        let mut shell = std::process::Command::new("/bin/sh");
+        shell.args(["-c", script, "sh"]);
+        shell.arg(std::env::current_exe().unwrap());
+        shell.args(["--exact", "relay::tests::as_a_relay", "--nocapture"]);
+        shell.env(SOCKET, socket);
+        shell.envs(token.map(|token| (RELAY_TOKEN, token)));
+        // It ends with its input.
+        shell.stdin(std::process::Stdio::piped());
+        shell.stdout(std::process::Stdio::null());
+        shell.spawn().unwrap()
+    }
+
+    #[test]
+    fn a_relay_that_a_command_starts_is_not_let_in() {
+        /// The shell becomes the relay, as with a command that is the last one.
+        const AT_ONCE: &str = r#"exec "$@""#;
+        const BETWEEN: &str = r#""$@"; true"#;
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let path = place();
+        let door = Door::open(path.clone(), "secret").unwrap();
+        let ended = AtomicBool::new(false);
+        let agent = std::process::id();
+        std::thread::scope(|scope| {
+            let let_in = scope.spawn(|| door.admit(agent, &own, &ended));
+            for script in [AT_ONCE, BETWEEN] {
+                for token in [None, Some("other"), Some("")] {
+                    let mut command = start(script, &path, token);
+                    // It ends as nobody listens to it.
+                    command.wait().unwrap();
+                    assert!(!let_in.is_finished(), "{script}: {token:?}");
+                }
+            }
+            let mut relay = start(BETWEEN, &path, Some("secret"));
+            assert!(let_in.join().unwrap().is_some());
+            relay.wait().unwrap();
+        });
+        assert!(!path.exists(), "only one comes in");
+    }
+
+    #[test]
+    fn the_token_is_of_no_use_elsewhere() {
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let door = Door::open(place(), "secret").unwrap();
+        let other = Door::open(place(), "secret").unwrap();
+        let mut relay = start(r#"exec "$@""#, &other.path, Some("secret"));
+        let (stream, _) = other.listener.accept().unwrap();
+        let pid = peer(&stream).unwrap();
+        assert!(door.is_relay(pid, std::process::id(), &own));
+        assert!(!door.is_relay(pid, relay.id(), &own), "of another agent");
+        assert!(!door.is_relay(pid, std::process::id(), Path::new("/bin/sh")));
+        drop(stream);
+        relay.wait().unwrap();
     }
 }

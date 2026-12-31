@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Agent, BotLaunch, Memo, meets};
+use redshift_agent::{Accepts, Agent, BotLaunch, Memo, meets};
 use redshift_core::bot::{SKILLS, Soul, folder_name, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
@@ -19,7 +19,7 @@ use redshift_core::schedule::BotRef;
 use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
-use redshift_core::workspace::{Bot, Look, Project, Session, Worker, Workspace};
+use redshift_core::workspace::{Bot, Look, Mode, Project, Session, Worker, Workspace};
 use redshift_os::{on_main, trash};
 
 use super::question::{About, is_with};
@@ -135,7 +135,32 @@ pub(super) fn real(path: PathBuf) -> PathBuf {
 
 /// Whether the agent would not work by itself in `folder`, since the files of bots are there too.
 pub(super) fn refuses_auto(agent: &dyn Agent, folder: &Path) -> bool {
-    agent.abilities().auto_needs_bot_apart && meets(&real(profile::bots()), folder)
+    needs_bot_apart(agent, Mode::Auto) && meets(&real(profile::bots()), folder)
+}
+
+/// Whether the agent could change the files of bots without asking if they are in its folder.
+fn needs_bot_apart(agent: &dyn Agent, mode: Mode) -> bool {
+    let abilities = agent.abilities();
+    match mode {
+        Mode::Auto => abilities.auto_needs_bot_apart,
+        Mode::AcceptEdits => abilities.accepts == Accepts::Sandboxed,
+        Mode::Ask | Mode::Full => false,
+    }
+}
+
+/// `mode`, or the next stricter one in which the agent leaves the files of bots in `folder` alone.
+pub(super) fn mode_for_bot(agent: &dyn Agent, mode: Mode, folder: &Path) -> Mode {
+    stricter(agent, mode, || meets(&real(profile::bots()), folder))
+}
+
+fn stricter(agent: &dyn Agent, mode: Mode, is_together: impl FnOnce() -> bool) -> Mode {
+    if !needs_bot_apart(agent, mode) || !is_together() {
+        return mode;
+    }
+    let mut modes = Mode::ALL.into_iter().rev().filter(|other| *other < mode);
+    modes
+        .find(|mode| !needs_bot_apart(agent, *mode))
+        .unwrap_or(Mode::Ask)
 }
 
 /// What a session keeps of a project's bot.
@@ -884,6 +909,24 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn an_asked_bot_gets_a_mode_that_leaves_the_files_of_bots_alone() {
+        use redshift_core::agent::AgentId;
+        let mode = |id: &AgentId, mode, together| {
+            stricter(redshift_agent::agent(id).unwrap(), mode, || together)
+        };
+        for (id, auto, accepts) in [
+            (AgentId::Codex, Mode::Ask, Mode::Ask),
+            (AgentId::Antigravity, Mode::AcceptEdits, Mode::AcceptEdits),
+            (AgentId::ClaudeCode, Mode::Auto, Mode::AcceptEdits),
+        ] {
+            assert_eq!(mode(&id, Mode::Auto, true), auto, "{id:?}");
+            assert_eq!(mode(&id, Mode::AcceptEdits, true), accepts, "{id:?}");
+            assert_eq!(mode(&id, Mode::Ask, true), Mode::Ask);
+            assert_eq!(mode(&id, Mode::Auto, false), Mode::Auto);
+        }
+    }
 
     struct Data(PathBuf);
 
