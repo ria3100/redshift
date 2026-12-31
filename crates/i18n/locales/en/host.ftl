@@ -12,10 +12,11 @@ host-silent-shared = Connections from other machines are lost too.
 host-silent-wait = Wait
 host-silent-restart = Stop and Restart
 host-silent-restart-ask = Stop and Restart…
-host-stuck-message = A part of Redshift that does not respond is still running and could not be ended. End “redshift” in Activity Monitor, then try again. If that does not work, restart your Mac.
+host-stuck-message = The part of Redshift that does not respond could not be ended. End “redshift” (PID { $pid }) in Activity Monitor, then try again. If that does not work, restart your Mac.
 host-missing-title = Redshift can’t start
 host-missing-message = The part of Redshift that runs the agents does not start or ends right away. The conversations are kept.
 host-stranger-message = Something other than Redshift answers in its place. Quit it, then try again.
+host-other-stuck-message = The other Redshift could not be ended. End “redshift” (PID { $pid }) in Activity Monitor, then try again. If that does not work, restart your Mac.
 host-other-title = Another Redshift is still running
 host-other-message =
     It has the same data and runs the agents, so this one cannot. It may be left from an update.

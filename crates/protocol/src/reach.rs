@@ -66,6 +66,11 @@ impl Peer {
     }
 
     #[must_use]
+    pub fn pid(&self) -> i32 {
+        self.0.pid
+    }
+
+    #[must_use]
     pub fn program(&self) -> &Path {
         &self.0.identity.program
     }

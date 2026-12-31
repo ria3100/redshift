@@ -6,6 +6,8 @@
 //! Finder and the Dock.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly as _};
@@ -13,53 +15,39 @@ use objc2_app_kit::{
     NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions, NSModalResponseOK,
     NSOpenPanel, NSRequestUserAttentionType, NSRunningApplication, NSWindow, NSWorkspace,
 };
-use objc2_foundation::{
-    NSArray, NSBundle, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop, NSString, NSURL,
-};
+use objc2_foundation::{NSArray, NSBundle, NSDefaultRunLoopMode, NSRunLoop, NSString, NSURL};
 use redshift_i18n::tr;
 use redshift_os::after;
-use redshift_protocol::message::{Answer, Choice, FromScreen, Question};
-use redshift_protocol::{marks, place};
+use redshift_protocol::message::{Answer, Choice, Question};
+use redshift_protocol::place;
+use redshift_screen::app::{App, Event};
+use redshift_screen::connection::{self, Agents, Quits, Trouble, Who};
+use redshift_screen::dialog::Dialog;
+use redshift_screen::wire::Wire;
+use redshift_screen::{leaving, quitting};
 
 use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
-use crate::link::{Agents, Other, Trouble};
-use crate::{app, link};
+use crate::run;
 
 /// Seconds that another app has to end by itself.
 const OLDER_WAIT: f64 = 5.0;
-/// Seconds after a key until the user is not typing any more.
-const TYPING: f64 = 1.5;
 
 thread_local! {
     static IS_WATCHED: Cell<bool> = const { Cell::new(false) };
-    /// When the user pressed a key in the app, in seconds since the Mac started.
-    static LAST_KEY: Cell<Option<f64>> = const { Cell::new(None) };
-    /// The ID of the question whose dialog opens or is open.
-    static ASKED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// When the user pressed a key in the app.
+    static LAST_KEY: Cell<Option<Instant>> = const { Cell::new(None) };
     /// The alert about a host that does not answer, while it is open.
     static SILENCE: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
 }
 
-/// Opens a dialog in a turn of the run loop of its own: what the host sends still arrives while it
-/// is open, and that can be the same question again.
-pub(crate) fn ask(id: String, question: Question) {
-    if ASKED.with_borrow(|asked| asked.as_ref() == Some(&id)) {
-        return;
-    }
-    ASKED.set(Some(id.clone()));
-    after(0.0, move || {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let message = if app::is_quitting() {
-            FromScreen::Unasked(id)
-        } else {
-            let answer = answer_to(mtm, &question);
-            FromScreen::Answered { id, answer }
-        };
-        ASKED.take();
-        link::send(message);
-    });
+/// Returns what the choice of the user stands for.
+pub(crate) fn ask(mtm: MainThreadMarker, dialog: &Dialog) -> quitting::Answer {
+    let choices: Vec<_> = dialog
+        .choices
+        .iter()
+        .map(|(choice, _)| choice.clone())
+        .collect();
+    dialog.answer(choose(mtm, &dialog.title, &dialog.message, "", &choices))
 }
 
 /// Asks whether to try again without a connection. Else the app quits: it has nothing to show.
@@ -68,40 +56,38 @@ pub(crate) fn explain(trouble: Trouble) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
+        if run::with(App::quits) == Quits::Ends {
+            return quit();
+        }
         let message = match trouble {
-            Trouble::NoHost => tr!("host-missing-message"),
-            Trouble::Stuck => tr!("host-stuck-message"),
-            Trouble::Stranger => tr!("host-stranger-message"),
-            Trouble::Other(other) => return offer_to_replace(mtm, other),
+            Trouble::Other { program, agents } => return offer_to_replace(mtm, program, agents),
+            Trouble::Stranger => Some(tr!("host-stranger-message")),
+            Trouble::NoHost => None,
+            Trouble::Stuck => {
+                run::pid(Who::Last).map(|pid| tr!("host-stuck-message", pid = pid.to_string()))
+            }
+            Trouble::OtherStuck(who) => {
+                run::pid(who).map(|pid| tr!("host-other-stuck-message", pid = pid.to_string()))
+            }
         };
+        let message = message.unwrap_or_else(|| tr!("host-missing-message"));
         let choices = [tr!("host-retry"), tr!("dialog-quit-button")].map(Choice::Safe);
-        if !app::is_ending() && choose(mtm, &tr!("host-missing-title"), &message, "", &choices) == 0
-        {
-            link::connect();
+        if choose(mtm, &tr!("host-missing-title"), &message, "", &choices) == 0 {
+            run::connect();
         } else {
-            app::quit_without_host();
+            quit();
         }
     });
 }
 
-/// As [`ask_about_silence`], but the user did not ask for it: a key that they press for something else
-/// would answer it.
-pub(crate) fn offer_to_end_silence() {
-    if !has_typed() {
-        ask_about_silence();
-    }
+fn quit() {
+    run::tell(Event::Leaving(leaving::Event::Leaves));
 }
 
-/// Asks whether to end a host that does not answer. Does nothing while it would be in the way.
-pub(crate) fn ask_about_silence() {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    if app::is_quitting() || is_busy(mtm) {
-        return;
-    }
+/// Asks whether to end a host that does not answer.
+pub(crate) fn ask_about_silence(mtm: MainThreadMarker, is_shared: bool) {
     let mut message = tr!("host-silent-message");
-    if marks::is_shared() {
+    if is_shared {
         message = format!("{message}\n\n{}", tr!("host-silent-shared"));
     }
     after(0.0, move || {
@@ -113,14 +99,12 @@ pub(crate) fn ask_about_silence() {
     ];
     let answer = choose(mtm, &tr!("host-silent-title"), &message, "", &choices);
     SILENCE.take();
-    if !link::is_silent() || app::is_quitting() {
-        return;
-    }
-    if answer == 1 {
-        link::restart();
+    // If it answered meanwhile, nothing comes of this.
+    run::tell(Event::Connection(if answer == 1 {
+        connection::Event::Restarts(run::own_host())
     } else {
-        link::wait_for_answer();
-    }
+        connection::Event::Waits
+    }));
 }
 
 /// The host answered.
@@ -137,12 +121,12 @@ pub(crate) fn end_asking_about_silence() {
 
 /// Notes when the user presses keys in the app.
 pub(crate) fn watch_typing() {
-    watch_keys(|key| LAST_KEY.set(Some(key.timestamp())));
+    watch_keys(|_| LAST_KEY.set(Some(Instant::now())));
 }
 
-fn has_typed() -> bool {
-    let now = NSProcessInfo::processInfo().systemUptime();
-    LAST_KEY.get().is_some_and(|last| now - last < TYPING)
+/// When the user pressed a key in the app.
+pub(crate) fn typed_at() -> Option<Instant> {
+    LAST_KEY.get()
 }
 
 /// Whether the user is in a dialog, a sheet or a menu, or in the middle of a word.
@@ -164,39 +148,41 @@ pub(crate) fn is_busy(mtm: MainThreadMarker) -> bool {
 }
 
 /// Another host has the data. It may be at work, so it is only ended if the user says so twice.
-fn offer_to_replace(mtm: MainThreadMarker, other: Other) {
-    if app::is_ending() {
-        return app::quit_without_host();
-    }
+fn offer_to_replace(mtm: MainThreadMarker, program: PathBuf, agents: Agents) {
     // The app that it is from.
-    let program = other.host.program();
     let bundle = program.ancestors().find(|folder| {
         let extension = folder.extension();
         extension.is_some_and(|extension| extension == "app")
     });
-    let program = bundle.unwrap_or(program).display().to_string();
-    let message = tr!("host-other-message", program = program);
+    let shown = bundle.unwrap_or(&program).display().to_string();
+    let message = tr!("host-other-message", program = shown);
     let choices = [
         Choice::Safe(tr!("host-retry")),
         Choice::Destructive(tr!("host-other-end")),
         Choice::Safe(tr!("dialog-quit-button")),
     ];
     match choose(mtm, &tr!("host-other-title"), &message, "", &choices) {
-        0 => link::connect(),
+        0 => run::connect(),
         1 => {
-            let message = match other.agents {
-                Agents::Working(0) | Agents::Running(0) => tr!("host-other-idle"),
-                Agents::Working(count) => tr!("host-other-working", count = count),
-                Agents::Running(count) => tr!("host-other-running", count = count),
+            // One that cannot say how many work is told of by how many run.
+            let count = match agents {
+                Agents::Working(count) => count,
+                Agents::Running => Wire::running_agents(),
+            };
+            let message = match agents {
+                _ if count == 0 => tr!("host-other-idle"),
+                Agents::Working(_) => tr!("host-other-working", count = count),
+                Agents::Running => tr!("host-other-running", count = count),
             };
             let button = tr!("host-other-end-button");
             if confirm(mtm, &tr!("host-other-end-title"), &message, &button) {
-                link::replace(other.host);
+                let own = run::own_host();
+                run::tell(Event::Connection(connection::Event::Replaces(own)));
             } else {
-                explain(Trouble::Other(other));
+                explain(Trouble::Other { program, agents });
             }
         }
-        _ => app::quit_without_host(),
+        _ => quit(),
     }
 }
 
@@ -229,7 +215,7 @@ pub(crate) fn bring_forward(pid: i32) {
     }
 }
 
-fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
+pub(crate) fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
     match question {
         Question::Notice { title, message } => {
             tell(mtm, title, message);

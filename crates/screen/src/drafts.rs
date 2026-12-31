@@ -20,7 +20,8 @@ const LONG: usize = 64 * 1024;
 /// Revisions that are listed at most while the host does not say that it saved one.
 const MOST_UNSAVED: usize = 32;
 
-type Key = (String, Field);
+/// A field of a session.
+pub type Key = (String, Field);
 
 /// What the host has in a field.
 #[derive(Debug, PartialEq)]
@@ -110,6 +111,14 @@ fn length(writing: &Writing) -> usize {
         Writing::Message { text, .. } | Writing::Again { text, .. } => text.len(),
         Writing::Comment { comment } => comment.as_ref().map_or(0, |comment| comment.text.len()),
         Writing::Answers { answers, .. } => answers.iter().map(|answer| answer.own.len()).sum(),
+    }
+}
+
+/// Whether an action changes the field, or sends what is in it.
+pub fn is_about(action: &Action, key: &Key) -> bool {
+    match action {
+        Action::Write { session, writing } => (session, &writing.field()) == (&key.0, &key.1),
+        other => other.sends().as_ref() == Some(key),
     }
 }
 

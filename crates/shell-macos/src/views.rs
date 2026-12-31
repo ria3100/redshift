@@ -11,8 +11,8 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use redshift_protocol::contract::{Action, GuardState, SidePanel, Writing};
 use redshift_protocol::message::{Part, Shown};
+use redshift_screen::connection::Silence;
 
-use crate::link::Silence;
 use crate::swift_ui::{Finding, SwiftView};
 
 /// The parts of the window.

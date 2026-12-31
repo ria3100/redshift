@@ -1,0 +1,175 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Holds the [`App`] and the [`Wire`], tells the first what happens, and does what it wants, in that
+//! order. Neither is borrowed meanwhile: a dialog lets more happen.
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+use redshift_i18n::language;
+use redshift_os::after;
+use redshift_protocol::message::FromScreen;
+use redshift_screen::app::{App, Effect, Event};
+use redshift_screen::connection::{self, OwnHost, User, Who};
+use redshift_screen::drafts::is_about;
+use redshift_screen::leaving::{self, How, Reply};
+use redshift_screen::wire::{Post, Wire};
+
+use crate::swift_ui::{defer_to_swift, is_queued};
+use crate::{app, front, shells, updates, views};
+
+thread_local! {
+    static APP: RefCell<App> = RefCell::new(App::new(language(), crate::debug::is_far()));
+    static WIRE: RefCell<Wire> = RefCell::new(Wire::new(arrive));
+}
+
+/// What the app knows now.
+pub(crate) fn with<R>(f: impl FnOnce(&App) -> R) -> R {
+    APP.with_borrow(f)
+}
+
+pub(crate) fn tell(event: Event) {
+    let effects = APP.with_borrow_mut(|app| app.on(event, Instant::now()));
+    carry_out(effects);
+}
+
+/// The app begins, or the user wants to try again.
+pub(crate) fn connect() {
+    tell(Event::Connection(connection::Event::Connects));
+}
+
+/// In order with what the user does.
+fn arrive(post: Post) {
+    defer_to_swift(move || {
+        tell(match post {
+            Post::Heard { number, what } => {
+                Event::Connection(connection::Event::Heard { number, what })
+            }
+            Post::Time(alarm) => Event::Time {
+                alarm,
+                own: own_host(),
+                user: user(),
+            },
+            Post::Looks(look) => Event::Looks(look),
+        });
+    });
+}
+
+/// Without a connection it is dropped.
+pub(crate) fn send(message: FromScreen) {
+    WIRE.with_borrow(|wire| wire.send(message));
+}
+
+pub(crate) fn own_host() -> OwnHost {
+    WIRE.with_borrow_mut(Wire::own_host)
+}
+
+/// The process ID of a host.
+pub(crate) fn pid(who: Who) -> Option<i32> {
+    WIRE.with_borrow(|wire| wire.pid(who))
+}
+
+/// What the user is at.
+pub(crate) fn user() -> User {
+    User {
+        is_busy: MainThreadMarker::new().is_some_and(front::is_busy),
+        has_session: app::has_session(),
+        typed_at: front::typed_at(),
+    }
+}
+
+/// Asks the user if need be. The answer is never [`Reply::Ask`].
+pub(crate) fn asked_to_quit(mtm: MainThreadMarker, how: How) -> Reply {
+    let (own, work) = (own_host(), app::told_work());
+    let asked = |app: &mut App| app.asked_to_quit(how, own, &work, Instant::now());
+    let (mut reply, effects) = APP.with_borrow_mut(asked);
+    carry_out(effects);
+    while let Reply::Ask(dialog) = reply {
+        let answer = front::ask(mtm, &dialog);
+        let own = own_host();
+        let answered = |app: &mut App| app.answered(answer, own, Instant::now());
+        let (next, effects) = APP.with_borrow_mut(answered);
+        carry_out(effects);
+        reply = next;
+    }
+    reply
+}
+
+fn carry_out(effects: Vec<Effect>) {
+    for effect in effects {
+        do_one(effect);
+    }
+}
+
+fn do_one(effect: Effect) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    match effect {
+        Effect::Wire(order) => {
+            if let Some(event) = WIRE.with_borrow_mut(|wire| wire.carry_out(order)) {
+                tell(Event::Connection(event));
+            }
+        }
+        Effect::Later(event) => after(0.0, move || tell(*event)),
+        Effect::ShowState(state) => {
+            views::set_silence(state.silence);
+            views::set_connected(state.is_open);
+        }
+        Effect::AskAboutTrouble(trouble) => front::explain(trouble),
+        Effect::AskAboutSilence { is_shared } => front::ask_about_silence(mtm, is_shared),
+        Effect::EndAskingAboutSilence => front::end_asking_about_silence(),
+        Effect::LoseShells => shells::lost(),
+        Effect::WatchShells => shells::watch_again(),
+        Effect::WatchForOlder => front::watch_for_older(),
+        Effect::ShowDrafts => show_drafts(),
+        Effect::ShowGuard => show_guard(),
+        Effect::Pass(message) => app::carry_out(*message),
+        Effect::AskForHost { id, question } => {
+            let answer = front::answer_to(mtm, &question);
+            tell(Event::AnswersQuestion { id, answer });
+        }
+        Effect::AskToLeave(about, dialog) => {
+            let answer = front::ask(mtm, &dialog);
+            tell(Event::Leaving(leaving::Event::Answered(about, answer)));
+        }
+        Effect::Terminate => after(0.0, move || {
+            NSApplication::sharedApplication(mtm).terminate(None);
+        }),
+        Effect::ReplyToMac => {
+            NSApplication::sharedApplication(mtm).replyToApplicationShouldTerminate(true);
+        }
+        Effect::InstallUpdate => updates::go_on(),
+        Effect::ForgetUpdate => updates::forget(),
+        Effect::BringForward { app } => {
+            if !crate::debug::reads_actions() {
+                front::bring_forward(app);
+            }
+        }
+        Effect::TellWindow => app::tell_window(),
+    }
+}
+
+/// Has the fields show what waits for that.
+pub(crate) fn show_drafts() {
+    let waiting = with(App::waiting_drafts);
+    let shown = waiting.into_iter().filter_map(|(key, writing, goes_on)| {
+        // The user has already changed it.
+        let is_changed = is_queued(|action| is_about(action, &key));
+        let is_shown = !is_changed && views::show_draft(&key.0, writing.clone(), goes_on);
+        is_shown.then_some((key, writing))
+    });
+    tell(Event::DraftsShown(shown.collect()));
+}
+
+fn show_guard() {
+    if let Some(state) = with(|app| app.guard_to_show(Instant::now()))
+        && views::show_guard(&state)
+    {
+        tell(Event::GuardShown(state));
+    }
+}

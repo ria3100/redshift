@@ -27,7 +27,10 @@ use redshift_os::on_main;
 use redshift_protocol::arguments::AS_FAR;
 use redshift_protocol::contract::{Action, Departure, Writing};
 use redshift_protocol::message::Wish;
+use redshift_screen::app::{App, Event};
+use redshift_screen::leaving;
 
+use crate::run;
 use crate::swift_ui::{Finding, defer_to_swift};
 
 pub(crate) fn reads_actions() -> bool {
@@ -58,20 +61,21 @@ pub(crate) fn start() {
         for line in std::io::stdin().lines().map_while(Result::ok) {
             match line.as_str() {
                 "drafts" => {
-                    on_main(|| eprintln!("drafts {}", crate::drafts::debug()));
+                    on_main(|| eprintln!("drafts {}", run::with(App::debug_drafts)));
                     continue;
                 }
                 "quit when done" => {
                     on_main(|| {
-                        crate::app::depart(Wish {
+                        let wish = Wish {
                             purpose: Departure::Quit,
-                            agreed: crate::app::work().programs(),
-                        });
+                            agreed: crate::app::told_work().programs(),
+                        };
+                        run::tell(Event::Leaving(leaving::Event::Departs(wish)));
                     });
                     continue;
                 }
                 "guard" => {
-                    on_main(|| eprintln!("guard {}", crate::guard::debug()));
+                    on_main(|| eprintln!("guard {}", run::with(App::debug_guard)));
                     continue;
                 }
                 "show-waiting" => {

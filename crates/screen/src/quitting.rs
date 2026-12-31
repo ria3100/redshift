@@ -612,4 +612,26 @@ mod tests {
         assert_eq!(lines[4], tr!("dialog-quit-stays", names = "Server"));
         assert_eq!(of_update[4], tr!("update-stays", names = "Server"));
     }
+
+    #[test]
+    fn the_question_says_that_only_updating_now_stops_the_work() {
+        let mut work = Work {
+            agents: 1,
+            ..Work::default()
+        };
+        assert!(question(&work, &Departure::Update).ends_with(&tr!("update-message")));
+        work.is_unsaved = true;
+        assert!(question(&work, &Departure::Update).ends_with(&tr!("update-message-unsaved")));
+    }
+
+    #[test]
+    fn asked_again_after_the_work_it_does_not_speak_of_work() {
+        let mut work = Work::default();
+        assert_eq!(question(&work, &Departure::Update), "");
+        work.is_unsaved = true;
+        assert_eq!(
+            question(&work, &Departure::Update),
+            tr!("update-unsaved-message")
+        );
+    }
 }

@@ -23,7 +23,8 @@ use redshift_vt::{
 use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
 use crate::swift_ui::{guarded, passed, shell_changed, shell_takes_keyboard};
-use crate::{app, cocoa, keys, link};
+use crate::{app, cocoa, keys, run};
+use redshift_screen::app::App;
 use redshift_screen::pointer::{Pointer, Turn};
 use redshift_screen::replica::{Cell, Miss, Next, Replica, Row, argb};
 
@@ -179,7 +180,7 @@ pub(crate) fn is_composing() -> bool {
 impl Shown {
     /// Returns whether there is a host that takes it.
     fn enter(&mut self, input: Input) -> bool {
-        let is_heard = link::is_welcome();
+        let is_heard = run::with(App::is_welcome);
         if is_heard {
             self.replica.enter(input);
         } else {
@@ -295,7 +296,7 @@ impl Shown {
 
 fn say(shell: &str, what: ToShell) {
     let shell = shell.to_owned();
-    link::send(FromScreen::Shell { shell, what });
+    run::send(FromScreen::Shell { shell, what });
 }
 
 fn on<T>(id: u64, f: impl FnOnce(&mut Shown) -> T) -> Option<T> {

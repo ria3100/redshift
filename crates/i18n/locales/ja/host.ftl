@@ -12,10 +12,11 @@ host-silent-shared = ほかのマシンからの接続も切れます。
 host-silent-wait = 待つ
 host-silent-restart = 停止して再起動
 host-silent-restart-ask = 停止して再起動…
-host-stuck-message = 応答しなくなった部分がまだ動いていて、終了できませんでした。アクティビティモニタで「redshift」を終了してから、もう一度お試しください。終了できないときは、Mac を再起動してください。
+host-stuck-message = 応答しなくなった部分を終了できませんでした。アクティビティモニタで「redshift」（PID { $pid }）を終了してから、もう一度お試しください。終了できないときは、Mac を再起動してください。
 host-missing-title = Redshift の動作を開始できません
 host-missing-message = エージェントを動かす部分が起動しないか、すぐに終了しています。会話は残っています。
 host-stranger-message = Redshift の代わりに別のものが応答しています。それを終了してから、もう一度お試しください。
+host-other-stuck-message = もう一方の Redshift を終了できませんでした。アクティビティモニタで「redshift」（PID { $pid }）を終了してから、もう一度お試しください。終了できないときは、Mac を再起動してください。
 host-other-title = 別の Redshift がまだ動いています
 host-other-message =
     同じデータを使ってエージェントを動かしているため、こちらでは開始できません。更新の前のものが残っている可能性があります。

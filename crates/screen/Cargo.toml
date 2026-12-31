@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 redshift-core.workspace = true
 redshift-i18n.workspace = true
+redshift-os.workspace = true
 redshift-protocol.workspace = true
 redshift-vt.workspace = true
 serde.workspace = true

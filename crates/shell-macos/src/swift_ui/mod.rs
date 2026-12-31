@@ -251,7 +251,7 @@ pub(crate) fn set_connected(on: bool) {
 }
 
 /// How long the host has not answered, for the screens to tell.
-pub(crate) fn set_silence(silence: crate::link::Silence) {
+pub(crate) fn set_silence(silence: redshift_screen::connection::Silence) {
     // SAFETY: Takes a value and is called on the main thread.
     unsafe { ffi::redshift_ui_set_silence(silence as u8) };
 }

@@ -1,0 +1,651 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The app as far as it draws nothing. All that happens comes in here, and what is to be done comes
+//! out, in its order.
+
+use std::time::Instant;
+
+use redshift_protocol::contract::{Action, GuardState, Writing};
+use redshift_protocol::message::{Answer, Question, Shown, ToScreen, Work};
+
+use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
+use crate::dialog::Dialog;
+use crate::drafts::Key;
+use crate::guard::Target;
+use crate::leaving::{self, About, Host, How, Leaving, Reply};
+use crate::quitting;
+use crate::screen::Screen;
+use crate::wire::Order;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alarm {
+    Connection(connection::Alarm),
+    Leaving(leaving::Alarm),
+}
+
+/// What is looked at now and then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Drafts,
+    Guard,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Connection(connection::Event),
+    Leaving(leaving::Event),
+    /// A wait is over.
+    Time {
+        alarm: Alarm,
+        own: OwnHost,
+        user: User,
+    },
+    /// The same of [`Effect::LookSoon`].
+    Looks(Look),
+    /// The user did something in the window, its menus or the settings.
+    Did(Action),
+    /// The user does not want to wait any longer for `work`, which the host told of last.
+    WantsNow {
+        own: OwnHost,
+        work: Work,
+    },
+    /// The window shows a [`ToScreen::Show`], after the drafts that waited for it
+    /// ([`Effect::ShowDrafts`]). `chat` is that of the chat, if it was in it.
+    Showed {
+        number: u64,
+        is_read: bool,
+        chat: Option<String>,
+    },
+    WindowOpened,
+    /// The fields that could show what waited for that. Answers [`Effect::ShowDrafts`].
+    DraftsShown(Vec<(Key, Writing)>),
+    /// Answers [`Effect::ShowGuard`], if the chat could show it.
+    GuardShown(GuardState),
+    /// A dialog for the host is about to open.
+    OpensQuestion {
+        id: String,
+        question: Question,
+    },
+    AnswersQuestion {
+        id: String,
+        answer: Answer,
+    },
+}
+
+#[derive(Debug)]
+pub enum Effect {
+    /// For the [`Wire`](crate::wire::Wire).
+    Wire(Order),
+    /// Is told to the app in a turn of its own.
+    Later(Box<Event>),
+    ShowState(State),
+    AskAboutTrouble(Trouble),
+    AskAboutSilence {
+        is_shared: bool,
+    },
+    EndAskingAboutSilence,
+    LoseShells,
+    WatchShells,
+    /// Another app without a host may have the same data.
+    WatchForOlder,
+    /// Those of [`App::waiting_drafts`].
+    ShowDrafts,
+    /// That of [`App::guard_to_show`].
+    ShowGuard,
+    /// What the host has for the rest of the window.
+    Pass(Box<ToScreen<Shown>>),
+    /// Answered with [`Event::AnswersQuestion`].
+    AskForHost {
+        id: String,
+        question: Question,
+    },
+    /// Answered with [`leaving::Event::Answered`].
+    AskToLeave(About, Dialog),
+    /// Has macOS ask the app to quit, after what runs now.
+    Terminate,
+    /// It waits to hear that the app quits.
+    ReplyToMac,
+    InstallUpdate,
+    ForgetUpdate,
+    BringForward {
+        app: i32,
+    },
+    /// Tells the host how the window is.
+    TellWindow,
+}
+
+impl From<Order> for Effect {
+    fn from(order: Order) -> Self {
+        Self::Wire(order)
+    }
+}
+
+pub struct App {
+    own: Screen,
+    leaving: Leaving,
+}
+
+impl App {
+    /// `language` is that of the user. `is_far` is whether the host counts as one of another Mac.
+    pub fn new(language: impl Into<String>, is_far: bool) -> Self {
+        Self {
+            own: Screen::new(language),
+            leaving: Leaving::new(is_far),
+        }
+    }
+
+    /// What is to be done, in this order. Nothing of the app may be borrowed while it is: a dialog
+    /// has the app hear more.
+    pub fn on(&mut self, event: Event, now: Instant) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let does = &mut effects;
+        match event {
+            Event::Connection(event) => self.connect(event, now, does),
+            Event::Leaving(event) => self.leave(event, now, does),
+            Event::Time {
+                alarm: Alarm::Connection(alarm),
+                own,
+                user,
+            } => self.connect(connection::Event::Time { alarm, own, user }, now, does),
+            Event::Time {
+                alarm: Alarm::Leaving(alarm),
+                own,
+                user,
+            } => {
+                let time = leaving::Event::Time {
+                    alarm,
+                    host: self.host(own),
+                    is_busy: user.is_busy,
+                };
+                self.leave(time, now, does);
+            }
+            Event::Looks(look) => self.own.look(look, now, does),
+            Event::Did(Action::CancelDeparture) => self.leave(leaving::Event::Stays, now, does),
+            Event::Did(action) => self.own.act(action, now, does),
+            Event::WantsNow { own, work } => {
+                self.leave(leaving::Event::WantsNow { own, work }, now, does);
+            }
+            Event::Showed {
+                number,
+                is_read,
+                chat,
+            } => self
+                .own
+                .showed((number, is_read), chat.as_deref(), now, does),
+            Event::WindowOpened => self.own.look_at_guard(now, does),
+            Event::DraftsShown(shown) => self.own.drafts_shown(&shown, now, does),
+            Event::GuardShown(state) => self.own.guard_shown(state),
+            Event::OpensQuestion { id, question } => {
+                does.push(match self.own.refuse_question(&id, self.quits()) {
+                    Some(unasked) => Order::Send(unasked).into(),
+                    None => Effect::AskForHost { id, question },
+                });
+            }
+            Event::AnswersQuestion { id, answer } => {
+                does.push(Order::Send(self.own.answer_question(id, answer)).into());
+            }
+        }
+        effects
+    }
+
+    /// macOS waits for this answer, so it is not an [`Event`]. `work` is what the host told of last.
+    /// The effects come before the dialog of [`Reply::Ask`].
+    pub fn asked_to_quit(
+        &mut self,
+        how: How,
+        own: OwnHost,
+        work: &Work,
+        now: Instant,
+    ) -> (Reply, Vec<Effect>) {
+        let (reply, done) = self.leaving.asked_to_quit(how, self.host(own), work);
+        let mut effects = Vec::new();
+        self.do_all(done, now, &mut effects);
+        (reply, effects)
+    }
+
+    /// What the user said to the dialog of [`Reply::Ask`].
+    pub fn answered(
+        &mut self,
+        answer: quitting::Answer,
+        own: OwnHost,
+        now: Instant,
+    ) -> (Reply, Vec<Effect>) {
+        let (reply, done) = self.leaving.answered(answer, self.host(own));
+        let mut effects = Vec::new();
+        self.do_all(done, now, &mut effects);
+        (reply, effects)
+    }
+
+    fn host(&self, own: OwnHost) -> Host {
+        Host {
+            own,
+            is_welcome: self.is_welcome(),
+        }
+    }
+
+    fn connect(&mut self, event: connection::Event, now: Instant, does: &mut Vec<Effect>) {
+        if let Some(event) = self.own.connect(event, self.quits(), now, does) {
+            self.leave(event, now, does);
+        }
+    }
+
+    fn leave(&mut self, event: leaving::Event, now: Instant, does: &mut Vec<Effect>) {
+        let done = self.leaving.on(event);
+        self.do_all(done, now, does);
+    }
+
+    fn do_all(&mut self, done: Vec<leaving::Effect>, now: Instant, does: &mut Vec<Effect>) {
+        for effect in done {
+            let done = match effect {
+                leaving::Effect::Send(message) => {
+                    self.own.send(message, now, does);
+                    continue;
+                }
+                leaving::Effect::Kill => Order::Kill(Who::Last).into(),
+                leaving::Effect::Wait { alarm, after } => Order::Wait {
+                    alarm: Alarm::Leaving(alarm),
+                    after,
+                }
+                .into(),
+                leaving::Effect::Ask(about, dialog) => Effect::AskToLeave(about, dialog),
+                leaving::Effect::Terminate => Effect::Terminate,
+                leaving::Effect::ReplyToMac => Effect::ReplyToMac,
+                leaving::Effect::InstallUpdate => Effect::InstallUpdate,
+                leaving::Effect::ForgetUpdate => Effect::ForgetUpdate,
+                leaving::Effect::BringForward { app } => Effect::BringForward { app },
+                leaving::Effect::TellWindow => Effect::TellWindow,
+                leaving::Effect::Note(note) => Order::Note(note).into(),
+            };
+            does.push(done);
+        }
+    }
+
+    pub fn quits(&self) -> Quits {
+        self.leaving.quits()
+    }
+
+    /// Whether there is a connection.
+    pub fn is_open(&self) -> bool {
+        self.own.connection().is_open()
+    }
+
+    /// Whether there is one, and the host takes what the user does.
+    pub fn is_welcome(&self) -> bool {
+        self.own.connection().is_welcome()
+    }
+
+    /// What fields are to show, and whether the user goes on after it.
+    pub fn waiting_drafts(&self) -> Vec<(Key, Writing, bool)> {
+        self.own.drafts().waiting()
+    }
+
+    /// What the chat is to show, if it shows something else.
+    pub fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
+        self.own.guard_to_show(now)
+    }
+
+    /// The approval that a menu answers which opens now.
+    pub fn target(&self, now: Instant) -> Option<Target> {
+        self.own.guard().oldest_answerable(now)
+    }
+
+    /// Whether an approval or a question waits in the selected session.
+    pub fn has_waiting(&self) -> bool {
+        self.own.guard().has_waiting()
+    }
+
+    /// What the screen has of what the user writes, for a check without the window.
+    pub fn debug_drafts(&self) -> String {
+        self.own.drafts().debug()
+    }
+
+    /// What the chat was given of the approvals, for the same.
+    pub fn debug_guard(&self) -> String {
+        serde_json::to_string(&self.own.shown_guard()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use redshift_protocol::contract::{ComposePlace, Field};
+    use redshift_protocol::envelope::FROM_SCREEN;
+    use redshift_protocol::link::Heard;
+    use redshift_protocol::message::{FromScreen, PROTOCOL};
+
+    use super::*;
+
+    struct Trial {
+        app: App,
+        now: Instant,
+        own: OwnHost,
+    }
+
+    impl Trial {
+        fn new() -> Self {
+            Self {
+                app: App::new("en", false),
+                now: Instant::now(),
+                own: OwnHost::default(),
+            }
+        }
+
+        fn connected() -> Self {
+            let mut trial = Self::new();
+            trial.own.runs = true;
+            trial.come_in();
+            trial
+        }
+
+        fn on(&mut self, event: Event) -> Vec<String> {
+            brief(&self.app.on(event, self.now))
+        }
+
+        fn opened(&mut self) -> u64 {
+            let connects = Event::Connection(connection::Event::Connects);
+            let effects = self.app.on(connects, self.now);
+            let number = effects.iter().find_map(|effect| match effect {
+                Effect::Wire(Order::Open { number }) => Some(*number),
+                _ => None,
+            });
+            let number = number.expect("it connects");
+            let program = "/A.app/Contents/MacOS/redshift".into();
+            self.on(Event::Connection(connection::Event::Opened {
+                number,
+                program,
+            }));
+            number
+        }
+
+        fn come_in(&mut self) -> Vec<String> {
+            let number = self.opened();
+            self.hear(number, ToScreen::Greet { key: "k".into() });
+            let welcome = ToScreen::Welcome {
+                protocol: PROTOCOL,
+                version: "1".into(),
+                working: 0,
+            };
+            self.hear(number, welcome)
+        }
+
+        fn hear(&mut self, number: u64, message: ToScreen<Shown>) -> Vec<String> {
+            let what = Heard::Message(message);
+            let mut done = self.on(Event::Connection(connection::Event::Heard { number, what }));
+            // Whatever comes is an answer.
+            done.retain(|done| done != "EndAskingAboutSilence");
+            done
+        }
+
+        /// The connection is lost, without the app opening another.
+        fn lose(&mut self) {
+            let what = Heard::Closed;
+            let number = 1;
+            self.on(Event::Connection(connection::Event::Heard { number, what }));
+            assert!(!self.app.is_welcome());
+        }
+
+        fn write(&mut self, text: &str) -> Vec<String> {
+            self.on(Event::Did(Action::Write {
+                session: "a".into(),
+                writing: message(text),
+            }))
+        }
+
+        fn quit(&mut self, work: &Work) -> (Reply, Vec<String>) {
+            let how = How {
+                ends_all: false,
+                is_logout: false,
+            };
+            let (reply, effects) = self.app.asked_to_quit(how, self.own, work, self.now);
+            (reply, brief(&effects))
+        }
+
+        fn time(&mut self, alarm: Alarm) -> Vec<String> {
+            let user = User {
+                is_busy: false,
+                has_session: true,
+                typed_at: None,
+            };
+            let own = self.own;
+            self.on(Event::Time { alarm, own, user })
+        }
+    }
+
+    fn message(text: &str) -> Writing {
+        Writing::Message {
+            text: text.into(),
+            mentions: Vec::new(),
+        }
+    }
+
+    fn says(text: &str) -> Event {
+        Event::Did(Action::Send {
+            session: "a".into(),
+            text: text.into(),
+            mentions: Vec::new(),
+            denies: Vec::new(),
+        })
+    }
+
+    /// Without the waits, which the parts have tests of.
+    fn brief(effects: &[Effect]) -> Vec<String> {
+        let brief = |effect: &Effect| {
+            Some(match effect {
+                Effect::Wire(Order::Wait { .. } | Order::Note(_)) => return None,
+                Effect::Wire(Order::Send(message)) => match message {
+                    FromScreen::Write {
+                        writing: Writing::Message { text, .. },
+                        ..
+                    } => format!("write {text}"),
+                    FromScreen::Act { sent, .. } => {
+                        format!("act{}", if sent.is_some() { " sent" } else { "" })
+                    }
+                    FromScreen::GiveBack { .. } => "give back".into(),
+                    other => format!("{other:?}"),
+                },
+                Effect::Wire(Order::SendPicture { .. }) => "picture".into(),
+                Effect::Wire(Order::LookSoon { look, .. }) => format!("look {look:?}"),
+                Effect::Wire(order) => format!("{order:?}"),
+                Effect::Later(event) => match &**event {
+                    Event::OpensQuestion { id, .. } => format!("later {id}"),
+                    other => format!("{other:?}"),
+                },
+                Effect::AskForHost { id, .. } => format!("ask {id}"),
+                Effect::AskToLeave(about, _) => format!("ask {about:?}"),
+                Effect::Pass(_) => "pass".into(),
+                other => format!("{other:?}"),
+            })
+        };
+        effects.iter().filter_map(brief).collect()
+    }
+
+    fn position(does: &[String], what: &str) -> usize {
+        let found = does.iter().position(|done| done == what);
+        found.unwrap_or_else(|| panic!("no {what} in {does:?}"))
+    }
+
+    #[test]
+    fn what_the_user_wrote_goes_before_what_they_do() {
+        let mut trial = Trial::connected();
+        assert_eq!(trial.write("hel"), ["ShowGuard", "look Drafts"]);
+        assert_eq!(trial.write("hello"), ["ShowGuard"], "one look is enough");
+        let does = trial.on(Event::Did(Action::Stop {
+            session: "a".into(),
+        }));
+        assert_eq!(does, ["write hello", "act"]);
+        trial.write("hello w");
+        let does = trial.on(says("hello w"));
+        assert!(position(&does, "write hello w") < position(&does, "act sent"));
+    }
+
+    #[test]
+    fn a_look_comes_again_only_for_what_is_new() {
+        let mut trial = Trial::connected();
+        trial.write("a");
+        trial.now += Duration::from_secs(1);
+        let looks = |trial: &mut Trial| trial.on(Event::Looks(Look::Drafts));
+        assert_eq!(looks(&mut trial), ["write a", "ShowDrafts"]);
+        assert_eq!(trial.on(Event::DraftsShown(Vec::new())), [""; 0]);
+        let does = trial.write("ab");
+        assert!(does.contains(&"look Drafts".into()), "{does:?}");
+        trial.now += Duration::from_secs(1);
+        assert_eq!(looks(&mut trial), ["write ab", "ShowDrafts"]);
+    }
+
+    #[test]
+    fn what_was_sent_without_a_connection_is_given_back_with_the_next_one() {
+        let mut trial = Trial::connected();
+        trial.lose();
+        trial.write("lost");
+        let does = trial.on(says("lost"));
+        assert!(!does.iter().any(|done| done.starts_with("act")), "{does:?}");
+        let does = trial.come_in();
+        let steps = ["give back", "WatchForOlder", "TellWindow"];
+        assert!(steps.map(|step| position(&does, step)).is_sorted());
+    }
+
+    #[test]
+    fn the_host_has_what_is_written_before_the_app_leaves_it() {
+        for (is_shared, last) in [(false, "Bye"), (true, "Leave")] {
+            let mut trial = Trial::connected();
+            trial.own.is_shared = is_shared;
+            trial.write("draft");
+            let (reply, does) = trial.quit(&Work::default());
+            assert!(matches!(reply, Reply::Later), "{reply:?}");
+            assert!(position(&does, "write draft") < position(&does, last));
+        }
+    }
+
+    #[test]
+    fn a_large_image_is_made_smaller_on_its_way() {
+        let mut trial = Trial::connected();
+        let attach = |length| {
+            let session = "a".into();
+            let data = "a".repeat(length);
+            Event::Did(Action::AttachImage { session, data })
+        };
+        assert_eq!(trial.on(attach(100)), ["act"]);
+        assert_eq!(trial.on(attach(FROM_SCREEN)), ["picture"]);
+    }
+
+    #[test]
+    fn a_question_opens_once_and_not_while_the_app_quits() {
+        let mut trial = Trial::connected();
+        let question = || Question::Notice {
+            title: "t".into(),
+            message: "m".into(),
+        };
+        let asks = || ToScreen::Ask {
+            id: "q".into(),
+            question: question(),
+        };
+        let opens = || Event::OpensQuestion {
+            id: "q".into(),
+            question: question(),
+        };
+        assert_eq!(trial.hear(1, asks()), ["later q"]);
+        assert_eq!(trial.hear(1, asks()), [""; 0]);
+        assert_eq!(trial.on(opens()), ["ask q"]);
+        let answers = Event::AnswersQuestion {
+            id: "q".into(),
+            answer: Answer::Cancelled,
+        };
+        assert!(trial.on(answers)[0].starts_with("Answered"));
+        assert_eq!(trial.hear(1, asks()), ["later q"]);
+        trial.quit(&Work::default());
+        assert_eq!(trial.on(opens()), [r#"Unasked("q")"#]);
+    }
+
+    #[test]
+    fn the_app_quits_once_its_host_is_gone() {
+        let mut trial = Trial::connected();
+        assert!(matches!(trial.quit(&Work::default()).0, Reply::Later));
+        assert_eq!(trial.app.quits(), Quits::Ends);
+        trial.own.runs = false;
+        let number = 1;
+        let what = Heard::Closed;
+        let mut effects = trial.app.on(
+            Event::Connection(connection::Event::Heard { number, what }),
+            trial.now,
+        );
+        let mut done = brief(&effects);
+        for _ in 0..3 {
+            let alarm = effects.iter().find_map(|effect| match effect {
+                Effect::Wire(Order::Wait { alarm, .. }) => Some(*alarm),
+                _ => None,
+            });
+            let Some(alarm) = alarm else { break };
+            done.extend(trial.time(alarm));
+            effects.clear();
+        }
+        assert!(done.contains(&"ReplyToMac".into()), "{done:?}");
+        assert!(!done.contains(&"Launch".into()), "nobody starts another");
+    }
+
+    #[test]
+    fn the_host_hears_that_the_window_shows_it_after_the_chat_took_it_in() {
+        let mut trial = Trial::connected();
+        let showed = |is_read, chat: Option<&str>| Event::Showed {
+            number: 7,
+            is_read,
+            chat: chat.map(Into::into),
+        };
+        assert_eq!(trial.on(showed(true, None)), ["Ack(7)"]);
+        assert_eq!(trial.on(showed(false, None)), ["Lost"]);
+        let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
+        assert!(!trial.app.has_waiting());
+        let does = trial.on(showed(true, Some(chat)));
+        assert!(position(&does, "ShowGuard") < position(&does, "Ack(7)"));
+        assert!(trial.app.has_waiting());
+        assert_eq!(trial.on(showed(true, Some("?")))[0], "ShowGuard");
+    }
+
+    #[test]
+    fn the_chat_is_told_of_approvals_only_when_that_changed() {
+        let mut trial = Trial::connected();
+        let state = trial.app.guard_to_show(trial.now).expect("the first");
+        trial.on(Event::GuardShown(state));
+        assert_eq!(trial.app.guard_to_show(trial.now), None);
+        trial.on(Event::Did(Action::Compose {
+            session: "a".into(),
+            place: ComposePlace::Message,
+            on: true,
+        }));
+        assert_eq!(trial.on(Event::WindowOpened)[0], "ShowGuard");
+    }
+
+    #[test]
+    fn a_field_shows_what_the_host_has_and_that_is_no_news_for_it() {
+        let mut trial = Trial::connected();
+        let draft = ToScreen::Draft {
+            session: "a".into(),
+            writing: message("theirs"),
+            revision: "r".into(),
+            heard: None,
+            goes_on: false,
+        };
+        assert_eq!(trial.hear(1, draft), ["ShowDrafts"]);
+        let waiting = trial.app.waiting_drafts();
+        let key = ("a".to_owned(), Field::Message);
+        assert_eq!(waiting, [(key.clone(), message("theirs"), false)]);
+        trial.on(Event::DraftsShown(vec![(key, message("theirs"))]));
+        assert_eq!(trial.app.waiting_drafts(), []);
+        assert_eq!(
+            trial.on(Event::Did(Action::Stop {
+                session: "a".into()
+            })),
+            ["act"]
+        );
+    }
+
+    #[test]
+    fn the_user_can_stop_waiting_for_the_work() {
+        let mut trial = Trial::connected();
+        let does = trial.on(Event::Did(Action::CancelDeparture));
+        assert!(does.contains(&"Depart(None)".into()), "{does:?}");
+        assert!(does.contains(&"ForgetUpdate".into()), "{does:?}");
+    }
+}

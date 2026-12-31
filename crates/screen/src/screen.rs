@@ -1,0 +1,368 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One screen, that of this Mac's host: its connection, and what the user writes and is asked there.
+
+use std::time::Instant;
+
+use redshift_protocol::contract::{Action, ApprovalKey, ComposePlace, Field, GuardState, Writing};
+use redshift_protocol::envelope::FROM_SCREEN;
+use redshift_protocol::message::{Answer, FromScreen, Revision, Shown, ToScreen};
+
+use crate::app::{Alarm, Effect, Event, Look};
+use crate::asking::Asking;
+use crate::connection::{self, Connection, Quits};
+use crate::drafts::{Came, Drafts, Key, PAUSE};
+use crate::guard::Guard;
+use crate::leaving;
+use crate::wire::Order;
+
+/// Bytes of an action besides an image.
+const ACTION_ROOM: usize = 4096;
+
+pub(crate) struct Screen {
+    connection: Connection,
+    drafts: Drafts,
+    guard: Guard,
+    /// What the chat shows of it.
+    shown_guard: Option<GuardState>,
+    asking: Asking,
+    /// There is a wait for each already.
+    awaits_drafts: bool,
+    awaits_guard: bool,
+}
+
+impl Screen {
+    pub(crate) fn new(language: impl Into<String>) -> Self {
+        Self {
+            connection: Connection::new(language),
+            drafts: Drafts::default(),
+            guard: Guard::default(),
+            shown_guard: None,
+            asking: Asking::default(),
+            awaits_drafts: false,
+            awaits_guard: false,
+        }
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub(crate) fn guard(&self) -> &Guard {
+        &self.guard
+    }
+
+    pub(crate) fn drafts(&self) -> &Drafts {
+        &self.drafts
+    }
+
+    pub(crate) fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
+        let state = self.guard.state(now);
+        (self.shown_guard.as_ref() != Some(&state)).then_some(state)
+    }
+
+    pub(crate) fn shown_guard(&self) -> Option<&GuardState> {
+        self.shown_guard.as_ref()
+    }
+
+    /// What it does about the connection. Returns what that is for the app as a whole, which comes
+    /// after all of it.
+    pub(crate) fn connect(
+        &mut self,
+        event: connection::Event,
+        quits: Quits,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) -> Option<leaving::Event> {
+        let mut leaves = None;
+        for effect in self.connection.on(event, quits, now) {
+            let done = match effect {
+                connection::Effect::Open { number } => Order::Open { number }.into(),
+                connection::Effect::Launch => Order::Launch.into(),
+                connection::Effect::Send(message) => Order::Send(message).into(),
+                connection::Effect::Close => Order::Close.into(),
+                connection::Effect::End(who) => Order::End(who).into(),
+                connection::Effect::Kill(who) => Order::Kill(who).into(),
+                connection::Effect::Wait { alarm, after } => Order::Wait {
+                    alarm: Alarm::Connection(alarm),
+                    after,
+                }
+                .into(),
+                connection::Effect::Show(state) => Effect::ShowState(state),
+                connection::Effect::Ask(trouble) => Effect::AskAboutTrouble(trouble),
+                connection::Effect::AskAboutSilence { is_shared } => {
+                    Effect::AskAboutSilence { is_shared }
+                }
+                connection::Effect::EndAskingAboutSilence => Effect::EndAskingAboutSilence,
+                connection::Effect::LoseShells => Effect::LoseShells,
+                connection::Effect::WatchShells => Effect::WatchShells,
+                connection::Effect::Note(note) => Order::Note(note).into(),
+                connection::Effect::Greeted => {
+                    let again = self.drafts.again(now);
+                    does.extend(again.into_iter().map(|message| Order::Send(message).into()));
+                    self.look_at_drafts_soon(does);
+                    leaves = Some(leaving::Event::Welcomed);
+                    Effect::WatchForOlder
+                }
+                connection::Effect::StopWithHost => {
+                    leaves = Some(leaving::Event::Stopped);
+                    continue;
+                }
+                connection::Effect::QuitOnceGone => {
+                    leaves = Some(leaving::Event::OnlyWaits);
+                    continue;
+                }
+                connection::Effect::QuitWithoutHost => {
+                    leaves = Some(leaving::Event::Leaves);
+                    continue;
+                }
+                connection::Effect::Pass(message) => {
+                    leaves = self.hear(*message, does);
+                    continue;
+                }
+            };
+            does.push(done);
+        }
+        leaves
+    }
+
+    fn hear(&mut self, message: ToScreen<Shown>, does: &mut Vec<Effect>) -> Option<leaving::Event> {
+        match message {
+            ToScreen::Kept(id) => self.drafts.kept(&id),
+            ToScreen::Draft {
+                session,
+                writing,
+                revision,
+                heard,
+                goes_on,
+            } => {
+                let came = Came {
+                    writing,
+                    revision,
+                    goes_on,
+                };
+                self.drafts.came(&session, came, heard.as_deref());
+                does.push(Effect::ShowDrafts);
+            }
+            ToScreen::Ask { id, question } => {
+                if self.asking.came(&id) {
+                    // What the host sends still arrives while the dialog is open.
+                    let opens = Event::OpensQuestion { id, question };
+                    does.push(Effect::Later(Box::new(opens)));
+                }
+            }
+            ToScreen::Lost => does.push(Effect::WatchShells),
+            ToScreen::Taken { app } => return Some(leaving::Event::Taken { app }),
+            ToScreen::Stopped => return Some(leaving::Event::Stopped),
+            ToScreen::Parted => return Some(leaving::Event::Parted),
+            // Only a command gets a report. After the last the connection ends, and the host soon
+            // after.
+            ToScreen::Pong | ToScreen::Report(_) | ToScreen::Ended => {}
+            message => does.push(Effect::Pass(Box::new(message))),
+        }
+        None
+    }
+
+    /// Without a connection it is dropped.
+    pub(crate) fn send(&mut self, message: FromScreen, now: Instant, does: &mut Vec<Effect>) {
+        if matches!(message, FromScreen::Leave | FromScreen::Bye) {
+            self.tell(true, now, does);
+        }
+        does.push(Order::Send(message).into());
+    }
+
+    /// Tells the host what the user wrote by now, or `all` of it.
+    fn tell(&mut self, all: bool, now: Instant, does: &mut Vec<Effect>) {
+        if self.connection.is_welcome() {
+            does.extend(
+                self.drafts
+                    .news(now, all)
+                    .into_iter()
+                    .map(|message| Order::Send(message).into()),
+            );
+        }
+    }
+
+    pub(crate) fn act(&mut self, action: Action, now: Instant, does: &mut Vec<Effect>) {
+        match action {
+            Action::Write { session, writing } => {
+                self.guard_writing(&session, &writing, now);
+                self.look_at_guard(now, does);
+                self.drafts.write(&session, writing);
+                return self.look_at_drafts_soon(does);
+            }
+            Action::SeeApproval {
+                session,
+                errand,
+                approval,
+                in_view,
+            } => {
+                let approval = ApprovalKey { errand, approval };
+                self.guard.see(&session, approval, in_view, now);
+                return self.look_at_guard(now, does);
+            }
+            Action::Compose { session, place, on } => {
+                self.guard.compose((session, place), on, now);
+                return self.look_at_guard(now, does);
+            }
+            Action::Complete { .. } => {}
+            // It may be about that.
+            _ => self.tell(true, now, does),
+        }
+        match action {
+            Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
+                does.push(Order::SendPicture { session, data }.into());
+            }
+            action => {
+                let sent = self.send_writing(&action, now, does);
+                // Without a connection it is given back with the next one.
+                if sent.is_none() || self.connection.is_welcome() {
+                    let action = Box::new(action);
+                    does.push(Order::Send(FromScreen::Act { action, sent }).into());
+                }
+            }
+        }
+    }
+
+    /// The action may send what the user wrote.
+    fn send_writing(
+        &mut self,
+        action: &Action,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) -> Option<Revision> {
+        let sent = self.drafts.send(action, now);
+        match action.sends() {
+            Some((session, Field::Comment)) => self.guard.add_comment(&session, now),
+            Some((session, Field::Message)) => {
+                self.guard.write((session, ComposePlace::Message), "", now);
+                self.look_at_guard(now, does);
+            }
+            _ => {}
+        }
+        sent
+    }
+
+    /// A field is this now.
+    fn guard_writing(&mut self, session: &str, writing: &Writing, now: Instant) {
+        let spot = |place| (session.to_owned(), place);
+        match writing {
+            Writing::Message { text, .. } => {
+                self.guard.write(spot(ComposePlace::Message), text, now);
+            }
+            Writing::Comment { comment } => {
+                let text = comment.as_ref().map_or("", |comment| &comment.text);
+                self.guard.write(spot(ComposePlace::Comment), text, now);
+            }
+            Writing::Answers { answers, .. } => {
+                let is_written = answers.iter().any(|answer| !answer.own.is_empty());
+                self.guard.answer(session, is_written, now);
+            }
+            Writing::Again { .. } => {}
+        }
+    }
+
+    fn look_at_drafts_soon(&mut self, does: &mut Vec<Effect>) {
+        if self.drafts.has_more() && !std::mem::replace(&mut self.awaits_drafts, true) {
+            does.push(
+                Order::LookSoon {
+                    look: Look::Drafts,
+                    after: PAUSE,
+                }
+                .into(),
+            );
+        }
+    }
+
+    /// Has the chat show what is so now, and looks again when that changes.
+    pub(crate) fn look_at_guard(&mut self, now: Instant, does: &mut Vec<Effect>) {
+        does.push(Effect::ShowGuard);
+        if let Some(next) = self.guard.next_change(now)
+            && !std::mem::replace(&mut self.awaits_guard, true)
+        {
+            does.push(
+                Order::LookSoon {
+                    look: Look::Guard,
+                    after: next.duration_since(now),
+                }
+                .into(),
+            );
+        }
+    }
+
+    pub(crate) fn look(&mut self, look: Look, now: Instant, does: &mut Vec<Effect>) {
+        match look {
+            Look::Drafts => {
+                self.awaits_drafts = false;
+                self.tell(false, now, does);
+                does.push(Effect::ShowDrafts);
+            }
+            Look::Guard => {
+                self.awaits_guard = false;
+                self.look_at_guard(now, does);
+            }
+        }
+    }
+
+    pub(crate) fn drafts_shown(
+        &mut self,
+        shown: &[(Key, Writing)],
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) {
+        for (key, writing) in shown {
+            if let Writing::Message { text, .. } = writing {
+                self.guard.came(&key.0, text, now);
+            } else {
+                self.guard_writing(&key.0, writing, now);
+            }
+            self.drafts.shown(key);
+        }
+        if !shown.is_empty() {
+            self.look_at_guard(now, does);
+        }
+        self.look_at_drafts_soon(does);
+    }
+
+    pub(crate) fn guard_shown(&mut self, state: GuardState) {
+        self.shown_guard = Some(state);
+    }
+
+    /// The window shows what came last, in which `chat` is that of the chat if it changed.
+    pub(crate) fn showed(
+        &mut self,
+        (number, is_read): (u64, bool),
+        chat: Option<&str>,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) {
+        if let Some(chat) = chat {
+            match serde_json::from_str(chat) {
+                Ok(chat) => self.guard.show(chat, now),
+                Err(error) => does.push(
+                    Order::Note(format!("could not read what waits for the user: {error}")).into(),
+                ),
+            }
+            self.look_at_guard(now, does);
+        }
+        does.push(
+            Order::Send(if is_read {
+                FromScreen::Ack(number)
+            } else {
+                FromScreen::Lost
+            })
+            .into(),
+        );
+    }
+
+    /// Returns what the host hears if its question may not open.
+    pub(crate) fn refuse_question(&mut self, id: &str, quits: Quits) -> Option<FromScreen> {
+        self.asking.refuse(id, quits)
+    }
+
+    pub(crate) fn answer_question(&mut self, id: String, answer: Answer) -> FromScreen {
+        self.asking.answered(id, answer)
+    }
+}

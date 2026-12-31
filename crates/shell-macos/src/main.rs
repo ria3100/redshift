@@ -7,13 +7,11 @@
 mod app;
 mod cocoa;
 mod debug;
-mod drafts;
 mod front;
-mod guard;
 mod keys;
-mod link;
 mod menu;
 mod notify;
+mod run;
 mod shells;
 mod swift_ui;
 mod updates;

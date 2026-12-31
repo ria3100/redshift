@@ -3,8 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What a screen decides by itself, whatever draws it. It relies on neither the host nor AppKit.
+//! [`App`](app::App) takes in what happens and tells what is to be done; [`Wire`](wire::Wire) does
+//! what of it needs no window.
 
 pub mod alarms;
+pub mod app;
 pub mod asking;
 pub mod connection;
 mod contrast;
@@ -15,3 +18,5 @@ pub mod leaving;
 pub mod pointer;
 pub mod quitting;
 pub mod replica;
+mod screen;
+pub mod wire;

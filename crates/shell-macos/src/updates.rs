@@ -16,11 +16,14 @@ use objc2_app_kit::{NSApplication, NSMenuItem};
 use objc2_foundation::{NSBundle, NSError, NSInteger, ns_string};
 use redshift_i18n::tr;
 use redshift_protocol::contract::Departure;
-use redshift_protocol::message::{Choice, Wish, Work};
+use redshift_protocol::message::{Wish, Work};
+use redshift_screen::app::Event;
+use redshift_screen::dialog::Dialog;
+use redshift_screen::leaving;
+use redshift_screen::quitting::Answer;
 
-use crate::app;
-use crate::cocoa::{choose, confirm, menu_item};
-use redshift_screen::quitting::{Answer, question, stays};
+use crate::cocoa::menu_item;
+use crate::{app, front, run};
 
 /// `SPUUserUpdateChoice`. Of an update that is ready it says that it is dropped, and may be offered
 /// again.
@@ -138,10 +141,11 @@ fn asks_first(
             reply.call((choice,));
             return;
         }
-        let work = app::work();
-        let answer = ask(mtm, &work);
+        let work = work();
+        let dialog = Dialog::before_updating(&work);
+        let answer = dialog.map_or(Answer::Now, |dialog| front::ask(mtm, &dialog));
         if answer == Answer::Now {
-            app::agree_to_update();
+            tell(leaving::Event::AgreesToUpdate);
         }
         if let Some(choice) = choice_for(answer, refused) {
             reply.call((choice,));
@@ -169,23 +173,32 @@ fn close_windows(mtm: MainThreadMarker) {
 
 /// Asks again about an update that waits, also if the work is done by now.
 fn ask_again(mtm: MainThreadMarker) {
-    let work = app::work();
-    match ask_about(mtm, &work) {
+    let work = work();
+    match front::ask(mtm, &Dialog::about_update(&work)) {
         Answer::WhenDone => wait_for(&work),
-        Answer::Now => app::depart_now(),
+        Answer::Now => tell(leaving::Event::DepartsNow),
         Answer::Cancel => {
             answer_waiting(|waiting| waiting.refused);
-            app::stay();
+            tell(leaving::Event::Stays);
         }
     }
 }
 
 /// The user was told of `work`, and agreed to end the programs in it that run in shells.
 fn wait_for(work: &Work) {
-    app::depart(Wish {
+    tell(leaving::Event::Departs(Wish {
         purpose: Departure::Update,
         agreed: work.programs(),
-    });
+    }));
+}
+
+fn tell(event: leaving::Event) {
+    run::tell(Event::Leaving(event));
+}
+
+/// What an update would cut off now.
+fn work() -> Work {
+    leaving::cut_off(run::own_host(), &app::told_work())
 }
 
 /// What Sparkle hears at once, if anything.
@@ -195,47 +208,6 @@ fn choice_for(answer: Answer, refused: NSInteger) -> Option<NSInteger> {
         Answer::Cancel => Some(refused),
         Answer::WhenDone => None,
     }
-}
-
-/// Asks about what the update would cut off, if there is anything.
-fn ask(mtm: MainThreadMarker, work: &Work) -> Answer {
-    if work.goes_on() {
-        return ask_about(mtm, work);
-    }
-    let agrees = if !work.shells.is_empty() {
-        let title = tr!("update-shells-title");
-        let message = question(work, &Departure::Update);
-        confirm(mtm, &title, &message, &tr!("update-button"))
-    } else if work.is_unsaved {
-        agrees_to_lose(mtm, work)
-    } else if let Some(stays) = stays(work, &Departure::Update) {
-        let choices = [
-            Choice::Safe(tr!("update-button")),
-            Choice::Cancel(tr!("dialog-cancel")),
-        ];
-        choose(mtm, &tr!("update-stays-title"), &stays, "", &choices) == 0
-    } else {
-        true
-    };
-    if agrees { Answer::Now } else { Answer::Cancel }
-}
-
-fn ask_about(mtm: MainThreadMarker, work: &Work) -> Answer {
-    app::ask_about_work(
-        mtm,
-        &tr!("update-title"),
-        &question(work, &Departure::Update),
-        tr!("update-later"),
-        tr!("update-now"),
-    )
-}
-
-/// Asks the user whether to update although some changes cannot be saved.
-pub(crate) fn agrees_to_lose(mtm: MainThreadMarker, work: &Work) -> bool {
-    let mut parts: Vec<_> = stays(work, &Departure::Update).into_iter().collect();
-    parts.push(tr!("update-unsaved-message"));
-    let title = tr!("update-unsaved-title");
-    confirm(mtm, &title, &parts.join("\n"), &tr!("update-button"))
 }
 
 /// The work is done, or the user does not wait for that.
@@ -336,17 +308,6 @@ mod tests {
     }
 
     #[test]
-    fn the_question_says_that_only_updating_now_stops_the_work() {
-        let mut work = Work {
-            agents: 1,
-            ..Work::default()
-        };
-        assert!(question(&work, &Departure::Update).ends_with(&tr!("update-message")));
-        work.is_unsaved = true;
-        assert!(question(&work, &Departure::Update).ends_with(&tr!("update-message-unsaved")));
-    }
-
-    #[test]
     fn an_update_that_waits_is_answered_once() {
         let heard = Rc::new(RefCell::new(Vec::new()));
         for (refused, choose) in [(SKIP, None), (DISMISS, None), (SKIP, Some(INSTALL))] {
@@ -364,16 +325,5 @@ mod tests {
             answer.unwrap()();
         }
         assert_eq!(*heard.borrow(), [SKIP, DISMISS, INSTALL]);
-    }
-
-    #[test]
-    fn asked_again_after_the_work_it_does_not_speak_of_work() {
-        let mut work = Work::default();
-        assert_eq!(question(&work, &Departure::Update), "");
-        work.is_unsaved = true;
-        assert_eq!(
-            question(&work, &Departure::Update),
-            tr!("update-unsaved-message")
-        );
     }
 }

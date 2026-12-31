@@ -1,0 +1,246 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Does what [`App`](crate::app::App) wants and needs no window: the socket, the processes of
+//! hosts, waiting. Nothing else here touches them.
+
+use std::process::Child;
+use std::time::Duration;
+
+use redshift_os::{after, soon};
+use redshift_protocol::contract::Action;
+use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
+use redshift_protocol::link::{Heard, Link};
+use redshift_protocol::marks;
+use redshift_protocol::message::{FromScreen, Shown, ToScreen};
+use redshift_protocol::picture::small_enough;
+use redshift_protocol::reach::{self, Peer, Reached, Refusal};
+
+use crate::app::{Alarm, Look};
+use crate::connection::{Event, OwnHost, Unreached, Who};
+
+/// What comes later, on the main thread.
+#[derive(Debug)]
+pub enum Post {
+    Heard {
+        number: u64,
+        what: Heard<ToScreen<Shown>>,
+    },
+    Time(Alarm),
+    Looks(Look),
+}
+
+/// What [`App`](crate::app::App) wants of it.
+#[derive(Debug)]
+pub enum Order {
+    /// Answered with [`Event::Opened`] or [`Event::NotOpened`].
+    Open {
+        number: u64,
+    },
+    /// Starts a host. Answered only if that fails.
+    Launch,
+    /// Without a connection it is dropped.
+    Send(FromScreen),
+    /// An image that has to be made smaller first. What is sent later waits for it.
+    SendPicture {
+        session: String,
+        data: String,
+    },
+    Close,
+    End(Who),
+    /// Answered only if it cannot be done.
+    Kill(Who),
+    /// Answered with [`Post::Time`].
+    Wait {
+        alarm: Alarm,
+        after: Duration,
+    },
+    /// Answered with [`Post::Looks`].
+    LookSoon {
+        look: Look,
+        after: Duration,
+    },
+    /// For the log.
+    Note(String),
+}
+
+pub struct Wire {
+    link: Option<Link<FromScreen>>,
+    /// The host of the last connection.
+    host: Option<Peer>,
+    /// The host of another build that there was no connection with.
+    other: Option<Peer>,
+    /// The host that this app started last.
+    child: Option<Child>,
+    post: fn(Post),
+}
+
+impl Wire {
+    pub fn new(post: fn(Post)) -> Self {
+        Self {
+            link: None,
+            host: None,
+            other: None,
+            child: None,
+            post,
+        }
+    }
+
+    /// Returns what the connection has to hear of it at once.
+    pub fn carry_out(&mut self, order: Order) -> Option<Event> {
+        match order {
+            Order::Open { number } => {
+                return Some(match self.open(number) {
+                    Ok(host) => Event::Opened {
+                        number,
+                        program: host.program().to_owned(),
+                    },
+                    Err(refusal) => Event::NotOpened {
+                        number,
+                        why: self.unreached(refusal),
+                        own: self.own_host(),
+                    },
+                });
+            }
+            Order::Launch => match reach::launch(std::env::args_os().skip(1)) {
+                Ok(child) => self.child = Some(child),
+                Err(error) => return Some(Event::NotLaunched(error.to_string())),
+            },
+            Order::Send(message) => self.send(message),
+            Order::SendPicture { session, data } => {
+                if let Some(link) = &self.link {
+                    link.send_made(move || {
+                        let data = small_enough(data);
+                        FromScreen::Act {
+                            action: Box::new(Action::AttachImage { session, data }),
+                            sent: None,
+                        }
+                    });
+                }
+            }
+            Order::Close => self.link = None,
+            Order::End(who) => {
+                if let Some(host) = self.peer(who) {
+                    host.end();
+                }
+            }
+            Order::Kill(who) => {
+                if !self.kill(who) {
+                    return Some(Event::NotKilled(self.own_host()));
+                }
+            }
+            Order::Wait { alarm, after: wait } => self.post_after(wait, Post::Time(alarm)),
+            Order::LookSoon { look, after: wait } => self.post_after(wait, Post::Looks(look)),
+            Order::Note(note) => eprintln!("redshift: {note}"),
+        }
+        None
+    }
+
+    /// Without a connection it is dropped.
+    pub fn send(&self, message: FromScreen) {
+        if let Some(link) = &self.link {
+            link.send(message);
+        }
+    }
+
+    fn post_after(&self, wait: Duration, what: Post) {
+        let post = self.post;
+        after(wait.as_secs_f64(), move || post(what));
+    }
+
+    fn open(&mut self, number: u64) -> Result<Peer, Refusal> {
+        let reached = reach::connect()?;
+        let trusts = reached.trusts();
+        let Reached { stream, host, .. } = reached;
+        let post = self.post;
+        let link = Link::new(&stream, (FROM_SCREEN, TO_SCREEN), trusts, move |what| {
+            soon(move || post(Post::Heard { number, what }));
+        })?;
+        self.link = Some(link);
+        self.host = Some(host.clone());
+        Ok(host)
+    }
+
+    fn unreached(&mut self, refusal: Refusal) -> Unreached {
+        match refusal {
+            Refusal::NoHost(error) => Unreached::NoHost(error.to_string()),
+            Refusal::Stranger(None) => Unreached::Stranger,
+            Refusal::Stranger(Some(host)) => {
+                let program = host.program().to_owned();
+                self.other = Some(host);
+                Unreached::Other { program }
+            }
+        }
+    }
+
+    fn peer(&self, who: Who) -> Option<&Peer> {
+        match who {
+            Who::Last => self.host.as_ref(),
+            Who::Other => self.other.as_ref(),
+        }
+    }
+
+    /// The process ID of a host, for the user to find it.
+    pub fn pid(&self, who: Who) -> Option<i32> {
+        let child = self.child.as_ref().filter(|_| who == Who::Last);
+        let host = self.peer(who).filter(|host| host.is_running());
+        // One that never let the app in is only known as the child.
+        host.map(Peer::pid)
+            .or_else(|| child.and_then(|child| child.id().try_into().ok()))
+    }
+
+    /// Returns whether macOS took it. One that this app started may never have been connected to.
+    fn kill(&mut self, who: Who) -> bool {
+        let is_told = self.peer(who).is_some_and(Peer::kill);
+        let child = self.child.as_mut().filter(|_| who == Who::Last);
+        let is_child_told = child.is_some_and(|child| {
+            // Of one that ended it would say the same.
+            matches!(child.try_wait(), Ok(None)) && child.kill().is_ok()
+        });
+        is_told || is_child_told
+    }
+
+    /// What is so now of this Mac's own host.
+    pub fn own_host(&mut self) -> OwnHost {
+        // This also lets go of one that ended.
+        let ended = self.child.as_mut().map(Child::try_wait);
+        let is_child = matches!(ended, Some(Ok(None)));
+        let is_running = |host: &Option<Peer>| host.as_ref().is_some_and(Peer::is_running);
+        OwnHost {
+            runs: is_child || is_running(&self.host),
+            other_runs: is_running(&self.other),
+            has_failed: matches!(ended, Some(Ok(Some(status))) if !status.success()),
+            is_stopped: marks::is_stopped(),
+            is_updated: marks::is_updated(),
+            is_shared: marks::is_shared(),
+        }
+    }
+
+    /// How many agents a host that cannot be asked has started. Counted when the user is asked.
+    pub fn running_agents() -> usize {
+        marks::running_agents()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn a_host_that_ended_is_not_taken_for_killed() {
+        let mut wire = Wire::new(|_| {});
+        assert!(!wire.kill(Who::Last));
+        let child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        wire.child = Some(child);
+        assert_eq!(wire.pid(Who::Last), Some(pid));
+        assert_eq!(wire.pid(Who::Other), None);
+        assert!(!wire.kill(Who::Other));
+        assert!(wire.kill(Who::Last));
+        wire.child.as_mut().unwrap().wait().unwrap();
+        assert!(!wire.kill(Who::Last));
+    }
+}
