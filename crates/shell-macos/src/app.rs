@@ -19,8 +19,8 @@ use objc2_app_kit::{
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    NSBundle, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString, NSUserDefaults, ns_string,
+    NSBundle, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
+    NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_host::contract::{Action, SidePanel, SidebarPlace, SnoozeUntil};
 use redshift_host::macos::after;
@@ -57,6 +57,8 @@ const PANEL_MIN_WIDTH: f64 = 320.0;
 const CHAT_MIN_HEIGHT: f64 = 300.0;
 const TERMINAL_HEIGHT: f64 = 270.0;
 const TERMINAL_MIN_HEIGHT: f64 = 120.0;
+/// Between two panels; `Spacing.standard` in Swift.
+const PANEL_GAP: f64 = 8.0;
 
 const SETTINGS_SIZE: NSSize = NSSize::new(560.0, 560.0);
 const SETTINGS_MIN_SIZE: NSSize = NSSize::new(420.0, 320.0);
@@ -964,6 +966,55 @@ define_class!(
     }
 );
 
+define_class!(
+    /// Has the whole gap between two panels move them, not only its edge. The gap belongs to the
+    /// panel before the divider.
+    #[unsafe(super(NSSplitViewController))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "RedshiftPanelsController"]
+    struct PanelsController;
+
+    impl PanelsController {
+        #[unsafe(method(splitView:effectiveRect:forDrawnRect:ofDividerAtIndex:))]
+        fn effective_rect(
+            &self,
+            split: &NSSplitView,
+            proposed: NSRect,
+            drawn: NSRect,
+            index: NSInteger,
+        ) -> NSRect {
+            // SAFETY: The superclass has this method, with these types.
+            let rect: NSRect = unsafe {
+                msg_send![
+                    super(self),
+                    splitView: split,
+                    effectiveRect: proposed,
+                    forDrawnRect: drawn,
+                    ofDividerAtIndex: index,
+                ]
+            };
+            if self.splitViewItems().iter().any(|item| item.isCollapsed()) {
+                rect
+            } else {
+                with_gap(rect, drawn, split.isVertical())
+            }
+        }
+    }
+);
+
+/// `rect` from where the gap before the divider at `drawn` begins.
+fn with_gap(mut rect: NSRect, drawn: NSRect, is_vertical: bool) -> NSRect {
+    let (at, length, divider) = if is_vertical {
+        (&mut rect.origin.x, &mut rect.size.width, drawn.origin.x)
+    } else {
+        (&mut rect.origin.y, &mut rect.size.height, drawn.origin.y)
+    };
+    let more = (*at - (divider - PANEL_GAP)).max(0.0);
+    *at -= more;
+    *length += more;
+    rect
+}
+
 impl AppDelegate {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
@@ -995,7 +1046,7 @@ fn open_window(delegate: &AppDelegate, views: Views) {
     window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
     window.setTitlebarAppearsTransparent(true);
 
-    let columns = split_controller(Divider::Vertical, mtm);
+    let columns = panels_controller(Divider::Vertical, mtm);
     let chat = split_item(&view_controller(&views.chat, mtm), CHAT_MIN_WIDTH);
     columns.addSplitViewItem(&chat);
     let holder = NSView::new(mtm);
@@ -1011,7 +1062,7 @@ fn open_window(delegate: &AppDelegate, views: Views) {
     panel.setHoldingPriority(chat.holdingPriority() + 1.0);
     columns.addSplitViewItem(&panel);
 
-    let rows = split_controller(Divider::Horizontal, mtm);
+    let rows = panels_controller(Divider::Horizontal, mtm);
     let upper = split_item(&columns, CHAT_MIN_HEIGHT);
     rows.addSplitViewItem(&upper);
     let terminal = split_item(&view_controller(&views.terminal, mtm), TERMINAL_MIN_HEIGHT);
@@ -1114,8 +1165,23 @@ enum Divider {
     Horizontal,
 }
 
+/// For panels with a gap between them.
+fn panels_controller(divider: Divider, mtm: MainThreadMarker) -> Retained<NSSplitViewController> {
+    // SAFETY: NSViewController's initializer, on a class that adds no state.
+    let split: Retained<PanelsController> =
+        unsafe { msg_send![PanelsController::alloc(mtm), init] };
+    set_apart(split.into_super(), divider, mtm)
+}
+
 fn split_controller(divider: Divider, mtm: MainThreadMarker) -> Retained<NSSplitViewController> {
-    let split = NSSplitViewController::new(mtm);
+    set_apart(NSSplitViewController::new(mtm), divider, mtm)
+}
+
+fn set_apart(
+    split: Retained<NSSplitViewController>,
+    divider: Divider,
+    mtm: MainThreadMarker,
+) -> Retained<NSSplitViewController> {
     // SAFETY: NSView's initializer, on a class that adds no state.
     let view: Retained<SplitView> = unsafe { msg_send![SplitView::alloc(mtm), init] };
     view.setVertical(divider == Divider::Vertical);
@@ -1312,4 +1378,23 @@ fn set_terminal_shown(shown: bool) {
         }
     });
     link::send(FromScreen::TerminalShown(shown));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+    }
+
+    #[test]
+    fn the_whole_gap_before_a_divider_moves_it() {
+        let drawn = rect(600.0, 0.0, 1.0, 550.0);
+        assert_eq!(with_gap(drawn, drawn, true), rect(592.0, 0.0, 9.0, 550.0));
+        let drawn = rect(0.0, 612.0, 1019.0, 1.0);
+        assert_eq!(with_gap(drawn, drawn, false), rect(0.0, 604.0, 1019.0, 9.0));
+        let wide = rect(0.0, 600.0, 1019.0, 15.0);
+        assert_eq!(with_gap(wide, drawn, false), wide);
+    }
 }

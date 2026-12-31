@@ -6,7 +6,8 @@
   window, a little more of it while the window is inactive. The sidebar and the top bars lie on it without a background of their own.
 - The chat is a panel on the glass: `.panel()` (`Panel.swift`: a dense layer of the window color), panel radius, 8pt from the window's right and bottom edges, and
   from the left one when the sidebar is hidden. **No line anywhere between glass, sidebar and chat**; the split view's
-  divider is clear and only drags.
+  divider is clear and only drags. Between the chat, the third column and the terminal the whole 8pt gap drags. At the
+  sidebar only its edge does, since its scroll bar lies beside it.
 - The top bar is 40pt; its content is centered on the window's own buttons (16pt from the top), and leaves 80pt for them.
 - Sidebar 280–460pt wide (320 by default), 40 of which are the rail. ⌃⌘S and the button beside the window's buttons hide
   both together.
