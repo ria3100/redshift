@@ -375,6 +375,7 @@ A build that is signed without a certificate is the same only as itself, so an a
 - Closing sends SIGHUP to all that was seen there and all in the shell's session, and SIGKILL after 5 s. What made a session of its own and let go of the shell goes on. While that takes, and if something cannot be ended, the tab shows it as that of a command does (`ShellStage`). A tab goes with its shell, but not if that did not start, or failed within 3 s: then it says why.
 - A shell that waits for a command, or did not begin, is ended without a question. What runs in one is named first: when its tab is closed, when its session is archived or deleted, and when the app quits or is updated. Starting over with the files ends only the shells around them in which something runs. A session with a shell is not tidied up by itself.
 - A push that a watch would do by itself waits for the user if something ran in a shell around the folder during the turn, or the user typed in one (`Line::was_typed_in`), as with commands.
+- Shells are on record in `operations.json` with what runs there, as commands are, and the next launch ends what a crash left. It is told that its terminal is gone (SIGHUP), as a shell that the user types into does not end for SIGTERM.
 - Tests use a socket in place of the terminal (`Device`). Those that open one are ignored and need `REDSHIFT_OPEN_TERMINALS` too.
 
 ## Commands of a project

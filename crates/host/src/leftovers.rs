@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Agents and operations that go on after the app crashed or was killed. An agent is saved before it
-//! hears its first message, an operation while it runs; the next launch ends those that are left
-//! before any agent starts.
+//! Agents, operations and shells that go on after the app crashed or was killed. An agent is saved
+//! before it hears its first message, the others while they run; the next launch ends those that are
+//! left before any agent starts.
 
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -37,7 +37,7 @@ struct State {
     left: Vec<Launched>,
     /// What was saved could not be read, so any session may have one.
     unknown: bool,
-    /// Operations of this launch.
+    /// Operations and shells of this launch.
     operations: Vec<LaunchedGroup>,
     operations_left: Vec<LaunchedGroup>,
     /// Those of earlier launches are being ended.
@@ -172,6 +172,14 @@ pub(crate) fn runs(session: &str) -> bool {
     lock().running.iter().any(|agent| agent.session == session)
 }
 
+/// The processes that are on record for the operation or shell with this group.
+#[cfg(test)]
+pub(crate) fn recorded(group: i32) -> Option<Vec<i32>> {
+    let state = lock();
+    let found = state.operations.iter().find(|one| one.group == group)?;
+    Some(found.members.iter().map(|member| member.pid).collect())
+}
+
 /// The app ends; what is saved tells the next launch which agents to look for.
 pub(crate) fn close() {
     lock().store = None;
@@ -229,12 +237,21 @@ impl Drop for Kept {
     }
 }
 
-/// An operation of this launch, saved until it is dropped.
+/// An operation or a shell of this launch, saved until it is dropped.
 pub(crate) struct KeptGroup(LaunchedGroup);
 
 impl KeptGroup {
     /// `group` is the ID of the shell's process, which leads a group of its own.
     pub(crate) fn new(session: &str, name: &str, group: i32) -> Option<Self> {
+        Self::with(session, name, group, false)
+    }
+
+    /// Of a shell that the user types into.
+    pub(crate) fn in_terminal(session: &str, group: i32) -> Option<Self> {
+        Self::with(session, "", group, true)
+    }
+
+    fn with(session: &str, name: &str, group: i32, in_terminal: bool) -> Option<Self> {
         let app = i32::try_from(std::process::id()).ok()?;
         Some(Self(LaunchedGroup {
             session: session.to_owned(),
@@ -242,6 +259,7 @@ impl KeptGroup {
             app: known(app)?,
             group,
             members: Vec::new(),
+            in_terminal,
         }))
     }
 
@@ -313,23 +331,23 @@ fn left_of(saved: &LaunchedGroup) -> Pack {
     Pack::found(has_group.then_some(saved.group), members)
 }
 
-/// Ends all of them: they are asked to, and killed if they do not. One that ended and was not waited
-/// for yet does not count: it does nothing any more. Not for the main thread.
-pub(crate) fn end_packs(packs: &mut [Pack]) {
+/// Ends all of them: each is asked to by its signal, and killed if it does not. One that ended and
+/// was not waited for yet does not count: it does nothing any more. Not for the main thread.
+pub(crate) fn end_packs(packs: &mut [(Pack, Signal)]) {
     let mut stop = Stop::default();
     let began = Instant::now();
     loop {
         let mut runs = false;
-        for pack in &mut *packs {
+        for (pack, _) in &mut *packs {
             runs |= pack.gather();
         }
         match stop.next(began.elapsed(), runs) {
-            Step::Terminate => packs.iter().for_each(|pack| pack.tell(Signal::End)),
-            Step::Kill => packs.iter().for_each(|pack| pack.tell(Signal::Kill)),
+            Step::Terminate => packs.iter().for_each(|(pack, signal)| pack.tell(*signal)),
+            Step::Kill => packs.iter().for_each(|(pack, _)| pack.tell(Signal::Kill)),
             Step::Wait => std::thread::sleep(POLL),
             Step::Ended => break,
             Step::GiveUp => {
-                let left = packs.iter().flat_map(|pack| &pack.members);
+                let left = packs.iter().flat_map(|(pack, _)| &pack.members);
                 let left: Vec<i32> = left.map(|member| member.pid).collect();
                 eprintln!("redshift: processes that were killed are still there: {left:?}");
                 break;
@@ -372,11 +390,19 @@ fn wait_while(limit: Duration, mut goes_on: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// Ends the operations that are left and returns those that may still run.
+/// Ends the operations and shells that are left and returns those that may still run.
 fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
     let left = (groups.iter()).filter(|group| group_verdict(group) == Verdict::Left);
-    let (told, mut packs): (Vec<i32>, Vec<Pack>) =
-        left.map(|group| (group.group, left_of(group))).unzip();
+    let signal = |group: &LaunchedGroup| {
+        if group.in_terminal {
+            Signal::HangUp
+        } else {
+            Signal::End
+        }
+    };
+    let (told, mut packs): (Vec<i32>, Vec<(Pack, Signal)>) = left
+        .map(|group| (group.group, (left_of(group), signal(group))))
+        .unzip();
     let began = Instant::now();
     end_packs(&mut packs);
     let rest = (GRACE + LAST_WAIT).saturating_sub(began.elapsed());
@@ -573,7 +599,48 @@ mod tests {
             app,
             group: i32::try_from(shell.id()).unwrap(),
             members: vec![Known { pid, identity }],
+            in_terminal: false,
         }
+    }
+
+    /// Leads a session, does not listen when it is to end, and says who it and its job are.
+    const SHELL: &str = r#"/usr/bin/perl -MPOSIX -e 'setsid; exec @ARGV' /bin/sh -c \
+        'trap "" TERM; /bin/sleep 60 >/dev/null & echo $$ $!; exec >/dev/null; wait' &"#;
+
+    #[test]
+    fn a_shell_whose_app_is_gone_hears_that_its_terminal_is() {
+        let mut starter = Command::new("/bin/sh")
+            .args(["-c", SHELL])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(starter.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        starter.wait().unwrap();
+        let ids: Vec<i32> = line
+            .split(' ')
+            .map(|id| id.trim().parse().unwrap())
+            .collect();
+        sleeping(ids[1]);
+        let mut kept = KeptGroup::in_terminal("s", ids[0]).unwrap();
+        let members: Vec<Member> = ids.iter().filter_map(|id| Member::find(*id)).collect();
+        kept.update(&members);
+        let mut left = kept.0.clone();
+        drop(kept);
+        assert_eq!(group_verdict(&left), Verdict::Unclear, "its app runs");
+        left.app.identity.started -= 1;
+        let mut later = left.clone();
+        for member in &mut later.members {
+            member.identity.started += 1;
+        }
+        assert_eq!(end_groups(vec![later]), [], "others have the IDs now");
+        assert!(ids.iter().all(|id| exists(*id)), "and were left alone");
+        let began = Instant::now();
+        assert_eq!(end_groups(vec![left]), []);
+        assert!(began.elapsed() < GRACE, "it was not killed");
+        assert!(!ids.iter().any(|id| exists(*id)));
     }
 
     #[test]
@@ -582,6 +649,34 @@ mod tests {
         assert_eq!(group_verdict(&group), Verdict::Left);
         assert_eq!(end_groups(vec![group.clone()]), []);
         assert_eq!(group_verdict(&group), Verdict::Gone);
+    }
+
+    #[test]
+    fn who_has_an_id_of_a_shell_now_is_left_alone() {
+        let mut others = [sleeper(), sleeper()];
+        let ids = others.each_ref().map(|other| other.id().cast_signed());
+        let earlier = |pid| {
+            let mut identity = sleeping(pid);
+            identity.started -= 1;
+            Known { pid, identity }
+        };
+        // The job is still the one that was saved, while the shell and another job ended long ago.
+        let mut left = left_group();
+        let job = left.members[0].pid;
+        left.in_terminal = true;
+        left.group = ids[0];
+        left.members.extend(ids.map(earlier));
+        assert_eq!(group_verdict(&left), Verdict::Left);
+        assert_eq!(end_groups(vec![left.clone()]), []);
+        assert!(!exists(job));
+        // Nothing of it is there any more.
+        assert_eq!(group_verdict(&left), Verdict::Gone);
+        assert_eq!(end_groups(vec![left]), []);
+        for other in &mut others {
+            assert!(other.try_wait().unwrap().is_none(), "it runs");
+            other.kill().unwrap();
+            other.wait().unwrap();
+        }
     }
 
     #[test]

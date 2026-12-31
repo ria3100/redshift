@@ -610,8 +610,10 @@ mod tests {
     use redshift_core::rewind::Moment;
     use redshift_git::Left;
 
+    use super::super::ScreenId;
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::contract::Action;
 
     fn worktree() -> Worktree {
         Worktree {
@@ -657,6 +659,44 @@ mod tests {
         assert!(goes(&kept(0, 0, Some("fix"), "b")));
         assert!(!goes(&kept(0, 0, Some("fix"), "c")));
         assert!(!goes(&kept(0, 0, Some("other"), "b")));
+    }
+
+    #[test]
+    fn a_worktree_with_an_open_shell_stays_whatever_would_have_it_go() {
+        let (mut state, data) = with_sessions();
+        let folder = data.join("fix");
+        std::fs::create_dir_all(&folder).unwrap();
+        let session = state.workspace.session_mut("a").unwrap();
+        session.place = Place::Worktree(Worktree {
+            root: folder.clone(),
+            folder,
+            ..worktree()
+        });
+        session.schedule = Some("k".into());
+        let is_due = |state: &mut State, reason: &Reason| {
+            // Opening a shell takes it out of the archive.
+            let session = state.workspace.session_mut("a").unwrap();
+            session.archive(0);
+            // What is shown stays anyway.
+            state.screens.get_mut(ScreenId::WINDOW).unwrap().selected = None;
+            state
+                .due(state.workspace.session("a").unwrap(), reason)
+                .is_some()
+        };
+        let reasons = [Reason::Age, Reason::Room("k".into())];
+        for reason in &reasons {
+            assert!(is_due(&mut state, reason), "{reason:?}");
+        }
+        let open = Action::NewShell {
+            session: "a".into(),
+        };
+        state.perform_tab(ScreenId::WINDOW, open);
+        assert!(state.shells.are_open("a") && state.shells.at_work().is_empty());
+        for reason in &reasons {
+            assert!(!is_due(&mut state, reason), "{reason:?}");
+        }
+        drop(state);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

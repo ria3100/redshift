@@ -161,9 +161,9 @@ impl Process {
     fn end_all(&self) -> Option<JoinHandle<()>> {
         let pid = lock(&self.shared).child.as_ref().map(Child::id)?;
         let agent = Member::find(i32::try_from(pid).ok()?)?;
-        let mut packs = [Pack::found(None, vec![agent])];
+        let mut packs = [(Pack::found(None, vec![agent]), Signal::End)];
         // While it is there to tell what it started.
-        packs[0].gather();
+        packs[0].0.gather();
         Ending::begin(move || crate::leftovers::end_packs(&mut packs))
     }
 

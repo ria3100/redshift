@@ -732,6 +732,27 @@ mod tests {
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
+    #[test]
+    fn operations_that_were_saved_before_shells_were_are_read() {
+        let store = store();
+        std::fs::create_dir_all(&store.root).unwrap();
+        let path = store.root.join(OPERATIONS_FILE);
+        let process = r#"{"pid":7,"started":1000,"program":"/bin/zsh"}"#;
+        let saved = format!(
+            r#"{{"version":1,"data":[{{"session":"s","name":"Dev","app":{process},"group":7,
+                "members":[{process}]}}]}}"#
+        );
+        std::fs::write(&path, saved).unwrap();
+        let mut groups = store.load_operations().unwrap().unwrap();
+        assert_eq!((groups[0].group, groups[0].in_terminal), (7, false));
+        groups[0].in_terminal = true;
+        store.save_operations(&groups).unwrap();
+        assert_eq!(store.load_operations().unwrap(), Some(groups));
+        std::fs::write(&path, "{").unwrap();
+        assert!(store.load_operations().is_err(), "nothing is known then");
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
     const SAVED: &str = r#"{"version":1,"data":{
         "projects":[{"id":"p","name":"shop","path":"/tmp/shop","expanded":true,"setup":"",
             "archive_expanded":false}],

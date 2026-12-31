@@ -1917,6 +1917,36 @@ mod tests {
     }
 
     #[test]
+    fn no_shell_opens_in_a_worktree_that_goes() {
+        let runs = Runs::new(MOST_WORKTREES);
+        connect(AT);
+        runs.examined(Some(Cause::Time));
+        let mut looks = 0;
+        finish(|_| {
+            looks += 1;
+            let session = "r0".into();
+            on(|state| state.perform_tab(AT, Action::NewShell { session }));
+            assert!(on(|state| !state.shells.are_open("r0")), "look {looks}");
+        });
+        assert!(looks > 2);
+        assert_eq!(runs.gone(), ["r0"]);
+    }
+
+    #[test]
+    fn a_run_with_an_open_shell_stays() {
+        let runs = Runs::new(MOST_WORKTREES);
+        connect(AT);
+        let session = "r0".into();
+        on(|state| state.perform_tab(AT, Action::NewShell { session }));
+        assert!(on(|state| state.shells.are_open("r0")));
+        // Another screen shows something else since.
+        on(|state| state.screens.get_mut(AT).unwrap().selected = None);
+        runs.examined(Some(Cause::Time));
+        finish(|_| {});
+        assert_eq!(runs.gone(), ["r1"]);
+    }
+
+    #[test]
     fn the_user_is_told_once_if_no_worktree_can_go() {
         let runs = Runs::new(MOST_WORKTREES);
         connect(AT);

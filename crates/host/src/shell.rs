@@ -23,7 +23,7 @@ use redshift_os::shell::{is_shell, shell_in_terminal};
 use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
 
 use crate::display::Fit;
-use crate::leftovers;
+use crate::leftovers::{self, KeptGroup};
 use crate::line::{Carrier, Flow, Line};
 use crate::socket;
 
@@ -172,11 +172,15 @@ type Report = Arc<dyn Fn() + Send + Sync>;
 impl Shell {
     /// Has `command` start once a screen shows it. `report` is called on the main thread after its
     /// phase or what runs in it changed.
-    pub(crate) fn new(command: Command, report: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+    pub(crate) fn new(
+        session: &str,
+        command: Command,
+        report: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
         let (shell, carrier) = Self::with_carrier()?;
-        let theirs = shell.clone();
+        let (theirs, session) = (shell.clone(), session.to_owned());
         crate::work::spawn(move || {
-            theirs.supervise(command, START, carrier, &(Arc::new(report) as _));
+            theirs.supervise(&session, command, START, carrier, &(Arc::new(report) as _));
         });
         Ok(shell)
     }
@@ -281,7 +285,14 @@ impl Shell {
         });
     }
 
-    fn supervise(&self, command: Command, start: Start, mut carrier: Carrier, report: &Report) {
+    fn supervise(
+        &self,
+        session: &str,
+        command: Command,
+        start: Start,
+        mut carrier: Carrier,
+        report: &Report,
+    ) {
         // One of an earlier launch may have the port.
         leftovers::wait();
         if let Some((size, cell)) = carrier.await_fit(|| self.state().closes) {
@@ -295,7 +306,7 @@ impl Shell {
                     });
                     drop(state);
                     self.report(report);
-                    self.follow(child, &*device, &mut carrier, report);
+                    self.follow(session, child, &*device, &mut carrier, report);
                 }
                 Err(error) => self.state().problem = Some(error.to_string()),
             }
@@ -312,6 +323,7 @@ impl Shell {
     /// Until all that was started there has ended.
     fn follow(
         &self,
+        session: &str,
         mut child: Child,
         device: &dyn Device,
         carrier: &mut Carrier,
@@ -319,6 +331,7 @@ impl Shell {
     ) {
         let began = Instant::now();
         let shell = child.id().cast_signed();
+        let mut kept = KeptGroup::in_terminal(session, shell);
         let mut pack = Pack::of(shell);
         let mut looked: Option<Instant> = None;
         let mut stop: Option<(Instant, Stop)> = None;
@@ -360,6 +373,9 @@ impl Shell {
             } else if looked.is_none_or(|at| at.elapsed() >= LOOK) {
                 looked = Some(Instant::now());
                 let runs = gather(&mut pack, shell);
+                if let Some(kept) = &mut kept {
+                    kept.update(&pack.members);
+                }
                 if has_exit && !runs {
                     break;
                 }
@@ -621,7 +637,7 @@ pub(crate) mod tests {
         let theirs = shell.clone();
         std::thread::spawn(move || {
             let report: Report = Arc::new(|| {});
-            theirs.supervise(command, start, carrier, &report);
+            theirs.supervise("s", command, start, carrier, &report);
         });
         Tried { shell, folder }
     }
@@ -732,6 +748,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shell_is_on_record_with_what_it_runs_until_it_is_over() {
+        let tried = plain();
+        tried.line("echo $$ > shell; /bin/sleep 60 & echo $! > job");
+        tried.fit(80);
+        let (shell, job) = (tried.pid("shell"), tried.pid("job"));
+        until("the record", || {
+            leftovers::recorded(shell).is_some_and(|all| all.contains(&shell) && all.contains(&job))
+        });
+        tried.shell.close();
+        tried.is(Phase::Over);
+        until("its end", || leftovers::recorded(shell).is_none());
+    }
+
+    #[test]
     fn one_that_never_started_is_over_at_once() {
         let tried = plain();
         tried.line("echo > started");
@@ -752,6 +782,9 @@ pub(crate) mod tests {
         let pids = ["job", "loose", "nohup"].map(|file| tried.pid(file));
         let daemon = tried.pid("daemon");
         assert!(pids.into_iter().all(exists));
+        until("the end of who started it", || {
+            info(daemon).is_some_and(|info| info.parent == 1)
+        });
         tried.shell.close();
         tried.wait();
         assert_eq!(tried.shell.state().phase, Phase::Over);

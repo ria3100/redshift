@@ -153,7 +153,11 @@ pub(super) fn tell_unclear(groups: &[LaunchedGroup]) {
     let name = |group: &LaunchedGroup| {
         tr!(
             "operation-unclear-item",
-            name = visible(&group.name).into_owned(),
+            name = if group.in_terminal {
+                tr!("terminal-name")
+            } else {
+                visible(&group.name).into_owned()
+            },
             group = group.group.to_string()
         )
     };

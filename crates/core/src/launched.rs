@@ -67,8 +67,8 @@ pub struct Registered {
     pub program: PathBuf,
 }
 
-/// The processes of an operation as they are saved. The shell leads a process group, which goes on
-/// without it as long as anything it started does.
+/// The processes of an operation, or of a shell that the user types into, as they are saved. The shell
+/// leads a process group, which goes on without it as long as anything it started does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchedGroup {
     pub session: String,
@@ -79,6 +79,10 @@ pub struct LaunchedGroup {
     pub group: i32,
     /// The shell, and what was below it when this was saved.
     pub members: Vec<Known>,
+    /// The user types into it. Such a shell only ends when its terminal is gone, and what it runs has
+    /// groups of its own.
+    #[serde(default)]
+    pub in_terminal: bool,
 }
 
 /// What the system says of a saved group.
@@ -188,6 +192,7 @@ mod tests {
             app: known(5, 500, "/bin/app"),
             group: 7,
             members: vec![known(7, 1000, "/bin/zsh"), known(8, 1001, "/bin/node")],
+            in_terminal: false,
         };
         saved.judge(&FoundGroup {
             app,

@@ -260,7 +260,7 @@ impl State {
             let id = id.clone();
             move || changed(&id)
         };
-        let shell = match Shell::new(command, report) {
+        let shell = match Shell::new(session, command, report) {
             Ok(shell) => shell,
             Err(error) => {
                 let reason = error.to_string();
