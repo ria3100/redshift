@@ -11,7 +11,6 @@ name = "redshift"
 path = "src/main.rs"
 
 [dependencies]
-redshift-core.workspace = true
 redshift-host.workspace = true
 redshift-i18n.workspace = true
 redshift-protocol.workspace = true
@@ -29,6 +28,7 @@ block2.workspace = true
 
 [dev-dependencies]
 redshift-protocol = { workspace = true, features = ["temporary"] }
+redshift-core.workspace = true
 
 [lints]
 workspace = true

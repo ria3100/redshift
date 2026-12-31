@@ -6,6 +6,10 @@
 //! [`App`](app::App) takes in what happens and tells what is to be done; [`Wire`](wire::Wire) does
 //! what of it needs no window.
 
+// One in each line, as `scripts/check.sh` reads them.
+pub use redshift_core::address;
+pub use redshift_core::fold;
+
 pub mod alarms;
 pub mod app;
 pub mod asking;

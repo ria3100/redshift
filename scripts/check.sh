@@ -61,8 +61,16 @@ may_rely_on() {
     host) echo "agent core git i18n os protocol vt" ;;
     host-only) echo "host" ;;
     screen) echo "core i18n os protocol vt" ;;
-    shell-macos) echo "core host i18n os protocol screen vt" ;;
+    shell-macos) echo "host i18n os protocol screen vt" ;;
     *) return 1 ;;
+    esac
+}
+
+# What only its tests may rely on besides.
+tests_may_rely_on() {
+    case "$1" in
+    # One compares how the host and the screen read Markdown.
+    shell-macos) echo "core" ;;
     esac
 }
 
@@ -77,7 +85,7 @@ in_code() {
 }
 
 boundaries() {
-    local crate crates allowed name found=0
+    local crate crates allowed edges name found=0
     for crate in crates/*/; do
         crate="$(basename "$crate")"
         if ! allowed="$(may_rely_on "$crate")"; then
@@ -85,12 +93,15 @@ boundaries() {
             found=1
             continue
         fi
-        crates="$(cargo tree --locked -e normal,build,dev --depth 1 -p "redshift-$crate" --prefix none --format '{p}')" || return
-        for name in $(sed -n 's/^redshift-\([a-z0-9-]*\) .*/\1/p' <<<"$crates" | sort -u); do
-            if [[ "$name" != "$crate" && " $allowed " != *" $name "* ]]; then
-                echo "error: crates/$crate relies on crates/$name; it must not" >&2
-                found=1
-            fi
+        for edges in normal,build dev; do
+            [[ "$edges" == dev ]] && allowed="$allowed $(tests_may_rely_on "$crate")"
+            crates="$(cargo tree --locked -e "$edges" --depth 1 -p "redshift-$crate" --prefix none --format '{p}')" || return
+            for name in $(sed -n 's/^redshift-\([a-z0-9-]*\) .*/\1/p' <<<"$crates" | sort -u); do
+                if [[ "$name" != "$crate" && " $allowed " != *" $name "* ]]; then
+                    echo "error: crates/$crate relies on crates/$name; it must not ($edges)" >&2
+                    found=1
+                fi
+            done
         done
         [[ "$crate" == shell-macos ]] && continue
         crates="$(cargo tree --locked -e normal -p "redshift-$crate" --prefix none --format '{p}')" || return
@@ -117,7 +128,7 @@ boundaries() {
         found=1
     fi
     # Rules that a screen needs too: which texts are the same, and which addresses can be opened.
-    if in_code 'redshift_core' crates/screen/src crates/shell-macos/src |
+    if in_code 'redshift_core' crates/screen/src |
         sed -E 's/redshift_core::(address|fold)([^a-z_]|$)//g' | grep redshift_core; then
         echo "error: these are not among the parts of crates/core that a screen may use" >&2
         found=1

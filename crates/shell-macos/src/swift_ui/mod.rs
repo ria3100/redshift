@@ -412,7 +412,7 @@ pub unsafe extern "C" fn redshift_ui_can_open(address: *const u8, len: usize) ->
     guarded("redshift_ui_can_open", false, || {
         // SAFETY: The caller passes `len` readable bytes.
         let bytes = unsafe { passed(address, len) };
-        std::str::from_utf8(bytes).is_ok_and(redshift_core::address::can_open)
+        std::str::from_utf8(bytes).is_ok_and(redshift_screen::address::can_open)
     })
 }
 
@@ -514,7 +514,7 @@ pub unsafe extern "C" fn redshift_ui_places(
         // SAFETY: The caller passes readable bytes.
         let (text, whole) = unsafe { (passed(text, text_len), passed(whole, whole_len)) };
         let text = String::from_utf8_lossy(text);
-        let ranges = redshift_core::fold::ranges(&text, &String::from_utf8_lossy(whole));
+        let ranges = redshift_screen::fold::ranges(&text, &String::from_utf8_lossy(whole));
         for (index, range) in ranges.iter().take(room).enumerate() {
             let place = [range.start, range.len()].map(|it| u32::try_from(it).unwrap_or(u32::MAX));
             // SAFETY: `index` is less than `room`.
