@@ -26,7 +26,8 @@ pub struct Launched {
 pub struct Identity {
     /// Microseconds since 1970.
     pub started: u64,
-    pub program: PathBuf,
+    /// `None` if its file was gone.
+    pub program: Option<PathBuf>,
 }
 
 /// A process as it is saved.
@@ -123,7 +124,7 @@ impl Launched {
             Found::Nothing => Verdict::Gone,
             Found::Process { started, .. } if *started != self.identity.started => Verdict::Gone,
             Found::Process {
-                program: Some(program),
+                program,
                 parent: LAUNCHD,
                 ..
             } if *program == self.identity.program => Verdict::Left,
@@ -168,7 +169,7 @@ impl Known {
     pub fn is(&self, found: &Found) -> bool {
         matches!(
             found,
-            Found::Process { started, program: Some(program), .. }
+            Found::Process { started, program, .. }
                 if *started == self.identity.started && *program == self.identity.program
         )
     }
@@ -183,7 +184,7 @@ mod tests {
             pid,
             identity: Identity {
                 started,
-                program: program.into(),
+                program: Some(program.into()),
             },
         };
         let saved = LaunchedGroup {
@@ -234,6 +235,20 @@ mod tests {
     }
 
     #[test]
+    fn a_process_without_its_file_is_known_by_its_start() {
+        let known = Known {
+            pid: 7,
+            identity: Identity {
+                started: 1000,
+                program: None,
+            },
+        };
+        assert!(known.is(&found(1000, None, 1)));
+        assert!(!known.is(&found(1001, None, 1)), "a later one");
+        assert!(!known.is(&found(1000, Some("/bin/x"), 1)), "another one");
+    }
+
+    #[test]
     fn a_group_with_an_id_that_was_used_again_is_gone() {
         let next = found(2000, Some("/bin/zsh"), 1);
         let verdict = group(Found::Nothing, vec![next, Found::Nothing], true);
@@ -246,7 +261,7 @@ mod tests {
             pid: 7,
             identity: Identity {
                 started: 1000,
-                program: "/bin/claude".into(),
+                program: Some("/bin/claude".into()),
             },
         }
     }

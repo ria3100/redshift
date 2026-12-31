@@ -118,7 +118,8 @@ pub struct Member {
     pub pid: i32,
     /// In microseconds since 1970.
     pub started: u64,
-    pub program: PathBuf,
+    /// `None` if its file is gone.
+    pub program: Option<PathBuf>,
 }
 
 impl Member {
@@ -127,7 +128,7 @@ impl Member {
         Some(Self {
             pid,
             started: info(pid)?.started,
-            program: program(pid)?,
+            program: program(pid),
         })
     }
 

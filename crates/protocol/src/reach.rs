@@ -10,7 +10,6 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use redshift_core::launched::Known;
 use redshift_os::group::{Signal, lead_session, tell};
 use redshift_os::local::UnixStream;
 use redshift_os::peer::{Token, has_argument, peer_user};
@@ -51,28 +50,36 @@ pub fn places(data: &Path) -> [PathBuf; 2] {
 
 /// A host that this process is not.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Peer(Known);
+pub struct Peer {
+    pid: i32,
+    started: u64,
+    program: PathBuf,
+}
 
 impl Peer {
     fn new(pid: i32) -> Option<Self> {
         let identity = identity(pid)?;
-        Some(Self(Known { pid, identity }))
+        Some(Self {
+            pid,
+            started: identity.started,
+            program: identity.program?,
+        })
     }
 
     /// Whether it still runs; another process with its ID is not taken for it.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        info(self.0.pid).is_some_and(|info| info.started == self.0.identity.started)
+        info(self.pid).is_some_and(|info| info.started == self.started)
     }
 
     #[must_use]
     pub fn pid(&self) -> i32 {
-        self.0.pid
+        self.pid
     }
 
     #[must_use]
     pub fn program(&self) -> &Path {
-        &self.0.identity.program
+        &self.program
     }
 
     /// Has it end its work and itself, if it is still the same.
@@ -86,7 +93,7 @@ impl Peer {
     }
 
     fn tell(&self, signal: Signal) -> bool {
-        identity(self.0.pid).as_ref() == Some(&self.0.identity) && tell(self.0.pid, signal)
+        Self::new(self.pid).as_ref() == Some(self) && tell(self.pid, signal)
     }
 }
 

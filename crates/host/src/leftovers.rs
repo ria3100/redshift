@@ -581,7 +581,7 @@ mod tests {
     fn sleeping(pid: i32) -> Identity {
         for _ in 0..500 {
             let identity = identity(pid).expect("the process runs");
-            if identity.program.ends_with("sleep") {
+            if (identity.program.as_ref()).is_some_and(|program| program.ends_with("sleep")) {
                 return identity;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -777,7 +777,7 @@ mod tests {
         let pid = i32::try_from(child.id()).unwrap();
         let has_app = saved(pid);
         let mut other_program = has_app.clone();
-        other_program.identity.program = "/bin/claude".into();
+        other_program.identity.program = Some("/bin/claude".into());
         let mut earlier = has_app.clone();
         earlier.identity.started -= 1;
         let unclear = vec![has_app, other_program];

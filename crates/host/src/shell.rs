@@ -777,6 +777,13 @@ pub(crate) mod tests {
     }
 
     impl Tried {
+        /// A program of its own: this one, as macOS lets no copies of those it came with run.
+        fn server(&self) -> PathBuf {
+            let server = self.folder.join("server");
+            std::fs::copy(std::env::current_exe().unwrap(), &server).unwrap();
+            server
+        }
+
         fn fit(&self, columns: u16) {
             show(&self.shell, columns);
         }
@@ -1026,12 +1033,33 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn closing_ends_a_program_whose_file_was_gone_before_it_was_seen() {
+        let tried = plain();
+        let server = tried.server();
+        tried.fit(80);
+        tried.line("set -m; echo > ready; until test -e go; do /bin/sleep 0.1; done");
+        tried.line("./server --ignored --exact admit::tests::waits > said & echo $! > job");
+        tried.told("ready");
+        let job = {
+            // Nobody looks meanwhile.
+            let _state = tried.shell.state();
+            std::fs::write(tried.folder.join("go"), "").unwrap();
+            let read = |file| std::fs::read_to_string(tried.folder.join(file)).unwrap_or_default();
+            until("its start", || read("said").contains("running"));
+            std::fs::remove_file(&server).unwrap();
+            until("its ID", || read("job").ends_with('\n'));
+            read("job").trim().parse().unwrap()
+        };
+        assert!(info(job).is_some() && program(job).is_none());
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert!(info(job).is_none(), "it runs on");
+    }
+
+    #[test]
     fn a_program_runs_on_without_its_file() {
         let tried = plain();
-        // This program, as macOS lets no copies of its own ones run.
-        let own = std::env::current_exe().unwrap();
-        let server = tried.folder.join("server");
-        std::fs::copy(own, &server).unwrap();
+        let server = tried.server();
         tried.fit(80);
         tried.line("set -m; ./server --ignored --exact admit::tests::waits > said &");
         tried.awaits(&["server"]);
