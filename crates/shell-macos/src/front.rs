@@ -172,6 +172,11 @@ pub(crate) fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
             button,
         } => ask_text(mtm, title, message, label, text, button)
             .map_or(Answer::Cancelled, |text| Answer::Text { text }),
+        Question::Unknown => {
+            let message = tr!("host-question-unknown-message");
+            tell(mtm, &tr!("host-question-unknown-title"), &message);
+            Answer::Cancelled
+        }
         Question::Files => {
             let panel = NSOpenPanel::openPanel(mtm);
             panel.setCanChooseDirectories(true);

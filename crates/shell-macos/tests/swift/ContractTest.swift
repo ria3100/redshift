@@ -16,7 +16,12 @@ private enum Test {
             guard let all = samples[name], !all.isEmpty else { return fail("\(name) has no sample") }
             for sample in all {
                 do {
-                    let value = try JSONDecoder().decode(type, from: data(sample))
+                    var more = sample
+                    if var fields = sample as? [String: Any] {
+                        fields["ofALaterVersion"] = ["type": "new"]
+                        more = fields
+                    }
+                    let value = try JSONDecoder().decode(type, from: data(more))
                     let back = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value), options: .fragmentsAllowed)
                     guard try data(without(back)) == data(without(sample)) else {
                         return fail("\(name) is written otherwise: \(back)")
@@ -26,6 +31,11 @@ private enum Test {
                 }
             }
         }
+        // Rows are counted, and an approval waits, so neither is left out.
+        let row = try JSONDecoder().decode(ChatRow.self, from: Data(#"{"type":"new","id":7,"text":"a"}"#.utf8))
+        guard row == .unreadable(id: 7) else { return fail("an unknown row is \(row)") }
+        let kind = try JSONDecoder().decode(WorkKind.self, from: Data(#"{"type":"new"}"#.utf8))
+        guard kind == .unknown else { return fail("an unknown kind of work is \(kind)") }
     }
 
     static func data(_ json: Any) throws -> Data {

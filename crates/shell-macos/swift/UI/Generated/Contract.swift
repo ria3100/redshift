@@ -3114,6 +3114,7 @@ nonisolated public enum WorkKind: Codable, Hashable, Sendable {
     case search
     case memory
     case other
+    case unknown
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -3134,8 +3135,8 @@ nonisolated public enum WorkKind: Codable, Hashable, Sendable {
             self = .memory
         case "other":
             self = .other
-        case let other:
-            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        default:
+            self = .unknown
         }
     }
 
@@ -3154,6 +3155,8 @@ nonisolated public enum WorkKind: Codable, Hashable, Sendable {
             try container.encode("memory", forKey: .type)
         case .other:
             try container.encode("other", forKey: .type)
+        case .unknown:
+            try container.encode("unknown", forKey: .type)
         }
     }
 }
@@ -3246,10 +3249,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .notAsked(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text))
         case "turnEnd":
             self = .turnEnd(id: try container.decode(UInt32.self, forKey: .id), seconds: try container.decode(UInt32.self, forKey: .seconds), tokens: try container.decodeIfPresent(TokenCounts.self, forKey: .tokens), changes: try container.decodeIfPresent(ChangeCounts.self, forKey: .changes), hasAnswer: try container.decode(Bool.self, forKey: .hasAnswer))
-        case "unreadable":
+        default:
             self = .unreadable(id: try container.decode(UInt32.self, forKey: .id))
-        case let other:
-            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
     }
 
@@ -4398,6 +4399,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case tryAtLimit(session: String)
     case cancelResume(session: String)
     case readUsage
+    case unknown
 
     private enum CodingKeys: String, CodingKey {
         case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
@@ -4688,8 +4690,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .cancelResume(session: try container.decode(String.self, forKey: .session))
         case "readUsage":
             self = .readUsage
-        case let other:
-            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        default:
+            self = .unknown
         }
     }
 
@@ -5212,6 +5214,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
         case .readUsage:
             try container.encode("readUsage", forKey: .type)
+        case .unknown:
+            try container.encode("unknown", forKey: .type)
         }
     }
 }

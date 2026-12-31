@@ -497,6 +497,7 @@
         "undo": {
           "session": "text"
         },
+        "unknown": {},
         "useProjectBot": {
           "bot": "text",
           "project": "text"
@@ -505,7 +506,8 @@
           "session": "text",
           "writing": "Writing"
         }
-      }
+      },
+      "else": "unknown"
     },
     "AgentMode": {
       "oneOf": {
@@ -791,7 +793,8 @@
           "isOpen": "bool",
           "summary": "text"
         }
-      }
+      },
+      "else": "unreadable"
     },
     "ChatSnapshot": {
       "fields": {
@@ -1594,8 +1597,10 @@
           "first": "i64",
           "suggested": "i64",
           "title": "text"
-        }
-      }
+        },
+        "unknown": {}
+      },
+      "else": "unknown"
     },
     "QuestionAnswer": {
       "fields": {
@@ -2446,8 +2451,10 @@
         "memory": {},
         "other": {},
         "read": {},
-        "search": {}
-      }
+        "search": {},
+        "unknown": {}
+      },
+      "else": "unknown"
     },
     "WorkResult": {
       "oneOf": {

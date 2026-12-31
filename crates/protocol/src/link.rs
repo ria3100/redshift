@@ -59,7 +59,8 @@ impl Way {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard<R> {
     Message(R),
-    /// Some of what goes in order, of which more has to come.
+    /// Some of what goes in order, of which more has to come, or something of a later version there,
+    /// which is not for this one.
     Part,
     /// Something could not be read.
     Unreadable,
@@ -248,9 +249,9 @@ impl<S: Serialize + Sent + 'static> Link<S> {
                         Heard::Message(message)
                     }
                     Opened::Unreadable => Heard::Unreadable,
-                    Opened::Part(Lane::Main) => Heard::Part,
+                    Opened::Part(Lane::Main) | Opened::Unknown(Lane::Main) => Heard::Part,
                     // It does not come by the main thread, so it says nothing of that.
-                    Opened::Part(_) => continue,
+                    Opened::Part(_) | Opened::Unknown(_) => continue,
                 });
             }
             hear(Heard::Closed);
@@ -364,7 +365,7 @@ mod tests {
             order.push(match reader.next(&mut &piece[..], Said::read).unwrap() {
                 Opened::Whole(Said(text)) => text.chars().take(2).collect(),
                 Opened::Part(lane) => format!("{lane:?}"),
-                Opened::Unreadable => panic!(),
+                Opened::Unreadable | Opened::Unknown(_) => panic!(),
             });
         }
         order

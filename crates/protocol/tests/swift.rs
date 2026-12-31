@@ -58,8 +58,8 @@ fn swift_struct(name: &str, fields: &[Field]) -> String {
     out
 }
 
-/// An enum with associated values, coded as serde does it.
-fn swift_enum(name: &str, variants: &[Variant]) -> String {
+/// An enum with associated values, coded as serde does it. All that are not known are read as `other`.
+fn swift_enum(name: &str, variants: &[Variant], other: Option<&str>) -> String {
     let mut out = format!("nonisolated public enum {name}: Codable, Hashable, Sendable {{\n");
     for Variant { name, fields } in variants {
         let _ = if fields.is_empty() {
@@ -78,18 +78,24 @@ fn swift_enum(name: &str, variants: &[Variant]) -> String {
         "\n    private enum CodingKeys: String, CodingKey {{\n        case {}\n    }}",
         keys.join(", ")
     );
-    out += &decoder(variants);
+    out += &decoder(variants, other);
     out += &encoder(variants);
     out += "}\n";
     out
 }
 
-fn decoder(variants: &[Variant]) -> String {
+fn decoder(variants: &[Variant], other: Option<&str>) -> String {
     let mut out = String::from("\n    public init(from decoder: any Decoder) throws {\n");
     out += "        let container = try decoder.container(keyedBy: CodingKeys.self)\n";
     out += "        switch try container.decode(String.self, forKey: .type) {\n";
-    for Variant { name, fields } in variants {
-        let _ = writeln!(out, "        case \"{name}\":");
+    let is_other = |variant: &&Variant| Some(&*variant.name) == other;
+    let (last, first): (Vec<_>, Vec<_>) = variants.iter().partition(is_other);
+    for Variant { name, fields } in first.into_iter().chain(last) {
+        let _ = if Some(&**name) == other {
+            writeln!(out, "        default:")
+        } else {
+            writeln!(out, "        case \"{name}\":")
+        };
         if fields.is_empty() {
             let _ = writeln!(out, "            self = .{name}");
             continue;
@@ -103,6 +109,10 @@ fn decoder(variants: &[Variant]) -> String {
         });
         let values: Vec<String> = values.collect();
         let _ = writeln!(out, "            self = .{name}({})", values.join(", "));
+    }
+    if other.is_some() {
+        out += "        }\n    }\n";
+        return out;
     }
     out += "        case let other:\n";
     out += "            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: \"unknown \\(other)\")\n";
@@ -143,7 +153,9 @@ fn encoder(variants: &[Variant]) -> String {
 fn source(types: &[Declared]) -> String {
     let types = types.iter().map(|Declared { name, body }| match body {
         Body::Struct(fields) => format!("\n{}", swift_struct(name, fields)),
-        Body::Choice(variants) => format!("\n{}", swift_enum(name, variants)),
+        Body::Choice { variants, other } => {
+            format!("\n{}", swift_enum(name, variants, other.as_deref()))
+        }
         Body::Names(_) | Body::Written(_) => panic!("{name} has no type in Swift yet"),
     });
     [HEADER.to_owned()].into_iter().chain(types).collect()

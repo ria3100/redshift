@@ -140,7 +140,8 @@
     {"session":"a","type":"resumeAfterLimit"},
     {"session":"a","type":"tryAtLimit"},
     {"session":"a","type":"cancelResume"},
-    {"type":"readUsage"}
+    {"type":"readUsage"},
+    {"type":"unknown"}
   ],
   "AgentMode": [
     {"type":"ask"},
@@ -734,7 +735,8 @@
     {"title":"a","button":"a","first":7,"suggested":7,"type":"time"},
     {"title":"a","message":"a","label":"a","text":"a","button":"a","type":"text"},
     {"type":"files"},
-    {"type":"folder"}
+    {"type":"folder"},
+    {"type":"unknown"}
   ],
   "QuestionAnswer": [
     {"choices":[7],"own":"a"}
@@ -1085,7 +1087,8 @@
     {"type":"read"},
     {"type":"search"},
     {"type":"memory"},
-    {"type":"other"}
+    {"type":"other"},
+    {"type":"unknown"}
   ],
   "WorkResult": [
     {"start":"a","hidden":7,"omitted":7,"end":"a","type":"text"},

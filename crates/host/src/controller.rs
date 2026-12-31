@@ -1169,6 +1169,7 @@ impl State {
             | Action::CopyFolder { .. }
             | Action::OpenPull { .. }
             | Action::OpenRemark { .. }) => self.show(at, action),
+            Action::Unknown => eprintln!("redshift: an action that is not known is not done"),
             other => self.perform_operation(at, other),
         }
     }

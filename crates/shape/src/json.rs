@@ -22,7 +22,7 @@ pub fn description(protocol: u32, types: &[Declared]) -> String {
             Body::Struct(fields) => {
                 let _ = write!(out, "\n      \"fields\": {}\n    }}", object(fields, 6));
             }
-            Body::Choice(variants) => {
+            Body::Choice { variants, other } => {
                 let variants: BTreeMap<_, _> = variants
                     .iter()
                     .map(|variant| (&variant.name, &variant.fields))
@@ -33,9 +33,13 @@ pub fn description(protocol: u32, types: &[Declared]) -> String {
                     .collect();
                 let _ = write!(
                     out,
-                    "\n      \"oneOf\": {{\n{}\n      }}\n    }}",
+                    "\n      \"oneOf\": {{\n{}\n      }}",
                     lines.join(",\n")
                 );
+                if let Some(other) = other {
+                    let _ = write!(out, ",\n      \"else\": \"{other}\"");
+                }
+                out += "\n    }";
             }
             Body::Names(names) => {
                 let names: BTreeSet<_> = names.iter().map(|name| format!("\"{name}\"")).collect();
@@ -101,7 +105,7 @@ pub fn missing(types: &[Declared]) -> Vec<String> {
             Body::Struct(fields) => fields
                 .iter()
                 .for_each(|field| named(&field.kind, &mut used)),
-            Body::Choice(variants) => variants
+            Body::Choice { variants, .. } => variants
                 .iter()
                 .flat_map(|variant| &variant.fields)
                 .for_each(|field| named(&field.kind, &mut used)),

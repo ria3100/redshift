@@ -1315,11 +1315,21 @@ redshift_shape::contract! {
     /// Whether a session's agent leaves work to workers.
     enum DelegationChoice { Off, Auto, Always }
 
-    enum WorkKind { Command, Edit, Read, Search, Memory, Other }
+    enum WorkKind else Unknown {
+        Command,
+        Edit,
+        Read,
+        Search,
+        Memory,
+        /// A tool that the app has no word of its own for.
+        Other,
+        /// Never sent.
+        Unknown,
+    }
 
     enum WorkStatus { Running, Done, Failed }
 
-    enum ChatRow {
+    enum ChatRow else Unreadable {
         User { id: u32, text: String, mentions: Vec<BotMention>, attachments: Vec<AttachmentItem>, can_redo: bool },
         /// The user started over here.
         Redone { id: u32, can_undo: bool },
@@ -1507,7 +1517,7 @@ redshift_shape::contract! {
     enum Decision { Allow, AllowForSession, Deny }
 
     /// What a screen asks Rust to do. It names what it acts on, which may be gone by then.
-    enum Action {
+    enum Action else Unknown {
         AddProject,
         RemoveProject { project: String },
         RevealProject { project: String },
@@ -1737,6 +1747,9 @@ redshift_shape::contract! {
         CancelResume { session: String },
         /// The user looks at how much is used.
         ReadUsage,
+        /// Never sent.
+        #[serde(other)]
+        Unknown,
     }
     }
 }

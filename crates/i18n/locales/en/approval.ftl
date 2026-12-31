@@ -21,3 +21,6 @@ approval-memory = { $agent } wants to remember this in later sessions
 approval-worker-memory = Worker “{ $worker }” wants to remember this in later sessions
 approval-same-command = only this same command
 approval-edits = edits in this session’s folder, except in .git and the agent’s settings
+approval-unknown = { $agent } wants to do something that this version of Redshift does not know
+approval-worker-unknown = Worker “{ $worker }” wants to do something that this version of Redshift does not know
+approval-needs-update = To allow it, update Redshift. You can deny it here.

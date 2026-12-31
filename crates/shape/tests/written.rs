@@ -56,7 +56,7 @@ fn the_description_does_not_depend_on_the_order() {
     for one in &mut types {
         match &mut one.body {
             Body::Struct(fields) => fields.reverse(),
-            Body::Choice(variants) => variants.reverse(),
+            Body::Choice { variants, .. } => variants.reverse(),
             Body::Names(names) => names.reverse(),
             Body::Written(_) => {}
         }

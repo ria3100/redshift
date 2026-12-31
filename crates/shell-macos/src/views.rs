@@ -43,6 +43,9 @@ pub(crate) struct Views {
 /// Shows something else in a part. If that has no view yet, it is kept for it. Returns whether it
 /// could be read.
 pub(crate) fn show(shown: Shown) -> bool {
+    if shown.part == Part::Unknown {
+        return true;
+    }
     let view = VIEWS.with_borrow(|views| Some(views.get(&shown.part)?.view.clone()));
     if let Some(view) = view {
         crate::swift_ui::update(&view, shown.body.get())

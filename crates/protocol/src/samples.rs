@@ -61,7 +61,7 @@ impl Samples {
     fn all(&self, name: &str, deep: usize) -> Vec<Value> {
         match &self.0[name] {
             Body::Struct(fields) => vec![self.object(fields, deep).into()],
-            Body::Choice(variants) => {
+            Body::Choice { variants, .. } => {
                 let sample = |variant: &redshift_shape::Variant| {
                     let mut object = self.object(&variant.fields, deep);
                     object.insert("type".into(), variant.name.clone().into());
@@ -104,7 +104,7 @@ fn written_back(name: &str, value: &Value) -> serde_json::Result<Value> {
 fn fields_of<'a>(body: &'a Body, sample: &Value) -> &'a [redshift_shape::Field] {
     match body {
         Body::Struct(fields) => fields,
-        Body::Choice(variants) => {
+        Body::Choice { variants, .. } => {
             let is_it = |variant: &&redshift_shape::Variant| sample["type"] == *variant.name;
             &variants.iter().find(is_it).expect("its own type").fields
         }

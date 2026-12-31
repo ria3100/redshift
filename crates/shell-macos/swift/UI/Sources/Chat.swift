@@ -1111,6 +1111,7 @@ extension WorkKind {
         case .search: "magnifyingglass"
         case .memory: "brain"
         case .other: "wrench.and.screwdriver"
+        case .unknown: "questionmark.circle"
         }
     }
 }
@@ -1180,13 +1181,21 @@ private struct ApprovalCard: View {
                 .padding(Spacing.medium)
                 .background(ColorRole.page, in: RoundedRectangle.rounded(Radius.row))
                 .overlay { RoundedRectangle.rounded(Radius.row).stroke(Fill.border, lineWidth: 1) }
+            if approval.kind == .unknown {
+                Text(L10n.approvalNeedsUpdate)
+                    .textRole(.body)
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: Spacing.standard) {
                 Spacer()
                 Button(L10n.approvalDeny) { decide(.deny) }
                     .buttonStyle(.normal)
-                Button(L10n.approvalAllow) { decide(.allow) }
-                    .buttonStyle(.primary)
-                if !approval.sessionScope.isEmpty {
+                if approval.kind != .unknown {
+                    Button(L10n.approvalAllow) { decide(.allow) }
+                        .buttonStyle(.primary)
+                }
+                if approval.kind != .unknown, !approval.sessionScope.isEmpty {
                     Menu {
                         let scope = approval.sessionScope.joined(separator: ", ")
                         // A bot's process ends with its errand.
@@ -1221,6 +1230,7 @@ private struct ApprovalCard: View {
         case .search: L10n.approvalSearch(agent: agent)
         case .memory: L10n.approvalMemory(agent: agent)
         case .other: L10n.approvalOther(agent: agent, tool: approval.tool)
+        case .unknown: L10n.approvalUnknown(agent: agent)
         }
     }
 
@@ -1232,6 +1242,7 @@ private struct ApprovalCard: View {
         case .search: L10n.approvalWorkerSearch(worker: worker)
         case .memory: L10n.approvalWorkerMemory(worker: worker)
         case .other: L10n.approvalWorkerOther(worker: worker, tool: approval.tool)
+        case .unknown: L10n.approvalWorkerUnknown(worker: worker)
         }
     }
 }

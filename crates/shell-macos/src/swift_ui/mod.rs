@@ -347,6 +347,7 @@ impl SwiftView {
             Part::Terminal => ffi::redshift_ui_terminal_view,
             Part::Errands => ffi::redshift_ui_errands_view,
             Part::Settings => ffi::redshift_ui_settings_view,
+            Part::Unknown => return None,
         };
         let id = register_view(handler);
         // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or
@@ -376,6 +377,7 @@ pub unsafe extern "C" fn redshift_ui_action(view: u64, json: *const u8, len: usi
         // SAFETY: The caller passes `len` readable bytes.
         let bytes = unsafe { passed(json, len) };
         match serde_json::from_slice::<Action>(bytes) {
+            Ok(Action::Unknown) => eprintln!("swift_ui: unknown action"),
             Ok(action) => enqueue(Queued::Action(ViewId(view), Box::new(action))),
             Err(error) => eprintln!("swift_ui: unreadable action: {error}"),
         }

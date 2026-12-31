@@ -65,3 +65,5 @@ host-stop-runs = { $count } 件のコマンドが実行中のため、何も停�
 host-stop-shells = { $count } 個のターミナルでプログラム（{ $names }）が動いているため、何も停止していません。それでも停止するには --now を付けてください。
 host-stop-others = 削除などの処理が続いているため、何も停止していません。それでも停止するには --now を付けてください。
 host-stop-slow = Redshift はまだ作業を終えている途中です。
+host-question-unknown-title = このバージョンの Redshift では表示できない質問があります
+host-question-unknown-message = 質問はキャンセルしました。この Mac の Redshift を更新してから、やり直してください。

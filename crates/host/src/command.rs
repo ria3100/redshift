@@ -106,9 +106,21 @@ impl Asked {
     }
 
     fn next_within(&self, patience: Duration) -> Option<ToScreen<Shown>> {
-        match self.heard.recv_timeout(patience) {
-            Ok(Heard::Message(message)) => Some(message),
+        match self.hear(patience) {
+            Some(Heard::Message(message)) => Some(message),
             _ => None,
+        }
+    }
+
+    /// `None` if nothing comes in time that is for this process.
+    fn hear(&self, patience: Duration) -> Option<Heard<ToScreen<Shown>>> {
+        let until = Instant::now() + patience;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.heard.recv_timeout(left) {
+                Ok(Heard::Part) => {}
+                heard => return heard.ok(),
+            }
         }
     }
 }
@@ -137,7 +149,19 @@ fn find() -> Found {
         heard,
     };
     loop {
-        match asked.next() {
+        let message = match asked.hear(PATIENCE) {
+            Some(Heard::Message(message)) => Some(message),
+            // Any version can read what comes before it lets a screen in.
+            Some(Heard::Unreadable) => {
+                let host = asked.host;
+                return Found::Other {
+                    host,
+                    working: None,
+                };
+            }
+            _ => None,
+        };
+        match message {
             Some(ToScreen::Greet { key }) => asked.link.send(FromScreen::Hello {
                 protocol: PROTOCOL,
                 version: env!("CARGO_PKG_VERSION").to_owned(),

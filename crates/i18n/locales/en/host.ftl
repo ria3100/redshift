@@ -89,3 +89,5 @@ host-stop-shells =
     } Nothing was stopped. To stop anyway, add --now.
 host-stop-others = Something else, such as a deletion, is not finished. Nothing was stopped. To stop anyway, add --now.
 host-stop-slow = Redshift is still ending its work.
+host-question-unknown-title = This Version of Redshift Cannot Show a Question
+host-question-unknown-message = It was canceled. Update Redshift on this Mac, then try again.

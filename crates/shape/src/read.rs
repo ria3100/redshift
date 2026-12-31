@@ -13,7 +13,7 @@ use serde::Deserialize;
 pub trait Readable: Sized {
     /// # Errors
     ///
-    /// It is no such object, or of a type that is not known.
+    /// It is no such object, or something in it is not known ([`is_unknown`]).
     fn read(bytes: &[u8]) -> serde_json::Result<Self>;
 }
 
@@ -33,6 +33,13 @@ pub fn type_of(bytes: &[u8]) -> serde_json::Result<Cow<'_, str>> {
         return Ok(Cow::Borrowed(name));
     }
     serde_json::from_slice(bytes).map(|Typed { r#type }| r#type)
+}
+
+/// Whether `error` is only that something, however deep in it, is of a kind that is not known here, as
+/// a later version can have more. serde has no other way to tell that from what is broken.
+#[must_use]
+pub fn is_unknown(error: &serde_json::Error) -> bool {
+    error.is_data() && error.to_string().starts_with("unknown variant")
 }
 
 /// As serde writes it. A name with an escape is left to serde.
@@ -65,7 +72,7 @@ macro_rules! readable {
                     return $crate::readable! { @variant $of $variant $fields bytes };
                 }
             )*
-            Err(serde::de::Error::custom("its type is not known"))
+            Err(serde::de::Error::unknown_variant(&kind, &[]))
         }
     };
     (@variant $of:tt $variant:ident {} $bytes:ident) => {

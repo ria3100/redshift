@@ -309,7 +309,7 @@ redshift_shape::contract! {
 
         /// What a dialog shows.
         #[derive(Eq)]
-        enum Question {
+        enum Question else Unknown {
             /// Something that the user has to know.
             Notice { title: String, message: String },
             /// Whether to go on with something irreversible.
@@ -344,6 +344,9 @@ redshift_shape::contract! {
             Files,
             /// The folder of a project.
             Folder,
+            /// Never sent.
+            #[serde(other)]
+            Unknown,
         }
 
         #[derive(Eq)]
@@ -865,6 +868,9 @@ pub enum Part {
     Terminal,
     Errands,
     Settings,
+    /// Of a later version, and shown by nobody here.
+    #[serde(other)]
+    Unknown,
 }
 
 #[cfg(test)]

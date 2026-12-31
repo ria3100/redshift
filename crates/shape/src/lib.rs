@@ -12,7 +12,7 @@ mod json;
 mod read;
 
 pub use json::{description, missing};
-pub use read::{Readable, type_of};
+pub use read::{Readable, is_unknown, type_of};
 
 /// How a value is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +47,11 @@ pub struct Variant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     Struct(Vec<Field>),
-    Choice(Vec<Variant>),
+    Choice {
+        variants: Vec<Variant>,
+        /// The one that stands for all that are not known. The others have its fields too.
+        other: Option<String>,
+    },
     Names(Vec<String>),
     /// Text of its own kind, as the words say.
     Written(&'static str),
@@ -140,7 +144,9 @@ pub fn camel(name: &str) -> String {
 
 /// Declares types and the function `declared`, which tells of them. Each part may be left out:
 ///
-/// - `structs` and `enums` are what they say.
+/// - `structs` and `enums` are what they say. `enum Name else Variant` is for one that later versions
+///   can add variants to: a screen takes those that it does not know for this one. If Rust reads the
+///   type, the variant needs `#[serde(other)]`.
 /// - `messages` are enums that are read with [`Readable`] only. One can have a type as its parameter; the
 ///   description has what is given for it.
 /// - `names` are enums without fields.
@@ -150,7 +156,7 @@ pub fn camel(name: &str) -> String {
 macro_rules! contract {
     (
         $(structs { $( $(#[$smeta:meta])* struct $name:ident { $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)? } )* })?
-        $(enums { $( $(#[$emeta:meta])* enum $ename:ident { $( $(#[$vmeta:meta])* $variant:ident $( { $( $(#[$wmeta:meta])* $vfield:ident : $vty:ty ),* $(,)? } )? ),* $(,)? } )* })?
+        $(enums { $( $(#[$emeta:meta])* enum $ename:ident $(else $other:ident)? { $( $(#[$vmeta:meta])* $variant:ident $( { $( $(#[$wmeta:meta])* $vfield:ident : $vty:ty ),* $(,)? } )? ),* $(,)? } )* })?
         $(messages { $( $(#[$gmeta:meta])* enum $gname:ident $(< $of:ident = $given:ty >)? { $( $(#[$hmeta:meta])* $message:ident $( { $( $(#[$imeta:meta])* $mfield:ident : $mty:ty ),* $(,)? } )? ),* $(,)? } )* })?
         $(names { $( $(#[$nmeta:meta])* enum $nname:ident { $( $(#[$mmeta:meta])* $mere:ident ),* $(,)? } )* })?
     ) => {
@@ -207,19 +213,25 @@ macro_rules! contract {
                 }, )*)?
                 $($( $crate::Declared {
                     name: stringify!($ename),
-                    body: $crate::Body::Choice(vec![ $( $crate::Variant {
-                        name: $crate::camel(stringify!($variant)),
-                        fields: vec![ $( $( $crate::field::<$vty>(stringify!($vfield)) ),* )? ],
-                    } ),* ]),
+                    body: $crate::Body::Choice {
+                        variants: vec![ $( $crate::Variant {
+                            name: $crate::camel(stringify!($variant)),
+                            fields: vec![ $( $( $crate::field::<$vty>(stringify!($vfield)) ),* )? ],
+                        } ),* ],
+                        other: [ $( $crate::camel(stringify!($other)) )? ].into_iter().next(),
+                    },
                 }, )*)?
                 $($( {
                     $( type $of = $given; )?
                     $crate::Declared {
                         name: stringify!($gname),
-                        body: $crate::Body::Choice(vec![ $( $crate::Variant {
-                            name: $crate::camel(stringify!($message)),
-                            fields: vec![ $( $( $crate::field::<$mty>(stringify!($mfield)) ),* )? ],
-                        } ),* ]),
+                        body: $crate::Body::Choice {
+                            variants: vec![ $( $crate::Variant {
+                                name: $crate::camel(stringify!($message)),
+                                fields: vec![ $( $( $crate::field::<$mty>(stringify!($mfield)) ),* )? ],
+                            } ),* ],
+                            other: None,
+                        },
                     }
                 }, )*)?
                 $($( $crate::Declared {

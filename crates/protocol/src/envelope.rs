@@ -9,6 +9,7 @@
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
+use redshift_shape::is_unknown;
 use serde::Serialize;
 
 /// Bytes of what a screen sends, with a pasted image.
@@ -106,6 +107,8 @@ pub(crate) enum Opened<T> {
     Whole(T),
     /// The same, but it could not be read, which is logged.
     Unreadable,
+    /// The same, but it has something of a later version, and is only for those that know it.
+    Unknown(Lane),
     /// More has to come first.
     Part(Lane),
 }
@@ -178,6 +181,10 @@ impl Reader {
         let bytes = std::mem::take(begun);
         Ok(match read(&bytes) {
             Ok(value) => Opened::Whole(value),
+            Err(error) if is_unknown(&error) => {
+                eprintln!("redshift: something unknown is left out");
+                Opened::Unknown(lane)
+            }
             Err(error) => {
                 let (kind, column) = (error.classify(), error.column());
                 let length = bytes.len();

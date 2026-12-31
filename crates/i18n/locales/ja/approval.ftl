@@ -21,3 +21,6 @@ approval-memory = { $agent } がこれを今後のセッションのために覚
 approval-worker-memory = Worker「{ $worker }」がこれを今後のセッションのために覚えようとしています
 approval-same-command = これと同じコマンドのみ
 approval-edits = このセッションのフォルダ内の編集（.git とエージェントの設定を除く）
+approval-unknown = { $agent } が、このバージョンの Redshift では確認できない操作を求めています
+approval-worker-unknown = Worker「{ $worker }」が、このバージョンの Redshift では確認できない操作を求めています
+approval-needs-update = 許可するには、Redshift を更新してください。拒否はここでできます。
