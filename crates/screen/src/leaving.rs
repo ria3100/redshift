@@ -18,6 +18,8 @@ use crate::quitting::{self, Answer, Done, Greeting, Quitting, Use};
 
 /// For the host to end its work. It may have to put files back that it was changing.
 const END_PATIENCE: Duration = Duration::from_secs(60);
+/// For it to be gone once it was killed. The app has nothing left to do for it then.
+const KILL_PATIENCE: Duration = Duration::from_secs(15);
 /// Between two looks whether the host is gone.
 const END_POLL: Duration = Duration::from_millis(10);
 /// For a shared host to take what the user is writing, before they are asked whether to wait.
@@ -62,6 +64,8 @@ pub enum Timer {
     End,
     /// Its process is to be gone.
     Gone,
+    /// It was killed, and is to be gone too.
+    Killed,
     /// It is to have all that the user wrote.
     Part,
     /// The app is to quit for the update.
@@ -313,11 +317,16 @@ impl Leaving {
             Timer::End => {
                 does.push(Effect::Note("the host does not end".into()));
                 does.push(Effect::Kill);
+                self.wait(Timer::Killed, KILL_PATIENCE, does);
                 self.wait(Timer::Gone, Duration::ZERO, does);
             }
             Timer::Gone if host.own.runs => self.wait(Timer::Gone, END_POLL, does),
             // Nothing of Redshift runs once the app is gone.
             Timer::Gone => self.leave(does),
+            Timer::Killed => {
+                does.push(Effect::Note("the host could not be ended".into()));
+                self.leave(does);
+            }
             Timer::Part => {
                 if self.quitting.is_parting() && host.is_welcome && !self.asks_about_parting {
                     self.asks_about_parting = true;
@@ -582,6 +591,7 @@ mod tests {
         trial.quit(&Work::default());
         assert_eq!(trial.pass(59), NOTHING);
         assert_eq!(trial.pass(2), ["Kill", "ReplyToMac"]);
+        assert_eq!(trial.pass(100), NOTHING);
     }
 
     #[test]
@@ -849,6 +859,23 @@ mod tests {
         trial.on(Event::AgreesToUpdate);
         trial.pass(59);
         assert_eq!(trial.quit(&works()).0, Reply::Later);
+    }
+
+    #[test]
+    fn a_host_that_cannot_be_killed_does_not_keep_the_app() {
+        let mut trial = Trial::new();
+        trial.cannot_be_killed = true;
+        trial.quit(&Work::default());
+        assert_eq!(trial.pass(60), ["Kill"]);
+        assert_eq!(trial.pass(14), NOTHING, "it may take a while");
+        assert_eq!(trial.pass(1), ["ReplyToMac"]);
+        assert_eq!(trial.leaving.quits(), Quits::Leaves);
+        assert_eq!(trial.pass(100), NOTHING);
+
+        let mut trial = Trial::new();
+        trial.cannot_be_killed = true;
+        trial.on(Event::Stopped);
+        assert_eq!(trial.pass(75), ["Kill", "Terminate"]);
     }
 
     #[test]
