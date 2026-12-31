@@ -41,6 +41,8 @@ const ALONE_POLL: f64 = 5.0;
 const UPDATE_POLL: f64 = 1.0;
 /// For a screen to take the last message.
 const PARTING: Duration = Duration::from_secs(2);
+/// Seconds that the screen of a connection that broke off waits for its app.
+const RETURN: f64 = 120.0;
 /// Seconds between looks at whether a command can be told what came of sharing.
 const SHARING_POLL: f64 = 0.25;
 /// Seconds between looks whether text of the user is saved.
@@ -57,13 +59,24 @@ struct Guest {
     link: Link<ToScreen>,
     /// Once it said hello.
     screen: Option<ScreenId>,
+    /// What it can have that screen back with.
+    ticket: Option<String>,
+    /// What it said to have from a connection before.
+    returns: Option<String>,
     /// It said hello and has no screen.
     is_command: bool,
     /// It is told something that takes a while.
     waits: bool,
 }
 
+/// A screen whose connection broke off.
+struct Away {
+    ticket: String,
+    screen: ScreenId,
+}
+
 thread_local! {
+    static AWAY: RefCell<Vec<Away>> = const { RefCell::new(Vec::new()) };
     static GUESTS: RefCell<Vec<Guest>> = const { RefCell::new(Vec::new()) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
     static DOOR: RefCell<Option<Door>> = const { RefCell::new(None) };
@@ -305,6 +318,8 @@ fn let_in(stream: &UnixStream, token: Token, role: Role) {
                 key,
                 link,
                 screen: None,
+                ticket: None,
+                returns: None,
                 is_command: false,
                 waits: false,
             };
@@ -372,7 +387,10 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         (Some(at), Heard::Message(message)) => take(at, message),
         // It may have been an `Ack`.
         (Some(at), Heard::Unreadable | Heard::Unsent) => controller::lost(at),
-        (_, Heard::Closed) => leave(guest),
+        (_, Heard::Closed) => break_off(guest),
+        (None, Heard::Message(FromScreen::Return { ticket })) => {
+            with_guest(guest, |guest| guest.returns = Some(ticket));
+        }
         (None, Heard::Message(message)) if is_command(guest) => obey(guest, &message),
         (None, _) => {}
     }
@@ -388,6 +406,62 @@ fn leave(guest: u64) {
         }
         await_screen();
     }
+}
+
+/// Its app may only have lost the connection. The window waits for that anyway.
+fn break_off(guest: u64) {
+    let has = with_guest(guest, |guest| guest.screen.zip(guest.ticket.take()));
+    let Some((screen, ticket)) = has.flatten().filter(|_| !STOPS.get()) else {
+        return leave(guest);
+    };
+    forget(guest);
+    controller::part_screen(screen);
+    let last = ticket.clone();
+    AWAY.with_borrow_mut(|all| all.push(Away { ticket, screen }));
+    after(RETURN, move || {
+        if let Some(screen) = take_away(&last) {
+            controller::close_screen(screen);
+        }
+    });
+    await_screen();
+}
+
+fn take_away(ticket: &str) -> Option<ScreenId> {
+    AWAY.with_borrow_mut(|all| {
+        let index = all.iter().position(|away| away.ticket == ticket)?;
+        Some(all.swap_remove(index).screen)
+    })
+}
+
+/// The screen that the ticket is for, which is taken from a connection that has it still: that one
+/// is dead, and the host has not heard of it yet.
+fn take_back(ticket: &str) -> Option<ScreenId> {
+    take_away(ticket).or_else(|| {
+        let dead = GUESTS.with_borrow_mut(|guests| {
+            let has = |guest: &Guest| guest.ticket.as_deref() == Some(ticket);
+            let index = guests.iter().position(has)?;
+            Some(guests.remove(index))
+        })?;
+        let screen = dead.screen?;
+        controller::part_screen(screen);
+        Some(screen)
+    })
+}
+
+/// A screen on another machine.
+fn far_screen(guest: u64) -> Option<ScreenId> {
+    let returns = with_guest(guest, |guest| guest.returns.take()).flatten();
+    let screen = screen_of(guest)
+        .or_else(|| take_back(&returns?))
+        .or_else(controller::add_screen)?;
+    let ticket = new_id();
+    send(guest, ToScreen::Ticket(ticket.clone()));
+    with_guest(guest, |guest| guest.ticket = Some(ticket));
+    Some(screen)
+}
+
+fn with_guest<R>(guest: u64, f: impl FnOnce(&mut Guest) -> R) -> Option<R> {
+    GUESTS.with_borrow_mut(|guests| guests.iter_mut().find(|other| other.id == guest).map(f))
 }
 
 fn is_command(guest: u64) -> bool {
@@ -481,7 +555,7 @@ fn welcome(guest: u64, protocol: u32, language: &str) {
             }
             None => Some(ScreenId::WINDOW),
         },
-        Some(Role::Far) => screen_of(guest).or_else(controller::add_screen),
+        Some(Role::Far) => far_screen(guest),
         None => None,
     };
     let Some(at) = at else {
@@ -529,6 +603,7 @@ fn take(at: ScreenId, message: FromScreen) {
     match message {
         // Heard before.
         FromScreen::Hello { .. }
+        | FromScreen::Return { .. }
         | FromScreen::Ping
         | FromScreen::Bye
         // Only commands ask for these.

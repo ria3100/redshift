@@ -30,6 +30,10 @@ pub enum FromScreen {
         /// That of [`ToScreen::Greet`].
         key: String,
     },
+    /// Goes before `Hello` on a new connection: the last [`ToScreen::Ticket`] of the one that broke off.
+    Return {
+        ticket: String,
+    },
     Act {
         action: Box<Action>,
         /// Has it answered with [`ToScreen::Took`].
@@ -94,6 +98,9 @@ pub enum ToScreen<S = Snapshot> {
         /// Sessions that an agent works in.
         working: usize,
     },
+    /// With this the app gets its screen back if the connection breaks off, once and for a while. It
+    /// is a secret of the two.
+    Ticket(String),
     /// Another screen is open already, that of the process `app`. Nothing follows.
     Taken {
         app: i32,
@@ -365,7 +372,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "709b7ce426e0e7ba00ee6bfb980737f6cb643dad4bae33ec69dea665e8783c02",
+        "4e3064a143b432d19e387b13c847ac5d7c7989747929dda58678f1243a4d1e82",
     );
 
     /// The declarations in this file, without comments and layout.

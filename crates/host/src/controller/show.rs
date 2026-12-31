@@ -71,6 +71,13 @@ pub fn add_screen() -> Option<ScreenId> {
     })
 }
 
+/// The connection of the screen broke off. What it has and is asked waits for [`open_screen`] or
+/// [`close_screen`].
+pub fn part_screen(at: ScreenId) {
+    with(|state| state.part_screen(at));
+    refresh_soon();
+}
+
 /// Nobody has the screen before them any more. Only the window comes back.
 pub fn close_screen(at: ScreenId) {
     with(|state| state.close_screen(at));
@@ -168,7 +175,7 @@ impl Screen {
 }
 
 impl State {
-    fn close_screen(&mut self, at: ScreenId) {
+    fn part_screen(&mut self, at: ScreenId) {
         if let Some(screen) = self.screens.get_mut(at) {
             screen.sight = Sight::default();
             let feed = Feed {
@@ -182,6 +189,10 @@ impl State {
                 }),
             );
         }
+    }
+
+    fn close_screen(&mut self, at: ScreenId) {
+        self.part_screen(at);
         if let Some(mut gone) = self.screens.remove(at) {
             if let Some(asking) = gone.asking.take() {
                 self.give_back(at, asking);

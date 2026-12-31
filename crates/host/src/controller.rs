@@ -75,7 +75,9 @@ use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
 use self::screen::{Screen, ScreenId, Screens};
-pub use self::show::{add_screen, close_screen, leave_screen, lost, open_screen, shown};
+pub use self::show::{
+    add_screen, close_screen, leave_screen, lost, open_screen, part_screen, shown,
+};
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;

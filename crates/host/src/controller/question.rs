@@ -142,13 +142,22 @@ impl State {
         }
     }
 
-    /// Asks once more what the screen may not have heard, or else what waits.
+    /// Asks once more what the screen may not have heard, or else what waits. Not what there is
+    /// nothing to ask about any more.
     pub(super) fn ask_again(&mut self, at: ScreenId) {
-        let asked = (self.screens.get(at)).and_then(|screen| screen.questions.asked.as_ref());
-        match asked.map(|asked| (asked.id.clone(), asked.question.clone())) {
-            Some((id, question)) => self.send_to(at, ToScreen::Ask { id, question }),
-            None => self.ask_next(at),
+        let asked = (self.screens.get_mut(at)).and_then(|screen| screen.questions.asked.take());
+        let Some(asked) = asked else {
+            return self.ask_next(at);
+        };
+        if self.question(at, &asked.about).is_none() {
+            after(0.0, move || void(at, asked.about));
+            return self.ask_next(at);
         }
+        let (id, question) = (asked.id.clone(), asked.question.clone());
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.questions.asked = Some(asked);
+        }
+        self.send_to(at, ToScreen::Ask { id, question });
     }
 
     /// Asks what waits, unless a dialog is open. Leaves out what is not to be asked any more.
@@ -487,7 +496,7 @@ mod tests {
     use redshift_git::Left;
 
     use super::super::testing::{open, with_sessions};
-    use super::super::{STATE, add_screen, close_screen, open_screen, perform, shown};
+    use super::super::{STATE, add_screen, close_screen, open_screen, part_screen, perform, shown};
     use super::*;
     use crate::contract::Action;
     use crate::contract::SnoozeUntil;
@@ -1047,6 +1056,62 @@ mod tests {
                 assert!(has_session("b"));
             }
         }
+    }
+
+    #[test]
+    fn a_screen_that_comes_back_still_asks_what_it_asked() {
+        let _app = App::new();
+        let far = far();
+        let session = "b".into();
+        perform(far, Action::SelectSession { session });
+        let session = "a".into();
+        perform(far, Action::DeleteSession { session });
+        let first = sent(far).remove(0);
+        part_screen(far);
+        on(|state| {
+            state.for_screens.clear();
+            state.tell_user(Some(far), told("m"));
+        });
+        let asks = |(_, what): &(ScreenId, ToScreen)| matches!(what, ToScreen::Ask { .. });
+        assert!(
+            !on(|state| state.for_screens.iter().any(asks)),
+            "nobody is asked"
+        );
+        open_screen(far, "ja");
+        let again = sent(far).remove(0);
+        assert_eq!(again.0, first.0);
+        assert!(on(|state| state.screens.selected(far) == Some("b")));
+        answered(far, &first.0, Answer::Confirmed);
+        assert!(is_removing("a"));
+        assert_eq!(message(&sent(far).remove(0)), "m");
+    }
+
+    #[test]
+    fn what_a_screen_asked_is_void_if_it_is_gone_when_the_screen_comes_back() {
+        let _app = App::new();
+        let far = far();
+        let session = "a".into();
+        perform(far, Action::DeleteSession { session });
+        let (id, _) = sent(far).remove(0);
+        part_screen(far);
+        drop_session("a");
+        open_screen(far, "ja");
+        assert_eq!(sent(far), Vec::new());
+        answered(far, &id, Answer::Confirmed);
+        assert!(!is_removing("a") && is_quiet());
+    }
+
+    #[test]
+    fn the_window_asks_what_a_screen_that_does_not_come_back_left_open() {
+        let _app = App::new();
+        let far = far();
+        delete("a");
+        answered(AT, &asked().0, Answer::Confirmed);
+        leave_open(far);
+        part_screen(far);
+        assert!(is_quiet(), "the screen may come back");
+        close_screen(far);
+        asks_the_rest();
     }
 
     #[test]

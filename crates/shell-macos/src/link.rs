@@ -123,6 +123,8 @@ thread_local! {
     static IS_LOST: Cell<bool> = const { Cell::new(false) };
     static NEXT_NUMBER: Cell<u64> = const { Cell::new(1) };
     static CONNECTIONS: Cell<u64> = const { Cell::new(0) };
+    /// For the screen that the host keeps for a while if the connection breaks off.
+    static TICKET: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Text of the user that the host has not said to have.
     static ON_THE_WAY: RefCell<VecDeque<(u64, Action)>> = const { RefCell::new(VecDeque::new()) };
 }
@@ -327,12 +329,18 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
     }
     answered(number);
     match what {
-        Heard::Message(ToScreen::Greet { key }) => send(FromScreen::Hello {
-            protocol: PROTOCOL,
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            language: language().to_owned(),
-            key,
-        }),
+        Heard::Message(ToScreen::Greet { key }) => {
+            if let Some(ticket) = TICKET.with_borrow(Clone::clone) {
+                send(FromScreen::Return { ticket });
+            }
+            send(FromScreen::Hello {
+                protocol: PROTOCOL,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                language: language().to_owned(),
+                key,
+            });
+        }
+        Heard::Message(ToScreen::Ticket(ticket)) => TICKET.set(Some(ticket)),
         Heard::Message(ToScreen::Took(number)) => ON_THE_WAY.with_borrow_mut(|on_the_way| {
             on_the_way.retain(|(other, _)| *other > number);
         }),
