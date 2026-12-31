@@ -580,6 +580,7 @@ pub fn report(screens: usize) -> message::Report {
         working: state.working(),
         runs: state.operations.active_that_end(),
         stays: state.operations.active_that_stay(),
+        sharing: crate::sharing::item(),
     })
     .unwrap_or_default()
 }

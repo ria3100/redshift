@@ -11,6 +11,7 @@
 //! and it is registered once more if none came in that time.
 
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -37,14 +38,36 @@ const MOST_ATTEMPTS: usize = 3;
 const PATIENCE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(250);
 
-/// Names a file for a debug test build that says what macOS would do with its keeper, which is not
-/// registered then: `enabled`, `needsApproval`, `broken` or `stuck`, which cannot
-/// be taken away.
-const PRETENDED: Option<&str> = if cfg!(debug_assertions) {
+/// Without this variable a debug build registers nothing, so that no trial does it by accident. It is
+/// [`REAL`], or the path of a file that says what macOS would do: `enabled`, `needsApproval`, `broken`
+/// or `stuck`, which cannot be taken away. The host has it from the app or the keeper that starts it.
+const CHOICE: Option<&str> = if cfg!(debug_assertions) {
     Some("REDSHIFT_DEBUG_REGISTRATION")
 } else {
     None
 };
+const REAL: &str = "macos";
+
+/// Where a keeper is registered.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    Macos,
+    Pretended(PathBuf),
+}
+
+/// `choice` is what the variable says. The path has to be absolute, so it is never taken for [`REAL`].
+fn place(variable: Option<&str>, choice: Option<OsString>) -> Result<Place, String> {
+    let Some(variable) = variable else {
+        return Ok(Place::Macos);
+    };
+    match choice {
+        Some(choice) if choice == REAL => Ok(Place::Macos),
+        Some(choice) if Path::new(&choice).is_absolute() => Ok(Place::Pretended(choice.into())),
+        _ => Err(format!(
+            "a debug build registers no keeper unless {variable} is {REAL}, or the path of a file"
+        )),
+    }
+}
 
 /// Has a debug build register its keeper, for trying it: `on`, `off` or `status`.
 pub const ARGUMENT: Option<&str> = if cfg!(debug_assertions) {
@@ -291,13 +314,12 @@ fn with_own<R>(
     if !profile::may_be_kept() {
         return Err("no keeper may be registered for this data".into());
     }
+    let place = place(CHOICE, CHOICE.and_then(std::env::var_os))?;
     let id = bundle_id().ok_or("this is not an app")?;
     let (data, own) = (profile::data(), own_app()?);
-    let is_test = id.ends_with(profile::TEST_BUNDLE_SUFFIX);
-    let pretended = PRETENDED.filter(|_| is_test).and_then(std::env::var_os);
-    match pretended {
-        Some(file) => act(&Pretended(file.into()), &data, &own),
-        None => act(&Agent::new(&format!("{id}{LABEL_SUFFIX}")), &data, &own),
+    match place {
+        Place::Macos => act(&Agent::new(&format!("{id}{LABEL_SUFFIX}")), &data, &own),
+        Place::Pretended(file) => act(&Pretended(file), &data, &own),
     }
 }
 
@@ -746,6 +768,18 @@ mod tests {
         fake.leads_to.set(State::NotFound);
         assert!(fake.renew(&new).is_err());
         assert_eq!(stands(&fake), Standing::Missing);
+    }
+
+    #[test]
+    fn a_debug_build_registers_only_when_it_is_told_to() {
+        let place = |choice: Option<&str>| place(Some("CHOICE"), choice.map(Into::into));
+        for choice in [None, Some(""), Some("1"), Some("MacOS"), Some("./macos")] {
+            assert!(place(choice).is_err(), "{choice:?}");
+        }
+        assert_eq!(place(Some("macos")), Ok(Place::Macos));
+        let file = Place::Pretended("/tmp/macos".into());
+        assert_eq!(place(Some("/tmp/macos")), Ok(file));
+        assert_eq!(super::place(None, None), Ok(Place::Macos));
     }
 
     #[test]

@@ -332,6 +332,12 @@ pub(crate) fn admit(stream: &UnixStream, data: &Path) -> Option<(Token, Role)> {
     (is_own(stream, token) && !is_below).then_some((token, role))
 }
 
+/// Whether the host of `data` started this process, or something above it. That host may have ended.
+pub(crate) fn is_from_host(data: &Path) -> bool {
+    let (name, value) = mark(data);
+    std::env::var_os(name).is_some_and(|own| own == *value)
+}
+
 /// Whether the host of `data` started `pid`, or something above it, as far as its environment tells.
 /// `None` if that cannot be read.
 fn is_marked(pid: i32, data: &Path) -> Option<bool> {

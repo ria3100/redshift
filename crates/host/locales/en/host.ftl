@@ -36,6 +36,9 @@ host-command-usage =
 
       status [--json]  Whether Redshift is running, and what works in it
       stop [--now]     Stops Redshift with all that runs in it. While something is at work, only with --now
+host-command-usage-start =
+    {"  "}start            Allows connections from other machines, and starts Redshift. Ends with 1 also if
+    {"  "}                 it was turned on, but has to be allowed in System Settings or did not start
 host-command-refused = Redshift did not answer. It does not listen to what runs in one of its sessions.
 host-status-none = Redshift is not running.
 host-status-running = Redshift is running (version { $version }).
@@ -44,7 +47,16 @@ host-status-screens = Connected screens: { $count }
 host-status-working = Agents at work: { $count }
 host-status-runs = Commands running: { $count }
 host-status-agents = Agents running, at work or not: { $count }
+host-status-shared = Allow connections from other machines: on
+host-status-not-shared = Allow connections from other machines: off
+host-status-rests = It was stopped. It starts at the next login, when you open the app, or with: { $program } host start
 host-status-stop = To stop it, quit Redshift or run: { $program } host stop
+host-status-stop-shared = To stop it, choose Quit and Stop All Work… in the menu or run: { $program } host stop
+host-start-done = Connections from other machines are now allowed. Redshift keeps running on this Mac after you quit it.
+host-start-undo = To undo this, turn it off in Redshift's settings. To stop it only for now, run: { $program } host stop
+host-start-approval = Until then it does not start by itself.
+host-start-failed = Could not be turned on. The setting is still off.
+host-start-none = Redshift did not start. Open the app.
 host-stop-done = Redshift has stopped.
 host-stop-working =
     { $count ->

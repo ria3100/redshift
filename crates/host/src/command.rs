@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `redshift host …` in a terminal: how the host is, and stopping it. It starts nothing.
+//! `redshift host …` in a terminal: how the host is, stopping it, and having it go on without a window
+//! for other machines to connect. It starts no host itself: the keeper does.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -12,18 +13,25 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::contract::{Sharing, SharingState};
 use crate::envelope::{FROM_SCREEN, TO_SCREEN};
 use crate::link::{Heard, Link};
 use crate::macos::process::own_program;
-use crate::message::{FromScreen, PROTOCOL, Report, Shown, ToScreen};
+use crate::message::{FromScreen, PROTOCOL, Shown, ToScreen};
+use crate::registration::Standing;
 use crate::socket::{self, Lock, Peer, Reached, Refusal};
-use crate::{i18n, profile, rest, serve};
+use crate::{i18n, profile, registration, rest, serve};
 
 /// For the host to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
 /// For it to end its work.
 const END_PATIENCE: Duration = Duration::from_secs(60);
 const END_POLL: Duration = Duration::from_millis(50);
+/// For macOS to start the keeper, which it may be asked three times.
+const SHARE_PATIENCE: Duration = Duration::from_secs(70);
+/// For the keeper to start the host, which may just have failed to.
+const START_PATIENCE: Duration = Duration::from_secs(30);
+const START_POLL: Duration = Duration::from_millis(250);
 /// macOS takes this and the value after it for the program's language.
 const LANGUAGES_ARGUMENT: &str = "-AppleLanguages";
 
@@ -35,6 +43,7 @@ const NOT_RUNNING: i32 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
     Status(Form),
+    Start,
     Stop { now: bool },
 }
 
@@ -58,6 +67,7 @@ fn order(arguments: impl IntoIterator<Item = OsString>) -> Option<Order> {
     match words[..] {
         ["status"] => Some(Order::Status(Form::Text)),
         ["status", "--json"] => Some(Order::Status(Form::Json)),
+        ["start"] if cfg!(debug_assertions) => Some(Order::Start),
         ["stop"] => Some(Order::Stop { now: false }),
         ["stop", "--now"] => Some(Order::Stop { now: true }),
         _ => None,
@@ -89,7 +99,11 @@ struct Asked {
 impl Asked {
     /// What it says next. `None` if it does not, or not in time.
     fn next(&self) -> Option<ToScreen<Shown>> {
-        match self.heard.recv_timeout(PATIENCE) {
+        self.next_within(PATIENCE)
+    }
+
+    fn next_within(&self, patience: Duration) -> Option<ToScreen<Shown>> {
+        match self.heard.recv_timeout(patience) {
             Ok(Heard::Message(message)) => Some(message),
             _ => None,
         }
@@ -151,9 +165,13 @@ fn find() -> Found {
 pub fn run(arguments: impl IntoIterator<Item = OsString>) -> i32 {
     match order(arguments) {
         Some(Order::Status(form)) => status(form),
+        Some(Order::Start) => start(),
         Some(Order::Stop { now }) => stop(now),
         None => {
             complain(&tr!("host-command-usage"));
+            if cfg!(debug_assertions) {
+                complain(&tr!("host-command-usage-start"));
+            }
             MISUSED
         }
     }
@@ -171,17 +189,68 @@ struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     version: Option<String>,
     is_other_build: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sharing: Option<Shared>,
     #[serde(flatten)]
-    report: Option<Report>,
+    report: Option<Counts>,
     /// Of another build: agents that run, whether they work or not.
     #[serde(skip_serializing_if = "Option::is_none")]
     agents: Option<usize>,
+}
+
+#[derive(Debug, Default, Serialize)]
+struct Counts {
+    screens: usize,
+    working: usize,
+    runs: usize,
+    stays: Vec<String>,
+}
+
+/// Whether other machines can connect.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct Shared {
+    on: bool,
+    /// Only the host knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<&'static str>,
+    #[serde(skip)]
+    note: Option<String>,
+}
+
+impl Shared {
+    fn told(sharing: &Sharing) -> Self {
+        let (state, note) = match sharing.state {
+            SharingState::Ready => ("ready", None),
+            SharingState::Preparing => ("preparing", Some(tr!("settings-sharing-preparing"))),
+            SharingState::NeedsApproval => {
+                ("needsApproval", Some(tr!("settings-sharing-approval")))
+            }
+            SharingState::Failed => ("failed", Some(tr!("settings-sharing-failed"))),
+            SharingState::Kept => ("kept", Some(tr!("settings-sharing-kept"))),
+            SharingState::Missing => ("missing", Some(tr!("settings-sharing-missing"))),
+        };
+        Self {
+            on: sharing.on,
+            state: Some(state),
+            note,
+        }
+    }
+
+    /// Without a host that says it.
+    fn noted() -> Option<Self> {
+        cfg!(debug_assertions).then(|| Self {
+            on: registration::is_wanted(),
+            state: None,
+            note: None,
+        })
+    }
 }
 
 fn status(form: Form) -> i32 {
     let status = match find() {
         Found::Nothing => Status {
             is_stopped: rest::is_on(&profile::store()),
+            sharing: Shared::noted(),
             ..Status::default()
         },
         Found::Other { host, .. } => Status {
@@ -189,6 +258,7 @@ fn status(form: Form) -> i32 {
             program: Some(host.program().to_owned()),
             is_other_build: true,
             agents: Some(serve::running_agents()),
+            sharing: Shared::noted(),
             ..Status::default()
         },
         Found::Host(asked) => {
@@ -200,7 +270,13 @@ fn status(form: Form) -> i32 {
                 is_running: true,
                 program: Some(asked.host.program().to_owned()),
                 version: Some(asked.version),
-                report: Some(report),
+                sharing: report.sharing.as_ref().map(Shared::told),
+                report: Some(Counts {
+                    screens: report.screens,
+                    working: report.working,
+                    runs: report.runs,
+                    stays: report.stays,
+                }),
                 ..Status::default()
             }
         }
@@ -221,10 +297,14 @@ fn status(form: Form) -> i32 {
 }
 
 fn described(status: &Status) -> String {
-    if !status.is_running {
-        return tr!("host-status-none");
-    }
+    let is_shared = status.sharing.as_ref().is_some_and(|sharing| sharing.on);
     let mut lines = Vec::new();
+    if !status.is_running {
+        lines.push(tr!("host-status-none"));
+        if is_shared && status.is_stopped {
+            lines.push(tr!("host-status-rests", program = typed_program()));
+        }
+    }
     if let Some(version) = &status.version {
         lines.push(tr!("host-status-running", version = version.as_str()));
     } else if let Some(program) = &status.program {
@@ -242,9 +322,28 @@ fn described(status: &Status) -> String {
     if let Some(agents) = status.agents {
         lines.push(tr!("host-status-agents", count = agents));
     }
-    let program = own_program().map_or_else(|_| "redshift".into(), |own| own.display().to_string());
-    lines.push(tr!("host-status-stop", program = quoted(&program)));
+    if let Some(sharing) = &status.sharing {
+        lines.push(if sharing.on {
+            tr!("host-status-shared")
+        } else {
+            tr!("host-status-not-shared")
+        });
+        lines.extend(sharing.note.clone());
+    }
+    if status.is_running {
+        lines.push(if is_shared {
+            tr!("host-status-stop-shared", program = typed_program())
+        } else {
+            tr!("host-status-stop", program = typed_program())
+        });
+    }
     lines.join("\n")
+}
+
+/// This program, as it can be typed.
+fn typed_program() -> String {
+    let program = own_program().map_or_else(|_| "redshift".into(), |own| own.display().to_string());
+    quoted(&program)
 }
 
 /// As it can be typed into a shell.
@@ -255,6 +354,103 @@ fn quoted(path: &str) -> String {
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
     }
+}
+
+/// Has the host go on without a window, now and after each login.
+fn start() -> i32 {
+    // Without a host nobody else refuses it.
+    if socket::is_from_host(&profile::data()) {
+        return no_answer();
+    }
+    let start = Instant::now();
+    loop {
+        match find() {
+            Found::Nothing if is_free() => return start_without_host(),
+            // A host starts or ends.
+            Found::Nothing if start.elapsed() < PATIENCE => std::thread::sleep(END_POLL),
+            Found::Nothing | Found::Silent => return no_answer(),
+            Found::Stranger => return stranger(),
+            Found::Other { host, .. } => {
+                let program = host.program().display().to_string();
+                complain(&tr!("host-status-other", program = program));
+                return FAILED;
+            }
+            Found::Host(asked) => return start_with(&asked),
+        }
+    }
+}
+
+/// Whether nobody has the lock of the data.
+fn is_free() -> bool {
+    let data = profile::data();
+    !data.exists() || matches!(Lock::try_take(&data), Ok(Some(_)))
+}
+
+fn start_with(asked: &Asked) -> i32 {
+    complain(&tr!("settings-sharing-preparing"));
+    asked.link.send(FromScreen::Share);
+    let Some(ToScreen::Report(report)) = asked.next_within(SHARE_PATIENCE) else {
+        return no_answer();
+    };
+    match report.sharing.map(|sharing| sharing.state) {
+        Some(SharingState::Ready) => started(),
+        Some(SharingState::NeedsApproval) => needs_approval(),
+        Some(SharingState::Missing) => {
+            complain(&tr!("settings-sharing-missing"));
+            FAILED
+        }
+        _ => not_turned_on(),
+    }
+}
+
+/// The keeper starts the host once the mark is gone that the user stopped it. That is taken away only
+/// when there is a keeper, and does not come back: a host that starts late is wanted, too.
+fn start_without_host() -> i32 {
+    complain(&tr!("settings-sharing-preparing"));
+    if let Err(error) = registration::turn_own(true) {
+        complain(&error);
+    }
+    let needs_approval = match registration::own_standing() {
+        Ok(Standing::Done) => false,
+        Ok(Standing::NeedsApproval) => true,
+        Ok(Standing::Missing) => {
+            complain(&tr!("settings-sharing-missing"));
+            return FAILED;
+        }
+        Ok(Standing::Off) | Err(_) => return not_turned_on(),
+    };
+    if let Ok(Some(_lock)) = Lock::try_take(&profile::data()) {
+        rest::end(&profile::store());
+    }
+    if needs_approval {
+        return self::needs_approval();
+    }
+    let start = Instant::now();
+    while start.elapsed() < START_PATIENCE {
+        if let Found::Host(_) = find() {
+            return started();
+        }
+        std::thread::sleep(START_POLL);
+    }
+    complain(&tr!("host-start-none"));
+    FAILED
+}
+
+fn started() -> i32 {
+    say(&tr!("host-start-done"));
+    say(&tr!("host-start-undo", program = typed_program()));
+    DONE
+}
+
+fn needs_approval() -> i32 {
+    complain(&tr!("settings-sharing-approval"));
+    complain(&tr!("host-start-approval"));
+    FAILED
+}
+
+fn not_turned_on() -> i32 {
+    complain(&tr!("host-start-failed"));
+    FAILED
 }
 
 fn stop(now: bool) -> i32 {
@@ -374,11 +570,12 @@ mod tests {
         assert_eq!(order("status --json"), Some(Order::Status(Form::Json)));
         assert_eq!(order("stop"), Some(Order::Stop { now: false }));
         assert_eq!(order("stop --now"), Some(Order::Stop { now: true }));
+        assert_eq!(order("start"), Some(Order::Start));
         let in_japanese = order("-AppleLanguages (ja) stop --now");
         assert_eq!(in_japanese, Some(Order::Stop { now: true }));
         for other in [
             "",
-            "start",
+            "start --now",
             "status --now",
             "stop --json",
             "stop now",
@@ -401,9 +598,15 @@ mod tests {
             serde_json::json!({"isRunning": false, "isStopped": false, "isOtherBuild": false});
         assert_eq!(json(&Status::default()), none);
         let status = Status {
-            report: Some(Report::default()),
+            report: Some(Counts::default()),
+            sharing: Some(Shared::told(&Sharing {
+                on: true,
+                state: SharingState::NeedsApproval,
+            })),
             ..Status::default()
         };
         assert_eq!(json(&status)["working"], 0);
+        let sharing = serde_json::json!({"on": true, "state": "needsApproval"});
+        assert_eq!(json(&status)["sharing"], sharing);
     }
 }

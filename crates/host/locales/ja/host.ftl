@@ -28,6 +28,9 @@ host-command-usage =
 
       status [--json]  Redshift が動いているかと、作業の状況を表示します
       stop [--now]     Redshift を、実行中のものも含めて止めます。作業中のものがあるときは --now が必要です
+host-command-usage-start =
+    {"  "}start            ほかのマシンからの接続を許可し、Redshift を起動します。オンになっても、
+    {"  "}                 システム設定での許可が必要なときや、起動しなかったときは 1 で終わります
 host-command-refused = Redshift から応答がありません。Redshift のセッションの中で実行したコマンドには応答しません。
 host-status-none = Redshift は動いていません。
 host-status-running = Redshift は動いています（バージョン { $version }）。
@@ -36,7 +39,16 @@ host-status-screens = つながっている画面: { $count }
 host-status-working = 作業中のエージェント: { $count }
 host-status-runs = 実行中のコマンド: { $count }
 host-status-agents = 起動しているエージェント（作業中とは限りません）: { $count }
+host-status-shared = ほかのマシンからの接続を許可: オン
+host-status-not-shared = ほかのマシンからの接続を許可: オフ
+host-status-rests = 止めてあります。次のログイン、アプリを開いたとき、または次の実行で起動します: { $program } host start
 host-status-stop = 止めるには、Redshift を終了するか、次を実行してください: { $program } host stop
+host-status-stop-shared = 止めるには、メニューの「作業も止めて終了…」を選ぶか、次を実行してください: { $program } host stop
+host-start-done = ほかのマシンからの接続を許可しました。Redshift を終了しても、この Mac で動き続けます。
+host-start-undo = やめるには、Redshift の設定でオフにしてください。今だけ止めるには、次を実行してください: { $program } host stop
+host-start-approval = それまでは自動で起動しません。
+host-start-failed = オンにできませんでした。設定はオフのままです。
+host-start-none = Redshift が起動しませんでした。アプリを開いてください。
 host-stop-done = Redshift を止めました。
 host-stop-working = { $count } 件のエージェントが作業中のため、何も止めていません。それでも止めるには --now を付けてください。
 host-stop-running = { $count } 件のエージェントが起動していて、作業中の可能性があるため、何も止めていません。それでも止めるには --now を付けてください。

@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, OutputSnapshot,
-    SettingsSnapshot, SidePanel, SidebarSnapshot, WrittenComment,
+    SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, WrittenComment,
 };
 
 /// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
@@ -37,6 +37,9 @@ pub enum FromScreen {
     },
     /// From a command, which shows nothing: to be told a [`Report`].
     AskReport,
+    /// From a command: other machines are to connect. Answered with a [`Report`] once it is known what
+    /// came of it. Only debug builds do it.
+    Share,
     /// From a command: the host is to end, but if something is at work only with `now`. Answered with
     /// [`ToScreen::Stopped`], or with a [`Report`] if it goes on.
     Stop {
@@ -143,7 +146,7 @@ pub enum ToScreen<S = Snapshot> {
 }
 
 /// What goes on in the host.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     /// That are connected.
@@ -154,6 +157,8 @@ pub struct Report {
     pub runs: usize,
     /// The names of those that do not.
     pub stays: Vec<String>,
+    /// Whether other machines can connect; `None` where that is not offered.
+    pub sharing: Option<Sharing>,
 }
 
 impl Report {
@@ -353,7 +358,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "237360743160feb66f114b5eedd103d397d90314a436855556b12cc4cddeba2f",
+        "b8a06bec0d8b90261eacf765b59b8a40bdcddd949effe1f7d5bb7d6c06718ef3",
     );
 
     /// The declarations in this file, without comments and layout.

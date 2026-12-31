@@ -62,7 +62,7 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 While `host.rest` counts, the keeper starts nothing and looks again every 3 s. A host that it started ends if the mark came meanwhile, where one that an app started removes it. `redshift host stop` makes the mark also if no host runs. It may be in another login than the keeper, so it names none; the keeper that waits by then puts in its own, and one that starts later removes it.
 
-macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). A debug test build can do it with `--registration on`, `off` and `status`. Without macOS, `REDSHIFT_DEBUG_REGISTRATION=<file>` has it pretend what the file says: `enabled`, `needsApproval`, `broken` or `stuck`, which cannot be taken away.
+macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). A debug test build can do it with `--registration on`, `off` and `status`. A debug build registers nothing by itself, however it is asked, so that no trial does it by accident: `REDSHIFT_DEBUG_REGISTRATION` has to be `macos`. With the absolute path of a file it pretends what the file says instead: `enabled`, `needsApproval`, `broken` or `stuck`, which cannot be taken away. Without either, it fails and says why. A host has the variable from the app or the keeper that starts it, so a property list that is registered for a trial has to have it too. A release build does not know it.
 
 - If the app is replaced or moved, macOS cannot start the keeper any more, but still says that it is enabled, and registering it once more does nothing. So `host.keeper` in the data folder notes the hash of the signature and the place that it was registered for. A host that starts and has another of either takes the registration away and makes a new one, which ends the keeper but not the host. Without that file, macOS is not asked at all.
 - An app without a certificate that took the place of another is not started right after that either: macOS goes on asking for the signature of the one before until the start failed twice, about 10 s apart. So a keeper has the lock of `keeper.lock` as long as it runs, also while it leaves the host alone, and says there which app it is of. It counts as registered once that is this app. If none comes within 15 s, it is registered again, three times at most. One that the user has to allow first is not waited for.
@@ -81,12 +81,14 @@ The host is shared while `host.keeper` is in the data folder: the user lets othe
 
 ### From a terminal
 
-`redshift host status [--json]` and `redshift host stop [--now]` (`command.rs`) ask the host over the same socket. They start neither the app nor a host, and get `Report` or `Stopped`, no snapshots.
+`redshift host status [--json]` and `redshift host stop [--now]` (`command.rs`) ask the host over the same socket. They start neither the app nor a host, and get `Report` or `Stopped`, no snapshots. Debug builds also have `redshift host start`, which turns sharing on as the switch in the settings does (`Share`), and tell in `status` whether it is on.
+
+Without a host, `start` registers the keeper itself. Once that runs, it takes away the mark that the user stopped the host, and the keeper starts one; `start` never does. If the keeper cannot be registered, the mark stays. If no host comes within 30 s, sharing stays on and the mark stays away: the keeper goes on trying, and a host that comes late is what the user asked for. A process with `REDSHIFT_HOST` is refused here by `start` itself, as there is no host to do it. That only prevents a mistake and protects nothing: the variable can be taken away.
 
 | Exit code | |
 |---|---|
-| 0 | it runs; it is stopped, or was not running |
-| 1 | `stop` without `--now` while an agent works or a command that ends by itself runs; no answer |
+| 0 | it runs; it is stopped, or was not running; `start`: it is on, and the host runs |
+| 1 | `stop` without `--now` while an agent works or a command that ends by itself runs; no answer; `start`: it could not be turned on, or it is on, but has to be allowed in the settings of macOS or no host started |
 | 2 | not a known command; the usage is shown |
 | 3 | `status`: it is not running |
 
@@ -94,7 +96,7 @@ A host of another build or version is not asked. Its agents are counted from the
 
 ### Who gets in
 
-Agents run as the same user, and could otherwise approve what they ask for. So the host asks the system about the process at the other end (`socket::admit`): it has to be of the same user, run code that is signed as the host itself is (`macos/code.rs`), and not be from below the host, by its parents or, if those ended, by its session. The app asks the same about the host, but for the last. What the process was started with tells whether it is a window or a command (`socket::Role`); a command can only ask for a report or to stop.
+Agents run as the same user, and could otherwise approve what they ask for. So the host asks the system about the process at the other end (`socket::admit`): it has to be of the same user, run code that is signed as the host itself is (`macos/code.rs`), and not be from below the host, by its parents or, if those ended, by its session. The app asks the same about the host, but for the last. What the process was started with tells whether it is a window or a command (`socket::Role`); a command can only ask for a report, to stop and, in debug builds, to turn sharing on.
 
 Agents run each command in a session of its own, so one that is let go of there (`(redshift host stop &)`) has neither parents nor a session that tell. For this the host has a hash of its data in `REDSHIFT_HOST`, which all that it starts inherits, and a command with that value is refused; the system tells the environment along with the arguments. Another host's value is no reason, so that a build of Redshift can be tried from a session of Redshift. A window is not asked for it: `open` passes the environment on, and an app that an agent opened for the user has to work. The mark is no protection against an agent that takes it away on purpose, but that one could also end the host with `kill`.
 

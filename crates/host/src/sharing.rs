@@ -25,7 +25,7 @@ thread_local! {
     static STATE: Cell<State> = const { Cell::new(State::Ready) };
     /// The number of the work on another thread that was begun last. Only what comes of that counts.
     static WORK: Cell<u64> = const { Cell::new(0) };
-    static IS_AT_WORK: Cell<bool> = const { Cell::new(false) };
+    static UNDERWAY: Cell<Option<Work>> = const { Cell::new(None) };
     static LOOKS: Cell<bool> = const { Cell::new(false) };
     /// Since when the app is not in its place.
     static GONE_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -91,10 +91,22 @@ pub(crate) fn set(on: bool) {
     apart(if on { Work::TurnOn } else { Work::TurnOff });
 }
 
+/// For a command. What is tried already is not begun anew, however many ask.
+pub(crate) fn turn_on() {
+    if !matches!(UNDERWAY.get(), Some(Work::TurnOn | Work::Renew)) {
+        set(true);
+    }
+}
+
+/// Whether it is not known yet what comes of the last change.
+pub(crate) fn is_at_work() -> bool {
+    UNDERWAY.get().is_some()
+}
+
 /// Whether the host stays though nobody has a window.
 pub(crate) fn holds() -> bool {
     // What is noted may be about to change.
-    if !IS_AT_WORK.get() {
+    if !is_at_work() {
         let on = registration::is_wanted();
         if on != is_on() {
             settle(on, State::Ready);
@@ -105,7 +117,7 @@ pub(crate) fn holds() -> bool {
 
 /// The user may come from the settings of macOS.
 pub(crate) fn settings_shown() {
-    if !IS_AT_WORK.get() && holds() {
+    if !is_at_work() && holds() {
         apart(Work::Look);
     }
 }
@@ -139,7 +151,7 @@ fn settle(on: bool, state: State) {
 fn apart(work: Work) {
     let number = WORK.get() + 1;
     WORK.set(number);
-    IS_AT_WORK.set(true);
+    UNDERWAY.set(Some(work));
     let started = std::thread::Builder::new()
         .name("registration".into())
         .spawn(move || {
@@ -167,7 +179,7 @@ fn worked(number: u64, work: Work, failed: bool, standing: Option<Standing>) {
     if WORK.get() != number {
         return;
     }
-    IS_AT_WORK.set(false);
+    UNDERWAY.set(None);
     let standing = standing.unwrap_or_else(|| {
         if registration::is_wanted() {
             Standing::Missing
@@ -210,7 +222,7 @@ fn look() {
     look_later();
     if own_program().is_ok_and(Path::exists) {
         GONE_SINCE.set(None);
-        if !IS_AT_WORK.get() {
+        if !is_at_work() {
             apart(Work::Look);
         }
         return;

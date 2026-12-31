@@ -27,7 +27,7 @@ use crate::link::{Heard, Link};
 use crate::macos::code::Token;
 use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
-use crate::message::{FromScreen, PROTOCOL, ToScreen};
+use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
 use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing};
 
@@ -39,6 +39,8 @@ const ALONE: f64 = 60.0;
 const ALONE_POLL: f64 = 5.0;
 /// For a screen to take the last message.
 const PARTING: Duration = Duration::from_secs(2);
+/// Seconds between looks at whether a command can be told what came of sharing.
+const SHARING_POLL: f64 = 0.25;
 /// Seconds between looks whether text of the user is saved.
 const SAVED_POLL: f64 = 0.1;
 
@@ -55,6 +57,8 @@ struct Guest {
     screen: Option<ScreenId>,
     /// It said hello and has no screen.
     is_command: bool,
+    /// It is told something that takes a while.
+    waits: bool,
 }
 
 thread_local! {
@@ -259,13 +263,20 @@ fn let_in(stream: &UnixStream, token: Token, role: Role) {
                 link,
                 screen: None,
                 is_command: false,
+                waits: false,
             };
             GUESTS.with_borrow_mut(|guests| guests.push(guest));
         }
         Err(error) => eprintln!("redshift: could not let a screen in: {error}"),
     }
+    forget_if_unused_later(id);
+}
+
+/// Of a guest that shows nothing, unless it waits.
+fn forget_if_unused_later(id: u64) {
     after(PATIENCE, move || {
-        if screen_of(id).is_none() {
+        let waits = GUESTS.with_borrow(|guests| guests.iter().any(|it| it.id == id && it.waits));
+        if screen_of(id).is_none() && !waits {
             forget(id);
         }
     });
@@ -341,11 +352,12 @@ fn is_command(guest: u64) -> bool {
 }
 
 fn obey(guest: u64, message: &FromScreen) {
-    let screens = GUESTS.with_borrow(|guests| {
-        let screens = guests.iter().filter(|guest| guest.screen.is_some());
-        screens.count()
-    });
-    let report = controller::report(screens);
+    if matches!(message, FromScreen::Share) {
+        sharing::turn_on();
+        set_waits(guest, true);
+        return report_once_shared(guest);
+    }
+    let report = report();
     match message {
         FromScreen::Stop { now } if *now || !report.is_at_work() => {
             send(guest, ToScreen::Stopped);
@@ -354,6 +366,36 @@ fn obey(guest: u64, message: &FromScreen) {
         FromScreen::AskReport | FromScreen::Stop { .. } => send(guest, ToScreen::Report(report)),
         _ => {}
     }
+}
+
+fn report() -> Report {
+    let screens = GUESTS.with_borrow(|guests| {
+        let screens = guests.iter().filter(|guest| guest.screen.is_some());
+        screens.count()
+    });
+    controller::report(screens)
+}
+
+fn report_once_shared(guest: u64) {
+    if sharing::is_at_work() {
+        after(SHARING_POLL, move || {
+            if is_command(guest) {
+                report_once_shared(guest);
+            }
+        });
+    } else {
+        send(guest, ToScreen::Report(report()));
+        set_waits(guest, false);
+        forget_if_unused_later(guest);
+    }
+}
+
+fn set_waits(guest: u64, waits: bool) {
+    GUESTS.with_borrow_mut(|guests| {
+        if let Some(guest) = guests.iter_mut().find(|other| other.id == guest) {
+            guest.waits = waits;
+        }
+    });
 }
 
 fn has_key(guest: u64, key: &str) -> bool {
@@ -444,6 +486,7 @@ fn take(at: ScreenId, message: FromScreen) {
         | FromScreen::Bye
         // Only commands ask for these.
         | FromScreen::AskReport
+        | FromScreen::Share
         | FromScreen::Stop { .. } => {}
         FromScreen::Act { action, number } => {
             let session = match &*action {
