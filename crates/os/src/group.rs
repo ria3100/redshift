@@ -219,6 +219,11 @@ impl Pack {
     }
 }
 
+/// The processes that `pid` started itself.
+pub fn started_by(pid: i32) -> Vec<Member> {
+    children(pid).into_iter().filter_map(Member::find).collect()
+}
+
 /// All processes that `pid` started, and those that they did.
 pub fn below(pid: i32) -> Vec<Member> {
     let mut found = Vec::new();

@@ -58,6 +58,7 @@ mod rewind;
 mod shell;
 mod shells;
 mod snapshot;
+mod sudden;
 mod watch;
 mod work;
 

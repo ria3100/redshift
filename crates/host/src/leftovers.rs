@@ -374,11 +374,9 @@ impl Brood {
     /// Looks again while the agent is there, and returns whether it is. What it started since
     /// belongs to it too, and what left it meanwhile is on its own.
     fn look(&mut self) -> bool {
-        let members = below(self.agent.pid);
-        let is_there = self.agent.runs_still();
-        if is_there {
-            self.members = members;
-        }
+        let members = while_there(&self.agent, below);
+        let is_there = members.is_some();
+        self.members = members.unwrap_or_else(|| std::mem::take(&mut self.members));
         is_there
     }
 
@@ -390,6 +388,22 @@ impl Brood {
         }
         end_rest(self.members, LAST_WAIT);
     }
+}
+
+/// What is found of an agent, if that was there until then: once it is gone, its programs have
+/// another parent.
+pub(crate) fn while_there(
+    agent: &Member,
+    find: impl Fn(i32) -> Vec<Member>,
+) -> Option<Vec<Member>> {
+    let found = find(agent.pid);
+    agent.runs_still().then_some(found)
+}
+
+/// Ends the programs of an agent that ended by itself, with all that they run. Not for the main
+/// thread.
+pub(crate) fn end_left(programs: Vec<Member>) {
+    end_rest(programs, LAST_WAIT);
 }
 
 /// Ends what agents that are gone have left. Not for the main thread.

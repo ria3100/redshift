@@ -418,6 +418,7 @@ impl State {
         self.withdraw_notifications();
         self.follow_errands();
         self.keep_awake();
+        self.lives.values().for_each(super::Live::watch_agents);
         self.let_go_of_answers();
         for at in self.screens.ids() {
             if self.may_send(at) {

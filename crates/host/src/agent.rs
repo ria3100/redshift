@@ -264,6 +264,10 @@ impl Running {
         self.pass(output)
     }
 
+    pub(crate) fn set_working(&self, works: bool) {
+        self.process.set_working(works);
+    }
+
     /// Lets it end, and then what it leaves. The thread ends with them.
     pub(crate) fn end(self) -> Option<JoinHandle<()>> {
         self.process.end()
@@ -345,6 +349,12 @@ pub(crate) mod testing {
             let result = result.map(str::to_owned).map_err(str::to_owned);
             let _ = self.0.send((id.to_owned(), result));
             Output::default()
+        }
+    }
+
+    impl Running {
+        pub(crate) fn is_working(&self) -> bool {
+            self.process.is_working()
         }
     }
 

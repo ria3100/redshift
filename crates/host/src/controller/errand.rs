@@ -1333,6 +1333,22 @@ impl Live {
             }
     }
 
+    /// Has what the agents run looked at while they work.
+    pub(super) fn watch_agents(&self) {
+        let tell = |exchange: &Exchange, works| {
+            if let Some(agent) = &exchange.agent {
+                agent.set_working(works);
+            }
+        };
+        let goes_on = self.exchange.onward() != Onward::Nothing;
+        let works = goes_on || self.own_activity() != Activity::Idle;
+        tell(&self.exchange, works);
+        for (id, talk) in &self.errands.talks {
+            let works = self.errands.runs.iter().any(|run| run.talk == *id);
+            tell(&talk.exchange, works);
+        }
+    }
+
     /// What the agent itself does, whatever a bot does.
     pub(super) fn own_activity(&self) -> Activity {
         if self.exchange.needs_user() {
@@ -1704,6 +1720,26 @@ mod tests {
                 std::fs::remove_dir_all(data).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn what_agents_run_is_looked_at_while_they_work() {
+        let (mut state, data) = with_sessions();
+        let _heard = asked(&mut state, idle());
+        let work = |state: &mut State| {
+            state.refresh();
+            let live = &state.lives["a"];
+            let bot = live.errands.talks.get("e");
+            let bot = bot.and_then(|talk| talk.exchange.agent.as_ref());
+            let agent = live.exchange.agent.as_ref();
+            [agent, bot].map(|agent| agent.is_some_and(Running::is_working))
+        };
+        assert_eq!(work(&mut state), [true, true]);
+        state.lives.get_mut("a").unwrap().working_since = None;
+        assert_eq!(work(&mut state), [false, true]);
+        state.lives.get_mut("a").unwrap().errands.runs.clear();
+        assert_eq!(work(&mut state), [false, false]);
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

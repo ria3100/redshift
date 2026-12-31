@@ -24,6 +24,7 @@ use crate::leftovers::{Brood, Kept};
 use crate::login_path::login_path;
 use crate::operation::give_port;
 use crate::relay::Door;
+use crate::sudden::Programs;
 
 /// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;
@@ -67,6 +68,9 @@ struct Shared {
     child: Option<Child>,
     /// Keeps it on record until what it ran is ended too.
     kept: Option<Arc<Kept>>,
+    programs: Programs,
+    /// Once it has ended.
+    left: Option<Left>,
     stopped: bool,
 }
 
@@ -78,10 +82,14 @@ static ENDED: Condvar = Condvar::new();
 struct Ending;
 
 impl Ending {
+    fn new() -> Self {
+        *ENDING.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+
     /// Runs `end` on a thread of its own. `None` if there cannot be one.
     fn begin(end: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
-        *ENDING.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        let ending = Self;
+        let ending = Self::new();
         std::thread::Builder::new()
             .name("agent-end".into())
             .spawn(move || {
@@ -124,6 +132,20 @@ fn end_child(child: &Child, kept: Option<Arc<Kept>>) -> Option<JoinHandle<()>> {
     })
 }
 
+/// What a process has left that ended without being told to.
+struct Left {
+    programs: Vec<Member>,
+    _kept: Option<Arc<Kept>>,
+    _ending: Ending,
+}
+
+fn end_left(shared: &Mutex<Shared>) {
+    let left = lock(shared).left.take();
+    if let Some(left) = left {
+        crate::leftovers::end_left(left.programs.clone());
+    }
+}
+
 /// A process, from before it starts. Dropping it stops the process.
 pub(crate) struct Process {
     /// To the thread that writes: a large line would keep the caller waiting.
@@ -151,6 +173,7 @@ impl Process {
             .spawn(move || {
                 let end = run(&mut spawn, &theirs, &report);
                 on_main(move || report(end));
+                end_left(&theirs);
             })?;
         Ok(Self {
             lines: None,
@@ -197,6 +220,11 @@ impl Process {
             let _kept = kept;
             crate::leftovers::end_packs(&mut packs);
         })
+    }
+
+    /// What it runs is known while it works, to be ended if the process ends by itself.
+    pub(crate) fn set_working(&self, works: bool) {
+        lock(&self.shared).programs.set_working(works);
     }
 
     pub(crate) fn started(&mut self, stdin: ChildStdin) {
@@ -249,6 +277,8 @@ fn writer(mut to: impl Write + Send + 'static) -> Sender<String> {
 
 impl Drop for Process {
     fn drop(&mut self) {
+        // Also if it never began, or ended before that was heard.
+        self.set_working(false);
         self.let_go();
     }
 }
@@ -302,6 +332,8 @@ fn run(
         if shared.stopped {
             end_child(&child, kept.clone());
         }
+        let agent = Member::find(agent.cast_signed());
+        shared.programs.begin(agent);
         shared.child = Some(child);
         shared.kept.clone_from(&kept);
     }
@@ -348,7 +380,14 @@ fn lines_of(stdout: ChildStdout, pid: u32) -> Box<dyn Iterator<Item = std::io::R
 fn wait(shared: &Mutex<Shared>, pid: u32) -> Option<ExitStatus> {
     wait_for_end(pid.cast_signed());
     let mut shared = lock(shared);
-    shared.kept = None;
+    let (kept, programs) = (shared.kept.take(), shared.programs.end());
+    if !shared.stopped && !programs.is_empty() {
+        shared.left = Some(Left {
+            programs,
+            _kept: kept,
+            _ending: Ending::new(),
+        });
+    }
     let child = shared.child.take();
     drop(shared);
     child?.wait().ok()
@@ -394,6 +433,16 @@ pub(crate) mod testing {
 
     use super::*;
 
+    impl Process {
+        pub(crate) fn is_working(&self) -> bool {
+            self.programs().works()
+        }
+
+        pub(crate) fn programs(&self) -> Programs {
+            lock(&self.shared).programs.clone()
+        }
+    }
+
     /// One that never starts.
     pub(crate) fn idle() -> Process {
         Process {
@@ -420,12 +469,18 @@ pub(crate) mod testing {
         let shared = Arc::new(Mutex::new(Shared {
             child: Some(child),
             kept: None,
+            programs: Programs::default(),
+            left: None,
             stopped: false,
         }));
+        lock(&shared)
+            .programs
+            .begin(Member::find(pid.cast_signed()));
         let theirs = shared.clone();
         // As `run` does.
         let thread = std::thread::spawn(move || {
             wait(&theirs, pid);
+            end_left(&theirs);
             drop(output);
         });
         let process = Process {
@@ -471,6 +526,7 @@ mod tests {
     use super::testing::{ids, process, until_gone};
     use super::*;
     use crate::leftovers::GRACE;
+    use crate::sudden::testing::is_watched;
 
     #[test]
     fn a_process_that_does_not_listen_is_ended_with_what_it_started() {
@@ -557,6 +613,29 @@ mod tests {
     }
 
     #[test]
+    fn what_one_that_crashed_ran_is_ended_and_what_left_it_goes_on() {
+        // What its shell runs may not listen, and that has started one that is on its own.
+        for deaf in ["", "trap \\\"\\\" TERM;"] {
+            let order = order();
+            let (process, child) = process(&format!(
+                "/bin/sh -c \"{deaf} (/bin/sleep 300 & echo \\$! > '{}'); \
+                 /bin/sleep 300 & echo \\$!; wait\" & wait",
+                order.display()
+            ));
+            let [agent, _] = ids(&process, child);
+            let left = std::fs::read_to_string(&order).unwrap();
+            let left = Member::find(left.trim().parse().unwrap()).unwrap();
+            lock(&process.shared).programs.look();
+            redshift_os::group::tell(agent, Signal::Kill);
+            assert!(has_ended(&process));
+            until_gone([agent, child], deaf);
+            assert!(left.runs_still(), "{deaf}");
+            redshift_os::group::tell(left.pid, Signal::Kill);
+            std::fs::remove_dir_all(order.parent().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
     fn one_that_closed_its_output_can_still_be_ended() {
         let process = as_agent("exec >&- 2>&-; exec /bin/sleep 300");
         while lock(&process.shared).child.is_none() {
@@ -626,6 +705,40 @@ mod tests {
         assert_eq!(said, "old\nchild\nnew\n");
         redshift_os::group::tell(child, Signal::End);
         std::fs::remove_dir_all(order.parent().unwrap()).unwrap();
+    }
+
+    /// Waits until the thread that looks at agents is done with it.
+    fn is_let_go(programs: &Programs) -> bool {
+        let began = std::time::Instant::now();
+        while is_watched(programs) && began.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        !is_watched(programs)
+    }
+
+    #[test]
+    fn one_that_crashed_is_not_looked_at_for_good() {
+        let (process, child) = process("/bin/sleep 300 & echo $!; wait");
+        let [agent, _] = ids(&process, child);
+        let programs = process.programs();
+        process.set_working(true);
+        redshift_os::group::tell(agent, Signal::Kill);
+        assert!(has_ended(&process));
+        // The controller takes it for working until it hears of the end.
+        process.set_working(true);
+        drop(process);
+        assert!(is_let_go(&programs));
+        redshift_os::group::tell(child, Signal::End);
+    }
+
+    #[test]
+    fn one_that_never_began_is_not_looked_at_for_good() {
+        let process = that_says("new", Path::new("/nowhere/order"), None);
+        let programs = process.programs();
+        process.set_working(true);
+        assert!(has_ended(&process));
+        process.end();
+        assert!(is_let_go(&programs));
     }
 
     #[test]
