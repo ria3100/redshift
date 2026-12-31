@@ -286,8 +286,8 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
     Err(refused(tr!("rewind-put-back", reason = text)))
 }
 
-/// Whether the session has no agent any more. What an agent runs keeps its output open, so its
-/// thread ends after that has ended too.
+/// Whether the session has no agent any more. One that was told to end counts until what it ran is
+/// ended too.
 pub(crate) fn has_ended(agents: &[JoinHandle<()>], session: &str) -> bool {
     let began = Instant::now();
     loop {

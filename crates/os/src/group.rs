@@ -4,6 +4,7 @@
 
 //! Processes that are started together, looked for and ended.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 
@@ -109,6 +110,24 @@ pub fn exit_of(pid: i32) -> Option<Exit> {
     } else {
         Exit::Signal(info.si_status)
     })
+}
+
+/// Waits until a child of this process has ended. It can still be waited for afterwards, so until
+/// then its ID is its own.
+pub fn wait_for_end(pid: i32) {
+    let Ok(id) = libc::id_t::try_from(pid) else {
+        return;
+    };
+    let options = libc::WEXITED | libc::WNOWAIT;
+    loop {
+        // SAFETY: Integers and a pointer, for all of which zero is a value.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: The buffer is of the type that is asked for.
+        let result = unsafe { libc::waitid(libc::P_PID, id, &raw mut info, options) };
+        if result == 0 || std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+            return;
+        }
+    }
 }
 
 /// A process, told from a later one with its ID by when it started. It may run another program by

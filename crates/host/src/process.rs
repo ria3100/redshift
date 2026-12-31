@@ -7,19 +7,20 @@
 
 use std::io::{BufRead as _, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use redshift_agent::Program;
-use redshift_os::group::{Member, Pack, Signal, tell_child};
+use redshift_os::group::{Member, Pack, Signal, tell_child, wait_for_end};
 use redshift_os::local::UnixStream;
 use redshift_os::on_main;
 use redshift_os::shell::{INSTALLED, own_programs};
+use redshift_os::wait::Output;
 
 use crate::gate::Guard;
-use crate::leftovers::Brood;
+use crate::leftovers::{Brood, Kept};
 use crate::login_path::login_path;
 use crate::operation::give_port;
 use crate::relay::Door;
@@ -64,6 +65,8 @@ pub(crate) struct Spawn {
 #[derive(Default)]
 struct Shared {
     child: Option<Child>,
+    /// Keeps it on record until what it ran is ended too.
+    kept: Option<Arc<Kept>>,
     stopped: bool,
 }
 
@@ -109,11 +112,16 @@ pub(crate) fn settle() {
 
 /// Tells it to end, so it can end what it started, and kills it if it does not. What it leaves is
 /// ended after it.
-fn end_child(child: &Child) -> Option<JoinHandle<()>> {
+fn end_child(child: &Child, kept: Option<Arc<Kept>>) -> Option<JoinHandle<()>> {
     let agent = i32::try_from(child.id()).ok().and_then(Member::find);
     let brood = agent.map(Brood::of);
     tell_child(child, Signal::End);
-    brood.and_then(|brood| Ending::begin(move || brood.outlast()))
+    brood.and_then(|brood| {
+        Ending::begin(move || {
+            let _kept = kept;
+            brood.outlast();
+        })
+    })
 }
 
 /// A process, from before it starts. Dropping it stops the process.
@@ -165,7 +173,7 @@ impl Process {
         shared.stopped = true;
         let child = shared.child.as_ref().filter(|_| !self.is_ending)?;
         self.is_ending = true;
-        end_child(child)
+        end_child(child, shared.kept.clone())
     }
 
     /// Stops the process and all that it started, and kills those that do not listen. The thread ends
@@ -177,12 +185,18 @@ impl Process {
     }
 
     fn end_all(&self) -> Option<JoinHandle<()>> {
-        let pid = lock(&self.shared).child.as_ref().map(Child::id)?;
+        let shared = lock(&self.shared);
+        let pid = shared.child.as_ref().map(Child::id)?;
+        let kept = shared.kept.clone();
+        drop(shared);
         let agent = Member::find(i32::try_from(pid).ok()?)?;
         let mut packs = [(Pack::found(None, vec![agent]), Signal::End)];
         // While it is there to tell what it started.
         packs[0].0.gather();
-        Ending::begin(move || crate::leftovers::end_packs(&mut packs))
+        Ending::begin(move || {
+            let _kept = kept;
+            crate::leftovers::end_packs(&mut packs);
+        })
     }
 
     pub(crate) fn started(&mut self, stdin: ChildStdin) {
@@ -277,7 +291,7 @@ fn run(
         Ok(child) => child,
         Err(error) => return Report::Unstarted(error.to_string()),
     };
-    let kept = crate::leftovers::keep(&spawn.session, child.id());
+    let kept = crate::leftovers::keep(&spawn.session, child.id()).map(Arc::new);
     let agent = child.id();
     if let Some(guard) = &spawn.guard {
         guard.admit(agent);
@@ -286,9 +300,10 @@ fn run(
     {
         let mut shared = lock(shared);
         if shared.stopped {
-            end_child(&child);
+            end_child(&child, kept.clone());
         }
         shared.child = Some(child);
+        shared.kept.clone_from(&kept);
     }
     let door = spawn.door.take();
     let attended = door.map(|door| door.attend(agent, report.clone()));
@@ -299,7 +314,7 @@ fn run(
     if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
         let send = report.clone();
         on_main(move || send(Report::Started(stdin)));
-        for (index, line) in BufReader::new(stdout).lines().enumerate() {
+        for (index, line) in lines_of(stdout, agent).enumerate() {
             let Ok(line) = line else { break };
             if let Some(kept) = kept.as_ref().filter(|_| index == 0) {
                 kept.update();
@@ -308,8 +323,7 @@ fn run(
             on_main(move || send(Report::Line(line)));
         }
     }
-    let child = lock(shared).child.take();
-    let status = child.and_then(|mut child| child.wait().ok());
+    let status = wait(shared, agent);
     drop(kept);
     let errors = error_tail(&spawn.log);
     Report::Exited(if errors.is_empty() {
@@ -317,6 +331,27 @@ fn run(
     } else {
         errors
     })
+}
+
+/// What it writes until it ends, whoever else has its output.
+fn lines_of(stdout: ChildStdout, pid: u32) -> Box<dyn Iterator<Item = std::io::Result<String>>> {
+    match Output::new(&stdout, pid.cast_signed()) {
+        Ok(output) => Box::new(BufReader::new(output).lines()),
+        Err(error) => {
+            eprintln!("redshift: could not wait for the end of an agent: {error}");
+            Box::new(BufReader::new(stdout).lines())
+        }
+    }
+}
+
+/// Waits until it has ended. Until then it can be told to.
+fn wait(shared: &Mutex<Shared>, pid: u32) -> Option<ExitStatus> {
+    wait_for_end(pid.cast_signed());
+    let mut shared = lock(shared);
+    shared.kept = None;
+    let child = shared.child.take();
+    drop(shared);
+    child?.wait().ok()
 }
 
 pub(crate) fn error_tail(log: &Path) -> String {
@@ -378,19 +413,20 @@ pub(crate) mod testing {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        let pid = child.id();
         let mut line = String::new();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         output.read_line(&mut line).unwrap();
         let shared = Arc::new(Mutex::new(Shared {
             child: Some(child),
+            kept: None,
             stopped: false,
         }));
         let theirs = shared.clone();
         // As `run` does.
         let thread = std::thread::spawn(move || {
-            let _ = output.read_line(&mut String::new());
-            let child = lock(&theirs).child.take();
-            child.map(|mut child| child.wait());
+            wait(&theirs, pid);
+            drop(output);
         });
         let process = Process {
             lines: None,
@@ -488,17 +524,66 @@ mod tests {
         }
     }
 
+    /// Runs `script` as an agent, whose lines nobody hears.
+    fn as_agent(script: &str) -> Process {
+        let spawn = Spawn {
+            session: "agent".into(),
+            program: SHELL,
+            arguments: vec!["-c".into(), script.into()],
+            folder: std::env::temp_dir(),
+            port: None,
+            log: "/dev/null".into(),
+            after: None,
+            door: None,
+            guard: None,
+        };
+        Process::spawn(spawn, |_| {}).unwrap()
+    }
+
+    /// Waits for the thread of an agent, which ends once its end was told.
+    fn has_ended(process: &Process) -> bool {
+        let began = std::time::Instant::now();
+        let thread = process.thread.as_ref().unwrap();
+        while !thread.is_finished() && began.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        thread.is_finished()
+    }
+
+    #[test]
+    fn the_end_of_an_agent_is_told_although_what_it_ran_has_its_output() {
+        let process = as_agent("exec 2>/dev/null; /bin/sleep 40 & kill -9 $$");
+        assert!(has_ended(&process));
+    }
+
+    #[test]
+    fn one_that_closed_its_output_can_still_be_ended() {
+        let process = as_agent("exec >&- 2>&-; exec /bin/sleep 300");
+        while lock(&process.shared).child.is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // It is most likely waited for by then.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        lock(&process.shared).stopped = true;
+        let shared = lock(&process.shared);
+        end_child(shared.child.as_ref().unwrap(), None);
+        drop(shared);
+        assert!(has_ended(&process));
+    }
+
+    const SHELL: Program = Program {
+        name: "/bin/sh",
+        folders: &[],
+        unset: &[],
+        set: &[],
+    };
+
     /// One that adds a word to `order`, beside which it runs.
     fn that_says(word: &str, order: &Path, after: Option<JoinHandle<()>>) -> Process {
         let folder = order.parent().unwrap().to_path_buf();
         let spawn = Spawn {
             session: "says".into(),
-            program: Program {
-                name: "/bin/sh",
-                folders: &[],
-                unset: &[],
-                set: &[],
-            },
+            program: SHELL,
             arguments: vec!["-c".into(), format!("echo {word} >> '{}'", order.display())],
             log: folder.join("log"),
             folder,
