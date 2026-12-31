@@ -94,6 +94,18 @@ fn a_text_is_told_before_composing_ends() {
     assert!(output.status.success(), "{said}");
 }
 
+#[test]
+fn a_part_of_a_text_tells_its_height() {
+    let program = build(
+        "message-height",
+        "MessageHeight.swift",
+        "MessageHeightTest.swift",
+    );
+    let output = Command::new(&program).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+}
+
 /// The host finds a text by its own reading of the Markdown, and the screen marks it by that of
 /// Foundation.
 #[test]
