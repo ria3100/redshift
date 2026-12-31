@@ -84,6 +84,8 @@ pub struct ShellFit {
     cell_width: u32,
     cell_height: u32,
     is_dark: bool,
+    /// The user wants more contrast than usual.
+    is_strong: bool,
     /// Text, background, and the 16 that have names; each red, green and blue.
     colors: [[u8; 3]; 18],
 }
@@ -107,6 +109,7 @@ pub struct ShellFrame {
     cursor_shape: u8,
     is_all_new: bool,
     cursor_color: u32,
+    cursor_text: u32,
     background: u32,
 }
 
@@ -183,6 +186,7 @@ pub unsafe extern "C" fn redshift_shell_fit(id: u64, fit: *const ShellFit) {
         };
         let is_dark = fit.is_dark;
         on(id, |shown| {
+            shown.replica.set_strong_contrast(fit.is_strong);
             shown.replica.set_fit(Fit {
                 grid,
                 is_dark,
@@ -276,6 +280,7 @@ fn flat(replica: &Replica) -> ShellFrame {
         }),
         is_all_new: frame.is_all_new,
         cursor_color: cursor.and_then(|cursor| cursor.color).map_or(0, argb),
+        cursor_text: frame.cursor_text,
         background: frame.background,
     }
 }

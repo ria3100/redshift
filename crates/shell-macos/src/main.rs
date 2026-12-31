@@ -6,6 +6,7 @@
 
 mod app;
 mod cocoa;
+mod contrast;
 mod debug;
 mod front;
 mod link;

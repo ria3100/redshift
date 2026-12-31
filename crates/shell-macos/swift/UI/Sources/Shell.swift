@@ -184,6 +184,7 @@ final class ShellView: NSScrollView {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         fit.is_dark = isDark
         let contrast = Fill.increasedContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        fit.is_strong = contrast
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let page = NSColor.windowBackgroundColor
             let colors = [solid(.labelColor, on: page), page] + TerminalColors.named(isDark: isDark, increasedContrast: contrast)
@@ -195,7 +196,6 @@ final class ShellView: NSScrollView {
                     }
                 }
             }
-            surface.background = page.cgColor
         }
         redshift_shell_fit(id, &fit)
         changed()
@@ -292,7 +292,6 @@ final class ShellSurface: NSView {
     /// Where the first line that is seen is.
     fileprivate var top: CGFloat = 0 { didSet { if top != oldValue { needsDisplay = true } } }
     fileprivate var left: CGFloat = 0 { didSet { if left != oldValue { needsDisplay = true } } }
-    fileprivate var background: CGColor = .clear
     fileprivate var onFocus = {}
 
     private struct Key: Hashable {
@@ -310,6 +309,7 @@ final class ShellSurface: NSView {
         var y = 0
         var shape: UInt8 = 0
         var color: UInt32 = 0
+        var text: UInt32 = 0
     }
 
     private var rows: [Row] = []
@@ -362,7 +362,7 @@ final class ShellSurface: NSView {
         }
         looks = new
         seen = Int(frame.seen)
-        let now = Cursor(x: Int(frame.cursor_x), y: Int(frame.cursor_y), shape: frame.cursor_shape, color: frame.cursor_color)
+        let now = Cursor(x: Int(frame.cursor_x), y: Int(frame.cursor_y), shape: frame.cursor_shape, color: frame.cursor_color, text: frame.cursor_text)
         if now != cursor {
             setNeedsDisplay(rect(of: cursor.y))
             setNeedsDisplay(rect(of: now.y))
@@ -411,7 +411,7 @@ final class ShellSurface: NSView {
         default:
             context.fill(rect)
             context.clip(to: rect)
-            look.draw(in: context, font: font, color: ownBackground != 0 ? CGColor.of(argb: ownBackground) : background)
+            look.draw(in: context, font: font, color: .of(argb: cursor.text))
         }
     }
 

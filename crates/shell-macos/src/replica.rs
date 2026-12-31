@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 use redshift_host::message::{Bytes, Display, Fit, FromShell, Grid, ToShell};
 use redshift_vt::{Change, Cursor, Error, Place, Rgb, RowId, Style, Terminal, View};
 
+use crate::contrast::{Contrast, is_shape};
+
 /// Lines that left the screen; as many as the host keeps.
 const HISTORY: usize = 10_000;
 /// How long a program can have the window wait until it finished what it is changing.
 const MOST_HELD: Duration = Duration::from_secs(1);
-/// Of the text of a program that wants it faint.
-const FAINT: u32 = 0x8000_0000;
-const OPAQUE: u32 = 0xff00_0000;
+/// The bits of a style that draw something without a character: struck through, above, and below.
+const LINES: u16 = 0b111_1100_0000;
 
 /// A line on the screen. Its cells are only there if they are not as they were the last time that a
 /// line with this ID was.
@@ -58,6 +59,8 @@ pub(crate) struct Frame {
     pub(crate) cells: Vec<Cell>,
     pub(crate) text: String,
     pub(crate) cursor: Option<Cursor>,
+    /// Of what is under a block cursor.
+    pub(crate) cursor_text: u32,
     /// If a program chose one.
     pub(crate) background: u32,
     /// No line is as one that was there before.
@@ -99,6 +102,7 @@ pub(crate) struct Replica {
     known: HashMap<RowId, u64>,
     hasher: RandomState,
     is_all_new: bool,
+    contrast: Contrast,
     frame: Frame,
     asks: Asks,
     said: Vec<ToShell>,
@@ -117,6 +121,7 @@ impl Replica {
             known: HashMap::new(),
             hasher: RandomState::new(),
             is_all_new: true,
+            contrast: Contrast::new(),
             frame: Frame::default(),
             asks: Asks::default(),
             said: Vec::new(),
@@ -169,6 +174,11 @@ impl Replica {
             self.recolor();
         }
         self.said.extend(self.asks.next());
+    }
+
+    /// Whether the user wants more contrast than usual.
+    pub(crate) fn set_strong_contrast(&mut self, is_strong: bool) {
+        self.is_all_new |= self.contrast.set_strong(is_strong);
     }
 
     /// The window has nothing of the lines that it drew any more: each comes with its cells again.
@@ -342,7 +352,15 @@ impl Replica {
         if change == Change::Nothing && !self.is_all_new && cursor == self.frame.cursor {
             return Next::Same;
         }
+        self.contrast.set_background(argb(background), own != 0);
+        let under = (cursor.and_then(|cursor| cursor.color))
+            .or_else(|| (self.asks.wanted.as_ref()).map(|fit| Rgb(fit.foreground)));
+        let cursor_text =
+            self.contrast
+                .readable(argb(background), argb(under.unwrap_or(foreground)), false);
+        let contrast = &mut self.contrast;
         let frame = &mut self.frame;
+        frame.cursor_text = cursor_text;
         frame.rows.clear();
         frame.cells.clear();
         frame.text.clear();
@@ -357,7 +375,7 @@ impl Replica {
             let mut hash = old;
             if row.is_changed || old.is_none() {
                 while let Some(cell) = cells.next() {
-                    let cell = flat(&cell, (foreground, background), &mut frame.text);
+                    let cell = flat(&cell, (foreground, background), contrast, &mut frame.text);
                     frame.cells.extend(cell);
                 }
                 hash = Some(hash_of(hasher, &frame.cells[first..], &frame.text[text..]));
@@ -402,6 +420,7 @@ fn hash_of(hasher: &RandomState, cells: &[Cell], text: &str) -> u64 {
 fn flat(
     cell: &redshift_vt::Cell<'_>,
     (usual, behind): (Rgb, Rgb),
+    contrast: &mut Contrast,
     text: &mut String,
 ) -> Option<Cell> {
     let style = cell.style;
@@ -414,18 +433,18 @@ fn flat(
         let other = argb(cell.background.unwrap_or(behind));
         background = std::mem::replace(&mut foreground, other);
     }
-    if style.has(Style::FAINT) {
-        foreground = foreground & !OPAQUE | FAINT;
-    }
     let is_hidden = style.has(Style::INVISIBLE);
     let written = if is_hidden || cell.text == " " {
         ""
     } else {
         cell.text
     };
-    let lines = style.bits() & !(Style::BOLD.bits() | Style::ITALIC.bits());
-    let lines = lines & !(Style::FAINT.bits() | Style::INVERSE.bits());
-    if written.is_empty() && background == 0 && (is_hidden || lines == 0) {
+    let shown = if is_hidden { 0 } else { style.bits() };
+    let is_blank = written.is_empty() && shown & LINES == 0;
+    if !(is_blank || is_shape(written)) {
+        foreground = contrast.readable(foreground, background, style.has(Style::FAINT));
+    }
+    if is_blank && background == 0 {
         return None;
     }
     let at = index(text.len());
@@ -437,7 +456,7 @@ fn flat(
         background,
         underline: cell.underline.map_or(foreground, argb),
         x: cell.x,
-        style: if is_hidden { 0 } else { style.bits() },
+        style: shown,
         is_wide: cell.is_wide,
     })
 }
@@ -537,7 +556,7 @@ mod tests {
             is_dark: true,
             foreground: [250; 3],
             background: [10; 3],
-            named: [[100; 3]; 16],
+            named: [[160; 3]; 16],
         }
     }
 
@@ -968,14 +987,14 @@ mod tests {
         let cells: Vec<_> = (frame.cells.iter())
             .map(|cell| (cell.x, cell.length, cell.foreground, cell.background))
             .collect();
-        let (text, page, red) = (0xfffa_fafa, 0xff0a_0a0a, 0x8064_6464);
+        let (text, page, red) = (0xfffa_fafa, 0xff0a_0a0a, 0x80a0_a0a0);
         let expected = [
             (0, 1, text, 0),
             (1, 1, page, text),
             (2, 1, red, 0),
-            (3, 0, text, 0xff64_6464),
+            (3, 0, text, 0xffa0_a0a0),
             (4, 0, text, 0),
-            (6, 0, text, 0xff64_6464),
+            (6, 0, text, 0xffa0_a0a0),
             (7, 3, text, 0),
         ];
         assert_eq!(cells, expected);
@@ -995,5 +1014,41 @@ mod tests {
             b"\x1b[6n\x1b[c\x1b]11;?\x07\x1b]52;c;aGk=\x07\x1b]0;title\x07\x07\x1b[?2048h\x1b[18t";
         replica.hear(host.write(asks).unwrap());
         assert_eq!(host.settle(&mut replica), [ToShell::Ack(host.number)]);
+    }
+
+    #[test]
+    fn colors_that_cannot_be_read_are_changed_but_not_shapes() {
+        let (mut host, mut replica) = both();
+        let dark = "\x1b[38;2;30;30;60m";
+        let written = format!("{dark}a█─\x1b[7mb\x1b[0m\x1b[107m \x1b[30;40mc");
+        replica.hear(host.write(written.as_bytes()).unwrap());
+        replica.go_on(Instant::now());
+        let colors = |replica: &Replica| -> Vec<_> {
+            let cells = replica.frame().cells.iter();
+            cells.map(|cell| cell.foreground).collect()
+        };
+        let own = 0xff1e_1e3c;
+        let first = colors(&replica);
+        assert_ne!(first[0], own);
+        assert_eq!(first[1..3], [own, own]);
+        assert_ne!(first[3], own, "it is on that color");
+        assert_eq!(
+            first[5], 0xffa0_a0a0,
+            "text in the color of its background is hidden"
+        );
+
+        // More, once the user wants more.
+        replica.set_strong_contrast(true);
+        assert_eq!(replica.go_on(Instant::now()), Next::Draw);
+        assert!(colors(&replica)[0] > first[0]);
+        replica.set_strong_contrast(true);
+        assert_eq!(replica.go_on(Instant::now()), Next::Same);
+
+        // What is under the cursor can be read, whatever color that has.
+        replica.hear(host.write(b"\x1b]12;#202020\x07").unwrap());
+        replica.go_on(Instant::now());
+        let frame = replica.frame();
+        assert_eq!(frame.cursor.unwrap().color, Some(Rgb([0x20; 3])));
+        assert!(frame.cursor_text & 0xff > 0x70, "{:x}", frame.cursor_text);
     }
 }

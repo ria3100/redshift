@@ -65,6 +65,8 @@ typedef struct {
     uint8_t cursor_shape;
     bool is_all_new;
     uint32_t cursor_color;
+    /// Of what is under a block.
+    uint32_t cursor_text;
     /// If a program chose one for all.
     uint32_t background;
 } RedshiftShellFrame;
@@ -76,6 +78,8 @@ typedef struct {
     uint32_t cell_width;
     uint32_t cell_height;
     bool is_dark;
+    /// The user wants more contrast than usual.
+    bool is_strong;
     /// Text, background, and the 16 that have names; each red, green and blue.
     uint8_t colors[18][3];
 } RedshiftShellFit;
