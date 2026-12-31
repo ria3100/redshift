@@ -50,6 +50,7 @@ pub(crate) fn start() {
 }
 
 pub(crate) fn post(notification: Notification) {
+    WANTED.with_borrow_mut(|wanted| wanted.insert(notification.id.clone()));
     let Some(center) = center() else {
         if crate::debug::reads_actions() {
             let Notification {
@@ -62,7 +63,6 @@ pub(crate) fn post(notification: Notification) {
         }
         return;
     };
-    WANTED.with_borrow_mut(|wanted| wanted.insert(notification.id.clone()));
     let content = std::cell::Cell::new(Some(notification));
     let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
         if granted.as_bool()
@@ -99,14 +99,22 @@ fn show(notification: &Notification) {
     center.addNotificationRequest_withCompletionHandler(&request, None);
 }
 
+pub(crate) fn withdraw_others(standing: &[String]) {
+    let mut old = WANTED.with_borrow(Clone::clone);
+    old.retain(|id| !standing.contains(id));
+    if !old.is_empty() {
+        withdraw(&old.into_iter().collect::<Vec<_>>());
+    }
+}
+
 pub(crate) fn withdraw(old: &[String]) {
+    WANTED.with_borrow_mut(|wanted| wanted.retain(|id| !old.contains(id)));
     let Some(center) = center() else {
         if crate::debug::reads_actions() {
             eprintln!("redshift: notifications withdrawn: {}", old.len());
         }
         return;
     };
-    WANTED.with_borrow_mut(|wanted| wanted.retain(|id| !old.contains(id)));
     let ids: Vec<_> = old.iter().map(|id| NSString::from_str(id)).collect();
     let ids = NSArray::from_retained_slice(&ids);
     center.removePendingNotificationRequestsWithIdentifiers(&ids);

@@ -973,6 +973,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::ShowSettings => show_settings(),
         ToScreen::Notify(notification) => crate::notify::post(notification),
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),
+        ToScreen::Standing(ids) => crate::notify::withdraw_others(&ids),
         ToScreen::CallUser => front::call_user(),
         ToScreen::Menus(menus) => {
             if let Some(mtm) = MainThreadMarker::new() {

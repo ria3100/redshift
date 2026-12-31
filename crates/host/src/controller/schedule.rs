@@ -157,7 +157,10 @@ impl Scheduling {
         if kept.restore(|session| workspace.session(session)?.limit) {
             report_error("save the schedules", store.save_schedules(&kept));
         }
+        // An app that was there before the host may still show them.
+        let told = kept.all.iter().filter(|it| it.told || it.gave_up());
         Self {
+            notified: told.map(|it| notification_of(&it.id)).collect(),
             kept,
             is_lost,
             ..Self::default()
@@ -742,6 +745,19 @@ impl State {
             schedule.told = true;
             let _ = self.save_schedules();
         }
+    }
+
+    /// Nobody may have been told that something keeps it from running.
+    pub(super) fn note_untold(&mut self, id: &str) {
+        if let Some(schedule) = self.scheduling.kept.get_mut(id) {
+            schedule.told = false;
+            let _ = self.save_schedules();
+        }
+    }
+
+    /// The IDs of notifications about schedules that macOS may still show.
+    pub(super) fn told_schedules(&self) -> impl Iterator<Item = &String> {
+        self.scheduling.notified.iter()
     }
 
     /// Removes schedules that the user deleted, or whose bot or project they did.
@@ -1451,6 +1467,7 @@ mod tests {
         app.block();
         connect(AT);
         assert_eq!(told(AT), blocked());
+        on(|state| state.has_notices(AT, u64::MAX));
         part_screen(AT);
         restart();
         app.block();

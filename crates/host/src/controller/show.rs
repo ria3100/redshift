@@ -73,6 +73,7 @@ pub fn open_screen(at: ScreenId, language: &str) {
         screen.language = i18n::supported(language).unwrap_or(i18n::SOURCE_LANGUAGE);
         screen.feed.is_open = true;
         screen.go_on();
+        state.send_standing(at);
         state.send_all(at);
         state.return_text(at);
     });
@@ -118,6 +119,7 @@ pub fn leave_screen(at: ScreenId, messages: Vec<Insertion>, comments: Vec<Writte
 /// The screen shows the update `number`, and all before it.
 pub fn shown(at: ScreenId, number: u64) {
     with(|state| {
+        state.has_notices(at, number);
         let Some(screen) = state.screens.get_mut(at) else {
             return;
         };
@@ -166,6 +168,12 @@ impl Feed {
 
     pub(super) fn is_open(&self) -> bool {
         self.is_open
+    }
+
+    /// The number of the last update that may come before what is sent now, which may be held until
+    /// after the next one.
+    pub(super) fn last_before(&self) -> u64 {
+        self.last + u64::from(self.is_behind)
     }
 
     fn is_waiting(&self) -> bool {
@@ -256,6 +264,7 @@ impl State {
                 }),
             );
         }
+        self.take_back_notices(at);
     }
 
     fn close_screen(&mut self, at: ScreenId) {

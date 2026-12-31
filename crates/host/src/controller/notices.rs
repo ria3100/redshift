@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What the user is told while they do not look: notifications about sessions and schedules. One goes
-//! to every screen that is there. If there is none it waits, and the first screen that comes gets
-//! what still holds by then.
+//! to every screen that is there. If there is none, or the connection ends before a screen is known
+//! to have it, it waits, and the first screen that comes gets what still holds by then.
 
 use redshift_core::attention::Alert;
 use redshift_core::schedule::Schedule;
@@ -58,10 +58,20 @@ impl Notice {
     }
 }
 
+/// What was sent and no screen is known to have yet.
+struct Sending {
+    /// More than one if they went as one.
+    notices: Vec<Notice>,
+    /// To which screens, each with the last update that may have come before it there. A screen that
+    /// shows a later one has the notice too, as all of that stays in order.
+    to: Vec<(ScreenId, u64)>,
+}
+
 #[derive(Default)]
 pub(super) struct Notices {
     /// What no screen was there for, the last one last.
     untold: Vec<Notice>,
+    sending: Vec<Sending>,
     /// What the user was told of in one notification, which macOS may still show.
     several: Option<Vec<Notice>>,
 }
@@ -73,15 +83,23 @@ pub(super) fn is_several(id: &str) -> bool {
 
 impl State {
     pub(super) fn give_notice(&mut self, notice: Notice) {
-        let there = self.screens.iter().filter(|screen| screen.feed.is_open());
-        let there: Vec<ScreenId> = there.map(|screen| screen.id).collect();
+        let there = self.open_screens();
         if there.is_empty() {
-            let untold = &mut self.notices.untold;
-            untold.retain(|other| *other != notice);
-            untold.push(notice);
+            self.keep_untold(notice);
         } else {
             self.send_notice(&there, &notice);
         }
+    }
+
+    fn open_screens(&self) -> Vec<ScreenId> {
+        let there = self.screens.iter().filter(|screen| screen.feed.is_open());
+        there.map(|screen| screen.id).collect()
+    }
+
+    fn keep_untold(&mut self, notice: Notice) {
+        let untold = &mut self.notices.untold;
+        untold.retain(|other| *other != notice);
+        untold.push(notice);
     }
 
     /// Tells what no screen was there for on one that came, once it is known what the user sees
@@ -130,6 +148,7 @@ impl State {
                 self.send_to(*at, ToScreen::Notify(notification));
             }
         }
+        self.note_sending(to, vec![notice.clone()]);
         match notice {
             Notice::Session(id, _) => {
                 self.notified.insert(id.clone());
@@ -181,7 +200,67 @@ impl State {
                 self.note_told(id, notice);
             }
         }
+        self.note_sending(&[at], notices.clone());
         self.notices.several = Some(notices);
+    }
+
+    fn note_sending(&mut self, to: &[ScreenId], notices: Vec<Notice>) {
+        let screens = to.iter().filter_map(|at| self.screens.get(*at));
+        let to = screens.map(|screen| (screen.id, screen.feed.last_before()));
+        let to = to.collect();
+        let sending = &mut self.notices.sending;
+        sending.retain(|other| other.notices != notices);
+        sending.push(Sending { notices, to });
+    }
+
+    /// The screen shows the update `number`, so it has all that was sent before that.
+    pub(super) fn has_notices(&mut self, at: ScreenId, number: u64) {
+        let has = |(to, before): &(ScreenId, u64)| *to == at && number > *before;
+        let sending = &mut self.notices.sending;
+        sending.retain(|sent| !sent.to.iter().any(has));
+    }
+
+    /// The connection of the screen ended. What nobody may have waits again. If the screen did have
+    /// it, and could not say so any more, the user is told twice.
+    pub(super) fn take_back_notices(&mut self, at: ScreenId) {
+        let mut back = Vec::new();
+        let mut went_as_one = false;
+        self.notices.sending.retain_mut(|sent| {
+            sent.to.retain(|(to, _)| *to != at);
+            if sent.to.is_empty() {
+                went_as_one |= sent.notices.len() > 1;
+                back.append(&mut sent.notices);
+            }
+            !sent.to.is_empty()
+        });
+        if back.is_empty() {
+            return;
+        }
+        if went_as_one {
+            self.notices.several = None;
+        }
+        for notice in back {
+            if let Notice::Blocked(id) = &notice {
+                self.note_untold(id);
+            }
+            self.keep_untold(notice);
+        }
+        if let Some(other) = self.open_screens().first() {
+            self.tell_what_was_missed(*other);
+        }
+    }
+
+    /// Has a screen that comes take back the notifications that it still shows and that are over. It
+    /// may not have been there to hear of that, or to hear of it from the host before this one.
+    pub(super) fn send_standing(&mut self, at: ScreenId) {
+        let wanted = self
+            .workspace
+            .attention(|session| activity_of(&self.lives, session));
+        self.notified = wanted.iter().map(|session| session.id.clone()).collect();
+        let mut standing: Vec<String> = self.notified.iter().cloned().collect();
+        standing.extend(self.told_schedules().cloned());
+        standing.extend(self.notices.several.iter().map(|_| SEVERAL.to_owned()));
+        self.send_to(at, ToScreen::Standing(standing));
     }
 
     /// Takes it back once nothing that it stands for holds any more.
@@ -195,8 +274,14 @@ impl State {
 
     /// The user looks at the schedules.
     pub(super) fn saw_schedules(&mut self) {
+        let is_of_session = |notice: &Notice| matches!(notice, Notice::Session(..));
+        self.notices.untold.retain(is_of_session);
+        self.notices.sending.retain_mut(|sent| {
+            sent.notices.retain(is_of_session);
+            !sent.notices.is_empty()
+        });
         if let Some(several) = &mut self.notices.several {
-            several.retain(|notice| matches!(notice, Notice::Session(..)));
+            several.retain(is_of_session);
         }
         self.withdraw_several();
     }
@@ -232,7 +317,7 @@ mod tests {
 
     use super::super::attention::seen;
     use super::super::testing::{shows, take, with_sessions};
-    use super::super::{STATE, add_screen, open_notified, open_screen, part_screen, with};
+    use super::super::{STATE, add_screen, open_notified, open_screen, part_screen, shown, with};
     use super::*;
     use crate::message::Sight;
 
@@ -480,7 +565,8 @@ mod tests {
             }
             state.refresh();
         });
-        assert_eq!(withdrawn(), [""; 0], "the schedule is still off");
+        let is_several = |id: &String| id == SEVERAL;
+        assert!(!withdrawn().iter().any(is_several), "one is still off");
         on(|state| state.show_schedules(AT, None));
         assert_eq!(withdrawn(), [SEVERAL]);
     }
@@ -507,5 +593,155 @@ mod tests {
             happens(id, Alert::Done);
         }
         assert_eq!(told(AT).len(), 6);
+    }
+
+    /// The user is told, and the screen shows what came after.
+    fn ends_after(shows_later: bool) -> Vec<(String, String)> {
+        let _app = App::new();
+        connect(AT, false);
+        happens("b", Alert::Done);
+        assert_eq!(told(AT), [of("b", Alert::Done)]);
+        on(State::refresh);
+        if shows_later {
+            show_all(AT);
+        }
+        part_screen(AT);
+        connect(AT, false);
+        told(AT)
+    }
+
+    /// The app says that it shows all that it was sent.
+    fn show_all(at: ScreenId) {
+        let sent = on(|state| take(state, at)).into_iter();
+        let mut numbers = sent.filter_map(|what| match what {
+            ToScreen::Show { number, .. } => Some(number),
+            _ => None,
+        });
+        shown(at, numbers.next_back().expect("an update"));
+    }
+
+    #[test]
+    fn a_notice_is_told_twice_only_if_the_screen_could_not_say_that_it_has_it() {
+        assert_eq!(ends_after(true), [], "it showed what came after");
+        assert_eq!(
+            ends_after(false),
+            [of("b", Alert::Done)],
+            "it may have it, and is told a second time"
+        );
+    }
+
+    #[test]
+    fn a_notice_that_waited_behind_an_update_is_not_lost_with_it() {
+        let _app = App::new();
+        connect(AT, false);
+        for title in ["one", "two"] {
+            on(|state| {
+                state.workspace.session_mut("c").unwrap().title = title.into();
+                state.refresh();
+            });
+        }
+        happens("b", Alert::Done);
+        assert_eq!(told(AT), [], "it goes after the next update");
+        part_screen(AT);
+        connect(AT, false);
+        assert_eq!(told(AT), [of("b", Alert::Done)]);
+    }
+
+    #[test]
+    fn an_update_from_before_a_held_notice_says_nothing_about_it() {
+        let _app = App::new();
+        connect(AT, false);
+        for title in ["one", "two"] {
+            on(|state| {
+                state.workspace.session_mut("c").unwrap().title = title.into();
+                state.refresh();
+            });
+        }
+        happens("b", Alert::Done);
+        show_all(AT);
+        let sent = on(|state| take(state, AT));
+        let number = |what: &ToScreen| match what {
+            ToScreen::Show { number, .. } => Some(*number),
+            _ => None,
+        };
+        let before = sent.iter().find_map(number).expect("the next update");
+        let is_notice = |what: &ToScreen| matches!(what, ToScreen::Notify(_));
+        let at = |is: &dyn Fn(&ToScreen) -> bool| sent.iter().position(is).unwrap();
+        assert!(at(&|what| number(what).is_some()) < at(&is_notice));
+        shown(AT, before);
+        part_screen(AT);
+        connect(AT, false);
+        assert_eq!(told(AT), [of("b", Alert::Done)]);
+    }
+
+    #[test]
+    fn what_comes_back_is_told_only_if_it_holds_and_no_other_screen_has_it() {
+        let _app = App::new();
+        connect(AT, false);
+        happens("b", Alert::Done);
+        assert_eq!(told(AT).len(), 1);
+        part_screen(AT);
+        on(|state| state.workspace.session_mut("b").unwrap().settle());
+        connect(AT, false);
+        assert_eq!(told(AT), [], "it was seen meanwhile");
+
+        let far = add_screen().unwrap();
+        connect(far, false);
+        happens("c", Alert::Done);
+        assert_eq!(told(AT), told(far));
+        part_screen(AT);
+        connect(AT, false);
+        assert_eq!(told(AT), [], "the other was told");
+        part_screen(far);
+        assert_eq!(told(AT), [of("c", Alert::Done)], "that one ended too");
+    }
+
+    #[test]
+    fn several_that_went_as_one_come_back_as_what_holds() {
+        let _app = App::new();
+        for id in ["a", "b", "c"] {
+            happens(id, Alert::Done);
+        }
+        block_schedule();
+        connect(AT, false);
+        assert_eq!(told(AT).len(), 1);
+        part_screen(AT);
+        on(|state| state.workspace.session_mut("a").unwrap().settle());
+        connect(AT, false);
+        assert_eq!(told(AT).len(), 3);
+    }
+
+    #[test]
+    fn a_screen_that_comes_takes_back_what_is_over() {
+        let _app = App::new();
+        connect(AT, false);
+        for id in ["a", "b", "c"] {
+            happens(id, Alert::Done);
+        }
+        block_schedule();
+        assert_eq!(told(AT).len(), 4);
+        part_screen(AT);
+        on(|state| {
+            state.workspace.session_mut("a").unwrap().settle();
+            state.workspace.sessions.retain(|session| session.id != "b");
+            state.refresh();
+        });
+        open_screen(AT, "en");
+        let mut standing = on(|state| take(state, AT))
+            .into_iter()
+            .find_map(|what| match what {
+                ToScreen::Standing(ids) => Some(ids),
+                _ => None,
+            })
+            .expect("what stands");
+        standing.sort();
+        let schedule = on(|state| state.scheduling.kept.all[0].id.clone());
+        assert_eq!(standing, ["c".into(), schedule::notification_of(&schedule)]);
+        on(|state| state.workspace.session_mut("c").unwrap().settle());
+        on(|state| {
+            shows(state, AT);
+            state.refresh();
+        });
+        assert_eq!(withdrawn(), ["c"], "as before");
     }
 }

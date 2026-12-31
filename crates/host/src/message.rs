@@ -159,6 +159,8 @@ pub enum ToScreen<S = Snapshot> {
     Notify(Notification),
     /// Takes back the notifications with these IDs.
     Withdraw(Vec<String>),
+    /// Takes back all notifications but those with these IDs, which may not show.
+    Standing(Vec<String>),
     /// Draws attention if another app is in front.
     CallUser,
     Menus(Box<Menus>),
@@ -658,7 +660,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "d488b1be1dfe2c8f19b416256de58c80aeeb855199fa8f6a879d0d3df8eba093",
+        "72d9322aa125ac9c1f8549a04820858b42d7db8f65f683cfccd749b6e171e4d7",
     );
 
     /// The declarations in this file, without comments and layout.
