@@ -192,6 +192,15 @@ pub(crate) fn is_github(address: &str) -> bool {
     ["github.com", "ssh.github.com"].contains(&host) || host.ends_with(".ghe.com")
 }
 
+/// Who owns the repository at `address`, as in `git@github.com:owner/name.git`.
+pub(crate) fn owner(address: &str) -> Option<&str> {
+    let (before, _) = address.trim_end_matches('/').rsplit_once('/')?;
+    before
+        .rsplit(['/', ':'])
+        .next()
+        .filter(|owner| !owner.is_empty())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt as _;
@@ -293,6 +302,21 @@ pub(crate) mod tests {
             "",
         ] {
             assert!(!is_github(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn the_owner_is_told_by_the_address() {
+        for address in [
+            "https://github.com/alice/shop.git",
+            "https://github.com/alice/shop/",
+            "git@github.com:alice/shop.git",
+            "ssh://git@ssh.github.com:443/alice/shop.git",
+        ] {
+            assert_eq!(owner(address), Some("alice"), "{address}");
+        }
+        for address in ["", "shop", "/shop", "origin"] {
+            assert_eq!(owner(address), None, "{address}");
         }
     }
 }

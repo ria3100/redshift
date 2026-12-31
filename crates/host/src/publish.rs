@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::checks::{self, Check, Outcome};
 use crate::contract::Step;
-use crate::github::{Output, Trouble, gh, is_github};
+use crate::github::{Output, Trouble, gh, is_github, owner};
 use crate::macos::on_main;
 
 const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,\
@@ -248,51 +248,66 @@ pub(crate) enum Reading {
 /// Asks Git, then GitHub; `report` runs on the main thread for each.
 pub(crate) fn read(
     folder: PathBuf,
-    mut known: Known,
+    known: Known,
     report: impl Fn(Reading) + Send + Clone + 'static,
 ) {
     std::thread::spawn(move || {
-        let look = |known: &Known| {
-            crate::work::repository(&folder)
-                .and_then(|repository| repository.publication(known).ok())
-        };
         let tell = |reading| {
             let report = report.clone();
             on_main(move || report(reading));
         };
-        let local = look(&known);
-        tell(Reading::Local(local.clone()));
-        let asked =
-            local.filter(|local| local.destination != Destination::Nowhere && !local.is_main);
-        let last = match asked {
-            Some(local) => {
-                let pull = pull(gh(
-                    &folder,
-                    &["pr", "view", "--json", PULL_FIELDS],
-                    u64::MAX,
-                ));
-                if let Ok(Some(pull)) = &pull {
-                    // It tells where the branch began and what is on GitHub.
-                    let found = pull_branch(&local.branch, pull);
-                    if found != known.pull {
-                        known.pull = found;
-                        tell(Reading::Local(look(&known)));
-                    }
-                }
-                match pull {
-                    Ok(pull) => Reading::Pull(pull),
-                    Err(trouble) => Reading::NoAnswer {
-                        trouble,
-                        is_on_github: crate::work::repository(&folder)
-                            .and_then(|repository| repository.addresses().ok())
-                            .is_some_and(|all| all.iter().any(|address| is_github(address))),
-                    },
-                }
-            }
-            None => Reading::NoPull,
-        };
-        on_main(move || report(last));
+        ask(&folder, known, &|args| gh(&folder, args, u64::MAX), &tell);
     });
+}
+
+fn ask(
+    folder: &Path,
+    mut known: Known,
+    gh: &dyn Fn(&[&str]) -> Result<Output, Trouble>,
+    tell: &dyn Fn(Reading),
+) {
+    let look = |known: &Known| {
+        crate::work::repository(folder).and_then(|repository| repository.publication(known).ok())
+    };
+    let local = look(&known);
+    tell(Reading::Local(local.clone()));
+    let asked = local.filter(|local| local.destination != Destination::Nowhere && !local.is_main);
+    let Some(local) = asked else {
+        return tell(Reading::NoPull);
+    };
+    let head = head_elsewhere(&local);
+    let mut args = vec!["pr", "view"];
+    args.extend(head.as_deref());
+    args.extend(["--json", PULL_FIELDS]);
+    let pull = pull(gh(&args));
+    if let Ok(Some(pull)) = &pull {
+        // It tells where the branch began and what is on GitHub.
+        let found = pull_branch(&local.branch, pull);
+        if found != known.pull {
+            known.pull = found;
+            tell(Reading::Local(look(&known)));
+        }
+    }
+    tell(match pull {
+        Ok(pull) => Reading::Pull(pull),
+        Err(trouble) => Reading::NoAnswer {
+            trouble,
+            is_on_github: crate::work::repository(folder)
+                .and_then(|repository| repository.addresses().ok())
+                .is_some_and(|all| all.iter().any(|address| is_github(address))),
+        },
+    });
+}
+
+/// The branch that is pushed to, as `owner:name`, if it is one of a fork that has another name
+/// here. `gh` looks for the name here by itself, and so finds no pull request.
+fn head_elsewhere(local: &Publication) -> Option<String> {
+    match &local.destination {
+        Destination::To { remote, branch } if *branch != local.branch => {
+            Some(format!("{}:{branch}", owner(remote)?))
+        }
+        _ => None,
+    }
 }
 
 /// Pushes `branch` to `name` at `remote`; `report` runs on the main thread.
@@ -354,8 +369,14 @@ fn parse(value: &Value) -> Option<Pull> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::cell::RefCell;
+    use std::process::Command;
+
+    use redshift_core::id::new_id;
+
     use super::*;
     use crate::github::tests::output;
+    use crate::process::find_program;
 
     /// Pull request 12 with conflicts and these checks.
     pub(crate) fn pull(checks: &str) -> Pull {
@@ -600,5 +621,140 @@ pub(crate) mod tests {
         publish.heard(folder, Reading::Local(Some(local)));
         publish.heard(folder, Reading::NoPull);
         assert!(!publish.can_create_pull() && !publish.can_push());
+    }
+
+    /// A project whose settings can be made those that `gh pr checkout` leaves.
+    struct Project(PathBuf);
+
+    impl Project {
+        fn new() -> Self {
+            let folder = std::env::temp_dir().join(format!("redshift-pull-{}", new_id()));
+            std::fs::create_dir(&folder).unwrap();
+            let project = Self(folder);
+            project.git(&["init", "-q", "-b", "main"]);
+            project.git(&["config", "user.name", "Test"]);
+            project.git(&["config", "user.email", "test@example.com"]);
+            project.git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+            project.git(&["remote", "add", "origin", "https://github.com/o/r.git"]);
+            project
+        }
+
+        fn git(&self, args: &[&str]) {
+            let git = find_program("git", &[]).unwrap();
+            let mut command = Command::new(git);
+            command.args(args).current_dir(&self.0);
+            assert!(command.status().unwrap().success(), "{args:?}");
+        }
+
+        /// Checks out `branch`, which follows `merge` of `remote`.
+        fn check_out(&self, branch: &str, remote: &str, merge: &str) {
+            self.git(&["switch", "-q", "-c", branch]);
+            for (name, value) in [("remote", remote), ("pushRemote", remote), ("merge", merge)] {
+                self.git(&["config", &format!("branch.{branch}.{name}"), value]);
+            }
+        }
+
+        /// What `gh` is asked about, and what comes of its answer.
+        fn read(&self, answer: &dyn Fn(Option<&str>) -> Output) -> (Option<String>, Publish) {
+            let asked = RefCell::new(None);
+            let publish = RefCell::new(Publish::default());
+            publish.borrow_mut().begin(&self.0);
+            let gh = |args: &[&str]| {
+                let about = match args {
+                    ["pr", "view", "--json", _] => None,
+                    ["pr", "view", about, "--json", _] => Some(*about),
+                    _ => panic!("{args:?}"),
+                };
+                *asked.borrow_mut() = about.map(str::to_owned);
+                Ok(answer(about))
+            };
+            super::ask(&self.0, Known::default(), &gh, &|reading| {
+                publish.borrow_mut().heard(&self.0, reading);
+            });
+            (asked.into_inner(), publish.into_inner())
+        }
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What `gh` says of pull request `number`, made from `head`.
+    fn said(number: u32, head: &str, state: &str) -> Output {
+        let json = format!(
+            r#"{{"number":{number},"title":"Add zip","url":"https://github.com/o/r/pull/{number}","state":"{state}","isDraft":false,"mergeable":"MERGEABLE","baseRefName":"main","headRefName":"{head}","headRefOid":"abc","statusCheckRollup":[]}}"#
+        );
+        output(0, &json, "")
+    }
+
+    const FORK: &str = "git@github.com:alice/r.git";
+
+    #[test]
+    fn a_pull_request_from_the_main_branch_of_a_fork_is_found() {
+        let project = Project::new();
+        project.check_out("alice/main", FORK, "refs/heads/main");
+        for (state, is_open) in [("OPEN", true), ("MERGED", false), ("CLOSED", false)] {
+            let (asked, publish) = project.read(&|about| match about {
+                Some("alice:main") => said(7, "main", state),
+                // As `gh` does with the name here.
+                _ => output(
+                    1,
+                    "",
+                    "no pull requests found for branch \"alice:alice/main\"",
+                ),
+            });
+            assert_eq!(asked.as_deref(), Some("alice:main"));
+            assert_eq!(publish.pull.as_ref().unwrap().number, 7, "{state}");
+            // The watch and a push are about the same branch as the pull request.
+            let watch = publish.watch();
+            assert_eq!(watch.is_some(), is_open, "{state}");
+            if let Some(watch) = watch {
+                assert_eq!((watch.pull, &*watch.branch), (7, "alice/main"));
+                assert_eq!(watch.remote_branch, "main");
+            }
+            let pushes_to = Destination::To {
+                remote: FORK.to_owned(),
+                branch: "main".to_owned(),
+            };
+            assert_eq!(publish.local.unwrap().destination, pushes_to);
+        }
+    }
+
+    #[test]
+    fn pull_requests_of_forks_with_one_branch_name_are_told_apart() {
+        let project = Project::new();
+        project.check_out("patch-1", FORK, "refs/heads/patch-1");
+        project.check_out(
+            "second",
+            "https://github.com/bob/r.git",
+            "refs/heads/patch-1",
+        );
+        let answer = |about: Option<&str>| match about {
+            None => said(7, "patch-1", "OPEN"),
+            Some("bob:patch-1") => said(8, "patch-1", "OPEN"),
+            Some(other) => panic!("{other}"),
+        };
+        let number = |publish: Publish| publish.pull.unwrap().number;
+        assert_eq!(number(project.read(&answer).1), 8);
+        project.git(&["switch", "-q", "patch-1"]);
+        assert_eq!(number(project.read(&answer).1), 7, "gh reads the settings");
+    }
+
+    #[test]
+    fn gh_finds_other_pull_requests_by_itself() {
+        let project = Project::new();
+        let none = |_: Option<&str>| output(1, "", "no pull requests found");
+        // Its branch cannot be pushed to, so the settings name the pull request.
+        project.check_out("alice/main", "origin", "refs/pull/7/head");
+        let (asked, publish) = project.read(&|_| said(7, "main", "OPEN"));
+        assert_eq!((asked, publish.pull.unwrap().number), (None, 7));
+        // Begun from a branch that may have a pull request, which is not this one's.
+        project.check_out("mine", "origin", "refs/heads/work");
+        assert_eq!(project.read(&none).0, None);
+        project.git(&["switch", "-q", "-c", "new"]);
+        let (asked, publish) = project.read(&none);
+        assert!(asked.is_none() && publish.pull.is_none());
     }
 }
