@@ -95,6 +95,8 @@ A host of another build or version is not asked. Its agents are counted from the
 
 Agents run as the same user, and could otherwise approve what they ask for. So the host asks the system about the process at the other end (`socket::admit`): it has to be of the same user, run code that is signed as the host itself is (`macos/code.rs`), and not be from below the host, by its parents or, if those ended, by its session. The app asks the same about the host, but for the last. What the process was started with tells whether it is a window or a command (`socket::Role`); a command can only ask for a report or to stop.
 
+Agents run each command in a session of its own, so one that is let go of there (`(redshift host stop &)`) has neither parents nor a session that tell. For this the host has a hash of its data in `REDSHIFT_HOST`, which all that it starts inherits, and a command with that value is refused; the system tells the environment along with the arguments. Another host's value is no reason, so that a build of Redshift can be tried from a session of Redshift. A window is not asked for it: `open` passes the environment on, and an app that an agent opened for the user has to work. The mark is no protection against an agent that takes it away on purpose, but that one could also end the host with `kill`.
+
 The other end of a socket can change hands: it can be passed on to a child, and a process can run another program after it connected. The system names whoever used that end last (`LOCAL_PEERTOKEN`), as that process is when it is asked. So:
 
 - The process is told by its audit token, which changes with each program that it runs, and the token has to be the same after each envelope that comes. Else the connection ends. What a screen sent right before it ended may be dropped by that.
@@ -107,11 +109,14 @@ The other end of a socket can change hands: it can be passed on to a child, and 
 | Another program, such as a script | refused |
 | Redshift with a changed program or another signature | refused |
 | Redshift started by an agent, also if its parents have ended | refused |
+| `redshift host …` started by an agent or a command in a session of its own (`setsid`) | refused, as it has the mark |
+| The same without the mark (`env -u REDSHIFT_HOST`) | let in |
+| `redshift host …` in a terminal app that an agent opened, which has the mark until it is quit | refused |
 | Redshift as a relay or a gate, which any program can feed | refused |
 | A program that connects and then runs Redshift, while its child uses the connection; also if the host is stopped meanwhile | refused, or let go of at the first envelope |
 | The same with a child that has what Redshift prints before its own code runs go to the connection, right after what the child says and while the host is stopped | not prevented. It was not done, but nothing rules it out |
 | Redshift with a library inserted (`DYLD_INSERT_LIBRARIES`) | the library is not loaded, as the bundle has the hardened runtime |
-| Redshift started by an agent in a session of its own (`setsid`), or by `open` | let in, as it cannot be told from what the user starts; it takes no commands, so all it can be is a window that the user sees |
+| The app started by an agent in a session of its own (`setsid`), or by `open` | let in; it takes no commands, so all it can be is a window that the user sees |
 | The program that `cargo build` makes, without the bundle | not protected: a library can be inserted |
 | A debug build | may be debugged and takes actions from its input, so it is not protected |
 

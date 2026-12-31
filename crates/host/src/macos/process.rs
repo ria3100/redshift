@@ -69,7 +69,8 @@ pub(crate) fn program(pid: i32) -> Option<PathBuf> {
 }
 
 /// Whether a process of the user was started with one of `arguments`. `None` if that is not known.
-/// They are looked for in all that it was given, as whoever starts it can give it empty ones.
+/// They are looked for in all that it was given, as whoever starts it can give it empty ones. That
+/// has its environment too, as `NAME=value`, but not for the programs of macOS.
 pub(crate) fn has_argument(pid: i32, arguments: &[&str]) -> Option<bool> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = 0_usize;

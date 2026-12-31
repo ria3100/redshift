@@ -35,11 +35,25 @@ const MOST_ABOVE: usize = 100;
 /// Characters of a hash that tells the folders of different data apart.
 const HASH_LENGTH: usize = 16;
 
+/// Of what a host starts: the hash of the host's data. Whatever that starts has it too, also in a
+/// session of its own.
+pub(crate) const MARK: &str = "REDSHIFT_HOST";
+
+fn hash(data: &Path) -> String {
+    let mut hash = sha256(data.as_os_str().as_encoded_bytes());
+    hash.truncate(HASH_LENGTH);
+    hash
+}
+
+/// The variable that the host of `data` has in its environment, and its value.
+pub(crate) fn mark(data: &Path) -> (&'static str, String) {
+    (MARK, hash(data))
+}
+
 /// Where the socket can be: with the data, or else in a temporary folder, as the path of a socket
 /// has room for about 100 bytes.
 fn places(data: &Path) -> [PathBuf; 2] {
-    let hash = sha256(data.as_os_str().as_encoded_bytes());
-    let folder = format!("redshift-host-{}", &hash[..HASH_LENGTH]);
+    let folder = format!("redshift-host-{}", hash(data));
     [data.to_owned(), std::env::temp_dir().join(folder)].map(|folder| folder.join(NAME))
 }
 
@@ -308,11 +322,21 @@ fn role(pid: i32) -> Option<Role> {
     Some(if is_far { Role::Far } else { Role::Window })
 }
 
-/// Who wants in, if they may.
-pub(crate) fn admit(stream: &UnixStream) -> Option<(Token, Role)> {
+/// Who wants in to the host of `data`, if they may.
+pub(crate) fn admit(stream: &UnixStream, data: &Path) -> Option<(Token, Role)> {
     let token = Token::of(stream)?;
     let role = role(token.pid())?;
-    (is_own(stream, token) && !is_from(token.pid(), std::process::id())).then_some((token, role))
+    // A window may have the mark: `open` passes it on when an agent opens the app for the user.
+    let is_marked = role == Role::Command && is_marked(token.pid(), data)?;
+    let is_below = is_marked || is_from(token.pid(), std::process::id());
+    (is_own(stream, token) && !is_below).then_some((token, role))
+}
+
+/// Whether the host of `data` started `pid`, or something above it, as far as its environment tells.
+/// `None` if that cannot be read.
+fn is_marked(pid: i32, data: &Path) -> Option<bool> {
+    let (name, value) = mark(data);
+    has_argument(pid, &[&format!("{name}={value}")])
 }
 
 /// Whether `pid` was started by what the process `host` started. If those between have ended, its
@@ -332,6 +356,7 @@ mod tests {
     use redshift_core::id::new_id;
 
     use super::*;
+    use crate::leftovers::is_program;
 
     /// Below `/tmp`, where a path can be short.
     fn folder(name: &str) -> PathBuf {
@@ -449,6 +474,49 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         let _ = std::fs::remove_dir_all(data.parent().unwrap());
+    }
+
+    /// Runs its arguments in a session of its own, whose parents have ended, and names the process.
+    const DETACHED: &str = "use POSIX; $| = 1; fork and exit; setsid; fork and exit; \
+        print \"$$\\n\"; exec @ARGV";
+
+    #[test]
+    #[ignore = "a process for the test below, which waits to be ended"]
+    fn waits() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_mark_stays_when_a_session_and_the_parents_do_not() {
+        let (own, other) = (Path::new("/a/data"), Path::new("/b/data"));
+        let (name, value) = mark(own);
+        // This program, as the system does not tell the environment of its own ones.
+        let program = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let started = Command::new("/usr/bin/perl")
+            .args(["-e", DETACHED])
+            .arg(&program)
+            .args(["--ignored", "--exact", "socket::tests::waits"])
+            .env(name, value)
+            .stdout(Stdio::piped())
+            .spawn();
+        let mut child = started.unwrap();
+        let mut line = String::new();
+        let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+        std::io::BufRead::read_line(&mut output, &mut line).unwrap();
+        child.wait().unwrap();
+        let pid: i32 = line.trim().parse().unwrap();
+        let start = Instant::now();
+        while !is_program(pid, &program) {
+            assert!(start.elapsed() < Duration::from_secs(10), "it runs");
+            std::thread::sleep(LOCK_POLL);
+        }
+        let found = (
+            is_from(pid, std::process::id()),
+            is_marked(pid, own),
+            is_marked(pid, other),
+        );
+        assert!(kill(pid, libc::SIGKILL));
+        assert_eq!(found, (false, Some(true), Some(false)));
     }
 
     #[test]

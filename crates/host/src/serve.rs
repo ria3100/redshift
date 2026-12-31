@@ -78,6 +78,7 @@ pub fn launch(arguments: impl IntoIterator<Item = OsString>) -> Result<Child> {
     command
         .arg(HOST_ARGUMENT)
         .args(arguments)
+        .env_remove(socket::MARK)
         .envs(profile::environment())
         .stdin(Stdio::null())
         .stdout(Stdio::null());
@@ -105,6 +106,9 @@ pub fn run() -> Result<()> {
     let Some(_lock) = Lock::take(&data)? else {
         return Ok(());
     };
+    let (mark, value) = socket::mark(&data);
+    // SAFETY: No other thread runs yet.
+    unsafe { std::env::set_var(mark, value) };
     let store = profile::store();
     let is_kept = std::env::args_os().any(|argument| argument == KEPT_ARGUMENT);
     if is_kept && rest::is_on(&store) {
@@ -145,13 +149,14 @@ pub fn running_agents() -> usize {
 fn listen(data: &Path) -> Result<()> {
     let (door, listener) = Door::open(data)?;
     DOOR.set(Some(door));
+    let data = data.to_owned();
     std::thread::Builder::new()
         .name("screens".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 match stream {
                     Ok(stream) => {
-                        if let Some((token, role)) = socket::admit(&stream) {
+                        if let Some((token, role)) = socket::admit(&stream, &data) {
                             soon(move || let_in(&stream, token, role));
                         } else {
                             eprintln!("redshift: refused a process that may not ask for anything");
