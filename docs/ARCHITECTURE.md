@@ -57,9 +57,15 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 ### The keeper
 
-`redshift --keep` (`keep.rs`) waits for `host.lock`, starts a host when it is free, and waits again. Nothing starts the keeper yet. The host leads a session of its own, so it and its agents go on when the keeper ends, and two keepers still make one host. After hosts that end within 10 s it waits longer each time, up to 60 s. It ends if its program is gone.
+`redshift --keep` (`keep.rs`) waits for `host.lock`, starts a host when it is free, and waits again. macOS is to start it at login (below). The host leads a session of its own, so it and its agents go on when the keeper ends, and two keepers still make one host. After hosts that end within 10 s it waits longer each time, up to 60 s. It ends if its program is gone.
 
 While `host.rest` counts, the keeper starts nothing and looks again every 3 s. A host that it started ends if the mark came meanwhile, where one that an app started removes it. `redshift host stop` makes the mark also if no host runs. It may be in another login than the keeper, so it names none; the keeper that waits by then puts in its own, and one that starts later removes it.
+
+macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). Nothing in the app does that yet; a debug test build can with `--registration on`, `off` and `status`.
+
+- If the app is replaced or moved, macOS cannot start the keeper any more, but still says that it is enabled, and registering it once more does nothing. So `host.keeper` in the data folder notes the hash of the signature and the place that it was registered for. A host that starts and has another of either takes the registration away and makes a new one, which ends the keeper but not the host. Without that file, macOS is not asked at all.
+- The note is taken back first and written last. So if something fails or ends in between, the next host does it again.
+- Only the usual data gets a keeper, or that of `REDSHIFT_DATA` with a test build, whose ID is its own.
 
 ### From a terminal
 

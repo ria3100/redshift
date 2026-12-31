@@ -91,11 +91,14 @@ if [[ -n "$outside" ]]; then
     exit 1
 fi
 
-# Only a debug build may take an app of this Mac for one of another (`socket::AS_FAR`).
-if [[ "$profile" == release ]] && grep -q -a -e '--as-far' "$binary"; then
-    echo "error: a release must not know --as-far" >&2
-    exit 1
-fi
+# Only a debug build may take an app of this Mac for one of another (`socket::AS_FAR`), or register its
+# keeper without the user's settings (`registration::ARGUMENT`).
+for argument in --as-far --registration; do
+    if [[ "$profile" == release ]] && grep -q -a -e "$argument" "$binary"; then
+        echo "error: a release must not know $argument" >&2
+        exit 1
+    fi
+done
 
 plist="$contents/Info.plist"
 cp "$root/crates/shell-macos/Info.plist" "$plist"
@@ -113,6 +116,14 @@ set_key CFBundleIconFile AppIcon
 set_key CFBundleIconName AppIcon
 plutil -replace NSHighResolutionCapable -bool true "$plist"
 plutil -lint -s "$plist"
+
+# Does nothing until the app registers it (`registration.rs`).
+agents="$contents/Library/LaunchAgents"
+rm -rf "$agents"
+mkdir -p "$agents"
+cp "$root/crates/shell-macos/Keeper.plist" "$agents/$BUNDLE_ID.keeper.plist"
+plutil -replace Label -string "$BUNDLE_ID.keeper" "$agents/$BUNDLE_ID.keeper.plist"
+plutil -lint -s "$agents/$BUNDLE_ID.keeper.plist"
 
 # One .lproj per UI language, so macOS knows the app's localizations (the UI language follows them).
 rm -rf "$contents/Resources"/*.lproj

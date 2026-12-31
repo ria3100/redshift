@@ -17,7 +17,7 @@ use crate::agent::{AgentId, Offers};
 use crate::detail::Detail;
 use crate::errand::{Given, Record, Talk};
 use crate::id::is_valid_id;
-use crate::launched::{Launched, LaunchedGroup, Login};
+use crate::launched::{Keeper, Launched, LaunchedGroup, Login};
 use crate::rewind::Rewind;
 use crate::schedule::Schedules;
 use crate::settings::Settings;
@@ -36,6 +36,7 @@ const SETTINGS_FILE: &str = "settings.json";
 const OFFERS_FILE: &str = "offers.json";
 const SCHEDULES_FILE: &str = "schedules.json";
 const REST_FILE: &str = "host.rest";
+const KEEPER_FILE: &str = "host.keeper";
 const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
@@ -83,6 +84,14 @@ pub struct Store {
     root: PathBuf,
 }
 
+/// Also if it is gone already.
+fn remove(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -126,10 +135,20 @@ impl Store {
     }
 
     pub fn remove_rest(&self) -> io::Result<()> {
-        match std::fs::remove_file(self.root.join(REST_FILE)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        remove(&self.root.join(REST_FILE))
+    }
+
+    /// `None` if the user does not want one.
+    pub fn load_keeper(&self) -> io::Result<Option<Keeper>> {
+        read(&self.root.join(KEEPER_FILE))
+    }
+
+    pub fn save_keeper(&self, keeper: &Keeper) -> io::Result<()> {
+        write(&self.root.join(KEEPER_FILE), keeper)
+    }
+
+    pub fn remove_keeper(&self) -> io::Result<()> {
+        remove(&self.root.join(KEEPER_FILE))
     }
 
     pub fn load_settings(&self) -> io::Result<Option<Settings>> {

@@ -21,7 +21,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 use redshift_host::{
-    COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, command, gate, keep, relay, serve,
+    COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, command, gate, keep, registration, relay, serve,
 };
 
 fn main() {
@@ -46,6 +46,11 @@ fn main() {
             std::process::exit(1);
         }
         return;
+    }
+    if let (Some(first), Some(argument)) = (&first, registration::ARGUMENT)
+        && first == argument
+    {
+        std::process::exit(registration::run(arguments.next().as_deref()));
     }
     if first
         .as_ref()

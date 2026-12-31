@@ -43,6 +43,7 @@ pub mod link;
 pub mod macos;
 pub mod message;
 pub mod profile;
+pub mod registration;
 pub mod relay;
 pub mod serve;
 pub mod socket;

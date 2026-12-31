@@ -29,7 +29,7 @@ use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
-use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, rest};
+use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -115,6 +115,7 @@ pub fn run() -> Result<()> {
     own_program()?;
     controller::load(carry_out);
     listen(&data)?;
+    registration::renew_soon();
     await_screen();
     run_main_loop()
 }

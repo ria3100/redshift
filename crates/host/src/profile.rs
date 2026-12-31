@@ -21,7 +21,7 @@ const WORKTREES_ROOT: &str = ".redshift/worktrees";
 const BOTS_ROOT: &str = ".redshift/bots";
 
 /// Ends the bundle ID of a test build.
-const TEST_BUNDLE_SUFFIX: &str = ".test";
+pub(crate) const TEST_BUNDLE_SUFFIX: &str = ".test";
 
 const FOLDER_VARIABLE: &str = "REDSHIFT_DATA";
 const TEMPORARY_VARIABLE: &str = "REDSHIFT_TEMPORARY_PROFILE";
@@ -53,6 +53,17 @@ pub(crate) fn data() -> PathBuf {
 #[must_use]
 pub fn is_usual() -> bool {
     other_folder().is_none()
+}
+
+/// Whether macOS may start a keeper for it at login. Not with data that goes away, and no app that is
+/// tried with other data may take the place of the user's; a test build has its own ID.
+pub(crate) fn may_be_kept() -> bool {
+    let is_test = || macos::bundle_id().is_some_and(|id| id.ends_with(TEST_BUNDLE_SUFFIX));
+    if std::env::var_os(FOLDER_VARIABLE).is_some() {
+        is_test()
+    } else {
+        is_usual()
+    }
 }
 
 pub(crate) fn store() -> Store {

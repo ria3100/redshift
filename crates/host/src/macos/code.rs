@@ -5,6 +5,7 @@
 //! Who signed the code that a process runs.
 
 use std::ffi::c_void;
+use std::fmt::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::net::UnixStream;
 use std::ptr::NonNull;
@@ -16,6 +17,7 @@ type Status = i32;
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecGuestAttributeAudit: &'static CFString;
+    static kSecCodeInfoUnique: &'static CFString;
     fn SecCodeCopySelf(flags: u32, code: *mut *mut CFType) -> Status;
     fn SecCodeCopyDesignatedRequirement(
         code: &CFType,
@@ -27,6 +29,11 @@ unsafe extern "C" {
         attributes: &CFDictionary,
         flags: u32,
         guest: *mut *mut CFType,
+    ) -> Status;
+    fn SecCodeCopySigningInformation(
+        code: &CFType,
+        flags: u32,
+        information: *mut *mut CFType,
     ) -> Status;
     fn SecCodeCheckValidity(code: &CFType, flags: u32, requirement: &CFType) -> Status;
 }
@@ -84,6 +91,26 @@ impl Token {
             })
         }
     }
+}
+
+/// The hash that the signature of this process has, which no other code has.
+pub(crate) fn own_hash() -> Option<String> {
+    // SAFETY: Each writes an object that is the caller's, if it returns 0. The second also takes the
+    // code of a process.
+    let information = unsafe {
+        let own = copied(|code| SecCodeCopySelf(0, code))?;
+        copied(|information| SecCodeCopySigningInformation(&own, 0, information))
+    }?;
+    let information = information.downcast::<CFDictionary>().ok()?;
+    // SAFETY: Its keys are strings, and its values objects.
+    let information = unsafe { information.cast_unchecked::<CFString, CFType>() };
+    // SAFETY: A constant of the framework.
+    let hash = information.get(unsafe { kSecCodeInfoUnique })?;
+    let hash = hash.downcast::<CFData>().ok()?.to_vec();
+    Some(hash.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    }))
 }
 
 fn own_requirement() -> Option<CFRetained<CFType>> {

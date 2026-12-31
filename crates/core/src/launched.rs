@@ -46,6 +46,21 @@ pub struct Login {
     pub session: Option<i32>,
 }
 
+/// The keeper as macOS is to start it at login. It is kept as long as the user wants that.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Keeper {
+    /// `None` if that failed or was not finished.
+    pub registered: Option<Registered>,
+}
+
+/// The app that a keeper was registered for. macOS does not start it for another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registered {
+    /// The hash that its signature has.
+    pub code: String,
+    pub program: PathBuf,
+}
+
 /// The processes of an operation as they are saved. The shell leads a process group, which goes on
 /// without it as long as anything it started does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
