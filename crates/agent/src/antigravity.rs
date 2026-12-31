@@ -86,7 +86,7 @@ impl Agent for Antigravity {
     }
 
     /// An older one is asked nothing more: what it makes of the command is not known.
-    fn health(&self, ask: &mut Ask<'_>) -> Health {
+    fn health(&self, ask: &mut dyn Ask) -> Health {
         let Some((version, numbers)) = version(ask) else {
             return Health {
                 version: None,
@@ -98,7 +98,7 @@ impl Agent for Antigravity {
                 needed: OLDEST_NAME,
             }
         } else {
-            match ask(&["login", "--status"], "") {
+            match ask.run(&["login", "--status"], "") {
                 Some(answered) if answered.success => Standing::Usable,
                 Some(answered)
                     if [&answered.said, &answered.complained]
@@ -116,13 +116,17 @@ impl Agent for Antigravity {
         }
     }
 
-    fn offers(&self, ask: &mut Ask<'_>) -> Option<Offers> {
-        let answered = ask(&["models"], "").filter(|answered| answered.success)?;
+    fn offers(&self, ask: &mut dyn Ask) -> Option<Offers> {
+        let answered = ask
+            .run(&["models"], "")
+            .filter(|answered| answered.success)?;
         listed(&answered.said)
     }
 
-    fn usage(&self, ask: &mut Ask<'_>) -> Option<Usage> {
-        let answered = ask(&["usage", "--json"], "").filter(|answered| answered.success)?;
+    fn usage(&self, ask: &mut dyn Ask) -> Option<Usage> {
+        let answered = ask
+            .run(&["usage", "--json"], "")
+            .filter(|answered| answered.success)?;
         quota::antigravity(&answered.said)
     }
 

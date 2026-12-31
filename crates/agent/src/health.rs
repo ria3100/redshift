@@ -7,6 +7,8 @@
 
 use redshift_core::agent::{Effort, Model, Offers};
 
+use crate::{Event, Start};
+
 /// How an agent's program answered a command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answered {
@@ -18,9 +20,17 @@ pub struct Answered {
     pub complained: String,
 }
 
-/// Runs the agent's program with these arguments and this input, which then ends. `None` if it could
-/// not be run or did not end in time.
-pub type Ask<'a> = dyn FnMut(&[&str], &str) -> Option<Answered> + 'a;
+/// Asks the agent's program something, outside of any project.
+pub trait Ask {
+    /// Runs it with these arguments and this input, which then ends. `None` if it could not be run or
+    /// did not end in time.
+    fn run(&mut self, arguments: &[&str], input: &str) -> Option<Answered>;
+
+    /// Has a short conversation. The input stays open while the connection awaits something, for a
+    /// program that answers only as long as it can be told more. Returns what was heard until the
+    /// program ended or its time was up; `None` if it could not be run.
+    fn talk(&mut self, start: Start) -> Option<Vec<Event>>;
+}
 
 /// What was found out about an agent whose program is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,8 +70,10 @@ pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
 }
 
 /// The version that `--version` tells first, as it is written and in numbers.
-pub(crate) fn version(ask: &mut Ask<'_>) -> Option<(String, [u64; 3])> {
-    let answered = ask(&["--version"], "").filter(|answered| answered.success)?;
+pub(crate) fn version(ask: &mut dyn Ask) -> Option<(String, [u64; 3])> {
+    let answered = ask
+        .run(&["--version"], "")
+        .filter(|answered| answered.success)?;
     let word = answered.said.split_whitespace().next()?;
     Some((word.to_owned(), numbers(word)?))
 }
@@ -127,11 +139,26 @@ fn apart(id: &str, name: &str) -> Option<(Model, usize, Effort)> {
 pub(crate) mod tests {
     use super::*;
 
+    struct Program<F>(F);
+
+    impl<F: FnMut(&[&str], &str) -> Option<Answered>> Ask for Program<F> {
+        fn run(&mut self, arguments: &[&str], input: &str) -> Option<Answered> {
+            (self.0)(arguments, input)
+        }
+
+        fn talk(&mut self, _start: Start) -> Option<Vec<Event>> {
+            None
+        }
+    }
+
+    /// A program that answers commands like this.
+    pub(crate) fn answering(answer: impl FnMut(&[&str], &str) -> Option<Answered>) -> impl Ask {
+        Program(answer)
+    }
+
     /// A program that answers these commands, and none other.
-    pub(crate) fn program<'a>(
-        answers: &'a [(&'a str, bool, &'a str)],
-    ) -> impl FnMut(&[&str], &str) -> Option<Answered> + 'a {
-        move |arguments, _| {
+    pub(crate) fn program(answers: &[(&str, bool, &str)]) -> impl Ask {
+        answering(move |arguments, _| {
             let command = arguments.join(" ");
             let (_, success, said) = answers.iter().find(|(known, _, _)| *known == command)?;
             Some(Answered {
@@ -147,7 +174,7 @@ pub(crate) mod tests {
                     (*said).to_owned()
                 },
             })
-        }
+        })
     }
 
     #[test]

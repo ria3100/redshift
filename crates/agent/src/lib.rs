@@ -52,17 +52,17 @@ pub trait Agent: Sync {
 
     /// Finds out whether the program can be used, with what it says about itself. That begins no
     /// conversation, uses no model and leaves the sign-in as it is.
-    fn health(&self, ask: &mut Ask<'_>) -> Health;
+    fn health(&self, ask: &mut dyn Ask) -> Health;
 
     /// What it offers to choose, asked in the same way. `None` if it did not say, or has nothing
     /// that is not known already.
-    fn offers(&self, _ask: &mut Ask<'_>) -> Option<Offers> {
+    fn offers(&self, _ask: &mut dyn Ask) -> Option<Offers> {
         None
     }
 
     /// How much of its allowance is used, asked in the same way. `None` if it did not say, or tells it
     /// only in conversations ([`Event::Usage`]).
-    fn usage(&self, _ask: &mut Ask<'_>) -> Option<Usage> {
+    fn usage(&self, _ask: &mut dyn Ask) -> Option<Usage> {
         None
     }
 

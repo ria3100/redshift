@@ -130,7 +130,7 @@ impl Agent for ClaudeCode {
         Some(models.to_vec())
     }
 
-    fn health(&self, ask: &mut Ask<'_>) -> Health {
+    fn health(&self, ask: &mut dyn Ask) -> Health {
         let Some((version, numbers)) = version(ask) else {
             return Health {
                 version: None,
@@ -138,7 +138,7 @@ impl Agent for ClaudeCode {
             };
         };
         let answered = (numbers >= TELLS_SIGN_IN)
-            .then(|| ask(&["auth", "status", "--json"], ""))
+            .then(|| ask.run(&["auth", "status", "--json"], ""))
             .flatten();
         // The rest of the answer is about the user and goes no further.
         let signed_in = answered.and_then(|answered| {
@@ -155,7 +155,7 @@ impl Agent for ClaudeCode {
         }
     }
 
-    fn offers(&self, ask: &mut Ask<'_>) -> Option<Offers> {
+    fn offers(&self, ask: &mut dyn Ask) -> Option<Offers> {
         let arguments = listing_arguments();
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let requests = ["initialize", "get_settings"].map(|subtype| {
@@ -164,7 +164,9 @@ impl Agent for ClaudeCode {
                 json!({ "type": "control_request", "request_id": subtype, "request": request });
             format!("{request}\n")
         });
-        let answered = ask(&arguments, &requests.concat()).filter(|answered| answered.success)?;
+        let answered = ask
+            .run(&arguments, &requests.concat())
+            .filter(|answered| answered.success)?;
         efforts(&answered.said)
     }
 
@@ -1083,7 +1085,7 @@ mod tests {
 
     use super::*;
     use crate::Answered;
-    use crate::health::tests::program;
+    use crate::health::tests::{answering, program};
     use redshift_core::timeline::ToolKind;
 
     use crate::BotLaunch;
@@ -1169,7 +1171,7 @@ mod tests {
         };
         let asked = |used: Value| {
             let said = [answer(json!({ "models": models })), answer(used)].concat();
-            let offers = ClaudeCode.offers(&mut |arguments, input| {
+            let offers = ClaudeCode.offers(&mut answering(|arguments, input| {
                 assert!(arguments.contains(&"--no-session-persistence"));
                 assert_eq!(input.lines().count(), 2);
                 Some(Answered {
@@ -1177,7 +1179,7 @@ mod tests {
                     said: said.clone(),
                     ..Answered::default()
                 })
-            });
+            }));
             offers.unwrap()
         };
         let ids = |offers: &Offers, model: Option<&str>| -> Vec<String> {
@@ -1203,7 +1205,7 @@ mod tests {
     #[test]
     #[ignore = "asks the installed Claude Code"]
     fn the_installed_one_tells_the_efforts_of_all_models() {
-        let offers = ClaudeCode.offers(&mut |arguments, input| {
+        let offers = ClaudeCode.offers(&mut answering(|arguments, input| {
             let mut child = process::Command::new("claude")
                 .args(arguments)
                 .env_remove("CLAUDECODE")
@@ -1221,7 +1223,7 @@ mod tests {
                 said: String::from_utf8(output.stdout).unwrap(),
                 ..Answered::default()
             })
-        });
+        }));
         let offers = offers.unwrap();
         for (id, _) in MODELS {
             assert!(!offers.lacks_effort(Some(id), "low"), "{id}");
@@ -2093,18 +2095,18 @@ mod tests {
         assert_eq!(says(true, "Signed in"), Standing::Unclear);
         assert_eq!(standing(&[new]), Standing::Unclear, "it did not answer");
         let mut asked = Vec::new();
-        let health = ClaudeCode.health(&mut |arguments, _| {
+        let health = ClaudeCode.health(&mut answering(|arguments, _| {
             asked.push(arguments.join(" "));
             Some(Answered {
                 success: true,
                 said: "2.1.324 (Claude Code)".into(),
                 complained: String::new(),
             })
-        });
+        }));
         assert_eq!(health.standing, Standing::Unclear);
         assert_eq!(asked, ["--version"], "an older one could lose the sign-in");
         // It fails without a sign-in, but says so in its output.
-        let health = ClaudeCode.health(&mut |arguments, _| {
+        let health = ClaudeCode.health(&mut answering(|arguments, _| {
             let is_version = arguments == ["--version"];
             let said = if is_version {
                 "2.1.358"
@@ -2116,7 +2118,7 @@ mod tests {
                 said: said.into(),
                 complained: String::new(),
             })
-        });
+        }));
         assert_eq!(health.standing, Standing::SignedOut);
     }
 

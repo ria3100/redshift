@@ -7,14 +7,13 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use redshift_agent::{Agent, Connection, Event, Output, Start};
+use redshift_agent::{Agent, Event};
 use redshift_core::clearing::Cleared;
 use redshift_core::completion::with_folders;
 use redshift_core::rewind::{Cut, Moment};
@@ -28,6 +27,7 @@ use redshift_os::group::{Signal, lead_group, tell_group};
 use redshift_os::on_main;
 
 use crate::agent::{explain, host};
+use crate::check::hear_out;
 use crate::login_path::login_path;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program};
@@ -616,7 +616,8 @@ pub(crate) fn list_commands(
 }
 
 fn ask_for_commands(agent: &dyn Agent, folder: &Path) -> Option<Vec<redshift_agent::Command>> {
-    let events = hear_out(agent, folder, agent.listing()?)?;
+    let start = agent.listing()?;
+    let events = hear_out(agent_command(agent, folder)?, start, LISTING_LIMIT)?;
     events.into_iter().find_map(|event| match event {
         Event::Commands(commands) => Some(commands),
         _ => None,
@@ -634,54 +635,11 @@ pub(crate) fn can_cut(
     let Some(trial) = agent.trial(cut, &host) else {
         return Ok(None);
     };
-    let heard = hear_out(agent, folder, trial).unwrap_or_default();
+    let command = agent_command(agent, folder);
+    let heard = command.and_then(|command| hear_out(command, trial, LISTING_LIMIT));
     agent
-        .can_cut(&heard)
+        .can_cut(&heard.unwrap_or_default())
         .map_err(|trouble| explain(agent, &trouble))
-}
-
-/// All that a process says when it is started and told nothing by the user. Its input is closed when
-/// no answer is awaited, which ends it.
-fn hear_out(agent: &dyn Agent, folder: &Path, start: Start) -> Option<Vec<Event>> {
-    let mut command = agent_command(agent, folder)?;
-    command.args(start.arguments);
-    let mut connection = start.connection;
-    let first = connection.start();
-    let (send, heard) = channel();
-    wait(
-        &mut command,
-        &Mutex::default(),
-        Some(LISTING_LIMIT),
-        |child| {
-            let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-                return;
-            };
-            // Read while it runs: the answer does not fit in a pipe's buffer.
-            spawn(move || {
-                let mut stdin = Some(stdin);
-                let mut events = Vec::new();
-                let mut hear = |connection: &dyn Connection, output: Output| {
-                    if let Some(stdin) = &mut stdin {
-                        for message in &output.send {
-                            let _ = writeln!(stdin, "{message}");
-                        }
-                    }
-                    events.extend(output.events);
-                    if connection.awaits().is_none() {
-                        stdin = None;
-                    }
-                };
-                hear(&*connection, first);
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    let output = connection.handle(&line);
-                    hear(&*connection, output);
-                }
-                let _ = send.send(events);
-            });
-        },
-    )
-    .ok()?;
-    heard.recv_timeout(LISTING_LIMIT).ok()
 }
 
 /// The agent's program in `folder`, for a short question.
