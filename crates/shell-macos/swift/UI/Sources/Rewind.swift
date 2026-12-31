@@ -79,7 +79,7 @@ struct RedoPanel: View {
     }
 
     private var scope: some View {
-        Picker(L10n.rewindScope, selection: Binding(get: { redo.files }, set: { send(.setRedoFiles(session: session, on: $0)) })) {
+        AnswerablePicker(L10n.rewindScope, value: redo.files, choose: { send(.setRedoFiles(session: session, on: $0)) }) {
             Text(L10n.rewindWithFiles).tag(true)
             Text(L10n.rewindTalkOnly).tag(false)
         }

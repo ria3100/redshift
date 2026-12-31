@@ -360,7 +360,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - A window of its own (⌘,), 560pt wide and high at first, with one page of `FormSection`s: the agents, what
   new sessions begin with, whether they use Workers and the model of those, whether sessions resume after a usage limit, whether new watches push by themselves, which notifications come, whether the Mac stays awake while agents work, whether old worktrees are deleted, and in debug builds whether other machines can connect. Every change applies at once.
 - **New sessions**: the agent, the approval mode, and for each agent its model and, once it is known, how much that can think.
-  Choosing full access asks first; while it is chosen, a note with a warning symbol says what that means. A chosen model that
+  Choosing full access asks first (`AnswerablePicker`, for every picker whose choice may not come about); while it is chosen, a note with a warning symbol says what that means. A chosen model that
   the agent does not offer now stays chosen, and the text of its row says that sessions begin with the default.
 - **Notifications** (`Notifications.swift`): a switch for each of three kinds and one for the sound, which is disabled without any
   kind. If macOS lets none through, a line with a warning symbol above them says so and opens the settings of macOS.

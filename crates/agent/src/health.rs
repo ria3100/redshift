@@ -18,9 +18,9 @@ pub struct Answered {
     pub complained: String,
 }
 
-/// Runs the agent's program with these arguments. `None` if it could not be run or did not end in
-/// time.
-pub type Ask<'a> = dyn FnMut(&[&str]) -> Option<Answered> + 'a;
+/// Runs the agent's program with these arguments and this input, which then ends. `None` if it could
+/// not be run or did not end in time.
+pub type Ask<'a> = dyn FnMut(&[&str], &str) -> Option<Answered> + 'a;
 
 /// What was found out about an agent whose program is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
 
 /// The version that `--version` tells first, as it is written and in numbers.
 pub(crate) fn version(ask: &mut Ask<'_>) -> Option<(String, [u64; 3])> {
-    let answered = ask(&["--version"]).filter(|answered| answered.success)?;
+    let answered = ask(&["--version"], "").filter(|answered| answered.success)?;
     let word = answered.said.split_whitespace().next()?;
     Some((word.to_owned(), numbers(word)?))
 }
@@ -130,8 +130,8 @@ pub(crate) mod tests {
     /// A program that answers these commands, and none other.
     pub(crate) fn program<'a>(
         answers: &'a [(&'a str, bool, &'a str)],
-    ) -> impl FnMut(&[&str]) -> Option<Answered> + 'a {
-        move |arguments| {
+    ) -> impl FnMut(&[&str], &str) -> Option<Answered> + 'a {
+        move |arguments, _| {
             let command = arguments.join(" ");
             let (_, success, said) = answers.iter().find(|(known, _, _)| *known == command)?;
             Some(Answered {

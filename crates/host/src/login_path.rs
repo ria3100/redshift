@@ -67,7 +67,7 @@ pub(crate) fn login_path() -> String {
 }
 
 fn ask() -> Option<String> {
-    let answered = check::answer(login_shell("printf %s \"$PATH\""), LIMIT);
+    let answered = check::answer(login_shell("printf %s \"$PATH\""), "", LIMIT);
     if answered.is_none() {
         eprintln!("redshift: the login shell did not tell its PATH");
     }
@@ -107,7 +107,7 @@ mod tests {
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", "sleep 30"]);
         let began = Instant::now();
-        assert_eq!(check::answer(shell, Duration::from_millis(100)), None);
+        assert_eq!(check::answer(shell, "", Duration::from_millis(100)), None);
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
@@ -115,7 +115,7 @@ mod tests {
     fn what_the_profile_leaves_running_does_not_hold_it_up() {
         let mut shell = Command::new("/bin/sh");
         shell.args(["-c", "sleep 5 & printf /a:/b"]);
-        let answered = check::answer(shell, LIMIT).unwrap();
+        let answered = check::answer(shell, "", LIMIT).unwrap();
         assert_eq!(answered.said, "/a:/b");
     }
 }

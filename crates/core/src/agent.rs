@@ -69,15 +69,16 @@ impl Offers {
     }
 
     /// Takes in a newer list. Where it has the same efforts as before, their names stay, and so do
-    /// those of the default model, which such a list does not tell.
+    /// those of the default model if the list does not tell them.
     pub fn renew(&mut self, new: Self) {
         let ids = |efforts: &[Effort]| -> Vec<String> {
             efforts.iter().map(|effort| effort.id.clone()).collect()
         };
         let old = std::mem::replace(self, new);
         for (model, efforts) in old.efforts {
+            let is_told = self.efforts.iter().any(|(id, _)| *id == model);
             let now = self.efforts_of(model.as_deref());
-            if model.is_none() || ids(now) == ids(&efforts) {
+            if (model.is_none() && !is_told) || ids(now) == ids(&efforts) {
                 self.set_efforts(model.as_deref(), efforts);
             }
         }
@@ -158,5 +159,8 @@ mod tests {
         assert_eq!(offers.efforts_of(Some("a"))[1].name, "Extra");
         assert_eq!(offers.efforts_of(Some("b")), efforts(&[("high", "High")]));
         assert_eq!(offers.efforts_of(Some("gone")), []);
+        new.set_efforts(None, efforts(&[("max", "Max")]));
+        offers.renew(new);
+        assert_eq!(offers.efforts_of(None), efforts(&[("max", "Max")]));
     }
 }

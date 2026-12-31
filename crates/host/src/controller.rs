@@ -2328,7 +2328,11 @@ impl State {
             cut: entry.cut.clone(),
             mode: entry.mode,
             model: entry.model.clone(),
-            effort: entry.effort.clone(),
+            effort: self.agents.effort_for(
+                &entry.agent,
+                entry.model.as_deref(),
+                entry.effort.as_deref(),
+            ),
             bot: self.bot_launch(agent, entry)?,
             role: Role::Session(delegation_of(agent, entry)),
         };

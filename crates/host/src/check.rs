@@ -6,7 +6,7 @@
 //! the answers mean is the agent's to know ([`Agent::health`]). Other programs that may not answer
 //! are asked with [`answer`].
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,8 +25,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// Between asking it to end and ending it.
 const GRACE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(30);
-/// Bytes of an answer that are read.
-const MAX_ANSWER: usize = 256_000;
+/// Bytes of an answer that are read. Some list all commands and skills of the user.
+const MAX_ANSWER: usize = 8_000_000;
 
 /// The groups of the programs that run now, to end them when the app quits. A group is taken out
 /// before its ID can go to another.
@@ -40,7 +40,7 @@ pub(crate) fn health(
     spawn(move || {
         let program = agent.program();
         let health = find_program(program.name, program.folders)
-            .map(|_| agent.health(&mut |arguments| ask(agent, arguments)));
+            .map(|_| agent.health(&mut |arguments, input| ask(agent, arguments, input)));
         on_main(move || report(health));
     });
 }
@@ -51,7 +51,7 @@ pub(crate) fn offers(
     report: impl FnOnce(Option<Offers>) + Send + 'static,
 ) {
     spawn(move || {
-        let offers = agent.offers(&mut |arguments| ask(agent, arguments));
+        let offers = agent.offers(&mut |arguments, input| ask(agent, arguments, input));
         on_main(move || report(offers));
     });
 }
@@ -62,7 +62,7 @@ pub(crate) fn usage(
     report: impl FnOnce(Option<Usage>) + Send + 'static,
 ) {
     spawn(move || {
-        let usage = agent.usage(&mut |arguments| ask(agent, arguments));
+        let usage = agent.usage(&mut |arguments, input| ask(agent, arguments, input));
         on_main(move || report(usage));
     });
 }
@@ -74,18 +74,23 @@ pub(crate) fn end_all() {
     }
 }
 
-fn ask(agent: &dyn Agent, arguments: &[&str]) -> Option<Answered> {
+fn ask(agent: &dyn Agent, arguments: &[&str], input: &str) -> Option<Answered> {
     let mut command = command_of(&agent.program())?;
     command.args(arguments);
-    answer(command, LIMIT)
+    answer(command, input, LIMIT)
 }
 
-/// Runs a program to its end. `None` if it did not end by itself in time.
-pub(crate) fn answer(mut command: Command, limit: Duration) -> Option<Answered> {
+/// Runs a program to its end, with an input of a few lines at most. `None` if it did not end by
+/// itself in time.
+pub(crate) fn answer(mut command: Command, input: &str, limit: Duration) -> Option<Answered> {
     command
         // Not in a project: some programs read settings from the folder they are in.
         .current_dir(std::env::temp_dir())
-        .stdin(Stdio::null())
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     lead_group(&mut command);
@@ -96,6 +101,10 @@ pub(crate) fn answer(mut command: Command, limit: Duration) -> Option<Answered> 
         running.push(group);
         (child, group)
     };
+    if let Some(mut stdin) = child.stdin.take() {
+        // One that does not read it has ended, which shows below.
+        let _ = stdin.write_all(input.as_bytes());
+    }
     let said = child.stdout.take().map(read);
     let complained = child.stderr.take().map(read);
     let success = wait(&mut child, group, limit)?;

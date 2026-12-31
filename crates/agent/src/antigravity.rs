@@ -98,7 +98,7 @@ impl Agent for Antigravity {
                 needed: OLDEST_NAME,
             }
         } else {
-            match ask(&["login", "--status"]) {
+            match ask(&["login", "--status"], "") {
                 Some(answered) if answered.success => Standing::Usable,
                 Some(answered)
                     if [&answered.said, &answered.complained]
@@ -117,12 +117,12 @@ impl Agent for Antigravity {
     }
 
     fn offers(&self, ask: &mut Ask<'_>) -> Option<Offers> {
-        let answered = ask(&["models"]).filter(|answered| answered.success)?;
+        let answered = ask(&["models"], "").filter(|answered| answered.success)?;
         listed(&answered.said)
     }
 
     fn usage(&self, ask: &mut Ask<'_>) -> Option<Usage> {
-        let answered = ask(&["usage", "--json"]).filter(|answered| answered.success)?;
+        let answered = ask(&["usage", "--json"], "").filter(|answered| answered.success)?;
         quota::antigravity(&answered.said)
     }
 

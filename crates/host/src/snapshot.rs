@@ -251,9 +251,22 @@ pub(crate) fn effort_items(efforts: &[Effort]) -> Vec<EffortItem> {
         .iter()
         .map(|effort| EffortItem {
             id: effort.id.clone(),
-            name: visible(&effort.name).into_owned(),
+            name: effort_name(effort),
         })
         .collect()
+}
+
+/// The agents use the same IDs. One that is not known has the agent's name for it.
+fn effort_name(effort: &Effort) -> String {
+    match &*effort.id {
+        "minimal" => tr!("effort-minimal"),
+        "low" => tr!("effort-low"),
+        "medium" => tr!("effort-medium"),
+        "high" => tr!("effort-high"),
+        "xhigh" => tr!("effort-xhigh"),
+        "max" => tr!("effort-max"),
+        _ => visible(&effort.name).into_owned(),
+    }
 }
 
 fn worker_models(agents: &Agents) -> Vec<WorkerModel> {
@@ -766,16 +779,9 @@ fn header(
         model: session.model.clone(),
         models: models(agent, offers),
         effort: session.effort.clone(),
-        efforts: offers
-            .map_or(&[][..], |offers| {
-                offers.efforts_of(session.model.as_deref())
-            })
-            .iter()
-            .map(|effort| EffortItem {
-                id: effort.id.clone(),
-                name: visible(&effort.name).into_owned(),
-            })
-            .collect(),
+        efforts: offers.map_or_else(Vec::new, |offers| {
+            effort_items(offers.efforts_of(session.model.as_deref()))
+        }),
         publish: None,
         watch: None,
         can_watch,

@@ -115,6 +115,20 @@ impl Agents {
         offers
     }
 
+    /// The effort that an agent is started with: none if its model is known not to have it, as the
+    /// agent may take another one without a word.
+    pub(crate) fn effort_for(
+        &self,
+        id: &AgentId,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Option<String> {
+        let offers = self.offers_of(id);
+        effort
+            .filter(|effort| !offers.lacks_effort(model, effort))
+            .map(str::to_owned)
+    }
+
     /// What a new session of the agent begins with, everywhere.
     pub(crate) fn defaults(&self, id: AgentId) -> Defaults {
         let modes = agent(&id).map_or(&[][..], |agent| agent.abilities().modes);
@@ -424,6 +438,28 @@ mod tests {
             })
             .collect()
         })
+    }
+
+    #[test]
+    fn an_agent_is_not_started_with_an_effort_that_its_model_lacks() {
+        let _app = App::new();
+        let id = AgentId::ClaudeCode;
+        let with = |model, effort| on(|state| state.agents.effort_for(&id, model, Some(effort)));
+        assert_eq!(with(None, "max").as_deref(), Some("max"), "nothing is told");
+        on(|state| {
+            let level = |id: &str| Effort {
+                id: id.to_owned(),
+                name: id.to_owned(),
+            };
+            let offers = state.agents.offers.entry(id.clone()).or_default();
+            offers.set_efforts(Some("opus"), vec![level("low"), level("max")]);
+            offers.set_efforts(Some("haiku"), Vec::new());
+            offers.set_efforts(None, vec![level("low")]);
+        });
+        assert_eq!(with(Some("opus"), "max").as_deref(), Some("max"));
+        assert_eq!(with(Some("opus"), "xhigh"), None);
+        assert_eq!(with(Some("haiku"), "low"), None);
+        assert_eq!(with(None, "max"), None);
     }
 
     #[test]

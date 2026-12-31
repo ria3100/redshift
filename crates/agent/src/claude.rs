@@ -38,8 +38,8 @@ use crate::mcp::{self, Served, Server};
 use crate::quota;
 use crate::{
     Abilities, Agent, Answer, Approval, Ask, BotLaunch, Choice, Command, Connection, Denial, Edits,
-    Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Onward, Output, Program, Question,
-    Reply, Role, Scope, Standing, Start, Trouble, TurnEnd,
+    Effort, Event, Guide, Health, Host, Image, Inquiry, Launch, Model, Offers, Onward, Output,
+    Program, Question, Reply, Role, Scope, Standing, Start, Trouble, TurnEnd,
 };
 
 /// Comes before the ID.
@@ -138,7 +138,7 @@ impl Agent for ClaudeCode {
             };
         };
         let answered = (numbers >= TELLS_SIGN_IN)
-            .then(|| ask(&["auth", "status", "--json"]))
+            .then(|| ask(&["auth", "status", "--json"], ""))
             .flatten();
         // The rest of the answer is about the user and goes no further.
         let signed_in = answered.and_then(|answered| {
@@ -153,6 +153,19 @@ impl Agent for ClaudeCode {
                 None => Standing::Unclear,
             },
         }
+    }
+
+    fn offers(&self, ask: &mut Ask<'_>) -> Option<Offers> {
+        let arguments = listing_arguments();
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let requests = ["initialize", "get_settings"].map(|subtype| {
+            let request = json!({ "subtype": subtype });
+            let request =
+                json!({ "type": "control_request", "request_id": subtype, "request": request });
+            format!("{request}\n")
+        });
+        let answered = ask(&arguments, &requests.concat()).filter(|answered| answered.success)?;
+        efforts(&answered.said)
     }
 
     fn guide(&self) -> Guide {
@@ -293,6 +306,9 @@ fn arguments(launch: &Launch, server: Option<&Server>) -> Vec<String> {
     }
     if let Some(model) = &launch.model {
         args.extend(["--model".to_owned(), model.clone()]);
+    }
+    if let Some(effort) = &launch.effort {
+        args.extend(["--effort".to_owned(), effort.clone()]);
     }
     if let Some(cut) = launch.cut.as_ref().filter(|_| !launch.resume) {
         args.extend(cut_arguments(cut));
@@ -911,6 +927,46 @@ impl Connection for Claude {
     }
 }
 
+/// How much each of [`MODELS`] can think, and the model that is used if none is chosen. The entry
+/// `default` in the list is not that one: the user's own settings may name another. The rest of the
+/// answers is about the user and goes no further.
+fn efforts(said: &str) -> Option<Offers> {
+    let answers: Vec<Value> = said
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["type"] == "control_response")
+        .map(|mut message| message["response"]["response"].take())
+        .collect();
+    let listed = answers
+        .iter()
+        .find_map(|answer| answer["models"].as_array())?;
+    let used = answers
+        .iter()
+        .find_map(|answer| answer["applied"]["model"].as_str());
+    let of = |model: &Value| -> Vec<Effort> {
+        let levels = model["supportedEffortLevels"].as_array();
+        let levels = levels.into_iter().flatten().filter_map(Value::as_str);
+        let effort = |level: &str| Effort {
+            id: level.to_owned(),
+            name: level.to_owned(),
+        };
+        levels.map(effort).collect()
+    };
+    let mut offers = Offers::default();
+    for (id, _) in MODELS {
+        if let Some(model) = listed.iter().find(|model| model["value"] == id) {
+            offers.set_efforts(Some(id), of(model));
+        }
+    }
+    let used = used.and_then(|used| {
+        let named = |key: &str| listed.iter().find(|model| model[key] == used);
+        named("value").or_else(|| named("resolvedModel"))
+    });
+    // Nothing is offered for one that is not in the list.
+    offers.set_efforts(None, used.map_or_else(Vec::new, of));
+    Some(offers)
+}
+
 fn commands(list: &Value) -> Option<Event> {
     let commands = list
         .as_array()?
@@ -1079,6 +1135,98 @@ mod tests {
 
     fn response(line: &str) -> Value {
         serde_json::from_str::<Value>(line).unwrap()["response"]["response"].clone()
+    }
+
+    #[test]
+    fn an_effort_is_only_passed_if_there_is_one() {
+        assert!(!arguments(&launch(), None).contains(&"--effort".to_owned()));
+        let launch = Launch {
+            effort: Some("xhigh".into()),
+            ..launch()
+        };
+        assert_eq!(after(&arguments(&launch, None), "--effort"), Some("xhigh"));
+    }
+
+    #[test]
+    fn efforts_are_told_for_each_model() {
+        let all = ["low", "medium", "high", "xhigh", "max"];
+        let model = |value: &str, resolved: &str, levels: &[&str]| {
+            let mut model = json!({ "value": value, "resolvedModel": resolved });
+            if !levels.is_empty() {
+                model["supportedEffortLevels"] = json!(levels);
+            }
+            model
+        };
+        let models = json!([
+            model("default", "claude-opus-5-6", &all),
+            model("opus", "claude-opus-5-6", &all),
+            model("haiku", "claude-haiku-4-5", &[]),
+            model("claude-opus-4-6", "claude-opus-4-6", &["low", "high"]),
+        ]);
+        let answer = |response: Value| {
+            let line = json!({ "type": "control_response", "response": { "response": response } });
+            format!("{line}\n")
+        };
+        let asked = |used: Value| {
+            let said = [answer(json!({ "models": models })), answer(used)].concat();
+            let offers = ClaudeCode.offers(&mut |arguments, input| {
+                assert!(arguments.contains(&"--no-session-persistence"));
+                assert_eq!(input.lines().count(), 2);
+                Some(Answered {
+                    success: true,
+                    said: said.clone(),
+                    ..Answered::default()
+                })
+            });
+            offers.unwrap()
+        };
+        let ids = |offers: &Offers, model: Option<&str>| -> Vec<String> {
+            let efforts = offers.efforts_of(model).iter();
+            efforts.map(|effort| effort.id.clone()).collect()
+        };
+        let using = |model: &str| asked(json!({ "applied": { "model": model } }));
+
+        let offers = using("claude-opus-5-6");
+        assert_eq!(ids(&offers, Some("opus")), all);
+        assert_eq!(ids(&offers, None), all);
+        assert!(offers.lacks_effort(Some("haiku"), "low"), "it has none");
+        assert!(!offers.lacks_effort(Some("sonnet"), "low"), "not told");
+        let offers = using("claude-opus-4-6");
+        assert_eq!(ids(&offers, None), ["low", "high"], "the user's own model");
+        for unknown in [using("other"), asked(json!({}))] {
+            assert_eq!(ids(&unknown, None), [""; 0]);
+        }
+        assert_eq!(efforts(&answer(json!({ "commands": [] }))), None);
+        assert_eq!(efforts("not JSON"), None);
+    }
+
+    #[test]
+    #[ignore = "asks the installed Claude Code"]
+    fn the_installed_one_tells_the_efforts_of_all_models() {
+        let offers = ClaudeCode.offers(&mut |arguments, input| {
+            let mut child = process::Command::new("claude")
+                .args(arguments)
+                .env_remove("CLAUDECODE")
+                .current_dir(std::env::temp_dir())
+                .stdin(process::Stdio::piped())
+                .stdout(process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+            drop(stdin);
+            let output = child.wait_with_output().unwrap();
+            Some(Answered {
+                success: output.status.success(),
+                said: String::from_utf8(output.stdout).unwrap(),
+                ..Answered::default()
+            })
+        });
+        let offers = offers.unwrap();
+        for (id, _) in MODELS {
+            assert!(!offers.lacks_effort(Some(id), "low"), "{id}");
+            assert!(!offers.efforts_of(Some(id)).is_empty(), "{id}");
+        }
     }
 
     #[test]
@@ -1945,7 +2093,7 @@ mod tests {
         assert_eq!(says(true, "Signed in"), Standing::Unclear);
         assert_eq!(standing(&[new]), Standing::Unclear, "it did not answer");
         let mut asked = Vec::new();
-        let health = ClaudeCode.health(&mut |arguments| {
+        let health = ClaudeCode.health(&mut |arguments, _| {
             asked.push(arguments.join(" "));
             Some(Answered {
                 success: true,
@@ -1956,7 +2104,7 @@ mod tests {
         assert_eq!(health.standing, Standing::Unclear);
         assert_eq!(asked, ["--version"], "an older one could lose the sign-in");
         // It fails without a sign-in, but says so in its output.
-        let health = ClaudeCode.health(&mut |arguments| {
+        let health = ClaudeCode.health(&mut |arguments, _| {
             let is_version = arguments == ["--version"];
             let said = if is_version {
                 "2.1.358"

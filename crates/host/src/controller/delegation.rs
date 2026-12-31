@@ -266,11 +266,12 @@ impl State {
             None => None,
         };
         let model = self.agents.settings.worker_models.get(&entry.agent);
+        let model = model.or(entry.model.as_ref()).cloned();
         // How much to think is chosen for a model.
-        let effort = entry.effort.clone().filter(|_| model.is_none());
+        let effort = entry.effort.clone().filter(|_| model == entry.model);
         let own = errand::Talk {
             agent: entry.agent.clone(),
-            model: model.or(entry.model.as_ref()).cloned(),
+            model,
             effort,
             conversation: entry.agent.new_conversation(),
             started: false,
@@ -590,6 +591,7 @@ fn was_at_limit(items: &[Item]) -> bool {
 mod tests {
     use redshift_core::timeline::Timeline;
 
+    use super::super::testing::with_sessions;
     use super::*;
 
     fn errand(title: &str, state: errand::State) -> Item {
@@ -613,6 +615,34 @@ mod tests {
         let mut live = Live::default();
         live.exchange.timeline = Timeline::restore(items);
         live
+    }
+
+    #[test]
+    fn a_worker_thinks_as_much_as_the_session_if_it_has_the_same_model() {
+        let (mut state, data) = with_sessions();
+        let session = state.workspace.session_mut("a").unwrap();
+        session.delegation = Delegation::Auto;
+        session.effort = Some("high".into());
+        let agent = session.agent.clone();
+        let mut worker = |of_session: Option<&str>, of_workers: Option<&str>| {
+            state.workspace.session_mut("a").unwrap().model = of_session.map(str::to_owned);
+            let models = &mut state.agents.settings.worker_models;
+            models.clear();
+            models.extend(of_workers.map(|model| (agent.clone(), model.to_owned())));
+            let commission = state.new_worker("a", "Tests", "Write tests".into(), None);
+            let own = commission.unwrap().talk.own.unwrap();
+            (own.model, own.effort)
+        };
+        let is = |model: Option<&str>, effort: Option<&str>| {
+            (model.map(str::to_owned), effort.map(str::to_owned))
+        };
+        let (opus, haiku, high) = (Some("opus"), Some("haiku"), Some("high"));
+        assert_eq!(worker(None, None), is(None, high));
+        assert_eq!(worker(opus, None), is(opus, high));
+        assert_eq!(worker(opus, opus), is(opus, high), "chosen, but the same");
+        assert_eq!(worker(opus, haiku), is(haiku, None));
+        assert_eq!(worker(None, haiku), is(haiku, None));
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

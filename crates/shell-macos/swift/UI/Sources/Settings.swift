@@ -130,15 +130,10 @@ private struct DefaultModeRow: View {
     let mode: AgentMode
     let send: (Action) -> Void
 
-    /// How often something was chosen. A menu shows what was chosen in it until it is drawn again,
-    /// and nothing else draws it if the user is asked and does not agree.
-    @State private var choices = 0
-
     var body: some View {
-        let _ = choices
         VStack(alignment: .leading, spacing: 0) {
             SettingsRow(L10n.settingsDefaultMode, description: L10n.settingsDefaultModeDetail) {
-                Picker(L10n.settingsDefaultMode, selection: selection) {
+                AnswerablePicker(L10n.settingsDefaultMode, value: mode, choose: { send(.setDefaultMode(mode: $0)) }) {
                     ForEach(AgentMode.all, id: \.self) { Text($0.title).tag($0) }
                 }
                 .fixedSize()
@@ -156,15 +151,6 @@ private struct DefaultModeRow: View {
                 .padding(.horizontal, Spacing.formInset)
                 .padding(.bottom, Spacing.medium)
             }
-        }
-    }
-
-    private var selection: Binding<AgentMode> {
-        Binding {
-            mode
-        } set: {
-            choices += 1
-            send(.setDefaultMode(mode: $0))
         }
     }
 }
