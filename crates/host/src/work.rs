@@ -6,7 +6,7 @@
 //! turn, recording what a turn changed, and removing worktrees.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -20,7 +20,7 @@ use redshift_core::completion::with_folders;
 use redshift_core::rewind::{Cut, Moment};
 use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
-use redshift_core::workspace::{Place, Worktree, title_of};
+use redshift_core::workspace::{Place, StartPoint, Worktree, title_of};
 use redshift_git::{
     Gone, Left, Made, Repository, Unremoved, Unrestored, branch_name, chance_name, folder_name,
 };
@@ -32,6 +32,8 @@ use crate::login_path::login_path;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program};
 use crate::rewind::from_git;
+
+pub(crate) mod latest;
 
 /// A branch is named by the first message after this long without an answer.
 const NAMING_LIMIT: Duration = Duration::from_secs(15);
@@ -78,6 +80,8 @@ pub(crate) struct Preparation {
     pub(crate) folder: PathBuf,
     /// Make a worktree for a session that begins with this message.
     pub(crate) worktree_for: Option<String>,
+    /// What the user chose for it to begin at.
+    pub(crate) starts_at: Option<StartPoint>,
     /// The worktree is there and has to be set up again.
     pub(crate) setup_owed: bool,
     /// Folders of worktrees that may be made again.
@@ -103,7 +107,7 @@ pub(crate) struct Prepared {
     pub(crate) moment: Option<Moment>,
     /// What to call the session.
     pub(crate) title: Option<String>,
-    /// What is different in a worktree that was made again.
+    /// What the user should know about a worktree that was made.
     pub(crate) note: Option<String>,
     /// Why the turn cannot begin.
     pub(crate) problem: Option<String>,
@@ -111,23 +115,37 @@ pub(crate) struct Prepared {
 
 #[derive(Default)]
 struct Running {
-    /// Leads a process group of its own.
-    child: Option<Child>,
+    /// By their process IDs. Each leads a process group of its own.
+    children: HashMap<u32, Child>,
     stopped: bool,
+}
+
+/// Commands under way. Dropping it stops them, and no other one is started.
+struct Commands(Arc<Mutex<Running>>);
+
+impl Drop for Commands {
+    fn drop(&mut self) {
+        let mut running = lock(&self.0);
+        running.stopped = true;
+        for child in running.children.values() {
+            end_group(child);
+        }
+    }
 }
 
 /// A preparation under way. Dropping it stops what it runs.
 pub(crate) struct Preparing {
     pub(crate) serial: u64,
-    running: Arc<Mutex<Running>>,
+    _commands: Commands,
 }
 
-impl Drop for Preparing {
-    fn drop(&mut self) {
-        let mut running = lock(&self.running);
-        running.stopped = true;
-        if let Some(child) = &running.child {
-            end_group(child);
+#[cfg(test)]
+impl Preparing {
+    /// One that runs nothing.
+    pub(crate) fn idle(serial: u64) -> Self {
+        Self {
+            serial,
+            _commands: Commands(Arc::default()),
         }
     }
 }
@@ -155,7 +173,10 @@ pub(crate) fn prepare(
         let prepared = run(&preparation, &theirs);
         on_main(move || report(prepared));
     });
-    Preparing { serial, running }
+    Preparing {
+        serial,
+        _commands: Commands(running),
+    }
 }
 
 fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
@@ -212,23 +233,37 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             ..Prepared::default()
         };
     }
-    let (name, title) = if preparation.is_scheduled {
-        let first = message.lines().next().unwrap_or_default();
-        (branch_name(first).unwrap_or_else(chance_name), None)
-    } else {
-        names_for(preparation.agent, message, running)
-    };
+    let ((name, title), beginning) = std::thread::scope(|scope| {
+        let beginning = scope.spawn(|| match &preparation.starts_at {
+            None => latest::beginning(&repository, running).map_err(|error| no_worktree(&error)),
+            Some(start) => latest::chosen(&repository, start, running)
+                .map(|base| latest::Beginning { base, note: None }),
+        });
+        let names = if preparation.is_scheduled {
+            let first = message.lines().next().unwrap_or_default();
+            (branch_name(first).unwrap_or_else(chance_name), None)
+        } else {
+            names_for(preparation.agent, message, running)
+        };
+        let beginning = beginning
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (names, beginning)
+    });
     let parent = crate::profile::worktrees().join(folder_name(&preparation.project_name));
-    let made = {
+    let made = beginning.and_then(|beginning| {
         let _alone = ADDING.lock().unwrap_or_else(PoisonError::into_inner);
-        repository.add_worktree(&parent, &name, &preparation.reserved)
-    };
-    let made = match made {
+        let reserved = &preparation.reserved;
+        let made = repository.add_worktree_at(&beginning.base, &parent, &name, reserved);
+        let made = made.map_err(|error| no_worktree(&error))?;
+        Ok((made, beginning.note))
+    });
+    let (made, note) = match made {
         Ok(made) => made,
-        Err(error) => {
+        Err(problem) => {
             return Prepared {
                 title,
-                problem: Some(tr!("agent-no-worktree", reason = error.to_string())),
+                problem: Some(problem),
                 ..Prepared::default()
             };
         }
@@ -242,8 +277,13 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
     };
     Prepared {
         title,
+        note,
         ..begin_in(preparation, &repository, worktree, running)
     }
+}
+
+fn no_worktree(error: &std::io::Error) -> String {
+    tr!("agent-no-worktree", reason = error.to_string())
 }
 
 /// Gets a worktree ready that was just made.
@@ -403,6 +443,7 @@ fn wait(
     started: impl FnOnce(&mut Child),
 ) -> std::io::Result<bool> {
     let began = Instant::now();
+    let id;
     {
         let mut running = lock(running);
         if running.stopped {
@@ -410,16 +451,17 @@ fn wait(
         }
         let mut child = lead_group(command).spawn()?;
         started(&mut child);
-        running.child = Some(child);
+        id = child.id();
+        running.children.insert(id, child);
     }
     loop {
         {
             let mut running = lock(running);
-            let Some(child) = &mut running.child else {
+            let Some(child) = running.children.get_mut(&id) else {
                 return Ok(false);
             };
             if let Some(status) = child.try_wait()? {
-                running.child = None;
+                running.children.remove(&id);
                 return Ok(status.success());
             }
             if limit.is_some_and(|limit| began.elapsed() > limit) {
@@ -784,14 +826,14 @@ mod tests {
     use super::*;
 
     /// A repository with a commit and a worktree of it, in a folder that goes with this.
-    struct Fixture {
-        folder: PathBuf,
-        repository: Repository,
+    pub(super) struct Fixture {
+        pub(super) folder: PathBuf,
+        pub(super) repository: Repository,
         worktree: Worktree,
     }
 
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let folder =
                 std::env::temp_dir().join(format!("redshift-work-{}", redshift_core::id::new_id()));
             let project = folder.join("shop");
@@ -800,7 +842,12 @@ mod tests {
             git(&project, &["commit", "-q", "--allow-empty", "-m", "one"]);
             let repository = repository(&project).unwrap();
             let made = repository
-                .add_worktree(&folder.join("worktrees"), "fix", &[])
+                .add_worktree_at(
+                    &repository.here().unwrap(),
+                    &folder.join("worktrees"),
+                    "fix",
+                    &[],
+                )
                 .unwrap();
             let worktree = Worktree {
                 root: made.root,
@@ -837,7 +884,7 @@ mod tests {
         }
     }
 
-    fn git(folder: &Path, args: &[&str]) {
+    pub(super) fn git(folder: &Path, args: &[&str]) {
         let status = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(["-c", "commit.gpgsign=false"])
@@ -867,12 +914,13 @@ mod tests {
     #[test]
     fn many_worktrees_are_told_in_their_order() {
         let fixture = Fixture::new();
+        let here = fixture.repository.here().unwrap();
         let mut all = Vec::new();
         for number in 0..2 * LOOKS {
             let name = format!("w{number}");
             let made = fixture
                 .repository
-                .add_worktree(&fixture.folder.join("worktrees"), &name, &[])
+                .add_worktree_at(&here, &fixture.folder.join("worktrees"), &name, &[])
                 .unwrap();
             for file in 0..number {
                 std::fs::write(made.folder.join(format!("{file}.txt")), "mine\n").unwrap();

@@ -476,6 +476,8 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var branch: String?
     public var place: SessionPlace
     public var canChoosePlace: Bool
+    public var latestMain: String?
+    public var startsAt: String?
     public var agent: String
     public var agentId: String
     public var canChooseAgent: Bool
@@ -506,7 +508,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
@@ -516,6 +518,8 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.branch = branch
         self.place = place
         self.canChoosePlace = canChoosePlace
+        self.latestMain = latestMain
+        self.startsAt = startsAt
         self.agent = agent
         self.agentId = agentId
         self.canChooseAgent = canChooseAgent
@@ -1030,6 +1034,32 @@ nonisolated public struct AttachmentItem: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct BranchList: Codable, Hashable, Sendable {
+    public var query: String
+    public var items: [BranchItem]
+    public var isLoading: Bool
+    public var isCut: Bool
+
+    public init(query: String, items: [BranchItem], isLoading: Bool, isCut: Bool) {
+        self.query = query
+        self.items = items
+        self.isLoading = isLoading
+        self.isCut = isCut
+    }
+}
+
+nonisolated public struct BranchItem: Codable, Hashable, Sendable {
+    public var start: BranchStart
+    public var name: String
+    public var isChosen: Bool
+
+    public init(start: BranchStart, name: String, isChosen: Bool) {
+        self.start = start
+        self.name = name
+        self.isChosen = isChosen
+    }
+}
+
 nonisolated public struct CompletionList: Codable, Hashable, Sendable {
     public var of: Completing
     public var items: [CompletionItem]
@@ -1094,6 +1124,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var comments: UInt32
     public var attachments: [AttachmentItem]
     public var completion: CompletionList?
+    public var branches: BranchList?
     public var queue: [QueuedItem]
     public var queueState: QueueState
     public var progress: SessionProgress
@@ -1106,7 +1137,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var departure: DepartureItem?
     public var hearsWhileAsking: Bool
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1122,6 +1153,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.comments = comments
         self.attachments = attachments
         self.completion = completion
+        self.branches = branches
         self.queue = queue
         self.queueState = queueState
         self.progress = progress
@@ -2044,6 +2076,50 @@ nonisolated public enum ScheduleTrigger: Codable, Hashable, Sendable {
             try container.encode(at, forKey: .at)
         case .unknown:
             try container.encode("unknown", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum BranchStart: Codable, Hashable, Sendable {
+    case latestMain
+    case current
+    case local(branch: String)
+    case remote(remote: String, branch: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, branch, remote
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "latestMain":
+            self = .latestMain
+        case "current":
+            self = .current
+        case "local":
+            self = .local(branch: try container.decode(String.self, forKey: .branch))
+        case "remote":
+            self = .remote(remote: try container.decode(String.self, forKey: .remote), branch: try container.decode(String.self, forKey: .branch))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .latestMain:
+            try container.encode("latestMain", forKey: .type)
+        case .current:
+            try container.encode("current", forKey: .type)
+        case let .local(branch):
+            try container.encode("local", forKey: .type)
+            try container.encode(branch, forKey: .branch)
+        case let .remote(remote, branch):
+            try container.encode("remote", forKey: .type)
+            try container.encode(remote, forKey: .remote)
+            try container.encode(branch, forKey: .branch)
         }
     }
 }
@@ -3673,6 +3749,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setEffort(session: String, effort: String?)
     case setMode(session: String, mode: AgentMode)
     case setPlace(session: String, inFolder: Bool)
+    case listBranches(session: String, query: String?)
+    case setStart(session: String, start: BranchStart)
     case showSchedules(project: String?, bot: String?)
     case editSchedule(schedule: String?)
     case closeSchedule(sheet: String)
@@ -3742,7 +3820,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, redo, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setup, sheet, side, start, step, symbol, text, tint, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3872,6 +3950,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setMode(session: try container.decode(String.self, forKey: .session), mode: try container.decode(AgentMode.self, forKey: .mode))
         case "setPlace":
             self = .setPlace(session: try container.decode(String.self, forKey: .session), inFolder: try container.decode(Bool.self, forKey: .inFolder))
+        case "listBranches":
+            self = .listBranches(session: try container.decode(String.self, forKey: .session), query: try container.decodeIfPresent(String.self, forKey: .query))
+        case "setStart":
+            self = .setStart(session: try container.decode(String.self, forKey: .session), start: try container.decode(BranchStart.self, forKey: .start))
         case "showSchedules":
             self = .showSchedules(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot))
         case "editSchedule":
@@ -4264,6 +4346,14 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("setPlace", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(inFolder, forKey: .inFolder)
+        case let .listBranches(session, query):
+            try container.encode("listBranches", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encodeIfPresent(query, forKey: .query)
+        case let .setStart(session, start):
+            try container.encode("setStart", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(start, forKey: .start)
         case let .showSchedules(project, bot):
             try container.encode("showSchedules", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)

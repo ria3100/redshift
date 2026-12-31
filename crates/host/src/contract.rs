@@ -546,6 +546,11 @@ contract! {
         place: SessionPlace,
         /// The session has not begun, so the user can still choose the place.
         can_choose_place: bool,
+        /// The branch of a remote whose latest commit a new worktree begins at, such as
+        /// `origin/main`. `None` if it begins at the current commit.
+        latest_main: Option<String>,
+        /// The name of the branch that the user chose for a new worktree to begin at instead.
+        starts_at: Option<String>,
         agent: String,
         agent_id: String,
         /// Nothing was said yet, so the user can still choose the agent.
@@ -906,6 +911,23 @@ contract! {
         is_image: bool,
     }
 
+    /// Branches that a new worktree can begin at.
+    struct BranchList {
+        /// What the names have in them.
+        query: String,
+        items: Vec<BranchItem>,
+        is_loading: bool,
+        /// There are more than these.
+        is_cut: bool,
+    }
+
+    struct BranchItem {
+        start: BranchStart,
+        /// Such as `main` or `origin/main`.
+        name: String,
+        is_chosen: bool,
+    }
+
     /// What the user may mean by what is typed.
     struct CompletionList {
         of: Completing,
@@ -964,6 +986,8 @@ contract! {
         /// Files that go with the next message.
         attachments: Vec<AttachmentItem>,
         completion: Option<CompletionList>,
+        /// While the user chooses the branch that the worktree begins at.
+        branches: Option<BranchList>,
         queue: Vec<QueuedItem>,
         queue_state: QueueState,
         progress: SessionProgress,
@@ -1268,6 +1292,17 @@ contract! {
         Weekly { day: u32, at: u32 },
         /// Of a later version.
         Unknown {},
+    }
+
+    /// What a new worktree begins at.
+    enum BranchStart {
+        /// The main branch as it is at the remote when it begins.
+        LatestMain {},
+        /// What is checked out in the project's folder.
+        Current {},
+        Local { branch: String },
+        /// As it is at the remote when it begins.
+        Remote { remote: String, branch: String },
     }
 
     enum RunResult {
@@ -1592,6 +1627,10 @@ contract! {
         SetMode { session: String, mode: AgentMode },
         /// Before the session begins.
         SetPlace { session: String, in_folder: bool },
+        /// Asks for `branches` with `query` in their names; without it, ends that.
+        ListBranches { session: String, query: Option<String> },
+        /// One of `branches`, for a worktree of its own. That ends the list.
+        SetStart { session: String, start: BranchStart },
         /// Shows all schedules, or those of a bot, which is one of the user's own without `project`.
         ShowSchedules { project: Option<String>, bot: Option<String> },
         /// Opens the sheet of a schedule, or of a new one.

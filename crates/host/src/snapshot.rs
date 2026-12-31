@@ -435,6 +435,7 @@ pub(crate) fn chat(
         comments: session.map_or(0, |session| count(session.comments.len())),
         attachments: Vec::new(),
         completion: visit.and_then(|visit| visit.completion.clone()),
+        branches: None,
         queue: session.map_or_else(Vec::new, |session| {
             session.queue.items().iter().map(queued).collect()
         }),
@@ -730,6 +731,8 @@ fn header(
             && !works
             && session.place.is_open()
             && branches.contains_key(&project.path),
+        latest_main: None,
+        starts_at: None,
         agent: agent_name(&session.agent),
         agent_id: session.agent.clone().into(),
         can_choose_agent: can_choose_agent(session, live),

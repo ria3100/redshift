@@ -106,6 +106,18 @@ pub struct Worktree {
     pub base_branch: Option<String>,
 }
 
+/// What the user chose for a session's worktree to begin at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum StartPoint {
+    /// The commit that is checked out in the project's folder when it begins.
+    Current,
+    /// A branch on this Mac.
+    Local { branch: String },
+    /// A branch as it is at the remote when it begins.
+    Remote { remote: String, branch: String },
+}
+
 /// What an agent may do without asking, the strictest first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -199,6 +211,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegation_news: bool,
     pub place: Place,
+    /// Only until its worktree is made. `None` is the latest main branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<StartPoint>,
     /// The agent's ID of the conversation. `None` until an agent that chooses it has told it.
     pub conversation: Option<String>,
     /// The agent has saved the conversation, so it is resumed rather than started.
@@ -404,6 +419,7 @@ impl Session {
             delegation: Delegation::Off,
             delegation_news: false,
             place: Place::Folder,
+            starts_at: None,
             conversation: agent.new_conversation(),
             started: false,
             cut: None,
@@ -450,8 +466,8 @@ impl Session {
     }
 
     /// Nothing was said in it yet: what the user did not change there is what new sessions begin
-    /// with now. Full access is never kept: a session that comes up as a new one must not have it
-    /// from some day before.
+    /// with now. The branch that was chosen for it stays. Full access is never kept: a session that
+    /// comes up as a new one must not have it from some day before.
     fn renew(&mut self, defaults: impl Fn(Option<&AgentId>) -> Defaults) {
         let new = defaults(None);
         let Some(began) = self.began_with.clone() else {
@@ -931,6 +947,29 @@ mod tests {
             assert_eq!(session.agent, AgentId::Antigravity);
             assert_eq!(session.model, model(&AgentId::Antigravity));
         }
+    }
+
+    #[test]
+    fn a_chosen_branch_stays_with_its_session_only() {
+        let (mut workspace, project) = workspace();
+        let new = |workspace: &mut Workspace| {
+            let id = workspace.begin(&project, None, Place::NewWorktree, 0);
+            workspace.session(&id.unwrap()).unwrap().clone()
+        };
+        let first = new(&mut workspace);
+        assert_eq!(first.starts_at, None);
+        let branch = StartPoint::Remote {
+            remote: "origin".into(),
+            branch: "x".into(),
+        };
+        workspace.session_mut(&first.id).unwrap().starts_at = Some(branch.clone());
+        let again = new(&mut workspace);
+        assert_eq!(
+            (again.id, again.starts_at),
+            (first.id.clone(), Some(branch))
+        );
+        workspace.session_mut(&first.id).unwrap().title = "x".into();
+        assert_eq!(new(&mut workspace).starts_at, None);
     }
 
     #[test]

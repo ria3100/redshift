@@ -6,11 +6,13 @@
 //! of a folder. Every call blocks, so run them off the main thread.
 
 mod diff;
+mod latest;
 mod name;
 mod repository;
 mod rewind;
 
 pub use diff::{Change, DiffLine, FileDiff, Hunk, LineKind};
+pub use latest::{Base, Branches, RemoteBranch, main_in};
 pub use name::{branch_name, chance_name, folder_name};
 pub use repository::{
     Destination, Gone, Known, Left, Made, NewWorktree, Publication, PullBranch, Repository, Start,

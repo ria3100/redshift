@@ -219,7 +219,15 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - Comments on changes show in the composer as one chip with their number, which opens the panel; they can be sent
   without text.
 - The end of a turn has a button with what it changed ("2 files changed +5 −1"), which shows it in the panel.
-- "Preparing the worktree" stands where "Working" does until the agent begins.
+- **Where to work** is a menu under the input until the session begins: a new worktree or the project's folder, each with a line that
+  says what it is for. The one for a worktree names what it begins at: the latest `origin/main`, or without a remote the branch that is
+  checked out. Choose Starting Branch… opens a popover (`Branches.swift`) with a field that searches and the branches: the latest main
+  branch, the one that is checked out, those on this Mac, then those only at a remote, the newest first. A check marks the chosen one,
+  and the menu then reads "From main". ↑ ↓ choose while the keyboard stays in the field, Return takes, Esc clears the field, then closes.
+  A chosen branch that is gone or cannot be fetched keeps the session from beginning, and its conversation says why.
+- "Preparing the worktree" stands where "Working" does until the agent begins. It covers fetching the main
+  branch too. Where a new worktree began elsewhere than at the latest main branch, or left out commits of the main branch here, the line for the
+  session's worktree above the input says so.
 - **Run controls** (`Commands.swift`) stand first among the buttons of the top bar: the project's first command as one
   button, and a menu with all of them, stopping, the terminal and Edit Commands…. While the first one runs, its button shows
   the terminal. The name is left out in a bar below 640pt; below 380pt only the menu is left, which then has the changes

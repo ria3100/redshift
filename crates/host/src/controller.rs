@@ -12,6 +12,7 @@ pub(crate) mod agents;
 pub mod attention;
 mod awake;
 pub(crate) mod bots;
+mod branches;
 mod clearing;
 mod cut_off;
 pub(crate) mod delegation;
@@ -299,6 +300,8 @@ struct State {
     lives: HashMap<String, Live>,
     drafts: Drafting,
     branches: Branches,
+    /// Where new worktrees of a project begin, for those with a session whose place can be chosen.
+    latest_mains: HashMap<PathBuf, String>,
     /// The commands of an agent in a project; empty while they are asked for.
     commands: HashMap<(AgentId, PathBuf), Vec<Command>>,
     agents: Agents,
@@ -524,6 +527,7 @@ pub fn activated() {
             screen.publish_of.clone_from(&screen.selected);
         }
         for selected in state.screens.all_selected() {
+            state.read_latest_main(&selected);
             state.read_publish(&selected);
         }
         state.refresh();
@@ -727,6 +731,7 @@ impl State {
             lives: HashMap::new(),
             drafts: Drafting::default(),
             branches: Branches::new(),
+            latest_mains: HashMap::new(),
             commands: HashMap::new(),
             agents,
             next_serial: 0,
@@ -1076,6 +1081,8 @@ impl State {
                 }
                 self.read_publish(&session);
             }
+            Action::ListBranches { session, query } => self.list_branches(at, &session, query),
+            Action::SetStart { session, start } => self.set_start(at, &session, &start),
             Action::DeleteComment { session, id } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.comments.retain(|comment| comment.id != id);
@@ -1458,6 +1465,28 @@ impl State {
     fn folder(&self, session: &str) -> Option<PathBuf> {
         let session = self.workspace.session(session)?;
         self.workspace.folder_of(session).map(Path::to_path_buf)
+    }
+
+    /// Finds out where a worktree for the session would begin, unless it has begun.
+    fn read_latest_main(&self, session: &str) {
+        let entry = self.workspace.session(session);
+        let Some(project) = entry
+            .filter(|entry| !entry.has_begun())
+            .and_then(|entry| self.workspace.project(&entry.project))
+        else {
+            return;
+        };
+        let project = project.path.clone();
+        work::spawn(move || {
+            let main = work::latest::expected(&project);
+            on_main(move || {
+                with(|state| match main {
+                    Some(main) => state.latest_mains.insert(project, main),
+                    None => state.latest_mains.remove(&project),
+                });
+                refresh_soon();
+            });
+        });
     }
 
     /// Looks at how far the session's work has come.
@@ -2039,6 +2068,7 @@ impl State {
                 .to_path_buf(),
             is_scheduled: entry.schedule.is_some(),
             worktree_for: first.filter(|_| entry.place == Place::NewWorktree),
+            starts_at: entry.starts_at.clone(),
             setup_owed: entry.setup_owed,
             reserved: (self.workspace.cleared())
                 .map(|cleared| cleared.worktree.root.clone())
@@ -2096,6 +2126,7 @@ impl State {
         }
         if let Some(place) = prepared.place {
             entry.place = place;
+            entry.starts_at = None;
             self.read_publish(session);
             self.read_branches();
             self.save_workspace();
@@ -2555,8 +2586,12 @@ impl State {
         let differs =
             screen.panel == Some(SidePanel::Changes) && screen.changes.session != screen.selected;
         if screen.publish_of != screen.selected {
-            screen.publish_of.clone_from(&screen.selected);
+            let before = std::mem::replace(&mut screen.publish_of, screen.selected.clone());
+            if let Some(before) = before {
+                screen.visit_mut(&before).branches = None;
+            }
             if let Some(selected) = screen.selected.clone() {
+                self.read_latest_main(&selected);
                 self.read_publish(&selected);
             }
         }
@@ -2753,6 +2788,13 @@ impl State {
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
             session.publish = self.publish_item(&session.id);
             session.stops = self.stops(&session.id);
+            if session.can_choose_place {
+                let project = self.workspace.project(&session.project_id);
+                let main = project.and_then(|project| self.latest_mains.get(&project.path));
+                session.latest_main = main.cloned();
+                session.starts_at = self.start_name(&session.id);
+                chat.branches = self.branch_list(screen, &session.id);
+            }
             session.archive_stops = self.archive_stops(&session.id);
             session.usage = self.usage_item(&session.id);
             session.limit = self.limit_item(&session.id);

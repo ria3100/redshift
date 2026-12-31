@@ -12,6 +12,7 @@ use redshift_os::files::{make_folder, path_of};
 
 use crate::diff::{FileDiff, parse};
 use crate::folder_name;
+use crate::latest::Base;
 
 /// How many names are tried when the wanted one is taken.
 const MAX_ATTEMPTS: usize = 10_000;
@@ -296,17 +297,16 @@ impl Repository {
             .ok()
     }
 
-    /// Makes a worktree in `parent` with a new branch from the current commit. Folder and branch
-    /// are called `name`, or `name-2` and so on when that is taken. A folder in `reserved` is taken
-    /// though it is not there.
-    pub fn add_worktree(
+    /// Makes a worktree in `parent` with a new branch from `base`. Folder and branch are called
+    /// `name`, or `name-2` and so on when that is taken. A folder in `reserved` is taken though it
+    /// is not there.
+    pub fn add_worktree_at(
         &self,
+        base: &Base,
         parent: &Path,
         name: &str,
         reserved: &[PathBuf],
     ) -> io::Result<NewWorktree> {
-        let base = self.commit("HEAD")?;
-        let base_branch = self.branch();
         let prefix = self.run(&["rev-parse", "--show-prefix"])?;
         std::fs::create_dir_all(parent)?;
         for attempt in 1..=MAX_ATTEMPTS {
@@ -337,7 +337,7 @@ impl Repository {
                 &branch,
                 "--",
                 path,
-                &base,
+                &base.commit,
             ])?;
             let folder = match prefix.trim_end_matches('/') {
                 "" => root.clone(),
@@ -347,8 +347,8 @@ impl Repository {
                 root,
                 folder,
                 branch,
-                base,
-                base_branch,
+                base: base.commit.clone(),
+                base_branch: base.branch.clone(),
             });
         }
         Err(io::Error::from(ErrorKind::AlreadyExists))
@@ -620,7 +620,7 @@ impl Repository {
     }
 
     /// `origin`, or else the only one.
-    fn usual_remote(&self) -> Option<String> {
+    pub(crate) fn usual_remote(&self) -> Option<String> {
         let remotes = self.run(&["remote"]).ok()?;
         let remotes: Vec<&str> = remotes.lines().collect();
         match remotes[..] {
@@ -630,7 +630,7 @@ impl Repository {
     }
 
     /// The remote whose address is that of `repository` (`owner/name`).
-    fn remote_of(&self, repository: &str) -> Option<String> {
+    pub(crate) fn remote_of(&self, repository: &str) -> Option<String> {
         let wanted = repository.to_lowercase();
         self.run(&["config", "--get-regexp", r"^remote\..*\.url$"])
             .ok()?
@@ -680,12 +680,13 @@ impl Repository {
                 || self.commit(&format!("refs/heads/{}", made.branch)).is_err();
             if is_made {
                 let mut commits = vec![made.base.clone()];
-                commits.extend(existing(
-                    made.base_branch
-                        .iter()
-                        .map(|branch| format!("refs/heads/{branch}"))
-                        .collect(),
-                ));
+                if let Some(branch) = &made.base_branch {
+                    let mut names = vec![format!("refs/heads/{branch}")];
+                    if let Some(remote) = self.base_remote() {
+                        names.push(format!("refs/remotes/{remote}/{branch}"));
+                    }
+                    commits.extend(existing(names));
+                }
                 return Some(Start {
                     name: made.base_branch.clone(),
                     commits,
@@ -1078,10 +1079,20 @@ pub(crate) mod tests {
     }
 
     impl Repository {
-        fn runs(&self, commands: &[&[&str]]) {
+        pub(crate) fn runs(&self, commands: &[&[&str]]) {
             for args in commands {
                 self.run(args).unwrap();
             }
+        }
+
+        /// A worktree that begins at the current commit.
+        pub(crate) fn add_worktree(
+            &self,
+            parent: &Path,
+            name: &str,
+            reserved: &[PathBuf],
+        ) -> io::Result<NewWorktree> {
+            self.add_worktree_at(&self.here()?, parent, name, reserved)
         }
 
         /// Pushes to where the current branch belongs.
@@ -1108,7 +1119,7 @@ pub(crate) mod tests {
             path
         }
 
-        fn with_origin() -> (Self, String) {
+        pub(crate) fn with_origin() -> (Self, String) {
             let fixture = fixture();
             let origin = fixture.bare("o/shop.git");
             fixture

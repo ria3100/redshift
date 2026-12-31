@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use redshift_core::agent::AgentId;
 
 use super::bots::{Remembered, Sheet as BotSheet};
+use super::branches::Listing;
 use super::draft::Copies;
 use super::mention::Asking;
 use super::operation::Sheet as CommandSheet;
@@ -103,6 +104,8 @@ pub(crate) struct Visit {
     pub(super) completing: Option<Completing>,
     /// The files that can be named, read each time the user begins to name one.
     pub(super) files: Vec<String>,
+    /// While the user chooses the branch that the worktree begins at.
+    pub(super) branches: Option<Listing>,
     /// In the conversation with the agent.
     opened: Opened,
     /// In those of bots and workers, by the ID of the conversation.

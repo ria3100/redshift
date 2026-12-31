@@ -1552,7 +1552,7 @@ private struct Composer: View {
     private func workControls(named: Bool) -> some View {
         IconButton(L10n.attachChoose, symbol: "paperclip") { rust.send(.chooseFiles(session: session.id)) }
         if session.canChoosePlace {
-            placeMenu(named: named)
+            Shortened { placeMenu(named: named) }
         } else if let branch = session.branch {
             Shortened {
                 Label(branch, systemImage: "arrow.triangle.branch")
@@ -1586,20 +1586,41 @@ private struct Composer: View {
         return Menu {
             Toggle(isOn: Binding(get: { !inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: false)) })) {
                 Text(L10n.placeWorktree)
-                Text(L10n.placeWorktreeDetail(branch: session.branch ?? ""))
+                Text(worktreeDetail)
             }
+            Button(L10n.placeBranchChoose) { rust.send(.listBranches(session: session.id, query: "")) }
             Toggle(isOn: Binding(get: { inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: true)) })) {
                 Text(L10n.placeFolder)
                 Text(L10n.placeFolderDetail)
             }
         } label: {
-            Label(inFolder ? L10n.placeFolder : L10n.placeWorktree, systemImage: inFolder ? "folder" : "arrow.triangle.branch")
+            Label(inFolder ? L10n.placeFolder : startName ?? L10n.placeWorktree, systemImage: inFolder ? "folder" : "arrow.triangle.branch")
                 .labelStyle(OptionalTitle(isShown: named))
                 .foregroundStyle(ColorRole.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
         .menuStyle(.bare())
-        .fixedSize()
-        .help(L10n.placeTitle)
+        .fixedSize(horizontal: startName == nil || inFolder || !named, vertical: true)
+        .help(inFolder ? L10n.placeTitle : startName ?? L10n.placeTitle)
+        .popover(isPresented: listsBranches, arrowEdge: .top) {
+            if let branches = model.snapshot.branches {
+                BranchPanel(list: branches, session: session.id) { rust.send($0) }
+            }
+        }
+    }
+
+    private var startName: String? { session.startsAt.map { L10n.placeBranchFrom(branch: $0) } }
+
+    private var worktreeDetail: String {
+        if let start = session.startsAt { return L10n.placeWorktreeDetail(branch: start) }
+        return session.latestMain.map { L10n.placeWorktreeLatest(branch: $0) } ?? L10n.placeWorktreeDetail(branch: session.branch ?? "")
+    }
+
+    private var listsBranches: Binding<Bool> {
+        Binding { model.snapshot.branches != nil } set: { shown in
+            if !shown { rust.send(.listBranches(session: session.id, query: nil)) }
+        }
     }
 
     private func modeMenu(named: Bool) -> some View {
