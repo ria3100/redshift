@@ -5,10 +5,13 @@
 //! What a screen decides by itself, whatever draws it. It relies on neither the host nor AppKit.
 
 pub mod alarms;
+pub mod asking;
 pub mod connection;
 mod contrast;
+pub mod dialog;
 pub mod drafts;
 pub mod guard;
+pub mod leaving;
 pub mod pointer;
 pub mod quitting;
 pub mod replica;
