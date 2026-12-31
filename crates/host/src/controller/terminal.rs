@@ -10,10 +10,10 @@ use redshift_core::text::visible;
 use redshift_os::group::Exit;
 use redshift_os::shell::own_shell;
 
-use super::operation::Entry;
+use super::operation::{Entry, stuck_words};
 use super::screen::{Screen, ScreenId};
 use super::{State, now, with};
-use crate::contract::{Action, ShellItem, TabItem, TerminalSnapshot};
+use crate::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
 use crate::message::ToScreen;
 use crate::shell::{self, Phase, Shell};
 use crate::shells;
@@ -37,6 +37,8 @@ pub(super) struct ShellTab {
     /// Seconds since 1970.
     since: i64,
     shell: Shell,
+    /// The user knows that it cannot be stopped.
+    is_known_stuck: bool,
 }
 
 #[derive(Default)]
@@ -80,13 +82,17 @@ impl ShellTab {
         shells::close(&self.id);
     }
 
+    /// Of the program in front, or else of the shell.
+    fn name(&self) -> String {
+        let front = self.shell.state().ran.first().cloned();
+        let name = front.unwrap_or_else(|| shell::name_of(&own_shell()));
+        visible(&name).into_owned()
+    }
+
     fn item(&self) -> ShellItem {
-        let state = self.shell.state();
-        let name = (state.ran.first()).map_or_else(
-            || visible(&shell::name_of(&own_shell())).into_owned(),
-            |program| visible(program).into_owned(),
-        );
-        let ended = match (&state.problem, state.failure) {
+        let name = self.name();
+        let shell = self.shell.state();
+        let reason = match (&shell.problem, shell.failure) {
             (Some(problem), _) => Some(tr!(
                 "terminal-not-started",
                 reason = visible(problem).into_owned()
@@ -97,10 +103,16 @@ impl ShellTab {
             }
             (None, None) => None,
         };
+        let stage = match (reason, shell.phase) {
+            (Some(reason), Phase::Over) => ShellStage::Ended { reason },
+            (_, Phase::Ends) => ShellStage::Stops,
+            (_, Phase::Stuck) => ShellStage::Stuck,
+            _ => ShellStage::Goes,
+        };
         ShellItem {
             id: self.id.clone(),
             name,
-            ended,
+            stage,
         }
     }
 }
@@ -200,6 +212,7 @@ impl State {
             place,
             since: now(),
             shell,
+            is_known_stuck: false,
         });
         self.show_tab(at, session, id.clone());
         self.send_to(at, ToScreen::ShowTerminal { shell: Some(id) });
@@ -218,12 +231,23 @@ impl State {
     }
 
     fn shell_changed(&mut self, id: &str) {
-        let is_done = self.shells.tab(id).is_some_and(|tab| {
+        let Some(tab) = self.shells.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        let (phase, went_well) = {
             let state = tab.shell.state();
-            // What went wrong is to be seen.
-            state.phase == Phase::Over && state.problem.is_none() && state.failure.is_none()
-        });
-        if is_done {
+            let went_well = state.problem.is_none() && state.failure.is_none();
+            (state.phase, went_well)
+        };
+        let is_stuck = phase == Phase::Stuck;
+        let is_news = is_stuck && !tab.is_known_stuck;
+        tab.is_known_stuck = is_stuck;
+        if is_news {
+            let name = tab.name();
+            self.tell_user(None, || stuck_words(name.clone()));
+        }
+        // What went wrong is to be seen.
+        if phase == Phase::Over && went_well {
             self.drop_tab(id);
         }
     }
@@ -490,9 +514,62 @@ mod tests {
         let Some(TabItem::Shell { shell }) = terminal().tabs.pop() else {
             panic!("no shell");
         };
-        assert!(shell.ended.unwrap().contains('7'));
+        assert!(matches!(shell.stage, ShellStage::Ended { reason } if reason.contains('7')));
         close(&shell.id);
         assert_eq!(tabs(), NONE);
+    }
+
+    fn stage(id: &str) -> ShellStage {
+        let shells = terminal().tabs.into_iter().filter_map(|tab| match tab {
+            TabItem::Shell { shell } => Some(shell),
+            TabItem::Run { .. } => None,
+        });
+        let mut found = shells.filter(|shell| shell.id == id);
+        found.next().expect("it has a tab").stage
+    }
+
+    #[test]
+    fn a_shell_that_takes_its_time_to_end_shows_that() {
+        let _app = App::new();
+        let id = open();
+        assert_eq!(stage(&id), ShellStage::Goes, "it waits for a screen");
+        let shell = shell(&id);
+        show(&shell, 80);
+        type_line(&shell, "trap '' HUP; exec sleep 60");
+        let start = Instant::now();
+        while shell.programs() != ["sleep"] {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(stage(&id), ShellStage::Goes);
+        close(&id);
+        reach(&id, &shell, Phase::Ends);
+        assert_eq!(stage(&id), ShellStage::Stops);
+        reach(&id, &shell, Phase::Over);
+        assert_eq!(tabs(), NONE);
+    }
+
+    #[test]
+    fn the_user_is_told_once_of_a_shell_that_cannot_be_ended() {
+        let _app = App::new();
+        let id = open();
+        let shell = shell(&id);
+        let told = || {
+            on(|state| {
+                let shown = take(state, AT).into_iter();
+                shown
+                    .filter(|what| matches!(what, ToScreen::Ask { .. }))
+                    .count()
+            })
+        };
+        told();
+        shell.state().phase = Phase::Stuck;
+        changed(&id);
+        assert_eq!(stage(&id), ShellStage::Stuck);
+        assert_eq!(told(), 1);
+        changed(&id);
+        assert_eq!(told(), 0);
+        shell.state().phase = Phase::Waits;
     }
 
     #[test]

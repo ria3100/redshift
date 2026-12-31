@@ -372,7 +372,7 @@ A build that is signed without a certificate is the same only as itself, so an a
 - It starts when a screen first asks for its size (`Fit`), so that programs never see another one. Until then it does not count as running, and what users type is kept for it, within the limits above. If the connection breaks before that, the next screen that shows it starts it.
 - The ID of a shell is never used again. The host knows its line before a screen hears of its tab, and a screen that says something to a shell that is gone is not answered, so nothing depends on the order of tabs and of what shells say, which come in lanes of their own (`Way::Beside`).
 - What runs there is told by groups of processes (`names`): the one that has the keyboard, the jobs of the shell, and a program that took the shell's place. The parts of a prompt have a session of their own and do not count, nor does what let go of the shell. The first is the name of the tab, looked at once a second.
-- Closing sends SIGHUP to all that was seen there and all in the shell's session, and SIGKILL after 5 s. What made a session of its own and let go of the shell goes on. A tab goes with its shell, but not if that did not start, or failed within 3 s: then it says why.
+- Closing sends SIGHUP to all that was seen there and all in the shell's session, and SIGKILL after 5 s. What made a session of its own and let go of the shell goes on. While that takes, and if something cannot be ended, the tab shows it as that of a command does (`ShellStage`). A tab goes with its shell, but not if that did not start, or failed within 3 s: then it says why.
 - Tests use a socket in place of the terminal (`Device`). Those that open one are ignored and need `REDSHIFT_OPEN_TERMINALS` too.
 
 ## Commands of a project

@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import AppKit
 import DesignSystem
+import RedshiftUIBridge
 import SwiftUI
 
 private let barHeight: CGFloat = 36
@@ -16,6 +18,7 @@ private let deleteKey = KeyEquivalent("\u{7F}")
 final class TerminalModel {
     private(set) var snapshot: TerminalSnapshot
     let log = OutputLog()
+    @ObservationIgnored fileprivate let rest = RestView()
 
     init(_ snapshot: TerminalSnapshot) {
         self.snapshot = snapshot
@@ -25,9 +28,44 @@ final class TerminalModel {
     func apply(_ new: TerminalSnapshot) {
         snapshot = new
         log.apply(new)
+        var shell = if case .shell(let shell) = shown { shell.id } else { "" }
+        shell.withUTF8 { redshift_shell_tab($0.baseAddress, $0.count) }
+    }
+
+    /// A shell of `session` went away while the user typed there. What they still type is not to end up
+    /// in the message, nor to press or close anything.
+    fileprivate func keepKeyboard(of session: String) {
+        // The next tab is not there yet.
+        DispatchQueue.main.async { [self] in
+            guard snapshot.session == session, rest.window != nil, !rest.isHiddenOrHasHiddenAncestor else { return }
+            switch shown {
+            // It gets the keyboard itself.
+            case .shell: break
+            case .run: log.takeKeyboard()
+            case nil: rest.window?.makeFirstResponder(rest)
+            }
+        }
     }
 
     var shown: TabItem? { snapshot.tabs.first { $0.id == snapshot.shown } }
+}
+
+/// Has the keyboard where there is nothing to type into.
+private final class RestView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { false }
+
+    override func keyDown(with event: NSEvent) {
+        // The window moves the focus.
+        if event.specialKey == .tab || event.specialKey == .backTab { super.keyDown(with: event) }
+    }
+}
+
+private struct Rest: NSViewRepresentable {
+    let view: RestView
+
+    func makeNSView(context: Context) -> RestView { view }
+    func updateNSView(_ view: RestView, context: Context) {}
 }
 
 extension TabItem {
@@ -49,7 +87,7 @@ extension TabItem {
     fileprivate var state: String? {
         switch self {
         case .run(let run): run.state.title
-        case .shell(let shell): shell.ended
+        case .shell(let shell): shell.stage.title
         }
     }
 
@@ -60,6 +98,30 @@ extension TabItem {
         case .run(let run): run.canClose
         case .shell: true
         }
+    }
+}
+
+extension ShellStage {
+    /// Nothing while it goes on.
+    fileprivate var title: String? {
+        switch self {
+        case .goes: nil
+        case .stops: RunState.stops.title
+        case .stuck: RunState.stuck.title
+        case .ended(let reason): reason
+        }
+    }
+
+    fileprivate var symbol: String {
+        switch self {
+        case .goes, .stops: "terminal"
+        case .stuck: RunState.stuck.symbol
+        case .ended: "exclamationmark.circle"
+        }
+    }
+
+    fileprivate var color: Color {
+        self == .stuck ? RunState.stuck.color : ColorRole.secondaryText
     }
 }
 
@@ -95,7 +157,9 @@ struct TerminalScreen: View {
             .padding(.horizontal, Spacing.small)
             .frame(height: barHeight)
             Divider()
-            content.frame(maxWidth: .infinity, maxHeight: .infinity)
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { Rest(view: model.rest).accessibilityHidden(true) }
         }
         .needsHost()
         .panel()
@@ -110,13 +174,16 @@ struct TerminalScreen: View {
     private var content: some View {
         if case .shell(let shell) = model.shown, let session = model.snapshot.session {
             VStack(spacing: 0) {
-                if let ended = shell.ended {
-                    NoteLine(symbol: "exclamationmark.circle", text: ended) {}
+                // One that is about to go keeps its size.
+                if shell.stage != .stops, let title = shell.stage.title {
+                    NoteLine(symbol: shell.stage.symbol, text: title) {}
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, Spacing.small)
                     Divider()
                 }
-                ShellPane(shell: shell.id, optionIsMeta: model.snapshot.optionIsMeta)
+                ShellPane(shell: shell.id, optionIsMeta: model.snapshot.optionIsMeta) {
+                    model.keepKeyboard(of: session)
+                }
                     .id(session)
             }
         } else if case .run(let run) = model.shown, let session = model.snapshot.session {
@@ -313,10 +380,10 @@ private struct TabButton: View {
             ProgressView().controlSize(.mini).accessibilityHidden(true)
         case .run(let run):
             Image(systemName: run.state.symbol).foregroundStyle(run.state.color).accessibilityHidden(true)
+        case .shell(let shell) where shell.stage == .stops:
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
         case .shell(let shell):
-            Image(systemName: shell.ended == nil ? "terminal" : "exclamationmark.circle")
-                .foregroundStyle(ColorRole.secondaryText)
-                .accessibilityHidden(true)
+            Image(systemName: shell.stage.symbol).foregroundStyle(shell.stage.color).accessibilityHidden(true)
         }
     }
 }

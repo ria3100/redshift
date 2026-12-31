@@ -341,7 +341,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **New Terminal** (＋, the Run menu, the empty panel) opens a shell in the session's folder, shows it and has the user type
   there. Users only read "terminal", never "shell". Where no command can run, ＋ is off and its tooltip says why.
 - When a shell ends, its tab goes. If it did not start, or failed at once, the tab stays with a line above that says why.
-  Who typed in a shell goes on in the next one if the tab shown then is a shell too.
+  While it is being ended, and if it cannot be, its tab has the marks and words of a command's.
+- Who typed in a shell goes on in the next one if the tab shown then is a shell too. Else the keyboard goes to the output of
+  the command, or to nothing in the empty panel; never to the message, which Return would send, nor to a button or the
+  tabs. A new shell does not take the keyboard if the user has put it elsewhere meanwhile.
 - Running a command opens the terminal at its tab. Each session has tabs of its own and comes back to the one last chosen.
 - Tabs that do not fit are scrolled to, the chosen one always into view, and a menu with all of them appears.
 - Closing a tab removes its output. While its command runs, a question comes first; the tab then goes once the command has

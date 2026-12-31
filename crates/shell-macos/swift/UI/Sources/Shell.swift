@@ -33,10 +33,12 @@ final class ShellState {
 struct ShellPane: View {
     let shell: String
     let optionIsMeta: Bool
+    /// The shell goes away while the user types there.
+    let onLeave: () -> Void
     @State private var state = ShellState()
 
     var body: some View {
-        ShellContent(shell: shell, optionIsMeta: optionIsMeta, state: state)
+        ShellContent(shell: shell, optionIsMeta: optionIsMeta, onLeave: onLeave, state: state)
             .id(shell)
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: Spacing.standard) {
@@ -60,10 +62,14 @@ struct ShellPane: View {
 private struct ShellContent: NSViewRepresentable {
     let shell: String
     let optionIsMeta: Bool
+    let onLeave: () -> Void
     let state: ShellState
 
     func makeNSView(context: Context) -> ShellView { ShellView(shell: shell, state: state) }
-    func updateNSView(_ view: ShellView, context: Context) { view.optionIsMeta = optionIsMeta }
+    func updateNSView(_ view: ShellView, context: Context) {
+        view.optionIsMeta = optionIsMeta
+        view.onLeave = onLeave
+    }
     static func dismantleNSView(_ view: ShellView, coordinator: ()) { view.close() }
 }
 
@@ -76,6 +82,7 @@ final class ShellView: NSScrollView {
     private var id: UInt64 = 0
     private var link: CADisplayLink?
     private var isChanging = false
+    fileprivate var onLeave: () -> Void = {}
     /// Lines of the history and of the screen, the first that is seen, and how many are.
     private var place: (total: UInt64, first: UInt64, seen: UInt64) = (0, 0, 0)
     private var columns = 0
@@ -248,7 +255,9 @@ final class ShellView: NSScrollView {
 
     override func viewWillMove(toWindow new: NSWindow?) {
         super.viewWillMove(toWindow: new)
-        if new == nil, hasKeyboard { state.passesKeyboard = true }
+        guard new == nil, hasKeyboard else { return }
+        state.passesKeyboard = true
+        onLeave()
     }
 
     override func viewDidChangeBackingProperties() {

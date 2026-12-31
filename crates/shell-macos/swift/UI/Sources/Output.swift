@@ -101,6 +101,9 @@ final class OutputLog {
         [.font: NSFont.monospacedSystemFont(ofSize: TextRole.caption.size, weight: .regular), .foregroundColor: NSColor.labelColor]
     }
 
+    /// Keys go to the lines, which nobody can type into.
+    func takeKeyboard() { text.window?.makeFirstResponder(text) }
+
     func jump() {
         follows = true
         isChanging = true

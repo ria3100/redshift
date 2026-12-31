@@ -10,7 +10,8 @@ use std::ffi::c_void;
 use std::time::Instant;
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSEvent;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSEvent, NSResponder};
 use redshift_host::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
 use redshift_host::tr;
 use redshift_os::after;
@@ -21,7 +22,10 @@ use crate::keys::{Meaning, Scroll};
 use crate::pointer::{Pointer, Turn};
 use crate::replica::{Cell, Miss, Next, Replica, Row, argb};
 use crate::swift_ui::{guarded, passed, shell_changed, shell_takes_keyboard};
-use crate::{cocoa, keys, link};
+use crate::{app, cocoa, keys, link};
+
+/// What keys go to.
+type Keyboard = Option<Retained<NSResponder>>;
 
 struct Shown {
     id: u64,
@@ -40,10 +44,30 @@ struct Shown {
     missed: Option<(Miss, String)>,
 }
 
+/// The user is to type into a shell once a view shows it.
+struct Awaited<K> {
+    shell: String,
+    /// What had the keyboard then.
+    keyboard: K,
+}
+
+impl<K: PartialEq> Awaited<K> {
+    /// Whether that still holds, now that the terminal shows `shell`.
+    fn holds(&self, shell: Option<&str>) -> bool {
+        shell == Some(&*self.shell)
+    }
+
+    /// Whether the view of `shell` gets the keyboard, which `now` has. The user has moved it if both that
+    /// and what had it before are views that `can_have` it: the window has it when a view went away.
+    fn gets(&self, shell: &str, now: &K, can_have: impl Fn(&K) -> bool) -> bool {
+        let was_moved = *now != self.keyboard && can_have(now) && can_have(&self.keyboard);
+        self.holds(Some(shell)) && !was_moved
+    }
+}
+
 thread_local! {
     static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
-    /// The shell that the user is to type into, until a view shows it.
-    static AWAITED: RefCell<Option<String>> = const { RefCell::new(None) };
+    static AWAITED: RefCell<Option<Awaited<Keyboard>>> = const { RefCell::new(None) };
     static NEXT_ID: Slot<u64> = const { Slot::new(1) };
 }
 
@@ -128,7 +152,10 @@ pub(crate) fn give_keyboard(shell: String) {
     });
     match view {
         Some(view) => shell_takes_keyboard(view),
-        None => AWAITED.set(Some(shell)),
+        None => AWAITED.set(Some(Awaited {
+            shell,
+            keyboard: app::keyboard(),
+        })),
     }
 }
 
@@ -324,13 +351,31 @@ pub unsafe extern "C" fn redshift_shell_open(
     })
 }
 
+/// The tab that the terminal shows from now on is that of the shell, or of none without one.
+///
+/// # Safety
+///
+/// `shell` points to `length` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_tab(shell: *const u8, length: usize) {
+    guarded("redshift_shell_tab", (), || {
+        // SAFETY: The caller passes `length` readable bytes.
+        let shell = String::from_utf8_lossy(unsafe { passed(shell, length) });
+        let shell = (!shell.is_empty()).then_some(&*shell);
+        AWAITED.with_borrow_mut(|awaited| awaited.take_if(|awaited| !awaited.holds(shell)));
+    });
+}
+
 /// Whether the user is to type into the shell now that the view is in a window.
 #[unsafe(no_mangle)]
 pub extern "C" fn redshift_shell_takes_keyboard(id: u64) -> bool {
     guarded("redshift_shell_takes_keyboard", false, || {
         let shell = on(id, |shown| shown.shell.clone());
-        AWAITED.with_borrow_mut(|awaited| {
-            shell.is_some() && awaited.take_if(|it| Some(&*it) == shell.as_ref()).is_some()
+        let awaited = AWAITED.take();
+        shell.zip(awaited).is_some_and(|(shell, awaited)| {
+            awaited.gets(&shell, &app::keyboard(), |before| {
+                before.as_deref().is_some_and(app::can_have_keyboard)
+            })
         })
     })
 }
@@ -630,5 +675,39 @@ fn flat(shown: &mut Shown) -> ShellFrame {
         background: frame.background,
         notice,
         notice_length,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn awaited() -> Awaited<&'static str> {
+        Awaited {
+            shell: "a".into(),
+            keyboard: "message",
+        }
+    }
+
+    #[test]
+    fn a_shell_is_awaited_only_while_its_tab_is_the_one_shown() {
+        assert!(awaited().holds(Some("a")));
+        assert!(!awaited().holds(Some("b")), "another tab or session");
+        assert!(!awaited().holds(None), "it was closed");
+    }
+
+    #[test]
+    fn a_shell_does_not_take_the_keyboard_from_where_the_user_put_it() {
+        assert!(awaited().gets("a", &"message", |_| true));
+        assert!(!awaited().gets("b", &"message", |_| true));
+        assert!(!awaited().gets("a", &"sidebar", |_| true));
+        assert!(
+            awaited().gets("a", &"sidebar", |what| *what != "message"),
+            "what had it is gone"
+        );
+        assert!(
+            awaited().gets("a", &"window", |what| *what != "window"),
+            "nobody moved it"
+        );
     }
 }

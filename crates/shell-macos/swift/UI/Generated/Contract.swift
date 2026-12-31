@@ -921,12 +921,12 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
 nonisolated public struct ShellItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
-    public var ended: String?
+    public var stage: ShellStage
 
-    public init(id: String, name: String, ended: String?) {
+    public init(id: String, name: String, stage: ShellStage) {
         self.id = id
         self.name = name
-        self.ended = ended
+        self.stage = stage
     }
 }
 
@@ -1937,6 +1937,48 @@ nonisolated public enum RunState: Codable, Hashable, Sendable {
             try container.encode("failed", forKey: .type)
         case .stopped:
             try container.encode("stopped", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum ShellStage: Codable, Hashable, Sendable {
+    case goes
+    case stops
+    case stuck
+    case ended(reason: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, reason
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "goes":
+            self = .goes
+        case "stops":
+            self = .stops
+        case "stuck":
+            self = .stuck
+        case "ended":
+            self = .ended(reason: try container.decode(String.self, forKey: .reason))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .goes:
+            try container.encode("goes", forKey: .type)
+        case .stops:
+            try container.encode("stops", forKey: .type)
+        case .stuck:
+            try container.encode("stuck", forKey: .type)
+        case let .ended(reason):
+            try container.encode("ended", forKey: .type)
+            try container.encode(reason, forKey: .reason)
         }
     }
 }

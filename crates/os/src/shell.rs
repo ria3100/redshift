@@ -4,6 +4,7 @@
 
 //! The user's login shell, and where programs usually are.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,13 +25,18 @@ pub fn login_shell(command: &str) -> Command {
 
 /// The shell that the user chose.
 pub fn own_shell() -> PathBuf {
-    std::env::var_os("SHELL").map_or_else(|| SHELL.into(), PathBuf::from)
+    chosen(std::env::var_os("SHELL"))
+}
+
+fn chosen(shell: Option<OsString>) -> PathBuf {
+    let shell = shell.filter(|shell| !shell.is_empty());
+    shell.map_or_else(|| SHELL.into(), PathBuf::from)
 }
 
 /// The login shell as a terminal starts it, for a user who types there.
 pub fn shell_in_terminal() -> Command {
     let shell = own_shell();
-    let mut first = std::ffi::OsString::from("-");
+    let mut first = OsString::from("-");
     first.push(shell.file_name().unwrap_or_default());
     let mut command = Command::new(shell);
     // What a login shell goes by.
@@ -56,4 +62,16 @@ pub fn own_programs(home: &Path) -> PathBuf {
 pub fn usual_folders(home: &Path) -> impl Iterator<Item = PathBuf> {
     let shared = INSTALLED.into_iter().chain(OF_MACOS).map(PathBuf::from);
     std::iter::once(own_programs(home)).chain(shared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_user_without_a_shell_of_their_own_has_that_of_the_system() {
+        assert_eq!(chosen(None), Path::new(SHELL));
+        assert_eq!(chosen(Some(OsString::new())), Path::new(SHELL));
+        assert_eq!(chosen(Some("/bin/bash".into())), Path::new("/bin/bash"));
+    }
 }

@@ -848,8 +848,7 @@ contract! {
         id: String,
         /// Of the program in front, or else of the shell.
         name: String,
-        /// Why it is over, or did not start.
-        ended: Option<String>,
+        stage: ShellStage,
     }
 
     /// The tabs of the selected session, and the output if the one shown is a run. The screen keeps
@@ -1316,6 +1315,15 @@ contract! {
         Done,
         Failed,
         Stopped,
+    }
+
+    enum ShellStage {
+        Goes,
+        Stops,
+        /// It could not be stopped.
+        Stuck,
+        /// It is over, or did not start.
+        Ended { reason: String },
     }
 
     enum UsageSpan { FiveHours, Week }

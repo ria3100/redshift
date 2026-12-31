@@ -164,6 +164,12 @@ pub(super) fn tell_unclear(groups: &[LaunchedGroup]) {
     with(|state| state.tell_user(None, words));
 }
 
+/// Tells that what `name` names cannot be stopped.
+pub(super) fn stuck_words(name: String) -> (String, String) {
+    let title = tr!("operation-stuck-title", name = name);
+    (title, tr!("operation-stuck-message"))
+}
+
 /// The run `id` went on.
 fn changed(id: &str) {
     with(|state| state.run_changed(id));
@@ -593,10 +599,7 @@ impl State {
         let again = entry.again.take_if(|_| has_ended);
         let closes = has_ended && entry.closes;
         if let Some(name) = stuck {
-            self.tell_user(None, || {
-                let title = tr!("operation-stuck-title", name = name.clone());
-                (title, tr!("operation-stuck-message"))
-            });
+            self.tell_user(None, || stuck_words(name.clone()));
         }
         if failed {
             let seen = self.sees(&session);

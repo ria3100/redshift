@@ -98,6 +98,10 @@ typedef struct {
 uint64_t redshift_shell_open(const uint8_t *shell, size_t length, void *view);
 void redshift_shell_close(uint64_t id);
 
+/// The tab that the terminal shows from now on is that of the shell with this ID, or of none if that
+/// is empty.
+void redshift_shell_tab(const uint8_t *shell, size_t length);
+
 /// Whether the user is to type into the shell as soon as the view is in a window. True only once;
 /// `redshift_ui_shell_take_keyboard` is called if it already is in one.
 bool redshift_shell_takes_keyboard(uint64_t id);

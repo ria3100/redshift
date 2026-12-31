@@ -1544,6 +1544,17 @@ pub(crate) fn main_window() -> Option<Retained<NSWindow>> {
     MAIN_WINDOW.with(|main| Some(main.get()?.window.clone()))
 }
 
+/// What the keys of the window go to.
+pub(crate) fn keyboard() -> Option<Retained<objc2_app_kit::NSResponder>> {
+    MAIN_WINDOW.with(|main| main.get()?.window.firstResponder())
+}
+
+/// Whether it is still in the window, where it can be seen.
+pub(crate) fn can_have_keyboard(responder: &objc2_app_kit::NSResponder) -> bool {
+    let view = responder.downcast_ref::<NSView>();
+    view.is_some_and(|view| view.window().is_some() && !view.isHiddenOrHasHiddenAncestor())
+}
+
 fn show_window() {
     MAIN_WINDOW.with(|main| {
         if let Some(main) = main.get() {
