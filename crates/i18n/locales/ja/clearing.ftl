@@ -5,9 +5,9 @@
 clearing-runs = worktree を削除中
 clearing-done = worktree は { $time } に削除済み。メッセージを送ると作り直します
 clearing-moved = worktree を作り直しました。ブランチ「{ $branch }」はその後に変わっており、今の状態になっています
-clearing-cleanup-failed = 後片付けコマンドが失敗したため、worktree を残しました
-clearing-cleanup-long = 後片付けコマンドが 1 分以内に終わらなかったため、worktree を残しました
-clearing-cleanup-changed = 後片付けの間に変更があったため、worktree を残しました
+clearing-cleanup-failed = 削除前のコマンドが失敗したため、worktree を残しました
+clearing-cleanup-long = 削除前のコマンドが1分以内に終わらなかったため、worktree を残しました
+clearing-cleanup-changed = 削除前のコマンドの実行中に変更があったため、worktree を残しました
 clearing-refused = Git が削除できなかったため、worktree を残しました
 clearing-no-commands = worktree は削除済み。メッセージを送って作り直すと実行できます
 clearing-not-made = worktree を作り直せませんでした。{ $reason }

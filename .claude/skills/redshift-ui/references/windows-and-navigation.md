@@ -133,7 +133,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
-- **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked for the watch",
+- **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked by the watch",
   with a clock, "Asked by a schedule", with a tray, "Workers reported", or with a play symbol, "Resumed after the usage limit" or
   "Continued after being cut off".
   It is the app's and not the user's, so it is no bubble.
@@ -298,17 +298,20 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Queue** (`Queue.swift`): while the agent works, ⌘Return or the menu beside the send button sends the message when it
   is done. What waits stands over the text, one line each with Send Now, Edit (back into the field) and Remove; it
   scrolls after four. On hold, it says so and has a Resume button, also in the Session menu. While a usage limit is not over,
-  the button is "Resume After Reset", and then the list says that it is sent after the reset.
+  the button is "Resume After Reset", the menu item is "Resume Queue After Reset", and then the list says that it is sent
+  after the reset.
 - **Starting over** (`Rewind.swift`): a message the user can start over from has an arrow back beside it, always visible.
   It puts the message and its attachments into the composer, with a panel over them; what was being written there comes
   back afterwards. The panel has the choice between files and conversation (only where files can go back), the files
-  that change with a sign and a word for each and how many are removed, how many stay because Git ignored them then, what becomes of the commits, what does not go back, and Cancel. Sending
+  that change with a sign and a word for each and how many are removed, how many stay because Git ignored them then, what becomes of the commits, what does not go back, and Cancel. Esc in the
+  field does the same, unless the list of completions is open or an input method composes; what was changed in the text
+  then goes after the message that comes back. Sending
   does it. While the agent works, sending stops it first and then shows the files; if something changed since they
   were shown, they are shown again with a warning. The queue and the comments are hidden meanwhile.
 - "Started over from here" stands in the conversation where that was done, with "Undo…" on the last one, also in the
   Session menu. The undo has the same panel with an Undo button in place of the text.
 - If starting over was not finished, a card over the composer says so, and the sidebar says "Unfinished",
-  also at the top under what needs the user. The card has "Put Back…" and "Leave as It Is"; nothing can
+  also at the top under what needs the user. The card has "Undo…" and "Leave as It Is"; nothing can
   be sent until then.
 - A session of an agent that this version does not know has a line with an orange warning triangle over the composer.
   It shows the name it was saved with, has no menus for the approval mode and the model, and cannot send.

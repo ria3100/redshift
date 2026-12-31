@@ -2,12 +2,12 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-removal-runs = 動作中のものを停止し、後片付け中
+removal-runs = 動作中のものを停止し、削除の準備中
 removal-left-title = 削除しませんでした
 removal-not-stopped = セッションのフォルダで動いているものを停止できませんでした。
-removal-failed-title = 後片付けコマンドが失敗しました
+removal-failed-title = 削除前のコマンドが失敗しました
 removal-failed-message = { $result }。このまま worktree を削除しますか？
-removal-long-title = 後片付けコマンドがまだ動いています
+removal-long-title = 削除前のコマンドがまだ動いています
 removal-long-message = 停止して、すぐに worktree を削除することもできます。
 removal-wait = 待つ
 removal-go-on = このまま削除

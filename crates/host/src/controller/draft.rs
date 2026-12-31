@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn a_message_to_start_over_with_has_a_field_of_its_own() {
-        for user_cancels in [true, false] {
+        for is_replaced in [true, false] {
             let app = App::new();
             on(|state| state.write(AT, "a", message("own"), &revision("1", &[""])));
             told(AT);
@@ -1025,13 +1025,14 @@ mod tests {
             });
             on(|state| {
                 state.write(AT, "a", writing, &revision("2", &[&last]));
-                if user_cancels {
+                if is_replaced {
                     state.leave_redo("a");
                 } else {
-                    state.lose_redo("a");
+                    let session = "a".into();
+                    state.perform(AT, Action::CancelRedo { session });
                 }
             });
-            let expected = if user_cancels { "own" } else { "own\n\nnew" };
+            let expected = if is_replaced { "own" } else { "own\n\nnew" };
             assert_eq!(text(), expected);
             save();
             app.start_again();

@@ -39,6 +39,7 @@ impl State {
         let has_folder = self.workspace.folder_to_show(session).is_some();
         let watch = self.watch(id);
         let (operations, obstacle) = self.operation_items(id);
+        let queue = session.queue_state(now());
         Selected {
             session: id.to_owned(),
             project: session.project.clone(),
@@ -46,10 +47,8 @@ impl State {
             is_working: activity != Activity::Idle,
             is_stopping: live.is_some_and(super::Live::is_stopping),
             can_force_stop: live.is_some_and(super::Live::can_force_stop),
-            has_queue_on_hold: matches!(
-                session.queue_state(now()),
-                QueueState::OnHold | QueueState::AtLimit
-            ),
+            has_queue_on_hold: matches!(queue, QueueState::OnHold | QueueState::AtLimit),
+            queue_awaits_reset: queue == QueueState::AtLimit,
             is_booked: (limit.as_ref())
                 .is_some_and(|item| item.can_cancel && item.state == LimitState::Booked),
             limit_offer: limit.as_ref().and_then(|item| item.offer.clone()),

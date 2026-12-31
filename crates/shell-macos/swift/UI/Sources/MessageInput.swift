@@ -10,8 +10,8 @@ private let maxLines: CGFloat = 10
 /// Characters measured at first; they mostly fill the lines.
 private let firstMeasured = 1000
 
-/// A key that acts on the list of completions while it is open.
-enum CompletionKey { case up, down, accept, submit, close }
+/// A key that acts on the list of completions while it is open. Esc is `cancel`.
+enum CompletionKey { case up, down, accept, submit, close, cancel }
 
 /// The chat's input: Return sends, Shift-Return or Option-Return starts a line. It grows with its
 /// text and then scrolls. Tab and Shift-Tab move the focus, and Option-Tab types a tab. Keys never
@@ -179,7 +179,7 @@ struct MessageInput: NSViewRepresentable {
             #selector(NSResponder.moveDown(_:)): .down,
             #selector(NSResponder.insertTab(_:)): .accept,
             #selector(NSResponder.insertNewline(_:)): .submit,
-            #selector(NSResponder.cancelOperation(_:)): .close,
+            #selector(NSResponder.cancelOperation(_:)): .cancel,
             #selector(NSStandardKeyBindingResponding.complete(_:)): .close,
         ]
     }

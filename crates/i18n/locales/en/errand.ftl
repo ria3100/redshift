@@ -11,7 +11,7 @@ errand-done = Asked { $bot } · { $time }
 errand-stopped = Asked { $bot } · stopped
 errand-failed = Asked { $bot } · failed
 errand-limited = Asked { $bot } · usage limit reached
-errand-timed-out-short = Asked { $bot } · ran out of time
+errand-timed-out-short = Asked { $bot } · out of time
 errand-cut-off = Asked { $bot } · cut off as Redshift ended
 errand-remembered =
     { $count ->
@@ -29,7 +29,7 @@ errand-state-done = Done in { $time }
 errand-state-stopped = Stopped
 errand-state-failed = Failed
 errand-state-limited = Usage limit reached
-errand-state-timed-out = Ran out of time
+errand-state-timed-out = Out of time
 errand-state-cut-off = Cut off as Redshift ended
 errand-request = Request
 errand-given-files =

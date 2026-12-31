@@ -8,4 +8,4 @@ attach-pasted = ペーストした画像
 attach-remove = { $name }を外す
 attach-failed-title = 添付できないファイル
 attach-many-title = ファイルが多すぎます
-attach-many-message = 1 つのメッセージに添付できるのは { $count } 件までです。残りは添付していません。
+attach-many-message = 1つのメッセージに添付できるのは { $count } 件までです。残りは添付していません。

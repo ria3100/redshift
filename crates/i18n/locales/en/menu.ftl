@@ -34,6 +34,7 @@ menu-next-session = Next Session
 menu-rename-session = Rename…
 menu-stop = Stop
 menu-resume-queue = Resume Queue
+menu-resume-queue-later = Resume Queue After Reset
 menu-delete-session = Delete Session…
 menu-view = View
 menu-toggle-sidebar = Show or Hide Sidebar

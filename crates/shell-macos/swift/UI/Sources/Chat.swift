@@ -1504,18 +1504,25 @@ private struct Composer: View {
 
     private func press(_ key: CompletionKey) -> Bool {
         let items = completions
-        guard !items.isEmpty else { return false }
+        guard !items.isEmpty else { return key == .cancel && leaveRedo() }
         let current = min(highlighted, items.count - 1)
         switch key {
         case .up: highlight((current + items.count - 1) % items.count, of: items)
         case .down: highlight((current + 1) % items.count, of: items)
-        case .close: closed = typed
+        case .close, .cancel: closed = typed
         case .accept: take(items[current])
         case .submit:
             // It is written out already.
             if items[current].bot == nil, model.editor.typedText == items[current].insert.trimmingCharacters(in: .whitespaces) { return false }
             take(items[current])
         }
+        return true
+    }
+
+    /// Esc does what Cancel does. What was changed stays in the message.
+    private func leaveRedo() -> Bool {
+        guard let redo = model.snapshot.redo, redo.state != .runs else { return false }
+        rust.send(.cancelRedo(session: session.id))
         return true
     }
 

@@ -89,7 +89,7 @@ impl State {
             }
             Action::CancelRedo { session } => {
                 if self.redo_mut(&session).is_some() {
-                    self.leave_redo(&session);
+                    self.lose_redo(&session);
                 }
             }
             Action::BeginUndo { session } => self.begin_undo(&session),
@@ -206,7 +206,7 @@ impl State {
         self.look_back(session);
     }
 
-    /// The composer goes back to the message there was.
+    /// Something else takes its place. The composer goes back to the message there was.
     pub(super) fn leave_redo(&mut self, session: &str) {
         if self.end_redo(session) {
             let again = self.change_drafts(session, Drafts::end_again);
@@ -215,7 +215,7 @@ impl State {
         }
     }
 
-    /// The same, but not because the user wanted that. What they changed stays.
+    /// The same, but what the user changed goes after the message there was.
     pub(super) fn lose_redo(&mut self, session: &str) {
         if self.end_redo(session) {
             let files = self.change_drafts(session, Drafts::lose_again);

@@ -606,6 +606,23 @@ fn stop_title(selected: &Selected) -> String {
     }
 }
 
+fn queue_title(selected: &Selected) -> String {
+    if selected.queue_awaits_reset {
+        tr!("menu-resume-queue-later")
+    } else {
+        tr!("menu-resume-queue")
+    }
+}
+
+fn limit_title(selected: &Selected) -> String {
+    match selected.limit_offer {
+        _ if selected.is_booked => tr!("limit-cancel"),
+        Some(LimitOffer::Now) => tr!("limit-resume"),
+        Some(LimitOffer::Again) => tr!("limit-try"),
+        Some(LimitOffer::AfterReset) | None => tr!("limit-book"),
+    }
+}
+
 /// Whether the item can be chosen; also gives it the title and the mark that it has now.
 fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     let action = item.action();
@@ -637,14 +654,10 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     } else if action.is_some_and(finds) {
         selected.can_find
     } else if action == Some(sel!(resumeQueue:)) {
+        item.setTitle(&NSString::from_str(&queue_title(selected)));
         selected.has_queue_on_hold
     } else if action == Some(sel!(resumeAfterLimit:)) {
-        item.setTitle(&NSString::from_str(&match selected.limit_offer {
-            _ if selected.is_booked => tr!("limit-cancel"),
-            Some(LimitOffer::Now) => tr!("limit-resume"),
-            Some(LimitOffer::Again) => tr!("limit-try"),
-            Some(LimitOffer::AfterReset) | None => tr!("limit-book"),
-        }));
+        item.setTitle(&NSString::from_str(&limit_title(selected)));
         selected.is_booked || selected.limit_offer.is_some()
     } else if action == Some(sel!(tryAtLimit:)) {
         selected.can_try

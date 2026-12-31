@@ -5,7 +5,7 @@
 errand-changed = 「{ $bot }」のファイルが同意後に変わっています。もう一度 @ で指すと内容を確認できます。
 errand-no-bot = 「{ $bot }」はもうありません。
 errand-limit = 利用上限に達しました。{ $time } にリセットされます。
-errand-timed-out = { $minutes } 分以内に終わらなかったため停止しました。
+errand-timed-out = { $minutes }分以内に終わらなかったため停止しました。
 errand-running = { $bot } に依頼中 · { $time }
 errand-done = { $bot } に依頼 · { $time }
 errand-stopped = { $bot } に依頼 · 停止
@@ -15,7 +15,7 @@ errand-timed-out-short = { $bot } に依頼 · 時間切れ
 errand-cut-off = { $bot } に依頼 · Redshift の終了で中断
 errand-remembered = 覚えたこと { $count } 件
 errand-owed = 答えはまだ届いていません
-errand-owed-tooltip = 次に送る文と一緒にエージェントに届きます
+errand-owed-tooltip = 次に送るメッセージと一緒にエージェントに届きます
 errand-show = { $bot } の作業を表示
 errand-close = 閉じる
 errand-choose = 依頼を選択

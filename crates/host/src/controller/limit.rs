@@ -404,7 +404,14 @@ mod tests {
         entry.queue.push(queued());
         entry.queue.hold();
         let session = "a".to_owned();
+        let resumable = |state: &State| {
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            let menus = state.menus(screen).selected.unwrap();
+            (menus.has_queue_on_hold, menus.queue_awaits_reset)
+        };
+        assert_eq!(resumable(&state), (true, true));
         state.perform(ScreenId::WINDOW, Action::ResumeQueue { session });
+        assert_eq!(resumable(&state), (false, false), "it goes on by itself");
         let entry = state.workspace.session("a").unwrap();
         assert_eq!(entry.queue.items().len(), 1);
         assert_eq!(entry.queue_state(now()), QueueState::AfterReset);

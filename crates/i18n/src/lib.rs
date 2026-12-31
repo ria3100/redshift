@@ -229,7 +229,15 @@ mod tests {
     /// See "Words" in the `redshift-ui` skill.
     #[test]
     fn japanese_keeps_to_its_words_and_forms() {
-        const AVOIDED: [&str; 4] = ["承認", "版", "据え置", "手元"];
+        const AVOIDED: [&str; 7] = [
+            "承認",
+            "版",
+            "据え置",
+            "手元",
+            "シェル",
+            "後片付け",
+            "プルリクエスト",
+        ];
         const ONE_LINE_AREAS: [&str; 8] = [
             "chat-",
             "limit-",
@@ -252,6 +260,54 @@ mod tests {
                     || ONE_LINE_AREAS.iter().any(|area| id.starts_with(area))
                         && !id.ends_with("-message");
                 assert!(!(is_one_line && text.ends_with('。')), "{line}");
+            }
+        }
+    }
+
+    /// Whether `line` breaks "Words" in the `redshift-ui` skill: a count has a space before its
+    /// unit, a date or a time has none.
+    fn is_spaced_wrongly(line: &str) -> bool {
+        const COUNTS: [&str; 9] = [
+            "件",
+            "個",
+            "回",
+            "行",
+            "番目",
+            "ファイル",
+            "ターン",
+            "KB",
+            "MB",
+        ];
+        const TIMES: [&str; 6] = ["分", "秒", "時間", "日", "週間", "つ"];
+        line.char_indices().any(|(at, last)| {
+            let rest = &line[at + last.len_utf8()..];
+            let is_number = last.is_ascii_digit() || last == '}';
+            let begins =
+                |text: &str, units: &[&str]| units.iter().any(|unit| text.starts_with(unit));
+            is_number
+                && (begins(rest, &COUNTS)
+                    || (rest.strip_prefix(' ')).is_some_and(|rest| begins(rest, &TIMES)))
+        })
+    }
+
+    #[test]
+    fn japanese_spaces_its_numbers_in_one_way() {
+        for right in [
+            "3 件",
+            "{ $count } 件",
+            "14日後",
+            "{ $minutes }分",
+            "{ $time } 時点",
+            "1つの",
+        ] {
+            assert!(!is_spaced_wrongly(right), "{right}");
+        }
+        for wrong in ["3件", "{ $count }件", "1 日", "{ $minutes } 分", "1 つの"] {
+            assert!(is_spaced_wrongly(wrong), "{wrong}");
+        }
+        for source in catalog("ja") {
+            for line in source.lines().filter(|line| !line.starts_with('#')) {
+                assert!(!is_spaced_wrongly(line), "{line}");
             }
         }
     }

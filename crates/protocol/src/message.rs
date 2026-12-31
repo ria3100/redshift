@@ -741,6 +741,8 @@ pub struct Selected {
     pub is_stopping: bool,
     pub can_force_stop: bool,
     pub has_queue_on_hold: bool,
+    /// It goes on only after the usage limit is reset.
+    pub queue_awaits_reset: bool,
     /// It goes on by itself after the usage limit, unless the user says that it is not to.
     pub is_booked: bool,
     /// How it can go on after the usage limit.

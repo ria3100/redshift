@@ -33,6 +33,6 @@ changes-comment-add = コメントを追加
 changes-comment-edit = コメントを編集
 changes-comment-delete = コメントを削除
 changes-comments = コメント { $count } 件
-changes-comments-remove = すべてのコメントを取り除く
+changes-comments-remove = すべてのコメントを削除
 changes-line = { $line } 行目
 changes-line-range = { $first }〜{ $last } 行目

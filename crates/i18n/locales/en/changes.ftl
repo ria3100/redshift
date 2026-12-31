@@ -41,6 +41,6 @@ changes-comments =
         [one] { $count } comment
        *[other] { $count } comments
     }
-changes-comments-remove = Remove all comments
+changes-comments-remove = Delete all comments
 changes-line = Line { $line }
 changes-line-range = Lines { $first }–{ $last }

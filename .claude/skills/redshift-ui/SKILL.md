@@ -80,9 +80,17 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 | 許可待ち / 質問あり / 再開の確認 | Needs approval / Question / Resume? | The same in a session's row, which says what it waits for |
 | 許可 / 拒否 | Allow / Deny | Letting an agent do what it asks for (never 「承認」) |
 | 質問 / 回答 | Question / Answer | What an agent asks / what the user says to it |
-| 停止 | Stop, Stopped | The user stops one thing, and what comes of it |
+| 停止 | Stop, Stopped | The user stops something, and what comes of it (never 「止める」 as a choice) |
+| 停止処理中 | Stopping | It was told to stop and has not ended (never 「停止中」, which also reads as stopped) |
 | 中断 | Cut off | Work that ended halfway because Redshift ended |
 | 終了 | Quit; End | Redshift or a program ends |
+| 書き直す | Start over | Going back to a message to write it anew (「やり直す」 is Redo) |
+| 片付ける / 削除前のコマンド | Archive / Cleanup | Putting a session away / the command that runs before a worktree is deleted |
+| 削除 / 取り除く | Delete / Remove | It is gone / it only leaves a list |
+| ○○からの依頼 | Asked by … | What the app asked an agent for |
+| PR | pull request | Never 「プルリクエスト」; a space on both sides (「PR を見守る」) |
+| メッセージ / 指示 | message / — | What the user sends / only in the hints of the fields that it is written in |
+| 送信待ち / 保留中 | Queued / On hold | A message that goes by itself / one that goes only when the user resumes |
 | 再開 / 続ける | Resume / Continue | Going on with what was held until some time / asking for the rest of what was cut off |
 
 | Text | Form in Japanese |
@@ -92,6 +100,8 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 | Buttons and menu items | A short verb or noun (「作業を続ける」「プロジェクトを追加…」) |
 | Tooltips and names of states | A short noun phrase, no 「。」 |
 | Questions | 「…しますか？」 |
+
+A count has a space before its unit (「3 件」「2 回」「16 MB」); a date, a time and 「1つ」 have none (「14日後」「約2分ごと」).
 
 In English, a note of one sentence has no period, and one of two sentences has them.
 

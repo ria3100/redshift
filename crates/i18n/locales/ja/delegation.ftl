@@ -22,6 +22,6 @@ delegation-stop-worker = 「{ $worker }」を停止
 delegation-stop-menu = Worker を停止
 delegation-asks = Coordinator と Worker のやり取りが続いています。続けますか？
 delegation-continue = 続ける
-delegation-end = ここで止める
+delegation-end = ここで停止
 delegation-continue-menu = Worker とのやり取りを続ける
 delegation-working = Worker { $count } 件が作業中
