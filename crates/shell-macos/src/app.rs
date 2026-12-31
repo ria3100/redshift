@@ -569,6 +569,12 @@ define_class!(
             }
         }
 
+        #[unsafe(method(newTerminal:))]
+        fn new_terminal(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            on_selected(|session| Action::NewShell { session });
+        }
+
         #[unsafe(method(stopOperations:))]
         fn stop_operations(&self, _sender: Option<&AnyObject>) {
             if let Some(selected) = selected() {
@@ -660,7 +666,7 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
             None => tr!("operation-run"),
         }));
         first.is_some() && selected.can_run
-    } else if action == Some(sel!(runOperation:)) {
+    } else if action == Some(sel!(runOperation:)) || action == Some(sel!(newTerminal:)) {
         selected.can_run
     } else if action == Some(sel!(stopOperations:)) {
         !selected.runs.is_empty()
@@ -1167,7 +1173,12 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             }
         }
         ToScreen::ToggleTerminal => set_terminal_shown(!is_terminal_shown()),
-        ToScreen::ShowTerminal => set_terminal_shown(true),
+        ToScreen::ShowTerminal { shell } => {
+            set_terminal_shown(true);
+            if let Some(shell) = shell {
+                crate::shells::give_keyboard(shell);
+            }
+        }
         ToScreen::ShowSettings => show_settings(),
         ToScreen::Notify(notification) => crate::notify::post(notification),
         ToScreen::Withdraw(old) => crate::notify::withdraw(&old),

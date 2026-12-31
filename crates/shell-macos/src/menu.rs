@@ -254,6 +254,8 @@ fn run_menu(
             list,
             stop,
             NSMenuItem::separatorItem(mtm),
+            item(&tr!("terminal-new"), sel!(newTerminal:), ""),
+            NSMenuItem::separatorItem(mtm),
             item(&tr!("operation-edit"), sel!(editCommands:), ""),
         ],
     )

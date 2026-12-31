@@ -20,7 +20,7 @@ use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
 use crate::pointer::{Pointer, Turn};
 use crate::replica::{Cell, Miss, Next, Replica, Row, argb};
-use crate::swift_ui::{guarded, passed, shell_changed};
+use crate::swift_ui::{guarded, passed, shell_changed, shell_takes_keyboard};
 use crate::{cocoa, keys, link};
 
 struct Shown {
@@ -42,6 +42,8 @@ struct Shown {
 
 thread_local! {
     static SHOWN: RefCell<Vec<Shown>> = const { RefCell::new(Vec::new()) };
+    /// The shell that the user is to type into, until a view shows it.
+    static AWAITED: RefCell<Option<String>> = const { RefCell::new(None) };
     static NEXT_ID: Slot<u64> = const { Slot::new(1) };
 }
 
@@ -115,6 +117,19 @@ pub(crate) fn watch_again() {
             shown.tell();
         }
     });
+}
+
+/// The user is to type into the shell, once a view shows it. Only for what
+/// [`crate::swift_ui::defer_to_swift`] runs.
+pub(crate) fn give_keyboard(shell: String) {
+    let view = SHOWN.with_borrow(|all| {
+        let shown = all.iter().find(|shown| shown.shell == shell);
+        shown.map(|shown| shown.view)
+    });
+    match view {
+        Some(view) => shell_takes_keyboard(view),
+        None => AWAITED.set(Some(shell)),
+    }
 }
 
 /// Whether keys go to a shell.
@@ -306,6 +321,17 @@ pub unsafe extern "C" fn redshift_shell_open(
             all.push(shown);
         });
         id
+    })
+}
+
+/// Whether the user is to type into the shell now that the view is in a window.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_takes_keyboard(id: u64) -> bool {
+    guarded("redshift_shell_takes_keyboard", false, || {
+        let shell = on(id, |shown| shown.shell.clone());
+        AWAITED.with_borrow_mut(|awaited| {
+            shell.is_some() && awaited.take_if(|it| Some(&*it) == shell.as_ref()).is_some()
+        })
     })
 }
 

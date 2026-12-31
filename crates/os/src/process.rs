@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 /// Processes that are listed at most.
 pub const MAX_CHILDREN: usize = 1000;
+/// More than macOS lets run.
+const MAX_PROCESSES: usize = 20_000;
 
 pub struct Info {
     pub parent: u32,
@@ -98,8 +100,27 @@ pub fn in_group(group: i32) -> Vec<i32> {
     list(|buffer, size| unsafe { libc::proc_listpgrppids(group, buffer, size) })
 }
 
+/// The user's processes in the session that `leader` made, also once it has ended.
+pub fn in_session(leader: i32) -> Vec<i32> {
+    /// `sys/proc_info.h`.
+    const PROC_UID_ONLY: u32 = 4;
+    // SAFETY: The buffer has the size that is passed.
+    let mut all = list_up_to(MAX_PROCESSES, |buffer, size| unsafe {
+        libc::proc_listpids(PROC_UID_ONLY, own_user(), buffer, size)
+    });
+    all.retain(|pid| session(*pid) == Some(leader));
+    all
+}
+
 fn list(fill: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec<i32> {
-    let mut found = vec![0_i32; MAX_CHILDREN];
+    list_up_to(MAX_CHILDREN, fill)
+}
+
+fn list_up_to(
+    most: usize,
+    fill: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int,
+) -> Vec<i32> {
+    let mut found = vec![0_i32; most];
     let Ok(size) = libc::c_int::try_from(size_of_val(found.as_slice())) else {
         return Vec::new();
     };

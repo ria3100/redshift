@@ -27,10 +27,44 @@ final class TerminalModel {
         log.apply(new)
     }
 
-    var shown: RunItem? { snapshot.runs.first { $0.id == snapshot.shown } }
+    var shown: TabItem? { snapshot.tabs.first { $0.id == snapshot.shown } }
 }
 
-/// Below the chat and what is beside it: a tab for each command that ran in the session.
+extension TabItem {
+    var id: String {
+        switch self {
+        case .run(let run): run.id
+        case .shell(let shell): shell.id
+        }
+    }
+
+    fileprivate var name: String {
+        switch self {
+        case .run(let run): run.name
+        case .shell(let shell): shell.name
+        }
+    }
+
+    /// Nothing if there is nothing to say, as of a shell that goes on.
+    fileprivate var state: String? {
+        switch self {
+        case .run(let run): run.state.title
+        case .shell(let shell): shell.ended
+        }
+    }
+
+    fileprivate var spoken: String { [name, state].compactMap(\.self).joined(separator: ", ") }
+
+    fileprivate var canClose: Bool {
+        switch self {
+        case .run(let run): run.canClose
+        case .shell: true
+        }
+    }
+}
+
+/// Below the chat and what is beside it: a tab for each command that ran in the session, and for each
+/// shell.
 struct TerminalScreen: View {
     let model: TerminalModel
     let rust: RustBridge
@@ -38,14 +72,21 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Spacing.small) {
-                if let session = model.snapshot.session, !model.snapshot.runs.isEmpty {
-                    TabStrip(runs: model.snapshot.runs, shown: model.snapshot.shown, session: session) { rust.send($0) }
+                if let session = model.snapshot.session, !model.snapshot.tabs.isEmpty {
+                    TabStrip(tabs: model.snapshot.tabs, shown: model.snapshot.shown, session: session) { rust.send($0) }
                         .id(session)
                 } else {
                     Text(L10n.terminalName)
                         .textRole(.body, weight: .semibold)
                         .padding(.leading, Spacing.small)
                     Spacer(minLength: 0)
+                }
+                if let session = model.snapshot.session {
+                    let obstacle = model.snapshot.shellObstacle
+                    IconButton(L10n.terminalNew, symbol: "plus", size: .toolbar, tooltip: obstacle ?? L10n.terminalNew) {
+                        rust.send(.newShell(session: session))
+                    }
+                    .disabled(obstacle != nil)
                 }
                 IconButton(L10n.terminalHide, symbol: "xmark", size: .toolbar, tooltip: L10n.terminalHide + " (⇧⌘D)") {
                     rust.send(.toggleTerminal)
@@ -67,7 +108,18 @@ struct TerminalScreen: View {
 
     @ViewBuilder
     private var content: some View {
-        if let run = model.shown, let session = model.snapshot.session {
+        if case .shell(let shell) = model.shown, let session = model.snapshot.session {
+            VStack(spacing: 0) {
+                if let ended = shell.ended {
+                    NoteLine(symbol: "exclamationmark.circle", text: ended) {}
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, Spacing.small)
+                    Divider()
+                }
+                ShellPane(shell: shell.id, optionIsMeta: model.snapshot.optionIsMeta)
+                    .id(session)
+            }
+        } else if case .run(let run) = model.shown, let session = model.snapshot.session {
             VStack(spacing: 0) {
                 RunHeader(run: run, session: session) { rust.send($0) }
                 Divider()
@@ -95,6 +147,9 @@ struct TerminalScreen: View {
     private var empty: some View {
         if let project = model.snapshot.project {
             EmptyState(L10n.operationNoneTitle, symbol: "terminal", message: L10n.operationNoneMessage) {
+                if let session = model.snapshot.session, model.snapshot.shellObstacle == nil {
+                    Button(L10n.terminalNew) { rust.send(.newShell(session: session)) }.buttonStyle(.normal)
+                }
                 if !model.snapshot.hasOperations {
                     Button(L10n.operationEdit) { rust.send(.editCommands(project: project)) }.buttonStyle(.normal)
                 }
@@ -108,7 +163,7 @@ struct TerminalScreen: View {
 /// The tabs are one stop for Tab: ← → choose one, Delete closes it. Those that do not fit are
 /// scrolled to, and are all in a menu.
 private struct TabStrip: View {
-    let runs: [RunItem]
+    let tabs: [TabItem]
     let shown: String?
     let session: String
     let send: (Action) -> Void
@@ -126,18 +181,18 @@ private struct TabStrip: View {
                     .onKeyPress(phases: [.down, .repeat], action: press)
                     .accessibilityElement()
                     .accessibilityLabel(L10n.terminalName)
-                    .accessibilityValue(current.map { $0.name + ", " + $0.state.title } ?? "")
+                    .accessibilityValue(current?.spoken ?? "")
                     .accessibilityHint(L10n.terminalTabsHelp)
                 ScrollViewReader { reader in
                     ScrollView(.horizontal) {
                         HStack(spacing: Spacing.tight) {
-                            ForEach(runs, id: \.id) { run in
-                                RunTab(run: run, isShown: run.id == shown, isFocused: focused && run.id == shown) {
-                                    choose(run)
+                            ForEach(tabs, id: \.id) { tab in
+                                TabButton(tab: tab, isShown: tab.id == shown, isFocused: focused && tab.id == shown) {
+                                    choose(tab)
                                 } close: {
-                                    close(run)
+                                    close(tab)
                                 }
-                                .id(run.id)
+                                .id(tab.id)
                             }
                         }
                         .frame(maxHeight: .infinity)
@@ -157,14 +212,14 @@ private struct TabStrip: View {
         }
     }
 
-    private var current: RunItem? { runs.first { $0.id == shown } }
+    private var current: TabItem? { tabs.first { $0.id == shown } }
 
     private var all: some View {
         Menu {
-            ForEach(runs, id: \.id) { run in
-                Toggle(isOn: Binding(get: { run.id == shown }, set: { _ in choose(run) })) {
-                    Text(verbatim: run.name)
-                    Text(run.state.title)
+            ForEach(tabs, id: \.id) { tab in
+                Toggle(isOn: Binding(get: { tab.id == shown }, set: { _ in choose(tab) })) {
+                    Text(verbatim: tab.name)
+                    if let state = tab.state { Text(verbatim: state) }
                 }
             }
         } label: {
@@ -184,31 +239,31 @@ private struct TabStrip: View {
         if let shown { reader.scrollTo(shown) }
     }
 
-    private func choose(_ run: RunItem) { send(.showRun(session: session, run: run.id)) }
+    private func choose(_ tab: TabItem) { send(.showTab(session: session, tab: tab.id)) }
 
-    private func close(_ run: RunItem) {
-        if run.canClose { send(.closeRun(session: session, run: run.id)) }
+    private func close(_ tab: TabItem) {
+        if tab.canClose { send(.closeTab(session: session, tab: tab.id)) }
     }
 
     private func press(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]),
-              let at = runs.firstIndex(where: { $0.id == shown }) else { return .ignored }
+              let at = tabs.firstIndex(where: { $0.id == shown }) else { return .ignored }
         switch press.key {
-        case .leftArrow: if at > 0 { choose(runs[at - 1]) }
-        case .rightArrow: if at + 1 < runs.count { choose(runs[at + 1]) }
-        case .home: choose(runs[0])
-        case .end: choose(runs[runs.count - 1])
+        case .leftArrow: if at > 0 { choose(tabs[at - 1]) }
+        case .rightArrow: if at + 1 < tabs.count { choose(tabs[at + 1]) }
+        case .home: choose(tabs[0])
+        case .end: choose(tabs[tabs.count - 1])
         case deleteKey, .deleteForward:
             // Held down, it would close one after the other.
-            if press.phase == .down { close(runs[at]) }
+            if press.phase == .down { close(tabs[at]) }
         default: return .ignored
         }
         return .handled
     }
 }
 
-private struct RunTab: View {
-    let run: RunItem
+private struct TabButton: View {
+    let tab: TabItem
     let isShown: Bool
     let isFocused: Bool
     let choose: () -> Void
@@ -222,7 +277,7 @@ private struct RunTab: View {
             Button(action: choose) {
                 HStack(spacing: Spacing.small) {
                     mark.frame(width: Sizing.icon)
-                    AtMost(width: nameWidth) { Text(verbatim: run.name).textRole(.body).lineLimit(1) }
+                    AtMost(width: nameWidth) { Text(verbatim: tab.name).textRole(.body).lineLimit(1) }
                 }
                 .foregroundStyle(isShown || hovered ? ColorRole.text : ColorRole.secondaryText)
                 .padding(.leading, Spacing.small)
@@ -231,14 +286,14 @@ private struct RunTab: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .help(run.name + "\n" + run.state.title)
-            .accessibilityLabel(run.name)
-            .accessibilityValue(run.state.title)
+            .help([tab.name, tab.state].compactMap(\.self).joined(separator: "\n"))
+            .accessibilityLabel(tab.name)
+            .accessibilityValue(tab.state ?? "")
             .accessibilityAddTraits(isShown ? .isSelected : [])
-            .accessibilityAction(named: Text(L10n.terminalTabClose(name: run.name)), close)
-            IconButton(L10n.terminalTabClose(name: run.name), symbol: "xmark", action: close)
+            .accessibilityAction(named: Text(L10n.terminalTabClose(name: tab.name)), close)
+            IconButton(L10n.terminalTabClose(name: tab.name), symbol: "xmark", action: close)
                 .focusable(false)
-                .disabled(!run.canClose)
+                .disabled(!tab.canClose)
         }
         .background {
             if isShown {
@@ -253,10 +308,15 @@ private struct RunTab: View {
 
     @ViewBuilder
     private var mark: some View {
-        if run.state.isActive, run.state != .stuck {
+        switch tab {
+        case .run(let run) where run.state.isActive && run.state != .stuck:
             ProgressView().controlSize(.mini).accessibilityHidden(true)
-        } else {
+        case .run(let run):
             Image(systemName: run.state.symbol).foregroundStyle(run.state.color).accessibilityHidden(true)
+        case .shell(let shell):
+            Image(systemName: shell.ended == nil ? "terminal" : "exclamationmark.circle")
+                .foregroundStyle(ColorRole.secondaryText)
+                .accessibilityHidden(true)
         }
     }
 }

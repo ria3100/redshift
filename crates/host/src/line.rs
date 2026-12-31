@@ -6,7 +6,7 @@
 //! waits for either side; all others ask it through a [`Line`], and do not wait for it either.
 
 use std::io::{ErrorKind, PipeReader, PipeWriter, Read, Result, Write, pipe};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -75,6 +75,7 @@ impl Line {
             display,
             tells: Vec::new(),
             entry: Entry::new().map_err(std::io::Error::other)?,
+            is_fitted: false,
             is_let_go: false,
             chunk: vec![0; CHUNK],
         };
@@ -143,6 +144,8 @@ pub(crate) struct Carrier {
     display: Display,
     tells: Vec<(ScreenId, Tell)>,
     entry: Entry,
+    /// A screen said how it shows the shell.
+    is_fitted: bool,
     is_let_go: bool,
     chunk: Vec<u8>,
 }
@@ -150,7 +153,7 @@ pub(crate) struct Carrier {
 impl Carrier {
     /// Until something is to be carried or [`Line::wake`] was called, but not longer than `limit`.
     /// `side` is that of the shell, unless it is closed.
-    pub(crate) fn wait(&mut self, side: Option<BorrowedFd<'_>>, limit: Duration) {
+    pub(crate) fn wait(&mut self, side: Option<&impl AsFd>, limit: Duration) {
         let limit = self.display.due_at().map_or(limit, |at| {
             limit.min(at.saturating_duration_since(Instant::now()))
         });
@@ -167,7 +170,7 @@ impl Carrier {
             libc::POLLOUT
         };
         // One that is negative is passed over.
-        let side = side.map_or(-1, |side| side.as_raw_fd());
+        let side = side.map_or(-1, |side| side.as_fd().as_raw_fd());
         let mut all = [
             asked(side, libc::POLLIN | write),
             asked(self.woken.as_raw_fd(), libc::POLLIN),
@@ -209,15 +212,36 @@ impl Carrier {
         Flow::Open
     }
 
+    /// Waits until a screen has said how it shows the shell, and returns its size. What users type
+    /// meanwhile is kept for the shell. `None` if there is to be none: [`Line::wake`] has `is_over`
+    /// asked again.
+    pub(crate) fn await_fit(&mut self, is_over: impl Fn() -> bool) -> Option<(Size, CellSize)> {
+        loop {
+            self.go_on();
+            if self.is_let_go || is_over() {
+                return None;
+            }
+            if self.is_fitted {
+                return Some(self.display.size());
+            }
+            self.wait(None::<&PipeReader>, Duration::MAX);
+        }
+    }
+
+    /// What there is to do besides, once the shell's side is closed.
+    pub(crate) fn go_on(&mut self) {
+        self.obey(&mut |_, _| Ok(()));
+        self.send(Instant::now());
+    }
+
     /// Shows what a shell left, also to screens that come later, until [`Line::let_go`].
     pub(crate) fn stay(mut self) {
         loop {
-            self.obey(&mut |_, _| Ok(()));
+            self.go_on();
             if self.is_let_go {
                 return;
             }
-            self.send(Instant::now());
-            self.wait(None, Duration::MAX);
+            self.wait(None::<&PipeReader>, Duration::MAX);
         }
     }
 
@@ -243,6 +267,7 @@ impl Carrier {
                 Order::Fit(screen, number, fit) => {
                     let before = self.display.size();
                     let (answer, is_done) = self.display.fit(&fit);
+                    self.is_fitted |= is_done;
                     self.entry.report(answer);
                     let (size, cell) = self.display.size();
                     if (size, cell) != before
@@ -303,7 +328,6 @@ impl Drop for Carrier {
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::AsFd as _;
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread::{Builder, JoinHandle, spawn};
@@ -364,7 +388,7 @@ mod tests {
         let thread = spawn(move || {
             let mut wakes = 0;
             loop {
-                carrier.wait(Some(here.as_fd()), LOOK);
+                carrier.wait(Some(&here), LOOK);
                 wakes += 1;
                 let resize = |size: Size, _| {
                     let _ = resized.send(size.columns);
@@ -545,7 +569,7 @@ mod tests {
         let start = Instant::now();
         while carrier.carry(&mut here, |_, _| Ok(())) == Flow::Open {
             assert!(start.elapsed() < PATIENCE);
-            carrier.wait(Some(here.as_fd()), LOOK);
+            carrier.wait(Some(&here), LOOK);
         }
         let thread = spawn(move || carrier.stay());
         // It was behind when the shell ended.
@@ -703,15 +727,15 @@ mod tests {
             line.shown(WINDOW, number);
         }
         let start = Instant::now();
-        carrier.wait(Some(here.as_fd()), LOOK);
+        carrier.wait(Some(&here), LOOK);
         assert!(start.elapsed() < LOOK, "it was woken before");
         carrier.carry(&mut here, |_, _| Ok(()));
         let start = Instant::now();
-        carrier.wait(Some(here.as_fd()), LOOK / 10);
+        carrier.wait(Some(&here), LOOK / 10);
         assert!(start.elapsed() >= LOOK / 10, "nothing is there");
         let start = Instant::now();
         let waker = spawn(move || line.wake());
-        carrier.wait(None, PATIENCE);
+        carrier.wait(None::<&PipeReader>, PATIENCE);
         assert!(start.elapsed() < PATIENCE);
         waker.join().unwrap();
     }

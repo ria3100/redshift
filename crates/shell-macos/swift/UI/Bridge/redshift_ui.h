@@ -98,6 +98,10 @@ typedef struct {
 uint64_t redshift_shell_open(const uint8_t *shell, size_t length, void *view);
 void redshift_shell_close(uint64_t id);
 
+/// Whether the user is to type into the shell as soon as the view is in a window. True only once;
+/// `redshift_ui_shell_take_keyboard` is called if it already is in one.
+bool redshift_shell_takes_keyboard(uint64_t id);
+
 /// How the view would show the shell, whenever that changes and it can be seen.
 void redshift_shell_fit(uint64_t id, const RedshiftShellFit *fit);
 

@@ -114,8 +114,8 @@ pub(crate) struct Visit {
     talks: HashMap<String, Opened>,
     /// The errand that the user chose to look at.
     pub(super) errand: Option<String>,
-    /// The run whose tab is chosen.
-    pub(super) run: Option<String>,
+    /// The tab of the terminal that is chosen.
+    pub(super) tab: Option<String>,
 }
 
 impl Visit {

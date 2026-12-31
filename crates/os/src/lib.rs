@@ -13,6 +13,7 @@ pub mod login_item;
 pub mod peer;
 pub mod power;
 pub mod process;
+pub mod pty;
 pub mod shell;
 pub mod wait;
 

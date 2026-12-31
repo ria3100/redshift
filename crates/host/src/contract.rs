@@ -843,14 +843,25 @@ contract! {
         can_close: bool,
     }
 
-    /// What ran in the selected session, each in a tab, and the output of the one shown. The screen
-    /// keeps its lines of the same run up to number `from`; `lines` follow them.
+    /// A shell that the user types into.
+    struct ShellItem {
+        id: String,
+        /// Of the program in front, or else of the shell.
+        name: String,
+        /// Why it is over, or did not start.
+        ended: Option<String>,
+    }
+
+    /// The tabs of the selected session, and the output if the one shown is a run. The screen keeps
+    /// its lines of the same run up to number `from`; `lines` follow them.
     struct TerminalSnapshot {
         /// The sidebar is beside it.
         sidebar: bool,
         session: Option<String>,
-        runs: Vec<RunItem>,
+        tabs: Vec<TabItem>,
         shown: Option<String>,
+        /// Why no shell can be opened now.
+        shell_obstacle: Option<String>,
         /// The number of the first line there is; those before are gone.
         first: u64,
         from: u64,
@@ -1478,6 +1489,9 @@ contract! {
         Read { first: u32, last: u32, total: u32 },
     }
 
+    /// A tab of the terminal.
+    enum TabItem { Run { run: RunItem }, Shell { shell: ShellItem } }
+
     /// What is being typed: a file after `@`, or a command after `/`.
     enum Completing { File { text: String }, Command { text: String } }
 
@@ -1716,9 +1730,11 @@ contract! {
         /// Stops it first if it runs.
         RunAgain { session: String, run: String },
         StopRun { session: String, run: String },
-        ShowRun { session: String, run: String },
-        /// Its output goes. The user is asked first if it runs.
-        CloseRun { session: String, run: String },
+        /// Opens a shell and shows it.
+        NewShell { session: String },
+        ShowTab { session: String, tab: String },
+        /// What it shows goes. The user is asked first if a command runs there.
+        CloseTab { session: String, tab: String },
         /// In the browser.
         OpenAddress { session: String, run: String, address: String },
         /// Puts the end of its output into the message.

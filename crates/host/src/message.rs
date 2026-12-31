@@ -221,7 +221,10 @@ pub enum ToScreen<S = Snapshot> {
     ClosePanel(SidePanel),
     ToggleTerminal,
     /// It may be open already.
-    ShowTerminal,
+    ShowTerminal {
+        /// That the user is to type into at once.
+        shell: Option<String>,
+    },
     /// Their snapshot comes too, if it did not before.
     ShowSettings,
     Notify(Notification),

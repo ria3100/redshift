@@ -464,7 +464,7 @@ fn go_on(id: &str) {
         removal.cleanup = Some(run.clone());
         let at = removal.at;
         if state.screens.selected(at) == Some(&*session) {
-            state.send_to(at, ToScreen::ShowTerminal);
+            state.send_to(at, ToScreen::ShowTerminal { shell: None });
         }
         Some(Some(run))
     });

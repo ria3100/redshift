@@ -334,9 +334,14 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 ## 5. Terminal (`Terminal.swift`, `Output.swift`)
 
-- A panel with a row of tabs, one for each command that ran in the session, in the order they first ran; running one again
-  keeps its place. A tab has the state as a symbol (a spinner while it runs), the name up to 180pt, and a button that
-  closes it. At the right end is the button that hides the terminal.
+- A panel with a row of tabs, one for each command that ran in the session and one for each shell, in the order they were
+  opened in; running a command again keeps its place. A tab has the state as a symbol (a spinner while it runs), the name up to 180pt, and a button that
+  closes it. The tab of a shell has the terminal symbol and the name of the program in front, or else of the shell. At the
+  right end are the button for another shell and the one that hides the terminal.
+- **New Terminal** (＋, the Run menu, the empty panel) opens a shell in the session's folder, shows it and has the user type
+  there. Users only read "terminal", never "shell". Where no command can run, ＋ is off and its tooltip says why.
+- When a shell ends, its tab goes. If it did not start, or failed at once, the tab stays with a line above that says why.
+  Who typed in a shell goes on in the next one if the tab shown then is a shell too.
 - Running a command opens the terminal at its tab. Each session has tabs of its own and comes back to the one last chosen.
 - Tabs that do not fit are scrolled to, the chosen one always into view, and a menu with all of them appears.
 - Closing a tab removes its output. While its command runs, a question comes first; the tab then goes once the command has
@@ -351,7 +356,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   back. It says when the start was left out.
 - After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
   after what is written there. It never sends.
-- **A shell** (`Shell.swift`, `ShellLook.swift`, `ShellWord.swift`; no tab shows one yet) is drawn in cells: the font of code in the chat, 8pt from
+- **A shell** (`Shell.swift`, `ShellLook.swift`, `ShellWord.swift`) is drawn in cells: the font of code in the chat, 8pt from
   the edges, in the colors of the window, on the panel itself unless a program chooses a background. Characters of two cells lie in the
   middle of them, one that is too wide is made smaller, and blocks (U+2580–259F)
   and the separators of prompts (U+E0B0–E0D7) are shapes without gaps; the thin ones up to U+E0B7 have the width of an underline.

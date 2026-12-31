@@ -36,6 +36,7 @@ pub(crate) mod schedule;
 pub mod screen;
 mod show;
 mod stop;
+mod terminal;
 #[cfg(test)]
 mod testing;
 pub mod to_screen;
@@ -94,6 +95,7 @@ use self::saving::Saving;
 use self::schedule::Scheduling;
 use self::screen::{Earlier, Row, Screen, ScreenId, Screens};
 pub use self::show::{add_screen, close_screen, lost, open_screen, part_screen, shown};
+use self::terminal::Shells;
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
 use self::watch::Watching;
@@ -337,6 +339,7 @@ struct State {
     /// Counts the waits for a limit or an allowance; the last one counts.
     clock: u64,
     operations: Operations,
+    shells: Shells,
     removals: Vec<Removal>,
     looking: looking::Looking,
     clearing: Option<clearing::Clearing>,
@@ -764,6 +767,7 @@ impl State {
             allowances: Allowances::default(),
             clock: 0,
             operations: Operations::default(),
+            shells: Shells::default(),
             removals: Vec::new(),
             looking: looking::Looking::default(),
             clearing: None,
@@ -1382,6 +1386,7 @@ impl State {
         self.lives.remove(session);
         self.drafts.forget(session);
         self.operations.forget(session);
+        self.shells.forget(session);
         // First, so that a crash leaves no session without its data.
         self.save_workspace();
         report_error("remove a conversation", self.store.remove_session(session));

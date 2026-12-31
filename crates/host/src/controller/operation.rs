@@ -23,7 +23,7 @@ use super::{State, clearing, now, removal, with};
 use crate::contract::Action;
 use crate::contract::{
     CommandSheet, OperationDraft, OperationItem, OperationKind, OperationMark, OperationMarkState,
-    RunItem, RunState, TerminalSnapshot,
+    RunItem, RunState,
 };
 use crate::message::{Question, ToScreen};
 use crate::operation::{Order, Run, is_free};
@@ -31,14 +31,16 @@ use crate::snapshot::seconds;
 
 /// The last run of an operation in a session.
 pub(crate) struct Entry {
-    id: String,
-    session: String,
+    pub(super) id: String,
+    pub(super) session: String,
     operation: Operation,
     /// All of the folder it may change.
     ground: PathBuf,
     pub(super) run: Run,
+    /// Among the tabs of all sessions.
+    pub(super) place: u64,
     /// Seconds since 1970.
-    since: i64,
+    pub(super) since: i64,
     stage: Stage,
     /// The screen that has it begin again once it has ended.
     again: Option<ScreenId>,
@@ -61,15 +63,6 @@ enum Stage {
 #[derive(Default)]
 pub(crate) struct Operations {
     runs: Vec<Entry>,
-}
-
-/// What a screen has of the output.
-pub(super) struct SentOutput {
-    /// Without lines.
-    rest: TerminalSnapshot,
-    end: u64,
-    /// The line that was not complete.
-    open: Vec<String>,
 }
 
 /// The commands of a project while the user edits them.
@@ -100,7 +93,7 @@ impl Commands {
 }
 
 impl Operations {
-    fn entry(&self, id: &str) -> Option<&Entry> {
+    pub(super) fn entry(&self, id: &str) -> Option<&Entry> {
         self.runs.iter().find(|entry| entry.id == id)
     }
 
@@ -145,6 +138,10 @@ impl Operations {
             .filter(move |entry| overlap(&entry.ground, ground) && entry.run.is_active())
     }
 
+    pub(super) fn remove(&mut self, run: &str) {
+        self.runs.retain(|entry| entry.id != run);
+    }
+
     pub(super) fn forget(&mut self, session: &str) {
         self.runs.retain(|entry| entry.session != session);
     }
@@ -186,7 +183,7 @@ impl State {
         match action {
             Action::RunOperation { session, operation } => {
                 if self.run_operation(at, &session, &operation) {
-                    self.send_to(at, ToScreen::ShowTerminal);
+                    self.send_to(at, ToScreen::ShowTerminal { shell: None });
                 }
             }
             Action::RunAgain { session, run } => self.run_again(at, &session, &run),
@@ -209,18 +206,6 @@ impl State {
                     entry.run.stop();
                 }
             }
-            Action::ShowRun { session, run } => {
-                if self.entry_mut(&session, &run).is_some() {
-                    self.show_run(at, &session, run);
-                }
-            }
-            Action::CloseRun { session, run } => match self.entry_mut(&session, &run) {
-                Some(entry) if entry.run.is_active() => {
-                    self.ask_user(at, About::CloseRun { run });
-                }
-                Some(_) => self.close_run(&run),
-                None => {}
-            },
             Action::QuoteRun { session, run } => {
                 if let Some(entry) = self.operations.entry(&run)
                     && entry.session == session
@@ -273,8 +258,7 @@ impl State {
                     screen.command_sheet = Some(open);
                 }
             }
-            // The others are done before they get here.
-            _ => {}
+            other => self.perform_tab(at, other),
         }
     }
 
@@ -283,15 +267,18 @@ impl State {
         open.take_if(|open| open.id == sheet)
     }
 
-    fn show_run(&mut self, at: ScreenId, session: &str, run: String) {
-        if let Some(screen) = self.screens.get_mut(at) {
-            screen.visit_mut(session).run = Some(run);
-        }
-    }
-
     /// Its result is not waited for.
     fn can_close(&self, entry: &Entry) -> bool {
         !entry.is_cleanup || !self.is_removing(&entry.session)
+    }
+
+    /// The user is asked first if it runs.
+    pub(super) fn ask_to_close_run(&mut self, at: ScreenId, session: &str, run: String) {
+        match self.entry_mut(session, &run) {
+            Some(entry) if entry.run.is_active() => self.ask_user(at, About::CloseRun { run }),
+            Some(_) => self.close_run(&run),
+            None => {}
+        }
     }
 
     /// `None` if it does not run, or is not to be closed.
@@ -316,7 +303,7 @@ impl State {
             return;
         }
         if !entry.run.is_active() {
-            return self.drop_run(run);
+            return self.drop_tab(run);
         }
         let mut runs = self.operations.runs.iter_mut();
         if let Some(entry) = runs.find(|entry| entry.id == run) {
@@ -326,57 +313,13 @@ impl State {
         }
     }
 
-    /// Screens that showed it go to the tab after it, or else the one before.
-    fn drop_run(&mut self, run: &str) {
-        let Some(session) = self
-            .operations
-            .entry(run)
-            .map(|entry| entry.session.clone())
-        else {
-            return;
-        };
-        let tabs: Vec<&str> = self
-            .operations
-            .of(&session)
-            .map(|entry| &*entry.id)
-            .collect();
-        let next = tabs.iter().position(|id| *id == run).and_then(|at| {
-            let before = at.checked_sub(1);
-            tabs.get(at + 1).or_else(|| tabs.get(before?))
-        });
-        let next = next.map(|id| (*id).to_owned());
-        for at in self.screens.ids() {
-            let showed = (self.screens.get(at))
-                .and_then(|screen| self.shown_run(screen, &session))
-                .is_some_and(|entry| entry.id == run);
-            if showed && let Some(screen) = self.screens.get_mut(at) {
-                screen.visit_mut(&session).run.clone_from(&next);
-            }
-        }
-        self.operations.runs.retain(|entry| entry.id != run);
-    }
-
-    /// The one that the user chose, or else the last that began.
-    fn shown_run(&self, screen: &Screen, session: &str) -> Option<&Entry> {
-        let chosen = screen.visit(session).and_then(|visit| visit.run.as_deref());
-        chosen
-            .and_then(|run| self.operations.entry(run))
-            .or_else(|| {
-                self.operations
-                    .runs
-                    .iter()
-                    .filter(|entry| entry.session == session)
-                    .max_by_key(|entry| entry.since)
-            })
-    }
-
     fn entry_mut(&mut self, session: &str, run: &str) -> Option<&mut Entry> {
         let mut runs = self.operations.runs.iter_mut();
         runs.find(|entry| entry.id == run && entry.session == session)
     }
 
     /// Why no operation can run in the session now.
-    fn cannot_run(&self, session: &str) -> Option<String> {
+    pub(super) fn cannot_run(&self, session: &str) -> Option<String> {
         let entry = self.workspace.session(session)?;
         if self.is_clearing(session) {
             return Some(tr!("clearing-runs"));
@@ -425,7 +368,7 @@ impl State {
             .find(|entry| entry.operation.id == operation.id && entry.run.is_active())
             .map(|entry| entry.id.clone());
         if let Some(active) = active {
-            self.show_run(at, session, active);
+            self.show_tab(at, session, active);
             return true;
         }
         if self.cannot_run(session).is_some() {
@@ -437,7 +380,7 @@ impl State {
         let run = self.start_run(session, operation, false);
         let has_begun = run.is_some();
         if let Some(run) = run {
-            self.show_run(at, session, run);
+            self.show_tab(at, session, run);
         }
         has_begun
     }
@@ -465,7 +408,7 @@ impl State {
         if self.cannot_run(session).is_none()
             && let Some(run) = self.start_run(session, operation.unwrap_or(old), false)
         {
-            self.show_run(at, session, run);
+            self.show_tab(at, session, run);
         }
     }
 
@@ -480,7 +423,7 @@ impl State {
         };
         let run = self.start_run(session, operation, true)?;
         for at in self.screens.ids() {
-            self.show_run(at, session, run.clone());
+            self.show_tab(at, session, run.clone());
         }
         Some(run)
     }
@@ -515,6 +458,7 @@ impl State {
             operation,
             ground,
             run: Run::start(order, report),
+            place: self.shells.next_place(),
             since: now(),
             stage: Stage::Goes,
             again: None,
@@ -527,20 +471,26 @@ impl State {
             .iter_mut()
             .find(|other| other.session == session && other.operation.id == entry.operation.id);
         match last {
-            Some(last) => *last = entry,
+            Some(last) => {
+                *last = Entry {
+                    place: last.place,
+                    ..entry
+                };
+            }
             None => runs.push(entry),
         }
         Some(id)
     }
 
-    /// The port for the session's commands. It stays the same while one of them runs.
+    /// The port for the session's commands. It stays the same while one of them runs or
+    /// a shell is open.
     pub(super) fn port(&mut self, session: &str) -> Option<u16> {
         let before = self.workspace.session(session)?.port;
         let runs = self
             .operations
             .of(session)
             .any(|entry| entry.run.is_active());
-        if before.is_some() && runs {
+        if before.is_some() && (runs || self.shells.are_open(session)) {
             return before;
         }
         let others = (self.workspace.sessions.iter()).filter(|other| other.id != session);
@@ -665,7 +615,7 @@ impl State {
             self.run_again(at, &session, id);
         }
         if closes {
-            self.drop_run(id);
+            self.drop_tab(id);
         }
     }
 
@@ -726,69 +676,7 @@ impl State {
         })
     }
 
-    pub(super) fn first_output(&self, screen: &Screen) -> TerminalSnapshot {
-        self.output(screen, None).0
-    }
-
-    /// What the terminal shows, as far as the screen does not have it.
-    pub(super) fn new_output(&mut self, at: ScreenId) -> Option<TerminalSnapshot> {
-        let made = self.made_for(at, |screen| {
-            let is_shown = screen.terminal_shown;
-            is_shown.then(|| self.output(screen, screen.feed.sent_output()))
-        });
-        let (snapshot, end) = made.flatten()?;
-        let screen = self.screens.get(at)?;
-        let rest = TerminalSnapshot {
-            lines: Vec::new(),
-            from: 0,
-            ..snapshot.clone()
-        };
-        if let Some(sent) = screen.feed.sent_output()
-            && sent.rest == rest
-            && sent.end == end
-            && sent.open == snapshot.lines
-        {
-            return None;
-        }
-        let complete = usize::try_from(end - snapshot.from).unwrap_or_default();
-        let open = snapshot.lines.get(complete..).unwrap_or_default().to_vec();
-        let sent = SentOutput { rest, end, open };
-        self.screens.get_mut(at)?.feed.set_sent_output(sent);
-        Some(snapshot)
-    }
-
-    /// The snapshot, and the number after its last complete line.
-    fn output(&self, screen: &Screen, sent: Option<&SentOutput>) -> (TerminalSnapshot, u64) {
-        let session = screen.selected.as_deref();
-        let project = session
-            .and_then(|session| self.workspace.session(session))
-            .and_then(|entry| self.workspace.project(&entry.project));
-        let of = || session.into_iter().flat_map(|id| self.operations.of(id));
-        let shown = session.and_then(|session| self.shown_run(screen, session));
-        let mut snapshot = TerminalSnapshot {
-            sidebar: screen.sidebar_shown,
-            session: session.map(str::to_owned),
-            runs: of().map(|entry| self.run_item(entry)).collect(),
-            shown: shown.map(|entry| entry.id.clone()),
-            first: 0,
-            from: 0,
-            lines: Vec::new(),
-            project: project.map(|project| project.id.clone()),
-            has_operations: project.is_some_and(|project| !project.operations.is_empty()),
-            option_is_meta: self.agents.settings.option_is_meta,
-        };
-        let Some(entry) = shown else {
-            return (snapshot, 0);
-        };
-        let state = entry.run.state();
-        let sent = sent.filter(|sent| sent.rest.shown == snapshot.shown);
-        snapshot.first = state.output.first();
-        snapshot.from = sent.map_or(0, |sent| sent.end).max(snapshot.first);
-        snapshot.lines = state.output.lines_from(snapshot.from);
-        (snapshot, state.output.end())
-    }
-
-    fn run_item(&self, entry: &Entry) -> RunItem {
+    pub(super) fn run_item(&self, entry: &Entry) -> RunItem {
         let state = entry.run.state();
         let course = &state.course;
         let outcome = course.outcome();
@@ -905,6 +793,7 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, perform};
     use super::*;
+    use crate::contract::{TabItem, TerminalSnapshot};
     use crate::controller::question::answered;
     use crate::message::Answer;
 
@@ -954,28 +843,30 @@ mod tests {
         on(|state| state.first_output(state.screens.get(AT).unwrap()))
     }
 
+    fn runs() -> impl Iterator<Item = RunItem> {
+        terminal().tabs.into_iter().map(|tab| match tab {
+            TabItem::Run { run } => run,
+            TabItem::Shell { .. } => panic!("no shell was opened"),
+        })
+    }
+
     fn tabs() -> Vec<String> {
-        terminal().runs.into_iter().map(|run| run.name).collect()
+        runs().map(|run| run.name).collect()
     }
 
     /// The name of the tab that is shown.
     fn shown() -> Option<String> {
-        let terminal = terminal();
-        let mut runs = terminal.runs.into_iter();
-        Some(
-            runs.find(|run| Some(&run.id) == terminal.shown.as_ref())?
-                .name,
-        )
+        let shown = terminal().shown?;
+        Some(runs().find(|run| run.id == shown)?.name)
     }
 
     fn id(command: &str) -> String {
-        let mut runs = terminal().runs.into_iter();
-        runs.find(|run| run.name == command).unwrap().id
+        runs().find(|run| run.name == command).unwrap().id
     }
 
     fn close(command: &str) {
-        let (session, run) = ("a".into(), id(command));
-        perform(AT, Action::CloseRun { session, run });
+        let (session, tab) = ("a".into(), id(command));
+        perform(AT, Action::CloseTab { session, tab });
     }
 
     /// The ID of the one question that was asked since the last time.
@@ -1024,8 +915,8 @@ mod tests {
             start(command);
             end(command);
         }
-        let (session, run) = ("a".into(), id("echo b"));
-        perform(AT, Action::ShowRun { session, run });
+        let (session, tab) = ("a".into(), id("echo b"));
+        perform(AT, Action::ShowTab { session, tab });
         close("echo b");
         assert_eq!(shown().as_deref(), Some("echo c"));
         close("echo c");

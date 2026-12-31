@@ -7,6 +7,10 @@ terminal-toggle = Show or Hide Terminal
 terminal-hide = Hide Terminal
 terminal-tabs-help = Left and Right choose a tab, Delete closes it.
 terminal-tabs-all = All Tabs
+terminal-new = New Terminal
+terminal-not-started = The terminal could not be started: { $reason }
+terminal-ended = Ended with exit code { $code }
+terminal-ended-by-signal = Ended by signal { $signal }
 terminal-tab-close = Close “{ $name }”
 terminal-paste-title =
     { $count ->

@@ -1,0 +1,914 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Shells that the user types into. Each has a thread that starts it once a screen shows it, carries
+//! what comes and goes, and in the end ends all that was started there.
+
+use std::fs::File;
+use std::io::Result;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use redshift_core::operation::{Step, Stop};
+use redshift_os::group::{Exit, Pack, Signal, exit_of};
+use redshift_os::on_main;
+use redshift_os::process::{children, in_group, in_session, info, program, session};
+use redshift_os::pty::{Extent, Pty};
+use redshift_os::shell::{is_shell, shell_in_terminal};
+use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
+
+use crate::display::Fit;
+use crate::leftovers;
+use crate::line::{Carrier, Flow, Line};
+use crate::socket;
+
+/// Between looks at what runs.
+const LOOK: Duration = Duration::from_secs(1);
+/// The same while it ends.
+const LAST_LOOK: Duration = Duration::from_millis(50);
+/// A shell that fails so soon did not get to its first prompt, as a rule.
+const SOON: Duration = Duration::from_secs(3);
+/// Begins the variables that are for Redshift itself.
+const OWN_VARIABLES: &str = "REDSHIFT_";
+
+/// The user's login shell as a terminal starts it.
+pub(crate) fn command(folder: &Path, project: &Path, port: Option<u16>) -> Command {
+    let mut command = shell_in_terminal();
+    for (name, _) in std::env::vars_os() {
+        let is_own = name.to_string_lossy().starts_with(OWN_VARIABLES);
+        if is_own && name != socket::MARK {
+            command.env_remove(name);
+        }
+    }
+    command
+        .current_dir(folder)
+        .env("REDSHIFT_PROJECT", project)
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("TERM_PROGRAM", "Redshift")
+        .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    if let Some(port) = port {
+        command.env("REDSHIFT_PORT", port.to_string());
+    }
+    let is_set = |name| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if !["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(is_set) {
+        command.env("LANG", "en_US.UTF-8");
+    }
+    command
+}
+
+pub(crate) fn name_of(program: &Path) -> String {
+    let name = program.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// What is between a shell and its line.
+pub(crate) trait Device: Send + Sync {
+    /// Reading and writing do not wait.
+    fn side(&self) -> &File;
+    fn resize(&self, size: Size, cell: CellSize) -> Result<()>;
+    /// The group of processes that has the keyboard.
+    fn foreground(&self) -> Option<i32>;
+}
+
+impl Device for Pty {
+    fn side(&self) -> &File {
+        self.side()
+    }
+
+    fn resize(&self, size: Size, cell: CellSize) -> Result<()> {
+        self.resize(extent(size, cell))
+    }
+
+    fn foreground(&self) -> Option<i32> {
+        self.foreground()
+    }
+}
+
+fn extent(size: Size, cell: CellSize) -> Extent {
+    let pixels = |cells: u16, of: u32| {
+        u16::try_from(u32::from(cells).saturating_mul(of)).unwrap_or(u16::MAX)
+    };
+    Extent {
+        columns: size.columns,
+        rows: size.rows,
+        width: pixels(size.columns, cell.width),
+        height: pixels(size.rows, cell.height),
+    }
+}
+
+/// Starts a command with a terminal of this size.
+type Start = fn(Command, Size, CellSize) -> Result<(Arc<dyn Device>, Child)>;
+
+fn in_terminal(command: Command, size: Size, cell: CellSize) -> Result<(Arc<dyn Device>, Child)> {
+    let (pty, child) = Pty::start(command, extent(size, cell))?;
+    Ok((Arc::new(pty), child))
+}
+
+/// No test opens a terminal by the way.
+#[cfg(not(test))]
+const START: Start = in_terminal;
+#[cfg(test)]
+const START: Start = tests::without_terminal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// No screen has shown it yet.
+    Waits,
+    Runs,
+    /// It is being ended, or has and something it started has not.
+    Ends,
+    /// Something cannot be ended.
+    Stuck,
+    Over,
+}
+
+pub(crate) struct State {
+    pub(crate) phase: Phase,
+    /// Why it did not start.
+    pub(crate) problem: Option<String>,
+    /// How it ended, if that was soon and not well.
+    pub(crate) failure: Option<Exit>,
+    /// As [`Shell::programs`], when it was looked at last.
+    pub(crate) ran: Vec<String>,
+    lives: Option<Lives>,
+    closes: bool,
+}
+
+#[derive(Clone)]
+struct Lives {
+    pid: i32,
+    device: Arc<dyn Device>,
+}
+
+struct Shared {
+    line: Line,
+    state: Mutex<State>,
+    ended: Condvar,
+    /// A report is on its way to the main thread.
+    reports: AtomicBool,
+}
+
+/// It goes on when this is dropped.
+#[derive(Clone)]
+pub(crate) struct Shell(Arc<Shared>);
+
+type Report = Arc<dyn Fn() + Send + Sync>;
+
+impl Shell {
+    /// Has `command` start once a screen shows it. `report` is called on the main thread after its
+    /// phase or what runs in it changed.
+    pub(crate) fn new(command: Command, report: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        let (shell, carrier) = Self::with_carrier()?;
+        let theirs = shell.clone();
+        crate::work::spawn(move || {
+            theirs.supervise(command, START, carrier, &(Arc::new(report) as _));
+        });
+        Ok(shell)
+    }
+
+    fn with_carrier() -> Result<(Self, Carrier)> {
+        let (line, carrier) = Line::new(&unseen())?;
+        let shell = Self(Arc::new(Shared {
+            line,
+            state: Mutex::new(State {
+                phase: Phase::Waits,
+                problem: None,
+                failure: None,
+                ran: Vec::new(),
+                lives: None,
+                closes: false,
+            }),
+            ended: Condvar::new(),
+            reports: AtomicBool::new(false),
+        }));
+        Ok((shell, carrier))
+    }
+
+    pub(crate) fn line(&self) -> &Line {
+        &self.0.line
+    }
+
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether there are processes of it.
+    pub(crate) fn is_active(&self) -> bool {
+        !matches!(self.state().phase, Phase::Waits | Phase::Over)
+    }
+
+    /// Ends it and all that was started there.
+    pub(crate) fn close(&self) {
+        self.state().closes = true;
+        self.0.line.wake();
+    }
+
+    /// The names of the programs that run in it, the one in front first. Empty while it waits for a
+    /// command.
+    pub(crate) fn programs(&self) -> Vec<String> {
+        let lives = {
+            let state = self.state();
+            state.lives.clone().filter(|_| state.phase == Phase::Runs)
+        };
+        lives.map_or_else(Vec::new, |lives| {
+            programs(lives.pid, lives.device.foreground())
+        })
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        self.state().phase = phase;
+        self.0.ended.notify_all();
+    }
+
+    fn report(&self, report: &Report) {
+        if self.0.reports.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (shared, report) = (self.0.clone(), report.clone());
+        on_main(move || {
+            shared.reports.store(false, Ordering::Release);
+            report();
+        });
+    }
+
+    fn supervise(&self, command: Command, start: Start, mut carrier: Carrier, report: &Report) {
+        // One of an earlier launch may have the port.
+        leftovers::wait();
+        if let Some((size, cell)) = carrier.await_fit(|| self.state().closes) {
+            match start(command, size, cell) {
+                Ok((device, child)) => {
+                    let mut state = self.state();
+                    state.phase = Phase::Runs;
+                    state.lives = Some(Lives {
+                        pid: child.id().cast_signed(),
+                        device: device.clone(),
+                    });
+                    drop(state);
+                    self.report(report);
+                    self.follow(child, &*device, &mut carrier, report);
+                }
+                Err(error) => self.state().problem = Some(error.to_string()),
+            }
+        }
+        let mut state = self.state();
+        state.lives = None;
+        state.ran.clear();
+        drop(state);
+        self.set_phase(Phase::Over);
+        self.report(report);
+        carrier.stay();
+    }
+
+    /// Until all that was started there has ended.
+    fn follow(
+        &self,
+        mut child: Child,
+        device: &dyn Device,
+        carrier: &mut Carrier,
+        report: &Report,
+    ) {
+        let began = Instant::now();
+        let shell = child.id().cast_signed();
+        let mut pack = Pack::of(shell);
+        let mut looked: Option<Instant> = None;
+        let mut stop: Option<(Instant, Stop)> = None;
+        let mut has_exit = false;
+        let mut is_open = true;
+        loop {
+            let pause = if stop.is_some() { LAST_LOOK } else { LOOK };
+            carrier.wait(is_open.then(|| device.side()), pause);
+            if is_open {
+                is_open = carry(carrier, device) == Flow::Open;
+            } else {
+                carrier.go_on();
+            }
+            let closes = std::mem::take(&mut self.state().closes);
+            // The process is not waited for until its group is empty: nobody else gets its ID.
+            if !has_exit && let Some(exit) = exit_of(shell) {
+                has_exit = true;
+                let failed = exit != Exit::Code(0) && !closes && stop.is_none();
+                self.state().failure = (failed && began.elapsed() < SOON).then_some(exit);
+            }
+            if (closes || has_exit && self.state().phase == Phase::Runs) && stop.is_none() {
+                stop = Some((Instant::now(), Stop::default()));
+                self.set_phase(Phase::Ends);
+                self.report(report);
+            }
+            if let Some((since, order)) = &mut stop {
+                let runs = gather(&mut pack, shell);
+                match order.next(since.elapsed(), runs || !has_exit) {
+                    Step::Terminate => pack.tell(Signal::HangUp),
+                    Step::Kill => pack.tell(Signal::Kill),
+                    Step::Wait => {}
+                    Step::Ended => break,
+                    Step::GiveUp => {
+                        stop = None;
+                        self.set_phase(Phase::Stuck);
+                        self.report(report);
+                    }
+                }
+            } else if looked.is_none_or(|at| at.elapsed() >= LOOK) {
+                looked = Some(Instant::now());
+                let runs = gather(&mut pack, shell);
+                if has_exit && !runs {
+                    break;
+                }
+                let runs = self.programs();
+                let is_new = runs != self.state().ran;
+                if is_new {
+                    self.state().ran = runs;
+                    self.report(report);
+                }
+            }
+        }
+        if is_open {
+            carry(carrier, device);
+        }
+        let _ = child.wait();
+    }
+}
+
+/// How a shell is that no screen has shown. No program sees it.
+fn unseen() -> Fit {
+    Fit {
+        size: Size {
+            columns: 80,
+            rows: 24,
+        },
+        cell: CellSize {
+            width: 8,
+            height: 16,
+        },
+        colors: Colors {
+            scheme: Scheme::Dark,
+            foreground: Rgb([255; 3]),
+            background: Rgb([0; 3]),
+            named: [Rgb([255; 3]); 16],
+        },
+    }
+}
+
+fn carry(carrier: &mut Carrier, device: &dyn Device) -> Flow {
+    carrier.carry(&mut device.side(), |size, cell| device.resize(size, cell))
+}
+
+/// Finds what was started in the shell. Returns whether anything of it runs. What made a session of
+/// its own and let go of the shell is on its own.
+fn gather(pack: &mut Pack, shell: i32) -> bool {
+    pack.include(in_session(shell));
+    pack.gather();
+    pack.members.retain(|member| {
+        let has_parent = info(member.pid).is_some_and(|info| info.parent != 1);
+        has_parent || session(member.pid) == Some(shell)
+    });
+    !pack.members.is_empty()
+}
+
+/// A process that the shell or a program in it started, or the shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Found {
+    pid: i32,
+    parent: i32,
+    group: i32,
+    session: Option<i32>,
+    program: Option<PathBuf>,
+}
+
+impl Found {
+    fn of(pid: i32) -> Option<Self> {
+        let info = info(pid)?;
+        Some(Self {
+            pid,
+            parent: info.parent.cast_signed(),
+            group: info.group.cast_signed(),
+            session: session(pid),
+            program: program(pid),
+        })
+    }
+}
+
+fn programs(shell: i32, front: Option<i32>) -> Vec<String> {
+    let mut found: Vec<Found> = std::iter::once(shell)
+        .chain(children(shell))
+        .filter_map(Found::of)
+        .collect();
+    let groups: Vec<i32> = found.iter().map(|one| one.group).chain(front).collect();
+    let others = groups.into_iter().flat_map(in_group).filter_map(Found::of);
+    for one in others.collect::<Vec<_>>() {
+        if found.iter().all(|known| known.pid != one.pid) {
+            found.push(one);
+        }
+    }
+    names(shell, front, &found, is_shell)
+}
+
+/// The programs that run in `shell` as [`Shell::programs`] has them. `front` is the group that has the
+/// keyboard, and `found` are the shell, what it started, and all in the groups of those.
+fn names(
+    shell: i32,
+    front: Option<i32>,
+    found: &[Found],
+    is_shell: impl Fn(&Path) -> bool,
+) -> Vec<String> {
+    // The parts of a prompt can have a session of their own.
+    let jobs = (found.iter())
+        .filter(|one| one.parent == shell && one.session == Some(shell))
+        .map(|one| one.group);
+    let mut groups: Vec<i32> = Vec::new();
+    for group in front.into_iter().chain(jobs) {
+        if group != shell && !groups.contains(&group) {
+            groups.push(group);
+        }
+    }
+    let name = |group: &i32| {
+        let of = || found.iter().filter(|one| one.group == *group);
+        let first = of().find(|one| one.pid == *group);
+        let program = first
+            .into_iter()
+            .chain(of())
+            .find_map(|one| one.program.as_deref());
+        program.map(name_of)
+    };
+    let own = found.iter().find(|one| one.pid == shell);
+    let own = own.and_then(|own| own.program.as_deref());
+    // It runs another program in its own place.
+    let instead = own.filter(|program| !is_shell(program)).map(name_of);
+    instead
+        .into_iter()
+        .chain(groups.iter().filter_map(name))
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::Stdio;
+
+    use redshift_core::id::new_id;
+    use redshift_os::group::{exists, lead_session, tell};
+    use redshift_vt::{Key, KeyAction, KeyEvent, Modifiers, OptionKey};
+
+    use super::*;
+    use crate::controller::screen::ScreenId;
+    use crate::message::{Input, Typed};
+
+    const PATIENCE: Duration = Duration::from_secs(15);
+    /// Has the tests that open terminals begin, which is not enough by `--ignored` alone.
+    const OPENS_TERMINALS: &str = "REDSHIFT_OPEN_TERMINALS";
+
+    /// Stands in for a terminal: what is entered is read as lines.
+    struct Socket(File);
+
+    impl Device for Socket {
+        fn side(&self) -> &File {
+            &self.0
+        }
+
+        fn resize(&self, _: Size, _: CellSize) -> Result<()> {
+            Ok(())
+        }
+
+        fn foreground(&self) -> Option<i32> {
+            None
+        }
+    }
+
+    /// Reads commands in a session of its own, and knows its size when it starts.
+    pub(crate) fn without_terminal(
+        mut command: Command,
+        size: Size,
+        _: CellSize,
+    ) -> Result<(Arc<dyn Device>, Child)> {
+        let (own, theirs) = UnixStream::pair()?;
+        own.set_nonblocking(true)?;
+        let theirs: OwnedFd = theirs.into();
+        command
+            .env("COLUMNS", size.columns.to_string())
+            .stdin(theirs.try_clone()?)
+            .stdout(theirs)
+            .stderr(Stdio::null());
+        let child = lead_session(&mut command).spawn()?;
+        Ok((Arc::new(Socket(OwnedFd::from(own).into())), child))
+    }
+
+    const CONTROL: Modifiers = Modifiers {
+        shift: false,
+        control: true,
+        option: false,
+        command: false,
+        caps_lock: false,
+    };
+
+    /// As a screen of this width does.
+    pub(crate) fn show(shell: &Shell, columns: u16) {
+        let mut fit = unseen();
+        fit.size.columns = columns;
+        shell.line().fit(ScreenId::WINDOW, 1, fit);
+    }
+
+    fn enter(shell: &Shell, text: &str) {
+        let input = Input::Text {
+            number: 1,
+            text: Typed(text.into()),
+            is_pasted: false,
+        };
+        shell.line().enter(ScreenId::WINDOW, input);
+    }
+
+    fn press(shell: &Shell, key: Key, modifiers: Modifiers) {
+        let event = KeyEvent {
+            key,
+            action: KeyAction::Press,
+            modifiers,
+            text: String::new(),
+            alone: None,
+            option: OptionKey::Types,
+        };
+        shell.line().enter(ScreenId::WINDOW, Input::Key(event));
+    }
+
+    /// Has a shell without a terminal do it. That would make the end of a line of what Return sends.
+    pub(crate) fn type_line(shell: &Shell, line: &str) {
+        enter(shell, line);
+        press(shell, Key::J, CONTROL);
+    }
+
+    struct Tried {
+        shell: Shell,
+        folder: PathBuf,
+    }
+
+    impl Drop for Tried {
+        fn drop(&mut self) {
+            self.shell.close();
+            self.wait();
+            self.shell.line().let_go();
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// Without the user's settings, and without a main thread to report to.
+    fn tried(program: &[&str], start: Start) -> Tried {
+        let folder = std::env::temp_dir().join(format!("redshift-shell-{}", new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut command = Command::new(program[0]);
+        command.args(&program[1..]).current_dir(&folder);
+        let (shell, carrier) = Shell::with_carrier().unwrap();
+        shell.0.reports.store(true, Ordering::Release);
+        let theirs = shell.clone();
+        std::thread::spawn(move || {
+            let report: Report = Arc::new(|| {});
+            theirs.supervise(command, start, carrier, &report);
+        });
+        Tried { shell, folder }
+    }
+
+    fn plain() -> Tried {
+        tried(&["/bin/sh"], without_terminal)
+    }
+
+    /// In a terminal, with a size and with its first prompt.
+    fn in_a_terminal() -> Tried {
+        assert!(
+            std::env::var_os(OPENS_TERMINALS).is_some(),
+            "opens a terminal, so it only begins with {OPENS_TERMINALS} set"
+        );
+        let tried = tried(&["/bin/zsh", "-f", "-i"], in_terminal);
+        tried.fit(80);
+        tried
+    }
+
+    impl Tried {
+        fn fit(&self, columns: u16) {
+            show(&self.shell, columns);
+        }
+
+        fn enter(&self, text: &str) {
+            enter(&self.shell, text);
+        }
+
+        fn press(&self, key: Key, modifiers: Modifiers) {
+            press(&self.shell, key, modifiers);
+        }
+
+        /// Has the shell in a terminal do it.
+        fn run(&self, line: &str) {
+            self.enter(line);
+            self.press(Key::Enter, Modifiers::default());
+        }
+
+        fn line(&self, line: &str) {
+            type_line(&self.shell, line);
+        }
+
+        /// What a command wrote into `file`, once it did.
+        fn told(&self, file: &str) -> String {
+            let file = self.folder.join(file);
+            let read = || std::fs::read_to_string(&file).ok();
+            until(file.to_str().unwrap(), || {
+                assert_eq!(self.shell.state().problem, None);
+                read().is_some_and(|text| text.ends_with('\n'))
+            });
+            read().unwrap().trim().to_owned()
+        }
+
+        fn pid(&self, file: &str) -> i32 {
+            self.told(file).parse().unwrap()
+        }
+
+        fn pid_of_shell(&self) -> i32 {
+            self.shell.state().lives.as_ref().unwrap().pid
+        }
+
+        fn is(&self, phase: Phase) {
+            until(&format!("{phase:?}"), || self.shell.state().phase == phase);
+        }
+
+        fn wait(&self) {
+            let goes_on = |state: &mut State| !matches!(state.phase, Phase::Over | Phase::Stuck);
+            let (state, late) = (self.shell.0.ended)
+                .wait_timeout_while(self.shell.state(), PATIENCE, goes_on)
+                .unwrap_or_else(PoisonError::into_inner);
+            let phase = state.phase;
+            drop(state);
+            assert!(std::thread::panicking() || !late.timed_out(), "{phase:?}");
+        }
+
+        fn awaits(&self, programs: &[&str]) {
+            until(&format!("{programs:?}"), || {
+                self.shell.programs() == programs
+            });
+        }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < PATIENCE, "in vain: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_shell_starts_once_when_screens_show_it_and_gets_what_was_typed_before() {
+        let tried = plain();
+        tried.line("echo \"$COLUMNS $$\" >> started");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(tried.shell.state().phase, Phase::Waits);
+        assert!(!tried.shell.is_active() && tried.shell.programs().is_empty());
+        // One that goes takes nothing along.
+        tried.shell.line().unwatch(ScreenId::WINDOW);
+        tried.fit(70);
+        tried.fit(90);
+        let started = tried.told("started");
+        let sizes = [70, 90].map(|columns| format!("{columns} {}", tried.pid_of_shell()));
+        assert!(sizes.contains(&started), "{started}");
+        tried.line("echo \"$$\" > again");
+        assert_eq!(tried.pid("again"), tried.pid_of_shell(), "the same");
+        assert_eq!(tried.told("started").lines().count(), 1);
+    }
+
+    #[test]
+    fn one_that_never_started_is_over_at_once() {
+        let tried = plain();
+        tried.line("echo > started");
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert!(!tried.folder.join("started").exists());
+        let state = tried.shell.state();
+        assert!(state.problem.is_none() && state.failure.is_none());
+    }
+
+    #[test]
+    fn closing_ends_what_was_started_but_not_what_let_go() {
+        let tried = plain();
+        tried.fit(80);
+        tried.line("/bin/sleep 51 & echo $! > job; (/bin/sleep 52 & echo $! > loose)");
+        tried.line("nohup /bin/sleep 53 >/dev/null 2>&1 & echo $! > nohup");
+        tried.line("/usr/bin/perl -MPOSIX -e 'fork and exit; setsid; open F, \">daemon\"; print F \"$$\\n\"; close F; exec \"/bin/sleep\", 55' &");
+        let pids = ["job", "loose", "nohup"].map(|file| tried.pid(file));
+        let daemon = tried.pid("daemon");
+        assert!(pids.into_iter().all(exists));
+        tried.shell.close();
+        tried.wait();
+        assert_eq!(tried.shell.state().phase, Phase::Over);
+        until("the end of all", || !pids.into_iter().any(exists));
+        assert!(tell(daemon, Signal::Kill), "it runs");
+    }
+
+    #[test]
+    fn a_failure_is_kept_only_if_it_came_soon_and_nobody_asked_for_it() {
+        for (line, wanted) in [("exit 3", Some(Exit::Code(3))), ("exit", None)] {
+            let tried = plain();
+            tried.fit(80);
+            tried.line(line);
+            tried.is(Phase::Over);
+            assert_eq!(tried.shell.state().failure, wanted, "{line}");
+        }
+        let tried = plain();
+        tried.fit(80);
+        tried.is(Phase::Runs);
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert_eq!(tried.shell.state().failure, None, "it was closed");
+        let missing = self::tried(&["/nowhere/shell"], without_terminal);
+        missing.fit(80);
+        missing.is(Phase::Over);
+        assert!(missing.shell.state().problem.is_some());
+    }
+
+    #[test]
+    fn what_runs_is_told_from_a_shell_that_waits() {
+        const SHELL: i32 = 10;
+        let is_shell = |program: &Path| program == Path::new("/bin/zsh");
+        let one = |pid, parent, group, session, program: &str| Found {
+            pid,
+            parent,
+            group,
+            session: Some(session),
+            program: (!program.is_empty()).then(|| program.into()),
+        };
+        let own = one(SHELL, 1, SHELL, SHELL, "/bin/zsh");
+        let told = |front, others: &[Found]| {
+            let found = [std::slice::from_ref(&own), others].concat();
+            names(SHELL, Some(front), &found, is_shell)
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(told(SHELL, &[]), none);
+        let vim = one(20, SHELL, 20, SHELL, "/usr/bin/vim");
+        let server = one(30, SHELL, 30, SHELL, "/usr/bin/node");
+        let both = [server.clone(), vim.clone()];
+        assert_eq!(told(20, &both), ["vim", "node"], "the one in front first");
+        assert_eq!(told(SHELL, &both), ["node", "vim"], "in the background");
+        let prompt = one(40, SHELL, 40, 40, "/usr/bin/gitstatusd");
+        assert_eq!(told(SHELL, &[prompt]), none, "it has a session of its own");
+        let loose = one(50, 1, 50, SHELL, "/bin/sleep");
+        assert_eq!(told(SHELL, &[loose]), none, "it was let go of");
+        // The first of a pipeline has ended.
+        let less = one(61, SHELL, 60, SHELL, "/usr/bin/less");
+        assert_eq!(told(60, &[less]), ["less"]);
+        assert_eq!(told(70, &[one(70, SHELL, 70, SHELL, "")]), none);
+        // `exec`
+        let own = one(SHELL, 1, SHELL, SHELL, "/bin/cat");
+        assert_eq!(names(SHELL, Some(SHELL), &[own], is_shell), ["cat"]);
+    }
+
+    #[test]
+    fn the_command_has_what_programs_need_and_nothing_of_the_host() {
+        let command = command(Path::new("/work"), Path::new("/project"), Some(4100));
+        assert_eq!(command.get_current_dir(), Some(Path::new("/work")));
+        let set = |name: &str| {
+            let mut all = command.get_envs();
+            all.find(|(other, _)| *other == name)
+                .and_then(|(_, value)| value)
+        };
+        for (name, value) in [
+            ("REDSHIFT_PROJECT", "/project"),
+            ("REDSHIFT_PORT", "4100"),
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("TERM_PROGRAM", "Redshift"),
+        ] {
+            assert_eq!(set(name), Some(value.as_ref()), "{name}");
+        }
+        for (name, _) in std::env::vars_os() {
+            let text = name.to_string_lossy().into_owned();
+            let is_own = text.starts_with(OWN_VARIABLES) && text != socket::MARK;
+            if is_own && !["REDSHIFT_PROJECT", "REDSHIFT_PORT"].contains(&&*text) {
+                assert!(
+                    command
+                        .get_envs()
+                        .any(|(other, value)| other == name && value.is_none())
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn a_shell_has_a_terminal_of_the_right_size() {
+        let tried = in_a_terminal();
+        tried.run("stty size > size; tty > tty");
+        assert_eq!(tried.told("size"), "24 80");
+        assert!(tried.told("tty").starts_with("/dev/ttys"));
+        tried.fit(132);
+        tried.run("stty size > wide");
+        assert_eq!(tried.told("wide"), "24 132");
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn a_program_is_answered_by_the_terminal() {
+        let tried = in_a_terminal();
+        tried.run("printf '\\e[2J\\e[5;7H\\e[6n'; read -rs -d R place; echo ${place#*\\[} > place");
+        assert_eq!(tried.told("place"), "5;7");
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn what_runs_in_a_terminal_is_told_from_a_shell_that_waits() {
+        let tried = in_a_terminal();
+        tried.run("echo > ready");
+        tried.told("ready");
+        tried.awaits(&[]);
+        tried.run("/bin/sleep 50");
+        tried.awaits(&["sleep"]);
+        tried.press(Key::Z, CONTROL);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(tried.shell.programs(), ["sleep"], "it was stopped");
+        tried.run("kill %1; /bin/cat");
+        tried.awaits(&["cat"]);
+        tried.press(Key::C, CONTROL);
+        tried.awaits(&[]);
+        tried.run("/bin/sleep 50 &");
+        tried.awaits(&["sleep"]);
+        tried.run("kill %1; (/bin/sleep 50 & echo $! > loose)");
+        let loose = tried.pid("loose");
+        tried.awaits(&[]);
+        assert!(exists(loose), "but it is let go of");
+        tried.run("exec /bin/bash --norc");
+        tried.run("echo > bash");
+        tried.told("bash");
+        tried.awaits(&[]);
+        tried.run("exec /bin/cat");
+        tried.awaits(&["cat"]);
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn closing_ends_all_that_was_started_in_a_terminal() {
+        let tried = in_a_terminal();
+        tried.run("/bin/sleep 51 & echo $! > job; (/bin/sleep 52 & echo $! > loose)");
+        tried.run("nohup /bin/sleep 53 >/dev/null 2>&1 & echo $! > nohup");
+        let pids = ["job", "loose", "nohup"].map(|file| tried.pid(file));
+        // It is looked at once a second.
+        std::thread::sleep(LOOK * 2);
+        assert!(pids.into_iter().all(exists));
+        tried.shell.close();
+        tried.wait();
+        assert!(!tried.shell.is_active() && !pids.into_iter().any(exists));
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn a_shell_that_the_user_leaves_is_over() {
+        let tried = in_a_terminal();
+        tried.run("/bin/sleep 54 & echo $! > job");
+        let job = tried.pid("job");
+        // The first is refused, as a job runs.
+        tried.run("exit");
+        tried.run("exit");
+        tried.is(Phase::Over);
+        assert!(!exists(job));
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn what_was_never_seen_is_ended_too() {
+        let tried = in_a_terminal();
+        // All at once, so that nothing looks in between.
+        tried.run("(/bin/sleep 56 & echo $! > loose); exit");
+        let loose = tried.pid("loose");
+        tried.is(Phase::Over);
+        assert!(!exists(loose));
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn a_daemon_goes_on() {
+        let tried = in_a_terminal();
+        tried.run("/usr/bin/perl -MPOSIX -e 'fork and exit; setsid; $|=1; print \"$$\\n\"; exec \"/bin/sleep\", 55' > daemon");
+        let daemon = tried.pid("daemon");
+        std::thread::sleep(LOOK * 2);
+        tried.shell.close();
+        tried.wait();
+        assert!(tell(daemon, Signal::Kill), "it runs");
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn a_flood_leaves_room_for_the_keyboard() {
+        let tried = in_a_terminal();
+        tried.run("/usr/bin/yes");
+        tried.awaits(&["yes"]);
+        std::thread::sleep(Duration::from_millis(300));
+        tried.press(Key::C, CONTROL);
+        tried.awaits(&[]);
+    }
+
+    #[test]
+    #[ignore = "opens a terminal"]
+    fn a_long_paste_arrives_whole() {
+        let tried = in_a_terminal();
+        tried.run("stty raw -echo; echo > ready; /usr/bin/head -c 300000 | /usr/bin/wc -c > count; stty sane");
+        tried.told("ready");
+        tried.enter(&"x".repeat(300_000));
+        assert_eq!(tried.told("count"), "300000");
+    }
+}

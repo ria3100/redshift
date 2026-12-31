@@ -11,14 +11,40 @@ use std::process::Command;
 const SHELL: &str = "/bin/zsh";
 /// Where programs are that the user installed for all, first the one of Homebrew.
 pub const INSTALLED: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+/// Lists the programs that are shells.
+const SHELLS: &str = "/etc/shells";
 const OF_MACOS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// The login shell with `command`: it reads what the user's profile says first.
 pub fn login_shell(command: &str) -> Command {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| SHELL.into());
-    let mut shell = Command::new(shell);
+    let mut shell = Command::new(own_shell());
     shell.args(["-l", "-c", command]);
     shell
+}
+
+/// The shell that the user chose.
+pub fn own_shell() -> PathBuf {
+    std::env::var_os("SHELL").map_or_else(|| SHELL.into(), PathBuf::from)
+}
+
+/// The login shell as a terminal starts it, for a user who types there.
+pub fn shell_in_terminal() -> Command {
+    let shell = own_shell();
+    let mut first = std::ffi::OsString::from("-");
+    first.push(shell.file_name().unwrap_or_default());
+    let mut command = Command::new(shell);
+    // What a login shell goes by.
+    std::os::unix::process::CommandExt::arg0(&mut command, first);
+    command
+}
+
+/// Whether `program` waits for commands, as far as the system and the user's choice tell.
+pub fn is_shell(program: &Path) -> bool {
+    let is_same =
+        |path: &Path| path == program || path.canonicalize().is_ok_and(|path| path == program);
+    is_same(&own_shell())
+        || std::fs::read_to_string(SHELLS)
+            .is_ok_and(|shells| shells.lines().any(|line| is_same(Path::new(line.trim()))))
 }
 
 /// Where a user with this home folder installs programs for themselves.

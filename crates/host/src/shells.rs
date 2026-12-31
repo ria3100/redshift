@@ -20,12 +20,10 @@ thread_local! {
 }
 
 /// Screens can watch and use the shell from now on.
-#[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 pub(crate) fn open(shell: String, line: Line) {
     LINES.with_borrow_mut(|lines| lines.insert(shell, line));
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "no shell is started yet"))]
 pub(crate) fn close(shell: &str) {
     if let Some(line) = LINES.with_borrow_mut(|lines| lines.remove(shell)) {
         line.let_go();

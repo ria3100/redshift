@@ -25,6 +25,8 @@ final class ShellState {
 
     func jump() { view?.jump() }
     func closeNotice() { view?.closeNotice() }
+    /// Who typed in the shell shown before goes on in the next one.
+    fileprivate var passesKeyboard = false
 }
 
 /// What the shell `shell` shows, with a way back to its end.
@@ -95,6 +97,7 @@ final class ShellView: NSScrollView {
         horizontalScrollElasticity = .none
         page.addSubview(surface)
         documentView = page
+        if state.view?.hasKeyboard == true { state.passesKeyboard = true }
         state.view = self
         contentView.postsBoundsChangedNotifications = true
         let center = NotificationCenter.default
@@ -152,6 +155,9 @@ final class ShellView: NSScrollView {
         if id != 0 { redshift_shell_close(id) }
         id = 0
     }
+
+    private var hasKeyboard: Bool { window?.firstResponder === surface }
+    fileprivate func takeKeyboard() { window?.makeFirstResponder(surface) }
 
     /// There is something new.
     fileprivate func changed() { link?.isPaused = false }
@@ -234,6 +240,15 @@ final class ShellView: NSScrollView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         restyle()
+        guard window != nil else { return }
+        let isAwaited = redshift_shell_takes_keyboard(id)
+        if isAwaited || state.passesKeyboard { takeKeyboard() }
+        state.passesKeyboard = false
+    }
+
+    override func viewWillMove(toWindow new: NSWindow?) {
+        super.viewWillMove(toWindow: new)
+        if new == nil, hasKeyboard { state.passesKeyboard = true }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -877,6 +892,13 @@ extension ShellSurface: NSTextInputClient {
         let area = CGRect(origin: CGPoint(x: left + CGFloat(x) * font.cell.width, y: rect(of: y).minY), size: font.cell)
         return window?.convertToScreen(convert(area, to: nil)) ?? .zero
     }
+}
+
+/// The user is to type into `view`, a `ShellView`.
+@_cdecl("redshift_ui_shell_take_keyboard")
+public func redshiftUIShellTakeKeyboard(_ view: UnsafeMutableRawPointer?) {
+    guard let view else { return }
+    Unmanaged<ShellView>.fromOpaque(view).takeUnretainedValue().takeKeyboard()
 }
 
 /// There is something new for `view`, a `ShellView`.

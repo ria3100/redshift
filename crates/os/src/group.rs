@@ -32,6 +32,8 @@ pub fn lead_session(command: &mut Command) -> &mut Command {
 pub enum Signal {
     /// To end what it does, and itself.
     End,
+    /// That its terminal is gone. It hears of it also if it was stopped (⌃Z).
+    HangUp,
     /// It has no choice.
     Kill,
 }
@@ -40,6 +42,7 @@ impl Signal {
     fn number(self) -> libc::c_int {
         match self {
             Self::End => libc::SIGTERM,
+            Self::HangUp => libc::SIGHUP,
             Self::Kill => libc::SIGKILL,
         }
     }
@@ -47,7 +50,11 @@ impl Signal {
 
 /// Returns whether there was one to be told.
 pub fn tell(pid: i32, signal: Signal) -> bool {
-    send(pid, signal.number())
+    let is_told = send(pid, signal.number());
+    if signal == Signal::HangUp {
+        send(pid, libc::SIGCONT);
+    }
+    is_told
 }
 
 /// Whether there is a process of the user with this ID, also if nothing else of it can be read.
@@ -160,6 +167,11 @@ impl Pack {
             self.add(below(self.members[at].pid).into_iter());
         }
         !self.members.is_empty()
+    }
+
+    /// Has these belong to it too.
+    pub fn include(&mut self, pids: Vec<i32>) {
+        self.add(pids.into_iter().filter_map(Member::find));
     }
 
     fn add(&mut self, found: impl Iterator<Item = Member>) {

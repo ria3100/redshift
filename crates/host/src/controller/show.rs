@@ -5,8 +5,8 @@
 //! What each screen was sent, and what it is sent next: only what changed, and only once it shows
 //! what it was sent before. So a slow screen gets the latest, and nothing piles up for it.
 
-use super::operation::SentOutput;
 use super::screen::{Earlier, Row, Screen, ScreenId};
+use super::terminal::SentOutput;
 use super::{State, refresh_soon, with};
 use crate::contract::{
     Asker, ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel,
