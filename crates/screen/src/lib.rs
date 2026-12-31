@@ -4,6 +4,7 @@
 
 //! What a screen decides by itself, whatever draws it. It relies on neither the host nor AppKit.
 
+pub mod alarms;
 pub mod connection;
 mod contrast;
 pub mod drafts;

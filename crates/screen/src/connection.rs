@@ -5,13 +5,13 @@
 //! How a screen comes to a host, and what it does when that is gone or does not answer. It opens
 //! nothing and reads no clock: it is told what happened and says what is to be done.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use redshift_protocol::link::Heard;
 use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 
+use crate::alarms::{self, Alarms};
 use crate::quitting::Quitting;
 
 /// The pauses between two attempts to connect.
@@ -131,12 +131,7 @@ pub enum Timer {
     Missing,
 }
 
-/// Tells a wait from those before for the same.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Alarm {
-    pub timer: Timer,
-    number: u64,
-}
+pub type Alarm = alarms::Alarm<Timer>;
 
 /// Why [`Effect::Open`] did not work.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,8 +350,7 @@ pub struct Connection {
     /// For the screen that the host keeps for a while if the connection breaks off.
     ticket: Option<String>,
     state: State,
-    alarms: HashMap<Timer, u64>,
-    last_alarm: u64,
+    alarms: Alarms<Timer>,
 }
 
 impl Connection {
@@ -372,8 +366,7 @@ impl Connection {
             is_lost: false,
             ticket: None,
             state: State::default(),
-            alarms: HashMap::new(),
-            last_alarm: 0,
+            alarms: Alarms::new(),
         }
     }
 
@@ -416,8 +409,7 @@ impl Connection {
                 self.heard(what, quits, now, does);
             }
             Event::Time { alarm, own, user } => {
-                if self.alarms.get(&alarm.timer) == Some(&alarm.number) {
-                    self.alarms.remove(&alarm.timer);
+                if self.alarms.ends(alarm) {
                     self.time(alarm.timer, (own, user), quits, now, does);
                 }
             }
@@ -458,10 +450,7 @@ impl Connection {
     }
 
     fn wait(&mut self, timer: Timer, after: Duration, does: &mut Vec<Effect>) {
-        self.last_alarm += 1;
-        let number = self.last_alarm;
-        self.alarms.insert(timer, number);
-        let alarm = Alarm { timer, number };
+        let alarm = self.alarms.begin(timer);
         does.push(Effect::Wait { alarm, after });
     }
 
@@ -570,7 +559,7 @@ impl Connection {
     /// Leaves it to the user, unless they are quitting.
     fn give_up(&mut self, trouble: Trouble, quits: Quits, does: &mut Vec<Effect>) {
         self.attempt = None;
-        self.alarms.remove(&Timer::Retry);
+        self.alarms.drop_wait(Timer::Retry);
         does.push(if quits == Quits::Ends {
             Effect::QuitWithoutHost
         } else {
@@ -622,7 +611,7 @@ impl Connection {
                 if let Some(open) = &mut self.open {
                     open.is_welcome = true;
                 }
-                self.alarms.remove(&Timer::Missing);
+                self.alarms.drop_wait(Timer::Missing);
                 self.state.is_open = true;
                 self.state.is_missing = false;
                 does.extend([
@@ -684,8 +673,8 @@ impl Connection {
     }
 
     fn let_go(&mut self) -> Option<Open> {
-        self.alarms.remove(&Timer::Look);
-        self.alarms.remove(&Timer::Ask);
+        self.alarms.drop_wait(Timer::Look);
+        self.alarms.drop_wait(Timer::Ask);
         self.open.take()
     }
 
@@ -822,7 +811,7 @@ impl Connection {
     }
 
     fn is_stuck(&mut self, quits: Quits, does: &mut Vec<Effect>) {
-        self.alarms.remove(&Timer::End);
+        self.alarms.drop_wait(Timer::End);
         let Some(ending) = self.ending.take() else {
             return;
         };
@@ -848,6 +837,8 @@ fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use redshift_protocol::message::FromShell;
 
     use super::*;
