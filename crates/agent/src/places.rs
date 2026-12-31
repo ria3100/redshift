@@ -12,13 +12,13 @@ use crate::{BotLaunch, Host};
 /// Its hooks and settings run commands.
 const GIT: &str = ".git";
 
-pub(super) enum Verdict {
+pub(crate) enum Verdict {
     Allow,
     Deny,
     Ask,
 }
 
-pub(super) struct Places {
+pub(crate) struct Places {
     host: Host,
     /// The session's folder.
     folder: Option<PathBuf>,
@@ -28,7 +28,7 @@ pub(super) struct Places {
 }
 
 impl Places {
-    pub(super) fn new(
+    pub(crate) fn new(
         host: &Host,
         bot: Option<&BotLaunch>,
         settings: &'static [&'static str],
@@ -60,7 +60,7 @@ impl Places {
     }
 
     /// All are in the session's folder, and none is a file that can make something run commands.
-    pub(super) fn are_open(&self, paths: &[&Path]) -> bool {
+    pub(crate) fn are_open(&self, paths: &[&Path]) -> bool {
         let Some(folder) = &self.folder else {
             return false;
         };
@@ -85,7 +85,7 @@ impl Places {
     }
 
     /// All are files of the bot that it reads.
-    pub(super) fn are_readable(&self, paths: &[&Path]) -> bool {
+    pub(crate) fn are_readable(&self, paths: &[&Path]) -> bool {
         let is_readable = |path: &&Path| {
             let path = self.resolve(path);
             path.is_some_and(|path| self.reads.iter().any(|folder| path.starts_with(folder)))
@@ -94,7 +94,7 @@ impl Places {
     }
 
     /// The first of them that the bot must not change.
-    pub(super) fn locked(&self, paths: &[&Path]) -> Option<String> {
+    pub(crate) fn locked(&self, paths: &[&Path]) -> Option<String> {
         let is_locked = |path: &Path| {
             let full = self.host.folder.join(path);
             let real = self.resolve(path).unwrap_or(full);
@@ -105,7 +105,7 @@ impl Places {
     }
 
     /// Whether the agent could edit such a file as one of its own folder.
-    pub(super) fn has_locked_within(&self) -> bool {
+    pub(crate) fn has_locked_within(&self) -> bool {
         let folder = self.folder.as_ref().unwrap_or(&self.host.folder);
         self.locked.iter().any(|locked| meets(locked, folder))
     }

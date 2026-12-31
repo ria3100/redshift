@@ -13,7 +13,6 @@
 //!   allowed for the session decide is answered here; the rest goes to the user.
 
 mod call;
-mod places;
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -23,13 +22,13 @@ use redshift_core::spent::{Tally, Tokens};
 use redshift_core::workspace::Mode;
 use serde_json::{Map, Value, json};
 
-pub(crate) use self::call::Call;
-pub use self::places::meets;
-use self::places::{Places, Verdict};
+pub(crate) use self::call::{Call, hunks};
+use crate::form::{Field, filled, form};
 use crate::mcp::{RELAY_ARGUMENT, Served, Server};
+use crate::places::{Places, Verdict};
 use crate::{
-    Answer, Approval, Choice, Command, Connection, Effort, Event, Host, Image, Inquiry, Launch,
-    Model, Output, Question, Reply, Role, Scope, Trouble, TurnEnd,
+    Answer, Approval, Command, Connection, Effort, Event, Host, Image, Inquiry, Launch, Model,
+    Output, Reply, Role, Scope, Trouble, TurnEnd,
 };
 
 const PROTOCOL: u64 = 1;
@@ -121,16 +120,6 @@ struct Pending {
     allow: Option<String>,
     deny: Option<String>,
     grant: Option<Grant>,
-}
-
-/// A field of a form, for a question.
-struct Field {
-    key: String,
-    /// What the agent gets for each choice.
-    values: Vec<Value>,
-    multiple: bool,
-    /// The field for the user's own words.
-    own: Option<String>,
 }
 
 struct Form {
@@ -989,100 +978,6 @@ fn merge(call: &mut Map<String, Value>, update: &Value) {
             call.insert(key.clone(), value.clone());
         }
     }
-}
-
-/// The questions of a form. A field that no question can stand for makes it none.
-fn form(schema: &Value) -> (Vec<Field>, Vec<Question>) {
-    let Some(properties) = schema["properties"].as_object() else {
-        return Default::default();
-    };
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-    let mut fields = Vec::new();
-    let mut questions = Vec::new();
-    for (key, property) in properties {
-        let main = key.strip_suffix("_other");
-        if main.is_some_and(|main| properties.contains_key(main)) {
-            continue;
-        }
-        let multiple = property["type"] == "array";
-        if !multiple && property["type"] != "string" {
-            return Default::default();
-        }
-        let source = if multiple {
-            &property["items"]
-        } else {
-            property
-        };
-        let titled = ["oneOf", "anyOf"]
-            .iter()
-            .find_map(|key| source[*key].as_array());
-        let (values, choices): (Vec<Value>, Vec<Choice>) = match titled {
-            Some(options) => options
-                .iter()
-                .map(|option| {
-                    let label = option["title"].as_str().or(option["const"].as_str());
-                    let choice = Choice {
-                        label: label.unwrap_or_default().to_owned(),
-                        detail: text(&option["description"]),
-                    };
-                    (option["const"].clone(), choice)
-                })
-                .unzip(),
-            None => source["enum"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|value| {
-                    let choice = Choice {
-                        label: text(value),
-                        detail: String::new(),
-                    };
-                    (value.clone(), choice)
-                })
-                .unzip(),
-        };
-        let title = property["title"].as_str().unwrap_or(key);
-        questions.push(Question {
-            text: title.to_owned(),
-            header: String::new(),
-            choices,
-            multiple,
-        });
-        let own = format!("{key}_other");
-        fields.push(Field {
-            key: key.clone(),
-            values,
-            multiple,
-            own: properties.contains_key(&own).then_some(own),
-        });
-    }
-    (fields, questions)
-}
-
-fn filled(fields: &[Field], answers: &[Reply]) -> Value {
-    let mut content = Map::new();
-    for (field, answer) in fields.iter().zip(answers) {
-        let taken = answer
-            .taken
-            .iter()
-            .filter_map(|index| field.values.get(*index));
-        let mut taken: Vec<Value> = taken.cloned().collect();
-        let own = answer.own.trim();
-        if !own.is_empty() {
-            match &field.own {
-                Some(key) => {
-                    content.insert(key.clone(), json!(own));
-                }
-                None => taken.push(json!(own)),
-            }
-        }
-        if field.multiple && !taken.is_empty() {
-            content.insert(field.key.clone(), Value::Array(taken));
-        } else if let Some(value) = taken.into_iter().next() {
-            content.insert(field.key.clone(), value);
-        }
-    }
-    Value::Object(content)
 }
 
 #[cfg(test)]

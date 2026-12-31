@@ -1,0 +1,1022 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! A conversation with the app-server.
+//!
+//! - It greets first, then says who is signed in, then opens the conversation. What the user says
+//!   meanwhile is held.
+//! - A message begins a turn, with all the rules for it, or goes into the one that runs. One that
+//!   comes too late for a turn begins the next.
+//! - What it asks is shown to the user, or refused if it cannot be shown for what it is.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use redshift_core::timeline::ToolKind;
+use redshift_core::workspace::Mode;
+use serde_json::{Value, json};
+
+use super::item::{Item, Shown, command};
+use super::{OLDEST, OLDEST_NAME, rules};
+use crate::form::{Field, filled, form};
+use crate::health::numbers;
+use crate::places::Places;
+use crate::{
+    Answer, Approval, Choice, Connection, Effort, Event, Host, Image, Inquiry, Launch, Model,
+    Onward, Output, Question, Reply, Scope, Trouble, TurnEnd,
+};
+
+const METHOD_NOT_FOUND: i32 = -32601;
+/// How it says that it has no record of a conversation.
+const NO_RECORD: &str = "no rollout found";
+/// For each step until a conversation is open.
+const STEP_LIMIT: Duration = Duration::from_secs(60);
+/// Models that it tells at once.
+const PAGE: u32 = 100;
+/// Folders of a project whose files can make it run commands or change what it may do.
+const SETTINGS: &[&str] = &[".codex", ".agents", ".aws"];
+
+enum Purpose {
+    Talk(Box<Conversation>),
+    /// Only to find out whether it can be used, and what it offers.
+    Look(Vec<Listed>),
+}
+
+struct Conversation {
+    launch: Launch,
+    host: Host,
+    places: Places,
+}
+
+struct Listed {
+    model: Model,
+    efforts: Vec<Effort>,
+    is_default: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Opening,
+    Open,
+    /// It cannot be used any more.
+    Over,
+}
+
+/// A request that has no answer yet.
+enum Sent {
+    Hello,
+    Account,
+    /// With the rules of this mode.
+    Open(Mode),
+    Models,
+    /// Begins a turn.
+    Begin,
+    /// Says this into the turn.
+    Steer(Vec<Value>),
+    /// Nothing depends on the answer.
+    Other,
+}
+
+/// What waits for the user, by what the answer has to look like.
+enum Waiting {
+    Call {
+        is_edit: bool,
+    },
+    Permissions(Value),
+    /// A tool of an MCP server.
+    Tool,
+    /// The IDs of the questions, with them.
+    Questions(Vec<(String, Question)>),
+    Form(Vec<Field>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Allow,
+    AllowForSession,
+    Deny,
+    /// The user stopped the turn.
+    Cancel,
+}
+
+pub(super) struct Talk {
+    purpose: Purpose,
+    stage: Stage,
+    thread: Option<String>,
+    requests: u64,
+    sent: BTreeMap<u64, Sent>,
+    /// What to say as soon as that is possible.
+    held: Vec<Value>,
+    /// The turn that runs.
+    turn: Option<String>,
+    /// The turn before.
+    ended: Option<String>,
+    /// The user stopped the turn that runs or begins.
+    stopping: bool,
+    /// Codex has a record of the conversation, which begins with the first turn.
+    recorded: bool,
+    /// The message whose text arrives.
+    speaking: Option<String>,
+    waiting: HashMap<String, (Value, Waiting)>,
+    /// What was told of the items of the turn, also of subagents.
+    items: HashMap<String, Value>,
+    /// Edits in the session's folder are allowed for the session.
+    edits: bool,
+}
+
+impl Talk {
+    pub(super) fn new(launch: &Launch, host: &Host) -> Self {
+        Self::with(Purpose::Talk(Box::new(Conversation {
+            places: Places::new(host, launch.bot.as_ref(), SETTINGS),
+            launch: launch.clone(),
+            host: host.clone(),
+        })))
+    }
+
+    pub(super) fn look() -> Self {
+        Self::with(Purpose::Look(Vec::new()))
+    }
+
+    fn with(purpose: Purpose) -> Self {
+        Self {
+            purpose,
+            stage: Stage::Opening,
+            thread: None,
+            requests: 0,
+            sent: BTreeMap::new(),
+            held: Vec::new(),
+            turn: None,
+            ended: None,
+            stopping: false,
+            recorded: false,
+            speaking: None,
+            waiting: HashMap::new(),
+            items: HashMap::new(),
+            edits: false,
+        }
+    }
+
+    fn request(&mut self, sent: Sent, method: &str, params: &Value, output: &mut Output) {
+        self.requests += 1;
+        self.sent.insert(self.requests, sent);
+        let message = json!({ "id": self.requests, "method": method, "params": params });
+        output.send.push(message.to_string());
+    }
+
+    fn breaks(&mut self, trouble: Trouble, output: &mut Output) {
+        self.is_over();
+        output.events.push(Event::Broken(trouble));
+    }
+
+    fn is_over(&mut self) {
+        self.stage = Stage::Over;
+        self.sent.clear();
+        self.held.clear();
+    }
+
+    fn answered(&mut self, message: &Value, output: &mut Output) {
+        let Some(sent) = message["id"].as_u64().and_then(|id| self.sent.remove(&id)) else {
+            return;
+        };
+        let result = &message["result"];
+        let error = message.get("error").filter(|error| !error.is_null());
+        match (sent, error) {
+            (Sent::Other, _) => {}
+            (Sent::Begin, Some(_)) if self.stopping => {
+                self.end_turn(TurnEnd::Interrupted, None, output);
+            }
+            (Sent::Begin, Some(error)) => {
+                self.end_turn(TurnEnd::Failed(reason(error)), None, output);
+            }
+            (Sent::Begin, None) => {
+                if let Some(turn) = result["turn"]["id"].as_str() {
+                    self.begins(turn, output);
+                }
+                self.go_on(output);
+            }
+            // The turn ended meanwhile, or takes nothing now. It is said after it.
+            (Sent::Steer(input), Some(_)) => {
+                self.held.splice(0..0, input);
+                if self.turn.is_none() {
+                    self.go_on(output);
+                }
+            }
+            (Sent::Steer(_), None) => {
+                if self.turn.is_none() && self.onward() == Onward::Nothing {
+                    output.events.push(Event::Settled);
+                }
+            }
+            (sent, Some(error)) => {
+                let text = reason(error);
+                let trouble = if matches!(sent, Sent::Open(_)) && text.starts_with(NO_RECORD) {
+                    Trouble::NoConversation
+                } else {
+                    Trouble::Refused(text)
+                };
+                self.breaks(trouble, output);
+            }
+            (Sent::Hello, None) => self.greeted(result, output),
+            (Sent::Account, None) => self.identified(result, output),
+            (Sent::Open(mode), None) => self.opened(result, mode, output),
+            (Sent::Models, None) => self.listed(result, output),
+        }
+    }
+
+    fn greeted(&mut self, result: &Value, output: &mut Output) {
+        // `redshift/0.180.0 (Mac OS 26.1.0; arm64) …`
+        let agent = result["userAgent"].as_str().unwrap_or_default();
+        let version = agent.split_once('/').map(|(_, rest)| rest);
+        let version = version.and_then(|rest| rest.split_whitespace().next());
+        let is_new = version
+            .and_then(numbers)
+            .is_some_and(|version| version >= OLDEST);
+        if !is_new {
+            let trouble = Trouble::TooOld {
+                found: version.map(str::to_owned),
+                needed: OLDEST_NAME,
+            };
+            self.breaks(trouble, output);
+            return;
+        }
+        output
+            .send
+            .push(json!({ "method": "initialized" }).to_string());
+        let params = json!({ "refreshToken": false });
+        self.request(Sent::Account, "account/read", &params, output);
+    }
+
+    fn identified(&mut self, result: &Value, output: &mut Output) {
+        let needs_account = result["requiresOpenaiAuth"].as_bool();
+        if needs_account == Some(true) && result["account"].is_null() {
+            self.breaks(Trouble::SignedOut, output);
+            return;
+        }
+        match &self.purpose {
+            Purpose::Talk(_) => self.open(output),
+            Purpose::Look(_) if needs_account.is_none() => self.breaks(Trouble::NoAnswer, output),
+            Purpose::Look(_) => self.list(None, output),
+        }
+    }
+
+    fn list(&mut self, from: Option<&str>, output: &mut Output) {
+        let params = json!({ "limit": PAGE, "includeHidden": false, "cursor": from });
+        self.request(Sent::Models, "model/list", &params, output);
+    }
+
+    fn listed(&mut self, result: &Value, output: &mut Output) {
+        let Purpose::Look(all) = &mut self.purpose else {
+            return;
+        };
+        let page = result["data"].as_array().into_iter().flatten();
+        let page: Vec<Listed> = page.filter_map(listed).collect();
+        let next = result["nextCursor"].as_str().filter(|_| !page.is_empty());
+        all.extend(page);
+        if let Some(next) = next {
+            self.list(Some(next), output);
+            return;
+        }
+        let mut all = std::mem::take(all);
+        self.is_over();
+        let models = all.iter().map(|listed| listed.model.clone()).collect();
+        output.events.push(Event::Models(models));
+        all.sort_by_key(|listed| listed.is_default);
+        for Listed { model, efforts, .. } in all {
+            output.events.push(Event::Using(model.id));
+            output.events.push(Event::Efforts(efforts));
+        }
+    }
+
+    fn open(&mut self, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        let mode = talk.launch.mode;
+        let rules = rules(mode);
+        let mut params = json!({
+            "cwd": talk.host.folder,
+            "approvalPolicy": rules.approval,
+            "approvalsReviewer": rules.reviewer,
+            "sandbox": rules.opening,
+        });
+        if let Some(model) = &talk.launch.model {
+            params["model"] = json!(model);
+        }
+        let method = if talk.launch.resume {
+            params["threadId"] = json!(talk.launch.conversation);
+            params["excludeTurns"] = json!(true);
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        self.request(Sent::Open(mode), method, &params, output);
+    }
+
+    fn opened(&mut self, result: &Value, mode: Mode, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        if let Some(problem) = other_rules(result, mode) {
+            self.breaks(Trouble::Refused(problem), output);
+            return;
+        }
+        let Some(id) = result["thread"]["id"].as_str() else {
+            self.breaks(Trouble::Refused("no thread".to_owned()), output);
+            return;
+        };
+        self.recorded = talk.launch.resume;
+        self.thread = Some(id.to_owned());
+        self.stage = Stage::Open;
+        if self.recorded {
+            output.events.push(Event::Ready {
+                conversation: self.thread.clone(),
+            });
+        }
+        if let Some(model) = result["model"].as_str() {
+            output.events.push(Event::Using(model.to_owned()));
+        }
+        self.go_on(output);
+    }
+
+    /// Whatever the answers to these are, nothing follows from them any more.
+    fn forget(&mut self, which: impl Fn(&Sent) -> bool) {
+        for sent in self.sent.values_mut().filter(|sent| which(sent)) {
+            *sent = Sent::Other;
+        }
+    }
+
+    /// A turn was asked for and is not known yet.
+    fn is_beginning(&self) -> bool {
+        self.turn.is_none() && self.sent.values().any(|sent| matches!(sent, Sent::Begin))
+    }
+
+    /// Says what is held, if it can be said now.
+    fn go_on(&mut self, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        if self.stage != Stage::Open || self.stopping || self.held.is_empty() || self.is_beginning()
+        {
+            return;
+        }
+        let input = std::mem::take(&mut self.held);
+        let mut params = json!({ "threadId": self.thread, "input": input });
+        if let Some(turn) = &self.turn {
+            params["expectedTurnId"] = json!(turn);
+            self.request(Sent::Steer(input), "turn/steer", &params, output);
+            return;
+        }
+        let rules = rules(talk.launch.mode);
+        params["approvalPolicy"] = rules.approval;
+        params["approvalsReviewer"] = json!(rules.reviewer);
+        params["sandboxPolicy"] = json!({ "type": rules.sandbox });
+        if let Some(model) = &talk.launch.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &talk.launch.effort {
+            params["effort"] = json!(effort);
+        }
+        self.request(Sent::Begin, "turn/start", &params, output);
+    }
+
+    /// The answer to the request and a notification both tell it, in any order.
+    fn begins(&mut self, turn: &str, output: &mut Output) {
+        if [&self.turn, &self.ended]
+            .iter()
+            .any(|known| known.as_deref() == Some(turn))
+        {
+            return;
+        }
+        self.turn = Some(turn.to_owned());
+        self.forget(|sent| matches!(sent, Sent::Begin));
+        if !std::mem::replace(&mut self.recorded, true) {
+            output.events.push(Event::Ready {
+                conversation: self.thread.clone(),
+            });
+        }
+        output.events.push(Event::TurnStarted);
+        if self.stopping {
+            self.stop(output);
+        } else {
+            self.go_on(output);
+        }
+    }
+
+    fn stop(&mut self, output: &mut Output) {
+        let params = json!({ "threadId": self.thread, "turnId": self.turn });
+        self.request(Sent::Other, "turn/interrupt", &params, output);
+    }
+
+    fn ends(&mut self, turn: &Value, output: &mut Output) {
+        let id = turn["id"].as_str();
+        if id.is_none() || id != self.turn.as_deref() {
+            return;
+        }
+        let error = &turn["error"];
+        let how = match turn["status"].as_str() {
+            Some("completed") => TurnEnd::Done,
+            Some("interrupted") => TurnEnd::Interrupted,
+            status => {
+                let model = match &self.purpose {
+                    Purpose::Talk(talk) => talk.launch.model.clone(),
+                    Purpose::Look(_) => None,
+                };
+                let trouble = match (error["codexErrorInfo"].as_str(), model) {
+                    (Some("unauthorized"), _) => Some(Trouble::SignedOut),
+                    (Some("modelNotFound"), Some(model)) => Some(Trouble::NoModel(model)),
+                    _ => None,
+                };
+                if let Some(trouble) = trouble {
+                    self.end_text(output);
+                    self.breaks(trouble, output);
+                    return;
+                }
+                let details = error["additionalDetails"].as_str();
+                let texts = [error["message"].as_str(), details];
+                let texts: Vec<&str> = texts.into_iter().flatten().collect();
+                TurnEnd::Failed(if texts.is_empty() {
+                    status.unwrap_or("no status").to_owned()
+                } else {
+                    texts.join("\n")
+                })
+            }
+        };
+        self.end_turn(how, id, output);
+    }
+
+    fn end_turn(&mut self, how: TurnEnd, last: Option<&str>, output: &mut Output) {
+        self.end_text(output);
+        self.refuse_all(output);
+        self.items.clear();
+        self.stopping = false;
+        self.turn = None;
+        let last = last.map(str::to_owned);
+        self.ended.clone_from(&last);
+        output
+            .events
+            .extend([Event::Spent(None), Event::TurnEnded { how, last }]);
+        self.go_on(output);
+    }
+
+    fn end_text(&mut self, output: &mut Output) {
+        if self.speaking.take().is_some() {
+            output.events.push(Event::TextEnd);
+        }
+    }
+
+    /// Lets Codex know that nobody answers.
+    fn refuse_all(&mut self, output: &mut Output) {
+        for (_, (request, waiting)) in self.waiting.drain() {
+            output
+                .send
+                .push(respond(&request, &waiting.reply(Verdict::Cancel)));
+        }
+    }
+
+    fn told(&mut self, method: &str, params: &Value, output: &mut Output) {
+        if method == "serverRequest/resolved" {
+            let id = params["requestId"].to_string();
+            if self.waiting.remove(&id).is_some() {
+                output.events.push(Event::Withdrawn { id });
+            }
+            return;
+        }
+        match method {
+            "item/started" => self.item(params, false, output),
+            "item/completed" => self.item(params, true, output),
+            "item/fileChange/patchUpdated" => {
+                let id = params["itemId"].as_str().unwrap_or_default();
+                if let Some(item) = self.items.get_mut(id) {
+                    item["changes"] = params["changes"].clone();
+                }
+            }
+            _ if !self.is_own(params) => {}
+            "turn/started" => {
+                if let Some(turn) = params["turn"]["id"].as_str() {
+                    self.begins(turn, output);
+                }
+            }
+            "turn/completed" => self.ends(&params["turn"], output),
+            "item/agentMessage/delta" => {
+                let id = params["itemId"].as_str().unwrap_or_default();
+                if let Some(text) = params["delta"].as_str() {
+                    self.say(id, text, output);
+                }
+            }
+            "thread/name/updated" => {
+                if let Some(title) = params["threadName"].as_str() {
+                    output.events.push(Event::Titled(title.to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Subagents have conversations of their own. What they do is only needed for what they ask.
+    fn is_own(&self, params: &Value) -> bool {
+        self.thread.is_some() && self.thread.as_deref() == params["threadId"].as_str()
+    }
+
+    fn say(&mut self, item: &str, text: &str, output: &mut Output) {
+        if self.speaking.as_deref().is_some_and(|other| other != item) {
+            self.end_text(output);
+        }
+        self.speaking = Some(item.to_owned());
+        output.events.push(Event::Text(text.to_owned()));
+    }
+
+    fn item(&mut self, params: &Value, is_over: bool, output: &mut Output) {
+        let (value, is_own) = (&params["item"], self.is_own(params));
+        let Some(id) = value["id"].as_str() else {
+            return;
+        };
+        let item = Item(value);
+        if item.kind() == "agentMessage" {
+            if is_own && is_over {
+                let text = value["text"].as_str().unwrap_or_default();
+                if self.speaking.as_deref() != Some(id) && !text.is_empty() {
+                    self.say(id, text, output);
+                }
+                self.end_text(output);
+            }
+            return;
+        }
+        let is_new = self.items.insert(id.to_owned(), value.clone()).is_none();
+        let Some(Shown { name, kind, detail }) = item.call().filter(|_| is_own) else {
+            return;
+        };
+        if is_new {
+            self.end_text(output);
+            output.events.push(Event::ToolStarted {
+                id: id.to_owned(),
+                name,
+                kind,
+                detail,
+            });
+        }
+        if is_over {
+            output.events.push(Event::ToolFinished {
+                id: id.to_owned(),
+                failed: item.failed(),
+                detail: item.outcome(),
+            });
+        }
+    }
+
+    /// Something that Codex waits for. What is not known here is refused, and so is what cannot be
+    /// shown to the user for what it is.
+    fn asked(&mut self, request: &Value, method: &str, params: &Value, output: &mut Output) {
+        let id = request.to_string();
+        let Purpose::Talk(talk) = &self.purpose else {
+            output.send.push(unknown(request));
+            return;
+        };
+        let approval = |shown: Shown, text: String, session_scope: Vec<Scope>| Approval {
+            id: id.clone(),
+            tool: shown.name,
+            kind: shown.kind,
+            detail: shown.detail,
+            text,
+            reason: params["reason"].as_str().map(str::to_owned),
+            session_scope,
+        };
+        let (waiting, asks) = match method {
+            "item/commandExecution/requestApproval" => {
+                let can = |decision: &str| {
+                    let all = params["availableDecisions"].as_array();
+                    all.is_none_or(|all| all.iter().any(|one| one == decision))
+                };
+                let is_plain = ["networkApprovalContext", "additionalPermissions"]
+                    .iter()
+                    .all(|key| params[*key].is_null())
+                    && matches!(params["kind"].as_str(), None | Some("command"));
+                let scope = if is_plain && can("acceptForSession") {
+                    vec![Scope::SameCommand]
+                } else {
+                    Vec::new()
+                };
+                let asks = command(params, &talk.host.folder)
+                    .filter(|_| can("accept"))
+                    .map(|(shown, text)| approval(shown, text, scope));
+                (Waiting::Call { is_edit: false }, asks)
+            }
+            "item/fileChange/requestApproval" => {
+                let item = params["itemId"].as_str().and_then(|id| self.items.get(id));
+                let item = item.map(Item);
+                let root = params["grantRoot"].as_str();
+                let is_open = root.is_none()
+                    && item
+                        .as_ref()
+                        .is_some_and(|item| talk.places.are_open(&item.paths()));
+                let asks = item.and_then(|item| {
+                    let mut text = item.full_text()?;
+                    if let Some(root) = root {
+                        text = format!("{text}\n\ngrantRoot: {root}");
+                    }
+                    let scope = if is_open {
+                        vec![Scope::Edits]
+                    } else {
+                        Vec::new()
+                    };
+                    Some(approval(item.call()?, text, scope))
+                });
+                let waiting = Waiting::Call { is_edit: true };
+                if self.edits && is_open && asks.is_some() && !self.stopping {
+                    output
+                        .send
+                        .push(respond(request, &waiting.reply(Verdict::Allow)));
+                    return;
+                }
+                (waiting, asks)
+            }
+            "item/permissions/requestApproval" => {
+                let wanted = &params["permissions"];
+                let asks = wanted.as_object().filter(|all| !all.is_empty()).map(|_| {
+                    let shown = Shown {
+                        name: "request_permissions".to_owned(),
+                        kind: ToolKind::Other,
+                        detail: wanted.to_string(),
+                    };
+                    let text = serde_json::to_string_pretty(wanted).unwrap_or_default();
+                    approval(shown, text, Vec::new())
+                });
+                (Waiting::Permissions(wanted.clone()), asks)
+            }
+            "mcpServer/elicitation/request" => {
+                self.server_asks(request, params, output);
+                return;
+            }
+            "item/tool/requestUserInput" => {
+                let all = questions(params).unwrap_or_default();
+                let shown = all.iter().map(|(_, question)| question.clone()).collect();
+                self.inquire(request, Waiting::Questions(all), shown, output);
+                return;
+            }
+            _ => {
+                output.send.push(unknown(request));
+                return;
+            }
+        };
+        self.approve(request, waiting, asks, output);
+    }
+
+    /// Without something to show it is refused.
+    fn approve(
+        &mut self,
+        request: &Value,
+        waiting: Waiting,
+        asks: Option<Approval>,
+        output: &mut Output,
+    ) {
+        match asks {
+            _ if self.stopping => output
+                .send
+                .push(respond(request, &waiting.reply(Verdict::Cancel))),
+            None => output
+                .send
+                .push(respond(request, &waiting.reply(Verdict::Deny))),
+            Some(asks) => {
+                self.waiting
+                    .insert(asks.id.clone(), (request.clone(), waiting));
+                output.events.push(Event::ApprovalRequested(asks));
+            }
+        }
+    }
+
+    /// An MCP server asks: with a form, or, if that has no fields, whether a tool can be used.
+    fn server_asks(&mut self, request: &Value, params: &Value, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return;
+        };
+        let schema = &params["requestedSchema"];
+        let fields = schema["properties"].as_object();
+        if params["mode"] != "form" || fields.is_none() {
+            let refusal = Waiting::Tool.reply(Verdict::Deny);
+            output.send.push(respond(request, &refusal));
+            return;
+        }
+        if fields.is_some_and(|fields| !fields.is_empty()) {
+            let (fields, questions) = form(schema);
+            self.inquire(request, Waiting::Form(fields), questions, output);
+            return;
+        }
+        if talk.launch.mode == Mode::Full && !self.stopping {
+            let consent = Waiting::Tool.reply(Verdict::Allow);
+            output.send.push(respond(request, &consent));
+            return;
+        }
+        let message = params["message"].as_str().filter(|text| !text.is_empty());
+        let asks = message.map(|message| {
+            let meta = Some(&params["_meta"]).filter(|meta| !meta.is_null());
+            let meta = meta.and_then(|meta| serde_json::to_string_pretty(meta).ok());
+            let parts = [Some(message.to_owned()), meta];
+            Approval {
+                id: request.to_string(),
+                tool: params["serverName"].as_str().unwrap_or_default().to_owned(),
+                kind: ToolKind::Other,
+                detail: message.to_owned(),
+                text: parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
+                reason: None,
+                session_scope: Vec::new(),
+            }
+        });
+        self.approve(request, Waiting::Tool, asks, output);
+    }
+    /// Without a question that can be asked it is refused.
+    fn inquire(
+        &mut self,
+        request: &Value,
+        waiting: Waiting,
+        questions: Vec<Question>,
+        output: &mut Output,
+    ) {
+        if questions.is_empty() || self.stopping {
+            let verdict = if self.stopping {
+                Verdict::Cancel
+            } else {
+                Verdict::Deny
+            };
+            output.send.push(respond(request, &waiting.reply(verdict)));
+            return;
+        }
+        let id = request.to_string();
+        self.waiting.insert(id.clone(), (request.clone(), waiting));
+        output.events.push(Event::Asked(Inquiry { id, questions }));
+    }
+}
+
+impl Waiting {
+    fn reply(&self, verdict: Verdict) -> Value {
+        let allows = matches!(verdict, Verdict::Allow | Verdict::AllowForSession);
+        match self {
+            Self::Call { is_edit } => {
+                let decision = match verdict {
+                    // Which edits that means is decided here.
+                    Verdict::AllowForSession if !is_edit => "acceptForSession",
+                    Verdict::Allow | Verdict::AllowForSession => "accept",
+                    Verdict::Deny => "decline",
+                    Verdict::Cancel => "cancel",
+                };
+                json!({ "decision": decision })
+            }
+            Self::Permissions(wanted) if allows => {
+                json!({ "permissions": wanted, "scope": "turn" })
+            }
+            Self::Permissions(_) => json!({ "permissions": {}, "scope": "turn" }),
+            Self::Tool | Self::Form(_) => match verdict {
+                Verdict::Allow | Verdict::AllowForSession => {
+                    json!({ "action": "accept", "content": {} })
+                }
+                Verdict::Deny => json!({ "action": "decline" }),
+                Verdict::Cancel => json!({ "action": "cancel" }),
+            },
+            Self::Questions(_) => json!({ "answers": {} }),
+        }
+    }
+
+    fn answers(&self, replies: &[Reply]) -> Value {
+        match self {
+            Self::Questions(questions) => {
+                let answers = questions.iter().zip(replies);
+                let answers = answers.filter_map(|((id, question), reply)| {
+                    Some((id.clone(), json!({ "answers": [question.answer(reply)?] })))
+                });
+                let answers: serde_json::Map<String, Value> = answers.collect();
+                json!({ "answers": answers })
+            }
+            Self::Form(fields) => {
+                json!({ "action": "accept", "content": filled(fields, replies) })
+            }
+            Self::Call { .. } | Self::Permissions(_) | Self::Tool => self.reply(Verdict::Deny),
+        }
+    }
+}
+
+impl Connection for Talk {
+    fn start(&mut self) -> Output {
+        let mut output = Output::default();
+        let version = env!("CARGO_PKG_VERSION");
+        let params = json!({
+            "clientInfo": { "name": "redshift", "title": "Redshift", "version": version },
+            // It asks the user questions only then.
+            "capabilities": { "experimentalApi": true },
+        });
+        self.request(Sent::Hello, "initialize", &params, &mut output);
+        output
+    }
+
+    fn handle(&mut self, message: &str) -> Output {
+        let mut output = Output::default();
+        // Something else may write to the output.
+        let Ok(message) = serde_json::from_str::<Value>(message) else {
+            return output;
+        };
+        if self.stage == Stage::Over || !message.is_object() {
+            return output;
+        }
+        let params = &message["params"];
+        match (message["method"].as_str(), message.get("id")) {
+            (None, _) => self.answered(&message, &mut output),
+            (Some(method), Some(id)) => self.asked(id, method, params, &mut output),
+            (Some(method), None) => self.told(method, params, &mut output),
+        }
+        output
+    }
+
+    fn prompt(&mut self, material: Option<&str>, text: &str, images: &[Image]) -> Output {
+        let mut output = Output::default();
+        if self.stage == Stage::Over {
+            return output;
+        }
+        let part = |text: &str| json!({ "type": "text", "text": text });
+        self.held.extend(material.map(part));
+        self.held.extend(images.iter().map(|image| {
+            let url = format!("data:{};base64,{}", image.kind, image.data);
+            json!({ "type": "image", "url": url })
+        }));
+        self.held.extend((!text.is_empty()).then(|| part(text)));
+        self.go_on(&mut output);
+        output
+    }
+
+    /// Holds from the next turn on, as Codex takes no other rules within one.
+    fn set_mode(&mut self, mode: Mode) -> Option<Output> {
+        if let Purpose::Talk(talk) = &mut self.purpose {
+            talk.launch.mode = mode;
+        }
+        Some(Output::default())
+    }
+
+    fn onward(&self) -> Onward {
+        let has_more = |sent: &Sent| matches!(sent, Sent::Begin | Sent::Steer(_));
+        if self.turn.is_none() && (self.sent.values().any(has_more) || !self.held.is_empty()) {
+            Onward::Turn
+        } else {
+            Onward::Nothing
+        }
+    }
+
+    fn interrupt(&mut self) -> Output {
+        let mut output = Output::default();
+        self.held.clear();
+        self.refuse_all(&mut output);
+        // Not to be said again.
+        self.forget(|sent| matches!(sent, Sent::Steer(_)));
+        if self.turn.is_some() {
+            self.stopping = true;
+            self.stop(&mut output);
+        } else if self.is_beginning() {
+            self.stopping = true;
+        } else {
+            self.end_turn(TurnEnd::Interrupted, None, &mut output);
+        }
+        output
+    }
+
+    fn answer(&mut self, id: &str, answer: &Answer) -> Output {
+        let mut output = Output::default();
+        let is_question =
+            |waiting: &Waiting| matches!(waiting, Waiting::Questions(_) | Waiting::Form(_));
+        if (self.waiting.get(id)).is_none_or(|(_, waiting)| is_question(waiting)) {
+            return output;
+        }
+        let Some((request, waiting)) = self.waiting.remove(id) else {
+            return output;
+        };
+        let verdict = match answer {
+            Answer::Allow => Verdict::Allow,
+            Answer::AllowForSession => Verdict::AllowForSession,
+            Answer::Deny => Verdict::Deny,
+        };
+        self.edits |= verdict == Verdict::AllowForSession
+            && matches!(waiting, Waiting::Call { is_edit: true });
+        output.send.push(respond(&request, &waiting.reply(verdict)));
+        output
+    }
+
+    fn answer_questions(&mut self, id: &str, answers: Option<&[Reply]>) -> Output {
+        let mut output = Output::default();
+        if let Some((request, waiting)) = self.waiting.remove(id) {
+            let reply = match answers {
+                Some(answers) => waiting.answers(answers),
+                None => waiting.reply(Verdict::Deny),
+            };
+            output.send.push(respond(&request, &reply));
+        }
+        output
+    }
+
+    fn returned(&mut self, _id: &str, _result: Result<&str, &str>) -> Output {
+        Output::default()
+    }
+
+    fn awaits(&self) -> Option<(u64, Duration)> {
+        let is_step = |sent: &Sent| {
+            matches!(
+                sent,
+                Sent::Hello | Sent::Account | Sent::Open(_) | Sent::Models
+            )
+        };
+        let step = self.sent.iter().find(|(_, sent)| is_step(sent));
+        step.map(|(id, _)| (*id, STEP_LIMIT))
+    }
+
+    fn give_up(&mut self, id: u64) -> Output {
+        let mut output = Output::default();
+        if self.awaits().is_some_and(|(awaited, _)| awaited == id) {
+            self.breaks(Trouble::NoAnswer, &mut output);
+        }
+        output
+    }
+}
+
+fn respond(request: &Value, result: &Value) -> String {
+    json!({ "id": request, "result": result }).to_string()
+}
+
+fn unknown(request: &Value) -> String {
+    let error = json!({ "code": METHOD_NOT_FOUND, "message": "method not found" });
+    json!({ "id": request, "error": error }).to_string()
+}
+
+fn reason(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or_default();
+    match error["data"].as_str() {
+        Some(data) => format!("{message}: {data}"),
+        None => message.to_owned(),
+    }
+}
+
+/// How the conversation was opened with rules that ask less than those of `mode`, or with some that
+/// cannot be read: settings of an organization, or a later version, can change them.
+fn other_rules(opened: &Value, mode: Mode) -> Option<String> {
+    let rules = rules(mode);
+    if mode == Mode::Full {
+        return None;
+    }
+    let approval = &opened["approvalPolicy"];
+    // The strictest.
+    if *approval != rules.approval && approval != "untrusted" {
+        return Some(format!("approvalPolicy: {approval}"));
+    }
+    let reviewer = &opened["approvalsReviewer"];
+    if reviewer != rules.reviewer && reviewer != "user" {
+        return Some(format!("approvalsReviewer: {reviewer}"));
+    }
+    let sandbox = &opened["sandbox"]["type"];
+    (sandbox != "readOnly").then(|| format!("sandbox: {sandbox}"))
+}
+
+fn listed(model: &Value) -> Option<Listed> {
+    if model["hidden"] == true {
+        return None;
+    }
+    let id = model["model"].as_str()?.to_owned();
+    let efforts = model["supportedReasoningEfforts"].as_array();
+    let efforts = efforts.into_iter().flatten().filter_map(|effort| {
+        let id = effort["reasoningEffort"].as_str()?;
+        Some(Effort {
+            id: id.to_owned(),
+            name: capitalized(id),
+        })
+    });
+    Some(Listed {
+        efforts: efforts.collect(),
+        is_default: model["isDefault"] == true,
+        model: Model {
+            name: model["displayName"].as_str().unwrap_or(&id).to_owned(),
+            id,
+        },
+    })
+}
+
+fn capitalized(word: &str) -> String {
+    let mut letters = word.chars();
+    let first = letters.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(letters).collect()
+}
+
+/// `None` if one of them cannot be asked. What is typed here is shown and kept, so that is so for a
+/// secret.
+fn questions(params: &Value) -> Option<Vec<(String, Question)>> {
+    let all = params["questions"].as_array()?.iter();
+    all.map(|question| {
+        if question["isSecret"] == true {
+            return None;
+        }
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        let choices = question["options"].as_array().into_iter().flatten();
+        let choices = choices.map(|option| Choice {
+            label: text(&option["label"]),
+            detail: text(&option["description"]),
+        });
+        let asked = Question {
+            text: question["question"].as_str()?.to_owned(),
+            header: text(&question["header"]),
+            choices: choices.collect(),
+            multiple: false,
+        };
+        Some((question["id"].as_str()?.to_owned(), asked))
+    })
+    .collect()
+}

@@ -87,7 +87,7 @@ impl Agent for Antigravity {
 
     /// An older one is asked nothing more: what it makes of the command is not known.
     fn health(&self, ask: &mut dyn Ask) -> Health {
-        let Some((version, numbers)) = version(ask) else {
+        let Some((version, numbers)) = version(ask, "") else {
             return Health {
                 version: None,
                 standing: Standing::Unclear,

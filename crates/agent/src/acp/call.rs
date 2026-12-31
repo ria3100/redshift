@@ -184,7 +184,7 @@ fn lines_read(text: &str) -> Option<Detail> {
 }
 
 /// `old` is `None` for a new file.
-fn hunks(old: Option<&str>, new: &str) -> Vec<PatchHunk> {
+pub(crate) fn hunks(old: Option<&str>, new: &str) -> Vec<PatchHunk> {
     let number = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
     let diff = TextDiff::from_lines(old.unwrap_or_default(), new);
     let groups = diff.grouped_ops(CONTEXT);

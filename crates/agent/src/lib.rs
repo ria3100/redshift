@@ -10,17 +10,21 @@
 mod acp;
 mod antigravity;
 mod claude;
+#[cfg_attr(not(test), expect(dead_code, reason = "it cannot be chosen yet"))]
+mod codex;
+mod form;
 mod health;
 mod mcp;
+mod places;
 mod quota;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub use acp::meets;
 pub use antigravity::GATE_ARGUMENT;
 pub use health::{Answered, Ask, Guide, Health, Standing};
 pub use mcp::{Call, Memo, RELAY_ARGUMENT, Wanted};
+pub use places::meets;
 pub use redshift_core::agent::{AgentId, Effort, Model, Offers};
 use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;

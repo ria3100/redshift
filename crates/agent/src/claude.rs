@@ -131,7 +131,7 @@ impl Agent for ClaudeCode {
     }
 
     fn health(&self, ask: &mut dyn Ask) -> Health {
-        let Some((version, numbers)) = version(ask) else {
+        let Some((version, numbers)) = version(ask, "") else {
             return Health {
                 version: None,
                 standing: Standing::Unclear,

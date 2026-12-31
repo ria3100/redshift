@@ -69,12 +69,13 @@ pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
-/// The version that `--version` tells first, as it is written and in numbers.
-pub(crate) fn version(ask: &mut dyn Ask) -> Option<(String, [u64; 3])> {
+/// The version that `--version` tells first, or right after `name`, as it is written and in numbers.
+pub(crate) fn version(ask: &mut dyn Ask, name: &str) -> Option<(String, [u64; 3])> {
     let answered = ask
         .run(&["--version"], "")
         .filter(|answered| answered.success)?;
-    let word = answered.said.split_whitespace().next()?;
+    let said = answered.said.trim_start().strip_prefix(name)?;
+    let word = said.split_whitespace().next()?;
     Some((word.to_owned(), numbers(word)?))
 }
 
@@ -187,14 +188,18 @@ pub(crate) mod tests {
             ("1.6", None),
             ("", None),
         ] {
-            let found = version(&mut program(&[("--version", true, text)]));
+            let found = version(&mut program(&[("--version", true, text)]), "");
             assert_eq!(found.map(|(_, numbers)| numbers), expected, "{text}");
         }
         assert_eq!(
-            version(&mut program(&[("--version", false, "1.6.4")])),
+            version(&mut program(&[("--version", false, "1.6.4")]), ""),
             None
         );
-        assert_eq!(version(&mut program(&[])), None);
+        assert_eq!(version(&mut program(&[]), ""), None);
+        let named = |text| version(&mut program(&[("--version", true, text)]), "codex-cli ");
+        let found = named("codex-cli 0.180.0\n").map(|(text, _)| text);
+        assert_eq!(found.as_deref(), Some("0.180.0"));
+        assert_eq!(named("0.180.0"), None, "another program");
     }
 
     #[test]

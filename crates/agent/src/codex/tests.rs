@@ -1,0 +1,1184 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The messages here were written by hand after the types of Codex 0.180.0, not recorded from it:
+//! `codex-rs/app-server-protocol/schema/json/codex_app_server_protocol.schemas.json` of the tag
+//! `rust-v0.180.0`. The name of the type is beside each.
+
+use std::path::{Path, PathBuf};
+
+use redshift_core::delegation::Delegation;
+use redshift_core::detail::Detail;
+use redshift_core::timeline::ToolKind;
+
+use super::*;
+use crate::health::tests::program;
+use crate::{
+    Answer, Answered, Approval, Connection, Effort, Image, Onward, Output, Reply, Role, Scope,
+    TurnEnd,
+};
+
+fn host() -> Host {
+    Host {
+        folder: "/w".into(),
+        executable: "/app/redshift".into(),
+        protocol: 1,
+        socket: "/run/tools".into(),
+        gate: "/run/gate/edits".into(),
+        gate_files: "/run/gate/hooks".into(),
+        resolve: |path: &Path| (path != Path::new("/w/odd")).then(|| PathBuf::from(path)),
+    }
+}
+
+fn launch(mode: Mode) -> Launch {
+    Launch {
+        conversation: None,
+        resume: false,
+        cut: None,
+        mode,
+        model: Some("gpt-6.1-sol".into()),
+        effort: Some("low".into()),
+        bot: None,
+        role: Role::Session(Delegation::Off),
+    }
+}
+
+fn sent(output: &Output) -> Vec<Value> {
+    let parse = |line: &String| serde_json::from_str(line).unwrap();
+    output.send.iter().map(parse).collect()
+}
+
+fn hear(talk: &mut Talk, message: &Value) -> Output {
+    talk.handle(&message.to_string())
+}
+
+/// `InitializeResponse`
+fn hello(version: &str) -> Value {
+    json!({
+        "userAgent": format!("redshift/{version} (Mac OS 26.1.0; arm64) redshift (redshift; 0.1.0)"),
+        "codexHome": "/home/.codex", "platformFamily": "unix", "platformOs": "macos",
+    })
+}
+
+/// `GetAccountResponse`
+fn account(account: &Value) -> Value {
+    json!({ "account": account, "requiresOpenaiAuth": true })
+}
+
+fn plus() -> Value {
+    account(&json!({ "type": "chatgpt", "email": "someone@example.com", "planType": "plus" }))
+}
+
+/// `ThreadStartResponse` and `ThreadResumeResponse`, as far as they are read.
+fn thread(params: &Value) -> Value {
+    json!({
+        "thread": { "id": "t" }, "model": "gpt-6.1-sol", "modelProvider": "openai", "cwd": "/w",
+        "approvalPolicy": params["approvalPolicy"],
+        "approvalsReviewer": params["approvalsReviewer"],
+        "sandbox": { "type": match params["sandbox"].as_str() {
+            Some("danger-full-access") => "dangerFullAccess",
+            _ => "readOnly",
+        } },
+    })
+}
+
+/// Answers each step until the conversation is open. Returns what was sent and heard on the way.
+fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
+    let mut all = sent(&talk.start());
+    let mut events = Vec::new();
+    let mut next = 0;
+    while let Some(request) = all.get(next).cloned() {
+        next += 1;
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => hello("0.180.0"),
+            "account/read" => plus(),
+            "thread/start" | "thread/resume" => thread(&request["params"]),
+            _ => continue,
+        };
+        let output = hear(talk, &json!({ "id": request["id"], "result": result }));
+        all.extend(sent(&output));
+        events.extend(output.events);
+    }
+    (all, events)
+}
+
+fn opened(mode: Mode) -> Talk {
+    let mut talk = Talk::new(&launch(mode), &host());
+    open(&mut talk);
+    talk
+}
+
+/// `TurnStartedNotification`
+fn begun(turn: &str) -> Value {
+    json!({ "method": "turn/started", "params": {
+        "threadId": "t", "turn": { "id": turn, "items": [], "status": "inProgress" },
+    } })
+}
+
+/// `TurnCompletedNotification`
+fn over(turn: &str, status: &str, error: &Value) -> Value {
+    json!({ "method": "turn/completed", "params": {
+        "threadId": "t", "turn": { "id": turn, "items": [], "status": status, "error": error },
+    } })
+}
+
+/// A conversation with a turn that runs.
+fn working(mode: Mode) -> Talk {
+    let mut talk = opened(mode);
+    let output = talk.prompt(None, "Go", &[]);
+    assert_eq!(sent(&output)[0]["method"], "turn/start");
+    hear(&mut talk, &begun("u1"));
+    talk
+}
+
+/// `ItemStartedNotification` and `ItemCompletedNotification`
+fn item(when: &str, thread: &str, item: &Value) -> Value {
+    json!({ "method": format!("item/{when}"), "params": {
+        "threadId": thread, "turnId": "u1", "item": item, "startedAtMs": 1, "completedAtMs": 2,
+    } })
+}
+
+fn ask(method: &str, params: &Value) -> Value {
+    let mut all = json!({ "threadId": "t", "turnId": "u1", "itemId": "i", "startedAtMs": 1 });
+    for (key, value) in params.as_object().unwrap() {
+        all[key] = value.clone();
+    }
+    json!({ "id": 70, "method": method, "params": all })
+}
+
+const COMMAND: &str = "item/commandExecution/requestApproval";
+const FILES: &str = "item/fileChange/requestApproval";
+const PERMISSIONS: &str = "item/permissions/requestApproval";
+const QUESTIONS: &str = "item/tool/requestUserInput";
+const SERVER: &str = "mcpServer/elicitation/request";
+
+/// `CommandExecutionRequestApprovalParams`
+fn command() -> Value {
+    ask(
+        COMMAND,
+        &json!({
+            "command": "/bin/zsh -lc 'git commit'", "cwd": "/w", "reason": "It writes to .git",
+            "kind": "command",
+        }),
+    )
+}
+
+fn approval(output: &Output) -> &Approval {
+    match &*output.events {
+        [Event::ApprovalRequested(approval)] => approval,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn result(output: &Output) -> Value {
+    let all = sent(output);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["id"], 70);
+    all[0]["result"].clone()
+}
+
+fn decision(output: &Output) -> Value {
+    result(output)["decision"].clone()
+}
+
+fn ended(how: TurnEnd, last: Option<&str>) -> Vec<Event> {
+    let last = last.map(str::to_owned);
+    vec![Event::Spent(None), Event::TurnEnded { how, last }]
+}
+
+#[test]
+fn each_mode_has_its_rules() {
+    let full = json!({ "granular": {
+        "mcp_elicitations": true, "request_permissions": false, "rules": false,
+        "sandbox_approval": false, "skill_approval": false,
+    } });
+    // What asks less in one of these lets Codex do more without the user.
+    for (mode, opening, approval, reviewer, sandbox) in [
+        (
+            Mode::Ask,
+            "read-only",
+            json!("untrusted"),
+            "user",
+            "readOnly",
+        ),
+        (
+            Mode::AcceptEdits,
+            "read-only",
+            json!("on-request"),
+            "user",
+            "workspaceWrite",
+        ),
+        (
+            Mode::Auto,
+            "read-only",
+            json!("on-request"),
+            "auto_review",
+            "workspaceWrite",
+        ),
+        (
+            Mode::Full,
+            "danger-full-access",
+            full,
+            "user",
+            "dangerFullAccess",
+        ),
+    ] {
+        let mut talk = Talk::new(&launch(mode), &host());
+        talk.prompt(None, "Go", &[]);
+        let (all, _) = open(&mut talk);
+        let params = |method: &str| {
+            let request = all.iter().find(|request| request["method"] == method);
+            request.unwrap()["params"].clone()
+        };
+        let start = params("thread/start");
+        assert_eq!(start["sandbox"], opening, "{mode:?}");
+        let turn = params("turn/start");
+        assert_eq!(
+            turn["sandboxPolicy"],
+            json!({ "type": sandbox }),
+            "{mode:?}"
+        );
+        for params in [start, turn] {
+            assert_eq!(params["approvalPolicy"], approval, "{mode:?}");
+            assert_eq!(params["approvalsReviewer"], reviewer, "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn a_changed_mode_holds_from_the_next_turn_on() {
+    let mut talk = working(Mode::Full);
+    assert_eq!(talk.set_mode(Mode::Ask), Some(Output::default()));
+    hear(&mut talk, &over("u1", "completed", &Value::Null));
+    let turn = sent(&talk.prompt(None, "Go", &[])).remove(0);
+    assert_eq!(turn["params"]["approvalPolicy"], "untrusted");
+    assert_eq!(turn["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn the_mode_can_change_while_the_conversation_opens() {
+    let mut talk = Talk::new(&launch(Mode::Full), &host());
+    talk.start();
+    hear(&mut talk, &json!({ "id": 1, "result": hello("0.180.0") }));
+    let request = sent(&hear(&mut talk, &json!({ "id": 2, "result": plus() }))).remove(0);
+    talk.set_mode(Mode::Ask);
+    talk.prompt(None, "Go", &[]);
+    let result = thread(&request["params"]);
+    let output = hear(&mut talk, &json!({ "id": 3, "result": result }));
+    let turn = sent(&output).remove(0);
+    assert_eq!(turn["params"]["approvalPolicy"], "untrusted");
+    assert_eq!(turn["params"]["sandboxPolicy"]["type"], "readOnly");
+}
+
+#[test]
+fn a_conversation_opened_with_looser_rules_is_not_used() {
+    let refused = |mode: Mode, key: &str, value: &Value| {
+        let mut talk = Talk::new(&launch(mode), &host());
+        talk.start();
+        hear(&mut talk, &json!({ "id": 1, "result": hello("0.180.0") }));
+        let request = sent(&hear(&mut talk, &json!({ "id": 2, "result": plus() }))).remove(0);
+        let mut result = thread(&request["params"]);
+        result[key] = value.clone();
+        let output = hear(&mut talk, &json!({ "id": 3, "result": result }));
+        matches!(&*output.events, [Event::Broken(Trouble::Refused(_))])
+    };
+    assert!(refused(Mode::Ask, "approvalPolicy", &json!("on-request")));
+    assert!(refused(Mode::Ask, "approvalPolicy", &Value::Null));
+    assert!(refused(Mode::Auto, "approvalPolicy", &json!("never")));
+    assert!(refused(
+        Mode::Ask,
+        "approvalsReviewer",
+        &json!("auto_review")
+    ));
+    assert!(refused(
+        Mode::Ask,
+        "sandbox",
+        &json!({ "type": "workspaceWrite" })
+    ));
+    assert!(refused(Mode::Auto, "sandbox", &json!({ "type": "later" })));
+    assert!(
+        !refused(Mode::Auto, "approvalsReviewer", &json!("user")),
+        "stricter"
+    );
+    assert!(!refused(Mode::Auto, "approvalPolicy", &json!("untrusted")));
+}
+
+#[test]
+fn a_new_conversation_is_known_once_it_is_recorded() {
+    let mut talk = Talk::new(&launch(Mode::Ask), &host());
+    let picture = Image {
+        kind: "image/png",
+        data: "AAAA".into(),
+    };
+    talk.prompt(Some("Notes"), "Look", &[picture]);
+    let (all, events) = open(&mut talk);
+    let methods: Vec<_> = all
+        .iter()
+        .map(|one| one["method"].as_str().unwrap())
+        .collect();
+    let expected = [
+        "initialize",
+        "initialized",
+        "account/read",
+        "thread/start",
+        "turn/start",
+    ];
+    assert_eq!(methods, expected);
+    assert_eq!(all[1].get("id"), None, "it is a notification");
+    assert_eq!(all[3]["params"]["cwd"], "/w");
+    // `TurnStartParams` and `UserInput`
+    let turn = &all[4]["params"];
+    assert_eq!(
+        (&turn["threadId"], &turn["effort"]),
+        (&json!("t"), &json!("low"))
+    );
+    assert_eq!(turn["model"], "gpt-6.1-sol");
+    let input = json!([
+        { "type": "text", "text": "Notes" },
+        { "type": "image", "url": "data:image/png;base64,AAAA" },
+        { "type": "text", "text": "Look" },
+    ]);
+    assert_eq!(turn["input"], input);
+    assert_eq!(events, [Event::Using("gpt-6.1-sol".into())]);
+    let ready = Event::Ready {
+        conversation: Some("t".into()),
+    };
+    assert_eq!(
+        hear(&mut talk, &begun("u1")).events,
+        [ready, Event::TurnStarted]
+    );
+    let answer = json!({ "id": all[4]["id"], "result": { "turn": { "id": "u1" } } });
+    assert_eq!(hear(&mut talk, &answer), Output::default(), "told already");
+}
+
+#[test]
+fn a_conversation_goes_on_after_a_restart() {
+    let resumed = Launch {
+        conversation: Some("t".into()),
+        resume: true,
+        ..launch(Mode::Auto)
+    };
+    let mut talk = Talk::new(&resumed, &host());
+    let (all, events) = open(&mut talk);
+    // `ThreadResumeParams`
+    let request = all.last().unwrap();
+    assert_eq!(request["method"], "thread/resume");
+    assert_eq!(request["params"]["threadId"], "t");
+    assert_eq!(request["params"]["excludeTurns"], true);
+    assert!(matches!(&events[0], Event::Ready { conversation: Some(id) } if id == "t"));
+
+    let fails = |message: &str| {
+        let mut talk = Talk::new(&resumed, &host());
+        talk.start();
+        hear(&mut talk, &json!({ "id": 1, "result": hello("0.180.0") }));
+        hear(&mut talk, &json!({ "id": 2, "result": plus() }));
+        let error = json!({ "code": -32600, "message": message });
+        hear(&mut talk, &json!({ "id": 3, "error": error })).events
+    };
+    let gone = fails("no rollout found for thread id t");
+    assert_eq!(gone, [Event::Broken(Trouble::NoConversation)]);
+    let other = fails("disk full");
+    assert_eq!(other, [Event::Broken(Trouble::Refused("disk full".into()))]);
+}
+
+#[test]
+fn what_keeps_it_from_starting_is_told() {
+    let after_hello = |result: &Value| {
+        let mut talk = Talk::new(&launch(Mode::Ask), &host());
+        talk.start();
+        hear(&mut talk, &json!({ "id": 1, "result": result }))
+    };
+    for (result, found) in [
+        (hello("0.155.9"), Some("0.155.9")),
+        (json!({ "userAgent": "something" }), None),
+        (json!({}), None),
+    ] {
+        let trouble = Trouble::TooOld {
+            found: found.map(str::to_owned),
+            needed: OLDEST_NAME,
+        };
+        let output = after_hello(&result);
+        assert_eq!(output.events, [Event::Broken(trouble)]);
+        assert_eq!(output.send, [""; 0], "nothing more is said to it");
+    }
+    let mut talk = Talk::new(&launch(Mode::Ask), &host());
+    talk.start();
+    assert_eq!(talk.awaits().map(|(id, _)| id), Some(1));
+    hear(&mut talk, &json!({ "id": 1, "result": hello("0.156.0") }));
+    let output = hear(
+        &mut talk,
+        &json!({ "id": 2, "result": account(&Value::Null) }),
+    );
+    assert_eq!(output.events, [Event::Broken(Trouble::SignedOut)]);
+    assert_eq!(talk.prompt(None, "Go", &[]), Output::default());
+
+    let mut talk = Talk::new(&launch(Mode::Ask), &host());
+    talk.start();
+    assert_eq!(talk.give_up(1).events, [Event::Broken(Trouble::NoAnswer)]);
+    assert_eq!(talk.awaits(), None);
+}
+
+#[test]
+fn text_and_tools_are_told_in_their_order() {
+    let mut talk = working(Mode::Ask);
+    // `AgentMessageDeltaNotification`
+    let delta = |id: &str, thread: &str, text: &str| {
+        json!({ "method": "item/agentMessage/delta", "params": {
+            "threadId": thread, "turnId": "u1", "itemId": id, "delta": text,
+        } })
+    };
+    let text = |text: &str| Event::Text(text.into());
+    assert_eq!(hear(&mut talk, &delta("m", "t", "He")).events, [text("He")]);
+    assert_eq!(hear(&mut talk, &delta("m", "other", "no")).events, []);
+    // `CommandExecutionThreadItem`
+    let mut run = json!({
+        "type": "commandExecution", "id": "i", "command": "/bin/zsh -lc 'ls -a'", "cwd": "/w",
+        "commandActions": [], "status": "inProgress",
+    });
+    let started = Event::ToolStarted {
+        id: "i".into(),
+        name: "commandExecution".into(),
+        kind: ToolKind::Command,
+        detail: "ls -a".into(),
+    };
+    let output = hear(&mut talk, &item("started", "t", &run));
+    assert_eq!(output.events, [Event::TextEnd, started]);
+    run["status"] = json!("failed");
+    run["aggregatedOutput"] = json!("no\n");
+    run["exitCode"] = json!(1);
+    let output = hear(&mut talk, &item("completed", "t", &run));
+    let [
+        Event::ToolFinished {
+            failed: true,
+            detail: Some(Detail::Text(said)),
+            ..
+        },
+    ] = &*output.events
+    else {
+        panic!("{output:?}");
+    };
+    assert_eq!(said.start, ["no"]);
+    // `AgentMessageThreadItem`, of which nothing arrived in parts.
+    let message = json!({ "type": "agentMessage", "id": "n", "text": "Done" });
+    let output = hear(&mut talk, &item("completed", "t", &message));
+    assert_eq!(output.events, [text("Done"), Event::TextEnd]);
+    let thought = json!({ "type": "reasoning", "id": "r", "summary": ["…"] });
+    assert_eq!(
+        hear(&mut talk, &item("completed", "t", &thought)).events,
+        []
+    );
+    let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+    assert_eq!(output.events, ended(TurnEnd::Done, Some("u1")));
+}
+
+/// `FileChangeThreadItem`
+fn change(changes: &Value) -> Value {
+    json!({ "type": "fileChange", "id": "i", "changes": changes, "status": "inProgress" })
+}
+
+fn update(path: &str) -> Value {
+    let diff = "@@ -3,2 +3,2 @@ fn main\n a\n-b\n+c\n";
+    json!({ "path": path, "kind": { "type": "update", "move_path": null }, "diff": diff })
+}
+
+#[test]
+fn a_change_of_files_is_told_as_a_patch() {
+    let mut talk = working(Mode::Auto);
+    let mut all = change(&json!([
+        update("/w/a"),
+        { "path": "/w/new", "kind": { "type": "add" }, "diff": "x\ny\n" },
+        { "path": "/w/old", "kind": { "type": "delete" }, "diff": "z\n" },
+    ]));
+    all["status"] = json!("completed");
+    let output = hear(&mut talk, &item("completed", "t", &all));
+    let [
+        Event::ToolStarted {
+            kind: ToolKind::Edit,
+            detail,
+            ..
+        },
+        Event::ToolFinished {
+            failed: false,
+            detail: Some(Detail::Patch(patch)),
+            ..
+        },
+    ] = &*output.events
+    else {
+        panic!("{output:?}");
+    };
+    assert_eq!(detail, "/w/a");
+    let hunks: Vec<_> = patch
+        .hunks
+        .iter()
+        .map(|hunk| (hunk.old, hunk.new, &*hunk.lines))
+        .collect();
+    let lines = |all: &[&str]| -> Vec<String> { all.iter().map(|&line| line.into()).collect() };
+    assert_eq!(hunks[0], (3, 3, &*lines(&[" a", "-b", "+c"])));
+    assert_eq!(hunks[1], (0, 1, &*lines(&["+x", "+y"])));
+    assert_eq!(hunks[2].2, lines(&["-z"]));
+    all["status"] = json!("declined");
+    let output = hear(&mut talk, &item("completed", "t", &all));
+    let [
+        Event::ToolFinished {
+            failed: true,
+            detail: None,
+            ..
+        },
+    ] = &*output.events
+    else {
+        panic!("{output:?}");
+    };
+}
+
+#[test]
+fn a_command_is_asked_about() {
+    for (answer, decided) in [
+        (Answer::Allow, "accept"),
+        (Answer::AllowForSession, "acceptForSession"),
+        (Answer::Deny, "decline"),
+    ] {
+        let mut talk = working(Mode::Ask);
+        let output = hear(&mut talk, &command());
+        let asked = approval(&output);
+        assert_eq!(
+            (asked.kind, &*asked.detail),
+            (ToolKind::Command, "git commit")
+        );
+        assert_eq!(asked.text, "/bin/zsh -lc 'git commit'", "as it runs");
+        assert_eq!(asked.reason.as_deref(), Some("It writes to .git"));
+        assert_eq!(asked.session_scope, [Scope::SameCommand]);
+        assert_eq!(decision(&talk.answer("70", &answer)), decided);
+        assert_eq!(talk.answer("70", &answer), Output::default(), "only once");
+    }
+}
+
+#[test]
+fn what_else_a_command_would_get_is_shown() {
+    let asked = |params: &Value| {
+        let mut request = command();
+        for (key, value) in params.as_object().unwrap() {
+            request["params"][key] = value.clone();
+        }
+        approval(&hear(&mut working(Mode::Ask), &request)).clone()
+    };
+    let more = asked(&json!({
+        "cwd": "/elsewhere",
+        "additionalPermissions": { "network": { "enabled": true } },
+        "later": "something",
+    }));
+    assert_eq!(
+        more.text,
+        "/bin/zsh -lc 'git commit'\n\ncwd: \"/elsewhere\"\n\
+         additionalPermissions: {\"network\":{\"enabled\":true}}\nlater: \"something\""
+    );
+    assert_eq!(more.session_scope, []);
+    // `NetworkApprovalContext`
+    let network = asked(&json!({
+        "networkApprovalContext": { "host": "example.com", "protocol": "https" },
+    }));
+    assert_eq!(
+        (network.kind, &*network.detail),
+        (ToolKind::Other, "https://example.com")
+    );
+    assert!(network.text.starts_with("https://example.com\n\n/bin/zsh"));
+    assert_eq!(network.session_scope, []);
+    let input = asked(&json!({ "kind": "writeStdin" }));
+    assert!(input.text.ends_with("\n\nkind: writeStdin"));
+    assert_eq!(input.session_scope, []);
+    let once = asked(&json!({ "availableDecisions": ["accept", "decline"] }));
+    assert_eq!(once.session_scope, []);
+}
+
+#[test]
+fn a_request_that_cannot_be_shown_for_what_it_is_is_refused() {
+    let refused = |request: &Value| {
+        let output = hear(&mut working(Mode::Ask), request);
+        assert_eq!(output.events, [], "{request}");
+        sent(&output).remove(0)
+    };
+    for params in [
+        json!({ "command": "ls", "kind": "later" }),
+        json!({ "command": "ls", "kind": 1 }),
+        json!({ "command": "ls", "availableDecisions": ["cancel"] }),
+        json!({ "command": null }),
+        json!({ "command": "ls", "networkApprovalContext": { "host": "example.com" } }),
+    ] {
+        assert_eq!(
+            refused(&ask(COMMAND, &params))["result"]["decision"],
+            "decline"
+        );
+    }
+    assert_eq!(
+        refused(&ask(FILES, &json!({})))["result"]["decision"],
+        "decline",
+        "not told which"
+    );
+    for permissions in [json!({}), Value::Null, json!("all")] {
+        let reply = refused(&ask(PERMISSIONS, &json!({ "permissions": permissions })));
+        assert_eq!(
+            reply["result"],
+            json!({ "permissions": {}, "scope": "turn" })
+        );
+    }
+    let form = |schema: &Value| {
+        ask(
+            SERVER,
+            &json!({
+                "serverName": "s", "mode": "form", "message": "Name?", "requestedSchema": schema,
+            }),
+        )
+    };
+    let strange = json!({ "type": "object", "properties": { "a": { "type": "later" } } });
+    for request in [
+        form(&strange),
+        form(&Value::Null),
+        ask(
+            SERVER,
+            &json!({ "serverName": "s", "mode": "url", "message": "Go", "url": "https://a" }),
+        ),
+        ask(
+            SERVER,
+            &json!({ "serverName": "s", "mode": "later", "message": "Go" }),
+        ),
+    ] {
+        assert_eq!(refused(&request)["result"]["action"], "decline");
+    }
+    for method in [
+        "item/tool/call",
+        "execCommandApproval",
+        "later/requestApproval",
+    ] {
+        assert_eq!(
+            refused(&ask(method, &json!({})))["error"]["code"],
+            -32601,
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn an_edit_is_asked_about_with_all_that_it_changes() {
+    let mut talk = working(Mode::Ask);
+    let moved = json!({
+        "path": "/w/b", "kind": { "type": "update", "move_path": "/out/b" }, "diff": "@@ -1 +1 @@\n-a\n+b\n",
+    });
+    hear(
+        &mut talk,
+        &item("started", "t", &change(&json!([update("/w/a"), moved]))),
+    );
+    let output = hear(&mut talk, &ask(FILES, &json!({ "reason": null })));
+    let asked = approval(&output);
+    assert_eq!((asked.kind, &*asked.detail), (ToolKind::Edit, "/w/a"));
+    assert_eq!(
+        asked.text,
+        "/w/a\n\n@@ -3,2 +3,2 @@ fn main\n a\n-b\n+c\n\n/w/b\n-> /out/b\n\n@@ -1 +1 @@\n-a\n+b"
+    );
+    assert_eq!(asked.session_scope, [], "one goes out of the folder");
+    assert_eq!(decision(&talk.answer("70", &Answer::Deny)), "decline");
+    // `FileChangePatchUpdatedNotification`
+    let updated = json!({ "method": "item/fileChange/patchUpdated", "params": {
+        "threadId": "t", "turnId": "u1", "itemId": "i", "changes": [update("/w/other")],
+    } });
+    hear(&mut talk, &updated);
+    let output = hear(&mut talk, &ask(FILES, &json!({})));
+    assert_eq!(approval(&output).detail, "/w/other");
+}
+
+#[test]
+fn edits_in_the_folder_can_be_allowed_for_the_session() {
+    let mut talk = working(Mode::Ask);
+    let mut asks = |path: &str, params: &Value, answer: Option<&Answer>| {
+        hear(
+            &mut talk,
+            &item("started", "t", &change(&json!([update(path)]))),
+        );
+        let output = hear(&mut talk, &ask(FILES, params));
+        let asked = output.events.len() == 1;
+        let output = answer.map_or(output, |answer| talk.answer("70", answer));
+        (
+            asked,
+            sent(&output)
+                .first()
+                .map(|reply| reply["result"]["decision"].clone()),
+        )
+    };
+    let accepted = Some(json!("accept"));
+    let first = asks("/w/a", &json!({}), Some(&Answer::AllowForSession));
+    assert_eq!(
+        first,
+        (true, accepted.clone()),
+        "Codex would take more for the same"
+    );
+    assert_eq!(asks("/w/b", &json!({}), None), (false, accepted));
+    for path in [
+        "/w/.git/hooks/a",
+        "/w/.codex/config.toml",
+        "/w/odd",
+        "/out/a",
+        "relative",
+    ] {
+        let asked = asks(path, &json!({}), None).0;
+        assert_eq!(asked, path != "relative", "{path}");
+    }
+    assert!(
+        asks("/w/a", &json!({ "grantRoot": "/w" }), None).0,
+        "it asks for more"
+    );
+}
+
+#[test]
+fn a_subagent_can_ask_too() {
+    let mut talk = working(Mode::Ask);
+    let output = hear(
+        &mut talk,
+        &item("started", "child", &change(&json!([update("/w/a")]))),
+    );
+    assert_eq!(
+        output.events,
+        [],
+        "what it does is not of this conversation"
+    );
+    let output = hear(&mut talk, &ask(FILES, &json!({ "threadId": "child" })));
+    assert_eq!(approval(&output).detail, "/w/a");
+}
+
+#[test]
+fn permissions_are_given_for_the_turn_only() {
+    let mut talk = working(Mode::Ask);
+    // `PermissionsRequestApprovalParams`
+    let wanted = json!({ "network": { "enabled": true } });
+    let request = ask(PERMISSIONS, &json!({ "permissions": wanted, "cwd": "/w" }));
+    let output = hear(&mut talk, &request);
+    assert!(approval(&output).text.contains("\"enabled\": true"));
+    assert_eq!(approval(&output).session_scope, []);
+    let given = result(&talk.answer("70", &Answer::Allow));
+    assert_eq!(given, json!({ "permissions": wanted, "scope": "turn" }));
+    hear(&mut talk, &request);
+    let given = result(&talk.answer("70", &Answer::Deny));
+    assert_eq!(given, json!({ "permissions": {}, "scope": "turn" }));
+}
+
+#[test]
+fn questions_are_answered_by_their_ids() {
+    // `ToolRequestUserInputParams`
+    let question = |id: &str, secret: bool| {
+        json!({
+            "id": id, "header": "Colour", "question": "Which?", "isOther": true, "isSecret": secret,
+            "options": [{ "label": "Red", "description": "Warm" }, { "label": "Blue", "description": "" }],
+        })
+    };
+    let request = |questions: &Value| {
+        ask(
+            QUESTIONS,
+            &json!({ "isBlocking": true, "questions": questions }),
+        )
+    };
+    let mut talk = working(Mode::Ask);
+    let both = request(&json!([question("a", false), question("b", false)]));
+    let output = hear(&mut talk, &both);
+    let [Event::Asked(inquiry)] = &*output.events else {
+        panic!("{output:?}");
+    };
+    assert_eq!(inquiry.questions[0].choices[0].detail, "Warm");
+    assert_eq!(
+        talk.answer("70", &Answer::Allow),
+        Output::default(),
+        "that is no answer to it"
+    );
+    let replies = [
+        Reply {
+            taken: vec![1],
+            own: String::new(),
+        },
+        Reply {
+            taken: Vec::new(),
+            own: "Green".into(),
+        },
+    ];
+    let answers = result(&talk.answer_questions("70", Some(&replies)));
+    let expected =
+        json!({ "answers": { "a": { "answers": ["Blue"] }, "b": { "answers": ["Green"] } } });
+    assert_eq!(answers, expected);
+    hear(&mut talk, &both);
+    assert_eq!(
+        result(&talk.answer_questions("70", None)),
+        json!({ "answers": {} })
+    );
+    let secret = request(&json!([question("a", false), question("b", true)]));
+    let output = hear(&mut talk, &secret);
+    assert_eq!(output.events, [], "it would be shown and kept");
+    assert_eq!(result(&output), json!({ "answers": {} }));
+}
+
+#[test]
+fn a_server_can_ask_for_consent_or_with_a_form() {
+    // `McpServerElicitationRequestParams`
+    let asks = |properties: &Value| {
+        ask(
+            SERVER,
+            &json!({
+                "serverName": "tracker", "mode": "form", "message": "Allow it to close the issue?",
+                "requestedSchema": { "type": "object", "properties": properties },
+                "_meta": { "tool_params": { "issue": 7 } },
+            }),
+        )
+    };
+    let mut talk = working(Mode::Auto);
+    let output = hear(&mut talk, &asks(&json!({})));
+    let asked = approval(&output);
+    assert_eq!(
+        (&*asked.tool, &*asked.detail),
+        ("tracker", "Allow it to close the issue?")
+    );
+    assert!(asked.text.contains("\"issue\": 7"));
+    let reply = result(&talk.answer("70", &Answer::Allow));
+    assert_eq!(reply, json!({ "action": "accept", "content": {} }));
+    hear(&mut talk, &asks(&json!({})));
+    assert_eq!(
+        result(&talk.answer("70", &Answer::Deny)),
+        json!({ "action": "decline" })
+    );
+
+    let form = asks(&json!({ "name": { "type": "string", "title": "Name" } }));
+    assert!(matches!(&*hear(&mut talk, &form).events, [Event::Asked(_)]));
+    let reply = Reply {
+        taken: Vec::new(),
+        own: "Ada".into(),
+    };
+    let reply = result(&talk.answer_questions("70", Some(&[reply])));
+    assert_eq!(
+        reply,
+        json!({ "action": "accept", "content": { "name": "Ada" } })
+    );
+
+    let mut free = working(Mode::Full);
+    assert_eq!(
+        result(&hear(&mut free, &asks(&json!({}))))["action"],
+        "accept"
+    );
+    assert!(
+        matches!(&*hear(&mut free, &form).events, [Event::Asked(_)]),
+        "nobody else knows it"
+    );
+}
+
+#[test]
+fn an_approval_that_codex_takes_back_is_withdrawn() {
+    let mut talk = working(Mode::Ask);
+    hear(&mut talk, &command());
+    // `ServerRequestResolvedNotification`
+    let resolved = json!({ "method": "serverRequest/resolved", "params": {
+        "threadId": "t", "requestId": 70,
+    } });
+    let withdrawn = Event::Withdrawn { id: "70".into() };
+    assert_eq!(hear(&mut talk, &resolved).events, [withdrawn]);
+    assert_eq!(hear(&mut talk, &resolved).events, []);
+    assert_eq!(talk.answer("70", &Answer::Allow), Output::default());
+}
+
+/// `TurnSteerParams`
+fn steered(output: &Output) -> (u64, Value) {
+    let request = sent(output).remove(0);
+    assert_eq!(request["method"], "turn/steer");
+    assert_eq!(request["params"]["expectedTurnId"], "u1");
+    assert_eq!(
+        request["params"].get("approvalPolicy"),
+        None,
+        "it takes none"
+    );
+    let id = request["id"].as_u64().unwrap();
+    (id, request["params"]["input"][0]["text"].clone())
+}
+
+#[test]
+fn a_message_goes_into_the_turn_that_runs() {
+    let mut talk = opened(Mode::Ask);
+    talk.prompt(None, "Go", &[]);
+    let early = talk.prompt(None, "And this", &[]);
+    assert_eq!(early, Output::default(), "the turn is not known yet");
+    let (id, text) = steered(&hear(&mut talk, &begun("u1")));
+    assert_eq!(text, "And this");
+    let taken = json!({ "id": id, "result": { "turnId": "u1" } });
+    assert_eq!(hear(&mut talk, &taken), Output::default());
+    // What to do instead reaches Codex before the denial.
+    hear(&mut talk, &command());
+    assert_eq!(steered(&talk.prompt(None, "Use jj", &[])).1, "Use jj");
+    assert_eq!(decision(&talk.answer("70", &Answer::Deny)), "decline");
+}
+
+#[test]
+fn a_message_that_comes_too_late_for_a_turn_begins_the_next() {
+    // `JSONRPCError`
+    let late = |id: u64| {
+        let error = json!({ "code": -32600, "message": "no active turn to steer" });
+        json!({ "id": id, "error": error })
+    };
+    let mut talk = working(Mode::Ask);
+    let (id, _) = steered(&talk.prompt(None, "More", &[]));
+    let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+    assert_eq!(output.events, ended(TurnEnd::Done, Some("u1")));
+    assert_eq!(talk.onward(), Onward::Turn, "it may come to that");
+    let turn = sent(&hear(&mut talk, &late(id))).remove(0);
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["input"][0]["text"], "More");
+    assert_eq!(talk.onward(), Onward::Turn);
+    let output = hear(&mut talk, &begun("u2"));
+    assert_eq!(output.events, [Event::TurnStarted]);
+
+    // Such as while it sums up the conversation: said again after the turn, not again and again.
+    let mut talk = working(Mode::Ask);
+    let (id, _) = steered(&talk.prompt(None, "More", &[]));
+    assert_eq!(hear(&mut talk, &late(id)), Output::default());
+    let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+    assert_eq!(sent(&output)[0]["method"], "turn/start");
+
+    let mut talk = working(Mode::Ask);
+    let (id, _) = steered(&talk.prompt(None, "More", &[]));
+    hear(&mut talk, &over("u1", "completed", &Value::Null));
+    let taken = json!({ "id": id, "result": { "turnId": "u1" } });
+    assert_eq!(
+        hear(&mut talk, &taken).events,
+        [Event::Settled],
+        "the turn had it"
+    );
+    assert_eq!(talk.onward(), Onward::Nothing);
+}
+
+#[test]
+fn the_user_can_stop_a_turn() {
+    let mut talk = working(Mode::Ask);
+    hear(&mut talk, &command());
+    let (steer, _) = steered(&talk.prompt(None, "More", &[]));
+    let all = sent(&talk.interrupt());
+    assert_eq!(all[0]["result"]["decision"], "cancel");
+    // `TurnInterruptParams`
+    assert_eq!(all[1]["method"], "turn/interrupt");
+    assert_eq!(all[1]["params"], json!({ "threadId": "t", "turnId": "u1" }));
+    assert_eq!(
+        decision(&hear(&mut talk, &command())),
+        "cancel",
+        "it asks no more"
+    );
+    let error = json!({ "code": -32600, "message": "no active turn to steer" });
+    assert_eq!(talk.prompt(None, "Now this", &[]), Output::default());
+    let output = hear(&mut talk, &over("u1", "interrupted", &Value::Null));
+    assert_eq!(output.events, ended(TurnEnd::Interrupted, Some("u1")));
+    assert_eq!(sent(&output)[0]["params"]["input"][0]["text"], "Now this");
+    let output = hear(&mut talk, &json!({ "id": steer, "error": error }));
+    assert_eq!(
+        output,
+        Output::default(),
+        "what was stopped is not said again"
+    );
+}
+
+#[test]
+fn a_turn_that_only_begins_can_be_stopped() {
+    let mut talk = opened(Mode::Ask);
+    let begin = sent(&talk.prompt(None, "Go", &[])).remove(0);
+    assert_eq!(talk.interrupt(), Output::default(), "it has no ID yet");
+    let stops = sent(&hear(&mut talk, &begun("u1")));
+    assert_eq!(stops[0]["method"], "turn/interrupt");
+
+    let mut talk = opened(Mode::Ask);
+    talk.prompt(None, "Go", &[]);
+    talk.interrupt();
+    let error = json!({ "code": -32603, "message": "no" });
+    let output = hear(&mut talk, &json!({ "id": begin["id"], "error": error }));
+    assert_eq!(output.events, ended(TurnEnd::Interrupted, None));
+
+    let mut early = Talk::new(&launch(Mode::Ask), &host());
+    early.start();
+    early.prompt(None, "Go", &[]);
+    assert_eq!(early.interrupt().events, ended(TurnEnd::Interrupted, None));
+}
+
+#[test]
+fn a_failed_turn_says_why() {
+    // `TurnError` and `CodexErrorInfo`
+    let ends = |info: &Value| {
+        let mut talk = working(Mode::Ask);
+        let error = json!({ "message": "It failed", "codexErrorInfo": info });
+        hear(&mut talk, &over("u1", "failed", &error)).events
+    };
+    let failed = ended(TurnEnd::Failed("It failed".into()), Some("u1"));
+    assert_eq!(ends(&json!("serverOverloaded")), failed);
+    assert_eq!(
+        ends(&json!({ "httpConnectionFailed": { "httpStatusCode": 503 } })),
+        failed
+    );
+    assert_eq!(ends(&json!("later")), failed);
+    assert_eq!(
+        ends(&json!("unauthorized")),
+        [Event::Broken(Trouble::SignedOut)]
+    );
+    let gone = Event::Broken(Trouble::NoModel("gpt-6.1-sol".into()));
+    assert_eq!(ends(&json!("modelNotFound")), [gone]);
+    let mut talk = working(Mode::Ask);
+    let output = hear(&mut talk, &over("u1", "later", &Value::Null));
+    assert_eq!(
+        output.events,
+        ended(TurnEnd::Failed("later".into()), Some("u1"))
+    );
+}
+
+#[test]
+fn what_is_not_known_or_not_readable_changes_nothing() {
+    let mut talk = working(Mode::Ask);
+    for message in [
+        "",
+        "warning: something",
+        "[]",
+        "{}",
+        r#"{"id":999,"result":{}}"#,
+        r#"{"method":"later/told","params":{"threadId":"t"}}"#,
+        r#"{"method":"item/started"}"#,
+        r#"{"method":"turn/started","params":{"threadId":"t"}}"#,
+        r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"other"}}}"#,
+        r#"{"method":"turn/started","params":{"threadId":"other","turn":{"id":"u9"}}}"#,
+    ] {
+        assert_eq!(talk.handle(message), Output::default(), "{message}");
+    }
+    assert_eq!(
+        steered(&talk.prompt(None, "More", &[])).1,
+        "More",
+        "the turn still runs"
+    );
+}
+
+/// Runs the program of the version, and answers a conversation with it like this.
+struct Installed {
+    version: &'static str,
+    account: Value,
+    /// Pages of `ModelListResponse`
+    models: Vec<Value>,
+}
+
+impl Ask for Installed {
+    fn run(&mut self, arguments: &[&str], input: &str) -> Option<Answered> {
+        program(&[("--version", true, self.version)]).run(arguments, input)
+    }
+
+    fn talk(&mut self, start: Start) -> Option<Vec<Event>> {
+        assert_eq!(start.arguments, ["app-server"]);
+        let mut talk = start.connection;
+        let mut all = sent(&talk.start());
+        let mut events = Vec::new();
+        let mut next = 0;
+        while let Some(request) = all.get(next).cloned() {
+            next += 1;
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => hello("0.180.0"),
+                "account/read" => {
+                    assert_eq!(request["params"]["refreshToken"], false);
+                    self.account.clone()
+                }
+                "model/list" => self.models.remove(0),
+                "initialized" => continue,
+                other => panic!("{other}"),
+            };
+            let answer = json!({ "id": request["id"], "result": result });
+            let output = talk.handle(&answer.to_string());
+            all.extend(sent(&output));
+            events.extend(output.events);
+        }
+        assert_eq!(talk.awaits(), None, "its input can end");
+        Some(events)
+    }
+}
+
+fn installed() -> Installed {
+    // `Model`
+    let model = |id: &str, efforts: &[&str], default: bool, hidden: bool| {
+        let efforts: Vec<Value> = efforts
+            .iter()
+            .map(|effort| json!({ "reasoningEffort": effort, "description": "" }))
+            .collect();
+        json!({
+            "id": id, "model": id, "displayName": id.to_uppercase(), "description": "",
+            "hidden": hidden, "isDefault": default, "defaultReasoningEffort": "low",
+            "supportedReasoningEfforts": efforts,
+        })
+    };
+    Installed {
+        version: "codex-cli 0.180.0\n",
+        account: plus(),
+        models: vec![
+            json!({
+                "data": [model("a", &["low", "high"], true, false), model("h", &[], false, true)],
+                "nextCursor": "2",
+            }),
+            json!({ "data": [model("b", &["medium"], false, false)], "nextCursor": null }),
+        ],
+    }
+}
+
+#[test]
+fn it_tells_whether_it_can_be_used() {
+    let standing = |mut installed: Installed| Codex.health(&mut installed).standing;
+    let health = Codex.health(&mut installed());
+    assert_eq!(health.version.as_deref(), Some("0.180.0"));
+    assert_eq!(health.standing, Standing::Usable);
+    let signed_out = Installed {
+        account: account(&Value::Null),
+        ..installed()
+    };
+    assert_eq!(standing(signed_out), Standing::SignedOut);
+    let own_provider = json!({ "account": null, "requiresOpenaiAuth": false });
+    let own_provider = Installed {
+        account: own_provider,
+        ..installed()
+    };
+    assert_eq!(
+        standing(own_provider),
+        Standing::Usable,
+        "it needs no sign-in"
+    );
+    let unreadable = Installed {
+        account: json!({}),
+        ..installed()
+    };
+    assert_eq!(standing(unreadable), Standing::Unclear);
+    let empty = Installed {
+        models: vec![json!({})],
+        ..installed()
+    };
+    assert_eq!(standing(empty), Standing::Unclear);
+    let old = Installed {
+        version: "codex-cli 0.155.0",
+        models: Vec::new(),
+        ..installed()
+    };
+    assert_eq!(
+        standing(old),
+        Standing::TooOld {
+            needed: OLDEST_NAME
+        }
+    );
+    let other = Installed {
+        version: "something",
+        ..installed()
+    };
+    assert_eq!(standing(other), Standing::Unclear);
+    let silent = Codex.health(&mut program(&[("--version", true, "codex-cli 0.180.0")]));
+    assert_eq!(silent.standing, Standing::Unclear, "it does not talk");
+}
+
+#[test]
+fn it_offers_its_models_with_their_efforts() {
+    let offers = Codex.offers(&mut installed()).unwrap();
+    let models: Vec<_> = offers
+        .models
+        .iter()
+        .map(|model| (&*model.id, &*model.name))
+        .collect();
+    assert_eq!(models, [("a", "A"), ("b", "B")]);
+    let names = |model: Option<&str>| -> Vec<&str> {
+        let efforts: &[Effort] = offers.efforts_of(model);
+        efforts.iter().map(|effort| &*effort.name).collect()
+    };
+    assert_eq!(names(Some("a")), ["Low", "High"]);
+    assert_eq!(names(Some("b")), ["Medium"]);
+    assert_eq!(names(None), ["Low", "High"], "those of the default model");
+}
