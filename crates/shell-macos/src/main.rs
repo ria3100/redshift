@@ -27,7 +27,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 use redshift_host::{
-    COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, command, gate, keep, registration, relay, serve,
+    COMMAND_ARGUMENT, CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, command, connect, gate, keep,
+    registration, relay, serve,
 };
 
 fn main() {
@@ -63,6 +64,12 @@ fn main() {
         .is_some_and(|first| first == COMMAND_ARGUMENT)
     {
         std::process::exit(command::run(arguments));
+    }
+    if first
+        .as_ref()
+        .is_some_and(|first| first == CONNECT_ARGUMENT)
+    {
+        std::process::exit(connect::run());
     }
     if first.is_some_and(|first| first == GATE_ARGUMENT) {
         let is_answered = arguments

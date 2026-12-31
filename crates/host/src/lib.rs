@@ -26,10 +26,14 @@ pub const KEEP_ARGUMENT: &str = "--keep";
 /// Makes this program a command about the host ([`command`]).
 pub const COMMAND_ARGUMENT: &str = "host";
 
+/// Makes this program the way in for an app on another machine ([`connect`]).
+pub const CONNECT_ARGUMENT: &str = "--connect";
+
 pub use redshift_os::process::leave_sockets;
 
 pub mod attach;
 pub mod command;
+pub mod connect;
 pub mod contract;
 pub mod envelope;
 pub mod gate;
@@ -64,6 +68,7 @@ mod operation;
 mod places;
 mod process;
 mod publish;
+mod remote_login;
 mod rest;
 mod rewind;
 mod shells;

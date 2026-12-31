@@ -48,6 +48,17 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 
 Sessions that work in the project's folder see each other's changes.
 
+## From other machines
+
+Not finished yet: only debug builds can be connected to, and no app connects. Once “Allow connections from other machines” is on in the settings, Redshift on another Mac will reach this one over SSH, through Remote Login.
+
+**What this does not protect against.** Redshift lets in only connections that come through this Mac’s Remote Login from another machine, so an agent cannot simply connect to its own Mac and answer its own requests for permission. It cannot prevent this if the agent can already do as it likes on your account:
+
+- An agent that may write outside its folder can change files that your shell reads at login, such as `~/.zshenv`. What it puts there runs the next time you connect.
+- An agent that can log in to another of your machines may be able to come back to this Mac from there.
+
+In the modes that ask before commands and edits, both need your permission. Rules that you gave the agent yourself can allow more without asking. In Auto the agent decides what to ask, and with Full access nothing is asked. Leave connections from other machines off if you use those modes with work you do not trust.
+
 ## Layout
 
 | Path | What |

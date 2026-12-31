@@ -5,6 +5,7 @@
 //! What Redshift needs of macOS, but for what is shown on the screen. No other crate without a
 //! screen calls Apple's APIs or goes by where macOS has things.
 
+pub mod ancestry;
 pub mod files;
 pub mod group;
 pub mod image;

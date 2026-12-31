@@ -23,7 +23,9 @@ use redshift_os::sha256;
 
 use crate::leftovers::identity;
 use crate::profile;
-use crate::{COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT};
+use crate::{
+    COMMAND_ARGUMENT, CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT, registration, remote_login,
+};
 
 const NAME: &str = "host.sock";
 const LOCK: &str = "host.lock";
@@ -220,7 +222,7 @@ pub const AS_FAR: Option<&str> = if cfg!(debug_assertions) {
 pub(crate) enum Role {
     /// The app's window on this Mac.
     Window,
-    /// The app on another Mac.
+    /// The app on another Mac, through [`crate::connect`].
     Far,
     /// [`crate::command`], which shows nothing.
     Command,
@@ -294,11 +296,14 @@ fn is_own_user(stream: &UnixStream) -> bool {
 }
 
 /// What this program runs as, if that may ask for something. As a relay it would pass on what anybody gives
-/// it.
+/// it. So it does for an app on another machine, for which [`admit`] asks more.
 fn role(pid: i32) -> Option<Role> {
     let silent = [RELAY_ARGUMENT, GATE_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT];
     if has_argument(pid, &silent)? {
         return None;
+    }
+    if has_argument(pid, &[CONNECT_ARGUMENT])? {
+        return Some(Role::Far);
     }
     if has_argument(pid, &[COMMAND_ARGUMENT])? {
         return Some(Role::Command);
@@ -311,10 +316,23 @@ fn role(pid: i32) -> Option<Role> {
 pub(crate) fn admit(stream: &UnixStream, data: &Path) -> Option<(Token, Role)> {
     let token = Token::of(stream)?;
     let role = role(token.pid())?;
+    let connects = has_argument(token.pid(), &[CONNECT_ARGUMENT])?;
     // A window may have the mark: `open` passes it on when an agent opens the app for the user.
-    let is_marked = role == Role::Command && is_marked(token.pid(), data)?;
+    let is_marked = (role == Role::Command || connects) && is_marked(token.pid(), data)?;
     let is_below = is_marked || is_from(token.pid(), std::process::id());
-    (is_own(stream, token) && !is_below).then_some((token, role))
+    if !is_own(stream, token) || is_below {
+        return None;
+    }
+    if connects {
+        if !registration::is_wanted() {
+            return None;
+        }
+        if let Err(reason) = remote_login::check(token.pid()) {
+            eprintln!("redshift: refused a connection from another machine: {reason}");
+            return None;
+        }
+    }
+    Some((token, role))
 }
 
 /// Whether the host of `data` started this process, or something above it. That host may have ended.
@@ -384,6 +402,9 @@ mod tests {
             (COMMAND_ARGUMENT, "--as-far", Some(Role::Command)),
             (COMMAND_ARGUMENT, RELAY_ARGUMENT, None),
             (KEEP_ARGUMENT, "", None),
+            (CONNECT_ARGUMENT, "", Some(Role::Far)),
+            (COMMAND_ARGUMENT, CONNECT_ARGUMENT, Some(Role::Far)),
+            (CONNECT_ARGUMENT, RELAY_ARGUMENT, None),
             (COMMAND_ARGUMENT, KEEP_ARGUMENT, None),
         ] {
             let mut child = shell(first, second);

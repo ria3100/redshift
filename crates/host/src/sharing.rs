@@ -144,6 +144,7 @@ fn settle(on: bool, state: State) {
     if on {
         look_later();
     } else if was_on {
+        soon(serve::let_go_of_far);
         serve::await_screen();
     }
 }

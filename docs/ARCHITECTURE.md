@@ -21,7 +21,7 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - Nothing outside `Screen` asks which session is selected, but whether a screen shows one (`Screens::is_shown`). Seen on one screen is seen, a message begun on one is begun, and no session that a screen shows is deleted with others or loses its worktree.
 - Where a session is deleted, every screen that showed it goes on to its neighbour in the project's list, or to none.
 - The workspace keeps the session that was selected last on any screen. A screen begins with that.
-- What a screen is goes by the arguments its process was started with (`socket::Role`), not by what it says. The window's state stays while no app has it. A screen on another Mac is made when it connects, with an ID that is never used again, and is gone when it leaves, or two minutes after its connection broke off; its `Bye` ends nothing else. It cannot choose, attach or reveal files, which are on this Mac. Only a debug build has one so far: an app that was started with `--as-far` (`scripts/bundle.sh` stops if a release knows that).
+- What a screen is goes by the arguments its process was started with (`socket::Role`), not by what it says. The window's state stays while no app has it. A screen on another Mac is made when it connects, with an ID that is never used again, and is gone when it leaves, or two minutes after its connection broke off; its `Bye` ends nothing else. It cannot choose, attach or reveal files, which are on this Mac. It comes through `redshift --connect` (below); in a debug build, an app that was started with `--as-far` counts as one too (`scripts/bundle.sh` stops if a release knows that).
 - **A long conversation** goes to a screen on another Mac from its end: the last 200 rows, or fewer if they are more than 256 KB (`Screen::leave_out_earlier`). `ChatSnapshot::earlier` says how many come before. The screen asks for more when the user gets near the first row it has (`Action::ShowEarlier`), and once for all if they want to go to the very first; the host then sends the rest in parts, each once the one before shows, so other things come in between. How much goes is the host's decision, when to ask is the screen's. For the window the first part is everything. What a screen has of a conversation it keeps until it shows another one, also over a connection that broke off.
 - **A connection that breaks off** leaves the screen on another Mac as it is for two minutes, with its selection, what is open and what it was asked (`serve::break_off`). Only an app that has its ticket gets it back: a random secret that the host gives after `Welcome` and the app says before its next `Hello` (`Return`). It is good once, is kept in memory alone and is never logged. One that is unknown or used gets a new screen, and is not told why. If the connection from before is still there, it is closed. Meanwhile what the screen was asked is asked nowhere else; approvals can be answered on every screen as always. If the host ends, all of it is gone, and what was asked is not done.
 - **What a screen that is gone leaves** goes to the window, and waits there until an app has it: questions that a removal waits for, and what the user was told on that screen alone (`State::close_screen`). A message that waited there for the user to agree to a bot goes back to the draft of its session. What was begun there and comes to an end later goes the same way (`Screens::or_window`). Other questions are dropped, since nothing happens without an answer.
@@ -137,6 +137,21 @@ Without a host, `start` registers the keeper itself. Once that runs, it takes aw
 | 3 | `status`: it is not running |
 
 A host of another build or version is not asked. Its agents are counted from the data folder, or as it says in `Welcome`, and it is stopped by `SIGTERM`.
+
+### From another machine
+
+An app on another machine runs `ssh`, which starts `redshift --connect` here (`connect.rs`). That carries the bytes between `ssh` and the socket of the host without reading them. It starts no host: one from there would not have the user's login, which agents need. No app does this yet.
+
+As it passes on what anybody gives it, the host asks more of it than of a window (`socket::admit`, `remote_login.rs`):
+
+- Sharing is on. When it is turned off, the connections end.
+- It has no `REDSHIFT_HOST`, and is not from below the host.
+- It is below the `sshd` of macOS: the first process of root above it is `sshd-session` or `sshd`, the one between is the user's `sshd-session`, all below are the user's, and no parent is younger than its child. What was let go of has no such parents, and an `sshd` that the user starts does not run as root.
+- The connection of that `sshd-session` has one other end, which is no address of this Mac. `SSH_CONNECTION` is not asked, as whoever starts a process sets it.
+
+What cannot be read counts as a no; the host logs the reason, and only closes the connection. A debug build whose host has `REDSHIFT_DEBUG_OWN_MAC` leaves out the last check, for trials with one Mac; `scripts/bundle.sh` stops if a release knows it.
+
+This does not protect against an agent that can act as the user elsewhere: one that changes what the login shell reads (`~/.zshenv`), which runs below `sshd` when the user connects the next time, or one that gets back in from another machine. In the modes that ask before commands, the user is asked before either, unless rules of their own for the agent allow more. A virtual machine with an address of its own is another machine, and so is a router that sends a connection back. `README.md` tells the user.
 
 ### Pieces and lanes
 

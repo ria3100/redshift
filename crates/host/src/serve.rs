@@ -384,6 +384,18 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
     }
 }
 
+/// Other machines may not connect any more.
+pub(crate) fn let_go_of_far() {
+    if sharing::is_on() {
+        return;
+    }
+    let far = GUESTS.with_borrow(|guests| {
+        let far = guests.iter().filter(|guest| guest.role == Role::Far);
+        far.map(|guest| guest.id).collect::<Vec<_>>()
+    });
+    far.into_iter().for_each(leave);
+}
+
 fn leave(guest: u64) {
     let screen = screen_of(guest);
     forget(guest);
