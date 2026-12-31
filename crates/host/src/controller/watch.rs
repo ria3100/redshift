@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use std::time::Instant;
+
 use redshift_core::attention::Alert;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason};
@@ -351,6 +353,7 @@ impl State {
         {
             watch.begin(&problems, seen);
         }
+        live.watch_began = Some(Instant::now());
         live.watch_turn = Some(Turn {
             operated,
             ..Turn::new(local, seen)
@@ -397,13 +400,16 @@ impl State {
         let Some(live) = self.lives.get_mut(session) else {
             return false;
         };
-        let Some(turn) = live.watch_turn.take() else {
+        let Some(mut turn) = live.watch_turn.take() else {
             return false;
         };
+        let began = live.watch_began.take();
         if !turn.mixed {
             // Not to go with what the user says next.
             live.unheard.clear();
         }
+        turn.operated |= self.is_operated(session)
+            || began.is_some_and(|began| self.was_typed_around(session, began));
         let Some(watch) = self.watch(session).cloned() else {
             return false;
         };

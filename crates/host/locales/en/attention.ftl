@@ -5,6 +5,13 @@
 attention-title = Needs Attention
 attention-archive = Archive Session
 attention-archive-stops = Archive and Stop Commands
+attention-archive-title = Archive the session with “{ $names }” running in the terminal?
+attention-archive-message =
+    { $count ->
+        [one] This program will be ended.
+       *[other] These programs will be ended.
+    }
+attention-archive-button = Archive
 attention-unarchive = Unarchive Session
 attention-archived = Archived
 attention-archived-note = Archived. A message brings it back.

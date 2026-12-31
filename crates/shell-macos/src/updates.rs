@@ -20,7 +20,7 @@ use redshift_host::tr;
 
 use crate::app;
 use crate::cocoa::{choose, confirm, menu_item};
-use crate::quitting::{Answer, lines, stays};
+use crate::quitting::{Answer, question, stays};
 
 /// `SPUUserUpdateChoice`. Of an update that is ready it says that it is dropped, and may be offered
 /// again.
@@ -193,7 +193,11 @@ fn ask(mtm: MainThreadMarker) -> Answer {
     if work.goes_on() {
         return ask_about(mtm, &work);
     }
-    let agrees = if work.is_unsaved {
+    let agrees = if !work.shells.is_empty() {
+        let title = tr!("update-shells-title");
+        let message = question(&work, &Departure::Update);
+        confirm(mtm, &title, &message, &tr!("update-button"))
+    } else if work.is_unsaved {
         agrees_to_lose(mtm, &work)
     } else if let Some(stays) = stays(&work, &Departure::Update) {
         let choices = [
@@ -211,7 +215,7 @@ fn ask_about(mtm: MainThreadMarker, work: &Work) -> Answer {
     app::ask_about_work(
         mtm,
         &tr!("update-title"),
-        &question(work),
+        &question(work, &Departure::Update),
         tr!("update-later"),
         tr!("update-now"),
     )
@@ -223,17 +227,6 @@ pub(crate) fn agrees_to_lose(mtm: MainThreadMarker, work: &Work) -> bool {
     parts.push(tr!("update-unsaved-message"));
     let title = tr!("update-unsaved-title");
     confirm(mtm, &title, &parts.join("\n"), &tr!("update-button"))
-}
-
-fn question(work: &Work) -> String {
-    let mut parts = lines(work, &Departure::Update);
-    match (work.goes_on(), work.is_unsaved) {
-        (true, true) => parts.push(tr!("update-message-unsaved")),
-        (true, false) => parts.push(tr!("update-message")),
-        (false, true) => parts.push(tr!("update-unsaved-message")),
-        (false, false) => {}
-    }
-    parts.join("\n")
 }
 
 /// The work is done, or the user does not wait for that.
@@ -339,9 +332,9 @@ mod tests {
             agents: 1,
             ..Work::default()
         };
-        assert!(question(&work).ends_with(&tr!("update-message")));
+        assert!(question(&work, &Departure::Update).ends_with(&tr!("update-message")));
         work.is_unsaved = true;
-        assert!(question(&work).ends_with(&tr!("update-message-unsaved")));
+        assert!(question(&work, &Departure::Update).ends_with(&tr!("update-message-unsaved")));
     }
 
     #[test]
@@ -367,8 +360,11 @@ mod tests {
     #[test]
     fn asked_again_after_the_work_it_does_not_speak_of_work() {
         let mut work = Work::default();
-        assert_eq!(question(&work), "");
+        assert_eq!(question(&work, &Departure::Update), "");
         work.is_unsaved = true;
-        assert_eq!(question(&work), tr!("update-unsaved-message"));
+        assert_eq!(
+            question(&work, &Departure::Update),
+            tr!("update-unsaved-message")
+        );
     }
 }

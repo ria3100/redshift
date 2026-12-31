@@ -232,7 +232,7 @@ impl Quitting {
 }
 
 /// What goes on, and what becomes of it by `purpose`, in lines for the user.
-pub(crate) fn lines(work: &Work, purpose: &Departure) -> Vec<String> {
+fn lines(work: &Work, purpose: &Departure) -> Vec<String> {
     let mut lines = Vec::new();
     if work.agents > 0 {
         lines.push(tr!("dialog-quit-agents", count = work.agents));
@@ -247,6 +247,7 @@ pub(crate) fn lines(work: &Work, purpose: &Departure) -> Vec<String> {
         lines.push(tr!("dialog-quit-others"));
     }
     lines.extend(stays(work, purpose));
+    lines.extend(shells(work));
     if work.booked > 0 {
         lines.push(tr!("dialog-quit-booked", count = work.booked));
     }
@@ -272,13 +273,22 @@ pub(crate) fn chosen(position: usize) -> Answer {
     }
 }
 
-/// What becomes of `work` if the app quits now.
-pub(crate) fn outcome(work: &Work) -> String {
-    if work.is_unsaved {
-        tr!("dialog-quit-message-unsaved")
-    } else {
-        tr!("dialog-quit-message")
+/// What goes on, and what becomes of it if `purpose` does not wait for it.
+pub(crate) fn question(work: &Work, purpose: &Departure) -> String {
+    let mut parts = lines(work, purpose);
+    if !work.shells.is_empty() {
+        parts.push(tr!("dialog-quit-shells-message"));
     }
+    parts.extend(match (purpose, work.goes_on(), work.is_unsaved) {
+        (Departure::Quit, true, true) => Some(tr!("dialog-quit-message-unsaved")),
+        (Departure::Quit, true, false) => Some(tr!("dialog-quit-message")),
+        (Departure::Quit, false, true) => Some(tr!("dialog-quit-unsaved-message")),
+        (Departure::Update, true, true) => Some(tr!("update-message-unsaved")),
+        (Departure::Update, true, false) => Some(tr!("update-message")),
+        (Departure::Update, false, true) => Some(tr!("update-unsaved-message")),
+        (_, false, false) => None,
+    });
+    parts.join("\n")
 }
 
 /// The commands that do not end by themselves, if there are any.
@@ -288,6 +298,11 @@ pub(crate) fn stays(work: &Work, purpose: &Departure) -> Option<String> {
         Departure::Quit => tr!("dialog-quit-stays", names = names),
         Departure::Update => tr!("update-stays", names = names),
     })
+}
+
+/// The programs in shells, if there are any.
+fn shells(work: &Work) -> Option<String> {
+    (!work.shells.is_empty()).then(|| tr!("dialog-quit-shells", names = work.shells.join(", ")))
 }
 
 #[cfg(test)]
@@ -325,6 +340,45 @@ mod tests {
             Reply::Wait,
             "it quits already"
         );
+    }
+
+    #[test]
+    fn programs_in_shells_are_asked_about_and_commands_that_stay_are_not() {
+        let stays = Work {
+            stays: vec!["Server".into()],
+            ..Work::default()
+        };
+        assert_eq!(Quitting::default().asked(false, &stays), Reply::End);
+        let shells = Work {
+            shells: vec!["vim".into()],
+            ..Work::default()
+        };
+        assert!(!shells.goes_on(), "they are not waited for");
+        assert_eq!(Quitting::default().asked(false, &shells), Reply::Ask);
+        assert_eq!(Quitting::default().asked(true, &shells), Reply::Part);
+    }
+
+    #[test]
+    fn the_question_says_what_is_lost() {
+        let programs = Work {
+            shells: vec!["vim".into()],
+            ..Work::default()
+        };
+        let both = Work {
+            is_unsaved: true,
+            ..programs.clone()
+        };
+        for purpose in [Departure::Quit, Departure::Update] {
+            let loss = tr!("dialog-quit-shells-message");
+            assert!(question(&programs, &purpose).ends_with(&loss));
+            let all = Work {
+                agents: 1,
+                ..both.clone()
+            };
+            for work in [&both, &all] {
+                assert!(question(work, &purpose).contains(&format!("{loss}\n")));
+            }
+        }
     }
 
     #[test]
@@ -488,13 +542,15 @@ mod tests {
             waiting: 1,
             runs: vec!["Test".into(), "Build".into()],
             stays: vec!["Server".into()],
+            shells: vec!["vim, node".into()],
             has_others: true,
             booked: 1,
             is_unsaved: false,
         };
         let of_update = lines(&work, &Departure::Update);
         let lines = lines(&work, &Departure::Quit);
-        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert_eq!(lines.len(), 7, "{lines:?}");
+        assert!(lines[5].contains("vim, node"));
         assert!(lines[2].contains("Test, Build"));
         assert_eq!(lines[4], tr!("dialog-quit-stays", names = "Server"));
         assert_eq!(of_update[4], tr!("update-stays", names = "Server"));

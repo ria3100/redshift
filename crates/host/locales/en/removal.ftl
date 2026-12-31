@@ -39,5 +39,6 @@ removal-stops-commands =
         [one] { $count } running command will be stopped.
        *[other] { $count } running commands will be stopped.
     }
+removal-stops-programs = Programs running in the terminal will be ended: { $names }
 removal-would-lose = It has changes that are not committed, or commits that are on no branch.
 removal-checks = Checking worktrees

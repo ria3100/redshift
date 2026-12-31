@@ -22,7 +22,8 @@
 - Closing the window keeps agents working; the Dock icon brings it back. Quitting while work goes on asks first. Return
   stands for quitting once it is done, and “Quit Now” is red and has no key. At a logout only “Quit Now” and Cancel are
   there, and Return cancels. While changes cannot be saved, the question says that they would be lost. If nothing else goes
-  on, it has only “Quit” and Cancel, Return cancels, and a logout does not ask.
+  on, it has only “Quit” and Cancel, Return cancels, and a logout does not ask. If only programs in the terminal
+  run, it asks whether to quit, and there is nothing to wait for.
 - While the app waits for that, a line at the top of the chat's panel says so (`Departure.swift`), whatever is selected. It
   says too if a session waits for the user, with a button that goes round those, if changes cannot be saved, or if a dialog
   is open. The same line is
@@ -342,6 +343,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   there. Users only read "terminal", never "shell". Where no command can run, ＋ is off and its tooltip says why.
 - When a shell ends, its tab goes. If it did not start, or failed at once, the tab stays with a line above that says why.
   While it is being ended, and if it cannot be, its tab has the marks and words of a command's.
+- Closing a terminal in which a program runs asks first and names it, and so does archiving the session. Deleting names it
+  among what is stopped. Where only the prompt waits, nothing is asked.
 - Who typed in a shell goes on in the next one if the tab shown then is a shell too. Else the keyboard goes to the output of
   the command, or to nothing in the empty panel; never to the message, which Return would send, nor to a button or the
   tabs. A new shell does not take the keyboard if the user has put it elsewhere meanwhile.

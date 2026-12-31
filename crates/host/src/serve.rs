@@ -191,7 +191,7 @@ fn listen(data: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Ends all if no screen comes, once no agent works, unless the host is shared.
+/// Ends all if no screen comes, once no agent works and nothing runs in a shell, unless the host is shared.
 pub(crate) fn await_screen() {
     let wait = WAITS.get() + 1;
     WAITS.set(wait);
@@ -203,7 +203,7 @@ fn end_when_idle(wait: u64) {
     if WAITS.get() != wait || has_screen() || sharing::holds() {
         return;
     }
-    if controller::works_alone() {
+    if controller::goes_on_alone() {
         after(ALONE_POLL, move || end_when_idle(wait));
     } else {
         end();
@@ -212,7 +212,7 @@ fn end_when_idle(wait: u64) {
 
 /// Else the host is asked again later.
 pub(crate) fn end_if_unused() {
-    if !has_screen() && !controller::works_alone() {
+    if !has_screen() && !controller::goes_on_alone() {
         end();
     }
 }
@@ -484,7 +484,7 @@ fn obey(guest: u64, message: &FromScreen) {
     }
     let report = report();
     match message {
-        FromScreen::Stop { now } if *now || !report.work.goes_on() => {
+        FromScreen::Stop { now } if *now || !report.work.has_running() => {
             send(guest, ToScreen::Stopped);
             stop();
         }

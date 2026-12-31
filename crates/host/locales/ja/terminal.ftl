@@ -12,6 +12,13 @@ terminal-not-started = ターミナルを開始できませんでした: { $reas
 terminal-ended = 終了コード { $code } で終了しました
 terminal-ended-by-signal = シグナル { $signal } で終了しました
 terminal-tab-close = 「{ $name }」を閉じる
+terminal-close-title = 「{ $names }」が動いています。ターミナルを閉じますか？
+terminal-close-message =
+    { $count ->
+        [1] 閉じると、このプログラムは終了します。
+       *[other] 閉じると、これらのプログラムは終了します。
+    }
+terminal-close-button = 閉じる
 terminal-paste-title = { $count } 行を貼り付けますか？
 terminal-paste-message = すぐに実行される可能性があります。
 terminal-paste = 貼り付け

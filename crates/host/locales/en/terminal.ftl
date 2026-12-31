@@ -12,6 +12,13 @@ terminal-not-started = The terminal could not be started: { $reason }
 terminal-ended = Ended with exit code { $code }
 terminal-ended-by-signal = Ended by signal { $signal }
 terminal-tab-close = Close “{ $name }”
+terminal-close-title = Close the terminal with “{ $names }” running?
+terminal-close-message =
+    { $count ->
+        [one] This program will be ended.
+       *[other] These programs will be ended.
+    }
+terminal-close-button = Close
 terminal-paste-title =
     { $count ->
         [one] Paste { $count } line?

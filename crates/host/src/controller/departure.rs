@@ -94,6 +94,7 @@ impl State {
         let mut work = Work {
             runs: self.operations.active_that_end(),
             stays: self.operations.active_that_stay(),
+            shells: self.shells.at_work(),
             has_others: self.has_other_work(),
             is_unsaved: self.saving.is_troubled(),
             ..Work::default()
@@ -176,7 +177,8 @@ impl State {
     }
 
     pub(super) fn look_at_departure(&mut self, now: Instant) {
-        let is_done = !self.work().needs_consent() && !self.has_dialog();
+        let work = self.work();
+        let is_done = !work.goes_on() && !work.is_unsaved && !self.has_dialog();
         let Some(departing) = &mut self.departing else {
             return;
         };

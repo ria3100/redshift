@@ -204,6 +204,8 @@ struct Counts {
     working: usize,
     runs: usize,
     stays: Vec<String>,
+    /// What runs in each shell in which something does.
+    shells: Vec<String>,
 }
 
 /// Whether other machines can connect.
@@ -276,6 +278,7 @@ fn status(form: Form) -> i32 {
                     working: report.work.agents,
                     runs: report.work.runs.len(),
                     stays: report.work.stays,
+                    shells: report.work.shells,
                 }),
                 ..Status::default()
             }
@@ -318,6 +321,13 @@ fn described(status: &Status) -> String {
             "host-status-runs",
             count = report.runs + report.stays.len()
         ));
+        if !report.shells.is_empty() {
+            lines.push(tr!(
+                "host-status-shells",
+                count = report.shells.len(),
+                names = report.shells.join(", ")
+            ));
+        }
     }
     if let Some(agents) = status.agents {
         lines.push(tr!("host-status-agents", count = agents));
@@ -515,6 +525,13 @@ fn stop_found(found: Found, now: bool) -> i32 {
                     }
                     if !work.runs.is_empty() {
                         complain(&tr!("host-stop-runs", count = work.runs.len()));
+                    }
+                    if !work.shells.is_empty() {
+                        complain(&tr!(
+                            "host-stop-shells",
+                            count = work.shells.len(),
+                            names = work.shells.join(", ")
+                        ));
                     }
                     if work.has_others {
                         complain(&tr!("host-stop-others"));

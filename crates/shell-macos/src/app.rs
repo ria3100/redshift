@@ -33,9 +33,7 @@ use redshift_host::{serve, tr};
 use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
-use crate::quitting::{
-    Answer, Done, Greeting, Quitting, Reply, Use, choices, chosen, lines, outcome,
-};
+use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, Use, choices, chosen, question};
 use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
@@ -1316,19 +1314,21 @@ impl AppDelegate {
     /// Nothing else is asked until the user has answered. That is told once it is clear what follows.
     fn ask_whether_to_quit(&self, work: &Work) -> Reply {
         link::send(FromScreen::Hold);
-        let mut parts = lines(work, &Departure::Quit);
-        parts.push(outcome(work));
-        let message = parts.join("\n");
-        let answer = if !work.goes_on() {
+        let message = question(work, &Departure::Quit);
+        let answer = if !work.has_running() {
             if agrees_to_lose(false) {
                 Answer::Now
             } else {
                 Answer::Cancel
             }
-        } else if crate::cocoa::ends_login() {
-            // It would hold up macOS to wait for the work.
-            let title = tr!("dialog-quit-title-now");
-            if confirm(self.mtm(), &title, &message, &tr!("dialog-quit-now")) {
+        } else if !work.goes_on() || crate::cocoa::ends_login() {
+            // Programs in shells are not waited for, and it would hold up macOS to wait for the work.
+            let (title, button) = if work.goes_on() {
+                (tr!("dialog-quit-title-now"), tr!("dialog-quit-now"))
+            } else {
+                (tr!("dialog-quit-shells-title"), tr!("dialog-quit-button"))
+            };
+            if confirm(self.mtm(), &title, &message, &button) {
                 Answer::Now
             } else {
                 Answer::Cancel

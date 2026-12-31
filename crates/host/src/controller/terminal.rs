@@ -5,16 +5,22 @@
 //! The tabs of the terminal: the commands of a session and its shells, in the order that they were
 //! opened in.
 
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
 use redshift_core::id::new_id;
+use redshift_core::rewind::overlap;
 use redshift_core::text::visible;
 use redshift_os::group::Exit;
 use redshift_os::shell::own_shell;
 
 use super::operation::{Entry, stuck_words};
+use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, now, with};
 use crate::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
-use crate::message::ToScreen;
+use crate::message::{Question, ToScreen};
+use crate::operation::Stopping;
 use crate::shell::{self, Phase, Shell};
 use crate::shells;
 
@@ -37,6 +43,8 @@ pub(super) struct ShellTab {
     /// Seconds since 1970.
     since: i64,
     shell: Shell,
+    /// All of the folder that what runs there may change.
+    ground: PathBuf,
     /// The user knows that it cannot be stopped.
     is_known_stuck: bool,
 }
@@ -67,6 +75,38 @@ impl Shells {
             .any(|tab| tab.shell.state().phase != Phase::Over)
     }
 
+    /// The names of what runs in those of the session.
+    pub(super) fn programs(&self, session: &str) -> Vec<String> {
+        self.of(session).flat_map(ShellTab::programs).collect()
+    }
+
+    /// The names of what runs, together for each shell in which something does.
+    pub(super) fn at_work(&self) -> Vec<String> {
+        let programs = self.tabs.iter().map(ShellTab::programs);
+        let some = programs.filter(|programs| !programs.is_empty());
+        some.map(|programs| programs.join(", ")).collect()
+    }
+
+    fn at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a ShellTab> {
+        self.tabs.iter().filter(|tab| overlap(&tab.ground, ground))
+    }
+
+    /// Those in which something runs that may change `ground`.
+    pub(super) fn active_at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a ShellTab> {
+        self.at(ground).filter(|tab| !tab.shell.ran().is_empty())
+    }
+
+    /// Whether the user typed since `moment` in one from which `ground` can be changed.
+    pub(super) fn were_typed_in(&self, ground: &Path, moment: Instant) -> bool {
+        self.at(ground)
+            .any(|tab| tab.shell.line().was_typed_in(moment))
+    }
+
+    /// All, as the host ends.
+    pub(super) fn close_all(&self) -> Vec<Stopping> {
+        self.tabs.iter().map(ShellTab::close).collect()
+    }
+
     /// Ends those of a session that is gone.
     pub(super) fn forget(&mut self, session: &str) {
         for tab in self.tabs.extract_if(.., |tab| tab.session == session) {
@@ -80,6 +120,16 @@ impl ShellTab {
     fn let_go(self) {
         self.shell.close();
         shells::close(&self.id);
+    }
+
+    pub(super) fn programs(&self) -> Vec<String> {
+        let ran = self.shell.ran().into_iter();
+        ran.map(|name| visible(&name).into_owned()).collect()
+    }
+
+    pub(super) fn close(&self) -> Stopping {
+        self.shell.close();
+        Stopping::Shell(self.shell.clone())
     }
 
     /// Of the program in front, or else of the shell.
@@ -161,10 +211,14 @@ impl State {
                 }
             }
             Action::CloseTab { session, tab } => {
-                if self.shells.of(&session).any(|other| other.id == tab) {
-                    self.close_shell(&tab);
-                } else {
-                    self.ask_to_close_run(at, &session, tab);
+                let open = self.shells.tab(&tab);
+                let open = open.filter(|open| open.session == session);
+                // What it was at the last look may be old.
+                let runs = open.map(|open| !open.shell.programs().is_empty());
+                match runs {
+                    Some(true) => self.ask_user(at, About::CloseShell { shell: tab }),
+                    Some(false) => self.close_shell(&tab),
+                    None => self.ask_to_close_run(at, &session, tab),
                 }
             }
             // The others are done before they get here.
@@ -183,9 +237,10 @@ impl State {
         let command = self.workspace.session(session).and_then(|entry| {
             let folder = self.workspace.folder_of(entry)?;
             let project = self.workspace.project(&entry.project)?;
-            Some(shell::command(folder, &project.path, port))
+            let ground = self.workspace.ground_of(entry)?.to_path_buf();
+            Some((shell::command(folder, &project.path, port), ground))
         });
-        let Some(command) = command else {
+        let Some((command, ground)) = command else {
             return;
         };
         let id = new_id();
@@ -212,6 +267,7 @@ impl State {
             place,
             since: now(),
             shell,
+            ground,
             is_known_stuck: false,
         });
         self.show_tab(at, session, id.clone());
@@ -219,7 +275,7 @@ impl State {
     }
 
     /// Its tab goes once all that was started there has ended.
-    fn close_shell(&mut self, id: &str) {
+    pub(super) fn close_shell(&mut self, id: &str) {
         let Some(tab) = self.shells.tab(id) else {
             return;
         };
@@ -228,6 +284,22 @@ impl State {
         } else {
             self.drop_tab(id);
         }
+    }
+
+    /// `None` if nothing runs in it any more.
+    pub(super) fn question_of_shell(&self, id: &str) -> Option<Question> {
+        let programs = self.shells.tab(id)?.shell.programs();
+        let names: Vec<_> = programs.iter().map(|name| visible(name)).collect();
+        (!names.is_empty()).then(|| Question::Confirm {
+            title: tr!("terminal-close-title", names = names.join(", ")),
+            message: tr!("terminal-close-message", count = names.len()),
+            button: tr!("terminal-close-button"),
+        })
+    }
+
+    /// Those of the session, whatever runs there.
+    pub(super) fn close_shells(&self, session: &str) -> Vec<Stopping> {
+        self.shells.of(session).map(ShellTab::close).collect()
     }
 
     fn shell_changed(&mut self, id: &str) {
@@ -304,7 +376,12 @@ impl State {
             }
         }
         self.operations.remove(id);
-        for tab in self.shells.tabs.extract_if(.., |tab| tab.id == id) {
+        let gone: Vec<ShellTab> = (self.shells.tabs)
+            .extract_if(.., |tab| tab.id == id)
+            .collect();
+        for tab in gone {
+            // Nobody can tell later what was done there.
+            self.mark_operated(&tab.ground);
             tab.let_go();
         }
     }
@@ -389,9 +466,11 @@ mod tests {
 
     use redshift_core::operation::{Kind, Operation};
 
+    use super::super::question::answered;
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, perform};
     use super::*;
+    use crate::message::Answer;
     use crate::shell::tests::{show, type_line};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -543,6 +622,8 @@ mod tests {
         }
         assert_eq!(stage(&id), ShellStage::Goes);
         close(&id);
+        let (question, _) = asked().expect("sleep would be ended");
+        answered(AT, &question, Answer::Confirmed);
         reach(&id, &shell, Phase::Ends);
         assert_eq!(stage(&id), ShellStage::Stops);
         reach(&id, &shell, Phase::Over);
@@ -570,6 +651,116 @@ mod tests {
         changed(&id);
         assert_eq!(told(), 0);
         shell.state().phase = Phase::Waits;
+    }
+
+    /// Has "sleep" run in the place of the shell.
+    fn sleep(id: &str) -> Shell {
+        let shell = shell(id);
+        show(&shell, 80);
+        type_line(&shell, "exec sleep 60");
+        let start = Instant::now();
+        while shell.ran() != ["sleep"] {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        changed(id);
+        shell
+    }
+
+    /// What the screen is asked, if anything, and by which ID.
+    fn asked() -> Option<(String, String)> {
+        crate::controller::shown(AT, u64::MAX);
+        on(|state| {
+            let shown = take(state, AT).into_iter();
+            let mut asked = shown.filter_map(|what| match what {
+                ToScreen::Ask {
+                    id,
+                    question: Question::Confirm { title, message, .. },
+                } => Some((id, format!("{title} {message}"))),
+                _ => None,
+            });
+            asked.next()
+        })
+    }
+
+    #[test]
+    fn a_shell_is_closed_without_a_question_unless_something_runs_there() {
+        let _app = App::new();
+        let id = open();
+        let shell = sleep(&id);
+        close(&id);
+        let (question, text) = asked().expect("sleep would be ended");
+        assert!(text.contains("sleep"), "{text}");
+        answered(AT, &question, Answer::Cancelled);
+        assert_eq!(shell.state().phase, Phase::Runs);
+        close(&id);
+        let (question, _) = asked().unwrap();
+        answered(AT, &question, Answer::Confirmed);
+        reach(&id, &shell, Phase::Over);
+        assert_eq!(tabs(), NONE);
+
+        let id = open();
+        close(&id);
+        assert_eq!((asked(), tabs().len()), (None, 0), "it did not begin");
+    }
+
+    #[test]
+    fn what_runs_in_a_shell_is_named_before_it_is_ended() {
+        let _app = App::new();
+        let waits = open();
+        show(&shell(&waits), 80);
+        reach(&waits, &shell(&waits), Phase::Runs);
+        let nothing = on(|state| (state.work().needs_consent(), state.is_operated("a")));
+        assert_eq!(nothing, (false, false), "a shell that waits is not counted");
+        assert!(!on(|state| state.is_at_rest("a")), "but the user is there");
+
+        let shell = sleep(&open());
+        on(|state| {
+            let work = state.work();
+            assert_eq!(work.shells, ["sleep"]);
+            assert!(work.needs_consent() && !work.goes_on());
+            assert!(state.is_operated("a"));
+            assert_eq!(state.stops("a"), ["sleep"]);
+            let parts = state.about_stopping(["a"].into_iter());
+            assert!(parts.concat().contains("sleep"), "{parts:?}");
+        });
+        let stopped = on(|state| state.stop_around("a"));
+        assert_eq!(stopped.len(), 1, "the one that waits goes on");
+        assert!(stopped[0].wait());
+        assert_eq!(shell.state().phase, Phase::Over);
+    }
+
+    #[test]
+    fn archiving_ends_the_shells_and_asks_if_something_runs_there() {
+        let _app = App::new();
+        let id = open();
+        let shell = sleep(&id);
+        let archive = || {
+            let (session, on) = ("a".into(), true);
+            perform(AT, Action::SetArchived { session, on });
+        };
+        let is_archived = || on(|state| state.workspace.session("a").unwrap().archived);
+        archive();
+        assert!(!is_archived());
+        let (question, text) = asked().unwrap();
+        assert!(text.contains("sleep"), "{text}");
+        answered(AT, &question, Answer::Confirmed);
+        assert!(is_archived());
+        reach(&id, &shell, Phase::Over);
+    }
+
+    #[test]
+    fn a_push_waits_for_the_user_who_typed_in_a_shell_meanwhile() {
+        let _app = App::new();
+        let id = open();
+        let shell = shell(&id);
+        show(&shell, 80);
+        let began = Instant::now();
+        let typed = || on(|state| state.was_typed_around("a", began));
+        assert!(!typed());
+        type_line(&shell, "true");
+        assert!(typed());
+        assert!(!on(|state| state.was_typed_around("a", Instant::now())));
     }
 
     #[test]

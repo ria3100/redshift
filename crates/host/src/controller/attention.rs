@@ -14,7 +14,7 @@ use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::contract::SnoozeUntil;
-use crate::message::{Sight, ToScreen};
+use crate::message::{Question, Sight, ToScreen};
 use crate::snapshot::activity_of;
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
@@ -45,7 +45,11 @@ impl State {
                 if !on {
                     entry.bring_back();
                 } else if entry.can_be_archived(activity) {
-                    self.archive(&session);
+                    if self.shells.programs(&session).is_empty() {
+                        self.archive(&session);
+                    } else {
+                        self.ask_user(at, About::Archive { session });
+                    }
                 }
             }
             Action::SetArchiveExpanded { project, on } => {
@@ -87,6 +91,28 @@ impl State {
         self.leave(session, next.as_deref());
         self.open_selected();
         self.stop_operations(session);
+        self.close_shells(session);
+    }
+
+    /// The user agreed to what that ends.
+    pub(super) fn archive_if_possible(&mut self, session: &str) {
+        let activity = activity_of(&self.lives, session);
+        let entry = self.workspace.session(session);
+        if entry.is_some_and(|entry| entry.can_be_archived(activity)) {
+            self.archive(session);
+        }
+    }
+
+    /// `None` if nothing runs in the terminal, or the session cannot be archived now.
+    pub(super) fn question_of_archive(&self, session: &str) -> Option<Question> {
+        let activity = activity_of(&self.lives, session);
+        let entry = self.workspace.session(session)?;
+        let programs = self.shells.programs(session);
+        (entry.can_be_archived(activity) && !programs.is_empty()).then(|| Question::Confirm {
+            title: tr!("attention-archive-title", names = programs.join(", ")),
+            message: tr!("attention-archive-message", count = programs.len()),
+            button: tr!("attention-archive-button"),
+        })
     }
 
     /// Whether commands run in the session, which archiving it stops.

@@ -10,5 +10,6 @@ update-now = 今すぐ更新
 update-button = 更新
 update-stays-title = コマンドを止めて更新しますか？
 update-stays = 更新時に停止するコマンド: { $names }
+update-shells-title = ターミナルでプログラムが動いています。更新しますか？
 update-unsaved-title = 保存できていない変更があります。更新しますか？
 update-unsaved-message = 更新すると、保存できていない変更は失われます。

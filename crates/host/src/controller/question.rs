@@ -76,6 +76,14 @@ pub(super) enum About {
     CloseRun {
         run: String,
     },
+    /// A shell in which programs run.
+    CloseShell {
+        shell: String,
+    },
+    /// A session in whose shells programs run.
+    Archive {
+        session: String,
+    },
     DeleteBot {
         project: Option<String>,
         bot: String,
@@ -299,6 +307,8 @@ impl State {
                 })?
             }
             About::CloseRun { run } => self.question_of_run(run)?,
+            About::CloseShell { shell } => self.question_of_shell(shell)?,
+            About::Archive { session } => self.question_of_archive(session)?,
             About::DeleteBot { project, bot } => self.question_of_bot(project.as_deref(), bot)?,
         })
     }
@@ -388,6 +398,19 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
     if let About::CloseRun { run } = &about {
         if answer == Answer::Confirmed {
             with(|state| state.close_run(run));
+        }
+        return;
+    }
+    // The program may have ended by now.
+    if let About::CloseShell { shell } = &about {
+        if answer == Answer::Confirmed {
+            with(|state| state.close_shell(shell));
+        }
+        return;
+    }
+    if let About::Archive { session } = &about {
+        if answer == Answer::Confirmed {
+            with(|state| state.archive_if_possible(session));
         }
         return;
     }

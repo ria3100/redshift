@@ -21,6 +21,7 @@ use redshift_os::shell::login_shell;
 use redshift_os::wait::has_input;
 
 use crate::leftovers::{self, KeptGroup};
+use crate::shell::Shell;
 
 const POLL: Duration = Duration::from_millis(50);
 /// Between looks at the processes of a command that runs.
@@ -62,6 +63,22 @@ pub(crate) fn is_free(port: u16) -> bool {
             Ok(_) => true,
             Err(error) => error.kind() != std::io::ErrorKind::AddrInUse,
         })
+}
+
+/// Something that was told to stop.
+pub(crate) enum Stopping {
+    Run(Run),
+    Shell(Shell),
+}
+
+impl Stopping {
+    /// Waits for its end. Returns `false` if it cannot be stopped.
+    pub(crate) fn wait(&self) -> bool {
+        match self {
+            Self::Run(run) => run.wait(),
+            Self::Shell(shell) => shell.wait(),
+        }
+    }
 }
 
 pub(crate) struct Order {

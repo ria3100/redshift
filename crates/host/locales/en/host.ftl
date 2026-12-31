@@ -53,6 +53,7 @@ host-status-other = Another build of Redshift is running: { $program }
 host-status-screens = Connected screens: { $count }
 host-status-working = Agents at work: { $count }
 host-status-runs = Commands running: { $count }
+host-status-shells = Terminals with running programs: { $count } ({ $names })
 host-status-agents = Agents running, at work or not: { $count }
 host-status-shared = Allow connections from other machines: on
 host-status-not-shared = Allow connections from other machines: off
@@ -79,6 +80,11 @@ host-stop-runs =
     { $count ->
         [one] A command is running.
        *[other] { $count } commands are running.
+    } Nothing was stopped. To stop anyway, add --now.
+host-stop-shells =
+    { $count ->
+        [one] Programs are running in { $count } terminal ({ $names }).
+       *[other] Programs are running in { $count } terminals ({ $names }).
     } Nothing was stopped. To stop anyway, add --now.
 host-stop-others = Something else, such as a deletion, is not finished. Nothing was stopped. To stop anyway, add --now.
 host-stop-slow = Redshift is still ending its work.

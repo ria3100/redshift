@@ -20,7 +20,7 @@ use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
 use redshift_os::on_main;
 
 use crate::leftovers;
-use crate::operation::Run;
+use crate::operation::Stopping;
 use crate::work::{self, repository, spawn};
 
 /// For an agent to end after it was told to.
@@ -79,7 +79,7 @@ pub(crate) struct Job {
     /// The threads of the agents that were told to end.
     pub(crate) agents: Vec<JoinHandle<()>>,
     /// Those that were told to stop because they may change the files.
-    pub(crate) operations: Vec<Run>,
+    pub(crate) operations: Vec<Stopping>,
     /// Where the conversation is to be cut.
     pub(crate) trial: Option<Cut>,
     pub(crate) files: Option<Files>,
@@ -199,7 +199,7 @@ fn run(job: Job) -> Result<Outcome, Outcome> {
     if !has_ended(&job.agents, &session) {
         return Err(refused(tr!("rewind-not-stopped")));
     }
-    if !job.operations.iter().all(Run::wait) {
+    if !job.operations.iter().all(Stopping::wait) {
         return Err(refused(tr!("rewind-operation-not-stopped")));
     }
     let copy = match &job.trial {

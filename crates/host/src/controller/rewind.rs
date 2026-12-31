@@ -21,7 +21,7 @@ use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::agent::Running;
 use crate::contract::Action;
 use crate::leftovers;
-use crate::operation::Run;
+use crate::operation::Stopping;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
 
 /// What the user is about to do instead of sending a new message.
@@ -379,7 +379,12 @@ impl State {
         agents.into_iter().filter_map(Running::force_end).collect()
     }
 
-    fn job(&self, session: &str, agents: Vec<JoinHandle<()>>, operations: Vec<Run>) -> Option<Job> {
+    fn job(
+        &self,
+        session: &str,
+        agents: Vec<JoinHandle<()>>,
+        operations: Vec<Stopping>,
+    ) -> Option<Job> {
         let live = self.lives.get(session)?;
         let redo = live.redo.as_ref()?;
         let entry = self.workspace.session(session)?;

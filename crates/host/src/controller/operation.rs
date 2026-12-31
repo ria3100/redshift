@@ -6,7 +6,7 @@
 //! their output shows, and editing them.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use redshift_core::attention::Alert;
 use redshift_core::errand::Said;
@@ -19,6 +19,7 @@ use redshift_core::workspace::{Project, Session};
 
 use super::question::About;
 use super::screen::{Screen, ScreenId};
+use super::terminal::ShellTab;
 use super::{State, clearing, now, removal, with};
 use crate::contract::Action;
 use crate::contract::{
@@ -26,7 +27,7 @@ use crate::contract::{
     RunItem, RunState,
 };
 use crate::message::{Question, ToScreen};
-use crate::operation::{Order, Run, is_free};
+use crate::operation::{Order, Run, Stopping, is_free};
 use crate::snapshot::seconds;
 
 /// The last run of an operation in a session.
@@ -507,7 +508,7 @@ impl State {
     }
 
     /// What a turn of a watch commits in `ground` may be of an operation from now on.
-    fn mark_operated(&mut self, ground: &Path) {
+    pub(super) fn mark_operated(&mut self, ground: &Path) {
         let sessions: Vec<String> = self
             .sharing_ground(ground)
             .map(|session| session.id.clone())
@@ -522,31 +523,50 @@ impl State {
         }
     }
 
-    /// Whether an operation may change something where the session works.
+    /// Whether an operation or a program in a shell may change something where the session works.
     pub(super) fn is_operated(&self, session: &str) -> bool {
-        !self.operations_around(session).is_empty()
+        !self.operations_around(session).is_empty() || !self.shells_around(session).is_empty()
+    }
+
+    /// Whether the user worked there in a shell since `moment`.
+    pub(super) fn was_typed_around(&self, session: &str, moment: Instant) -> bool {
+        let ground = self.ground(session);
+        ground.is_some_and(|ground| self.shells.were_typed_in(ground, moment))
+    }
+
+    fn ground(&self, session: &str) -> Option<&Path> {
+        let session = self.workspace.session(session)?;
+        self.workspace.ground_of(session)
+    }
+
+    /// The shells in which something runs that may change something where the session works.
+    fn shells_around(&self, session: &str) -> Vec<&ShellTab> {
+        self.ground(session)
+            .map_or_else(Vec::new, |ground| self.shells.active_at(ground).collect())
     }
 
     /// The operations that may change something where the session works.
     fn operations_around(&self, session: &str) -> Vec<&Entry> {
-        self.workspace
-            .session(session)
-            .and_then(|session| self.workspace.ground_of(session))
-            .map_or_else(Vec::new, |ground| {
-                self.operations.active_at(ground).collect()
-            })
+        self.ground(session).map_or_else(Vec::new, |ground| {
+            self.operations.active_at(ground).collect()
+        })
     }
 
     /// Names of what starting over with the session's files stops.
     pub(super) fn stops(&self, session: &str) -> Vec<String> {
-        let around = self.operations_around(session).into_iter();
-        around
+        let operations = self.operations_around(session).into_iter();
+        let shells = self.shells_around(session).into_iter();
+        operations
             .map(|entry| visible(&entry.operation.name).into_owned())
+            .chain(shells.flat_map(ShellTab::programs))
             .collect()
     }
 
-    /// Tells the operations that may change something where the session works to stop.
-    pub(super) fn stop_around(&mut self, session: &str) -> Vec<Run> {
+    /// Tells the operations and shells that may change something where the session works to stop. A
+    /// shell that waits for a command goes on.
+    pub(super) fn stop_around(&mut self, session: &str) -> Vec<Stopping> {
+        let shells = self.shells_around(session).into_iter();
+        let shells: Vec<Stopping> = shells.map(ShellTab::close).collect();
         let around = self.operations_around(session).into_iter();
         let runs: Vec<Run> = around.map(|entry| entry.run.clone()).collect();
         for run in &runs {
@@ -557,17 +577,18 @@ impl State {
                 .again
                 .take_if(|_| entry.run.state().course.is_active());
         }
-        runs
+        let runs = runs.into_iter().map(Stopping::Run);
+        runs.chain(shells).collect()
     }
 
     /// Tells the session's operations to stop.
-    pub(super) fn stop_operations(&mut self, session: &str) -> Vec<Run> {
+    pub(super) fn stop_operations(&mut self, session: &str) -> Vec<Stopping> {
         let mut runs = Vec::new();
         for entry in &mut self.operations.runs {
             if entry.session == session && entry.run.is_active() {
                 entry.again = None;
                 entry.run.stop();
-                runs.push(entry.run.clone());
+                runs.push(Stopping::Run(entry.run.clone()));
             }
         }
         runs

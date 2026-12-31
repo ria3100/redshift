@@ -19,5 +19,6 @@ removal-worktrees-stay = { $count } 個の worktree は、コミットしてい�
 removal-worktrees-unknown = { $count } 個の worktree は、中を確認できなかったため残ります。
 removal-stops-agents = 作業中のエージェント { $count } 件を停止します。
 removal-stops-commands = 実行中のコマンド { $count } 件を停止します。
+removal-stops-programs = ターミナルで動いているプログラムを終了します: { $names }
 removal-would-lose = コミットしていない変更か、どのブランチにもないコミットがあります。
 removal-checks = worktree を確認中

@@ -33,6 +33,9 @@ dialog-quit-waiting =
 dialog-quit-runs = Running commands: { $names }
 dialog-quit-others = Something else, such as a deletion, is not finished.
 dialog-quit-stays = Commands that stop when you quit: { $names }
+dialog-quit-shells = Programs running in the terminal will be ended: { $names }
+dialog-quit-shells-title = Programs are running in the terminal. Quit?
+dialog-quit-shells-message = Anything you have not saved there may be lost.
 dialog-quit-booked =
     { $count ->
         [one] One session is waiting for its usage limit to reset. You are asked about it the next time Redshift opens.

@@ -47,7 +47,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -181,6 +181,8 @@ pub(crate) struct Live {
     pub(crate) publish: Publish,
     /// The turn that runs was begun by the watch.
     watch_turn: Option<Turn>,
+    /// When that began.
+    watch_began: Option<Instant>,
     /// What such a turn left is being looked at.
     judges: bool,
     /// Counts what changes the session, to tell whether something read is still so.
@@ -596,9 +598,13 @@ pub fn shut_down() {
     })
     .unwrap_or_default();
     runs.iter().for_each(Run::stop);
+    let shells = with(|state| state.shells.close_all()).unwrap_or_default();
     // Those that do not end stay on record for the next launch.
     for run in &runs {
         run.wait();
+    }
+    for shell in &shells {
+        shell.wait();
     }
     leftovers::close();
     crate::rewind::settle();
@@ -636,9 +642,10 @@ pub fn shut_down() {
     crate::profile::discard_temporary();
 }
 
-/// Whether anything goes on that the user need not decide about.
-pub fn works_alone() -> bool {
-    with(|state| state.works_alone()).unwrap_or_default()
+/// Whether the host is to go on although no screen is there: an agent works, or a program runs in a
+/// shell, where the user may have something that is not saved.
+pub fn goes_on_alone() -> bool {
+    with(|state| state.works_alone() || !state.shells.at_work().is_empty()).unwrap_or_default()
 }
 
 /// What would be stopped with the host, for `screens` that are open.

@@ -46,6 +46,8 @@ struct Shared {
     /// `None` once the carrier is gone.
     orders: Mutex<Option<Vec<Order>>>,
     wake: PipeWriter,
+    /// When a user last typed there.
+    typed: Mutex<Option<Instant>>,
     /// There is something in the pipe, or the carrier is about to look.
     is_woken: AtomicBool,
 }
@@ -67,6 +69,7 @@ impl Line {
         let shared = Arc::new(Shared {
             orders: Mutex::new(Some(Vec::new())),
             wake,
+            typed: Mutex::new(None),
             is_woken: AtomicBool::new(false),
         });
         let carrier = Carrier {
@@ -82,8 +85,18 @@ impl Line {
         Ok((Self(shared), carrier))
     }
 
+    /// Whether a user typed there since `moment`.
+    pub(crate) fn was_typed_in(&self, moment: Instant) -> bool {
+        let typed = self.0.typed.lock().unwrap_or_else(PoisonError::into_inner);
+        typed.is_some_and(|typed| typed >= moment)
+    }
+
     /// What the user of the screen does there. If it watches, it can be told [`News::Input`] about it.
     pub(crate) fn enter(&self, screen: ScreenId, input: Input) {
+        if !matches!(input, Input::Mouse(_) | Input::Focus(_)) {
+            let mut typed = self.0.typed.lock().unwrap_or_else(PoisonError::into_inner);
+            *typed = Some(Instant::now());
+        }
         self.order(Order::Enter(screen, input));
     }
 

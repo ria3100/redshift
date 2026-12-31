@@ -495,6 +495,9 @@ pub struct Work {
     pub runs: Vec<String>,
     /// The names of those that do not.
     pub stays: Vec<String>,
+    /// The names of the programs in each shell in which some run. They may never end, but can have
+    /// what the user did not save.
+    pub shells: Vec<String>,
     /// Something else goes on, such as a deletion.
     pub has_others: bool,
     /// Sessions that go on by themselves once a usage limit is reset. After a restart the user is
@@ -511,10 +514,16 @@ impl Work {
         self.agents > 0 || !self.runs.is_empty() || self.has_others
     }
 
+    /// Whether something runs that would be cut off, also if it may never end.
+    #[must_use]
+    pub fn has_running(&self) -> bool {
+        self.goes_on() || !self.shells.is_empty()
+    }
+
     /// Whether the user is to agree before it is cut off.
     #[must_use]
     pub fn needs_consent(&self) -> bool {
-        self.goes_on() || self.is_unsaved
+        self.has_running() || self.is_unsaved
     }
 }
 

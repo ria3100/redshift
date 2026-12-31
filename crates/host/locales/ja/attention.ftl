@@ -5,6 +5,13 @@
 attention-title = 対応待ち
 attention-archive = セッションを片付ける
 attention-archive-stops = 片付けてコマンドを停止
+attention-archive-title = ターミナルで「{ $names }」が動いています。セッションを片付けますか？
+attention-archive-message =
+    { $count ->
+        [1] 片付けると、このプログラムは終了します。
+       *[other] 片付けると、これらのプログラムは終了します。
+    }
+attention-archive-button = 片付ける
 attention-unarchive = 片付け済みから戻す
 attention-archived = 片付け済み
 attention-archived-note = 片付け済み。メッセージを送ると元に戻ります

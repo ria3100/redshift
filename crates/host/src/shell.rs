@@ -208,6 +208,25 @@ impl Shell {
         self.0.line.wake();
     }
 
+    /// Waits until it has ended after [`Self::close`]. Returns `false` if something cannot be ended.
+    pub(crate) fn wait(&self) -> bool {
+        let goes_on = |state: &mut State| !matches!(state.phase, Phase::Over | Phase::Stuck);
+        let state = (self.0.ended)
+            .wait_while(self.state(), goes_on)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.phase == Phase::Over
+    }
+
+    /// As [`Self::programs`], but as it was at the last look.
+    pub(crate) fn ran(&self) -> Vec<String> {
+        let state = self.state();
+        if state.phase == Phase::Runs {
+            state.ran.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The names of the programs that run in it, the one in front first. Empty while it waits for a
     /// command.
     pub(crate) fn programs(&self) -> Vec<String> {

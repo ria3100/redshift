@@ -22,6 +22,7 @@ use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with, worktree_of};
 use crate::message::{Choice, Question, ToScreen};
+use crate::operation::Stopping;
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, Loss, inspect, loses_nothing};
 
@@ -173,6 +174,7 @@ impl State {
                 && live.unheard.is_empty()
         }) && !self.drafts.has_any(id)
             && !self.operations.of(id).any(|entry| entry.run.is_active())
+            && !self.shells.are_open(id)
             && !self.is_removing(id)
     }
 
@@ -237,10 +239,11 @@ impl State {
         &self,
         sessions: impl Iterator<Item = &'a str>,
     ) -> Vec<String> {
-        let (mut agents, mut commands) = (0, 0);
+        let (mut agents, mut commands, mut programs) = (0, 0, Vec::new());
         for session in sessions {
             agents += usize::from(activity_of(&self.lives, session) != Activity::Idle);
             commands += self.active_runs(session).len();
+            programs.extend(self.shells.programs(session));
         }
         let mut parts = Vec::new();
         if agents > 0 {
@@ -248,6 +251,9 @@ impl State {
         }
         if commands > 0 {
             parts.push(tr!("removal-stops-commands", count = commands));
+        }
+        if !programs.is_empty() {
+            parts.push(tr!("removal-stops-programs", names = programs.join(", ")));
         }
         parts
     }
@@ -367,6 +373,7 @@ fn begin(at: ScreenId, subject: Subject, then: Vec<Tidied>) {
         for (session, _) in &going {
             agents.push((session.clone(), state.halt(session)));
             runs.extend(state.stop_operations(session));
+            runs.extend(state.close_shells(session));
         }
         let goes = match &subject {
             Subject::Session { .. } => None,
@@ -393,7 +400,7 @@ fn begin(at: ScreenId, subject: Subject, then: Vec<Tidied>) {
         let has_ended = agents
             .iter()
             .all(|(session, agents)| crate::rewind::has_ended(agents, session))
-            && runs.iter().all(crate::operation::Run::wait);
+            && runs.iter().all(Stopping::wait);
         let rest = if has_ended {
             to_clean_up(going, goes.as_deref())
         } else {

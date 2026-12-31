@@ -10,5 +10,6 @@ update-now = Update Now
 update-button = Update
 update-stays-title = Update and stop these commands?
 update-stays = Commands that stop when you update: { $names }
+update-shells-title = Programs are running in the terminal. Update?
 update-unsaved-title = Some changes can’t be saved. Update anyway?
 update-unsaved-message = If you update, the changes that can’t be saved are lost.
