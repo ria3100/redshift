@@ -103,6 +103,7 @@ use crate::agent::{Heard, Prompt, Running, Site, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
+use crate::context;
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
 use crate::operation::Run;
@@ -200,7 +201,7 @@ pub(crate) struct Live {
     /// What is different in the worktree that was made again.
     pub(crate) note: Option<String>,
     /// The model that the agent says it works with.
-    using: Option<String>,
+    pub(crate) using: Option<String>,
     /// What bots do for the agent.
     pub(crate) errands: Errands,
 }
@@ -796,6 +797,7 @@ impl State {
             Action::SetModel { session, model } => {
                 if let Some(live) = self.lives.get_mut(&session) {
                     live.using = None;
+                    live.exchange.context = None;
                 }
                 if let Some(session) = self.workspace.session_mut(&session) {
                     let offers = self.agents.offers_of(&session.agent);
@@ -2759,7 +2761,7 @@ impl State {
                     self.settle_request(session);
                 }
             }
-            // Taken already, or not shown.
+            // Taken already.
             Event::Context(_)
             | Event::Compacted
             | Event::Text(_)
@@ -3091,6 +3093,10 @@ impl State {
             }
             session.archive_stops = self.archive_stops(&session.id);
             session.usage = self.usage_item(&session.id);
+            let live = self.lives.get(&session.id);
+            session.context = live
+                .and_then(|live| live.exchange.context)
+                .and_then(context::item);
             session.limit = self.limit_item(&session.id);
             if let Some(entry) = self.workspace.session(&session.id) {
                 chat.queue_state = snapshot::queue_state(entry.queue_state(now()));

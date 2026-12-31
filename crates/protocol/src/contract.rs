@@ -375,6 +375,8 @@ redshift_shape::contract! {
         can_choose_delegation: bool,
         /// `None` is the agent's default.
         model: Option<String>,
+        /// What the chosen one is called; for the default one also which it is, once that is known.
+        model_name: String,
         models: Vec<ModelItem>,
         /// How much the agent thinks; `None` is its default.
         effort: Option<String>,
@@ -405,9 +407,23 @@ redshift_shape::contract! {
         stops: Vec<String>,
         /// `None` if that is not known.
         usage: Option<UsageItem>,
+        /// `None` as long as there is room, and if that is not known.
+        context: Option<ContextItem>,
         limit: Option<LimitItem>,
         /// The agent has no record of the conversation, so only a new one can go on.
         is_lost: bool,
+    }
+
+    /// How full the agent's memory of the conversation is.
+    struct ContextItem {
+        /// 1 is all of it.
+        part: f64,
+        /// In tokens, as the next two.
+        used: u64,
+        limit: u64,
+        /// The agent summarizes the conversation by itself from here on, if it tells that.
+        compacts_at: Option<u64>,
+        meaning: StateMeaning,
     }
 
     /// How much of the agent's allowance is used.
@@ -1304,6 +1320,8 @@ redshift_shape::contract! {
         User { id: u32, text: String, mentions: Vec<BotMention>, attachments: Vec<AttachmentItem>, can_redo: bool },
         /// The user started over here.
         Redone { id: u32, can_undo: bool },
+        /// The agent put a summary in the place of what was before.
+        Compacted { id: u32 },
         /// What the app itself asked of the agent.
         App { id: u32, text: String, reason: AppReason },
         Assistant { id: u32, text: String, streaming: bool },
@@ -1723,6 +1741,7 @@ impl ChatRow {
         match self {
             Self::User { id, .. }
             | Self::Redone { id, .. }
+            | Self::Compacted { id }
             | Self::App { id, .. }
             | Self::Assistant { id, .. }
             | Self::Work { id, .. }

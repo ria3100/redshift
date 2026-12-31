@@ -47,12 +47,8 @@ fn item(
     offers: Option<&Offers>,
     now: i64,
 ) -> Option<UsageItem> {
-    let known = offers.map_or(&[][..], |offers| &offers.models);
     // Allowances go by the names of models.
-    let name = model.map(|id| {
-        let model = known.iter().find(|model| model.id == id);
-        model.map_or(id, |model| &model.name)
-    });
+    let name = model.map(|id| offers.map_or(id, |offers| offers.name_of(id)));
     let pool = reading.usage.of(name)?;
     let mut windows: Vec<_> = pool.windows.iter().collect();
     windows.sort_by_key(|window| window.span);
@@ -154,8 +150,15 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use redshift_agent::Model;
+    use redshift_agent::{Context, Event, Model};
+    use redshift_core::timeline::{Item, Notice};
     use redshift_core::usage::{Pool, Window};
+    use redshift_protocol::contract::Action;
+
+    use super::super::ScreenId;
+    use super::super::testing::with_sessions;
+
+    const AT: ScreenId = ScreenId::WINDOW;
 
     #[test]
     fn what_was_reset_since_is_not_shown_as_used() {
@@ -213,5 +216,67 @@ mod tests {
             let item = item(&Reading { usage, at: 10 }, None, None, 50).unwrap();
             assert_eq!((item.is_high, item.windows[0].is_high), (is_high, is_high));
         }
+    }
+
+    #[test]
+    fn a_conversation_that_fills_up_says_so_until_it_is_summarized() {
+        let (mut state, folder) = with_sessions();
+        let shown = |state: &State| {
+            let session = state.chat(state.screens.get(AT).unwrap()).session.unwrap();
+            session.context.map(|context| context.used)
+        };
+        let full = |used| {
+            Event::Context(Context {
+                used,
+                limit: 1000,
+                compacts_at: None,
+            })
+        };
+        let choose = || Action::SetModel {
+            session: "a".into(),
+            model: Some("opus".into()),
+        };
+        state.happened("a", full(700));
+        assert_eq!(shown(&state), None, "there is room");
+        state.happened("a", full(850));
+        assert_eq!(shown(&state), Some(850));
+        state.happened("a", Event::Compacted);
+        assert_eq!(shown(&state), None);
+        let summarized = Item::Notice(Notice::Compacted);
+        state.save_items("a");
+        let saved = state.store.load_items("a").unwrap().unwrap();
+        assert_eq!(saved.last(), Some(&summarized), "it is saved");
+        state.happened("a", full(850));
+        state.set_up(choose());
+        assert_eq!(shown(&state), None, "another model has other limits");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_default_model_says_which_it_is() {
+        let (mut state, folder) = with_sessions();
+        let shown = |state: &State| {
+            let session = state.chat(state.screens.get(AT).unwrap()).session.unwrap();
+            session.model_name
+        };
+        let set = |model: Option<&str>| Action::SetModel {
+            session: "a".into(),
+            model: model.map(str::to_owned),
+        };
+        state.set_up(set(None));
+        assert_eq!(shown(&state), "Default");
+        state.happened("a", Event::Using("claude-haiku-5-5".into()));
+        assert_eq!(shown(&state), "Default (claude-haiku-5-5)", "not known");
+        let agent = state.workspace.session("a").unwrap().agent.clone();
+        state.agents.offers.entry(agent).or_default().names = vec![Model {
+            id: "claude-haiku-5-5".into(),
+            name: "Haiku 5.5".into(),
+        }];
+        assert_eq!(shown(&state), "Default (Haiku 5.5)");
+        state.set_up(set(Some("opus")));
+        assert_eq!(shown(&state), "Opus");
+        state.set_up(set(Some("gone")));
+        assert_eq!(shown(&state), "gone");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

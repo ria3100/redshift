@@ -4,6 +4,7 @@
 
 model-title = モデル
 model-default = デフォルト
+model-default-named = デフォルト（{ $model }）
 effort-title = 考える深さ
 effort-default = 深さはデフォルト
 effort-minimal = 最小

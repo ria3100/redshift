@@ -517,6 +517,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var delegation: DelegationChoice?
     public var canChooseDelegation: Bool
     public var model: String?
+    public var modelName: String
     public var models: [ModelItem]
     public var effort: String?
     public var efforts: [EffortItem]
@@ -533,10 +534,11 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var cannotRun: String?
     public var stops: [String]
     public var usage: UsageItem?
+    public var context: ContextItem?
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, latestMain: String?, startsAt: String?, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, modelName: String, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, watchedPull: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: WorktreeNote?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, context: ContextItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
@@ -559,6 +561,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.delegation = delegation
         self.canChooseDelegation = canChooseDelegation
         self.model = model
+        self.modelName = modelName
         self.models = models
         self.effort = effort
         self.efforts = efforts
@@ -575,8 +578,25 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.cannotRun = cannotRun
         self.stops = stops
         self.usage = usage
+        self.context = context
         self.limit = limit
         self.isLost = isLost
+    }
+}
+
+nonisolated public struct ContextItem: Codable, Hashable, Sendable {
+    public var part: Double
+    public var used: UInt64
+    public var limit: UInt64
+    public var compactsAt: UInt64?
+    public var meaning: StateMeaning
+
+    public init(part: Double, used: UInt64, limit: UInt64, compactsAt: UInt64?, meaning: StateMeaning) {
+        self.part = part
+        self.used = used
+        self.limit = limit
+        self.compactsAt = compactsAt
+        self.meaning = meaning
     }
 }
 
@@ -3175,6 +3195,7 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case user(id: UInt32, text: String, mentions: [BotMention], attachments: [AttachmentItem], canRedo: Bool)
     case redone(id: UInt32, canUndo: Bool)
+    case compacted(id: UInt32)
     case app(id: UInt32, text: String, reason: AppReason)
     case assistant(id: UInt32, text: String, streaming: Bool)
     case work(id: UInt32, summary: String, isOpen: Bool, entries: [WorkEntry])
@@ -3199,6 +3220,8 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions), attachments: try container.decode([AttachmentItem].self, forKey: .attachments), canRedo: try container.decode(Bool.self, forKey: .canRedo))
         case "redone":
             self = .redone(id: try container.decode(UInt32.self, forKey: .id), canUndo: try container.decode(Bool.self, forKey: .canUndo))
+        case "compacted":
+            self = .compacted(id: try container.decode(UInt32.self, forKey: .id))
         case "app":
             self = .app(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), reason: try container.decode(AppReason.self, forKey: .reason))
         case "assistant":
@@ -3242,6 +3265,9 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode("redone", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(canUndo, forKey: .canUndo)
+        case let .compacted(id):
+            try container.encode("compacted", forKey: .type)
+            try container.encode(id, forKey: .id)
         case let .app(id, text, reason):
             try container.encode("app", forKey: .type)
             try container.encode(id, forKey: .id)

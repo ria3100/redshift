@@ -129,8 +129,8 @@ extension UsageSpan {
     }
 }
 
-/// Rounded down, so that only a used-up allowance reads 100%.
-private func percent(_ part: Double) -> String {
+/// Rounded down, so that only what is used up reads 100%.
+func percent(_ part: Double) -> String {
     part.formatted(.percent.precision(.fractionLength(0)).rounded(rule: .down))
 }
 

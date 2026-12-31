@@ -508,6 +508,7 @@ impl State {
         live.unheard.clear();
         (live.began, live.ended, live.before) = (None, None, None);
         live.spent = Tally::default();
+        live.exchange.context = None;
         self.screens.cut(session, record.at);
         entry.queue.hold();
         if let Some(watch) = &mut entry.watch {

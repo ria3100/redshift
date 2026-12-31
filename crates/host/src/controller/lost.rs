@@ -127,6 +127,7 @@ impl State {
                 text: past.text,
                 turns: past.turns,
             }));
+            live.exchange.context = None;
         }
     }
 }

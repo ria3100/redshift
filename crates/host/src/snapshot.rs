@@ -741,6 +741,7 @@ fn header(
             .map(|_| delegation(session.delegation)),
         can_choose_delegation: live.is_none_or(Live::can_choose_delegation),
         model: session.model.clone(),
+        model_name: model_name(session, agents, live),
         models: models(agent, offers),
         effort: session.effort.clone(),
         efforts: offers.map_or_else(Vec::new, |offers| {
@@ -766,9 +767,21 @@ fn header(
         cannot_run: None,
         stops: Vec::new(),
         usage: None,
+        context: None,
         limit: None,
         is_lost: session.is_lost(),
     })
+}
+
+/// The model as the user chose it, or the default with the one that it turned out to be.
+fn model_name(session: &Session, agents: &Agents, live: Option<&Live>) -> String {
+    let offers = agents.offers_of(&session.agent);
+    let using = live.and_then(|live| live.using.as_deref());
+    match (&session.model, using) {
+        (Some(id), _) => offers.name_of(id).to_owned(),
+        (None, Some(id)) => tr!("model-default-named", model = offers.name_of(id)),
+        (None, None) => tr!("model-default"),
+    }
 }
 
 /// What the user is asked in the session, in a line.
@@ -1222,6 +1235,7 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
                 NotAsked::OtherBranch => tr!("publish-not-asked-branch"),
             },
         },
+        Notice::Compacted => ChatRow::Compacted { id },
     }
 }
 

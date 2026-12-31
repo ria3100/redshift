@@ -212,6 +212,7 @@ extension ChatRow {
         switch self {
         case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id, _, _),
              let .failed(id, _, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .notAsked(id, _), let .turnEnd(id, _, _, _, _): id
+        case let .compacted(id): id
         }
     }
 }
@@ -832,6 +833,8 @@ struct RowView: View, Equatable {
             RequestRow(title: reason.title, symbol: reason.symbol, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
         case let .notAsked(_, text):
             note(text, symbol: "xmark.circle")
+        case .compacted:
+            note(L10n.contextCompacted, symbol: "arrow.down.right.and.arrow.up.left")
         case .unreadable:
             note(L10n.chatUnreadable, symbol: "questionmark.circle")
         case let .assistant(_, text, _):
@@ -1636,15 +1639,20 @@ private struct Composer: View {
             HStack(spacing: Spacing.large) {
                 workControls(named: true)
                 Spacer(minLength: 0)
+                contextLabel
                 agentControls
             }
             HStack(spacing: Spacing.large) {
                 workControls(named: false)
                 Spacer(minLength: 0)
+                contextLabel
                 agentControls
             }
             VStack(alignment: .leading, spacing: Spacing.small) {
-                HStack(spacing: Spacing.large) { workControls(named: true) }
+                HStack(spacing: Spacing.large) {
+                    workControls(named: true)
+                    contextLabel
+                }
                 HStack(spacing: Spacing.large) { agentControls }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1668,6 +1676,11 @@ private struct Composer: View {
         }
         if !session.modes.isEmpty { modeMenu(named: named) }
         if let delegation = session.delegation { delegationMenu(delegation, named: named) }
+    }
+
+    @ViewBuilder
+    private var contextLabel: some View {
+        if let context = session.context { ContextLabel(context: context, agent: session.agent) }
     }
 
     @ViewBuilder
@@ -1797,12 +1810,6 @@ private struct Composer: View {
         .accessibilityValue(needsSetup ? L10n.agentStateNamed(agent: session.agent, state: current?.stateText ?? "") : session.agent)
     }
 
-    /// One that the agent does not offer any more is named as it was chosen.
-    private var modelName: String {
-        guard let id = session.model else { return L10n.modelDefault }
-        return session.models.first { $0.id == id }?.name ?? id
-    }
-
     private var modelMenu: some View {
         Menu {
             Picker(L10n.modelTitle, selection: Binding(get: { session.model }, set: { rust.send(.setModel(session: session.id, model: $0)) })) {
@@ -1811,7 +1818,7 @@ private struct Composer: View {
             }
             .pickerStyle(.inline)
         } label: {
-            Text(modelName)
+            Text(session.modelName)
         }
         .menuStyle(.bare())
         .fixedSize()

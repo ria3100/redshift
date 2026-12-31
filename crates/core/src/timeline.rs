@@ -92,6 +92,8 @@ pub enum Notice {
     NotRemembered { note: String, reason: String },
     /// The user started over from here.
     Redone,
+    /// The agent put a summary in the place of what it heard and said before.
+    Compacted,
     /// What a button asked for waited in the queue, and was not said to the agent in the end.
     NotAsked { why: NotAsked },
 }

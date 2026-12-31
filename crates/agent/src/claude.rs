@@ -580,7 +580,8 @@ impl Claude {
     }
 
     fn uses(&mut self, model: &Value, output: &mut Output) {
-        if let Some(model) = model.as_str()
+        // The mark is not of the model but of how much it takes, which is told in tokens.
+        if let Some(model) = model.as_str().map(|id| id.trim_end_matches("[1m]"))
             && self.using.as_deref() != Some(model)
         {
             self.using = Some(model.to_owned());
@@ -978,9 +979,9 @@ impl Connection for Claude {
     }
 }
 
-/// How much each of [`MODELS`] can think, and the model that is used if none is chosen. The entry
-/// `default` in the list is not that one: the user's own settings may name another. The rest of the
-/// answers is about the user and goes no further.
+/// How much each of [`MODELS`] can think, and the model that is used if none is chosen, with the
+/// names of the versions. The entry `default` in the list is not that one: the user's own settings
+/// may name another. The rest of the answers is about the user and goes no further.
 fn efforts(said: &str) -> Option<Offers> {
     let answers: Vec<Value> = said
         .lines()
@@ -1003,7 +1004,18 @@ fn efforts(said: &str) -> Option<Offers> {
         };
         levels.map(effort).collect()
     };
-    let mut offers = Offers::default();
+    // The entry `default` is one of the others, by another name.
+    let versions = listed.iter().filter(|model| model["value"] != "default");
+    let versions = versions.filter_map(|model| {
+        Some(Model {
+            id: model["resolvedModel"].as_str()?.to_owned(),
+            name: model["displayName"].as_str()?.to_owned(),
+        })
+    });
+    let mut offers = Offers {
+        names: versions.collect(),
+        ..Offers::default()
+    };
     for (id, _) in MODELS {
         if let Some(model) = listed.iter().find(|model| model["value"] == id) {
             offers.set_efforts(Some(id), of(model));
@@ -1213,7 +1225,9 @@ mod tests {
     fn efforts_are_told_for_each_model() {
         let all = ["low", "medium", "high", "xhigh", "max"];
         let model = |value: &str, resolved: &str, levels: &[&str]| {
-            let mut model = json!({ "value": value, "resolvedModel": resolved });
+            let name = format!("Name of {value}");
+            let mut model =
+                json!({ "value": value, "resolvedModel": resolved, "displayName": name });
             if !levels.is_empty() {
                 model["supportedEffortLevels"] = json!(levels);
             }
@@ -1251,6 +1265,8 @@ mod tests {
         let offers = using("claude-opus-5-6");
         assert_eq!(ids(&offers, Some("opus")), all);
         assert_eq!(ids(&offers, None), all);
+        assert_eq!(offers.name_of("claude-opus-5-6"), "Name of opus");
+        assert_eq!(offers.name_of("claude-haiku-4-5"), "Name of haiku");
         assert!(offers.lacks_effort(Some("haiku"), "low"), "it has none");
         assert!(!offers.lacks_effort(Some("sonnet"), "low"), "not told");
         let offers = using("claude-opus-4-6");
@@ -2342,5 +2358,7 @@ mod tests {
         let other = hear(&mut claude, &[fallback("session")]);
         assert_eq!(other, [using("claude-opus-4-8")]);
         assert_eq!(hear(&mut claude, &[init]), [using("claude-opus-5-6")]);
+        let long = json!({ "type": "system", "subtype": "init", "model": "claude-opus-5-6[1m]" });
+        assert_eq!(hear(&mut claude, &[long]), [], "the same model");
     }
 }

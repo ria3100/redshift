@@ -42,9 +42,20 @@ pub struct Offers {
     pub models: Vec<Model>,
     /// How much a model can think, by its ID; `None` is the agent's default model.
     pub efforts: Vec<(Option<String>, Vec<Effort>)>,
+    /// What models are called by the IDs that the agent tells of them, if those are others than the
+    /// ones to choose by.
+    #[serde(default)]
+    pub names: Vec<Model>,
 }
 
 impl Offers {
+    /// What the model `id` is called. One that is not known is called by its ID.
+    pub fn name_of<'a>(&'a self, id: &'a str) -> &'a str {
+        let mut all = self.models.iter().chain(&self.names);
+        all.find(|model| model.id == id)
+            .map_or(id, |model| &model.name)
+    }
+
     pub fn efforts_of(&self, model: Option<&str>) -> &[Effort] {
         let mut all = self.efforts.iter();
         all.find(|(id, _)| id.as_deref() == model)
@@ -142,19 +153,23 @@ mod tests {
         };
         let mut offers = Offers {
             models: vec![model("a"), model("gone")],
-            efforts: Vec::new(),
+            ..Offers::default()
         };
         offers.set_efforts(None, efforts(&[("low", "Low")]));
         offers.set_efforts(Some("a"), efforts(&[("low", "Low"), ("xhigh", "Extra")]));
         offers.set_efforts(Some("b"), efforts(&[("low", "Low")]));
         let mut new = Offers {
             models: vec![model("a"), model("b")],
-            efforts: Vec::new(),
+            names: vec![model("a-1")],
+            ..Offers::default()
         };
         new.set_efforts(Some("a"), efforts(&[("low", "Low"), ("xhigh", "XHigh")]));
         new.set_efforts(Some("b"), efforts(&[("high", "High")]));
         offers.renew(new.clone());
         assert_eq!(offers.models, new.models);
+        assert_eq!(offers.name_of("a"), "A");
+        assert_eq!(offers.name_of("a-1"), "A-1");
+        assert_eq!(offers.name_of("gone"), "gone", "not known any more");
         assert_eq!(offers.efforts_of(None), efforts(&[("low", "Low")]));
         assert_eq!(offers.efforts_of(Some("a"))[1].name, "Extra");
         assert_eq!(offers.efforts_of(Some("b")), efforts(&[("high", "High")]));

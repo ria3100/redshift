@@ -38,6 +38,7 @@ mod bots;
 mod changes;
 mod check;
 mod checks;
+mod context;
 mod controller;
 mod display;
 mod exchange;

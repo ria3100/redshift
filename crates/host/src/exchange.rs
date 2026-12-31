@@ -7,11 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use redshift_agent::{Answer, Approval, Event, Inquiry, Onward, Reply};
+use redshift_agent::{Answer, Approval, Context, Event, Inquiry, Onward, Reply};
 use redshift_core::attention::Alert;
 use redshift_core::detail::Detail;
 use redshift_core::text::visible;
-use redshift_core::timeline::{Item, Timeline, Tool, ToolStatus};
+use redshift_core::timeline::{Item, Notice, Timeline, Tool, ToolStatus};
 
 use crate::agent::Running;
 
@@ -21,6 +21,8 @@ pub(crate) struct Exchange {
     pub(crate) approvals: Vec<Approval>,
     pub(crate) inquiries: Vec<Inquiry>,
     pub(crate) agent: Option<Running>,
+    /// How full the agent's memory of it is, as last told.
+    pub(crate) context: Option<Context>,
     pub(crate) is_save_due: bool,
 }
 
@@ -114,6 +116,11 @@ impl Exchange {
         match event {
             Event::Text(text) => self.timeline.text(&text),
             Event::TextEnd => self.timeline.end_text(),
+            Event::Context(context) => self.context = Some(context),
+            Event::Compacted => {
+                self.context = None;
+                self.timeline.push(Item::Notice(Notice::Compacted));
+            }
             Event::ToolStarted {
                 id,
                 name,

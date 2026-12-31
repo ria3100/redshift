@@ -216,7 +216,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   is composing. Empty while the agent works, its button stops; with text, it sends. Below: branch, approval mode, whether to use Workers, who
   works, model, and how much it thinks if the agent has told the choices. Until the first message, a menu in place of the branch chooses a new worktree or the project's folder,
   and who works is a menu of the agents. One that needs setup is off in it, with the reason under its name; the last item opens the settings.
-  If the chosen agent needs setup, its name has the orange warning triangle. A model the agent no longer lists shows its ID.
+  If the chosen agent needs setup, its name has the orange warning triangle. A model the agent no longer lists shows its ID. The default one
+  has the name of what it turned out to be in parentheses, once the agent told it.
 - **What sending does to approvals** stands in one line over the composer, also when it has text: that it denies them (the
   button is then "Deny and Send"), that it answers the question, or that something came while the user wrote and stays,
   with "Deny and Send" in the line. Without text, the line counts the approvals out of view, with "Show". The meaning never changes with time.
@@ -230,6 +231,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   Here" and "Continue". The Session menu has "Stop Worker" and "Continue with Workers".
 - When the row below does not fit, the names of the place, the approval mode and the choice about Workers go (VoiceOver still reads them) and a branch is cut in
   its middle; if that is not enough, agent, model and thinking get a line of their own.
+- **Room in the conversation** (`ContextLabel` in `Context.swift`): "Conversation 85% full", before the agent (in a narrow chat in the line above), only from 80% on, and
+  in the red of what failed from 90% on. The tooltip and VoiceOver have the tokens, and where the agent summarizes by itself if it
+  tells that. A summary leaves a line in the conversation, "The conversation was summarized".
 - **Usage** (`UsageButton` in `Usage.swift`) is a small ring and the highest percentage, last in the row; orange from 90%. Its
   tooltip and VoiceOver name every window. Pressing it opens a popover with each window's percentage, bar and reset, the
   models it is for if not all, and when the values are from. Without a value it is not there. The button takes only the

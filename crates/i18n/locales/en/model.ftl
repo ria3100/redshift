@@ -4,6 +4,7 @@
 
 model-title = Model
 model-default = Default
+model-default-named = Default ({ $model })
 effort-title = Thinking
 effort-default = Default Thinking
 effort-minimal = Minimal
