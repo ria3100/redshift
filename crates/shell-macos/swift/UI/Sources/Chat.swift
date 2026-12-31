@@ -46,15 +46,15 @@ final class ChatModel {
     private(set) var unsure: Set<String> = []
 
     init(_ snapshot: ChatSnapshot) {
-        list = RowList(snapshot.rows)
+        list = RowList(snapshot.rows, earlier: Int(snapshot.earlier))
         self.snapshot = snapshot.withoutRows
     }
 
     func apply(_ new: ChatSnapshot) {
         if new.session?.id == snapshot.session?.id {
-            list.apply(new.rows, keep: Int(new.keep), grows: new.grows, keepEnd: Int(new.keepEnd))
+            list.apply(new.rows, keep: Int(new.keep), grows: new.grows, keepEnd: Int(new.keepEnd), earlier: Int(new.earlier))
         } else {
-            list = RowList(new.rows)
+            list = RowList(new.rows, earlier: Int(new.earlier))
         }
         let new = new.withoutRows
         for (redo, session) in redos where session == new.session?.id && redo != new.redo?.id {
@@ -129,6 +129,7 @@ extension ChatSnapshot {
         rest.keep = 0
         rest.grows = nil
         rest.keepEnd = 0
+        rest.earlier = 0
         return rest
     }
 }
@@ -383,6 +384,7 @@ private struct Shortened: Layout {
 private final class Following {
     var follows = true
     fileprivate(set) var isAtEnd = true
+    fileprivate(set) var isAtStart = false
     @ObservationIgnored var userScrolls = false
     @ObservationIgnored var place: Place?
     @ObservationIgnored var fitting: Task<Void, Never>?
@@ -451,7 +453,7 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollPhaseChange { _, phase in
                     state.userScrolls = phase == .interacting || phase == .decelerating || phase == .tracking
-                    if state.userScrolls { state.goal = nil } else { DispatchQueue.main.async(execute: check) }
+                    if state.userScrolls { state.goal = nil; list.wish = nil } else { DispatchQueue.main.async(execute: check) }
                 }
                 .onScrollGeometryChange(for: Place.self, of: Place.init) { before, now in
                     if let goal = state.goal {
@@ -460,6 +462,8 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                         if arrived || scrolled && goal != .infinity { state.goal = nil }
                     }
                     state.place = now
+                    let isAtStart = now.top < endSlack
+                    if isAtStart != state.isAtStart { state.isAtStart = isAtStart }
                     // Until then, where it is says nothing.
                     if state.goal != nil, !state.follows { return }
                     let isAtEnd = now.isAtEnd && list.hasEnd
@@ -481,11 +485,17 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 }
                 .onAppear {
                     list.check = check
+                    list.ask = { rust.send(.showEarlier(session: session, row: $0, toStart: $1)) }
                     list.moved = {
                         if state.follows { toEnd() } else if let goal = state.goal { position.scrollTo(y: goal) }
                     }
                 }
-                .onChange(of: restart) { state.follows = true; toEnd() }
+                .onChange(of: restart) { list.wish = nil; state.follows = true; toEnd() }
+                .onChange(of: Connection.shared.isOpen) { _, isOpen in
+                    guard isOpen else { return }
+                    list.askAgain()
+                    check()
+                }
                 .onChange(of: focused) {
                     list.isFocused = focused
                     if focused { list.enter() }
@@ -500,9 +510,13 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     }
                     AccessibilityNotification.Announcement(list.spoken(spot)).post()
                 }
+                .overlay(alignment: .top) {
+                    if list.earlier > 0, list.wish != nil || state.isAtStart { EarlierRow() }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if !state.follows, !state.isAtEnd {
                         IconButton(L10n.chatJump, symbol: "arrow.down", size: .toolbar) {
+                            list.wish = nil
                             state.follows = true
                             toEnd()
                         }
@@ -513,10 +527,13 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
         }
     }
 
-    /// Places the rows that what shows needs.
+    /// Places the rows that what shows needs, and asks for those that are not here yet.
     private func check() {
+        if let wish = list.wish { go(wish) }
         guard let place = state.place, !list.isMoving, state.goal == nil else { return }
-        list.place(top: place.top - list.origin, box: place.box)
+        let top = place.top - list.origin
+        list.place(top: top, box: place.box)
+        if list.isNearFirst(top: top, box: place.box) { list.needEarlier() }
         if state.follows { return fit() }
         // A wheel has no phase that tells when it is over, and would lose what it turned meanwhile.
         // What comes in below does not count as scrolling.
@@ -542,18 +559,38 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
         RowActions(session: session, errand: errand, rust: rust, stay: state.stay)
     }
 
+    /// Goes up to something, or asks for it and goes there once it is here.
+    private func go(_ key: ListKey) {
+        let isThere = switch key {
+        case .previous: list.move(forward: false)
+        case .previousGroup: list.moveToUser(forward: false)
+        default: list.earlier == 0
+        }
+        guard isThere || list.earlier == 0 else {
+            if list.wish != key { AccessibilityNotification.Announcement(L10n.chatEarlier).post() }
+            list.wish = key
+            return list.needEarlier(toStart: key == .toStart)
+        }
+        list.wish = nil
+        guard key == .toStart else { return }
+        if let top = state.place?.top, top > 0 { state.goal = 0 }
+        list.placeStart()
+        position.scrollTo(edge: .top)
+    }
+
     private func act(_ key: ListKey, toEnd: () -> Void) -> Bool {
         switch key {
-        case .previous:
+        case .previous, .previousGroup, .toStart:
             state.follows = false
-            _ = list.move(forward: false)
+            go(key)
+            return true
+        default: list.wish = nil
+        }
+        switch key {
         case .next:
             // Below the last there is only text.
             if !list.move(forward: true) { state.follows = true; toEnd() }
-        case .previousGroup:
-            state.follows = false
-            list.moveToUser(forward: false)
-        case .nextGroup: list.moveToUser(forward: true)
+        case .nextGroup: _ = list.moveToUser(forward: true)
         case .open: actions.setOpen(true, in: list)
         case .close: actions.setOpen(false, in: list)
         case .press: if let spot = list.spot, let model = list.model(of: spot) { actions.press(spot.part, of: model) }
@@ -564,17 +601,27 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 MessageEditor.focusChat()
             }
         case .toEnd: state.follows = true; toEnd()
-        case .toStart:
-            state.follows = false
-            if let top = state.place?.top, top > 0 { state.goal = 0 }
-            list.placeStart()
-            return false
         case .pageUp:
             state.follows = false
             return false
-        case .pageDown: return false
+        default: return false
         }
         return true
+    }
+}
+
+/// The first rows are on their way.
+private struct EarlierRow: View {
+    var body: some View {
+        HStack(spacing: Spacing.standard) {
+            ProgressView().controlSize(.mini).accessibilityHidden(true)
+            Text(L10n.chatEarlier).textRole(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.small)
+        .floatingGlass(.control, in: Capsule())
+        .padding(Spacing.large)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -592,7 +639,7 @@ private struct Conversation: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GrowingScroll(restart: model.list.lastUser, list: model.list, session: session.id, errand: nil, rust: rust) { actions in
+            GrowingScroll(restart: model.list.turns, list: model.list, session: session.id, errand: nil, rust: rust) { actions in
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     if !model.list.rows.isEmpty { RowsView(list: model.list, actions: actions).equatable() }
                     ForEach(snapshot.approvals, id: \.key) { approval in

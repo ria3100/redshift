@@ -161,8 +161,18 @@ private nonisolated struct Anchor: Equatable {
 @Observable
 final class RowList {
     private(set) var rows: [RowModel]
-    private(set) var lastUser: UInt32?
+    /// Changes when the user says something, or takes it back.
+    private(set) var turns = 0
     private(set) var spot: RowSpot?
+    /// How many rows come before these and are not here yet.
+    private(set) var earlier: Int
+    /// Where the user wants to go as soon as those rows are here.
+    var wish: ListKey?
+    /// Asks for rows before this one, for the very first if the user wants to go there.
+    @ObservationIgnored var ask: (_ row: UInt32, _ toStart: Bool) -> Void = { _, _ in }
+    @ObservationIgnored private var asked: UInt32?
+    @ObservationIgnored private var askedForStart = false
+    @ObservationIgnored private var lastUser: UInt32?
     private var lower = 0
     /// `nil` through the last row, also as more come.
     private var upper: Int?
@@ -185,7 +195,8 @@ final class RowList {
     /// The rows that show.
     @ObservationIgnored private var seen: Set<UInt32> = []
 
-    init(_ rows: [ChatRow]) {
+    init(_ rows: [ChatRow], earlier: Int = 0) {
+        self.earlier = earlier
         self.rows = rows.map(RowModel.init)
         lastUser = self.rows.last(where: \.isUser)?.id
         put(max(rows.count - firstRows, 0) ..< rows.count)
@@ -195,6 +206,26 @@ final class RowList {
     var hasEnd: Bool { upper == nil }
 
     func placeStart() { put(0 ..< min(firstRows, rows.count)) }
+
+    /// Asks for what comes before, once. All of it comes if the user wants to go to the start.
+    func needEarlier(toStart: Bool = false) {
+        guard earlier > 0, !askedForStart, let first = rows.first?.id, toStart || asked != first else { return }
+        asked = first
+        askedForStart = toStart
+        ask(first, toStart)
+    }
+
+    /// What was asked may be lost.
+    func askAgain() {
+        asked = nil
+        askedForStart = false
+    }
+
+    /// What shows is so near the first row that the user may soon want those before it.
+    func isNearFirst(top: CGFloat, box: CGFloat) -> Bool {
+        guard lower == 0, let first = placed.first?.top else { return false }
+        return top - first < box * near
+    }
 
     /// Returns whether it had to.
     func placeEnd() -> Bool {
@@ -323,6 +354,10 @@ final class RowList {
             isMoving = false
             moved()
         }
+        checkSoon()
+    }
+
+    private func checkSoon() {
         guard !checks else { return }
         checks = true
         DispatchQueue.main.async { self.checks = false; self.check() }
@@ -330,9 +365,12 @@ final class RowList {
 
     /// Takes the rows between the first `keep` and the last `keepEnd`, which are as before. The first of them may only
     /// grow, and is not among the `new` ones then.
-    func apply(_ new: [ChatRow], keep: Int, grows: Growth? = nil, keepEnd: Int = 0) {
+    func apply(_ new: [ChatRow], keep: Int, grows: Growth? = nil, keepEnd: Int = 0, earlier: Int = 0) {
         let keep = min(keep, rows.count)
         let end = max(rows.count - keepEnd, keep)
+        let isEarlier = end == 0 && !rows.isEmpty
+        if self.earlier != earlier { self.earlier = earlier }
+        if earlier == 0 { askedForStart = false }
         var new = new
         if let grows, keep < end, case let .assistant(id, text, _) = rows[keep].row {
             new.insert(.assistant(id: id, text: text + grows.text, streaming: grows.streaming), at: 0)
@@ -344,9 +382,16 @@ final class RowList {
             shared += 1
         }
         if end != keep + shared || new.count != shared {
+            // What is placed stays when something changes before it.
+            let by = end <= lower && end < rows.count ? new.count - (end - keep) : 0
             rows = Array(rows.prefix(keep + shared)) + new.dropFirst(shared).map(RowModel.init) + rows[end...]
+            lower += by
+            upper = upper.map { $0 + by }
             let user = rows.last(where: \.isUser)?.id
-            if user != lastUser { lastUser = user }
+            if user != lastUser {
+                lastUser = user
+                if !isEarlier { turns += 1 }
+            }
             if let end = upper, end >= rows.count { upper = nil; anchor.whole = nil }
             if lower >= rows.count {
                 put(max(rows.count - firstRows, 0) ..< rows.count)
@@ -356,6 +401,7 @@ final class RowList {
             }
         }
         if let spot, index(of: spot.row).map({ $0 >= keep }) ?? true { settle() }
+        if isEarlier || wish != nil { checkSoon() }
     }
 
     func show(_ row: UInt32, _ shows: Bool) { if shows { seen.insert(row) } else { seen.remove(row) } }
@@ -388,10 +434,12 @@ final class RowList {
     }
 
     /// Goes to the user's message before or after, from what follows a message to that one first.
-    func moveToUser(forward: Bool) {
-        guard let spot, let row = index(of: spot.row) else { return enter() }
-        let next = forward ? rows[(row + 1)...].first(where: \.isUser) : rows[..<row].last(where: \.isUser)
-        if let next { go(to: RowSpot(row: next.id, part: .main)) }
+    /// Returns whether there is one.
+    func moveToUser(forward: Bool) -> Bool {
+        guard let spot, let row = index(of: spot.row) else { enter(); return spot != nil }
+        guard let next = forward ? rows[(row + 1)...].first(where: \.isUser) : rows[..<row].last(where: \.isUser) else { return false }
+        go(to: RowSpot(row: next.id, part: .main))
+        return true
     }
 
     func go(to spot: RowSpot?) {

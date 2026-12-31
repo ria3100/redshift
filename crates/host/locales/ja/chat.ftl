@@ -17,6 +17,7 @@ chat-stop = 停止
 chat-list = 会話
 chat-list-hint = 矢印キーで移動し、return で押す
 chat-jump = 最新へ移動
+chat-earlier = 以前のメッセージを読み込み中…
 chat-next = 次へ
 chat-next-tooltip = ほかに { $count } 件のセッションが対応待ち
 chat-working = 作業中 { $time }

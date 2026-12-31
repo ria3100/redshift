@@ -76,7 +76,7 @@ use self::question::About;
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::schedule::Scheduling;
-use self::screen::{Screen, ScreenId, Screens};
+use self::screen::{Earlier, Row, Screen, ScreenId, Screens};
 pub use self::show::{
     add_screen, close_screen, leave_screen, lost, open_screen, part_screen, shown,
 };
@@ -761,6 +761,16 @@ impl State {
                 let talk = self.talk_of(&session, errand);
                 self.open_work(at, &session, talk.as_deref(), row, on);
             }
+            Action::ShowEarlier {
+                session,
+                row,
+                to_start,
+            } => {
+                if let Some(screen) = self.screens.get_mut(at) {
+                    let row = Row { session, row };
+                    screen.asks_earlier = Some(Earlier { row, to_start });
+                }
+            }
             action @ Action::ShowGiven { .. } => self.perform_errand(at, action),
             Action::ShowResult {
                 session,
@@ -804,11 +814,6 @@ impl State {
             action @ (Action::RunOperation { .. }
             | Action::RunAgain { .. }
             | Action::OpenAddress { .. }) => self.perform_operation(at, action),
-            Action::SetExpanded { project, on } => {
-                if let Some(project) = self.workspace.project_mut(&project) {
-                    project.expanded = on;
-                }
-            }
             Action::SelectSession { session } => self.select(at, &session),
             Action::NewSession {
                 project,
@@ -837,6 +842,7 @@ impl State {
             | Action::CloseMemory { .. }) => self.perform_bot(at, action),
             Action::Stop { session } => self.stop(&session),
             action @ (Action::OpenWork { .. }
+            | Action::ShowEarlier { .. }
             | Action::ShowResult { .. }
             | Action::ShowGiven { .. }
             | Action::Decide { .. }) => self.attend(at, action),
@@ -961,6 +967,11 @@ impl State {
     /// Changes what a project or a session keeps for later.
     fn edit(&mut self, at: ScreenId, action: Action) {
         match action {
+            Action::SetExpanded { project, on } => {
+                if let Some(project) = self.workspace.project_mut(&project) {
+                    project.expanded = on;
+                }
+            }
             Action::TakeStep { session, step } => self.take_step(at, &session, step),
             Action::CheckGithub => {
                 self.check_github();

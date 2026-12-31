@@ -259,7 +259,7 @@ fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
         // Shells have threads of their own, and what is unreadable may have been of one. `Unsent` is
         // of this side.
         Heard::Message(ToScreen::Shell { .. }) | Heard::Unreadable | Heard::Unsent => false,
-        Heard::Message(_) | Heard::Closed => true,
+        Heard::Message(_) | Heard::Part | Heard::Closed => true,
     }
 }
 
@@ -360,7 +360,7 @@ fn hear(number: u64, what: Heard<ToScreen<Shown>>) {
             send(FromScreen::Lost);
             shells::watch_again();
         }
-        Heard::Unsent => {}
+        Heard::Part | Heard::Unsent => {}
         Heard::Closed => {
             let Some(Connection {
                 since, is_welcome, ..
@@ -561,6 +561,7 @@ mod tests {
         for what in [
             Heard::Message(ToScreen::Pong),
             Heard::Message(ToScreen::Took(1)),
+            Heard::Part,
             Heard::Closed,
         ] {
             assert!(ends_silence(&what), "{what:?}");

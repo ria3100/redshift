@@ -26,6 +26,7 @@ use crate::leftovers;
 use crate::macos::code::Token;
 use crate::macos::process::own_program;
 use crate::macos::process::peer;
+use crate::macos::reading::Reading;
 use crate::relay::{check_protocol, new_folder};
 
 /// For either side to say its part.
@@ -169,7 +170,7 @@ fn reply<'a>(mut stream: &UnixStream, answer: impl FnOnce() -> &'a str) -> std::
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     let mut question = String::new();
-    BufReader::new(stream).read_line(&mut question)?;
+    BufReader::new(Reading(stream)).read_line(&mut question)?;
     writeln!(stream, "{}", answer())
 }
 
@@ -198,7 +199,7 @@ fn answer(socket: &Path) -> std::io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
     writeln!(stream)?;
     let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer)?;
+    BufReader::new(Reading(stream)).read_line(&mut answer)?;
     if answer.ends_with('\n') {
         Ok(answer)
     } else {

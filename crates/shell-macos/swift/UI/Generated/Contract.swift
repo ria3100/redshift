@@ -1030,6 +1030,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var grows: Growth?
     public var rows: [ChatRow]
     public var keepEnd: UInt32
+    public var earlier: UInt32
     public var approvals: [ApprovalItem]
     public var inquiries: [InquiryItem]
     public var workingSince: Double?
@@ -1047,7 +1048,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var unfinished: Unfinished?
     public var asksToGoOn: Bool
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, queue: [QueuedItem], queueOnHold: Bool, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1055,6 +1056,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.grows = grows
         self.rows = rows
         self.keepEnd = keepEnd
+        self.earlier = earlier
         self.approvals = approvals
         self.inquiries = inquiries
         self.workingSince = workingSince
@@ -3222,6 +3224,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case renewConversation(session: String)
     case keepUnfinished(session: String)
     case openWork(session: String, errand: String?, row: UInt32, on: Bool)
+    case showEarlier(session: String, row: UInt32, toStart: Bool)
     case showResult(session: String, errand: String?, tool: String, full: Bool)
     case decide(session: String, errand: String?, approval: String, decision: Decision)
     case complete(session: String, of: Completing?)
@@ -3297,7 +3300,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, comments, data, decision, delegation, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, messages, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, comments, data, decision, delegation, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, messages, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3385,6 +3388,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .keepUnfinished(session: try container.decode(String.self, forKey: .session))
         case "openWork":
             self = .openWork(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), row: try container.decode(UInt32.self, forKey: .row), on: try container.decode(Bool.self, forKey: .on))
+        case "showEarlier":
+            self = .showEarlier(session: try container.decode(String.self, forKey: .session), row: try container.decode(UInt32.self, forKey: .row), toStart: try container.decode(Bool.self, forKey: .toStart))
         case "showResult":
             self = .showResult(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), tool: try container.decode(String.self, forKey: .tool), full: try container.decode(Bool.self, forKey: .full))
         case "decide":
@@ -3698,6 +3703,11 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encodeIfPresent(errand, forKey: .errand)
             try container.encode(row, forKey: .row)
             try container.encode(on, forKey: .on)
+        case let .showEarlier(session, row, toStart):
+            try container.encode("showEarlier", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(row, forKey: .row)
+            try container.encode(toStart, forKey: .toStart)
         case let .showResult(session, errand, tool, full):
             try container.encode("showResult", forKey: .type)
             try container.encode(session, forKey: .session)

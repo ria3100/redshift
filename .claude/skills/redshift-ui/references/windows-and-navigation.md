@@ -141,6 +141,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   Text that was selected is no longer when its row is more than three heights of the view away. What a row has to remember
   belongs in its `RowModel`, not in its view. No `LazyVStack` here: it can lay itself out without end when rows come while it
   is scrolled.
+- **Rows that are not here yet** (`RowList.earlier`, only on another Mac): they are asked for as soon as fewer than 1.5
+  heights of the view are left above. What shows stays where it is when they come. A capsule at the top says "Loading earlier
+  messages…" while the user is at the top or waits to get there. ↑, ⌥↑ and Home that lead to something that is not here ask for it
+  and go there once it is; scrolling, another key or a new message calls that off.
 - **Keyboard**: the conversation is one stop for Tab (`ListKeys`). ↑ ↓ go through everything in it that can be pressed, a code
   block's Copy too, ⌥↑ ⌥↓ through the user's messages, → opens, ← closes (from inside the row's own button first), Return or Space
   press, Esc goes to the message field. Home, End, Page Up and Page Down scroll. The first time, it begins at the lowest thing

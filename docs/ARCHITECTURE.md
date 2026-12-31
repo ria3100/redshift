@@ -21,13 +21,14 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 - Where a session is deleted, every screen that showed it goes on to its neighbour in the project's list, or to none.
 - The workspace keeps the session that was selected last on any screen. A screen begins with that.
 - What a screen is goes by the arguments its process was started with (`socket::Role`), not by what it says. The window's state stays while no app has it. A screen on another Mac is made when it connects, with an ID that is never used again, and is gone when it leaves, or two minutes after its connection broke off; its `Bye` ends nothing else. It cannot choose, attach or reveal files, which are on this Mac. Only a debug build has one so far: an app that was started with `--as-far` (`scripts/bundle.sh` stops if a release knows that).
+- **A long conversation** goes to a screen on another Mac from its end: the last 200 rows, or fewer if they are more than 256 KB (`Screen::leave_out_earlier`). `ChatSnapshot::earlier` says how many come before. The screen asks for more when the user gets near the first row it has (`Action::ShowEarlier`), and once for all if they want to go to the very first; the host then sends the rest in parts, each once the one before shows, so other things come in between. How much goes is the host's decision, when to ask is the screen's. For the window the first part is everything. What a screen has of a conversation it keeps until it shows another one, also over a connection that broke off.
 - **A connection that breaks off** leaves the screen on another Mac as it is for two minutes, with its selection, what is open and what it was asked (`serve::break_off`). Only an app that has its ticket gets it back: a random secret that the host gives after `Welcome` and the app says before its next `Hello` (`Return`). It is good once, is kept in memory alone and is never logged. One that is unknown or used gets a new screen, and is not told why. If the connection from before is still there, it is closed. Meanwhile what the screen was asked is asked nowhere else; approvals can be answered on every screen as always. If the host ends, all of it is gone, and what was asked is not done.
 - **What a screen that is gone leaves** goes to the window, and waits there until an app has it: questions that a removal waits for, what the user was told on that screen alone, and text of a message that waited for the user to agree to a bot, which goes to the draft of its session (`State::close_screen`). What was begun there and comes to an end later goes the same way (`Screens::or_window`). Other questions are dropped, since nothing happens without an answer.
 - **The same on two screens.** The first answer to an approval or a question counts, and it goes from both. Each screen has its own sheets. The sheets of a bot, its memory, a schedule and a project's commands keep what they were opened with, and nothing is saved over what was changed since: the sheet stays open and says so. Each setting counts by itself, and the last change wins.
 
 ## Between a screen and the host
 
-- The host is a process of its own: the same program with `--host` (`serve::run`). The app connects to it through a socket and starts it if there is none. Everything goes as an envelope: four bytes of length, then JSON (`envelope.rs`). `FromScreen` and `ToScreen` are all there is to say. It begins with `Greet` from the host, `Hello` and `Welcome`; the last two have `PROTOCOL`, and the host says nothing more to a screen that has another number. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` never change, so that any version can tell what another is; a test has them as text. A test keeps the shape of all types next to the number and fails if only one of them changes.
+- The host is a process of its own: the same program with `--host` (`serve::run`). The app connects to it through a socket and starts it if there is none. Everything goes as an envelope: JSON in pieces, each with its length (“Pieces and lanes”). `FromScreen` and `ToScreen` are all there is to say. It begins with `Greet` from the host, `Hello` and `Welcome`; the last two have `PROTOCOL`, and the host says nothing more to a screen that has another number. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` never change, so that any version can tell what another is; a test has them as text. A test keeps the shape of all types next to the number and fails if only one of them changes.
 - The socket is `host.sock` in the data folder, for the user alone (folder 0700, socket 0600). If the path is too long for a socket or others can open the folder, it is in a folder of `$TMPDIR` named after the data folder. Only the app gets in, see “Who gets in”.
 - A screen sends up to 32 MB at once and the host up to 256 MB. A larger pasted image is made smaller first. What is too large or cannot be read is dropped and logged, without its text, and what comes after it is read. As something may be missing then, the host sends the screen all it shows again, once.
 - Each end has a thread that sends and one that reads (`link.rs`). What was heard is done on the main thread in order, with `macos::soon`: unlike `on_main` it goes on while the app quits, which can begin in a block of the main queue.
@@ -123,6 +124,18 @@ Without a host, `start` registers the keeper itself. Once that runs, it takes aw
 | 3 | `status`: it is not running |
 
 A host of another build or version is not asked. Its agents are counted from the data folder, or as it says in `Welcome`, and it is stopped by `SIGTERM`.
+
+### Pieces and lanes
+
+An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece says in its first four bytes which lane it is in, whether more of the envelope follows, and how long it is; a small envelope is one piece, which any version reads. There are three lanes, and only within one everything stays in order (`link::Way`):
+
+- `First`: `Ping` and `Pong`, before all else that waits.
+- `Beside`: for shells. While both have something, a piece of it and one of the rest take turns.
+- `InOrder`: everything else. `Leave` and `Bye` are `Last`: they also wait for all that went beside before them, as the host lets go of the connection then.
+
+A piece of the ordered lane counts as a sign of life of the host (`Heard::Part`); one of a shell does not, as shells do not go by the main thread. Nothing in pieces is sent or taken before `Hello` or `Welcome`. The connection ends if a piece is in an unknown lane or too large, or if an envelope becomes larger than allowed, before all of it is there.
+
+Sockets are waited for with `poll` (`macos/reading.rs`): a `recv` that waits by itself is sometimes not woken when the other side shuts down right after it sent something.
 
 ### Who gets in
 

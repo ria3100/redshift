@@ -129,6 +129,17 @@ mod tests {
         let own = Link::new(&host, LIMITS, |_| true, |_: Heard<FromScreen>| {}).unwrap();
         let (to, heard) = channel();
         let theirs = Link::new(&screen, LIMITS, |_| true, move |what| drop(to.send(what))).unwrap();
+        // A screen hears of shells once it is welcome.
+        own.send(ToScreen::Welcome {
+            protocol: message::PROTOCOL,
+            version: String::new(),
+            working: 0,
+        });
+        let welcome = heard.recv_timeout(PATIENCE);
+        assert!(matches!(
+            welcome,
+            Ok(Heard::Message(ToScreen::Welcome { .. }))
+        ));
         (own, theirs, heard)
     }
 

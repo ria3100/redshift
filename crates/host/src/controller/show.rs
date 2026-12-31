@@ -6,7 +6,7 @@
 //! what it was sent before. So a slow screen gets the latest, and nothing piles up for it.
 
 use super::operation::SentOutput;
-use super::screen::{Screen, ScreenId};
+use super::screen::{Earlier, Row, Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::contract::{
     ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, Insertion, SettingsSnapshot, SidePanel,
@@ -14,6 +14,23 @@ use crate::contract::{
 };
 use crate::i18n;
 use crate::message::{Menus, Sight, Snapshot, ToScreen};
+
+/// How many rows of a conversation go at once, the last ones first. One goes in any case.
+#[derive(Clone, Copy, PartialEq)]
+struct Amount {
+    rows: usize,
+    bytes: usize,
+}
+
+const ALL: Amount = Amount {
+    rows: usize::MAX,
+    bytes: usize::MAX,
+};
+/// For a screen on another machine, whose connection may be slow.
+const SOME: Amount = Amount {
+    rows: 200,
+    bytes: 256 << 10,
+};
 
 /// What the parts of a screen show.
 struct Sent {
@@ -172,6 +189,56 @@ impl Screen {
             sent.output = None;
         }
     }
+
+    /// Leaves out the rows that the screen does not have yet and did not ask for.
+    fn leave_out_earlier(&mut self, chat: &mut ChatSnapshot) {
+        let asked = self.asks_earlier.take();
+        let Some(session) = chat.session.as_ref().map(|session| session.id.clone()) else {
+            return;
+        };
+        let rows = &chat.rows;
+        let Some(last) = rows.last().map(ChatRow::id) else {
+            return;
+        };
+        let has = (self.begins.as_ref()).filter(|it| it.session == session && it.row <= last);
+        let mut from = if let Some(first) = has {
+            rows.partition_point(|row| row.id() < first.row)
+        } else {
+            begin(rows, if self.id.is_far() { SOME } else { ALL })
+        };
+        let first = Row {
+            session: session.clone(),
+            row: rows[from].id(),
+        };
+        let is_due = |asked: &Earlier| {
+            asked.row == first || asked.to_start && asked.row.session == first.session
+        };
+        if let Some(asked) = asked.filter(is_due) {
+            let rows = if asked.to_start { ALL } else { SOME }.rows;
+            from = begin(&chat.rows[..from], Amount { rows, ..SOME });
+            // The rest follows once this shows, so that other things are not held up.
+            self.asks_earlier = (asked.to_start && from > 0).then_some(asked);
+        }
+        // Even one that comes to be before the first is to show then.
+        let row = if from == 0 { 0 } else { chat.rows[from].id() };
+        self.begins = Some(Row { session, row });
+        chat.rows.drain(..from);
+        chat.earlier = u32::try_from(from).unwrap_or(u32::MAX);
+    }
+}
+
+/// Where the last rows begin that are no more than `amount`.
+fn begin(rows: &[ChatRow], amount: Amount) -> usize {
+    if amount == ALL {
+        return 0;
+    }
+    let mut bytes = 0;
+    let fits = |row: &&ChatRow| {
+        bytes += serde_json::to_vec(row).map_or(0, |row| row.len());
+        bytes <= amount.bytes
+    };
+    let count = rows.iter().rev().take(amount.rows).take_while(fits).count();
+    rows.len().saturating_sub(count.max(1))
 }
 
 impl State {
@@ -325,6 +392,16 @@ impl State {
         self.refresh_chat(at);
         self.refresh_changes(at);
         self.send_added(at);
+        self.go_on_with_earlier(at);
+    }
+
+    /// Has the screen sent more as soon as it shows this, if it wants all rows.
+    fn go_on_with_earlier(&mut self, at: ScreenId) {
+        if let Some(screen) = self.screens.get_mut(at)
+            && screen.asks_earlier.is_some()
+        {
+            screen.feed.is_behind = screen.feed.is_waiting();
+        }
     }
 
     fn send_whole(&mut self, at: ScreenId) {
@@ -339,9 +416,12 @@ impl State {
             };
             (sent, self.changes(screen), self.first_output(screen))
         });
-        let Some((sent, changes, output)) = made else {
+        let Some((mut sent, changes, output)) = made else {
             return;
         };
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.leave_out_earlier(&mut sent.chat);
+        }
         let settings = sent.settings.clone().map(Snapshot::Settings);
         let parts = [
             Snapshot::Sidebar(Box::new(sent.sidebar.clone())),
@@ -365,6 +445,7 @@ impl State {
             screen.feed.held.retain(|what| !is_question(what));
         }
         self.ask_again(at);
+        self.go_on_with_earlier(at);
     }
 
     /// To put something new in the place of what the screen was sent.
@@ -438,7 +519,10 @@ impl State {
     }
 
     fn refresh_chat(&mut self, at: ScreenId) {
-        let chat = self.made_for(at, |screen| self.chat(screen));
+        let mut chat = self.made_for(at, |screen| self.chat(screen));
+        if let Some((screen, chat)) = self.screens.get_mut(at).zip(chat.as_mut()) {
+            screen.leave_out_earlier(chat);
+        }
         if let Some(chat) = chat
             && let Some(sent) = self.sent(at)
             && chat != sent.chat
@@ -530,8 +614,10 @@ fn growth(before: &ChatRow, after: &ChatRow) -> Option<Growth> {
 mod tests {
     use std::path::PathBuf;
 
+    use redshift_core::timeline::{Item, Timeline};
+
     use super::super::question::About;
-    use super::super::testing::{shows, take, with_sessions};
+    use super::super::testing::{open, shows, take, with_sessions};
     use super::super::{Activity, STATE};
     use super::*;
     use crate::message::{Part, Question, Shown};
@@ -610,6 +696,139 @@ mod tests {
             ..Rows::default()
         };
         assert_eq!(Rows::between(&old, &changed), expected);
+    }
+
+    #[test]
+    fn the_last_rows_go_first_and_at_least_one_does() {
+        let rows: Vec<ChatRow> = (0..10).map(|id| said(id, "x")).collect();
+        let size = serde_json::to_vec(&rows[0]).unwrap().len();
+        let amount = |rows, bytes| Amount { rows, bytes };
+        assert_eq!(begin(&rows, ALL), 0);
+        assert_eq!(begin(&rows, amount(3, 1000)), 7);
+        assert_eq!(begin(&rows, amount(3, 2 * size)), 8);
+        assert_eq!(begin(&rows, amount(3, 1)), 9);
+        assert_eq!(begin(&rows, amount(30, 1000)), 0);
+        assert_eq!(begin(&[], amount(3, 1000)), 0);
+    }
+
+    /// What a screen shows of a conversation.
+    fn cut(
+        screen: &mut Screen,
+        state: &State,
+        session: &str,
+        ids: std::ops::Range<u32>,
+    ) -> (u32, u32, usize) {
+        screen.selected = Some(session.into());
+        let mut chat = state.chat(screen);
+        chat.rows = ids.map(|id| said(id, "x")).collect();
+        screen.leave_out_earlier(&mut chat);
+        let first = chat.rows.first().map_or(0, ChatRow::id);
+        (chat.earlier, first, chat.rows.len())
+    }
+
+    #[test]
+    fn earlier_rows_come_when_a_far_screen_asks() {
+        let (mut state, data) = with_sessions();
+        let far = state.screens.add(None);
+        let mut screen = state.screens.remove(far).unwrap();
+        let ask = |screen: &mut Screen, session: &str, row, to_start| {
+            let row = Row {
+                session: session.into(),
+                row,
+            };
+            screen.asks_earlier = Some(Earlier { row, to_start });
+        };
+        assert_eq!(cut(&mut screen, &state, "a", 0..1000), (800, 800, 200));
+        assert_eq!(
+            cut(&mut screen, &state, "a", 0..1010),
+            (800, 800, 210),
+            "it grows"
+        );
+        ask(&mut screen, "a", 800, false);
+        assert_eq!(cut(&mut screen, &state, "a", 0..1010), (600, 600, 410));
+        ask(&mut screen, "a", 800, false);
+        assert_eq!(
+            cut(&mut screen, &state, "a", 0..1010),
+            (600, 600, 410),
+            "once"
+        );
+        ask(&mut screen, "b", 600, false);
+        assert_eq!(
+            cut(&mut screen, &state, "a", 0..1010),
+            (600, 600, 410),
+            "of another"
+        );
+        assert_eq!(
+            cut(&mut screen, &state, "a", 0..700),
+            (600, 600, 100),
+            "it was cut"
+        );
+        assert_eq!(
+            cut(&mut screen, &state, "a", 0..500),
+            (300, 300, 200),
+            "all of it"
+        );
+        ask(&mut screen, "a", 300, true);
+        assert_eq!(cut(&mut screen, &state, "a", 0..500), (0, 0, 500));
+        assert_eq!(cut(&mut screen, &state, "b", 0..500), (300, 300, 200));
+        assert_eq!(
+            cut(&mut screen, &state, "a", 0..500),
+            (300, 300, 200),
+            "it was left"
+        );
+        let window = state.screens.get_mut(AT).unwrap();
+        let mut window = std::mem::replace(window, Screen::new(AT, None));
+        assert_eq!(cut(&mut window, &state, "a", 5..1000), (0, 5, 995));
+        assert_eq!(cut(&mut window, &state, "a", 0..1000), (0, 0, 1000));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn all_earlier_rows_come_bit_by_bit_once_the_user_wants_the_first() {
+        let (mut state, data) = with_sessions();
+        let far = state.screens.add(Some("a".into()));
+        let text = "x".repeat(1000);
+        let item = Item::Assistant { text };
+        state.lives.get_mut("a").unwrap().exchange.timeline = Timeline::restore(vec![item; 1000]);
+        open(&mut state, far);
+        let row = Row {
+            session: "a".into(),
+            row: 1,
+        };
+        state.screens.get_mut(far).unwrap().asks_earlier = Some(Earlier {
+            row,
+            to_start: true,
+        });
+        state.refresh();
+        let (mut all, mut others) = (Vec::new(), 0);
+        loop {
+            let sent = take(&mut state, far);
+            let mut chats = snapshots(&sent).filter_map(|snapshot| match snapshot {
+                Snapshot::Chat(chat) => Some((chat.earlier, chat.rows.len(), chat.keep_end)),
+                _ => None,
+            });
+            let Some(chat) = chats.next() else {
+                break;
+            };
+            assert_eq!(chats.next(), None);
+            all.push(chat);
+            // What else there is does not wait for all of them.
+            state.send_to(far, ToScreen::ShowSidebar);
+            others += sent
+                .iter()
+                .filter(|it| **it == ToScreen::ShowSidebar)
+                .count();
+            shows(&mut state, far);
+            state.catch_up(far);
+        }
+        let expected = [
+            (552, 248, 200),
+            (304, 248, 448),
+            (56, 248, 696),
+            (0, 56, 944),
+        ];
+        assert_eq!((&all[..], others), (&expected[..], 3));
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     fn rename(state: &mut State, title: &str) {

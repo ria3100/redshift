@@ -17,6 +17,7 @@ chat-stop = Stop
 chat-list = Conversation
 chat-list-hint = Move with the arrow keys and press Return to use what is there
 chat-jump = Scroll to the latest
+chat-earlier = Loading earlier messages…
 chat-next = Next
 chat-next-tooltip =
     { $count ->

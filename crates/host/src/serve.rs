@@ -396,7 +396,7 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
             with_guest(guest, |guest| guest.returns = Some(ticket));
         }
         (None, Heard::Message(message)) if is_command(guest) => obey(guest, &message),
-        (None, _) => {}
+        (Some(_), Heard::Part) | (None, _) => {}
     }
 }
 

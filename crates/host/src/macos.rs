@@ -11,6 +11,7 @@ pub(crate) mod login_item;
 pub use login_item::open_login_items;
 pub(crate) mod power;
 pub(crate) mod process;
+pub(crate) mod reading;
 
 use std::cell::Cell;
 use std::collections::VecDeque;

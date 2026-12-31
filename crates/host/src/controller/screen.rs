@@ -75,6 +75,24 @@ pub(crate) struct Screen {
     pub(super) guides: Option<AgentId>,
     /// The settings were opened.
     pub(super) shows_settings: bool,
+    /// The first row that it was sent of the conversation that it shows.
+    pub(super) begins: Option<Row>,
+    pub(super) asks_earlier: Option<Earlier>,
+}
+
+/// A row of a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Row {
+    pub(super) session: String,
+    pub(super) row: u32,
+}
+
+/// The screen is to have more than what begins with `row`.
+#[derive(Debug)]
+pub(super) struct Earlier {
+    pub(super) row: Row,
+    /// The user wants the very first.
+    pub(super) to_start: bool,
 }
 
 /// What the user looks at in a session, and what is offered for the message there.
@@ -141,6 +159,8 @@ impl Screen {
             schedule_sheet: None,
             guides: None,
             shows_settings: false,
+            begins: None,
+            asks_earlier: None,
         }
     }
 

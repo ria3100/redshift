@@ -17,6 +17,7 @@ use crate::contract::{
     Action, ChangesSnapshot, ChatSnapshot, ErrandsSnapshot, Insertion, SettingsSnapshot, Sharing,
     SidePanel, SidebarSnapshot, Step, TerminalSnapshot, WrittenComment,
 };
+use crate::link::{Sent, Way};
 
 /// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
 /// so they stay as they are.
@@ -416,6 +417,37 @@ impl Report {
     }
 }
 
+impl Sent for FromScreen {
+    fn way(&self) -> Way {
+        match self {
+            Self::Ping => Way::First,
+            Self::Shell { .. } => Way::Beside,
+            // The host lets go of the connection then.
+            Self::Bye => Way::Last,
+            Self::Act { action, .. } if matches!(**action, Action::Leave { .. }) => Way::Last,
+            _ => Way::InOrder,
+        }
+    }
+
+    fn opens(&self) -> bool {
+        matches!(self, Self::Hello { .. })
+    }
+}
+
+impl<S> Sent for ToScreen<S> {
+    fn way(&self) -> Way {
+        match self {
+            Self::Pong => Way::First,
+            Self::Shell { .. } => Way::Beside,
+            _ => Way::InOrder,
+        }
+    }
+
+    fn opens(&self) -> bool {
+        matches!(self, Self::Welcome { .. })
+    }
+}
+
 /// What a part of the screen shows from now on, without what it has already.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "part", content = "body", rename_all = "camelCase")]
@@ -601,7 +633,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "0e4cb0316fb358647e01860f9e0d76b58ac25d40786ffbd2a4063c0aaad2c416",
+        "0830bc5666d6187752ebc0eb9fcd20547e7e94bfbeaa3263741e06d6e9e568ea",
     );
 
     /// The declarations in this file, without comments and layout.
@@ -631,6 +663,32 @@ mod tests {
             at: (0.5, 0.5),
         });
         serde_json::to_string(&[key, mouse, Input::Edit(Edit::WordLeft)]).unwrap()
+    }
+
+    /// The host lets go of the connection with these, so they wait for what goes beside too.
+    #[test]
+    fn what_ends_the_connection_goes_last() {
+        let leave = Action::Leave {
+            messages: Vec::new(),
+            comments: Vec::new(),
+        };
+        let leave = FromScreen::Act {
+            action: Box::new(leave),
+            number: None,
+        };
+        let shell = FromScreen::Shell {
+            shell: "s".into(),
+            what: ToShell::Watch,
+        };
+        for (message, way) in [
+            (FromScreen::Bye, Way::Last),
+            (leave, Way::Last),
+            (FromScreen::Hold, Way::InOrder),
+            (FromScreen::Ping, Way::First),
+            (shell, Way::Beside),
+        ] {
+            assert_eq!(message.way(), way, "{message:?}");
+        }
     }
 
     /// Apps and hosts of any version have to understand these.

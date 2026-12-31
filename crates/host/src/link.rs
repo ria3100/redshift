@@ -5,10 +5,11 @@
 //! One end of a connection between a screen and the host. A thread sends and another reads, so a
 //! slow other side keeps nobody waiting.
 
-use std::io::{BufReader, Result};
+use std::collections::VecDeque;
+use std::io::{BufReader, Result, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -16,12 +17,50 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::envelope;
+use crate::envelope::{Lane, Opened, Reader, Sealed};
+use crate::macos::reading::Reading;
 
-/// What comes through a [`Link`], in the order it was sent.
+/// How something is sent.
+pub trait Sent {
+    /// What it goes with.
+    fn way(&self) -> Way {
+        Way::InOrder
+    }
+
+    /// After it, what follows can be large. Each side says so once.
+    fn opens(&self) -> bool {
+        false
+    }
+}
+
+/// What is sent the same way stays in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    /// Before all else that waits.
+    First,
+    /// Takes turns with what goes in order.
+    Beside,
+    InOrder,
+    /// In order, and after all that was sent beside it before.
+    Last,
+}
+
+impl Way {
+    fn lane(self) -> Lane {
+        match self {
+            Self::First => Lane::Pulse,
+            Self::Beside => Lane::Shell,
+            Self::InOrder | Self::Last => Lane::Main,
+        }
+    }
+}
+
+/// What comes through a [`Link`], in the order it was sent the same [`Way`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Heard<R> {
     Message(R),
+    /// Some of what goes in order, of which more has to come.
+    Part,
     /// Something could not be read.
     Unreadable,
     /// Something of this side could not be sent.
@@ -34,44 +73,185 @@ type Make<S> = Box<dyn FnOnce() -> S + Send>;
 
 /// Sends values of `S`. The connection ends when it is dropped, after what was sent before.
 pub struct Link<S> {
-    waiting: Arc<Sender<Make<S>>>,
+    waiting: Arc<Sender<(Way, Make<S>)>>,
     sends: JoinHandle<()>,
 }
 
-impl<S: Serialize + 'static> Link<S> {
+/// What a link has yet to send.
+struct Waiting<S> {
+    from: Receiver<(Way, Make<S>)>,
+    first: VecDeque<Make<S>>,
+    beside: VecDeque<Make<S>>,
+    /// With how much was put beside until then, if it goes after that.
+    in_order: VecDeque<(Option<u64>, Make<S>)>,
+    /// How much was ever put beside, and how much of it was sent.
+    put_beside: u64,
+    sent_beside: u64,
+    /// Those of which some was sent.
+    begun_beside: Option<Sealed>,
+    begun_in_order: Option<Sealed>,
+    was_beside: bool,
+    /// The most bytes of an envelope.
+    limit: usize,
+    /// What opens the connection for large ones was sent.
+    is_open: bool,
+}
+
+impl<S: Serialize + Sent> Waiting<S> {
+    fn new(from: Receiver<(Way, Make<S>)>, limit: usize) -> Self {
+        Self {
+            from,
+            first: VecDeque::new(),
+            beside: VecDeque::new(),
+            in_order: VecDeque::new(),
+            put_beside: 0,
+            sent_beside: 0,
+            begun_beside: None,
+            begun_in_order: None,
+            was_beside: false,
+            limit,
+            is_open: false,
+        }
+    }
+
+    fn put(&mut self, (way, make): (Way, Make<S>)) {
+        match way {
+            Way::First => self.first.push_back(make),
+            Way::Beside => {
+                self.put_beside += 1;
+                self.beside.push_back(make);
+            }
+            Way::InOrder => self.in_order.push_back((None, make)),
+            Way::Last => self.in_order.push_back((Some(self.put_beside), make)),
+        }
+    }
+
+    /// Something beside can go now. What opens the connection is in the other lane.
+    fn has_beside(&self) -> bool {
+        self.is_open && (self.begun_beside.is_some() || !self.beside.is_empty())
+    }
+
+    /// Something in order can go now.
+    fn has_in_order(&self) -> bool {
+        let is_due = |after: &Option<u64>| after.is_none_or(|count| count <= self.sent_beside);
+        let next = self.in_order.front();
+        self.begun_in_order.is_some() || next.is_some_and(|(after, _)| is_due(after))
+    }
+
+    /// Takes in what came meanwhile, and waits for something if there is nothing to send. Returns
+    /// whether there is.
+    fn wait(&mut self) -> bool {
+        while let Ok(next) = self.from.try_recv() {
+            self.put(next);
+        }
+        if self.first.is_empty() && !self.has_beside() && !self.has_in_order() {
+            let Ok(next) = self.from.recv() else {
+                return false;
+            };
+            self.put(next);
+        }
+        true
+    }
+
+    /// Sends one piece. `Ok(false)` if what was to be sent cannot be.
+    fn send_piece(&mut self, to: &mut impl Write) -> Result<bool> {
+        if let Some(make) = self.first.pop_front() {
+            let sealed = self.seal(Way::First, make);
+            return sealed.map_or(Ok(false), |mut sealed| {
+                sealed.send_piece(to)?;
+                Ok(true)
+            });
+        }
+        let is_beside = self.has_beside() && !(self.was_beside && self.has_in_order());
+        self.was_beside = is_beside;
+        let begun = if is_beside {
+            self.begun_beside.take()
+        } else {
+            self.begun_in_order.take()
+        };
+        let sealed = begun.or_else(|| {
+            let (way, make) = if is_beside {
+                (Way::Beside, self.beside.pop_front()?)
+            } else {
+                (Way::InOrder, self.in_order.pop_front()?.1)
+            };
+            self.seal(way, make)
+        });
+        let mut is_done = true;
+        let is_sealed = sealed.is_some();
+        if let Some(mut sealed) = sealed {
+            is_done = sealed.send_piece(to)?;
+            if !is_done {
+                let begun = if is_beside {
+                    &mut self.begun_beside
+                } else {
+                    &mut self.begun_in_order
+                };
+                *begun = Some(sealed);
+            }
+        }
+        if is_beside && is_done {
+            self.sent_beside += 1;
+        }
+        Ok(is_sealed)
+    }
+
+    /// `None` if it cannot be sent, or not yet.
+    fn seal(&mut self, way: Way, make: Make<S>) -> Option<Sealed> {
+        let value = make();
+        let sealed = Sealed::new(&value, way.lane(), self.limit)?;
+        self.is_open |= value.opens();
+        (self.is_open || !sealed.is_large()).then_some(sealed)
+    }
+}
+
+impl<S: Serialize + Sent + 'static> Link<S> {
     /// `sent` and `read` are the most bytes of an envelope in each direction. The connection ends if
     /// `trusts` is false after something came. It and `hear` run on the link's threads.
     ///
     /// # Errors
     ///
     /// There is no room for another thread or file.
-    pub fn new<R: DeserializeOwned>(
+    pub fn new<R: DeserializeOwned + Sent>(
         stream: &UnixStream,
         (sent, read): (usize, usize),
         trusts: impl Fn(&UnixStream) -> bool + Send + 'static,
         hear: impl Fn(Heard<R>) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let (link, waiting) = channel::<Make<S>>();
+        let (link, waiting) = channel();
         let hear = Arc::new(hear);
         let (mut to, from) = (stream.try_clone()?, stream.try_clone()?);
         let tell = hear.clone();
         let sends = Builder::new().name("link-out".into()).spawn(move || {
-            for make in waiting {
-                match envelope::seal(&make(), sent) {
-                    Some(bytes) if envelope::send(&mut to, &bytes).is_err() => break,
-                    Some(_) => {}
-                    None => tell(Heard::Unsent),
+            let mut waiting = Waiting::new(waiting, sent);
+            while waiting.wait() {
+                match waiting.send_piece(&mut to) {
+                    Ok(true) => {}
+                    Ok(false) => tell(Heard::Unsent),
+                    Err(_) => break,
                 }
             }
             // Ends the reading too.
             let _ = to.shutdown(Shutdown::Both);
         })?;
         Builder::new().name("link-in".into()).spawn(move || {
-            let mut from = BufReader::new(from);
-            while let Ok(message) = envelope::open(&mut from, read)
-                && trusts(from.get_ref())
+            let mut from = BufReader::new(Reading(from));
+            let mut reader = Reader::new(read);
+            while let Ok(opened) = reader.next::<R>(&mut from)
+                && trusts(&from.get_ref().0)
             {
-                hear(message.map_or(Heard::Unreadable, Heard::Message));
+                hear(match opened {
+                    Opened::Whole(message) => {
+                        if message.opens() {
+                            reader.take_large();
+                        }
+                        Heard::Message(message)
+                    }
+                    Opened::Unreadable => Heard::Unreadable,
+                    Opened::Part(Lane::Main) => Heard::Part,
+                    // It does not come by the main thread, so it says nothing of that.
+                    Opened::Part(_) => continue,
+                });
             }
             hear(Heard::Closed);
         })?;
@@ -90,13 +270,14 @@ impl<S: Serialize + 'static> Link<S> {
     where
         S: Send,
     {
-        self.send_made(move || message);
+        let way = message.way();
+        // If the connection ended, that is heard.
+        let _ = self.waiting.send((way, Box::new(move || message)));
     }
 
-    /// `make` runs on the link's thread. What is sent later waits for it.
+    /// `make` runs on the link's thread, and everything waits for it. What it makes goes in order.
     pub fn send_made(&self, make: impl FnOnce() -> S + Send + 'static) {
-        // If the connection ended, that is heard.
-        let _ = self.waiting.send(Box::new(make));
+        let _ = self.waiting.send((Way::InOrder, Box::new(make)));
     }
 
     /// Ends the connection, and waits until what was sent before has left. Not longer than
@@ -111,25 +292,92 @@ impl<S: Serialize + 'static> Link<S> {
 }
 
 /// Sends through a [`Link`], which does not last longer for it. After its end, nothing is sent.
-pub(crate) struct Outlet<S>(Weak<Sender<Make<S>>>);
+pub(crate) struct Outlet<S>(Weak<Sender<(Way, Make<S>)>>);
 
-impl<S: Send + 'static> Outlet<S> {
+impl<S: Sent + Send + 'static> Outlet<S> {
     pub(crate) fn send(&self, message: S) {
         if let Some(waiting) = self.0.upgrade() {
-            let _ = waiting.send(Box::new(move || message));
+            let _ = waiting.send((message.way(), Box::new(move || message)));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
     use std::sync::mpsc::Receiver;
 
     use super::*;
+    use crate::envelope::PIECE;
 
     const LIMITS: (usize, usize) = (1 << 20, 1 << 20);
     const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// Its first letter says how it goes.
+    impl Sent for String {
+        fn way(&self) -> Way {
+            match self.as_bytes().first() {
+                Some(b'!') => Way::First,
+                Some(b'|') => Way::Beside,
+                Some(b'.') => Way::Last,
+                _ => Way::InOrder,
+            }
+        }
+
+        fn opens(&self) -> bool {
+            self == "open"
+        }
+    }
+
+    /// What the link would send, piece by piece, if all of it waited.
+    fn order(all: &[String]) -> Vec<String> {
+        let (to, from) = channel();
+        for text in all {
+            let make: Make<String> = Box::new({
+                let text = text.clone();
+                move || text
+            });
+            to.send((text.way(), make)).unwrap();
+        }
+        drop(to);
+        let mut waiting = Waiting::new(from, 1 << 20);
+        let mut reader = Reader::new(1 << 20);
+        reader.take_large();
+        let mut order = Vec::new();
+        while waiting.wait() {
+            let mut piece = Vec::new();
+            assert!(waiting.send_piece(&mut piece).unwrap());
+            order.push(match reader.next::<String>(&mut &piece[..]).unwrap() {
+                Opened::Whole(text) => text.chars().take(2).collect(),
+                Opened::Part(lane) => format!("{lane:?}"),
+                Opened::Unreadable => panic!(),
+            });
+        }
+        order
+    }
+
+    fn large(name: &str, pieces: usize) -> String {
+        format!("{name}{}", "x".repeat((pieces - 1) * PIECE))
+    }
+
+    #[test]
+    fn a_shell_and_the_rest_take_turns_and_a_pulse_goes_first() {
+        let all = ["open".into(), large("|a", 3), large("1a", 3)];
+        let all = [&all[..], &["2".into(), "|b".into(), "!".into()]].concat();
+        let expected = [
+            "!", "op", "Shell", "Main", "Shell", "Main", "|a", "1a", "|b", "2",
+        ];
+        assert_eq!(order(&all), expected);
+    }
+
+    #[test]
+    fn what_goes_last_waits_for_all_before_it_and_for_no_more() {
+        let all = ["open".into(), large("|a", 4), "1".into(), ".".into()];
+        let all = [&all[..], &["2".into(), "|b".into(), "|c".into()]].concat();
+        let expected = [
+            "op", "Shell", "1", "Shell", "Shell", "|a", ".", "|b", "2", "|c",
+        ];
+        assert_eq!(order(&all), expected);
+    }
 
     fn link(
         stream: &UnixStream,
@@ -161,6 +409,52 @@ mod tests {
             assert_eq!(text.trim_end(), number.to_string());
         }
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
+    }
+
+    /// How many connections at once, and how often, for the one in a hundred that is not told.
+    const AT_ONCE: usize = 16;
+    const TIMES: usize = 300;
+
+    #[test]
+    fn the_end_is_heard_right_after_the_last_message() {
+        std::thread::scope(|scope| {
+            for _ in 0..AT_ONCE {
+                scope.spawn(|| {
+                    for _ in 0..TIMES {
+                        let (one, other) = UnixStream::pair().unwrap();
+                        let (_there, heard) = link(&other, LIMITS);
+                        let (here, _heard) = link(&one, LIMITS);
+                        here.send("last".into());
+                        drop(here);
+                        let last = Heard::Message("last".to_owned());
+                        assert_eq!(heard.recv_timeout(PATIENCE), Ok(last));
+                        assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn what_is_large_waits_until_the_connection_is_open() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let (here, own) = link(&one, LIMITS);
+        let (_there, heard) = link(&other, LIMITS);
+        here.send(large("0", 2));
+        assert_eq!(own.recv_timeout(PATIENCE), Ok(Heard::Unsent));
+        here.send("open".into());
+        here.send(large("|", 2));
+        here.send(large("1", 2));
+        let mut all = Vec::new();
+        while all.len() < 4 {
+            all.push(heard.recv_timeout(PATIENCE).unwrap());
+        }
+        // The two may have come in turns, or one after another.
+        assert_eq!(all[0], Heard::Message("open".into()));
+        assert_eq!(all.iter().filter(|it| **it == Heard::Part).count(), 1);
+        for text in [large("|", 2), large("1", 2)] {
+            assert!(all.contains(&Heard::Message(text)));
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ use redshift_core::id::new_id;
 use crate::leftovers;
 use crate::macos::on_main;
 use crate::macos::process::{own_program, peer};
+use crate::macos::reading::Reading;
 use crate::message::PROTOCOL;
 use crate::process::Report;
 
@@ -119,7 +120,10 @@ fn carry_in(stream: UnixStream, report: &(impl Fn(Report) + Clone + Send + 'stat
     };
     let send = report.clone();
     on_main(move || send(Report::Relay(out)));
-    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+    for line in BufReader::new(Reading(stream))
+        .lines()
+        .map_while(Result::ok)
+    {
         let send = report.clone();
         on_main(move || send(Report::Relayed(line)));
     }
@@ -153,7 +157,7 @@ pub fn carry(socket: &Path, protocol: Option<&OsStr>) {
     let (ends, ended) = std::sync::mpsc::channel();
     let other = ends.clone();
     std::thread::spawn(move || {
-        copy_lines(BufReader::new(from_app), std::io::stdout());
+        copy_lines(BufReader::new(Reading(from_app)), std::io::stdout());
         let _ = ends.send(());
     });
     std::thread::spawn(move || {

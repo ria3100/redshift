@@ -904,6 +904,8 @@ contract! {
         rows: Vec<ChatRow>,
         /// The last rows that are as before.
         keep_end: u32,
+        /// How many rows come before all of these. They are sent once the screen asks.
+        earlier: u32,
         approvals: Vec<ApprovalItem>,
         inquiries: Vec<InquiryItem>,
         /// Seconds since 1970, while the agent works.
@@ -1401,6 +1403,9 @@ contract! {
         /// Shows or hides the tool calls of a row. With `errand`, this and the next ones are about
         /// what the bot on it does.
         OpenWork { session: String, errand: Option<String>, row: u32, on: bool },
+        /// Asks for rows before the first one that the screen has, `row`: as many as show for a while, or
+        /// as many as go at once if the user wants the very first.
+        ShowEarlier { session: String, row: u32, to_start: bool },
         /// Shows all or only the ends of what came of a tool call.
         ShowResult { session: String, errand: Option<String>, tool: String, full: bool },
         Decide { session: String, errand: Option<String>, approval: String, decision: Decision },
@@ -1514,6 +1519,27 @@ contract! {
         /// The user looks at how much is used.
         ReadUsage,
     }
+    }
+}
+
+impl ChatRow {
+    /// Higher than those of the rows before.
+    pub(crate) fn id(&self) -> u32 {
+        match self {
+            Self::User { id, .. }
+            | Self::Redone { id, .. }
+            | Self::App { id, .. }
+            | Self::Assistant { id, .. }
+            | Self::Work { id, .. }
+            | Self::Errand { id, .. }
+            | Self::Interrupted { id, .. }
+            | Self::Failed { id, .. }
+            | Self::Renewed { id, .. }
+            | Self::Remembered { id, .. }
+            | Self::NotRemembered { id, .. }
+            | Self::TurnEnd { id, .. }
+            | Self::Unreadable { id, .. } => *id,
+        }
     }
 }
 
