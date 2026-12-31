@@ -1697,6 +1697,33 @@ mod tests {
     }
 
     #[test]
+    fn nothing_that_an_agent_leaves_goes_on_however_it_ends() {
+        use errand::State::{CutOff, Done, Failed, TimedOut};
+        for ending in [Done, Failed, TimedOut, CutOff] {
+            let (mut state, data) = with_sessions();
+            let (bot, ids) = with_program(LEAVES);
+            let _heard = asked(&mut state, bot);
+            if ending == CutOff {
+                state.end_errands("a", ending);
+            } else {
+                state.end_errand("a", "e", ending, None);
+            }
+            settle();
+            until_gone(ids, "a bot");
+            std::fs::remove_dir_all(data).unwrap();
+        }
+        let (mut state, data) = with_sessions();
+        let (process, ids) = with_program(LEAVES);
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.agent = Some(caller(process).0);
+        // As before another one of the session begins.
+        live.exchange.agent = None;
+        settle();
+        until_gone(ids, "the session's agent");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn a_bot_of_a_session_that_is_deleted_is_not_stopped_alone() {
         let (mut state, data) = with_sessions();
         let _heard = asked(&mut state, idle());

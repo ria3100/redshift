@@ -22,7 +22,7 @@ use redshift_os::process::{in_group, info, program};
 use redshift_protocol::marks::identity;
 
 /// An agent first ends the commands it runs.
-const GRACE: Duration = Duration::from_secs(5);
+pub(crate) const GRACE: Duration = Duration::from_secs(5);
 const LAST_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
 /// A process that ends cannot be read for a few milliseconds before it is gone.
@@ -357,25 +357,50 @@ pub(crate) fn end_packs(packs: &mut [(Pack, Signal)]) {
     }
 }
 
-/// Waits for an agent that was told to end, and kills it if it does not. What it runs then is told to
-/// end, and killed too if it does not. Not for the main thread.
-pub(crate) fn outlast(agent: Member) {
-    if wait_while(GRACE, || agent.runs_still()) {
+/// An agent and what it runs, as last seen while it was there: what it leaves cannot be told from
+/// other processes afterwards.
+pub(crate) struct Brood {
+    agent: Member,
+    members: Vec<Member>,
+}
+
+impl Brood {
+    /// To be called before the agent is told to end, which may be at once.
+    pub(crate) fn of(agent: Member) -> Self {
+        let members = below(agent.pid);
+        Self { agent, members }
+    }
+
+    /// Looks again while the agent is there, and returns whether it is. What it started since
+    /// belongs to it too, and what left it meanwhile is on its own.
+    fn look(&mut self) -> bool {
+        let members = below(self.agent.pid);
+        let is_there = self.agent.runs_still();
+        if is_there {
+            self.members = members;
+        }
+        is_there
+    }
+
+    /// Waits for the agent, which was told to end, and kills it if it does not. What it leaves is
+    /// told to end then, and killed too if it does not. Not for the main thread.
+    pub(crate) fn outlast(mut self) {
+        if !wait_while(GRACE, || self.look()) && self.agent.runs_still() {
+            tell(self.agent.pid, Signal::Kill);
+        }
+        end_rest(self.members, LAST_WAIT);
+    }
+}
+
+/// Ends what agents that are gone have left. Not for the main thread.
+fn end_rest(members: Vec<Member>, limit: Duration) {
+    let mut rest = Pack::found(None, members);
+    if !rest.gather() {
         return;
     }
-    let pid = agent.pid;
-    let mut pack = Pack::found(None, vec![agent]);
-    // While it is there to tell what it started.
-    pack.gather();
-    let (own, others): (Vec<Member>, Vec<Member>) = pack
-        .members
-        .into_iter()
-        .partition(|member| member.pid == pid);
-    Pack::found(None, own).tell(Signal::Kill);
-    let mut others = Pack::found(None, others);
-    others.tell(Signal::End);
-    if !wait_while(LAST_WAIT, || others.gather()) {
-        others.tell(Signal::Kill);
+    rest.tell(Signal::End);
+    if !wait_while(limit, || rest.gather()) {
+        rest.tell(Signal::Kill);
     }
 }
 
@@ -408,37 +433,49 @@ fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
     end_packs(&mut packs);
     let rest = (GRACE + LAST_WAIT).saturating_sub(began.elapsed());
     let was_told = |group: &LaunchedGroup| told.contains(&group.group);
-    wait_for(&mut groups, was_told, group_verdict, rest.min(ENDING));
+    wait_for(
+        &mut groups,
+        was_told,
+        group_verdict,
+        || (),
+        rest.min(ENDING),
+    );
     groups
 }
 
 /// Ends the agents that are left and returns those that may still run.
 fn end_all(mut agents: Vec<Launched>) -> Vec<Launched> {
-    let told = tell_all(&agents, Signal::End);
-    wait_for(
-        &mut agents,
-        |agent| told.contains(&agent.pid),
-        verdict,
-        GRACE,
-    );
-    // One that is killed cannot end what it runs.
-    let children: Vec<Member> = agents
+    let began = Instant::now();
+    let mut broods: Vec<Brood> = agents
         .iter()
         .filter(|agent| verdict(agent) == Verdict::Left)
-        .flat_map(|agent| below(agent.pid))
+        .map(|agent| {
+            Brood::of(Member {
+                pid: agent.pid,
+                started: agent.identity.started,
+                program: agent.identity.program.clone(),
+            })
+        })
         .collect();
-    let told = tell_all(&agents, Signal::Kill);
-    wait_for(
-        &mut agents,
-        |agent| told.contains(&agent.pid),
-        verdict,
-        LAST_WAIT,
-    );
-    for child in children {
-        if Member::find(child.pid).as_ref() == Some(&child) {
-            tell(child.pid, Signal::End);
-        }
+    for (signal, limit) in [(Signal::End, GRACE), (Signal::Kill, LAST_WAIT)] {
+        let told = tell_all(&agents, signal);
+        wait_for(
+            &mut agents,
+            |agent| told.contains(&agent.pid),
+            verdict,
+            || {
+                for brood in &mut broods {
+                    brood.look();
+                }
+            },
+            limit,
+        );
     }
+    // One that could not be ended still has what it runs.
+    broods.retain(|brood| !brood.agent.runs_still());
+    let rest = broods.into_iter().flat_map(|brood| brood.members).collect();
+    let limit = (GRACE + LAST_WAIT).saturating_sub(began.elapsed());
+    end_rest(rest, limit.min(LAST_WAIT));
     agents
 }
 
@@ -452,16 +489,19 @@ fn tell_all(agents: &[Launched], signal: Signal) -> Vec<i32> {
         .collect()
 }
 
-/// Waits for those that were told to end, and keeps the ones that are not gone.
+/// Waits for those that were told to end, and keeps the ones that are not gone. `look` runs before
+/// each look at them.
 fn wait_for<T>(
     all: &mut Vec<T>,
     was_told: impl Fn(&T) -> bool,
     judge: impl Fn(&T) -> Verdict,
+    mut look: impl FnMut(),
     limit: Duration,
 ) {
     let began = Instant::now();
     let mut last_left = began;
     loop {
+        look();
         let mut waits = false;
         all.retain(|one| {
             match judge(one) {
@@ -526,6 +566,9 @@ mod tests {
 
     use super::*;
 
+    /// For what comes in any case, however busy the Mac is.
+    const LONG: Duration = Duration::from_secs(20);
+
     fn saved(pid: i32) -> Launched {
         Launched {
             session: "s".into(),
@@ -571,6 +614,58 @@ mod tests {
         assert_eq!(verdict(&agent), Verdict::Left);
         assert_eq!(end_all(vec![agent.clone()]), []);
         assert_eq!(verdict(&agent), Verdict::Gone);
+    }
+
+    #[test]
+    fn what_an_agent_of_an_earlier_launch_leaves_is_ended_with_it() {
+        // The one that is left runs a program, which it leaves; the program may not listen.
+        for program in ["", "trap '' TERM;"] {
+            let child = orphan(&format!(
+                "/bin/sh -c \"({program} exec /bin/sleep 60) & echo \\$!; wait\" &"
+            ));
+            sleeping(child);
+            let shell = i32::try_from(info(child).unwrap().parent).unwrap();
+            let agent = Launched {
+                session: "s".into(),
+                pid: shell,
+                identity: identity(shell).unwrap(),
+            };
+            assert!(wait_while(LONG, || verdict(&agent) != Verdict::Left));
+            let began = Instant::now();
+            assert_eq!(end_all(vec![agent]), []);
+            let took = began.elapsed();
+            // One that was just killed is there for a moment.
+            assert!(wait_while(LONG, || exists(child)), "{program}");
+            assert!(took < GRACE, "it was waited for in vain, {took:?}");
+        }
+    }
+
+    #[test]
+    fn what_left_an_agent_while_that_was_there_goes_on() {
+        let script = "(/bin/sleep 300 & echo $!; exec /bin/sleep 300) & exec /bin/sleep 300";
+        let mut agent = Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(agent.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let child = Member::find(line.trim().parse().unwrap()).unwrap();
+        let parent = || info(child.pid).unwrap().parent;
+        let starter = i32::try_from(parent()).unwrap();
+        let brood = Brood::of(Member::find(agent.id().cast_signed()).unwrap());
+        assert!(brood.members.iter().any(|member| member.pid == child.pid));
+        tell(starter, Signal::End);
+        assert!(wait_while(LONG, || parent() != 1), "it is on its own");
+        // The agent was not told, so it is there until it is killed.
+        assert!(agent.try_wait().unwrap().is_none());
+        brood.outlast();
+        let goes_on = child.runs_still();
+        tell(child.pid, Signal::End);
+        assert!(goes_on);
+        agent.wait().unwrap();
     }
 
     /// A command that an app left behind, whose shell has ended.

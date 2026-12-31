@@ -19,6 +19,7 @@ use redshift_os::on_main;
 use redshift_os::shell::{INSTALLED, own_programs};
 
 use crate::gate::Guard;
+use crate::leftovers::Brood;
 use crate::login_path::login_path;
 use crate::operation::give_port;
 use crate::relay::Door;
@@ -106,12 +107,14 @@ pub(crate) fn settle() {
     );
 }
 
-/// Tells it to end, so it can end what it started, and kills it if it does not.
+/// Tells it to end, so it can end what it started, and kills it if it does not. What it leaves is
+/// ended after it.
 fn end_child(child: &Child) {
     let agent = i32::try_from(child.id()).ok().and_then(Member::find);
+    let brood = agent.map(Brood::of);
     tell_child(child, Signal::End);
-    if let Some(agent) = agent {
-        Ending::begin(move || crate::leftovers::outlast(agent));
+    if let Some(brood) = brood {
+        Ending::begin(move || brood.outlast());
     }
 }
 
@@ -402,7 +405,7 @@ pub(crate) mod testing {
     pub(crate) fn until_gone(all: [i32; 2], script: &str) {
         let began = std::time::Instant::now();
         while all.map(exists) != [false; 2] {
-            if began.elapsed().as_secs() >= 2 {
+            if began.elapsed().as_secs() >= 20 {
                 let ids = all.map(|pid| pid.to_string()).join(",");
                 let mut look = Command::new("/bin/ps");
                 look.args(["-o", "pid,ppid,state,lstart,command", "-p", &ids]);
@@ -420,6 +423,7 @@ mod tests {
 
     use super::testing::{ids, process, until_gone};
     use super::*;
+    use crate::leftovers::GRACE;
 
     #[test]
     fn a_process_that_does_not_listen_is_ended_with_what_it_started() {
@@ -447,6 +451,30 @@ mod tests {
         settle();
         assert!(began.elapsed().as_secs() < 15);
         until_gone(all, "one that is let go");
+    }
+
+    #[test]
+    fn what_one_that_is_let_go_leaves_is_ended_after_it() {
+        // Nothing is left, it is left, and it is left and does not listen.
+        for script in [
+            "trap 'kill $!; exit' TERM; /bin/sleep 60 & echo $!; wait",
+            "/bin/sleep 60 & echo $!; wait",
+            "trap 'kill $!; exit' TERM; \
+             (trap '' TERM; exec /bin/sleep 60) & echo $!; wait",
+        ] {
+            let (process, child) = process(script);
+            let [agent, _] = ids(&process, child);
+            let began = std::time::Instant::now();
+            let brood = Brood::of(Member::find(agent).unwrap());
+            tell_child(lock(&process.shared).child.as_ref().unwrap(), Signal::End);
+            brood.outlast();
+            let took = began.elapsed();
+            assert!(
+                took < GRACE,
+                "it was waited for in vain, {took:?}: {script}"
+            );
+            until_gone([child, child], script);
+        }
     }
 
     #[test]
