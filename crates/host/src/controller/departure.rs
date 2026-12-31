@@ -105,7 +105,11 @@ impl State {
                     work.waiting += 1;
                 }
                 Activity::Working => work.agents += 1,
-                Activity::Idle => work.booked += usize::from(is_booked(session)),
+                Activity::Idle => {
+                    // A watch goes on after a restart without asking.
+                    let is_for_watch = session.limit.is_some_and(|limit| limit.for_watch);
+                    work.booked += usize::from(is_booked(session) && !is_for_watch);
+                }
             }
         }
         work
@@ -313,11 +317,15 @@ mod tests {
         }
 
         fn limit(&mut self, session: &str, stage: Stage) {
+            self.limit_of(session, stage, false);
+        }
+
+        fn limit_of(&mut self, session: &str, stage: Stage, for_watch: bool) {
             self.state.workspace.session_mut(session).unwrap().limit = Some(Limit {
                 resets_at: now(),
                 stage,
                 refused: 0,
-                for_watch: false,
+                for_watch,
                 frees_queue: false,
             });
         }
@@ -405,6 +413,21 @@ mod tests {
         app.limit("b", Stage::Booked { at: now() - 1 });
         let work = app.state.work();
         assert_eq!((work.booked, work.agents), (0, 1), "it is about to go on");
+    }
+
+    #[test]
+    fn only_what_asks_after_a_restart_is_told_as_waiting_for_a_limit() {
+        let mut app = App::new();
+        let stage = Stage::Booked { at: now() + 3600 };
+        app.limit_of("b", stage, true);
+        assert_eq!(app.state.work(), Work::default());
+        app.limit("a", stage);
+        assert_eq!(app.state.work().booked, 1);
+        for (session, asks) in [("a", Some(Stage::Asks)), ("b", Some(stage))] {
+            let limit = app.state.workspace.session(session).unwrap().limit;
+            let restored = limit.and_then(Limit::restored);
+            assert_eq!(restored.map(|limit| limit.stage), asks);
+        }
     }
 
     #[test]

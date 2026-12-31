@@ -494,7 +494,8 @@ pub struct Work {
     pub stays: Vec<String>,
     /// Something else goes on, such as a deletion.
     pub has_others: bool,
-    /// Sessions that go on by themselves once a usage limit is reset.
+    /// Sessions that go on by themselves once a usage limit is reset. After a restart the user is
+    /// asked about them, so those that a watch goes on with do not count.
     pub booked: usize,
     /// Some changes cannot be saved now, and would be lost.
     pub is_unsaved: bool,
