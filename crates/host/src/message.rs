@@ -614,6 +614,8 @@ pub struct Selected {
     pub is_watched: bool,
     pub can_watch: bool,
     pub pushes_itself: bool,
+    pub can_resume_watch: bool,
+    pub can_retry_watch: bool,
     /// Its branch has a pull request, open or not.
     pub has_pull: bool,
     /// What can be done about its branch now.
@@ -638,7 +640,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "15cbd63badb63756e6d07f0151c7a0116c3603761c9d5afe8e3c1955e7856aed",
+        "5a82fdd78b89064318ee382d9a099ee1f62a9a3d2777d45d4e71100da689bc45",
     );
 
     /// The declarations in this file, without comments and layout.

@@ -224,16 +224,18 @@ nonisolated public struct ProgramItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var state: ProgramState
+    public var needsSetup: Bool
     public var version: String?
     public var needed: String?
     public var isChecked: Bool
     public var steps: [SetupStep]
     public var page: String
 
-    public init(id: String, name: String, state: ProgramState, version: String?, needed: String?, isChecked: Bool, steps: [SetupStep], page: String) {
+    public init(id: String, name: String, state: ProgramState, needsSetup: Bool, version: String?, needed: String?, isChecked: Bool, steps: [SetupStep], page: String) {
         self.id = id
         self.name = name
         self.state = state
+        self.needsSetup = needsSetup
         self.version = version
         self.needed = needed
         self.isChecked = isChecked
@@ -392,11 +394,12 @@ nonisolated public struct WatchItem: Codable, Hashable, Sendable {
     public var trouble: GithubTrouble?
     public var pushProblem: String?
     public var givenUp: [String]
+    public var canResume: Bool
     public var canRetry: Bool
     public var others: [RemarkItem]
     public var cut: Bool
 
-    public init(pull: UInt32, on: Bool, autoPush: Bool, mark: WatchMark, state: String, checkedAt: Double?, trouble: GithubTrouble?, pushProblem: String?, givenUp: [String], canRetry: Bool, others: [RemarkItem], cut: Bool) {
+    public init(pull: UInt32, on: Bool, autoPush: Bool, mark: WatchMark, state: String, checkedAt: Double?, trouble: GithubTrouble?, pushProblem: String?, givenUp: [String], canResume: Bool, canRetry: Bool, others: [RemarkItem], cut: Bool) {
         self.pull = pull
         self.on = on
         self.autoPush = autoPush
@@ -406,6 +409,7 @@ nonisolated public struct WatchItem: Codable, Hashable, Sendable {
         self.trouble = trouble
         self.pushProblem = pushProblem
         self.givenUp = givenUp
+        self.canResume = canResume
         self.canRetry = canRetry
         self.others = others
         self.cut = cut

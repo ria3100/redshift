@@ -279,6 +279,8 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
             item(&tr!("publish-conflicts"), sel!(resolveConflicts:), ""),
             item(&tr!("publish-open"), sel!(openPullRequest:), ""),
             item(&tr!("watch-menu"), sel!(watchPullRequest:), ""),
+            item(&tr!("watch-resume-menu"), sel!(resumeWatch:), ""),
+            item(&tr!("watch-retry-menu"), sel!(retryWatch:), ""),
             item(&tr!("watch-auto-push"), sel!(pushAutomatically:), ""),
             line(),
             item(&tr!("attention-archive"), sel!(archiveSession:), ""),

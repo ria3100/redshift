@@ -532,3 +532,81 @@ impl State {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use redshift_core::watch::Heard;
+
+    use super::super::testing::with_sessions;
+    use super::*;
+
+    fn look(state: &mut State) {
+        let seen = Seen {
+            head: "c1".into(),
+            base: "b1".into(),
+            conflicts: Some(true),
+            ..Seen::default()
+        };
+        let looked = Looked {
+            result: Ok(Look {
+                seen,
+                local: local(),
+            }),
+            heard: Heard::Answer,
+            permissions: Permissions::default(),
+        };
+        let stirs = state.stirs("a");
+        state.looked("a", 12, stirs, looked);
+    }
+
+    fn local() -> Local {
+        Local {
+            branch: "work".into(),
+            head: "c1".into(),
+            ..Local::default()
+        }
+    }
+
+    /// What the Session menu has for resuming and for trying again.
+    fn in_menu(state: &State) -> (bool, bool) {
+        let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+        let selected = state.menus(screen).selected.unwrap();
+        (selected.can_resume_watch, selected.can_retry_watch)
+    }
+
+    #[test]
+    fn what_was_given_up_is_worked_on_again_if_the_user_says_so() {
+        let (mut state, data) = with_sessions();
+        let repository = ("github.com", "o/r");
+        let mut watch = Watch::new(12, repository, "work", "work");
+        watch.auto_push = true;
+        state.workspace.session_mut("a").unwrap().begin_watch(watch);
+        look(&mut state);
+        let turn = state.lives["a"].watch_turn.clone().unwrap();
+        state.end_turn("a", None, Some(Outcome::Done));
+        let left = Left {
+            local: local(),
+            target: None,
+        };
+        let stirs = state.stirs("a");
+        state.judge("a", &turn, true, stirs, Some(left));
+        look(&mut state);
+        assert!(!state.lives["a"].works_for_watch(), "it was given up");
+        assert_eq!(in_menu(&state), (false, true));
+
+        // As if a look ran, so that none begins here.
+        state.watching.looks = true;
+        let session = "a".to_owned();
+        state.perform(ScreenId::WINDOW, Action::RetryWatch { session });
+        assert_eq!(in_menu(&state), (false, false));
+        look(&mut state);
+        assert!(state.lives["a"].works_for_watch());
+        assert!(state.watch("a").unwrap().auto_push, "as the user chose");
+
+        state.watch_mut("a").unwrap().paused = true;
+        assert_eq!(in_menu(&state), (false, false), "the agent still works");
+        state.lives.get_mut("a").unwrap().watch_turn = None;
+        assert_eq!(in_menu(&state), (true, false));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+}

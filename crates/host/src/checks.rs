@@ -10,6 +10,8 @@ use serde_json::Value;
 
 /// Characters of a check's name or address that are passed on.
 const MOST_TEXT: usize = 200;
+/// How `gh pr view` writes a time that there is not; GraphQL answers null.
+const NO_TIME: &str = "0001-01-01T00:00:00Z";
 
 /// From the best to the worst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,7 +28,7 @@ pub(crate) struct Check {
     /// With its workflow, if it has one.
     pub(crate) name: String,
     pub(crate) url: String,
-    /// When this run began, which sets it apart from the others.
+    /// When this run began, which sets it apart from the others; empty if GitHub does not say.
     pub(crate) run: String,
     pub(crate) outcome: Outcome,
 }
@@ -44,7 +46,7 @@ pub(crate) fn read<'a>(
         let key = (workflow(check), name.unwrap_or_default());
         let is_later = latest
             .get(&key)
-            .is_none_or(|other| check["startedAt"].as_str() >= other["startedAt"].as_str());
+            .is_none_or(|other| age(check) >= age(other));
         if is_later {
             latest.insert(key, check);
         }
@@ -62,11 +64,24 @@ pub(crate) fn read<'a>(
                     url.or_else(|| check["targetUrl"].as_str())
                         .unwrap_or_default(),
                 ),
-                run: check["startedAt"].as_str().unwrap_or_default().to_owned(),
+                run: began(check).unwrap_or_default().to_owned(),
                 outcome: outcome(check),
             }
         })
         .collect()
+}
+
+/// Orders the runs of a check, the latest last. One that waits to run may have no time yet, or that of
+/// the second in which the one before it ended.
+fn age(run: &Value) -> (bool, Option<&str>, bool) {
+    let began = began(run);
+    let is_unfinished = (run["status"].as_str()).is_some_and(|status| status != "COMPLETED");
+    (is_unfinished && began.is_none(), began, is_unfinished)
+}
+
+fn began(run: &Value) -> Option<&str> {
+    let time = run["startedAt"].as_str();
+    time.filter(|time| !time.is_empty() && *time != NO_TIME)
 }
 
 fn outcome(check: &Value) -> Outcome {
@@ -148,5 +163,31 @@ mod tests {
         assert_eq!((&*found[0].name, &*found[0].run), ("CI / test", "t2"));
         let both = read(runs.iter(), |run| run["startedAt"].as_str().unwrap());
         assert_eq!(both.len(), 2, "of two workflows");
+    }
+
+    #[test]
+    fn a_run_that_waits_counts_before_what_failed() {
+        let failed = run("COMPLETED", "FAILURE");
+        // GraphQL has null for what is not known yet, `gh pr view` an empty text and the first year.
+        let same_second = json!("t1");
+        for (time, conclusion) in [
+            (Value::Null, Value::Null),
+            (json!(NO_TIME), json!("")),
+            (same_second, Value::Null),
+        ] {
+            let mut queued = run("QUEUED", "");
+            queued["startedAt"] = time.clone();
+            queued["conclusion"] = conclusion;
+            for runs in [[&failed, &queued], [&queued, &failed]] {
+                let found = read(runs.into_iter(), |_| "CI");
+                let outcomes: Vec<_> = found.iter().map(|check| check.outcome).collect();
+                assert_eq!(outcomes, [Outcome::Pending], "{time}");
+            }
+        }
+        // Without a time, a run that ended says nothing about being the last.
+        let mut ended = run("COMPLETED", "SUCCESS");
+        ended["startedAt"] = json!(NO_TIME);
+        let found = read([&failed, &ended].into_iter(), |_| "CI");
+        assert_eq!(found[0].outcome, Outcome::Failed);
     }
 }

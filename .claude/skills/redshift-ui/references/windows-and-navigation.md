@@ -222,8 +222,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Watch** (`Watch.swift`): an eye after those steps while there is a pull request to watch; filled while it is watched,
   with a warning triangle when something could not be solved, and what goes on in its tooltip. It opens a popover with the
   switch, what the watch does or waits for and when it last looked, with Resume or Try Again beside it, why pushing
-  automatically failed, the switch for that, what was not solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches are in the
-  Session menu too. In the sidebar, a blue arrow means that fixes wait to be pushed, a red eye that something was not
+  automatically failed, the switch for that, what was not solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches and
+  both buttons are in the Session menu too, without keys. In the sidebar, a blue arrow means that fixes wait to be pushed, a red eye that something was not
   solved, a blue crossed-out eye that the watch is paused because the
   session started over, a gray merge mark that the pull request is merged or closed.
 - **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓

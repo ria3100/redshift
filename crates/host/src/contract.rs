@@ -370,6 +370,8 @@ contract! {
         id: String,
         name: String,
         state: ProgramState,
+        /// It cannot be used before the user did something.
+        needs_setup: bool,
         version: Option<String>,
         /// The oldest version that can be used, if this one is older.
         needed: Option<String>,
@@ -487,7 +489,9 @@ contract! {
         push_problem: Option<String>,
         /// What the agent could not solve.
         given_up: Vec<String>,
-        /// The user can have that worked on again.
+        /// It is paused, and the user can have it go on.
+        can_resume: bool,
+        /// The user can have what was given up worked on again.
         can_retry: bool,
         /// Comments that the agent does not work on, because their authors cannot write to the
         /// repository.

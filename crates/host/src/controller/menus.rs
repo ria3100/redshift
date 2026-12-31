@@ -5,13 +5,14 @@
 //! What the menus can do for what a screen shows.
 
 use redshift_core::queue::QueueState;
+use redshift_core::watch::Watch;
 use redshift_core::workspace::{Activity, Session};
 
 use super::screen::Screen;
 use super::{State, now};
 use crate::contract::{LimitState, SidebarPlace};
 use crate::message::{Menus, Operation, Selected};
-use crate::snapshot::activity_of;
+use crate::snapshot::{activity_of, can_resume_watch};
 
 impl State {
     pub(super) fn menus(&self, screen: &Screen) -> Menus {
@@ -79,6 +80,8 @@ impl State {
             is_watched: watch.is_some(),
             can_watch: live.is_some_and(|live| live.publish.watch().is_some()),
             pushes_itself: watch.is_some_and(|watch| watch.auto_push),
+            can_resume_watch: watch.is_some_and(|watch| can_resume_watch(watch, live)),
+            can_retry_watch: watch.is_some_and(Watch::can_retry),
             has_pull: live.is_some_and(|live| live.publish.pull.is_some()),
             steps: (self.steps(session).into_iter())
                 .filter_map(|(step, can_take)| can_take.then_some(step))

@@ -10,14 +10,6 @@ private let spinnerSide: CGFloat = 12
 private let guideWidth: CGFloat = 460
 
 extension ProgramItem {
-    /// It cannot be used before the user did something.
-    var needsSetup: Bool {
-        switch state {
-        case .missing, .tooOld, .signedOut: true
-        case .unknown, .usable, .unclear: false
-        }
-    }
-
     var stateText: String {
         switch state {
         case .unknown: L10n.agentStateUnknown

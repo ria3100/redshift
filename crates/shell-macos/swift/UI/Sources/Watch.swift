@@ -104,7 +104,7 @@ private struct WatchPanel: View {
                 if let time = watch.checkedAt { caption(L10n.watchChecked(time: shortTime(time, in: .middleOfSentence))) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if watch.mark == .paused {
+            if watch.canResume {
                 Button(L10n.watchResume) { send(.resumeWatch(session: session)) }.buttonStyle(.normal)
             } else if watch.canRetry {
                 Button(L10n.watchRetry) { send(.retryWatch(session: session)) }.buttonStyle(.normal)

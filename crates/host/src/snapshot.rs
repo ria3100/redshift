@@ -273,6 +273,7 @@ fn program_item(
         id,
         name: name.to_owned(),
         state,
+        needs_setup: found.is_some_and(Found::needs_setup),
         version: match found {
             Some(Found::There(health)) => health.version.as_deref(),
             _ => None,
@@ -793,6 +794,7 @@ fn watch_item(session: &Session, live: Option<&Live>, view: Option<&View>) -> Op
             .map(trouble_item),
         push_problem: watch.push_problem.clone(),
         given_up,
+        can_resume: can_resume_watch(watch, live),
         can_retry: watch.can_retry(),
         others: view.map_or_else(Vec::new, |view| {
             view.others.iter().map(remark_item).collect()
@@ -809,6 +811,11 @@ fn remark_item(remark: &Remark) -> RemarkItem {
         place: remark.place.clone(),
         text: line.chars().take(REMARK_LENGTH).collect(),
     }
+}
+
+/// What the agent does for the watch ends first.
+pub(crate) fn can_resume_watch(watch: &Watch, live: Option<&Live>) -> bool {
+    watch.is_on() && watch.paused && !live.is_some_and(Live::works_for_watch)
 }
 
 /// The most important thing about the watch.

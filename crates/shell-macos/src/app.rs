@@ -462,6 +462,16 @@ define_class!(
             on_selected(|session| Action::SetWatch { session, on });
         }
 
+        #[unsafe(method(resumeWatch:))]
+        fn resume_watch(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::ResumeWatch { session });
+        }
+
+        #[unsafe(method(retryWatch:))]
+        fn retry_watch(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::RetryWatch { session });
+        }
+
         #[unsafe(method(pushAutomatically:))]
         fn push_automatically(&self, _sender: Option<&AnyObject>) {
             let on = selected().is_some_and(|selected| !selected.pushes_itself);
@@ -640,6 +650,10 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     } else if action == Some(sel!(watchPullRequest:)) {
         item.setState(state_of(selected.is_watched));
         selected.is_watched || selected.can_watch
+    } else if action == Some(sel!(resumeWatch:)) {
+        selected.can_resume_watch
+    } else if action == Some(sel!(retryWatch:)) {
+        selected.can_retry_watch
     } else if action == Some(sel!(pushAutomatically:)) {
         item.setState(state_of(selected.pushes_itself));
         selected.is_watched
