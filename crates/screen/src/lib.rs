@@ -25,4 +25,5 @@ pub mod pointer;
 pub mod quitting;
 pub mod replica;
 mod screen;
+pub mod typing;
 pub mod wire;

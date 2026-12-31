@@ -487,6 +487,44 @@ pub unsafe extern "C" fn redshift_ui_free_string(text: *mut c_char) {
     }
 }
 
+/// `RedshiftTyped` in `redshift_ui.h`.
+#[repr(C)]
+pub struct Typed {
+    start: usize,
+    is_command: bool,
+    needs_space: bool,
+}
+
+/// What can be completed at the end of the text `before` an insertion point. Returns whether there is
+/// something, and writes only then. A pure lookup, as `redshift_ui_text`.
+///
+/// # Safety
+///
+/// `before` points to `len` readable bytes, if there are any, and `typed` to a writable `Typed`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_typed(
+    before: *const u8,
+    len: usize,
+    typed: *mut Typed,
+) -> bool {
+    guarded("redshift_ui_typed", false, || {
+        // SAFETY: The caller passes `len` readable bytes.
+        let before = unsafe { passed(before, len) };
+        let found = std::str::from_utf8(before).ok();
+        let Some(found) = found.and_then(redshift_screen::typing::typed) else {
+            return false;
+        };
+        let found = Typed {
+            start: found.start,
+            is_command: found.is_command,
+            needs_space: found.needs_space,
+        };
+        // SAFETY: The caller passes a place to write to.
+        unsafe { typed.write(found) };
+        true
+    })
+}
+
 /// How often a text is in `whole`, by the rule that the host counts by. Writes where the first `room`
 /// of them are, each as its start and its length in UTF-16 units. A pure lookup, as
 /// `redshift_ui_text`.

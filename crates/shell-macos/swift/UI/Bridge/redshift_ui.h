@@ -33,6 +33,19 @@ void redshift_ui_free_string(char *text);
 /// each as its start and its length in UTF-16 units.
 size_t redshift_ui_places(const uint8_t *text, size_t text_len, const uint8_t *whole, size_t whole_len, uint32_t (*places)[2], size_t room);
 
+/// What can be completed at an insertion point: from `start`, in UTF-16 units, to that point. It begins
+/// with `/` if it is a command, and else with `@`.
+typedef struct {
+    size_t start;
+    bool is_command;
+    /// Before the name of a file that takes its place.
+    bool needs_space;
+} RedshiftTyped;
+
+/// Looks at the text `before` an insertion point, in UTF-8. Returns whether there is something, and
+/// writes only then.
+bool redshift_ui_typed(const uint8_t *before, size_t len, RedshiftTyped *typed);
+
 // Shells (src/shells.rs). Colors are alpha, red, green and blue, and 0 if there is none.
 
 /// A line on the screen. Its cells are only there if `is_new`; else it looks as the last time that a

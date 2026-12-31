@@ -4,6 +4,7 @@
 
 import AppKit
 import DesignSystem
+import RedshiftUIBridge
 import SwiftUI
 
 private let maxLines: CGFloat = 10
@@ -271,10 +272,7 @@ final class MessageEditor {
             view.window?.makeFirstResponder(view)
             return
         }
-        let before = (view.string as NSString).substring(to: typed.range.location)
-        // The agent sees a mention only after a space.
-        let needsSpace = before.last.map { !$0.isWhitespace } ?? false
-        view.insertText((needsSpace ? " " : "") + text, replacementRange: typed.range)
+        view.insertText((typed.needsSpace ? " " : "") + text, replacementRange: typed.range)
         view.window?.makeFirstResponder(view)
     }
 
@@ -285,22 +283,16 @@ final class MessageEditor {
 }
 
 extension NSTextView {
-    /// What is typed at the insertion point: `@` and a part of a bot's or a file's name, or `/` and a part of
-    /// a command at the start of the text.
-    fileprivate var typed: (what: Completing, range: NSRange)? {
+    /// What is typed at the insertion point and can be completed.
+    fileprivate var typed: (what: Completing, range: NSRange, needsSpace: Bool)? {
         let caret = selectedRange()
         guard caret.length == 0, !hasMarkedText(), !isMarked(before: caret.location) else { return nil }
-        let before = (string as NSString).substring(to: caret.location)
-        let word = before.suffix(while: { !$0.isWhitespace })
-        if word.count == before.count, word.first == "/" {
-            return (.command(text: String(word.dropFirst())), NSRange(location: 0, length: caret.location))
-        }
-        guard let at = word.lastIndex(of: "@") else { return nil }
-        // Not in an address; Japanese has no space before it.
-        if at > word.startIndex, word[word.index(before: at)].isASCII { return nil }
-        let mention = word[at...]
-        let length = mention.utf16.count
-        return (.file(text: String(mention.dropFirst())), NSRange(location: caret.location - length, length: length))
+        let before = (string as NSString).substring(to: caret.location), bytes = Array(before.utf8)
+        var found = RedshiftTyped()
+        guard redshift_ui_typed(bytes, bytes.count, &found) else { return nil }
+        let name = (before as NSString).substring(from: found.start + 1)
+        let range = NSRange(location: found.start, length: caret.location - found.start)
+        return (found.is_command ? .command(text: name) : .file(text: name), range, found.needs_space)
     }
 }
 
@@ -336,9 +328,5 @@ extension String {
             range: NSRange(location: start, length: old.length - end - start),
             text: new.substring(with: NSRange(location: start, length: new.length - end - start))
         )
-    }
-
-    fileprivate func suffix(while belongs: (Character) -> Bool) -> Substring {
-        self[(lastIndex { !belongs($0) }.map { index(after: $0) } ?? startIndex)...]
     }
 }
