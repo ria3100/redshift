@@ -87,7 +87,7 @@ check_ours() {
 }
 
 # The process ID and the path of each running Redshift; in a trial, only of its own app. macOS lists an
-# app for up to half a minute after it has ended.
+# app for up to half a minute after it has ended, and may not know its path any more.
 running() {
     local pid path
     while IFS=$'\t' read -r pid path; do
@@ -102,7 +102,7 @@ listed() {
 ObjC.import("AppKit");
 function run([id]) {
     return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(id).js
-        .map((app) => `${app.processIdentifier}\t${app.bundleURL.path.js}`).join("\n");
+        .map((app) => `${app.processIdentifier}\t${app.bundleURL.path?.js ?? ""}`).join("\n");
 }
 JS
 }
