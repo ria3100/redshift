@@ -21,10 +21,10 @@ use super::operation::result;
 use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with, worktree_of};
-use crate::message::{Choice, Question, ToScreen};
 use crate::operation::Stopping;
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, Loss, inspect, loses_nothing};
+use redshift_protocol::message::{Choice, Question, ToScreen};
 
 /// Seconds after which the user is asked whether to wait longer for a cleanup command.
 const LONG: f64 = 60.0;
@@ -826,8 +826,8 @@ mod tests {
     use super::super::shown;
     use super::super::testing::with_sessions;
     use super::*;
-    use crate::message::Answer;
     use crate::operation::Run;
+    use redshift_protocol::message::Answer;
 
     const AT: ScreenId = ScreenId::WINDOW;
 

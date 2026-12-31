@@ -34,18 +34,18 @@ use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
 use crate::bots::{self, Found, Home, Read};
-use crate::contract::Action;
-use crate::contract::{
+use crate::leftovers;
+use crate::profile;
+use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
+use crate::work::{self, spawn};
+use redshift_i18n as i18n;
+use redshift_protocol::contract::Action;
+use redshift_protocol::contract::{
     BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot, ScheduleDraft,
     ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused, ScheduleRun,
     ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
-use crate::i18n;
-use crate::leftovers;
-use crate::message::ToScreen;
-use crate::profile;
-use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
-use crate::work::{self, spawn};
+use redshift_protocol::message::ToScreen;
 
 /// Seconds between looks at the clock. It may be set, and the Mac may sleep.
 const TICK: f64 = 30.0;
@@ -1414,9 +1414,9 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
     use super::*;
-    use crate::contract::Departure;
-    use crate::message::Sight;
-    use crate::message::Wish;
+    use redshift_protocol::contract::Departure;
+    use redshift_protocol::message::Sight;
+    use redshift_protocol::message::Wish;
 
     const AT: ScreenId = ScreenId::WINDOW;
 

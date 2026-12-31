@@ -19,10 +19,10 @@ use redshift_core::workspace::{Activity, Place, Session};
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::agent::Running;
-use crate::contract::Action;
 use crate::leftovers;
 use crate::operation::Stopping;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
+use redshift_protocol::contract::Action;
 
 /// What the user is about to do instead of sending a new message.
 pub(crate) struct Redo {

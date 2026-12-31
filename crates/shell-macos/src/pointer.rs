@@ -5,7 +5,7 @@
 //! Which of what the mouse and the wheel do in a view is for the program. It hears of the end of
 //! what it heard the beginning of, and of nothing else.
 
-use redshift_host::message::Input;
+use redshift_protocol::message::Input;
 use redshift_vt::{
     Key, KeyAction, KeyEvent, Modifiers, MouseAction, MouseButton, MouseEvent, OptionKey, Terminal,
     Wheel,

@@ -18,11 +18,11 @@ use super::operation::{Entry, stuck_words};
 use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, now, with};
-use crate::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
-use crate::message::{Question, Running, ToScreen};
 use crate::operation::Stopping;
 use crate::shell::{self, Phase, Program, Shell};
 use crate::shells;
+use redshift_protocol::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
+use redshift_protocol::message::{Question, Running, ToScreen};
 
 /// What a screen has of the terminal.
 pub(super) struct SentOutput {
@@ -482,9 +482,9 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, perform};
     use super::*;
-    use crate::contract::{Departure, DepartureStage};
-    use crate::message::{Answer, Wish};
     use crate::shell::tests::{show, type_line};
+    use redshift_protocol::contract::{Departure, DepartureStage};
+    use redshift_protocol::message::{Answer, Wish};
 
     const AT: ScreenId = ScreenId::WINDOW;
     const NONE: [&str; 0] = [];

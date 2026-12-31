@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Lists the UI string catalogs (`locales/<language>/*.ftl`) for `i18n` to embed.
+//! Lists the UI string catalogs (`locales/<language>/*.ftl`) to embed.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -24,7 +24,7 @@ fn list_locales(manifest: &Path) {
         .filter(|path| path.is_dir())
         .collect();
     languages.sort();
-    let mut code = String::from("pub(crate) const CATALOGS: &[(&str, &[&str])] = &[\n");
+    let mut code = String::from("pub const CATALOGS: &[(&str, &[&str])] = &[\n");
     for language in &languages {
         println!("cargo:rerun-if-changed={}", language.display());
         let mut files: Vec<_> = std::fs::read_dir(language)

@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 redshift-host.workspace = true
+redshift-i18n.workspace = true
+redshift-protocol.workspace = true
 redshift-os.workspace = true
 redshift-agent.workspace = true
 redshift-vt.workspace = true

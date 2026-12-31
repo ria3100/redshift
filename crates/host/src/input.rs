@@ -12,7 +12,7 @@ use std::mem;
 use redshift_vt::{CellSize, Error, Keyboard, Mouse, Terminal, typed};
 
 use crate::controller::screen::ScreenId;
-use crate::message::{Input, Loss, Outcome, Typed};
+use redshift_protocol::message::{Input, Loss, Outcome, Typed};
 
 /// Bytes that wait for a shell that does not read. Keys still find room behind the largest text.
 const MOST_WAITING: usize = (16 << 20) + 2 * MOST_SMALL;
@@ -70,19 +70,6 @@ impl Piece {
                 }
                 self.sent < self.bytes.len()
             }
-        }
-    }
-}
-
-impl Loss {
-    /// What the user is told.
-    #[must_use]
-    pub fn text(self) -> String {
-        match self {
-            Self::NotRead => tr!("terminal-lost-not-read"),
-            Self::TooLong => tr!("terminal-lost-too-long"),
-            Self::Asking => tr!("terminal-lost-asking"),
-            Self::Changed => tr!("terminal-lost-changed"),
         }
     }
 }

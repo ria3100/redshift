@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use crate::controller::screen::ScreenId;
 use crate::display::{Fit, Told};
 use crate::line::{Line, News};
-use crate::link::Outlet;
-use crate::message::{Bytes, Display, FromShell, ToScreen, ToShell};
+use redshift_protocol::link::Outlet;
+use redshift_protocol::message::{Bytes, Display, FromShell, ToScreen, ToShell};
 
 thread_local! {
     /// By the ID of the shell.
@@ -92,8 +92,8 @@ mod tests {
 
     use super::*;
     use crate::line::{Carrier, Flow};
-    use crate::link::{Heard, Link};
-    use crate::message::{self, FromScreen, Grid, Input, Outcome, Typed};
+    use redshift_protocol::link::{Heard, Link};
+    use redshift_protocol::message::{self, FromScreen, Grid, Input, Outcome, Typed};
 
     const PATIENCE: Duration = Duration::from_secs(10);
     const LIMITS: (usize, usize) = (1 << 20, 1 << 20);

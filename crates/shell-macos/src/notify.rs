@@ -20,8 +20,8 @@ use objc2_user_notifications::{
     UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
-use redshift_host::message::Notification;
 use redshift_os::on_main;
+use redshift_protocol::message::Notification;
 
 use crate::views;
 

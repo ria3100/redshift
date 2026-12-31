@@ -12,9 +12,9 @@ use redshift_core::text::visible;
 
 use super::screen::ScreenId;
 use super::{State, schedule};
-use crate::contract::{Action, SidebarPlace};
-use crate::message::{Notification, ToScreen};
 use crate::snapshot::activity_of;
+use redshift_protocol::contract::{Action, SidebarPlace};
+use redshift_protocol::message::{Notification, ToScreen};
 
 /// More of them than this come as one, as each makes a sound.
 const MOST: usize = 3;
@@ -340,8 +340,8 @@ mod tests {
     use super::super::testing::{shows, take, with_sessions};
     use super::super::{STATE, add_screen, open_notified, open_screen, part_screen, shown, with};
     use super::*;
-    use crate::contract::NotificationSetting;
-    use crate::message::Sight;
+    use redshift_protocol::contract::NotificationSetting;
+    use redshift_protocol::message::Sight;
 
     const AT: ScreenId = ScreenId::WINDOW;
     const ALL: [Alert; 8] = [

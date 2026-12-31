@@ -19,13 +19,13 @@ use redshift_os::{after, on_main};
 
 use super::screen::ScreenId;
 use super::{From, Message, State, now, refresh_soon, with};
-use crate::contract::Action;
 use crate::github::Trouble;
 use crate::leftovers;
-use crate::message::ToScreen;
 use crate::process::tail_of;
 use crate::snapshot::activity_of;
 use crate::watch::{self, Left, Look, Looked, Permissions};
+use redshift_protocol::contract::Action;
+use redshift_protocol::message::ToScreen;
 
 /// Seconds between questions whose turn it is. One look runs at a time.
 const TICK: f64 = 10.0;
@@ -544,8 +544,8 @@ mod tests {
 
     use super::super::testing::with_sessions;
     use super::*;
-    use crate::contract::Departure;
-    use crate::message::Wish;
+    use redshift_protocol::contract::Departure;
+    use redshift_protocol::message::Wish;
 
     fn look(state: &mut State) {
         let seen = Seen {

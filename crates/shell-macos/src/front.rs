@@ -16,9 +16,10 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSBundle, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop, NSString, NSURL,
 };
-use redshift_host::message::{Answer, Choice, FromScreen, Question};
-use redshift_host::{profile, serve, tr};
+use redshift_host::{profile, serve};
+use redshift_i18n::tr;
 use redshift_os::after;
+use redshift_protocol::message::{Answer, Choice, FromScreen, Question};
 
 use crate::cocoa::{ask_text, ask_time, choose, confirm, is_composing, tell, watch_keys};
 use crate::link::{Agents, Other, Trouble};

@@ -20,9 +20,9 @@ use super::removal::{Going, Tidied};
 use super::screen::{Screen, ScreenId};
 use super::{State, attention, now, removal, settle, with};
 use crate::memory::Memory;
-use crate::message::{Answer, Question, ToScreen};
 use crate::work::Kept;
 use crate::{bots, profile, snapshot};
+use redshift_protocol::message::{Answer, Question, ToScreen};
 
 /// What a question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -548,8 +548,8 @@ mod tests {
     use super::super::testing::{open, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen, perform, shown};
     use super::*;
-    use crate::contract::Action;
-    use crate::contract::SnoozeUntil;
+    use redshift_protocol::contract::Action;
+    use redshift_protocol::contract::SnoozeUntil;
 
     const AT: ScreenId = ScreenId::WINDOW;
 

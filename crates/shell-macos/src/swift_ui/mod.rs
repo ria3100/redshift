@@ -26,8 +26,8 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_host::contract::{Action, GuardState, Writing};
-use redshift_host::message::Part;
+use redshift_protocol::contract::{Action, GuardState, Writing};
+use redshift_protocol::message::Part;
 
 /// Identifies one Swift view, so its actions reach its handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -433,7 +433,7 @@ pub unsafe extern "C" fn redshift_ui_text(key: *const c_char, args: *const c_cha
             });
         let text = match args {
             Some(map) => {
-                let mut fluent = redshift_host::i18n::FluentArgs::new();
+                let mut fluent = redshift_i18n::FluentArgs::new();
                 for (name, value) in map {
                     match value {
                         serde_json::Value::Number(n) => {
@@ -443,9 +443,9 @@ pub unsafe extern "C" fn redshift_ui_text(key: *const c_char, args: *const c_cha
                         other => fluent.set(name, other.to_string()),
                     }
                 }
-                redshift_host::i18n::text(&key, Some(&fluent))
+                redshift_i18n::text(&key, Some(&fluent))
             }
-            None => redshift_host::i18n::text(&key, None),
+            None => redshift_i18n::text(&key, None),
         };
         CString::new(text).unwrap_or_default().into_raw()
     })

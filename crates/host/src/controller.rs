@@ -103,19 +103,19 @@ use crate::agent::{Heard, Prompt, Running, Site, explain};
 use crate::attach::{self, Attached, MAX_ATTACHMENTS, Source};
 use crate::bots::{Home, read_all};
 use crate::changes::{Compare, Loaded};
-use crate::contract::{
-    Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
-    Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
-    SidebarSnapshot,
-};
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
-use crate::message::{self, ToScreen};
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Lookup, Publish, Reading};
 use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
+use redshift_protocol::contract::{
+    Action, ChangesScope, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot, Completing,
+    Decision, QuestionAnswer, SessionProgress, SettingsSnapshot, SidePanel, SidebarPlace,
+    SidebarSnapshot,
+};
+use redshift_protocol::message::{self, ToScreen};
 
 /// Seconds that changes from an agent are gathered before the screens get them.
 const REFRESH_INTERVAL: f64 = 0.05;

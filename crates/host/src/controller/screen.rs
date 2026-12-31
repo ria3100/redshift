@@ -19,10 +19,12 @@ use super::question::Questions;
 use super::schedule::{OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
 use crate::changes::Changes;
-use crate::contract::{BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace};
 use crate::exchange::{Done, Opened};
-use crate::i18n::language;
-use crate::message::Sight;
+use redshift_i18n::language;
+use redshift_protocol::contract::{
+    BotSaved, Completing, CompletionList, Panels, SidePanel, SidebarPlace,
+};
+use redshift_protocol::message::Sight;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenId(u32);
@@ -46,7 +48,7 @@ impl ScreenId {
 pub(crate) struct Screen {
     pub(crate) id: ScreenId,
     pub(super) feed: Feed,
-    /// That its user reads, one of [`crate::i18n::LANGUAGES`].
+    /// That its user reads, one of [`redshift_i18n::LANGUAGES`].
     pub(super) language: &'static str,
     pub(super) sight: Sight,
     pub(super) questions: Questions,
@@ -363,11 +365,13 @@ mod tests {
     use super::super::testing::{open, with_sessions};
     use super::*;
     use crate::changes::Loaded;
-    use crate::contract::Action;
-    use crate::contract::{
+    use redshift_protocol::contract::Action;
+    use redshift_protocol::contract::{
         AgentMode, OperationDraft, OperationKind, ScheduleDraft, ScheduleTrigger,
     };
-    use crate::contract::{ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus};
+    use redshift_protocol::contract::{
+        ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus,
+    };
 
     const ONE: ScreenId = ScreenId::WINDOW;
 

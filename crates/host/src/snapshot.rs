@@ -34,19 +34,6 @@ use redshift_os::short_time;
 use crate::bots::Found as FoundBot;
 use crate::changes::Changes;
 use crate::checks::{Outcome, one_line};
-use crate::contract::{
-    AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
-    ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
-    Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice, EffortItem,
-    ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
-    HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
-    NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
-    PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
-    RemarkItem, RunResult, SessionHeader, SessionItem, SessionPlace, SessionProgress,
-    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
-    StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark,
-    WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
-};
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
 use crate::controller::bots::{Bots, Remembered, Sheet, look_of, own_look};
@@ -59,6 +46,19 @@ use crate::exchange::{Exchange, Opened};
 use crate::github::{self, Trouble};
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
+use redshift_protocol::contract::{
+    AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
+    ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
+    Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice, EffortItem,
+    ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
+    HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
+    NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
+    PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
+    RemarkItem, RunResult, SessionHeader, SessionItem, SessionPlace, SessionProgress,
+    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
+    StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark,
+    WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+};
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
 /// shown rather than hidden.
@@ -691,32 +691,11 @@ pub(crate) fn agent_name(id: &AgentId) -> String {
     )
 }
 
-impl From<AgentMode> for Mode {
-    fn from(mode: AgentMode) -> Self {
-        match mode {
-            AgentMode::Ask => Self::Ask,
-            AgentMode::AcceptEdits => Self::AcceptEdits,
-            AgentMode::Auto => Self::Auto,
-            AgentMode::Full => Self::Full,
-        }
-    }
-}
-
 fn delegation(delegation: Delegation) -> DelegationChoice {
     match delegation {
         Delegation::Off => DelegationChoice::Off,
         Delegation::Auto => DelegationChoice::Auto,
         Delegation::Always => DelegationChoice::Always,
-    }
-}
-
-impl From<DelegationChoice> for Delegation {
-    fn from(choice: DelegationChoice) -> Self {
-        match choice {
-            DelegationChoice::Off => Self::Off,
-            DelegationChoice::Auto => Self::Auto,
-            DelegationChoice::Always => Self::Always,
-        }
     }
 }
 

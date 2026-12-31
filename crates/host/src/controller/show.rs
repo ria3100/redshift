@@ -8,12 +8,12 @@
 use super::screen::{Earlier, Row, Screen, ScreenId};
 use super::terminal::SentOutput;
 use super::{State, refresh_soon, with};
-use crate::contract::{
+use redshift_i18n as i18n;
+use redshift_protocol::contract::{
     Asker, ChatRow, ChatSnapshot, ErrandsSnapshot, Growth, SettingsSnapshot, SidePanel,
     SidebarSnapshot,
 };
-use crate::i18n;
-use crate::message::{Menus, Sight, Snapshot, ToScreen};
+use redshift_protocol::message::{Menus, Sight, Snapshot, ToScreen};
 
 /// How many rows of a conversation go at once, the last ones first. One goes in any case.
 #[derive(Clone, Copy, PartialEq)]
@@ -675,8 +675,8 @@ mod tests {
     use super::super::testing::{open, shows, take, with_sessions};
     use super::super::{Activity, STATE};
     use super::*;
-    use crate::contract::{Action, Decision, Interruption};
-    use crate::message::{Part, Question, Shown};
+    use redshift_protocol::contract::{Action, Decision, Interruption};
+    use redshift_protocol::message::{Part, Question, Shown};
 
     const AT: ScreenId = ScreenId::WINDOW;
 

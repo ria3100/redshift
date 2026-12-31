@@ -26,13 +26,15 @@ use super::question::{About, is_with};
 use super::screen::ScreenId;
 use super::{State, refresh_soon, with};
 use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
-use crate::contract::Action;
-use crate::contract::{BotItem, BotSaved, BotSheet, BotSheetPurpose, MemoryPage, MemorySheet};
 use crate::memory::{Edit, Memory, Page};
-use crate::message::ToScreen;
 use crate::profile;
 use crate::snapshot;
 use crate::work::spawn;
+use redshift_protocol::contract::Action;
+use redshift_protocol::contract::{
+    BotItem, BotSaved, BotSheet, BotSheetPurpose, MemoryPage, MemorySheet,
+};
+use redshift_protocol::message::ToScreen;
 
 #[derive(Default)]
 pub(crate) struct Bots {

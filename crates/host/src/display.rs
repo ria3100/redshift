@@ -20,7 +20,7 @@ use crate::controller::screen::ScreenId;
 pub(crate) const HISTORY: usize = 10_000;
 /// Bytes that may be on the way to a screen, or wait for it.
 const MOST_AHEAD: usize = 256 * 1024;
-/// Of a snapshot, which has to fit into an envelope ([`crate::envelope::TO_SCREEN`]) in Base64.
+/// Of a snapshot, which has to fit into an envelope ([`redshift_protocol::envelope::TO_SCREEN`]) in Base64.
 const MOST_WHOLE: usize = 128 << 20;
 /// Counts for a size, as many of them could come.
 const SIZE_BYTES: usize = 64;

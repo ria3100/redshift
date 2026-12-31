@@ -24,7 +24,7 @@ use super::bots::Asked;
 use super::errand::{Commission, Reports, Talk};
 use super::limit::RESUME;
 use super::{From, Live, Message, State, edits, go_on_soon, now};
-use crate::contract::Action;
+use redshift_protocol::contract::Action;
 
 /// For the agent.
 const NONE_WANTED: &str = "The user does not want workers in this session now.";

@@ -27,6 +27,8 @@ similar = "2.7"
 pulldown-cmark = { version = "0.13", default-features = false }
 
 redshift-os = { path = "crates/os" }
+redshift-i18n = { path = "crates/i18n" }
+redshift-protocol = { path = "crates/protocol" }
 redshift-core = { path = "crates/core" }
 redshift-agent = { path = "crates/agent" }
 redshift-git = { path = "crates/git" }

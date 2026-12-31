@@ -204,7 +204,7 @@ mod tests {
 
     use super::super::testing::with_sessions;
     use super::*;
-    use crate::contract::{ChatRow, Interruption};
+    use redshift_protocol::contract::{ChatRow, Interruption};
 
     fn said(state: &mut State, item: Item) {
         let live = state.lives.get_mut("a").unwrap();

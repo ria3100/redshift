@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::time::{Duration, Instant};
 
-use redshift_host::message::{
+use redshift_protocol::message::{
     Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
 };
 use redshift_vt::{Change, Cursor, Error, KeyAction, Place, Rgb, RowId, Style, Terminal, View};

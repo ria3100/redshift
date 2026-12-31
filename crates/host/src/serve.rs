@@ -23,13 +23,13 @@ use redshift_os::{after, run_main_loop, soon};
 
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
-use crate::envelope::{FROM_SCREEN, TO_SCREEN};
 use crate::leftovers::identity;
-use crate::link::{Heard, Link, Outlet};
-use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
 use crate::update::Waits;
 use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, shells, update};
+use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
+use redshift_protocol::link::{Heard, Link, Outlet};
+use redshift_protocol::message::{FromScreen, PROTOCOL, Report, ToScreen};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;

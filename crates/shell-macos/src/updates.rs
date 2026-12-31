@@ -14,9 +14,9 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSMenuItem};
 use objc2_foundation::{NSBundle, NSError, NSInteger, ns_string};
-use redshift_host::contract::Departure;
-use redshift_host::message::{Choice, Wish, Work};
-use redshift_host::tr;
+use redshift_i18n::tr;
+use redshift_protocol::contract::Departure;
+use redshift_protocol::message::{Choice, Wish, Work};
 
 use crate::app;
 use crate::cocoa::{choose, confirm, menu_item};

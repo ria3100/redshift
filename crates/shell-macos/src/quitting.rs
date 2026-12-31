@@ -5,9 +5,9 @@
 //! How the app comes to quit: what follows from what the user, macOS and the host say. Doing it is
 //! up to `app.rs`.
 
-use redshift_host::contract::Departure;
-use redshift_host::message::{Choice, Wish, Work};
-use redshift_host::tr;
+use redshift_i18n::tr;
+use redshift_protocol::contract::Departure;
+use redshift_protocol::message::{Choice, Wish, Work};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Stage {
@@ -317,7 +317,7 @@ fn shells(work: &Work) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use redshift_host::message::Running;
+    use redshift_protocol::message::Running;
 
     use super::*;
 

@@ -9,9 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use redshift_host::contract::{Action, Field, Writing};
-use redshift_host::message::{FromScreen, Revision};
 use redshift_os::after;
+use redshift_protocol::contract::{Action, Field, Writing};
+use redshift_protocol::message::{FromScreen, Revision};
 
 use crate::swift_ui::{defer_to_swift, is_queued};
 use crate::{guard, link, views};

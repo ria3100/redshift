@@ -262,7 +262,7 @@ impl<S: Serialize + Sent + 'static> Link<S> {
     }
 
     /// To send from another thread.
-    pub(crate) fn outlet(&self) -> Outlet<S> {
+    pub fn outlet(&self) -> Outlet<S> {
         Outlet(Arc::downgrade(&self.waiting))
     }
 
@@ -282,7 +282,7 @@ impl<S: Serialize + Sent + 'static> Link<S> {
 
     /// Ends the connection, and waits until what was sent before has left. Not longer than
     /// `patience`: the other side may not take it.
-    pub(crate) fn finish(self, patience: Duration) {
+    pub fn finish(self, patience: Duration) {
         drop(self.waiting);
         let start = Instant::now();
         while !self.sends.is_finished() && start.elapsed() < patience {
@@ -292,10 +292,10 @@ impl<S: Serialize + Sent + 'static> Link<S> {
 }
 
 /// Sends through a [`Link`], which does not last longer for it. After its end, nothing is sent.
-pub(crate) struct Outlet<S>(Weak<Sender<(Way, Make<S>)>>);
+pub struct Outlet<S>(Weak<Sender<(Way, Make<S>)>>);
 
 impl<S: Sent + Send + 'static> Outlet<S> {
-    pub(crate) fn send(&self, message: S) {
+    pub fn send(&self, message: S) {
         if let Some(waiting) = self.0.upgrade() {
             let _ = waiting.send((message.way(), Box::new(move || message)));
         }

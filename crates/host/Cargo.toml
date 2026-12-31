@@ -8,18 +8,16 @@ publish.workspace = true
 
 [dependencies]
 redshift-os.workspace = true
+redshift-i18n.workspace = true
+redshift-protocol.workspace = true
 redshift-core.workspace = true
 redshift-agent.workspace = true
 redshift-git.workspace = true
 redshift-vt.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-fluent-bundle.workspace = true
 libc.workspace = true
 base64.workspace = true
-
-[dev-dependencies]
-fluent-syntax.workspace = true
 
 [lints]
 workspace = true

@@ -13,8 +13,8 @@ use redshift_os::on_main;
 
 use super::screen::{Screen, ScreenId};
 use super::{State, refresh_soon, with};
-use crate::contract::{BranchItem, BranchList, BranchStart};
 use crate::work;
+use redshift_protocol::contract::{BranchItem, BranchList, BranchStart};
 
 /// Branches that are shown at once.
 const MAX_BRANCHES: usize = 200;

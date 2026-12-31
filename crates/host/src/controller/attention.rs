@@ -12,10 +12,10 @@ use super::notices::Notice;
 use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with};
-use crate::contract::Action;
-use crate::contract::SnoozeUntil;
-use crate::message::{Question, Sight, ToScreen};
 use crate::snapshot::activity_of;
+use redshift_protocol::contract::Action;
+use redshift_protocol::contract::SnoozeUntil;
+use redshift_protocol::message::{Question, Sight, ToScreen};
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
 /// sleep.

@@ -22,15 +22,16 @@ use objc2_foundation::{
     NSBundle, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint,
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
-use redshift_host::contract::{
+use redshift_host::serve;
+use redshift_i18n::tr;
+use redshift_os::after;
+use redshift_protocol::contract::{
     Action, ApprovalKey, Decision, Departure, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil,
     Step,
 };
-use redshift_host::message::{
+use redshift_protocol::message::{
     Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen, Wish, Work,
 };
-use redshift_host::{serve, tr};
-use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
 use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, Use, choices, chosen, question};

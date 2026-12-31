@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Result};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use crate::message::Work;
+use redshift_protocol::message::Work;
 
 /// Written by the script.
 const MARK: &str = "host.update";
@@ -97,7 +97,7 @@ mod tests {
     use redshift_core::id::new_id;
 
     use super::*;
-    use crate::message::Running;
+    use redshift_protocol::message::Running;
 
     fn program(name: &str) -> Running {
         Running {

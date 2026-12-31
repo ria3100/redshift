@@ -21,9 +21,9 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSDate, NSRange, NSSize, NSString,
 };
-use redshift_host::message::Choice;
-use redshift_host::tr;
+use redshift_i18n::tr;
 use redshift_os::after;
+use redshift_protocol::message::Choice;
 
 use crate::shells;
 

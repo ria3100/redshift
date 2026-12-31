@@ -19,7 +19,7 @@ use super::question::About;
 use super::screen::ScreenId;
 use super::{Live, State, refresh_soon, report_error, with};
 use crate::check;
-use crate::contract::{Action, NotificationSetting};
+use redshift_protocol::contract::{Action, NotificationSetting};
 
 /// Seconds after which an agent that has not answered counts as one that cannot be told about. Its
 /// answer still counts when it comes.
@@ -371,8 +371,8 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::super::{STATE, perform, shown};
     use super::*;
-    use crate::contract::AgentMode;
-    use crate::message::{Answer, ToScreen};
+    use redshift_protocol::contract::AgentMode;
+    use redshift_protocol::message::{Answer, ToScreen};
 
     const AT: ScreenId = ScreenId::WINDOW;
 

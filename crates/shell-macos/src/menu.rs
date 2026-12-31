@@ -12,7 +12,7 @@ use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::NSString;
-use redshift_host::tr;
+use redshift_i18n::tr;
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;

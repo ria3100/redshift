@@ -14,13 +14,14 @@ use std::time::{Duration, Instant};
 use redshift_os::process::own_program;
 use serde::Serialize;
 
-use crate::contract::{Sharing, SharingState};
-use crate::envelope::{FROM_SCREEN, TO_SCREEN};
-use crate::link::{Heard, Link};
-use crate::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 use crate::registration::Standing;
 use crate::socket::{self, Lock, Peer, Reached, Refusal};
-use crate::{i18n, profile, registration, rest, serve};
+use crate::{profile, registration, rest, serve};
+use redshift_i18n as i18n;
+use redshift_protocol::contract::{Sharing, SharingState};
+use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
+use redshift_protocol::link::{Heard, Link};
+use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 
 /// For the host to answer.
 const PATIENCE: Duration = Duration::from_secs(10);

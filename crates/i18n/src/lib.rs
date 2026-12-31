@@ -17,10 +17,10 @@ use fluent_bundle::concurrent::FluentBundle;
 
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
-pub(crate) const SOURCE_LANGUAGE: &str = "en";
+pub const SOURCE_LANGUAGE: &str = "en";
 
 /// Supported languages: the `.lproj` / `AppleLanguages` code and the language's own name.
-pub(crate) const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("ja", "日本語")];
+pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("ja", "日本語")];
 
 /// In the order of [`LANGUAGES`].
 static BUNDLES: [OnceLock<FluentBundle<FluentResource>>; LANGUAGES.len()] =
@@ -35,12 +35,12 @@ thread_local! {
 #[macro_export]
 macro_rules! tr {
     ($key:literal) => {
-        $crate::i18n::text($key, None)
+        $crate::text($key, None)
     };
     ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {{
-        let mut args = $crate::i18n::FluentArgs::new();
+        let mut args = $crate::FluentArgs::new();
         $(args.set(stringify!($name), $value);)+
-        $crate::i18n::text($key, Some(&args))
+        $crate::text($key, Some(&args))
     }};
 }
 
@@ -57,7 +57,7 @@ pub fn language() -> &'static str {
 }
 
 /// Runs `make` with the strings of `language`, one of [`LANGUAGES`], on this thread.
-pub(crate) fn within<R>(language: &'static str, make: impl FnOnce() -> R) -> R {
+pub fn within<R>(language: &'static str, make: impl FnOnce() -> R) -> R {
     struct Before(Option<&'static str>);
     impl Drop for Before {
         fn drop(&mut self) {
@@ -69,7 +69,7 @@ pub(crate) fn within<R>(language: &'static str, make: impl FnOnce() -> R) -> R {
 }
 
 /// Maps a localization code (e.g. `en_US`, `ja-JP`) to a supported language.
-pub(crate) fn supported(code: &str) -> Option<&'static str> {
+pub fn supported(code: &str) -> Option<&'static str> {
     let code = code.replace('_', "-");
     let exact = LANGUAGES
         .iter()
@@ -263,8 +263,8 @@ mod tests {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut stack = vec![host.join("src"), host.join("../shell-macos/src")];
+        let own = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut stack = vec![own.join("../host/src"), own.join("../shell-macos/src")];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir)
                 .expect("readable source directory")

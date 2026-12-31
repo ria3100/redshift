@@ -9,7 +9,7 @@ use redshift_core::find::{Said, Search};
 
 use super::State;
 use super::screen::{Screen, ScreenId};
-use crate::contract::{Action, ChatRow, ChatSnapshot, FindItem, FindPlace};
+use redshift_protocol::contract::{Action, ChatRow, ChatSnapshot, FindItem, FindPlace};
 
 pub(super) struct Finding {
     session: String,

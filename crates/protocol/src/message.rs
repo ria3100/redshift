@@ -118,7 +118,7 @@ pub enum FromScreen {
 
 impl FromScreen {
     /// The user did something, so they may want more.
-    pub(crate) fn is_by_user(&self) -> bool {
+    pub fn is_by_user(&self) -> bool {
         match self {
             Self::Act { .. }
             | Self::Write { .. }
@@ -803,14 +803,18 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "08fded2e3ab79def99269c7084402e43da9cdaee3b601927b8222a0306c7378c",
+        "3c8e82c15b8f4b5122f99585296e7ad9442b04a8c59554c5af5967c009fc3ca5",
     );
 
-    /// The declarations in this file, without comments and layout.
-    fn declarations() -> String {
+    /// The declarations in this file.
+    fn declarations() -> &'static str {
         let source = include_str!("message.rs");
-        let end = source.find("#[cfg(test)]").expect("these tests");
-        let lines = source[..end].lines().map(str::trim);
+        &source[..source.find("#[cfg(test)]").expect("these tests")]
+    }
+
+    /// Without comments and layout.
+    fn bare(source: &str) -> String {
+        let lines = source.lines().map(str::trim);
         let lines = lines.filter(|line| !line.starts_with("//"));
         lines.flat_map(str::split_whitespace).collect()
     }
@@ -929,7 +933,8 @@ mod tests {
 
     #[test]
     fn another_shape_has_another_protocol() {
-        let shape = sha256(format!("{}{}{}", swift_source(), declarations(), samples()).as_bytes());
+        let declared = [bare(&swift_source()), bare(declarations()), samples()];
+        let shape = sha256(declared.concat().as_bytes());
         assert_eq!(
             SHAPE,
             (PROTOCOL, shape.as_str()),

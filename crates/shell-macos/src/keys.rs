@@ -5,7 +5,7 @@
 //! What the keys and the mouse of a Mac are to a shell. Which bytes come of them is up to the host.
 
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType};
-use redshift_host::message::Input;
+use redshift_protocol::message::Input;
 use redshift_vt::{
     Edit, Key, KeyAction, KeyEvent, Modifiers, MouseAction, MouseButton, MouseEvent, OptionKey,
 };

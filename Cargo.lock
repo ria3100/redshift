@@ -381,16 +381,25 @@ name = "redshift-host"
 version = "0.1.0"
 dependencies = [
  "base64",
- "fluent-bundle",
- "fluent-syntax",
  "libc",
  "redshift-agent",
  "redshift-core",
  "redshift-git",
+ "redshift-i18n",
  "redshift-os",
+ "redshift-protocol",
  "redshift-vt",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "redshift-i18n"
+version = "0.1.0"
+dependencies = [
+ "fluent-bundle",
+ "fluent-syntax",
+ "redshift-os",
 ]
 
 [[package]]
@@ -406,6 +415,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "redshift-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "redshift-core",
+ "redshift-os",
+ "redshift-vt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "redshift-shell-macos"
 version = "0.1.0"
 dependencies = [
@@ -418,7 +439,9 @@ dependencies = [
  "redshift-agent",
  "redshift-core",
  "redshift-host",
+ "redshift-i18n",
  "redshift-os",
+ "redshift-protocol",
  "redshift-vt",
  "serde",
  "serde_json",

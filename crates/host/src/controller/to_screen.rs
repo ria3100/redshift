@@ -6,8 +6,8 @@
 
 use super::State;
 use super::screen::{Screen, ScreenId};
-use crate::i18n;
-use crate::message::ToScreen;
+use redshift_i18n as i18n;
+use redshift_protocol::message::ToScreen;
 
 /// Takes what is for a screen. Runs while no state is borrowed.
 pub type CarryOut = fn(ScreenId, ToScreen);
@@ -38,9 +38,9 @@ mod tests {
 
     use super::super::testing::{open, take, with_sessions};
     use super::*;
-    use crate::contract::{Action, ChangesScope, SidePanel};
     use crate::controller::question::About;
-    use crate::message::{Question, Sight};
+    use redshift_protocol::contract::{Action, ChangesScope, SidePanel};
+    use redshift_protocol::message::{Question, Sight};
 
     #[test]
     fn a_screen_is_told_what_to_show() {

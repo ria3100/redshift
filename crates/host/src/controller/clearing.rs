@@ -613,7 +613,7 @@ mod tests {
     use super::super::ScreenId;
     use super::super::testing::with_sessions;
     use super::*;
-    use crate::contract::Action;
+    use redshift_protocol::contract::Action;
 
     fn worktree() -> Worktree {
         Worktree {

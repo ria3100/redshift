@@ -15,9 +15,9 @@ use super::bots::{look_of, own_look};
 use super::screen::ScreenId;
 use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
-use crate::contract::{BotMention, BotSheetPurpose, PointedBot};
 use crate::snapshot;
 use crate::work::spawn;
+use redshift_protocol::contract::{BotMention, BotSheetPurpose, PointedBot};
 
 /// What is done with a message.
 #[derive(Clone)]

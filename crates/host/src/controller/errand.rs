@@ -39,12 +39,12 @@ use super::{
 use crate::agent::{Heard, Site, explain};
 use crate::bots::{self, Home, Problem, Read};
 use crate::changes;
-use crate::contract::Action;
-use crate::contract::{ErrandsSnapshot, SidePanel};
 use crate::exchange::Taken;
 use crate::process::Report;
 use crate::snapshot;
 use crate::work::spawn;
+use redshift_protocol::contract::Action;
+use redshift_protocol::contract::{ErrandsSnapshot, SidePanel};
 
 const LIMIT: Duration = Duration::from_secs(MAX_MINUTES * 60);
 /// Between looks at whether the time is up while the bot waits for the user.

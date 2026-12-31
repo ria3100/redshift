@@ -28,14 +28,14 @@ scripts/update.sh             # puts the last commit of main into /Applications 
 ## Swift screens
 
 - Rust owns state and decisions; Swift (`crates/shell-macos/swift/`) owns what is drawn and how it is handled, and sends typed actions back. The rules at the boundary are in docs/ARCHITECTURE.md.
-- The types between them are declared in `crates/host/src/contract.rs`. Never edit `swift/UI/Generated/Contract.swift` by hand; `cargo test` writes it, and it is committed.
+- The types between them are declared in `crates/protocol/src/contract.rs`. Never edit `swift/UI/Generated/Contract.swift` by hand; `cargo test` writes it, and it is committed.
 - Screens are built from the parts and values in `swift/DesignSystem/` (its `DESIGN.md`); `REDSHIFT_DEBUG_DESIGN=1` shows them all.
 - `build.rs` compiles the Swift modules with Xcode's `swiftc` (Swift 6, main-actor isolation by default), so Xcode is required.
 
 ## UI strings
 
-- Every user-visible string is looked up with `tr!("key")` in Rust (`crates/host/src/i18n.rs`, Fluent) or `L10n` in Swift. Never put UI text in code; that includes accessibility descriptions, tooltips and alerts.
-- Catalogs are `crates/host/locales/<language>/<area>.ftl`; `en` is the source. Keys are semantic and prefixed with the area. Use Fluent variables for interpolated values and selectors for plurals.
+- Every user-visible string is looked up with `tr!("key")` in Rust (`crates/i18n/src/lib.rs`, Fluent) or `L10n` in Swift. Never put UI text in code; that includes accessibility descriptions, tooltips and alerts.
+- Catalogs are `crates/i18n/locales/<language>/<area>.ftl`; `en` is the source. Keys are semantic and prefixed with the area. Use Fluent variables for interpolated values and selectors for plurals.
 - Adding or changing a string: edit `en`, then `ja` (the tests require the same keys and variables everywhere).
 - Strings that are not UI stay in code in English: logs, panics, text sent to an agent.
 - To check a language on screen, launch with `-AppleLanguages "(en)"`.

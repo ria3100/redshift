@@ -21,14 +21,14 @@ use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::terminal::ShellTab;
 use super::{State, clearing, now, removal, with};
-use crate::contract::Action;
-use crate::contract::{
+use crate::operation::{Order, Run, Stopping, is_free};
+use crate::snapshot::seconds;
+use redshift_protocol::contract::Action;
+use redshift_protocol::contract::{
     CommandSheet, OperationDraft, OperationItem, OperationKind, OperationMark, OperationMarkState,
     RunItem, RunState,
 };
-use crate::message::{Question, ToScreen};
-use crate::operation::{Order, Run, Stopping, is_free};
-use crate::snapshot::seconds;
+use redshift_protocol::message::{Question, ToScreen};
 
 /// The last run of an operation in a session.
 pub(crate) struct Entry {
@@ -821,9 +821,9 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, perform};
     use super::*;
-    use crate::contract::{TabItem, TerminalSnapshot};
     use crate::controller::question::answered;
-    use crate::message::Answer;
+    use redshift_protocol::contract::{TabItem, TerminalSnapshot};
+    use redshift_protocol::message::Answer;
 
     const AT: ScreenId = ScreenId::WINDOW;
     const PATIENCE: Duration = Duration::from_secs(20);

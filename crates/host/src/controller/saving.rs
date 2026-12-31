@@ -178,8 +178,8 @@ mod tests {
     use super::super::now;
     use super::super::testing::{take, with_sessions};
     use super::*;
-    use crate::contract::{Departure, DepartureStage};
-    use crate::message::{ToScreen, Wish};
+    use redshift_protocol::contract::{Departure, DepartureStage};
+    use redshift_protocol::message::{ToScreen, Wish};
 
     const LONG: Duration = Duration::from_secs(20);
 

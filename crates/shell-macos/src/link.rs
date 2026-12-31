@@ -11,14 +11,14 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use redshift_host::attach::small_enough;
-use redshift_host::contract::Action;
-use redshift_host::envelope::{FROM_SCREEN, TO_SCREEN};
-use redshift_host::i18n::language;
-use redshift_host::link::{Heard, Link};
-use redshift_host::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 use redshift_host::serve;
 use redshift_host::socket::{self, Peer, Reached, Refusal};
+use redshift_i18n::language;
 use redshift_os::{after, soon};
+use redshift_protocol::contract::Action;
+use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
+use redshift_protocol::link::{Heard, Link};
+use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 
 use crate::swift_ui::defer_to_swift;
 use crate::{app, drafts, front, shells, views};
@@ -523,7 +523,7 @@ pub(crate) fn act(action: Action) {
 
 #[cfg(test)]
 mod tests {
-    use redshift_host::message::FromShell;
+    use redshift_protocol::message::FromShell;
 
     use super::*;
 

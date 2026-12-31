@@ -75,8 +75,8 @@ impl State {
 mod tests {
     use super::super::testing::with_sessions;
     use super::*;
-    use crate::contract::Action;
     use crate::controller::screen::ScreenId;
+    use redshift_protocol::contract::Action;
 
     fn is_held(awake: &Awake) -> bool {
         !matches!(awake.course, Course::May)

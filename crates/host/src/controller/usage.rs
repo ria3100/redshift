@@ -14,8 +14,8 @@ use redshift_core::usage::{Reading, Span, Usage};
 
 use super::{State, now, refresh_soon, with};
 use crate::check;
-use crate::contract::{UsageItem, UsageSpan, UsageWindow};
 use crate::snapshot::seconds;
+use redshift_protocol::contract::{UsageItem, UsageSpan, UsageWindow};
 
 /// Seconds after which an agent that can be asked is asked again when its session is shown.
 pub(super) const STALE: i64 = 5 * 60;

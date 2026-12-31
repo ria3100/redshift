@@ -12,9 +12,9 @@ use std::time::Instant;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSResponder};
-use redshift_host::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
-use redshift_host::tr;
+use redshift_i18n::tr;
 use redshift_os::after;
+use redshift_protocol::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, Loss, ToShell};
 use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent, OptionKey};
 
 use crate::cocoa::choose;
@@ -235,7 +235,7 @@ impl Shown {
         if self.missed.as_ref().map(|(miss, _)| *miss) != miss {
             self.missed = miss.map(|miss| {
                 let text = match miss {
-                    Miss::Dropped(loss) => loss.text(),
+                    Miss::Dropped(loss) => words_for(loss),
                     Miss::NotConnected => tr!("terminal-lost-connection"),
                 };
                 (miss, text)
@@ -675,6 +675,15 @@ fn flat(shown: &mut Shown) -> ShellFrame {
         background: frame.background,
         notice,
         notice_length,
+    }
+}
+
+fn words_for(loss: Loss) -> String {
+    match loss {
+        Loss::NotRead => tr!("terminal-lost-not-read"),
+        Loss::TooLong => tr!("terminal-lost-too-long"),
+        Loss::Asking => tr!("terminal-lost-asking"),
+        Loss::Changed => tr!("terminal-lost-changed"),
     }
 }
 

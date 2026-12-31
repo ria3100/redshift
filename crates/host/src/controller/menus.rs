@@ -10,9 +10,9 @@ use redshift_core::workspace::{Activity, Session};
 
 use super::screen::Screen;
 use super::{State, now};
-use crate::contract::{LimitState, SidebarPlace};
-use crate::message::{Menus, Operation, Selected};
 use crate::snapshot::{activity_of, can_resume_watch};
+use redshift_protocol::contract::{LimitState, SidebarPlace};
+use redshift_protocol::message::{Menus, Operation, Selected};
 
 impl State {
     pub(super) fn menus(&self, screen: &Screen) -> Menus {

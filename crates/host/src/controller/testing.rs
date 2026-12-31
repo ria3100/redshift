@@ -17,7 +17,7 @@ use super::bots::Bots;
 use super::schedule::Scheduling;
 use super::screen::ScreenId;
 use super::{State, now};
-use crate::message::ToScreen;
+use redshift_protocol::message::ToScreen;
 
 /// With the sessions "a", "b" and "c" of a project, in this order; "a" is selected. The caller
 /// removes the folder, which has all data and the project.

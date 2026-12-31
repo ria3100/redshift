@@ -171,7 +171,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::super::{From, ScreenId};
     use super::*;
-    use crate::contract::{ChatRow, Interruption, SessionProgress, SessionStatus};
+    use redshift_protocol::contract::{ChatRow, Interruption, SessionProgress, SessionStatus};
 
     /// The session "a" works, and does not hear anything: it has no agent.
     fn working() -> (State, std::path::PathBuf) {

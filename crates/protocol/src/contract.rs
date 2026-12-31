@@ -204,7 +204,7 @@ macro_rules! contract {
                 "// This Source Code Form is subject to the terms of the Mozilla Public\n",
                 "// License, v. 2.0. If a copy of the MPL was not distributed with this\n",
                 "// file, You can obtain one at https://mozilla.org/MPL/2.0/.\n\n",
-                "// Generated from crates/host/src/contract.rs by `cargo test`; do not edit.\n\n",
+                "// Generated from crates/protocol/src/contract.rs by `cargo test`; do not edit.\n\n",
                 "import Foundation\n",
             ));
             $(
@@ -1833,7 +1833,7 @@ contract! {
 
 impl ChatRow {
     /// Higher than those of the rows before.
-    pub(crate) fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         match self {
             Self::User { id, .. }
             | Self::Redone { id, .. }
@@ -1917,6 +1917,27 @@ impl Writing {
                 inquiry: inquiry.clone(),
                 answers: Vec::new(),
             },
+        }
+    }
+}
+
+impl From<AgentMode> for redshift_core::workspace::Mode {
+    fn from(mode: AgentMode) -> Self {
+        match mode {
+            AgentMode::Ask => Self::Ask,
+            AgentMode::AcceptEdits => Self::AcceptEdits,
+            AgentMode::Auto => Self::Auto,
+            AgentMode::Full => Self::Full,
+        }
+    }
+}
+
+impl From<DelegationChoice> for redshift_core::delegation::Delegation {
+    fn from(choice: DelegationChoice) -> Self {
+        match choice {
+            DelegationChoice::Off => Self::Off,
+            DelegationChoice::Auto => Self::Auto,
+            DelegationChoice::Always => Self::Always,
         }
     }
 }

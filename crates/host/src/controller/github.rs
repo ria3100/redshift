@@ -10,10 +10,10 @@ use redshift_os::on_main;
 use super::agents::Found;
 use super::screen::ScreenId;
 use super::{State, refresh_soon, with};
-use crate::contract::{PublishItem, Step};
 use crate::github;
 use crate::publish::Publish;
 use crate::snapshot;
+use redshift_protocol::contract::{PublishItem, Step};
 
 /// Whether `gh` can be used, as far as it was asked.
 #[derive(Default)]
@@ -111,11 +111,11 @@ mod tests {
 
     use super::super::testing::with_sessions;
     use super::*;
-    use crate::contract::{Action, ProgramState, SetupKind, TroubleKind};
     use crate::github::tests::output;
     use crate::github::{Output, Trouble};
     use crate::publish::Reading;
     use crate::publish::tests::{Project, pull, said};
+    use redshift_protocol::contract::{Action, ProgramState, SetupKind, TroubleKind};
 
     /// With changes to commit and commits to push in session "a".
     fn with_changes() -> (State, PathBuf) {
@@ -200,7 +200,7 @@ mod tests {
         live.publish.heard(&data, no_answer);
         let trouble = state.publish_item("a").unwrap().trouble.unwrap();
         assert_eq!(trouble.kind, TroubleKind::Missing);
-        let kinds = |steps: Vec<crate::contract::SetupStep>| -> Vec<SetupKind> {
+        let kinds = |steps: Vec<redshift_protocol::contract::SetupStep>| -> Vec<SetupKind> {
             steps.into_iter().map(|step| step.kind).collect()
         };
         assert_eq!(

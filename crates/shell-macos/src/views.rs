@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
-use redshift_host::contract::{Action, GuardState, SidePanel, Writing};
-use redshift_host::message::{Part, Shown};
+use redshift_protocol::contract::{Action, GuardState, SidePanel, Writing};
+use redshift_protocol::message::{Part, Shown};
 
 use crate::link::Silence;
 use crate::swift_ui::{Finding, SwiftView};

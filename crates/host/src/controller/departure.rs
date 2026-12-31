@@ -12,9 +12,9 @@ use redshift_os::after;
 use super::schedule::is_booked;
 use super::screen::{Screen, ScreenId};
 use super::{Live, State, now, refresh_soon, with};
-use crate::contract::{DepartureItem, DepartureStage};
-use crate::message::{ToScreen, Wish, Work};
 use crate::snapshot::{activity_of, count};
+use redshift_protocol::contract::{DepartureItem, DepartureStage};
+use redshift_protocol::message::{ToScreen, Wish, Work};
 
 /// How long nothing has to go on before the app is told: more often follows soon, and the user may
 /// read what came of the work and ask for more.
@@ -273,8 +273,8 @@ mod tests {
     use super::super::rewind::{Purpose, Redo};
     use super::super::testing::{open, shows, take, with_sessions};
     use super::*;
-    use crate::contract::{Action, Departure, Writing};
-    use crate::message::{FromScreen, Revision};
+    use redshift_protocol::contract::{Action, Departure, Writing};
+    use redshift_protocol::message::{FromScreen, Revision};
 
     const AT: ScreenId = ScreenId::WINDOW;
     /// What goes on, and how it begins.

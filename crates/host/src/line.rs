@@ -16,7 +16,7 @@ use redshift_vt::{CellSize, Size};
 use crate::controller::screen::ScreenId;
 use crate::display::{Display, Fit, Told};
 use crate::input::{Entry, Outcomes};
-use crate::message::{Input, Outcome};
+use redshift_protocol::message::{Input, Outcome};
 
 const CHUNK: usize = 64 * 1024;
 /// Chunks read before the rest is looked after.
@@ -351,7 +351,7 @@ mod tests {
 
     use super::*;
     use crate::display::HISTORY;
-    use crate::message::Typed;
+    use redshift_protocol::message::Typed;
 
     const WINDOW: ScreenId = ScreenId::WINDOW;
     const OTHER: ScreenId = ScreenId::OTHER;

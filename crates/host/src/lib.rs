@@ -12,7 +12,7 @@ extern crate redshift_os;
 
 // Before what uses `tr!`.
 #[macro_use]
-pub mod i18n;
+extern crate redshift_i18n;
 
 /// Makes this program the host.
 pub const HOST_ARGUMENT: &str = "--host";
@@ -34,12 +34,8 @@ pub use redshift_os::process::leave_sockets;
 pub mod attach;
 pub mod command;
 pub mod connect;
-pub mod contract;
-pub mod envelope;
 pub mod gate;
 pub mod keep;
-pub mod link;
-pub mod message;
 pub mod profile;
 pub mod registration;
 pub mod relay;

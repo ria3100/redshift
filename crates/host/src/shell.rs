@@ -529,7 +529,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::controller::screen::ScreenId;
-    use crate::message::{Input, Typed};
+    use redshift_protocol::message::{Input, Typed};
 
     const PATIENCE: Duration = Duration::from_secs(15);
     /// Has the tests that open terminals begin, which is not enough by `--ignored` alone.

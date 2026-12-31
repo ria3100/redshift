@@ -21,8 +21,8 @@ use redshift_os::process::own_program;
 use redshift_os::wait::Reading;
 
 use crate::leftovers;
-use crate::message::PROTOCOL;
 use crate::process::Report;
+use redshift_protocol::message::PROTOCOL;
 
 /// Characters of an ID in the folder's name: a socket's path has room for about 100.
 const NAME_LENGTH: usize = 12;

@@ -10,10 +10,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use redshift_host::contract::{
+use redshift_os::after;
+use redshift_protocol::contract::{
     Action, ApprovalKey, Asker, ComposePlace, Decision, GuardState, SendNote, Writing,
 };
-use redshift_os::after;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 

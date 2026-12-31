@@ -15,8 +15,8 @@ use redshift_os::on_main;
 use serde_json::Value;
 
 use crate::checks::{self, Check, Outcome};
-use crate::contract::Step;
 use crate::github::{Output, Trouble, gh, is_github, owner};
+use redshift_protocol::contract::Step;
 
 const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,\
     statusCheckRollup";

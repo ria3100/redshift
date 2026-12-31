@@ -18,12 +18,12 @@ use redshift_core::workspace::{Comment, Session, Side};
 use super::mention::{Then, mention};
 use super::screen::ScreenId;
 use super::{SAVE_INTERVAL, State, When, discard, refresh_soon, report_error, with};
-use crate::contract::{
-    Action, BotMention, Field, LineSide, Writing, WrittenAnswer, WrittenComment,
-};
-use crate::message::{Revision, ToScreen};
 use crate::snapshot;
 use redshift_os::after;
+use redshift_protocol::contract::{
+    Action, BotMention, Field, LineSide, Writing, WrittenAnswer, WrittenComment,
+};
+use redshift_protocol::message::{Revision, ToScreen};
 
 #[derive(Default)]
 struct Entry {
