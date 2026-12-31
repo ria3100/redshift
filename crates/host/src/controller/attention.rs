@@ -93,9 +93,10 @@ impl State {
         }
     }
 
-    /// Screens that show the session go on to its neighbour, as when it is deleted.
+    /// Screens that show the session go on to the next, as when it is deleted.
     fn archive(&mut self, session: &str) {
-        let next = self.workspace.archive(session, now());
+        let next = self.next_without(session);
+        self.workspace.archive(session, next.as_deref(), now());
         self.leave(session, next.as_deref());
         self.open_selected();
         self.stop_operations(session);
@@ -214,6 +215,17 @@ impl State {
         let found = self.workspace.beside(
             self.screens.selected(at),
             forward,
+            now(),
+            |session| activity_of(&self.lives, session),
+            |session| self.is_at_rest(session),
+        );
+        found.map(|session| session.id.clone())
+    }
+
+    /// The session that screens go on to when `left` is archived or deleted.
+    pub(super) fn next_without(&self, left: &str) -> Option<String> {
+        let found = self.workspace.next_without(
+            left,
             now(),
             |session| activity_of(&self.lives, session),
             |session| self.is_at_rest(session),

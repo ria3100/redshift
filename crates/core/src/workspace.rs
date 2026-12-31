@@ -637,7 +637,7 @@ impl Workspace {
             .map(|session| session.id.clone())
             .collect();
         for session in &sessions {
-            self.remove_session(session);
+            self.remove_session(session, None);
         }
         self.projects.retain(|project| project.id != id);
         sessions
@@ -711,43 +711,27 @@ impl Workspace {
         }
     }
 
-    /// Removes a session. Returns its neighbour in the project's list, which is selected in its
-    /// place where it was.
-    pub fn remove_session(&mut self, id: &str) -> Option<String> {
-        let next = self.leave(id);
+    /// Removes a session. `next` is selected in its place where it was.
+    pub fn remove_session(&mut self, id: &str, next: Option<&str>) {
+        self.leave(id, next);
         self.sessions.retain(|session| session.id != id);
-        next
     }
 
-    /// Archives a session. Returns its neighbour in the project's list, which is selected in its
-    /// place where it was.
-    pub fn archive(&mut self, id: &str, now: i64) -> Option<String> {
-        let next = self.leave(id);
+    /// Archives a session. `next` is selected in its place where it was.
+    pub fn archive(&mut self, id: &str, next: Option<&str>, now: i64) {
+        self.leave(id, next);
         if let Some(session) = self.session_mut(id) {
             session.archive(now);
         }
-        next
     }
 
-    /// Selects the neighbour of a session in its place, if it is selected. Returns the neighbour: the
-    /// one after it that is not archived, or else the one before.
-    fn leave(&mut self, id: &str) -> Option<String> {
-        let index = self.sessions.iter().position(|session| session.id == id)?;
-        let (newer, rest) = self.sessions.split_at(index);
-        let (left, older) = rest.split_first()?;
-        let same = |session: &&Session| session.project == left.project && !session.archived;
-        let next = older
-            .iter()
-            .find(same)
-            .or_else(|| newer.iter().rev().find(same))
-            .map(|session| session.id.clone());
+    fn leave(&mut self, id: &str, next: Option<&str>) {
         if self.selected.as_deref() == Some(id) {
             self.selected = None;
-            if let Some(next) = &next {
+            if let Some(next) = next {
                 self.select(next);
             }
         }
-        next
     }
 
     /// Adds one of the user's own bots, or changes how it looks.
@@ -1015,39 +999,21 @@ mod tests {
     }
 
     #[test]
-    fn archiving_the_selected_session_selects_its_neighbour() {
+    fn another_is_selected_in_the_place_of_one_that_goes() {
         let (mut workspace, project) = workspace();
-        let old = used_session(&mut workspace, &project, "old");
-        let middle = used_session(&mut workspace, &project, "middle");
-        let new = used_session(&mut workspace, &project, "new");
-        workspace.select(&middle);
-        assert_eq!(workspace.archive(&middle, 5).as_ref(), Some(&old));
-        assert_eq!(workspace.selected.as_ref(), Some(&old));
-        assert_eq!(workspace.session(&middle).unwrap().archived_at, Some(5));
-        workspace.archive(&new, 5);
-        assert_eq!(workspace.selected.as_ref(), Some(&old), "it stays");
-        assert_eq!(workspace.archive(&old, 5), None, "all are archived");
-        assert_eq!(workspace.selected, None);
-    }
-
-    #[test]
-    fn removing_the_selected_session_selects_its_neighbour() {
-        let (mut workspace, project) = workspace();
-        let old = used_session(&mut workspace, &project, "old");
-        let middle = used_session(&mut workspace, &project, "middle");
-        let new = used_session(&mut workspace, &project, "new");
-        workspace.select(&middle);
-        workspace.session_mut(&old).unwrap().archived = true;
-        workspace.remove_session(&middle);
-        assert_eq!(workspace.selected.as_deref(), Some(new.as_str()));
-        workspace.session_mut(&old).unwrap().archived = false;
-        let middle = used_session(&mut workspace, &project, "middle");
-        workspace.sessions.swap(0, 1);
-        workspace.remove_session(&middle);
-        assert_eq!(workspace.selected.as_deref(), Some(old.as_str()));
-        assert_eq!(workspace.remove_session(&old).as_ref(), Some(&new));
-        assert_eq!(workspace.selected.as_deref(), Some(new.as_str()));
-        workspace.remove_session(&new);
+        let [a, b, c] = ["a", "b", "c"].map(|title| used_session(&mut workspace, &project, title));
+        workspace.select(&b);
+        workspace.archive(&b, Some(&a), 5);
+        assert_eq!(workspace.selected.as_ref(), Some(&a));
+        assert_eq!(workspace.session(&b).unwrap().archived_at, Some(5));
+        workspace.archive(&c, Some(&b), 5);
+        assert_eq!(workspace.selected.as_ref(), Some(&a), "it stays");
+        workspace.remove_session(&b, Some(&c));
+        assert_eq!(workspace.selected.as_ref(), Some(&a), "it stays");
+        assert!(workspace.session(&b).is_none());
+        workspace.remove_session(&a, Some(&c));
+        assert_eq!(workspace.selected.as_ref(), Some(&c));
+        workspace.archive(&c, None, 5);
         assert_eq!(workspace.selected, None);
     }
 

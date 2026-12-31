@@ -272,6 +272,33 @@ impl Workspace {
         activity: impl Fn(&str) -> Activity,
         is_at_rest: impl Fn(&str) -> bool,
     ) -> Option<&Session> {
+        let shown = self.shown_after(selected, now, activity, is_at_rest);
+        if forward { shown.first() } else { shown.last() }.copied()
+    }
+
+    /// The session that a screen goes on to when `left` is archived or deleted: the next one that the
+    /// sidebar shows, round again, which is neither archived nor snoozed.
+    pub fn next_without(
+        &self,
+        left: &str,
+        now: i64,
+        activity: impl Fn(&str) -> Activity,
+        is_at_rest: impl Fn(&str) -> bool,
+    ) -> Option<&Session> {
+        self.shown_after(Some(left), now, activity, is_at_rest)
+            .into_iter()
+            .find(|session| !session.archived && session.snoozed_until.is_none())
+    }
+
+    /// The other sessions that the sidebar shows, in its order: those below the selected one, then
+    /// those from the top down to it.
+    fn shown_after(
+        &self,
+        selected: Option<&str>,
+        now: i64,
+        activity: impl Fn(&str) -> Activity,
+        is_at_rest: impl Fn(&str) -> bool,
+    ) -> Vec<&Session> {
         let mut all = Vec::new();
         for project in &self.projects {
             let listed = self.listed(project, selected, now, &activity, &is_at_rest);
@@ -284,18 +311,14 @@ impl Workspace {
                 all.extend(list.into_iter().map(|session| (session, is_shown)));
             }
         }
-        if !forward {
-            all.reverse();
-        }
-        let is_selected = |(session, _): &(&Session, bool)| selected == Some(&*session.id);
+        let is_selected = |session: &Session| selected == Some(&*session.id);
         // One in a closed list still has its place.
-        let start = all.iter().position(is_selected).map_or(0, |at| at + 1);
-        let (before, after) = all.split_at(start);
-        after
-            .iter()
-            .chain(before)
-            .find(|other| other.1 && !is_selected(other))
-            .map(|(session, _)| *session)
+        let start = all.iter().position(|(session, _)| is_selected(session));
+        all.rotate_left(start.unwrap_or(0));
+        all.into_iter()
+            .filter(|(session, is_shown)| *is_shown && !is_selected(session))
+            .map(|(session, _)| session)
+            .collect()
     }
 
     /// The sessions the user has something to do about, the most urgent first and of those the
@@ -823,6 +846,43 @@ mod tests {
             "a closed project"
         );
         assert_eq!(beside(&workspace, Some("c")), ["", ""]);
+    }
+
+    #[test]
+    fn what_is_left_leads_to_the_next_that_the_sidebar_shows() {
+        let mut workspace = workspace(&["c", "b", "old", "a", "older", "gone"]);
+        for id in ["a", "b", "c"] {
+            workspace.session_mut(id).unwrap().updated_at = 2 * DAY;
+        }
+        workspace.session_mut("old").unwrap().updated_at = 1;
+        workspace.session_mut("gone").unwrap().archive(0);
+        let next = |workspace: &Workspace, left: &str| {
+            workspace
+                .next_without(left, 2 * DAY, |_| Activity::Idle, |_| true)
+                .map_or_default(|session| session.id.clone())
+        };
+        assert_eq!(next(&workspace, "c"), "b");
+        assert_eq!(next(&workspace, "b"), "a", "not into a closed list");
+        assert_eq!(next(&workspace, "a"), "c", "round again");
+        assert_eq!(next(&workspace, "old"), "a", "from its usual place");
+
+        let project = &mut workspace.projects[0];
+        (project.inactive_expanded, project.archive_expanded) = (true, true);
+        assert_eq!(next(&workspace, "a"), "old", "an open list counts");
+        assert_eq!(next(&workspace, "older"), "c", "never an archived one");
+        workspace.session_mut("b").unwrap().snoozed_until = Some(9 * DAY);
+        assert_eq!(next(&workspace, "c"), "a", "nor a snoozed one");
+
+        let second = workspace.add_project(std::path::Path::new("/second"));
+        let mut other = workspace.session("a").unwrap().clone();
+        other.id = "d".into();
+        other.project.clone_from(&second);
+        workspace.sessions.insert(0, other);
+        assert_eq!(next(&workspace, "older"), "d", "as it is shown");
+        workspace.projects[0].expanded = false;
+        assert_eq!(next(&workspace, "c"), "d");
+        workspace.projects[1].expanded = false;
+        assert_eq!(next(&workspace, "c"), "", "none is shown");
     }
 
     #[test]

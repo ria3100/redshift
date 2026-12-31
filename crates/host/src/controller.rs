@@ -1383,9 +1383,10 @@ impl State {
         self.hear_later(session);
     }
 
-    /// Removes the session from the list. Screens that show it go on to its neighbour.
+    /// Removes the session from the list. Screens that show it go on to the next.
     fn remove_session(&mut self, session: &str) {
-        let next = self.workspace.remove_session(session);
+        let next = self.next_without(session);
+        self.workspace.remove_session(session, next.as_deref());
         self.leave(session, next.as_deref());
         self.screens.forget(session);
     }

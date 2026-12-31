@@ -957,6 +957,21 @@ mod tests {
     }
 
     #[test]
+    fn screens_go_on_to_what_the_sidebar_shows() {
+        let mut app = App::new();
+        app.state.workspace.session_mut("c").unwrap().updated_at = 0;
+        app.select(app.other, "b");
+        let archive = |app: &mut App, session: &str| {
+            let (session, on) = (session.into(), true);
+            app.state.perform(ONE, Action::SetArchived { session, on });
+        };
+        archive(&mut app, "b");
+        assert_eq!(app.selected(), [Some("a"), Some("a")], "not to c");
+        archive(&mut app, "a");
+        assert_eq!(app.selected(), [None, None], "c is in a closed list");
+    }
+
+    #[test]
     fn an_archived_session_tells_when_it_was_archived() {
         let mut app = App::new();
         for (session, updated, archived) in [("b", 9, 20), ("c", 10, 30)] {
