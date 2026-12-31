@@ -344,6 +344,8 @@ contract! {
         inactive_expanded: bool,
         archived: Vec<SessionItem>,
         archive_expanded: bool,
+        /// Its worktrees are looked at before the user is asked whether to remove it, which takes long.
+        checks_worktrees: bool,
     }
 
     struct SidebarSnapshot {
@@ -684,6 +686,8 @@ contract! {
         sessions: u32,
         /// They have too many worktrees.
         can_tidy: bool,
+        /// These are looked at before the user is asked whether to delete the sessions, which takes long.
+        checks_worktrees: bool,
         /// Its last run goes on.
         is_busy: bool,
         /// Newest first.

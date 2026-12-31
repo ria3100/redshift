@@ -40,3 +40,4 @@ removal-stops-commands =
        *[other] { $count } running commands will be stopped.
     }
 removal-would-lose = It has changes that are not committed, or commits that are on no branch.
+removal-checks = Checking worktrees

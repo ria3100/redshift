@@ -177,8 +177,9 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var inactiveExpanded: Bool
     public var archived: [SessionItem]
     public var archiveExpanded: Bool
+    public var checksWorktrees: Bool
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool) {
+    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
@@ -189,6 +190,7 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
         self.inactiveExpanded = inactiveExpanded
         self.archived = archived
         self.archiveExpanded = archiveExpanded
+        self.checksWorktrees = checksWorktrees
     }
 }
 
@@ -651,10 +653,11 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var canReview: Bool
     public var sessions: UInt32
     public var canTidy: Bool
+    public var checksWorktrees: Bool
     public var isBusy: Bool
     public var runs: [ScheduleRun]
 
-    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, isBusy: Bool, runs: [ScheduleRun]) {
+    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, runs: [ScheduleRun]) {
         self.id = id
         self.bot = bot
         self.isOfProject = isOfProject
@@ -675,6 +678,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.canReview = canReview
         self.sessions = sessions
         self.canTidy = canTidy
+        self.checksWorktrees = checksWorktrees
         self.isBusy = isBusy
         self.runs = runs
     }

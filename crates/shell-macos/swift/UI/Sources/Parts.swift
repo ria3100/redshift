@@ -201,3 +201,10 @@ func shortTime(_ seconds: Double, in context: Formatter.Context = .standalone) -
     formatter.doesRelativeDateFormatting = true
     return formatter.string(from: Date(timeIntervalSince1970: seconds))
 }
+
+/// Worktrees are looked at before the user is asked about them.
+struct ChecksWorktrees: View {
+    var body: some View {
+        ProgressView().controlSize(.mini).accessibilityLabel(L10n.removalChecks).help(L10n.removalChecks)
+    }
+}

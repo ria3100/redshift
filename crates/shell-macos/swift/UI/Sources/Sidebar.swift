@@ -379,6 +379,7 @@ private struct ProjectGroup: View {
                     .font(.system(size: chevronSize, weight: .semibold))
                     .rotationEffect(.degrees(project.expanded ? 90 : 0))
                     .accessibilityHidden(true)
+                if project.checksWorktrees { ChecksWorktrees().accessibilityHidden(true) }
                 Spacer(minLength: Spacing.standard)
                 if !project.expanded {
                     Text(count, format: .number)
@@ -395,7 +396,7 @@ private struct ProjectGroup: View {
         .buttonStyle(.bare(radius: Radius.row, ring: .inside))
         .onHover { hovered = $0 }
         .help(project.path)
-        .accessibilityValue(Text(count, format: .number))
+        .accessibilityValue(project.checksWorktrees ? Text(L10n.removalChecks) : Text(count, format: .number))
         .contextMenu {
             Button(L10n.sidebarNewSession, action: newSession)
             Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
@@ -404,6 +405,7 @@ private struct ProjectGroup: View {
             Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
             Divider()
             Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
+                .disabled(project.checksWorktrees)
         }
     }
 

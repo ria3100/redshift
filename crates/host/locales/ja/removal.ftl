@@ -20,3 +20,4 @@ removal-worktrees-unknown = { $count } 個の worktree は、中を確認でき�
 removal-stops-agents = 作業中のエージェント { $count } 件を停止します。
 removal-stops-commands = 実行中のコマンド { $count } 件を停止します。
 removal-would-lose = コミットしていない変更か、どのブランチにもないコミットがあります。
+removal-checks = worktree を確認中

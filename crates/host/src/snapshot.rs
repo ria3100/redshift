@@ -160,6 +160,7 @@ pub(crate) fn sidebar(
             inactive_expanded: project.inactive_expanded,
             archived: items(listed.archived),
             archive_expanded: project.archive_expanded,
+            checks_worktrees: false,
         }
     };
     SidebarSnapshot {

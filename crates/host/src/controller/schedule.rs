@@ -24,6 +24,7 @@ use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Worksp
 
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
+use super::looking::Group;
 use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
@@ -1054,6 +1055,7 @@ impl State {
             can_review: matches!(obstacle, Some(Obstacle::NotAgreed { .. })),
             sessions: snapshot::count(self.workspace.begun_by(&schedule.id).count()),
             can_tidy: obstacle == Some(&Obstacle::TooManyWorktrees),
+            checks_worktrees: self.looking.is_told(&Group::Schedule(schedule.id.clone())),
             is_busy: self.is_busy(&schedule.id),
             runs: schedule.runs.iter().map(|run| self.run_of(run)).collect(),
         }

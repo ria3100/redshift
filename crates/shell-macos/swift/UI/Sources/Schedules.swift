@@ -95,6 +95,7 @@ private struct ScheduleRow: View {
                             .foregroundStyle(ColorRole.text)
                             .materialInk()
                             .lineLimit(1)
+                        if item.checksWorktrees { ChecksWorktrees().accessibilityHidden(true) }
                     }
                     .frame(height: Sizing.switchHeight)
                     .padding(.trailing, Sizing.switchWidth + Spacing.standard)
@@ -119,6 +120,7 @@ private struct ScheduleRow: View {
             .disabled(!canEdit)
             .help(tooltip(project))
             .accessibilityElement(children: .combine)
+            .accessibilityValue(item.checksWorktrees ? L10n.removalChecks : "")
             .accessibilityHint(L10n.schedulesEdit)
             .overlay(alignment: .topTrailing) {
                 Toggle(L10n.schedulesOnNamed(bot: item.bot.name, project: project), isOn: isOn)
@@ -131,12 +133,13 @@ private struct ScheduleRow: View {
             }
             if item.canTidy {
                 remedy(L10n.schedulesTidy, .tidySchedule(schedule: item.id))
+                    .disabled(item.checksWorktrees)
             }
         }
         .contextMenu {
             Button(L10n.schedulesEdit, action: edit).disabled(!canEdit)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || !canEdit)
-            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0)
+            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0 || item.checksWorktrees)
             Divider()
             Button(L10n.schedulesDelete, role: .destructive) { send(.deleteSchedule(schedule: item.id)) }
         }
@@ -473,7 +476,10 @@ struct ScheduleEditor: View {
         HStack {
             Note(L10n.schedulesSessions(count: Int(item.sessions)))
             Spacer()
-            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.buttonStyle(.normal)
+            if item.checksWorktrees { ChecksWorktrees() }
+            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }
+                .buttonStyle(.normal)
+                .disabled(item.checksWorktrees)
         }
     }
 

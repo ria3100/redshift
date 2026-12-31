@@ -682,8 +682,12 @@ pub(crate) fn left(worktree: Worktree) -> Option<Left> {
     repository(&worktree.folder)?.left(&made(worktree)).ok()
 }
 
-/// The same of many, in their order and without those that are not there.
-pub(crate) fn left_in_all(worktrees: Vec<(String, Worktree)>) -> Vec<(String, Option<Left>)> {
+/// What `look` finds in the worktrees of sessions, in their order and without those that are not
+/// there.
+pub(crate) fn look_at_all<T: Send>(
+    worktrees: Vec<(String, Worktree)>,
+    look: impl Fn(Worktree) -> T + Sync,
+) -> Vec<(String, T)> {
     let there = worktrees.into_iter().enumerate();
     let queue = Mutex::new(there.filter(|(_, (_, worktree))| worktree.root.exists()));
     let next = || {
@@ -695,9 +699,9 @@ pub(crate) fn left_in_all(worktrees: Vec<(String, Worktree)>) -> Vec<(String, Op
         for _ in 0..LOOKS {
             scope.spawn(|| {
                 while let Some((place, (session, worktree))) = next() {
-                    let left = left(worktree);
+                    let found = look(worktree);
                     let mut looked = looked.lock().unwrap_or_else(PoisonError::into_inner);
-                    looked.insert(place, (session, left));
+                    looked.insert(place, (session, found));
                 }
             });
         }
@@ -884,7 +888,7 @@ mod tests {
             all.push((name, worktree));
         }
         std::fs::remove_dir_all(&all[1].1.root).unwrap();
-        let looked = left_in_all(all);
+        let looked = look_at_all(all, left);
         let files: Vec<_> = looked
             .into_iter()
             .map(|(name, left)| (name, left.unwrap().files))

@@ -80,6 +80,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   item is called Archive and Stop Commands, and so is the button after a merge.
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
   number of sessions shows only while collapsed. Full path as the tooltip.
+  A small spinner after the chevron, "Checking worktrees", stands there while the question about removing the project takes
+  longer than usual; Remove Project… is off meanwhile. A schedule whose sessions are to be deleted shows the same after its
+  bot's name and in its editor.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
   age and, at the right, the bot or the agent that works in it. Claude Code is the usual one and is not named, nor in the
   tooltip, so the branch has the room. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.

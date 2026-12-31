@@ -6,6 +6,7 @@
 //! command runs in each worktree that goes, and only then the worktrees and the sessions go. Until
 //! that nothing is lost, and the user can still leave it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use redshift_core::id::new_id;
@@ -14,6 +15,7 @@ use redshift_core::output::Output;
 use redshift_core::workspace::{Activity, Session, Worktree};
 use redshift_git::Left;
 
+use super::looking::{Group, look};
 use super::operation::result;
 use super::question::About;
 use super::screen::ScreenId;
@@ -260,10 +262,11 @@ pub(super) fn remove_project(at: ScreenId, project: String) {
         ask_about_project(at, project, has, Vec::new());
         return;
     }
-    work::spawn(move || {
-        let looked = work::left_in_all(worktrees);
-        on_main(move || ask_about_project(at, project, has, looked));
-    });
+    look(
+        Group::Project(project.clone()),
+        move || work::look_at_all(worktrees, work::left),
+        move |looked| ask_about_project(at, project, has, looked),
+    );
 }
 
 fn ask_about_project(at: ScreenId, project: String, has: Has, looked: Vec<(String, Option<Left>)>) {
@@ -383,16 +386,8 @@ fn begin(at: ScreenId, subject: Subject, then: Vec<Tidied>) {
             .iter()
             .all(|(session, agents)| crate::rewind::has_ended(agents, session))
             && runs.iter().all(crate::operation::Run::wait);
-        let rest = going.into_iter().filter_map(|(session, worktree)| {
-            let worktree = worktree.filter(|worktree| worktree.folder.is_dir())?;
-            // Not where the worktree stays.
-            let goes = goes.as_ref().is_none_or(|goes| {
-                goes.contains(&session) && loses_nothing(work::left(worktree).as_ref())
-            });
-            goes.then_some(session)
-        });
         let rest = if has_ended {
-            rest.collect()
+            to_clean_up(going, goes.as_deref())
         } else {
             Vec::new()
         };
@@ -409,6 +404,24 @@ fn begin(at: ScreenId, subject: Subject, then: Vec<Tidied>) {
             }
         });
     });
+}
+
+/// The sessions whose worktree is there and goes. Of a project these are among `goes`, if still
+/// nothing is lost.
+fn to_clean_up(going: Vec<Member>, goes: Option<&[String]>) -> Vec<String> {
+    let there = going.into_iter().filter_map(|(session, worktree)| {
+        let worktree = worktree.filter(|worktree| worktree.folder.is_dir())?;
+        Some((session, worktree))
+    });
+    let Some(goes) = goes else {
+        return there.map(|(session, _)| session).collect();
+    };
+    let among = there.filter(|(session, _)| goes.contains(session));
+    let looked = work::look_at_all(among.collect(), work::left);
+    let free = looked
+        .into_iter()
+        .filter(|(_, left)| loses_nothing(left.as_ref()));
+    free.map(|(session, _)| session).collect()
 }
 
 /// Nothing is removed; `problem` says why if it was not the user who left it.
@@ -571,19 +584,27 @@ pub(super) fn tidy(at: ScreenId, schedule: &str) {
         free.map(member).collect::<Vec<_>>()
     })
     .unwrap_or_default();
-    work::spawn(move || {
-        let goes = with_nothing_to_lose(found);
-        on_main(move || tidy_after_asking(at, goes));
-    });
+    look(
+        Group::Schedule(schedule.to_owned()),
+        move || with_nothing_to_lose(found),
+        move |goes| tidy_after_asking(at, goes),
+    );
 }
 
 fn with_nothing_to_lose(sessions: Vec<Member>) -> Vec<Tidied> {
-    let looked = sessions
+    let with = sessions.iter();
+    let with = with.filter_map(|(session, worktree)| Some((session.clone(), worktree.clone()?)));
+    let mut looked: HashMap<_, _> = work::look_at_all(with.collect(), inspect)
         .into_iter()
-        .map(|(session, worktree)| (session, worktree.map(inspect)));
-    looked
-        .filter(|(_, kept)| kept.as_ref().is_none_or(Kept::loses_nothing))
-        .collect()
+        .collect();
+    let goes = sessions.into_iter().filter_map(|(session, worktree)| {
+        if worktree.is_none() {
+            return Some((session, None));
+        }
+        let kept = looked.remove(&session).filter(Kept::loses_nothing)?;
+        Some((session, Some(kept)))
+    });
+    goes.collect()
 }
 
 fn tidy_after_asking(at: ScreenId, goes: Vec<Tidied>) {

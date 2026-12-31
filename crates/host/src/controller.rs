@@ -18,6 +18,7 @@ pub(crate) mod delegation;
 pub(crate) mod errand;
 pub(crate) mod github;
 pub(crate) mod limit;
+mod looking;
 pub(crate) mod lost;
 mod mention;
 pub mod menus;
@@ -307,6 +308,7 @@ struct State {
     clock: u64,
     operations: Operations,
     removals: Vec<Removal>,
+    looking: looking::Looking,
     clearing: Option<clearing::Clearing>,
     /// When worktrees were last looked for that can be deleted, in seconds since 1970.
     cleared_at: Option<i64>,
@@ -724,6 +726,7 @@ impl State {
             clock: 0,
             operations: Operations::default(),
             removals: Vec::new(),
+            looking: looking::Looking::default(),
             clearing: None,
             cleared_at: None,
             scheduling,
@@ -2676,6 +2679,10 @@ impl State {
         for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
             item.operation = self.operation_mark(&item.id);
             item.archive_stops = self.archive_stops(&item.id);
+        }
+        for item in &mut sidebar.projects {
+            let group = looking::Group::Project(item.id.clone());
+            item.checks_worktrees = self.looking.is_told(&group);
         }
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
