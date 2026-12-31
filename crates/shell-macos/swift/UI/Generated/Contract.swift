@@ -3447,6 +3447,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case deleteComment(session: String, id: String)
     case deleteComments(session: String)
     case nextWaiting
+    case selectBeside(forward: Bool)
     case toggleSidebar
     case showPlace(place: SidebarPlace)
     case openSettings(agent: String?)
@@ -3468,7 +3469,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, comments, data, decision, delegation, draft, effort, errand, file, first, full, id, inFolder, inquiry, last, mark, mentions, messages, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until
+        case type, address, agent, answers, approval, body, bot, cleanup, comments, data, decision, delegation, draft, effort, errand, file, first, forward, full, id, inFolder, inquiry, last, mark, mentions, messages, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, remark, row, run, schedule, scope, session, setup, sheet, side, step, symbol, text, tint, toStart, tool, until
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3676,6 +3677,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .deleteComments(session: try container.decode(String.self, forKey: .session))
         case "nextWaiting":
             self = .nextWaiting
+        case "selectBeside":
+            self = .selectBeside(forward: try container.decode(Bool.self, forKey: .forward))
         case "toggleSidebar":
             self = .toggleSidebar
         case "showPlace":
@@ -4108,6 +4111,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
         case .nextWaiting:
             try container.encode("nextWaiting", forKey: .type)
+        case let .selectBeside(forward):
+            try container.encode("selectBeside", forKey: .type)
+            try container.encode(forward, forKey: .forward)
         case .toggleSidebar:
             try container.encode("toggleSidebar", forKey: .type)
         case let .showPlace(place):

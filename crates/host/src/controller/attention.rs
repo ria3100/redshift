@@ -171,6 +171,18 @@ impl State {
             .map(|session| session.id.clone())
     }
 
+    /// The session after the one selected on the screen, or before it, in the sidebar's order.
+    pub(super) fn beside(&self, at: ScreenId, forward: bool) -> Option<String> {
+        let found = self.workspace.beside(
+            self.screens.selected(at),
+            forward,
+            now(),
+            |session| activity_of(&self.lives, session),
+            |session| self.is_at_rest(session),
+        );
+        found.map(|session| session.id.clone())
+    }
+
     /// The agent waits for the user. `alert` is `None` if it did already.
     pub(super) fn call_user(&mut self, session: &str, alert: Option<Alert>) {
         if let Some(entry) = self.workspace.session_mut(session) {

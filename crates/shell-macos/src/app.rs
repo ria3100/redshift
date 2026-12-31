@@ -360,6 +360,18 @@ define_class!(
             perform(Action::NextWaiting);
         }
 
+        #[unsafe(method(nextSession:))]
+        fn next_session(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            perform(Action::SelectBeside { forward: true });
+        }
+
+        #[unsafe(method(previousSession:))]
+        fn previous_session(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            perform(Action::SelectBeside { forward: false });
+        }
+
         #[unsafe(method(stopSession:))]
         fn stop_session(&self, _sender: Option<&AnyObject>) {
             on_selected(|session| Action::Stop { session });
@@ -607,6 +619,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
         return check(item, menus.shows_schedules);
     } else if action == Some(sel!(nextWaiting:)) {
         return menus.others_wait;
+    } else if action == Some(sel!(nextSession:)) || action == Some(sel!(previousSession:)) {
+        return menus.has_beside;
     }
     // Without a session, its items are as for one that nothing can be done with.
     let none = Selected::default();

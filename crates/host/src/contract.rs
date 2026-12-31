@@ -1548,6 +1548,8 @@ contract! {
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
         NextWaiting,
+        /// The next session that the sidebar shows, or the one before.
+        SelectBeside { forward: bool },
         ToggleSidebar,
         ShowPlace { place: SidebarPlace },
         /// With what to do about `agent`.

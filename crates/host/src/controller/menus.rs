@@ -24,6 +24,7 @@ impl State {
             has_projects: !self.workspace.projects.is_empty(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
             others_wait: self.next_waiting(screen.id).is_some(),
+            has_beside: self.beside(screen.id, true).is_some(),
             selected: screen
                 .selected
                 .as_deref()

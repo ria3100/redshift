@@ -260,6 +260,10 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
         &tr!("menu-session"),
         &[
             item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
+            // What ⇧[ and ⇧] type: AppKit finds no item by the bracket and Shift.
+            item(&tr!("menu-previous-session"), sel!(previousSession:), "{"),
+            item(&tr!("menu-next-session"), sel!(nextSession:), "}"),
+            line(),
             item(&tr!("menu-stop"), sel!(stopSession:), "."),
             item(&tr!("delegation-stop-menu"), sel!(stopWorker:), ""),
             item(&tr!("delegation-continue-menu"), sel!(continueRequest:), ""),

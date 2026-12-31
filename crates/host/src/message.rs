@@ -572,6 +572,8 @@ pub struct Menus {
     pub shows_schedules: bool,
     /// Another session than the selected one waits for the user.
     pub others_wait: bool,
+    /// The sidebar shows another session than the selected one.
+    pub has_beside: bool,
     pub selected: Option<Selected>,
 }
 

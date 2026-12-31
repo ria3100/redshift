@@ -65,6 +65,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
   that ask something, then failed or interrupted by the end of the app, done and not seen, and back from a snooze. Without any, there is no header.
   ⌘J goes through it in its order.
+- ⇧⌘[ and ⇧⌘] go to the previous and the next session that the list of projects shows, from top to bottom and round again
+  (`Workspace::beside`), past what is folded. Needs Attention does not count, as its sessions are in their projects too.
 - A session's menu, and the Session menu, copy the path of its folder and show it in the Finder. Both are off while its
   worktree is not made yet or was deleted (`Workspace::folder_to_show`); on another Mac only the path can be copied.
 - **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:

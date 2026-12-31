@@ -188,6 +188,42 @@ impl Workspace {
         listed
     }
 
+    /// The session after the selected one, or before it, of those that the sidebar shows, from top to
+    /// bottom and round again. `None` if it shows no other.
+    pub fn beside(
+        &self,
+        selected: Option<&str>,
+        forward: bool,
+        now: i64,
+        activity: impl Fn(&str) -> Activity,
+        is_at_rest: impl Fn(&str) -> bool,
+    ) -> Option<&Session> {
+        let mut all = Vec::new();
+        for project in &self.projects {
+            let listed = self.listed(project, selected, now, &activity, &is_at_rest);
+            for (list, is_open) in [
+                (listed.active, true),
+                (listed.inactive, project.inactive_expanded),
+                (listed.archived, project.archive_expanded),
+            ] {
+                let is_shown = project.expanded && is_open;
+                all.extend(list.into_iter().map(|session| (session, is_shown)));
+            }
+        }
+        if !forward {
+            all.reverse();
+        }
+        let is_selected = |(session, _): &(&Session, bool)| selected == Some(&*session.id);
+        // One in a closed list still has its place.
+        let start = all.iter().position(is_selected).map_or(0, |at| at + 1);
+        let (before, after) = all.split_at(start);
+        after
+            .iter()
+            .chain(before)
+            .find(|other| other.1 && !is_selected(other))
+            .map(|(session, _)| *session)
+    }
+
     /// The sessions the user has something to do about, the most urgent first and of those the
     /// latest.
     pub fn attention(&self, activity: impl Fn(&str) -> Activity) -> Vec<&Session> {
@@ -543,6 +579,47 @@ mod tests {
         let project = &workspace.projects[0];
         let all = workspace.listed(project, None, 2 * DAY, |_| Activity::Idle, |_| true);
         assert_eq!((all.inactive.len(), all.archived.len()), (2, 1));
+    }
+
+    #[test]
+    fn the_one_beside_goes_by_what_the_sidebar_shows() {
+        let mut workspace = workspace(&["a", "b", "old", "gone"]);
+        for id in ["a", "b"] {
+            workspace.session_mut(id).unwrap().updated_at = 2 * DAY;
+        }
+        workspace.session_mut("gone").unwrap().archive(0);
+        let first = workspace.projects[0].id.clone();
+        let second = workspace.add_project(std::path::Path::new("/second"));
+        let mut other = workspace.sessions[0].clone();
+        other.id = "c".into();
+        other.project.clone_from(&second);
+        workspace.sessions.insert(0, other);
+        let beside = |workspace: &Workspace, from: Option<&str>| {
+            [true, false].map(|forward| {
+                workspace
+                    .beside(from, forward, 2 * DAY, |_| Activity::Idle, |_| true)
+                    .map_or_default(|session| session.id.clone())
+            })
+        };
+        assert_eq!(beside(&workspace, None), ["a", "c"]);
+        assert_eq!(beside(&workspace, Some("a")), ["b", "c"]);
+        assert_eq!(beside(&workspace, Some("b")), ["c", "a"], "closed lists");
+        assert_eq!(beside(&workspace, Some("c")), ["a", "b"]);
+        assert_eq!(beside(&workspace, Some("old")), ["c", "b"]);
+
+        let project = workspace.project_mut(&first).unwrap();
+        (project.inactive_expanded, project.archive_expanded) = (true, true);
+        assert_eq!(beside(&workspace, Some("b")), ["old", "a"]);
+        assert_eq!(beside(&workspace, Some("old")), ["gone", "b"]);
+        assert_eq!(beside(&workspace, Some("gone")), ["c", "old"]);
+
+        workspace.project_mut(&first).unwrap().expanded = false;
+        assert_eq!(
+            beside(&workspace, Some("b")),
+            ["c", "c"],
+            "a closed project"
+        );
+        assert_eq!(beside(&workspace, Some("c")), ["", ""]);
     }
 
     #[test]

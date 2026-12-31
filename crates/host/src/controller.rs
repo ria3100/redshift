@@ -906,11 +906,8 @@ impl State {
             | Action::StopWorker { .. }
             | Action::ContinueRequest { .. }) => self.perform_delegation(action),
             Action::SetSharing { on } => crate::sharing::set(on),
-            Action::NextWaiting => {
-                if let Some(next) = self.next_waiting(at) {
-                    self.select(at, &next);
-                }
-            }
+            Action::NextWaiting => self.go_to(at, self.next_waiting(at)),
+            Action::SelectBeside { forward } => self.go_to(at, self.beside(at, forward)),
             action @ (Action::SetWatch { .. }
             | Action::ResumeWatch { .. }
             | Action::RetryWatch { .. }
@@ -1232,6 +1229,12 @@ impl State {
         }
         self.show_sessions(at);
         self.open_selected();
+    }
+
+    fn go_to(&mut self, at: ScreenId, session: Option<String>) {
+        if let Some(session) = session {
+            self.select(at, &session);
+        }
     }
 
     fn open_selected(&mut self) {

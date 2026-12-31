@@ -487,6 +487,31 @@ mod tests {
     }
 
     #[test]
+    fn the_one_beside_is_that_of_the_screen() {
+        let mut app = App::new();
+        app.state.screens.get_mut(app.other).unwrap().selected = Some("b".into());
+        let go = |app: &mut App, at, forward| {
+            app.state.perform(at, Action::SelectBeside { forward });
+        };
+        let other = app.other;
+        go(&mut app, ONE, false);
+        go(&mut app, other, false);
+        assert_eq!(app.selected(), [Some("c"), Some("a")]);
+        go(&mut app, ONE, true);
+        assert_eq!(app.selected(), [Some("a"), Some("a")]);
+
+        let has_beside = |app: &App| {
+            let screen = app.state.screens.get(ONE).unwrap();
+            app.state.menus(screen).has_beside
+        };
+        assert!(has_beside(&app));
+        app.state.workspace.projects[0].expanded = false;
+        assert!(!has_beside(&app));
+        go(&mut app, ONE, true);
+        assert_eq!(app.selected(), [Some("a"), Some("a")]);
+    }
+
+    #[test]
     fn rows_are_open_only_where_the_user_opened_them() {
         let mut app = App::new();
         let other = app.other;
