@@ -2,16 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the host needs of macOS. Nothing else in this crate calls Apple's APIs or goes by where
-//! macOS has things.
+//! What Redshift needs of macOS, but for what is shown on the screen. No other crate without a
+//! screen calls Apple's APIs or goes by where macOS has things.
 
-pub(crate) mod code;
-pub(crate) mod image;
-pub(crate) mod login_item;
-pub use login_item::open_login_items;
-pub(crate) mod power;
-pub(crate) mod process;
-pub(crate) mod reading;
+pub mod code;
+pub mod image;
+pub mod login_item;
+pub mod power;
+pub mod process;
+pub mod reading;
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -29,13 +28,13 @@ use objc2_foundation::{
 };
 
 /// Under the home folder, where apps keep their data.
-pub(crate) const APP_DATA: &str = "Library/Application Support";
+pub const APP_DATA: &str = "Library/Application Support";
 /// The user's files are here too, under a second name.
-pub(crate) const DATA_VOLUME: &str = "/System/Volumes/Data";
+pub const DATA_VOLUME: &str = "/System/Volumes/Data";
 /// The shell of a user who has not chosen one.
-pub(crate) const SHELL: &str = "/bin/zsh";
+pub const SHELL: &str = "/bin/zsh";
 /// Opening a file fails if any part of its path is a symbolic link.
-pub(crate) const NO_LINKS: i32 = libc::O_NOFOLLOW_ANY;
+pub const NO_LINKS: i32 = libc::O_NOFOLLOW_ANY;
 
 /// Calls `f` once on the main thread after `seconds`, also while a menu or an alert is open.
 pub fn after(seconds: f64, f: impl FnOnce() + 'static) {
@@ -104,7 +103,7 @@ pub fn soon(work: impl FnOnce() + Send + 'static) {
 }
 
 /// Runs what waits for the main thread, and what comes for it, in a program that is no app.
-pub(crate) fn run_main_loop() -> ! {
+pub fn run_main_loop() -> ! {
     /// Seconds after which the loop is entered again at the latest.
     const TURN: f64 = 60.0;
     loop {
@@ -118,7 +117,7 @@ pub(crate) fn run_main_loop() -> ! {
 }
 
 /// The SHA-256 of `bytes` in hexadecimal.
-pub(crate) fn sha256(bytes: &[u8]) -> String {
+pub fn sha256(bytes: &[u8]) -> String {
     unsafe extern "C" {
         fn CC_SHA256(data: *const c_void, length: u32, digest: *mut u8) -> *mut u8;
     }
@@ -141,13 +140,13 @@ fn date(seconds: i64) -> Retained<NSDate> {
 }
 
 /// Seconds that local time is ahead of UTC at a time.
-pub(crate) fn time_offset(at: i64) -> i64 {
+pub fn time_offset(at: i64) -> i64 {
     let offset = NSTimeZone::localTimeZone().secondsFromGMTForDate(&date(at));
     i64::try_from(offset).unwrap_or_default()
 }
 
 /// As [`time_offset`], in the time zone with this name; as here if macOS does not know it.
-pub(crate) fn time_offset_in(zone: &str, at: i64) -> i64 {
+pub fn time_offset_in(zone: &str, at: i64) -> i64 {
     let Some(zone) = NSTimeZone::timeZoneWithName(&NSString::from_str(zone)) else {
         return time_offset(at);
     };
@@ -155,14 +154,14 @@ pub(crate) fn time_offset_in(zone: &str, at: i64) -> i64 {
 }
 
 /// The name of the time zone that the Mac is in now.
-pub(crate) fn time_zone() -> String {
+pub fn time_zone() -> String {
     // Without this, a change while the app runs is not seen.
     NSTimeZone::resetSystemTimeZone();
     NSTimeZone::localTimeZone().name().to_string()
 }
 
 /// A day and time in the user's format.
-pub(crate) fn short_time(at: i64) -> String {
+pub fn short_time(at: i64) -> String {
     NSDateFormatter::localizedStringFromDate_dateStyle_timeStyle(
         &date(at),
         NSDateFormatterStyle::ShortStyle,
@@ -172,18 +171,18 @@ pub(crate) fn short_time(at: i64) -> String {
 }
 
 /// The ID of the app that this program is in, if it is in one.
-pub(crate) fn bundle_id() -> Option<String> {
+pub fn bundle_id() -> Option<String> {
     Some(NSBundle::mainBundle().bundleIdentifier()?.to_string())
 }
 
 /// The app's languages that the user prefers, the first one most.
-pub(crate) fn languages() -> Vec<String> {
+pub fn languages() -> Vec<String> {
     let languages = NSBundle::mainBundle().preferredLocalizations();
     languages.iter().map(|code| code.to_string()).collect()
 }
 
 /// Moves a file or a folder to the Trash.
-pub(crate) fn trash(path: &Path) -> std::io::Result<()> {
+pub fn trash(path: &Path) -> std::io::Result<()> {
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, None)

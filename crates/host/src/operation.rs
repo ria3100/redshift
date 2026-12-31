@@ -19,7 +19,7 @@ use redshift_core::operation::{Course, Exit, Kind, Phase, Step, Stop};
 use redshift_core::output::Output;
 
 use crate::leftovers::{self, KeptGroup, Pack};
-use crate::macos::{SHELL, on_main};
+use redshift_os::{SHELL, on_main};
 
 const POLL: Duration = Duration::from_millis(50);
 /// Between looks at the processes of a command that runs.

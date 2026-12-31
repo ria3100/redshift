@@ -17,9 +17,9 @@ use objc2_app_kit::{
 use objc2_foundation::{
     NSArray, NSBundle, NSDefaultRunLoopMode, NSProcessInfo, NSRunLoop, NSString, NSURL,
 };
-use redshift_host::macos::after;
 use redshift_host::message::{Answer, Choice, FromScreen, Question};
 use redshift_host::{profile, serve, tr};
+use redshift_os::after;
 
 use crate::cocoa::{ask_time, choose, confirm, tell, watch_keys};
 use crate::link::{Agents, Other, Trouble};

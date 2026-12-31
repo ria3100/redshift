@@ -12,8 +12,8 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::check;
-use crate::macos::SHELL;
 use crate::work::spawn;
+use redshift_os::SHELL;
 
 /// How long callers wait, counted from when the shell was started.
 const PATIENCE: Duration = Duration::from_secs(8);

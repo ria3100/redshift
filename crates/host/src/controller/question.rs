@@ -17,11 +17,11 @@ use redshift_core::text::visible;
 use super::removal::{Going, Tidied};
 use super::screen::{Screen, ScreenId};
 use super::{State, attention, now, removal, settle, with};
-use crate::macos::{after, time_offset};
 use crate::memory::Memory;
 use crate::message::{Answer, Question, ToScreen};
 use crate::work::Kept;
 use crate::{bots, profile, snapshot};
+use redshift_os::{after, time_offset};
 
 /// What a question is about.
 #[derive(Debug, Clone, PartialEq, Eq)]

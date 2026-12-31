@@ -10,10 +10,10 @@ use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
 
 /// Until this is dropped, the Mac does not go to sleep because nobody uses it. The display does, and
 /// the Mac too if its lid is closed or its battery is low. macOS ends it with the process.
-pub(crate) struct StaysAwake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
+pub struct StaysAwake(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 impl StaysAwake {
-    pub(crate) fn begin() -> Self {
+    pub fn begin() -> Self {
         // As `pmset -g assertions` lists it.
         let reason = ns_string!("Redshift: agents or commands are working");
         let options = NSActivityOptions::IdleSystemSleepDisabled;

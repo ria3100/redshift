@@ -23,11 +23,11 @@ use std::time::Duration;
 use redshift_agent::{Edits, Gate};
 
 use crate::leftovers;
-use crate::macos::code::Token;
-use crate::macos::process::own_program;
-use crate::macos::process::peer;
-use crate::macos::reading::Reading;
 use crate::relay::{check_protocol, new_folder};
+use redshift_os::code::Token;
+use redshift_os::process::own_program;
+use redshift_os::process::peer;
+use redshift_os::reading::Reading;
 
 /// For either side to say its part.
 const PATIENCE: Duration = Duration::from_secs(5);

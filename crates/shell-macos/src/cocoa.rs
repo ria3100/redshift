@@ -19,9 +19,9 @@ use objc2_app_kit::{
     NSTextInputClient as _, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
-use redshift_host::macos::after;
 use redshift_host::message::Choice;
 use redshift_host::tr;
+use redshift_os::after;
 
 use crate::shells;
 

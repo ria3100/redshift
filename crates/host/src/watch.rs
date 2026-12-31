@@ -451,7 +451,7 @@ pub(crate) fn push(
     crate::work::spawn(move || {
         let result = repository(&folder)
             .and_then(|repository| repository.push_commit(&commit, &remote, &name));
-        crate::macos::on_main(move || report(result));
+        redshift_os::on_main(move || report(result));
     });
 }
 

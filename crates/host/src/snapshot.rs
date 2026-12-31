@@ -54,9 +54,9 @@ use crate::controller::screen::Screen;
 use crate::controller::watch::{View, Watching};
 use crate::exchange::{Exchange, Opened};
 use crate::github::{self, Trouble};
-use crate::macos::short_time;
 use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
+use redshift_os::short_time;
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
 /// shown rather than hidden.

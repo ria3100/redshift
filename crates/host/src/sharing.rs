@@ -10,10 +10,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::contract::{Sharing, SharingState};
-use crate::macos::process::own_program;
-use crate::macos::{after, soon};
 use crate::registration::Standing;
 use crate::{controller, registration, serve};
+use redshift_os::process::own_program;
+use redshift_os::{after, soon};
 
 /// Seconds between looks at what may change outside of the host.
 const LOOK: f64 = 60.0;

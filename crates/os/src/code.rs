@@ -41,12 +41,12 @@ unsafe extern "C" {
 /// What the system knows a process by, and what it runs: both its ID and running another program
 /// give another one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Token([u32; 8]);
+pub struct Token([u32; 8]);
 
 impl Token {
     /// That of the process that used the other end last, as it is now. `None` once that end is
     /// closed or the process has ended.
-    pub(crate) fn of(stream: &UnixStream) -> Option<Self> {
+    pub fn of(stream: &UnixStream) -> Option<Self> {
         let mut token = [0_u32; 8];
         let mut size = libc::socklen_t::try_from(size_of_val(&token)).ok()?;
         // SAFETY: The buffer has the size that is passed, and the socket is open.
@@ -62,13 +62,13 @@ impl Token {
         (result == 0 && usize::try_from(size) == Ok(size_of_val(&token))).then_some(Self(token))
     }
 
-    pub(crate) fn pid(self) -> i32 {
+    pub fn pid(self) -> i32 {
         self.0[5].cast_signed()
     }
 
     /// Whether the process runs code that is signed as this program's is: by the same team and with
     /// the same identifier. Without a certificate it has to be the very same code.
-    pub(crate) fn is_same_program(self) -> bool {
+    pub fn is_same_program(self) -> bool {
         self.code()
             .zip(own_requirement())
             .is_some_and(|(code, requirement)| {
@@ -94,7 +94,7 @@ impl Token {
 }
 
 /// The hash that the signature of this process has, which no other code has.
-pub(crate) fn own_hash() -> Option<String> {
+pub fn own_hash() -> Option<String> {
     // SAFETY: Each writes an object that is the caller's, if it returns 0. The second also takes the
     // code of a process.
     let information = unsafe {

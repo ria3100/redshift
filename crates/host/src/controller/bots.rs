@@ -29,12 +29,12 @@ use crate::contract::Action;
 use crate::contract::{
     BotItem, BotSaved, BotSheet, BotSheetPurpose, BotTint, MemoryPage, MemorySheet,
 };
-use crate::macos::{self, on_main};
 use crate::memory::{Edit, Memory, Page};
 use crate::message::ToScreen;
 use crate::profile;
 use crate::snapshot;
 use crate::work::spawn;
+use redshift_os::{on_main, trash};
 
 #[derive(Default)]
 pub(crate) struct Bots {
@@ -283,8 +283,7 @@ pub(super) fn delete(at: ScreenId, project: Option<&str>, bot: &str) {
     let Some(home) = with(|state| state.home(project)).flatten() else {
         return;
     };
-    let trashed =
-        bots::regular(&home, bot).and_then(|path| macos::trash(&path).map_err(Problem::Other));
+    let trashed = bots::regular(&home, bot).and_then(|path| trash(&path).map_err(Problem::Other));
     if let Err(problem) = trashed {
         let words = || (tr!("bots-delete-failed-title"), problem.text());
         with(|state| state.tell_user(Some(at), words));

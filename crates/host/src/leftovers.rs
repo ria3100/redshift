@@ -16,8 +16,8 @@ use redshift_core::launched::{
 use redshift_core::operation::{Step, Stop};
 use redshift_core::store::Store;
 
-use crate::macos::on_main;
-use crate::macos::process::{MAX_CHILDREN, children, in_group, info, program};
+use redshift_os::on_main;
+use redshift_os::process::{MAX_CHILDREN, children, in_group, info, program};
 
 /// An agent first ends the commands it runs.
 const GRACE: Duration = Duration::from_secs(5);

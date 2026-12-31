@@ -1,0 +1,18 @@
+[package]
+name = "redshift-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation = { workspace = true, default-features = false, features = ["std", "block2", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
+objc2-image-io.workspace = true
+block2.workspace = true
+
+[lints]
+workspace = true

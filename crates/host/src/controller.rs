@@ -96,13 +96,13 @@ use crate::contract::{
 };
 use crate::exchange::{Done, Exchange, Taken};
 use crate::leftovers;
-use crate::macos::{after, on_main};
 use crate::message::{self, ToScreen};
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
 use crate::publish::{self, Publish, Reading};
 use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
+use redshift_os::{after, on_main};
 
 /// Seconds that changes from an agent are gathered before the screens get them.
 const REFRESH_INTERVAL: f64 = 0.05;

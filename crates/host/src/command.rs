@@ -16,11 +16,11 @@ use serde::Serialize;
 use crate::contract::{Sharing, SharingState};
 use crate::envelope::{FROM_SCREEN, TO_SCREEN};
 use crate::link::{Heard, Link};
-use crate::macos::process::own_program;
 use crate::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 use crate::registration::Standing;
 use crate::socket::{self, Lock, Peer, Reached, Refusal};
 use crate::{i18n, profile, registration, rest, serve};
+use redshift_os::process::own_program;
 
 /// For the host to answer.
 const PATIENCE: Duration = Duration::from_secs(10);

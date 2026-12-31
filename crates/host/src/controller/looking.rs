@@ -6,7 +6,7 @@
 //! screens hear of it unless it is over soon.
 
 use super::{refresh_soon, with};
-use crate::macos::{after, on_main};
+use redshift_os::{after, on_main};
 use crate::work;
 
 /// Seconds until the screens hear of a look that is not over.

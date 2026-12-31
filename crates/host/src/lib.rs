@@ -4,7 +4,7 @@
 
 //! What Redshift does: its state, the sessions and what works in them. It shows nothing itself and
 //! relies on no screen; the app sends it what the user does, and is told what to show.
-//! What it needs of macOS is in [`macos`].
+//! What it needs of macOS is in [`redshift_os`].
 
 /// As the one of `std`, but goes on if nobody takes what is logged any more: the host outlives the
 /// app, and the terminal that this may be from.
@@ -31,7 +31,7 @@ pub const KEEP_ARGUMENT: &str = "--keep";
 /// Makes this program a command about the host ([`command`]).
 pub const COMMAND_ARGUMENT: &str = "host";
 
-pub use macos::process::leave_sockets;
+pub use redshift_os::process::leave_sockets;
 
 pub mod attach;
 pub mod command;
@@ -40,7 +40,6 @@ pub mod envelope;
 pub mod gate;
 pub mod keep;
 pub mod link;
-pub mod macos;
 pub mod message;
 pub mod profile;
 pub mod registration;

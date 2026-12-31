@@ -17,8 +17,8 @@ use redshift_agent::Program;
 
 use crate::gate::Guard;
 use crate::login_path::login_path;
-use crate::macos::on_main;
 use crate::relay::Door;
+use redshift_os::on_main;
 
 /// Bytes at the end of the error output shown when a program fails.
 const ERROR_TAIL: usize = 1000;

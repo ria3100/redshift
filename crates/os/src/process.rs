@@ -12,20 +12,18 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use redshift_core::launched::Login;
-
 /// Processes that are listed at most.
-pub(crate) const MAX_CHILDREN: usize = 1000;
+pub const MAX_CHILDREN: usize = 1000;
 
-pub(crate) struct Info {
-    pub(crate) parent: u32,
-    pub(crate) group: u32,
+pub struct Info {
+    pub parent: u32,
+    pub group: u32,
     /// In microseconds since 1970.
-    pub(crate) started: u64,
+    pub started: u64,
 }
 
 /// `None` also for a process of another user.
-pub(crate) fn info(pid: i32) -> Option<Info> {
+pub fn info(pid: i32) -> Option<Info> {
     let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     // SAFETY: The buffer has the size that is passed.
@@ -48,7 +46,7 @@ pub(crate) fn info(pid: i32) -> Option<Info> {
 }
 
 /// Where this program was when it was asked first, which the host does at its start.
-pub(crate) fn own_program() -> std::io::Result<&'static Path> {
+pub fn own_program() -> std::io::Result<&'static Path> {
     static OWN: OnceLock<PathBuf> = OnceLock::new();
     if OWN.get().is_none() {
         let _ = OWN.set(std::env::current_exe()?.canonicalize()?);
@@ -59,7 +57,7 @@ pub(crate) fn own_program() -> std::io::Result<&'static Path> {
 }
 
 /// The file that it runs.
-pub(crate) fn program(pid: i32) -> Option<PathBuf> {
+pub fn program(pid: i32) -> Option<PathBuf> {
     let size = u32::try_from(libc::PROC_PIDPATHINFO_MAXSIZE).ok()?;
     let mut path = vec![0_u8; usize::try_from(size).ok()?];
     // SAFETY: The buffer has the size that is passed.
@@ -71,7 +69,7 @@ pub(crate) fn program(pid: i32) -> Option<PathBuf> {
 /// Whether a process of the user was started with one of `arguments`. `None` if that is not known.
 /// They are looked for in all that it was given, as whoever starts it can give it empty ones. That
 /// has its environment too, as `NAME=value`, but not for the programs of macOS.
-pub(crate) fn has_argument(pid: i32, arguments: &[&str]) -> Option<bool> {
+pub fn has_argument(pid: i32, arguments: &[&str]) -> Option<bool> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size = 0_usize;
     let mut read = |buffer: *mut libc::c_void, size: &mut usize| {
@@ -115,13 +113,13 @@ pub fn leave_sockets() {
     }
 }
 
-pub(crate) fn children(pid: i32) -> Vec<i32> {
+pub fn children(pid: i32) -> Vec<i32> {
     // SAFETY: The buffer has the size that is passed.
     list(|buffer, size| unsafe { libc::proc_listchildpids(pid, buffer, size) })
 }
 
 /// The processes of a group, also those that have ended and were not waited for.
-pub(crate) fn in_group(group: i32) -> Vec<i32> {
+pub fn in_group(group: i32) -> Vec<i32> {
     // SAFETY: The buffer has the size that is passed.
     list(|buffer, size| unsafe { libc::proc_listpgrppids(group, buffer, size) })
 }
@@ -137,13 +135,13 @@ fn list(fill: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec
 }
 
 /// The ID of the user that this process runs as.
-pub(crate) fn own_user() -> u32 {
+pub fn own_user() -> u32 {
     // SAFETY: It has no preconditions.
     unsafe { libc::geteuid() }
 }
 
 /// The user that the process at the other end ran as when it connected.
-pub(crate) fn peer_user(stream: &UnixStream) -> Option<u32> {
+pub fn peer_user(stream: &UnixStream) -> Option<u32> {
     let (mut user, mut group) = (0, 0);
     // SAFETY: The socket is open, and both can be written.
     let result = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut user, &raw mut group) };
@@ -151,7 +149,7 @@ pub(crate) fn peer_user(stream: &UnixStream) -> Option<u32> {
 }
 
 /// The process at the other end.
-pub(crate) fn peer(stream: &UnixStream) -> Option<i32> {
+pub fn peer(stream: &UnixStream) -> Option<i32> {
     let mut pid: libc::pid_t = 0;
     let mut size = libc::socklen_t::try_from(size_of_val(&pid)).ok()?;
     // SAFETY: The buffer has the size that is passed, and the socket is open.
@@ -169,14 +167,22 @@ pub(crate) fn peer(stream: &UnixStream) -> Option<i32> {
 
 /// The session of processes that it is in; those that a process starts stay in its own, whoever
 /// their parent is later.
-pub(crate) fn session(pid: i32) -> Option<i32> {
+pub fn session(pid: i32) -> Option<i32> {
     // SAFETY: It has no preconditions.
     let session = unsafe { libc::getsid(pid) };
     (session > 0).then_some(session)
 }
 
+/// A login of the user.
+pub struct Login {
+    /// Other at each start of the Mac.
+    pub boot: String,
+    /// Other for each login since then.
+    pub session: i32,
+}
+
 /// The login that this process belongs to. It stays in it when the user logs out.
-pub(crate) fn login() -> Option<Login> {
+pub fn login() -> Option<Login> {
     /// `auditinfo_addr` of `bsm/audit.h`.
     #[repr(C)]
     struct Audit {
@@ -197,7 +203,7 @@ pub(crate) fn login() -> Option<Login> {
     let audit = (result == 0).then(|| unsafe { audit.assume_init() })?;
     Some(Login {
         boot: boot()?,
-        session: Some(audit.session),
+        session: audit.session,
     })
 }
 
@@ -221,7 +227,7 @@ fn boot() -> Option<String> {
 
 /// Runs `act` on a thread when this process is asked to end, instead of ending it. What it starts
 /// is not concerned.
-pub(crate) fn when_asked_to_end(act: impl Fn() + Send + 'static) -> std::io::Result<()> {
+pub fn when_asked_to_end(act: impl Fn() + Send + 'static) -> std::io::Result<()> {
     static ASKED: AtomicI32 = AtomicI32::new(-1);
     extern "C" fn ask(_: libc::c_int) {
         // SAFETY: `write` may be called in a signal handler; the byte is readable.

@@ -14,9 +14,9 @@ use super::screen::ScreenId;
 use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
 use crate::contract::{BotMention, BotSheetPurpose, Insertion, PointedBot};
-use crate::macos::on_main;
 use crate::snapshot;
 use crate::work::spawn;
+use redshift_os::on_main;
 
 /// What is done with a message.
 #[derive(Clone, Copy)]

@@ -92,7 +92,7 @@ fn postpones(mtm: MainThreadMarker, install: &DynBlock<dyn Fn()>) -> bool {
         told: work.stays,
     }));
     // The work may have ended while the user was asked.
-    redshift_host::macos::after(0.0, go_on_if_idle);
+    redshift_os::after(0.0, go_on_if_idle);
     true
 }
 
@@ -118,7 +118,7 @@ pub(crate) fn go_on_if_idle() {
     };
     let mut names = work.stays;
     names.retain(|name| !waiting.told.contains(name));
-    redshift_host::macos::after(0.0, move || {
+    redshift_os::after(0.0, move || {
         tell_of_stays(mtm, &names);
         waiting.install.call(());
     });

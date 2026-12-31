@@ -15,8 +15,6 @@ pub use fluent_bundle::FluentArgs;
 use fluent_bundle::FluentResource;
 use fluent_bundle::concurrent::FluentBundle;
 
-use crate::macos;
-
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
 pub(crate) const SOURCE_LANGUAGE: &str = "en";
@@ -50,7 +48,7 @@ macro_rules! tr {
 pub fn language() -> &'static str {
     static LANGUAGE: OnceLock<&'static str> = OnceLock::new();
     LANGUAGE.get_or_init(|| {
-        let preferred = macos::languages();
+        let preferred = redshift_os::languages();
         preferred
             .iter()
             .find_map(|code| supported(code))

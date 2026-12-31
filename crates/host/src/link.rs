@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::envelope::{Lane, Opened, Reader, Sealed};
-use crate::macos::reading::Reading;
+use redshift_os::reading::Reading;
 
 /// How something is sent.
 pub trait Sent {

@@ -19,11 +19,11 @@ use super::{From, Message, State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::github::Trouble;
 use crate::leftovers;
-use crate::macos::{after, on_main};
 use crate::message::ToScreen;
 use crate::process::tail_of;
 use crate::snapshot::activity_of;
 use crate::watch::{self, Left, Look, Looked, Permissions};
+use redshift_os::{after, on_main};
 
 /// Seconds between questions whose turn it is. One look runs at a time.
 const TICK: f64 = 10.0;

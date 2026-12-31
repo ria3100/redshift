@@ -16,7 +16,7 @@ use redshift_core::workspace::{Mode, Session};
 use super::{Live, State, refresh_soon, report_error, with};
 use crate::check;
 use crate::contract::Action;
-use crate::macos::after;
+use redshift_os::after;
 
 /// Seconds after which an agent that has not answered counts as one that cannot be told about. Its
 /// answer still counts when it comes.

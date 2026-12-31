@@ -13,9 +13,9 @@ use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::contract::SnoozeUntil;
-use crate::macos::{after, time_offset};
 use crate::message::{Notification, Sight, ToScreen};
 use crate::snapshot::activity_of;
+use redshift_os::{after, time_offset};
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
 /// sleep.

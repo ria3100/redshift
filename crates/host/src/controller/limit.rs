@@ -12,8 +12,8 @@ use super::usage::STALE;
 use super::{From, Message, State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::contract::{LimitItem, LimitOffer, LimitState};
-use crate::macos::after;
 use crate::snapshot::seconds;
+use redshift_os::after;
 
 /// Told to the agent, in the name of the user.
 pub(super) const RESUME: &str = "You were stopped by the usage limit. Continue where you left off. Files may \

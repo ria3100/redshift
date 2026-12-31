@@ -12,7 +12,7 @@ use std::time::Duration;
 
 /// Waits with `poll` for something to read. A `recv` that waits by itself is sometimes not woken
 /// when the other side shuts the connection down right after it sent something (macOS 26.7).
-pub(crate) struct Reading<S>(pub(crate) S);
+pub struct Reading<S>(pub S);
 
 impl<S: Borrow<UnixStream>> Read for Reading<S> {
     fn read(&mut self, into: &mut [u8]) -> Result<usize> {

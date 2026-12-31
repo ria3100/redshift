@@ -18,12 +18,12 @@ use redshift_core::id::new_id;
 use redshift_core::launched::{Keeper, Registered};
 use redshift_core::store::Store;
 
-use crate::macos::bundle_id;
-use crate::macos::code::own_hash;
-use crate::macos::login_item::Agent;
-use crate::macos::process::own_program;
 use crate::socket::Lock;
 use crate::{keep, profile};
+use redshift_os::bundle_id;
+use redshift_os::code::own_hash;
+use redshift_os::login_item::{Agent, State};
+use redshift_os::process::own_program;
 
 /// Ends the label of the keeper, after the bundle ID. `scripts/bundle.sh` makes its property list.
 const LABEL_SUFFIX: &str = ".keeper";
@@ -75,21 +75,8 @@ pub const ARGUMENT: Option<&str> = if cfg!(debug_assertions) {
     None
 };
 
-/// What macOS says of the keeper.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum State {
-    NotRegistered,
-    /// It may start. That does not tell whether it can.
-    Enabled,
-    /// The user has to allow it in the settings.
-    NeedsApproval,
-    NotFound,
-}
-
-impl State {
-    fn is_registered(self) -> bool {
-        matches!(self, Self::Enabled | Self::NeedsApproval)
-    }
+fn is_registered(state: State) -> bool {
+    matches!(state, State::Enabled | State::NeedsApproval)
 }
 
 pub(crate) trait Service {
@@ -151,7 +138,7 @@ fn register(
     };
     let state = service.state();
     if is_first {
-        if state.is_registered() && keeper.registered.as_ref() == Some(own) {
+        if is_registered(state) && keeper.registered.as_ref() == Some(own) {
             return Ok(Outcome::Settled);
         }
     } else if !is_last(&store, attempt)? {
@@ -165,7 +152,7 @@ fn register(
     }
     // If this does not come to its end, the next host does it.
     note(&store, &underway(Some(attempt)))?;
-    if state.is_registered() {
+    if is_registered(state) {
         service.unregister()?;
     }
     let done = service.register();
@@ -250,7 +237,7 @@ fn turn_off(service: &dyn Service, data: &Path) -> Result<(), String> {
 }
 
 fn take_away(service: &dyn Service, store: &Store) -> Result<(), String> {
-    if service.state().is_registered() {
+    if is_registered(service.state()) {
         service.unregister()?;
     }
     store.remove_keeper().map_err(|error| error.to_string())
@@ -359,6 +346,20 @@ impl Pretended {
 
     fn says(&self, what: &str) -> bool {
         std::fs::read_to_string(&self.0).is_ok_and(|text| text.trim() == what)
+    }
+}
+
+impl Service for Agent {
+    fn state(&self) -> State {
+        self.state()
+    }
+
+    fn register(&self) -> Result<(), String> {
+        self.register()
+    }
+
+    fn unregister(&self) -> Result<(), String> {
+        self.unregister()
     }
 }
 

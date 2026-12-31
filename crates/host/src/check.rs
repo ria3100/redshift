@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 use redshift_agent::{Agent, Answered, Health, Offers};
 use redshift_core::usage::Usage;
 
-use crate::macos::on_main;
 use crate::process::{command_of, find_program};
 use crate::work::spawn;
+use redshift_os::on_main;
 
 /// A program that takes longer for one answer is ended.
 const LIMIT: Duration = Duration::from_secs(30);

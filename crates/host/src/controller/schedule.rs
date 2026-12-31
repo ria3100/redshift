@@ -36,11 +36,11 @@ use crate::contract::{
     ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
 use crate::i18n;
-use crate::macos::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 use crate::message::{Notification, ToScreen};
 use crate::profile;
 use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
 use crate::work::{self, spawn};
+use redshift_os::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 
 /// Seconds between looks at the clock. It may be set, and the Mac may sleep.
 const TICK: f64 = 30.0;

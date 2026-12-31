@@ -16,10 +16,10 @@ use redshift_host::contract::Action;
 use redshift_host::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_host::i18n::language;
 use redshift_host::link::{Heard, Link};
-use redshift_host::macos::{after, soon};
 use redshift_host::message::{FromScreen, PROTOCOL, Shown, ToScreen};
 use redshift_host::serve;
 use redshift_host::socket::{self, Peer, Reached, Refusal};
+use redshift_os::{after, soon};
 
 use crate::swift_ui::defer_to_swift;
 use crate::{app, front, shells, views};

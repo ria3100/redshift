@@ -28,10 +28,10 @@ use redshift_git::{
 
 use crate::agent::{explain, host};
 use crate::login_path::login_path;
-use crate::macos::on_main;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program};
 use crate::rewind::from_git;
+use redshift_os::on_main;
 
 /// A branch is named by the first message after this long without an answer.
 const NAMING_LIMIT: Duration = Duration::from_secs(15);

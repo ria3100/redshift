@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSEvent;
-use redshift_host::macos::after;
+use redshift_os::after;
 use redshift_host::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
 use redshift_host::tr;
 use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent};

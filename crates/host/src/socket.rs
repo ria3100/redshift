@@ -20,11 +20,11 @@ use redshift_core::launched::Known;
 use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 
 use crate::leftovers::{identity, kill};
-use crate::macos::code::Token;
-use crate::macos::process::{has_argument, info, own_user, peer_user, session};
-use crate::macos::sha256;
 use crate::profile;
 use crate::{COMMAND_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT};
+use redshift_os::code::Token;
+use redshift_os::process::{has_argument, info, own_user, peer_user, session};
+use redshift_os::sha256;
 
 const NAME: &str = "host.sock";
 const LOCK: &str = "host.lock";

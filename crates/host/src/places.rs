@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 
-use crate::macos::DATA_VOLUME;
+use redshift_os::DATA_VOLUME;
 
 /// `path` with links and `..` followed and names in the case that the disk has. The end of it may be
 /// missing. `None` if it is not certain where a file with that path would be.

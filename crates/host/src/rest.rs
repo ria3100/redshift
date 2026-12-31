@@ -11,7 +11,14 @@
 use redshift_core::launched::Login;
 use redshift_core::store::Store;
 
-use crate::macos::process::login;
+/// That of this process.
+fn login() -> Option<Login> {
+    let login = redshift_os::process::login()?;
+    Some(Login {
+        boot: login.boot,
+        session: Some(login.session),
+    })
+}
 
 /// The host ends for the user.
 pub(crate) fn begin(store: &Store) {

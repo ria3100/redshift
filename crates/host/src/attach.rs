@@ -12,8 +12,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use redshift_core::id::new_id;
 use redshift_core::timeline::Attachment;
 
-use crate::macos::image::{fitted, image_at, image_in};
-use crate::macos::on_main;
+use redshift_os::image::{fitted, image_at, image_in};
+use redshift_os::on_main;
 
 /// Files with one message.
 pub(crate) const MAX_ATTACHMENTS: usize = 10;
@@ -116,7 +116,7 @@ pub(crate) fn kind_of(copy: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macos::image::{MAX_BYTES, pixels};
+    use redshift_os::image::{MAX_BYTES, pixels};
 
     /// An uncompressed image of noise.
     fn bitmap(width: u32, height: u32) -> Vec<u8> {

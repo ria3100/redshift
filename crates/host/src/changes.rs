@@ -13,7 +13,7 @@ use redshift_core::workspace::Side;
 use redshift_git::{FileDiff, Known, LineKind, Repository};
 
 use crate::contract::{ChangesScope, ChangesState};
-use crate::macos::on_main;
+use redshift_os::on_main;
 
 /// What to compare, independent of the app's state.
 pub(crate) enum Compare {

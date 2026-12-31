@@ -18,9 +18,9 @@ use redshift_core::text::visible;
 use redshift_git::{self as git, Altered, Pushed, Reach, Repository};
 
 use crate::leftovers;
-use crate::macos::on_main;
 use crate::operation::Run;
 use crate::work::{self, repository, spawn};
+use redshift_os::on_main;
 
 /// For an agent to end after it was told to.
 const STOP_LIMIT: Duration = Duration::from_secs(15);

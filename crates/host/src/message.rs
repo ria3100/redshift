@@ -641,7 +641,7 @@ mod tests {
 
     use super::*;
     use crate::contract::swift_source;
-    use crate::macos::sha256;
+    use redshift_os::sha256;
 
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (

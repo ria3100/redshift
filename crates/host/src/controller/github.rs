@@ -11,9 +11,9 @@ use super::screen::ScreenId;
 use super::{State, refresh_soon, with};
 use crate::contract::{PublishItem, Step};
 use crate::github;
-use crate::macos::on_main;
 use crate::publish::Publish;
 use crate::snapshot;
+use redshift_os::on_main;
 
 /// Whether `gh` can be used, as far as it was asked.
 #[derive(Default)]

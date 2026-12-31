@@ -18,7 +18,7 @@ use redshift_core::id::new_id;
 use redshift_core::text::visible;
 use redshift_core::workspace::title_of;
 
-use crate::macos::{NO_LINKS, sha256};
+use redshift_os::{NO_LINKS, sha256};
 
 const PARTS: [&str; 2] = [".agents", "bots"];
 /// Where a project has its bots.

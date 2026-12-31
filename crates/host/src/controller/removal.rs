@@ -20,10 +20,10 @@ use super::operation::result;
 use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with, worktree_of};
-use crate::macos::{after, on_main};
 use crate::message::{Choice, Question, ToScreen};
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, Loss, inspect, loses_nothing};
+use redshift_os::{after, on_main};
 
 /// Seconds after which the user is asked whether to wait longer for a cleanup command.
 const LONG: f64 = 60.0;

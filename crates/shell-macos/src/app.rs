@@ -23,11 +23,11 @@ use objc2_foundation::{
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_host::contract::{Action, LimitOffer, SidePanel, SidebarPlace, SnoozeUntil, Step};
-use redshift_host::macos::after;
 use redshift_host::message::{
     Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen,
 };
 use redshift_host::{serve, tr};
+use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
 use crate::views::Views;
@@ -931,7 +931,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::InsertComment(comment) => views::insert_comment(&comment),
         ToScreen::Ask { id, question } => front::ask(id, question),
         ToScreen::OpenUrl(url) => front::open_url(&url),
-        ToScreen::OpenLoginItems => redshift_host::macos::open_login_items(),
+        ToScreen::OpenLoginItems => redshift_os::login_item::open_login_items(),
         ToScreen::Reveal(path) => front::reveal(&path),
         ToScreen::Copy(text) => front::copy(&text),
         ToScreen::ToggleSidebar => toggle_sidebar(),

@@ -18,8 +18,8 @@ use objc2_user_notifications::{
     UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
     UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
-use redshift_host::macos::on_main;
 use redshift_host::message::Notification;
+use redshift_os::on_main;
 
 thread_local! {
     /// The center holds its delegate weakly.

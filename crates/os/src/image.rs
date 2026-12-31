@@ -21,7 +21,7 @@ const MAX_SIDE: i64 = 2000;
 /// Pixels of an image that is read at all; more would take gigabytes of memory.
 const MAX_PIXELS: i64 = 150_000_000;
 /// Bytes of an image that is sent; the agent takes 5 MB in Base64.
-pub(crate) const MAX_BYTES: usize = 3_600_000;
+pub const MAX_BYTES: usize = 3_600_000;
 /// Tried in order until the image is small enough.
 const JPEG_QUALITIES: [f64; 3] = [0.85, 0.6, 0.3];
 
@@ -30,13 +30,13 @@ const JPEG: &str = "public.jpeg";
 const PDF: &str = "com.adobe.pdf";
 
 /// The image in a file, if it is one.
-pub(crate) fn image_at(path: &Path) -> Option<CFRetained<CGImageSource>> {
+pub fn image_at(path: &Path) -> Option<CFRetained<CGImageSource>> {
     let url = CFURL::from_file_path(path)?;
     // SAFETY: No options are passed.
     unsafe { CGImageSource::with_url(&url, None) }.filter(|source| is_image(source))
 }
 
-pub(crate) fn image_in(bytes: &[u8]) -> Option<CFRetained<CGImageSource>> {
+pub fn image_in(bytes: &[u8]) -> Option<CFRetained<CGImageSource>> {
     // SAFETY: No options are passed.
     unsafe { CGImageSource::with_data(&CFData::from_bytes(bytes), None) }
         .filter(|source| is_image(source))
@@ -49,7 +49,7 @@ fn is_image(source: &CGImageSource) -> bool {
 }
 
 /// The image upright and small enough, with the extension of its format.
-pub(crate) fn fitted(source: &CGImageSource) -> Option<(Vec<u8>, &'static str)> {
+pub fn fitted(source: &CGImageSource) -> Option<(Vec<u8>, &'static str)> {
     if pixels(source)? > MAX_PIXELS {
         return None;
     }
@@ -91,7 +91,7 @@ pub(crate) fn fitted(source: &CGImageSource) -> Option<(Vec<u8>, &'static str)> 
         .map(|jpeg| (jpeg, "jpg"))
 }
 
-pub(crate) fn pixels(source: &CGImageSource) -> Option<i64> {
+pub fn pixels(source: &CGImageSource) -> Option<i64> {
     // SAFETY: No options are passed. ImageIO returns a dictionary with string keys.
     let properties = unsafe {
         let properties = source.properties_at_index(0, None)?;

@@ -17,11 +17,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use redshift_core::id::new_id;
 
 use crate::leftovers;
-use crate::macos::on_main;
-use crate::macos::process::{own_program, peer};
-use crate::macos::reading::Reading;
 use crate::message::PROTOCOL;
 use crate::process::Report;
+use redshift_os::on_main;
+use redshift_os::process::{own_program, peer};
+use redshift_os::reading::Reading;
 
 /// Characters of an ID in the folder's name: a socket's path has room for about 100.
 const NAME_LENGTH: usize = 12;

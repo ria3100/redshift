@@ -25,6 +25,7 @@ fluent-bundle = "0.16"
 fluent-syntax = "0.12"
 similar = "2.7"
 
+redshift-os = { path = "crates/os" }
 redshift-core = { path = "crates/core" }
 redshift-agent = { path = "crates/agent" }
 redshift-git = { path = "crates/git" }

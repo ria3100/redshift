@@ -24,12 +24,12 @@ use crate::controller::{self, attention, question};
 use crate::envelope::{FROM_SCREEN, TO_SCREEN};
 use crate::leftovers::identity;
 use crate::link::{Heard, Link, Outlet};
-use crate::macos::code::Token;
-use crate::macos::process::{info, own_program, when_asked_to_end};
-use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
 use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, shells, update};
+use redshift_os::code::Token;
+use redshift_os::process::{info, own_program, when_asked_to_end};
+use redshift_os::{after, run_main_loop, soon};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;

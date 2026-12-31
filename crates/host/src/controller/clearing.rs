@@ -13,9 +13,9 @@ use redshift_core::workspace::{Place, Session, Worktree};
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
 use crate::leftovers;
-use crate::macos::{after, on_main};
 use crate::snapshot::activity_of;
 use crate::work::{self, Kept, inspect};
+use redshift_os::{after, on_main};
 
 /// Seconds after launch, when what the user came for is done.
 const FIRST_LOOK: f64 = 30.0;

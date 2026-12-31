@@ -15,7 +15,7 @@ use redshift_core::bot::{folder_name, is_folder_name};
 use redshift_core::memory::{INDEX, Note, TOPICS, merged};
 
 use crate::bots::{Problem, check_folder, open, replace, text_of};
-use crate::macos::{NO_LINKS, sha256};
+use redshift_os::{NO_LINKS, sha256};
 
 /// In the folder of the user's own bots; hidden, so that no bot has this name.
 const PROJECTS: &str = ".projects";

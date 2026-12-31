@@ -9,8 +9,8 @@
 use std::sync::LazyLock;
 
 use redshift_host::contract::Action;
-use redshift_host::macos::on_main;
 use redshift_host::socket::AS_FAR;
+use redshift_os::on_main;
 
 pub(crate) fn reads_actions() -> bool {
     static READS: LazyLock<bool> = LazyLock::new(|| {

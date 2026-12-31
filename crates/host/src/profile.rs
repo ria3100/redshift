@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 
 use redshift_core::store::Store;
 
-use crate::macos;
+use redshift_os::{APP_DATA, bundle_id};
 
 /// Under the home folder; a path without spaces, since the user and agents type it.
 const WORKTREES_ROOT: &str = ".redshift/worktrees";
@@ -31,7 +31,7 @@ static TEMPORARY: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     if let Some(named) = named.filter(|named| named.is_absolute()) {
         return Some(named);
     }
-    let test_build = macos::bundle_id().is_some_and(|id| id.ends_with(TEST_BUNDLE_SUFFIX));
+    let test_build = bundle_id().is_some_and(|id| id.ends_with(TEST_BUNDLE_SUFFIX));
     (cfg!(test) || test_build || std::env::var_os(TEMPORARY_VARIABLE).is_some()).then(|| {
         std::env::temp_dir().join(format!("redshift-profile-{}", redshift_core::id::new_id()))
     })
@@ -46,7 +46,7 @@ fn other_folder() -> Option<PathBuf> {
 
 /// Holds all that is saved besides worktrees and bots.
 pub(crate) fn data() -> PathBuf {
-    other_folder().unwrap_or_else(|| home().join(macos::APP_DATA).join("redshift"))
+    other_folder().unwrap_or_else(|| home().join(APP_DATA).join("redshift"))
 }
 
 /// Whether this is the data that every Redshift of the user has.
@@ -58,7 +58,7 @@ pub fn is_usual() -> bool {
 /// Whether macOS may start a keeper for it at login. Not with data that goes away, and no app that is
 /// tried with other data may take the place of the user's; a test build has its own ID.
 pub(crate) fn may_be_kept() -> bool {
-    let is_test = || macos::bundle_id().is_some_and(|id| id.ends_with(TEST_BUNDLE_SUFFIX));
+    let is_test = || bundle_id().is_some_and(|id| id.ends_with(TEST_BUNDLE_SUFFIX));
     if std::env::var_os(FOLDER_VARIABLE).is_some() {
         is_test()
     } else {

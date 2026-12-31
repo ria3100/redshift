@@ -365,20 +365,28 @@ name = "redshift-host"
 version = "0.1.0"
 dependencies = [
  "base64",
- "block2",
  "fluent-bundle",
  "fluent-syntax",
+ "libc",
+ "redshift-agent",
+ "redshift-core",
+ "redshift-git",
+ "redshift-os",
+ "redshift-vt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "redshift-os"
+version = "0.1.0"
+dependencies = [
+ "block2",
  "libc",
  "objc2",
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-image-io",
- "redshift-agent",
- "redshift-core",
- "redshift-git",
- "redshift-vt",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -393,6 +401,7 @@ dependencies = [
  "objc2-user-notifications",
  "redshift-agent",
  "redshift-host",
+ "redshift-os",
  "redshift-vt",
  "serde",
  "serde_json",
