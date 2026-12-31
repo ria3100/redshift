@@ -66,7 +66,8 @@ const NOT_OFFERED: &[&str] = &["clear", "color", "doctor", "focus", "reload-plug
 
 /// From this version on, asking who is signed in leaves the sign-in as it is: earlier ones could lose
 /// it or leave a lock behind. Before 2.1.41 the words would be a message to the agent.
-const TELLS_SIGN_IN: [u64; 3] = [2, 1, 325];
+const OLDEST: [u64; 3] = [2, 1, 325];
+const OLDEST_NAME: &str = "2.1.325";
 
 /// The tool that asks the user.
 const ASK: &str = "AskUserQuestion";
@@ -138,9 +139,15 @@ impl Agent for ClaudeCode {
                 standing: Standing::Unclear,
             };
         };
-        let answered = (numbers >= TELLS_SIGN_IN)
-            .then(|| ask.run(&["auth", "status", "--json"], ""))
-            .flatten();
+        if numbers < OLDEST {
+            return Health {
+                version: Some(version),
+                standing: Standing::TooOld {
+                    needed: OLDEST_NAME,
+                },
+            };
+        }
+        let answered = ask.run(&["auth", "status", "--json"], "");
         // The rest of the answer is about the user and goes no further.
         let signed_in = answered.and_then(|answered| {
             let answer: Value = serde_json::from_str(&answered.said).ok()?;
@@ -2197,7 +2204,9 @@ mod tests {
                 complained: String::new(),
             })
         }));
-        assert_eq!(health.standing, Standing::Unclear);
+        let needed = OLDEST_NAME;
+        assert_eq!(health.standing, Standing::TooOld { needed });
+        assert_eq!(crate::health::numbers(needed), Some(OLDEST));
         assert_eq!(asked, ["--version"], "an older one could lose the sign-in");
         // It fails without a sign-in, but says so in its output.
         let health = ClaudeCode.health(&mut answering(|arguments, _| {

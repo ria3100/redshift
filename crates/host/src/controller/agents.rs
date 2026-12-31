@@ -171,7 +171,7 @@ impl State {
             Action::CheckAgent { agent } => self.check_agent(&agent.into()),
             Action::SetDefaultAgent { agent } => {
                 let agent = AgentId::from(agent);
-                if agent.is_known() {
+                if agent.is_known() && !self.agents.needs_setup(&agent) {
                     self.agents.settings.agent = Some(agent);
                     self.save_settings();
                 }
@@ -674,6 +674,33 @@ mod tests {
         select("a");
         assert_eq!(begin(Some("checker")), session);
         assert_eq!(of(&session).agent, AgentId::ClaudeCode);
+    }
+
+    #[test]
+    fn an_agent_that_needs_something_first_does_not_become_the_default() {
+        let _app = App::new();
+        let find = |id: AgentId, standing| {
+            let version = None;
+            let found = Found::There(Health { version, standing });
+            on(|state| state.agents.known.entry(id).or_default().found = Some(found));
+        };
+        let default = |id: AgentId| {
+            let agent = id.into();
+            perform(AT, Action::SetDefaultAgent { agent });
+            on(|state| state.agents.settings.agent.clone())
+        };
+        assert_eq!(default(AgentId::Codex), Some(AgentId::Codex), "not known");
+        find(AgentId::Antigravity, Standing::SignedOut);
+        assert_eq!(default(AgentId::Antigravity), Some(AgentId::Codex));
+        find(AgentId::Antigravity, Standing::Unclear);
+        assert_eq!(default(AgentId::Antigravity), Some(AgentId::Antigravity));
+
+        // The choice stays, and the settings say what is wrong with it.
+        find(AgentId::Antigravity, Standing::SignedOut);
+        let settings = on(|state| state.settings(state.screens.get(AT).unwrap()));
+        assert_eq!(settings.default_agent, String::from(AgentId::Antigravity));
+        let mut agents = settings.agents.iter();
+        assert!(agents.any(|agent| agent.id == settings.default_agent && agent.needs_setup));
     }
 
     #[test]

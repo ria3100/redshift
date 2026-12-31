@@ -26,12 +26,7 @@ struct SettingsScreen: View {
                     }
                 }
                 FormSection(L10n.settingsNewSessions) {
-                    SettingsRow(L10n.settingsDefaultAgent, description: L10n.settingsDefaultAgentDetail) {
-                        Picker(L10n.settingsDefaultAgent, selection: defaultAgent) {
-                            ForEach(snapshot.agents, id: \.id) { Text($0.name).tag($0.id) }
-                        }
-                        .fixedSize()
-                    }
+                    DefaultAgentRow(agents: snapshot.agents, chosen: snapshot.defaultAgent) { rust.send($0) }
                     DefaultModeRow(mode: snapshot.defaultMode) { rust.send($0) }
                     ForEach(snapshot.defaultModels, id: \.agent) { item in
                         DefaultModelRows(item: item) { rust.send($0) }
@@ -100,10 +95,6 @@ struct SettingsScreen: View {
         .background(ColorRole.page)
     }
 
-    private var defaultAgent: Binding<String> {
-        Binding { model.snapshot.defaultAgent } set: { rust.send(.setDefaultAgent(agent: $0)) }
-    }
-
     private var delegation: Binding<DelegationChoice> {
         Binding { model.snapshot.delegation } set: { rust.send(.setDefaultDelegation(delegation: $0)) }
     }
@@ -133,6 +124,60 @@ struct SettingsScreen: View {
     }
 }
 
+/// The agent of new sessions. One that needs something first cannot be chosen.
+private struct DefaultAgentRow: View {
+    let agents: [ProgramItem]
+    let chosen: String
+    let send: (Action) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(L10n.settingsDefaultAgent, description: L10n.settingsDefaultAgentDetail) {
+                AnswerablePicker(L10n.settingsDefaultAgent, value: chosen, choose: { send(.setDefaultAgent(agent: $0)) }) {
+                    ForEach(agents, id: \.id) { agent in
+                        // Only a button has its second text under the first in the menu.
+                        Button {} label: {
+                            Text(agent.name)
+                            if agent.state != .usable { Text(agent.stateText) }
+                        }
+                        .tag(agent.id)
+                        .selectionDisabled(agent.problem != nil)
+                    }
+                }
+                .fixedSize()
+            }
+            if let agent = agents.first(where: { $0.id == chosen }), let problem = agent.problem {
+                RowWarning(L10n.agentStateNamed(agent: agent.name, state: problem), symbol: "exclamationmark.triangle")
+            }
+        }
+    }
+}
+
+/// What the choice in the row above means or lacks.
+private struct RowWarning: View {
+    let text: String
+    let symbol: String
+
+    init(_ text: String, symbol: String) {
+        self.text = text
+        self.symbol = symbol
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
+            Image(systemName: symbol)
+                .foregroundStyle(ColorRole.warning)
+                .accessibilityHidden(true)
+            Text(text)
+                .foregroundStyle(ColorRole.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .textRole(.caption)
+        .padding(.horizontal, Spacing.formInset)
+        .padding(.bottom, Spacing.medium)
+    }
+}
+
 /// What new sessions may do without asking.
 private struct DefaultModeRow: View {
     let mode: AgentMode
@@ -147,17 +192,7 @@ private struct DefaultModeRow: View {
                 .fixedSize()
             }
             if mode == .full {
-                HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
-                    Image(systemName: "exclamationmark.shield")
-                        .foregroundStyle(ColorRole.warning)
-                        .accessibilityHidden(true)
-                    Text(L10n.settingsDefaultModeFull)
-                        .foregroundStyle(ColorRole.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .textRole(.caption)
-                .padding(.horizontal, Spacing.formInset)
-                .padding(.bottom, Spacing.medium)
+                RowWarning(L10n.settingsDefaultModeFull, symbol: "exclamationmark.shield")
             }
         }
     }
