@@ -324,6 +324,40 @@ pub(crate) fn end_packs(packs: &mut [Pack]) {
     }
 }
 
+/// Waits for an agent that was told to end, and kills it if it does not. What it runs then is told to
+/// end, and killed too if it does not. Not for the main thread.
+pub(crate) fn outlast(agent: Member) {
+    if wait_while(GRACE, || agent.runs_still()) {
+        return;
+    }
+    let pid = agent.pid;
+    let mut pack = Pack::found(None, vec![agent]);
+    // While it is there to tell what it started.
+    pack.gather();
+    let (own, others): (Vec<Member>, Vec<Member>) = pack
+        .members
+        .into_iter()
+        .partition(|member| member.pid == pid);
+    Pack::found(None, own).tell(Signal::Kill);
+    let mut others = Pack::found(None, others);
+    others.tell(Signal::End);
+    if !wait_while(LAST_WAIT, || others.gather()) {
+        others.tell(Signal::Kill);
+    }
+}
+
+/// Returns whether that ended within `limit`.
+fn wait_while(limit: Duration, mut goes_on: impl FnMut() -> bool) -> bool {
+    let began = Instant::now();
+    while goes_on() {
+        if began.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+    true
+}
+
 /// Ends the operations that are left and returns those that may still run.
 fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
     let left = (groups.iter()).filter(|group| group_verdict(group) == Verdict::Left);

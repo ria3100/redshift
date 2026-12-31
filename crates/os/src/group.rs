@@ -121,7 +121,8 @@ impl Member {
         })
     }
 
-    fn runs_still(&self) -> bool {
+    /// `false` also for one that ended and was not waited for.
+    pub fn runs_still(&self) -> bool {
         info(self.pid).is_some_and(|info| info.started == self.started)
     }
 }

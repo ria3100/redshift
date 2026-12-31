@@ -603,8 +603,9 @@ pub fn shut_down() {
         state.save();
         state.save_all_drafts();
     });
-    // Dropped while it is not borrowed.
+    // Dropped while it is not borrowed. That ends the agents.
     drop(STATE.take());
+    crate::process::settle();
     crate::profile::discard_temporary();
 }
 

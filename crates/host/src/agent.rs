@@ -261,11 +261,6 @@ impl Running {
         self.pass(output)
     }
 
-    /// Stops it. The thread ends when it is gone.
-    pub(crate) fn end(self) -> Option<JoinHandle<()>> {
-        self.process.end()
-    }
-
     /// Stops it and all that it started, whether they listen or not. The thread ends with them.
     pub(crate) fn force_end(self) -> Option<JoinHandle<()>> {
         self.process.force_end()

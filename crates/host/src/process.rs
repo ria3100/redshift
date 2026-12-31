@@ -9,7 +9,7 @@ use std::io::{BufRead as _, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use redshift_agent::Program;
@@ -63,6 +63,55 @@ struct Shared {
     stopped: bool,
 }
 
+/// How many processes are being ended.
+static ENDING: Mutex<usize> = Mutex::new(0);
+static ENDED: Condvar = Condvar::new();
+
+/// A process that is being ended.
+struct Ending;
+
+impl Ending {
+    /// Runs `end` on a thread of its own. `None` if there cannot be one.
+    fn begin(end: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+        *ENDING.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        let ending = Self;
+        std::thread::Builder::new()
+            .name("agent-end".into())
+            .spawn(move || {
+                let _ending = ending;
+                end();
+            })
+            .inspect_err(|error| eprintln!("redshift: could not start a thread: {error}"))
+            .ok()
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        *ENDING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        ENDED.notify_all();
+    }
+}
+
+/// Waits for the processes that are being ended. None takes longer than it has before it is killed.
+pub(crate) fn settle() {
+    let ending = ENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(
+        ENDED
+            .wait_while(ending, |ending| *ending > 0)
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+}
+
+/// Tells it to end, so it can end what it started, and kills it if it does not.
+fn end_child(child: &Child) {
+    let agent = i32::try_from(child.id()).ok().and_then(Member::find);
+    tell_child(child, Signal::End);
+    if let Some(agent) = agent {
+        Ending::begin(move || crate::leftovers::outlast(agent));
+    }
+}
+
 /// A process, from before it starts. Dropping it stops the process.
 pub(crate) struct Process {
     /// To the thread that writes: a large line would keep the caller waiting.
@@ -73,6 +122,8 @@ pub(crate) struct Process {
     relay: Option<Sender<String>>,
     shared: Arc<Mutex<Shared>>,
     thread: Option<JoinHandle<()>>,
+    /// It is being ended with all that it started.
+    is_forced: bool,
 }
 
 impl Process {
@@ -95,27 +146,25 @@ impl Process {
             relay: None,
             shared,
             thread: Some(thread),
+            is_forced: false,
         })
     }
 
-    /// Stops the process. The thread ends when it is gone.
-    pub(crate) fn end(mut self) -> Option<JoinHandle<()>> {
-        self.thread.take()
+    /// Stops the process and all that it started, and kills those that do not listen. The thread ends
+    /// when none is left. One that did not run yet ends as it begins.
+    pub(crate) fn force_end(mut self) -> Option<JoinHandle<()>> {
+        let ends = self.end_all();
+        self.is_forced = ends.is_some();
+        ends.or_else(|| self.thread.take())
     }
 
-    /// Stops the process and all that it started, and kills those that do not listen. The thread ends
-    /// when none is left. `None` if it did not run yet; then it ends as it begins.
-    pub(crate) fn force_end(self) -> Option<JoinHandle<()>> {
+    fn end_all(&self) -> Option<JoinHandle<()>> {
         let pid = lock(&self.shared).child.as_ref().map(Child::id)?;
         let agent = Member::find(i32::try_from(pid).ok()?)?;
         let mut packs = [Pack::found(None, vec![agent])];
         // While it is there to tell what it started.
         packs[0].gather();
-        let ends = std::thread::Builder::new()
-            .name("agent-end".into())
-            .spawn(move || crate::leftovers::end_packs(&mut packs));
-        ends.inspect_err(|error| eprintln!("redshift: could not start a thread: {error}"))
-            .ok()
+        Ending::begin(move || crate::leftovers::end_packs(&mut packs))
     }
 
     pub(crate) fn started(&mut self, stdin: ChildStdin) {
@@ -170,9 +219,8 @@ impl Drop for Process {
     fn drop(&mut self) {
         let mut shared = lock(&self.shared);
         shared.stopped = true;
-        if let Some(child) = &shared.child {
-            // So it can end what it started.
-            tell_child(child, Signal::End);
+        if let Some(child) = shared.child.as_ref().filter(|_| !self.is_forced) {
+            end_child(child);
         }
     }
 }
@@ -220,7 +268,7 @@ fn run(
     {
         let mut shared = lock(shared);
         if shared.stopped {
-            tell_child(&child, Signal::End);
+            end_child(&child);
         }
         shared.child = Some(child);
     }
@@ -320,6 +368,7 @@ mod tests {
             relay: None,
             shared,
             thread: Some(thread),
+            is_forced: false,
         };
         (process, line.trim().parse().unwrap())
     }
@@ -349,6 +398,22 @@ mod tests {
     }
 
     #[test]
+    fn one_that_is_let_go_and_does_not_listen_is_killed_in_time() {
+        let (process, child) =
+            process("trap '' TERM; /bin/sleep 60 & echo $!; while :; do wait; done");
+        let all = ids(&process, child);
+        let began = std::time::Instant::now();
+        drop(process);
+        assert_eq!(all.map(exists), [true; 2], "it is asked first");
+        settle();
+        // It is gone once it was waited for, which its own thread does.
+        while all.map(exists) != [false; 2] {
+            assert!(began.elapsed().as_secs() < 15);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
     fn one_that_did_not_begin_yet_ends_as_it_does() {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let process = Process {
@@ -356,9 +421,10 @@ mod tests {
             waiting: Vec::new(),
             relay: None,
             shared: shared.clone(),
-            thread: None,
+            thread: Some(std::thread::spawn(|| {})),
+            is_forced: false,
         };
-        assert!(process.force_end().is_none());
+        assert!(process.force_end().is_some(), "its end can be waited for");
         assert!(lock(&shared).stopped);
     }
 }

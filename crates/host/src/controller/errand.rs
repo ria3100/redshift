@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use redshift_agent::{
@@ -824,24 +823,17 @@ impl State {
     }
 
     /// Ends what the bot does, if one works.
-    pub(super) fn end_bot(
-        &mut self,
-        session: &str,
-        state: errand::State,
-        notice: Option<Notice>,
-    ) -> Option<JoinHandle<()>> {
-        let bot = self.lives.get_mut(session)?.errands.bot_mut()?;
-        let talk = bot.talk.clone();
-        self.end_errand(session, &talk, state, notice)
+    pub(super) fn end_bot(&mut self, session: &str, state: errand::State, notice: Option<Notice>) {
+        let live = self.lives.get_mut(session);
+        let bot = live.and_then(|live| live.errands.bot_mut());
+        if let Some(talk) = bot.map(|bot| bot.talk.clone()) {
+            self.end_errand(session, &talk, state, notice);
+        }
     }
 
     /// Ends what the bot and the workers do, because the user stopped them or the app quits. Nothing
     /// follows from that by itself.
-    pub(super) fn end_errands(
-        &mut self,
-        session: &str,
-        state: errand::State,
-    ) -> Vec<JoinHandle<()>> {
+    pub(super) fn end_errands(&mut self, session: &str, state: errand::State) {
         let notice = if state == errand::State::CutOff {
             Notice::CutOff {
                 by: AppEnd::Quit,
@@ -851,7 +843,7 @@ impl State {
             Notice::Interrupted
         };
         let Some(live) = self.lives.get_mut(session) else {
-            return Vec::new();
+            return;
         };
         live.request.halt();
         if let Some(ended) = &mut live.ended {
@@ -859,23 +851,26 @@ impl State {
         }
         let runs = live.errands.runs.iter();
         let talks: Vec<String> = runs.map(|run| run.talk.clone()).collect();
-        let ends = talks
-            .into_iter()
-            .filter_map(|talk| self.end_errand(session, &talk, state, Some(notice.clone())));
-        ends.collect()
+        for talk in talks {
+            self.end_errand(session, &talk, state, Some(notice.clone()));
+        }
     }
 
     /// Ends the errand that goes on in the conversation `of`, and tells the agent what came of it if
-    /// it waits. Returns the thread that waits for the end of the process.
+    /// it waits.
     pub(super) fn end_errand(
         &mut self,
         session: &str,
         of: &str,
         state: errand::State,
         notice: Option<Notice>,
-    ) -> Option<JoinHandle<()>> {
-        let live = self.lives.get_mut(session)?;
-        let at = live.errands.runs.iter().position(|run| run.talk == of)?;
+    ) {
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        let Some(at) = live.errands.runs.iter().position(|run| run.talk == of) else {
+            return;
+        };
         let Run {
             id,
             call,
@@ -889,11 +884,10 @@ impl State {
             live.spent.add(None);
         }
         let seconds = began.elapsed().as_secs();
-        let mut ended = None;
         if let Some(Talk { exchange, .. }) = live.errands.talks.get_mut(of) {
             exchange.settle();
             exchange.timeline.end_turn(seconds, notice);
-            ended = exchange.agent.take().and_then(Running::end);
+            exchange.agent = None;
         }
         if let Some(errand) = live.exchange.timeline.errand_mut(&id) {
             errand.state = state;
@@ -930,7 +924,6 @@ impl State {
         self.read_publish(session);
         self.read_changes_of(session);
         self.look_back(session);
-        ended
     }
 
     /// Returns to the agent what came of the errand, unless it is another process by now.

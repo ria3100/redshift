@@ -148,7 +148,7 @@ fn looked(kept: Kept) {
         state.clearing.as_mut()?.before = kept;
         let live = state.lives.get_mut(&session);
         let agent = live.and_then(|live| live.exchange.agent.take());
-        Some((session, agent.and_then(crate::agent::Running::end)))
+        Some((session, agent.and_then(crate::agent::Running::force_end)))
     });
     let Some((session, agent)) = ends.flatten() else {
         leave(None);
