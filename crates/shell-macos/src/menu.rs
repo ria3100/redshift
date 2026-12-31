@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly as _, sel};
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuDelegate, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::NSString;
 use redshift_i18n::tr;
 use redshift_protocol::contract::{SnoozeUntil, Step};
@@ -18,14 +18,8 @@ use redshift_screen::menus::Command;
 
 use crate::app::APP_NAME;
 use crate::cocoa::menu_item;
+use crate::shortcuts::{self, Does, Standard};
 use crate::updates;
-
-const COMMAND_SHIFT: NSEventModifierFlags =
-    NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Shift.0);
-const COMMAND_OPTION: NSEventModifierFlags =
-    NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Option.0);
-const COMMAND_CONTROL: NSEventModifierFlags =
-    NSEventModifierFlags(NSEventModifierFlags::Command.0 | NSEventModifierFlags::Control.0);
 
 thread_local! {
     /// The item of macOS that is hidden, and the key it had.
@@ -115,8 +109,17 @@ pub(crate) fn command_of(item: &NSMenuItem) -> Option<Command> {
         let id = item.representedObject()?.downcast::<NSString>().ok()?;
         return Some(Command::RunOperation(id.to_string()));
     }
+    sent_by(action)
+}
+
+fn sent_by(action: Sel) -> Option<Command> {
     let mut commands = commands().into_iter();
     commands.find_map(|(sent, command)| (sent == action).then_some(command))
+}
+
+fn does(action: Sel) -> Option<Does> {
+    let command = sent_by(action).map(Does::Command);
+    command.or_else(|| Standard::of(action).map(Does::Standard))
 }
 
 /// The menu named after the app.
@@ -134,9 +137,7 @@ pub(crate) fn set_shared(mtm: MainThreadMarker, on: bool) {
         (None, true) => {
             // Before the shortcut is there twice.
             hide_rival(&menu);
-            let item = menu_item(mtm, &tr!("menu-quit-all"), Some(sel!(quitAndStop:)), "q");
-            item.setKeyEquivalentModifierMask(COMMAND_OPTION);
-            menu.addItem(&item);
+            add(mtm, &menu, &tr!("menu-quit-all"), sel!(quitAndStop:));
         }
         (Some(item), false) => {
             menu.removeItem(&item);
@@ -185,259 +186,223 @@ fn own_item(menu: &NSMenu) -> Option<Retained<NSMenuItem>> {
     items.find(|item| item.action() == Some(sel!(quitAndStop:)))
 }
 
+/// What a menu has. Values, so that the keys of the whole menu bar can be checked.
+enum Entry {
+    Item(String, Sel),
+    Line,
+    Menu(String, Vec<Self>),
+    /// The list of commands to run.
+    Operations(String),
+}
+
 /// `lister` fills the menu of operations each time it opens.
 pub(crate) fn build(
     mtm: MainThreadMarker,
     lister: &ProtocolObject<dyn NSMenuDelegate>,
 ) -> Retained<NSMenu> {
-    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
-    let with = |item: Retained<NSMenuItem>, modifiers: NSEventModifierFlags| {
-        item.setKeyEquivalentModifierMask(modifiers);
-        item
-    };
-    let line = || NSMenuItem::separatorItem(mtm);
-
-    let app = submenu(
-        mtm,
-        APP_NAME,
-        &[
-            item(
-                &tr!("menu-about", app = APP_NAME),
-                sel!(orderFrontStandardAboutPanel:),
-                "",
-            ),
-            item(&tr!("menu-licenses"), sel!(openLicenses:), ""),
-            line(),
-            item(&tr!("menu-settings"), sel!(openSettings:), ","),
-            line(),
-            item(&tr!("menu-hide", app = APP_NAME), sel!(hide:), "h"),
-            with(
-                item(&tr!("menu-hide-others"), sel!(hideOtherApplications:), "h"),
-                COMMAND_OPTION,
-            ),
-            item(&tr!("menu-show-all"), sel!(unhideAllApplications:), ""),
-            line(),
-            item(&tr!("menu-quit", app = APP_NAME), sel!(terminate:), "q"),
-        ],
-    );
-    if let (Some(menu), Some(updates)) = (app.submenu(), updates::command(mtm)) {
-        menu.insertItem_atIndex(&updates, 1);
+    let main = menu(mtm, "", bar(), lister);
+    let at = |place: isize| main.itemAtIndex(place)?.submenu();
+    if let (Some(app), Some(updates)) = (at(0), updates::command(mtm)) {
+        app.insertItem_atIndex(&updates, 1);
     }
-    let file = submenu(
-        mtm,
-        &tr!("menu-file"),
-        &[
-            item(&tr!("menu-new-session"), sel!(newSession:), "n"),
-            with(
-                item(
-                    &tr!("menu-new-session-in-folder"),
-                    sel!(newSessionInFolder:),
-                    "n",
-                ),
-                COMMAND_SHIFT,
-            ),
-            item(&tr!("menu-add-project"), sel!(addProject:), "o"),
-            item(&tr!("schedules-menu-new"), sel!(newSchedule:), ""),
-            line(),
-            item(&tr!("menu-close-window"), sel!(performClose:), "w"),
-        ],
-    );
-    let edit = submenu(
-        mtm,
-        &tr!("menu-edit"),
-        &[
-            item(&tr!("menu-undo"), sel!(undo:), "z"),
-            with(item(&tr!("menu-redo"), sel!(redo:), "z"), COMMAND_SHIFT),
-            line(),
-            item(&tr!("menu-cut"), sel!(cut:), "x"),
-            item(&tr!("menu-copy"), sel!(copy:), "c"),
-            item(&tr!("menu-paste"), sel!(pasteAsPlainText:), "v"),
-            item(&tr!("menu-select-all"), sel!(selectAll:), "a"),
-            item(&tr!("terminal-quote"), sel!(quoteSelection:), ""),
-            line(),
-            item(&tr!("menu-find"), sel!(findInChat:), "f"),
-            item(&tr!("menu-find-next"), sel!(findNextInChat:), "g"),
-            with(
-                item(&tr!("menu-find-previous"), sel!(findPreviousInChat:), "g"),
-                COMMAND_SHIFT,
-            ),
-        ],
-    );
-    let session = session_menu(mtm);
-    let run = run_menu(mtm, lister);
-    let view = view_menu(mtm);
-    let window = submenu(
-        mtm,
-        &tr!("menu-window"),
-        &[
-            item(&tr!("menu-minimize"), sel!(performMiniaturize:), "m"),
-            item(&tr!("menu-zoom"), sel!(performZoom:), ""),
-        ],
-    );
-    let main = NSMenu::new(mtm);
-    for menu in [&app, &file, &edit, &view, &session, &run, &window] {
-        main.addItem(menu);
-    }
-    NSApplication::sharedApplication(mtm).setWindowsMenu(window.submenu().as_deref());
+    let window = at(main.numberOfItems() - 1);
+    NSApplication::sharedApplication(mtm).setWindowsMenu(window.as_deref());
     main
 }
 
-fn view_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
-    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
-    let with = |item: Retained<NSMenuItem>, modifiers: NSEventModifierFlags| {
-        item.setKeyEquivalentModifierMask(modifiers);
-        item
-    };
-    // A second key, by its character: where it is differs between keyboards.
-    let terminal = with(
-        item(&tr!("terminal-toggle"), sel!(toggleTerminal:), "`"),
-        NSEventModifierFlags::Control,
-    );
-    terminal.setHidden(true);
-    terminal.setAllowsKeyEquivalentWhenHidden(true);
-    submenu(
-        mtm,
-        &tr!("menu-view"),
-        &[
-            with(
-                item(
-                    &tr!("menu-toggle-sidebar"),
-                    sel!(toggleSessionSidebar:),
-                    "s",
-                ),
-                COMMAND_CONTROL,
-            ),
-            item(&tr!("sidebar-sessions"), sel!(showSessions:), ""),
-            item(&tr!("schedules-title"), sel!(showSchedules:), ""),
-            NSMenuItem::separatorItem(mtm),
-            item(&tr!("menu-toggle-changes"), sel!(toggleChanges:), "d"),
-            with(
-                item(&tr!("terminal-toggle"), sel!(toggleTerminal:), "d"),
-                COMMAND_SHIFT,
-            ),
-            terminal,
-            with(
-                item(&tr!("menu-full-screen"), sel!(toggleFullScreen:), "f"),
-                COMMAND_CONTROL,
-            ),
-        ],
-    )
-}
-
-fn run_menu(
-    mtm: MainThreadMarker,
-    lister: &ProtocolObject<dyn NSMenuDelegate>,
-) -> Retained<NSMenuItem> {
-    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
-    let stop = item(&tr!("operation-stop-all"), sel!(stopOperations:), "r");
-    stop.setKeyEquivalentModifierMask(COMMAND_OPTION);
-    let list = submenu(mtm, &tr!("operation-all"), &[]);
-    if let Some(menu) = list.submenu() {
-        menu.setDelegate(Some(lister));
-    }
-    submenu(
-        mtm,
-        &tr!("operation-run-menu"),
-        &[
-            item(&tr!("operation-run"), sel!(runFirstOperation:), "r"),
-            list,
-            stop,
-            NSMenuItem::separatorItem(mtm),
-            item(&tr!("terminal-new"), sel!(newTerminal:), ""),
-            NSMenuItem::separatorItem(mtm),
-            item(&tr!("operation-edit"), sel!(editCommands:), ""),
-        ],
-    )
-}
-
-fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
-    let item = |title: &str, action: Sel, key: &str| menu_item(mtm, title, Some(action), key);
-    let line = || NSMenuItem::separatorItem(mtm);
-    submenu(
-        mtm,
-        &tr!("menu-session"),
-        &[
-            item(&tr!("menu-next-waiting"), sel!(nextWaiting:), "j"),
-            // What ⇧[ and ⇧] type: AppKit finds no item by the bracket and Shift.
-            item(&tr!("menu-previous-session"), sel!(previousSession:), "{"),
-            item(&tr!("menu-next-session"), sel!(nextSession:), "}"),
-            line(),
-            // No keys: what is allowed is to be read before.
-            item(&tr!("approval-allow"), sel!(allowApproval:), ""),
-            item(&tr!("approval-deny"), sel!(denyApproval:), ""),
-            item(&tr!("menu-go-to-waiting"), sel!(goToWaiting:), ""),
-            line(),
-            item(&tr!("menu-stop"), sel!(stopSession:), "."),
-            item(&tr!("delegation-stop-menu"), sel!(stopWorker:), ""),
-            item(&tr!("delegation-continue-menu"), sel!(continueRequest:), ""),
-            item(&tr!("menu-resume-queue"), sel!(resumeQueue:), ""),
-            item(&tr!("chat-continue"), sel!(continueCutOff:), ""),
-            item(&tr!("limit-book"), sel!(resumeAfterLimit:), ""),
-            item(&tr!("limit-try-now"), sel!(tryAtLimit:), ""),
-            item(&tr!("lost-renew"), sel!(renewConversation:), ""),
-            item(&tr!("attach-choose"), sel!(attachFiles:), ""),
-            item(&tr!("rewind-undo-menu"), sel!(undoStartingOver:), ""),
-            line(),
-            // No keys: these make work public.
-            item(&tr!("publish-commit"), sel!(commitChanges:), ""),
-            item(&tr!("publish-push"), sel!(pushBranch:), ""),
-            item(&tr!("publish-create"), sel!(createPullRequest:), ""),
-            item(&tr!("publish-fix"), sel!(fixChecks:), ""),
-            item(&tr!("publish-conflicts"), sel!(resolveConflicts:), ""),
-            item(&tr!("publish-open"), sel!(openPullRequest:), ""),
-            item(&tr!("watch-menu"), sel!(watchPullRequest:), ""),
-            item(&tr!("watch-resume-menu"), sel!(resumeWatch:), ""),
-            item(&tr!("watch-retry-menu"), sel!(retryWatch:), ""),
-            item(&tr!("watch-auto-push"), sel!(pushAutomatically:), ""),
-            line(),
-            item(&tr!("menu-rename-session"), sel!(renameSession:), ""),
-            item(&tr!("attention-mark-unread"), sel!(markUnread:), ""),
-            item(&tr!("attention-archive"), sel!(archiveSession:), ""),
-            submenu(
-                mtm,
-                &tr!("attention-snooze"),
-                &[
-                    item(&tr!("attention-snooze-hour"), sel!(snoozeForHour:), ""),
-                    item(
-                        &tr!("attention-snooze-tomorrow"),
-                        sel!(snoozeUntilTomorrow:),
-                        "",
-                    ),
-                    item(
-                        &tr!("attention-snooze-week"),
-                        sel!(snoozeUntilNextWeek:),
-                        "",
-                    ),
-                    item(
-                        &tr!("attention-snooze-choose"),
-                        sel!(snoozeUntilChosen:),
-                        "",
-                    ),
-                    line(),
-                    item(&tr!("attention-snooze-end"), sel!(endSnooze:), ""),
-                ],
-            ),
-            line(),
-            item(&tr!("sidebar-copy-folder"), sel!(copyFolder:), ""),
-            item(&tr!("sidebar-reveal"), sel!(revealSession:), ""),
-            line(),
-            item(&tr!("menu-delete-session"), sel!(deleteSession:), ""),
-        ],
-    )
-}
-
-fn submenu(
+fn menu(
     mtm: MainThreadMarker,
     title: &str,
-    items: &[Retained<NSMenuItem>],
-) -> Retained<NSMenuItem> {
+    entries: Vec<Entry>,
+    lister: &ProtocolObject<dyn NSMenuDelegate>,
+) -> Retained<NSMenu> {
     let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
-    for item in items {
-        menu.addItem(item);
+    let hold = |title: &str, held: &NSMenu| {
+        let holder = menu_item(mtm, title, None, "");
+        holder.setSubmenu(Some(held));
+        menu.addItem(&holder);
+    };
+    for entry in entries {
+        match entry {
+            Entry::Item(title, action) => add(mtm, &menu, &title, action),
+            Entry::Line => menu.addItem(&NSMenuItem::separatorItem(mtm)),
+            Entry::Menu(title, entries) => {
+                hold(&title, &self::menu(mtm, &title, entries, lister));
+            }
+            Entry::Operations(title) => {
+                let list = self::menu(mtm, &title, Vec::new(), lister);
+                list.setDelegate(Some(lister));
+                hold(&title, &list);
+            }
+        }
     }
-    let holder = menu_item(mtm, title, None, "");
-    holder.setSubmenu(Some(&menu));
-    holder
+    menu
+}
+
+/// Adds an item with its keys, and a hidden one for each further way to press it.
+fn add(mtm: MainThreadMarker, menu: &NSMenu, title: &str, action: Sel) {
+    let strokes = does(action).map_or(&[][..], |does| shortcuts::strokes(&does));
+    if strokes.is_empty() {
+        menu.addItem(&menu_item(mtm, title, Some(action), ""));
+    }
+    for (place, stroke) in strokes.iter().enumerate() {
+        let item = menu_item(mtm, title, Some(action), stroke.key);
+        item.setKeyEquivalentModifierMask(stroke.held);
+        if place > 0 {
+            item.setHidden(true);
+            item.setAllowsKeyEquivalentWhenHidden(true);
+        }
+        menu.addItem(&item);
+    }
+}
+
+/// The menus from left to right.
+fn bar() -> Vec<Entry> {
+    vec![
+        app_entries(),
+        Entry::Menu(
+            tr!("menu-file"),
+            vec![
+                item(tr!("menu-new-session"), sel!(newSession:)),
+                item(tr!("menu-new-session-in-folder"), sel!(newSessionInFolder:)),
+                item(tr!("menu-add-project"), sel!(addProject:)),
+                item(tr!("schedules-menu-new"), sel!(newSchedule:)),
+                Entry::Line,
+                item(tr!("menu-close-window"), sel!(performClose:)),
+            ],
+        ),
+        Entry::Menu(
+            tr!("menu-edit"),
+            vec![
+                item(tr!("menu-undo"), sel!(undo:)),
+                item(tr!("menu-redo"), sel!(redo:)),
+                Entry::Line,
+                item(tr!("menu-cut"), sel!(cut:)),
+                item(tr!("menu-copy"), sel!(copy:)),
+                item(tr!("menu-paste"), sel!(pasteAsPlainText:)),
+                item(tr!("menu-select-all"), sel!(selectAll:)),
+                item(tr!("terminal-quote"), sel!(quoteSelection:)),
+                Entry::Line,
+                item(tr!("menu-find"), sel!(findInChat:)),
+                item(tr!("menu-find-next"), sel!(findNextInChat:)),
+                item(tr!("menu-find-previous"), sel!(findPreviousInChat:)),
+            ],
+        ),
+        Entry::Menu(
+            tr!("menu-view"),
+            vec![
+                item(tr!("menu-toggle-sidebar"), sel!(toggleSessionSidebar:)),
+                item(tr!("sidebar-sessions"), sel!(showSessions:)),
+                item(tr!("schedules-title"), sel!(showSchedules:)),
+                Entry::Line,
+                item(tr!("menu-toggle-changes"), sel!(toggleChanges:)),
+                item(tr!("terminal-toggle"), sel!(toggleTerminal:)),
+                item(tr!("menu-full-screen"), sel!(toggleFullScreen:)),
+            ],
+        ),
+        session_entries(),
+        Entry::Menu(
+            tr!("operation-run-menu"),
+            vec![
+                item(tr!("operation-run"), sel!(runFirstOperation:)),
+                Entry::Operations(tr!("operation-all")),
+                item(tr!("operation-stop-all"), sel!(stopOperations:)),
+                Entry::Line,
+                item(tr!("terminal-new"), sel!(newTerminal:)),
+                Entry::Line,
+                item(tr!("operation-edit"), sel!(editCommands:)),
+            ],
+        ),
+        Entry::Menu(
+            tr!("menu-window"),
+            vec![
+                item(tr!("menu-minimize"), sel!(performMiniaturize:)),
+                item(tr!("menu-zoom"), sel!(performZoom:)),
+            ],
+        ),
+    ]
+}
+
+fn app_entries() -> Entry {
+    Entry::Menu(
+        APP_NAME.to_owned(),
+        vec![
+            item(
+                tr!("menu-about", app = APP_NAME),
+                sel!(orderFrontStandardAboutPanel:),
+            ),
+            item(tr!("menu-licenses"), sel!(openLicenses:)),
+            Entry::Line,
+            item(tr!("menu-settings"), sel!(openSettings:)),
+            Entry::Line,
+            item(tr!("menu-hide", app = APP_NAME), sel!(hide:)),
+            item(tr!("menu-hide-others"), sel!(hideOtherApplications:)),
+            item(tr!("menu-show-all"), sel!(unhideAllApplications:)),
+            Entry::Line,
+            item(tr!("menu-quit", app = APP_NAME), sel!(terminate:)),
+        ],
+    )
+}
+
+fn session_entries() -> Entry {
+    Entry::Menu(
+        tr!("menu-session"),
+        vec![
+            item(tr!("menu-next-waiting"), sel!(nextWaiting:)),
+            item(tr!("menu-previous-session"), sel!(previousSession:)),
+            item(tr!("menu-next-session"), sel!(nextSession:)),
+            Entry::Line,
+            item(tr!("approval-allow"), sel!(allowApproval:)),
+            item(tr!("approval-deny"), sel!(denyApproval:)),
+            item(tr!("menu-go-to-waiting"), sel!(goToWaiting:)),
+            Entry::Line,
+            item(tr!("menu-stop"), sel!(stopSession:)),
+            item(tr!("delegation-stop-menu"), sel!(stopWorker:)),
+            item(tr!("delegation-continue-menu"), sel!(continueRequest:)),
+            item(tr!("menu-resume-queue"), sel!(resumeQueue:)),
+            item(tr!("chat-continue"), sel!(continueCutOff:)),
+            item(tr!("limit-book"), sel!(resumeAfterLimit:)),
+            item(tr!("limit-try-now"), sel!(tryAtLimit:)),
+            item(tr!("lost-renew"), sel!(renewConversation:)),
+            item(tr!("attach-choose"), sel!(attachFiles:)),
+            item(tr!("rewind-undo-menu"), sel!(undoStartingOver:)),
+            Entry::Line,
+            item(tr!("publish-commit"), sel!(commitChanges:)),
+            item(tr!("publish-push"), sel!(pushBranch:)),
+            item(tr!("publish-create"), sel!(createPullRequest:)),
+            item(tr!("publish-fix"), sel!(fixChecks:)),
+            item(tr!("publish-conflicts"), sel!(resolveConflicts:)),
+            item(tr!("publish-open"), sel!(openPullRequest:)),
+            item(tr!("watch-menu"), sel!(watchPullRequest:)),
+            item(tr!("watch-resume-menu"), sel!(resumeWatch:)),
+            item(tr!("watch-retry-menu"), sel!(retryWatch:)),
+            item(tr!("watch-auto-push"), sel!(pushAutomatically:)),
+            Entry::Line,
+            item(tr!("menu-rename-session"), sel!(renameSession:)),
+            item(tr!("attention-mark-unread"), sel!(markUnread:)),
+            item(tr!("attention-archive"), sel!(archiveSession:)),
+            Entry::Menu(
+                tr!("attention-snooze"),
+                vec![
+                    item(tr!("attention-snooze-hour"), sel!(snoozeForHour:)),
+                    item(tr!("attention-snooze-tomorrow"), sel!(snoozeUntilTomorrow:)),
+                    item(tr!("attention-snooze-week"), sel!(snoozeUntilNextWeek:)),
+                    item(tr!("attention-snooze-choose"), sel!(snoozeUntilChosen:)),
+                    Entry::Line,
+                    item(tr!("attention-snooze-end"), sel!(endSnooze:)),
+                ],
+            ),
+            Entry::Line,
+            item(tr!("sidebar-copy-folder"), sel!(copyFolder:)),
+            item(tr!("sidebar-reveal"), sel!(revealSession:)),
+            Entry::Line,
+            item(tr!("menu-delete-session"), sel!(deleteSession:)),
+        ],
+    )
+}
+
+fn item(title: String, action: Sel) -> Entry {
+    Entry::Item(title, action)
 }
 
 #[cfg(test)]
@@ -458,6 +423,36 @@ mod tests {
                 !before.any(|(other, that)| other == action || that == command),
                 "{action}"
             );
+        }
+    }
+
+    fn actions(entries: Vec<Entry>) -> Vec<Sel> {
+        let of = |entry| match entry {
+            Entry::Item(_, action) => vec![action],
+            Entry::Menu(_, entries) => actions(entries),
+            Entry::Line | Entry::Operations(_) => Vec::new(),
+        };
+        entries.into_iter().flat_map(of).collect()
+    }
+
+    #[test]
+    fn every_shortcut_of_a_menu_is_in_the_menu_bar_once() {
+        let mut actions = actions(bar());
+        // It is there while the host is shared.
+        actions.push(sel!(quitAndStop:));
+        let done: Vec<_> = actions.into_iter().filter_map(does).collect();
+        for of_menu in shortcuts::of_menus() {
+            let count = done.iter().filter(|it| *it == of_menu).count();
+            assert_eq!(count, 1, "{of_menu:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_asked_and_what_makes_work_public_have_no_keys() {
+        for (action, command) in commands() {
+            if matches!(command, Command::Allow | Command::Deny | Command::Take(_)) {
+                assert_eq!(shortcuts::strokes(&Does::Command(command)), [], "{action}");
+            }
         }
     }
 }

@@ -5,6 +5,7 @@
 **Idea**: every action must be possible without a mouse.
 
 - **Menus and shortcuts**: every action can be invoked from the menu bar, and frequent ones have shortcuts (`menu.rs`).
+  Which keys do what is in the table of `shortcuts.rs` only; a tooltip or a text takes them from there (`Shortcut` in Swift).
   Don't change the meaning of standard shortcuts.
 - **Input fields**: Return commits, Esc cancels or closes.
 - **Focus movement**: Tab moves through controls in order, and Shift-Tab back, out of fields for several lines too;

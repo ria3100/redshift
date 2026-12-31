@@ -12,19 +12,18 @@ use std::time::Instant;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSResponder};
-use redshift_i18n::tr;
 use redshift_os::after;
 use redshift_protocol::contract::Action;
-use redshift_protocol::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, ToShell};
+use redshift_protocol::message::{Fit, FromScreen, FromShell, Grid, Input, ToShell};
 use redshift_vt::{
     CursorShape, Key, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent, OptionKey, Unit,
 };
 
-use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
 use crate::swift_ui::{guarded, passed, shell_changed, shell_takes_keyboard};
-use crate::{app, cocoa, keys, run};
+use crate::{app, cocoa, front, keys, run};
 use redshift_screen::app::App;
+use redshift_screen::paste;
 use redshift_screen::pointer::{Pointer, Turn};
 use redshift_screen::replica::{Cell, Miss, Next, Replica, Row, argb};
 
@@ -106,20 +105,7 @@ fn ask(id: u64, number: u64, lines: usize) {
     if !is_open() {
         return;
     }
-    let goes = choose(
-        mtm,
-        &tr!("terminal-paste-title", count = lines),
-        &tr!("terminal-paste-message"),
-        "",
-        &[
-            Choice::Cancel {
-                label: tr!("dialog-cancel"),
-            },
-            Choice::Safe {
-                label: tr!("terminal-paste"),
-            },
-        ],
-    ) == 1;
+    let goes = front::ask(mtm, &paste::dialog(lines));
     if is_open() {
         on(id, |shown| shown.enter(Input::Answer { number, goes }));
     }

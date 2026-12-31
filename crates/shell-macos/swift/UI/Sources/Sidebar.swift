@@ -108,16 +108,16 @@ struct SidebarScreen: View {
 
     private var topBar: some View {
         HStack(spacing: Spacing.small) {
-            IconButton(L10n.sidebarToggle, symbol: "sidebar.left", size: .toolbar, tooltip: L10n.sidebarToggle + " (⌃⌘S)") {
+            IconButton(L10n.sidebarToggle, symbol: "sidebar.left", size: .toolbar, tooltip: Shortcut.sidebar.after(L10n.sidebarToggle)) {
                 rust.send(.toggleSidebar)
             }
             .materialInk()
             Spacer()
-            IconButton(L10n.sidebarAddProject, symbol: "folder.badge.plus", size: .toolbar, tooltip: L10n.sidebarAddProject + " (⌘O)") {
+            IconButton(L10n.sidebarAddProject, symbol: "folder.badge.plus", size: .toolbar, tooltip: Shortcut.addProject.after(L10n.sidebarAddProject)) {
                 rust.send(.addProject)
             }
             .materialInk()
-            IconButton(L10n.sidebarNewSession, symbol: "square.and.pencil", size: .toolbar, tooltip: L10n.sidebarNewSession + " (⌘N)") {
+            IconButton(L10n.sidebarNewSession, symbol: "square.and.pencil", size: .toolbar, tooltip: Shortcut.newSession.after(L10n.sidebarNewSession)) {
                 rust.send(.newSession(project: nil, bot: nil, inFolder: false))
             }
             .disabled(model.snapshot.projects.isEmpty)

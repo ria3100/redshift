@@ -13,6 +13,7 @@ mod menu;
 mod notify;
 mod run;
 mod shells;
+mod shortcuts;
 mod swift_ui;
 mod updates;
 mod views;

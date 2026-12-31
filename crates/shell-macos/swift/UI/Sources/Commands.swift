@@ -73,7 +73,7 @@ struct RunControls: View {
         }
         .buttonStyle(.normal)
         .disabled(!runs && session.cannotRun != nil)
-        .help(runs ? label : session.cannotRun ?? label + " (⌘R)\n" + operation.command)
+        .help(runs ? label : session.cannotRun ?? Shortcut.runFirst.after(label) + "\n" + operation.command)
         .accessibilityLabel(label)
     }
 

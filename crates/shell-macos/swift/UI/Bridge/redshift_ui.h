@@ -29,6 +29,28 @@ void redshift_ui_view_closed(uint64_t view);
 char *redshift_ui_text(const char *key, const char *args);
 void redshift_ui_free_string(char *text);
 
+/// What the screens name keys for.
+typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
+    RedshiftShortcutSettings,
+    RedshiftShortcutAddProject,
+    RedshiftShortcutNewSession,
+    RedshiftShortcutSidebar,
+    RedshiftShortcutChanges,
+    RedshiftShortcutTerminal,
+    RedshiftShortcutFindNext,
+    RedshiftShortcutFindPrevious,
+    RedshiftShortcutNextWaiting,
+    RedshiftShortcutStop,
+    RedshiftShortcutRunFirst,
+    RedshiftShortcutSend,
+    RedshiftShortcutSendLater,
+} RedshiftShortcut;
+
+/// The keys as they are shown, as "⇧⌘D". Free the result with redshift_ui_free_string.
+char *redshift_ui_shortcut(RedshiftShortcut which);
+/// Whether an `NSEvent` of a key is of these keys.
+bool redshift_ui_shortcut_matches(RedshiftShortcut which, const void *event);
+
 /// How often a text is in `whole`, both UTF-8. Writes where the first `room` of them are to `places`,
 /// each as its start and its length in UTF-16 units.
 size_t redshift_ui_places(const uint8_t *text, size_t text_len, const uint8_t *whole, size_t whole_len, uint32_t (*places)[2], size_t room);

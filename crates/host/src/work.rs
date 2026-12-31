@@ -27,7 +27,7 @@ use redshift_os::group::{Signal, lead_group, tell_group};
 use redshift_os::on_main;
 
 use crate::agent::{explain, host};
-use crate::check::{Asked, hear_out};
+use crate::check::{Asked, Until, hear_out};
 use crate::login_path::login_path;
 use crate::operation::shell;
 use crate::process::{command_of, error_tail, find_program};
@@ -544,7 +544,11 @@ fn ask_for_names(agent: &dyn Agent, message: &str, running: &Mutex<Running>) -> 
         return None;
     }
     let began = Instant::now();
-    let arguments = agent.naming(&mut Asked::within(agent, NAMING_LIMIT))?;
+    let until = Until {
+        limit: NAMING_LIMIT,
+        stopped: &|| lock(running).stopped,
+    };
+    let arguments = agent.naming(&mut Asked::until(agent, until))?;
     let mut command = agent_command(agent, &std::env::temp_dir())?;
     command.args(arguments);
     let mut output = None;
@@ -817,7 +821,74 @@ fn remove_now(repository: &Repository, worktree: &Worktree, loss: Loss) -> Resul
 
 #[cfg(test)]
 mod tests {
+    use redshift_agent::{
+        Abilities, Ask, Guide, Health, Host, Launch, Model, Program, Start, Trouble,
+    };
+
     use super::*;
+
+    /// Its program does not answer what it is asked before it is to give names.
+    struct Silent {
+        /// Made by the program when it is to give names.
+        asked: PathBuf,
+    }
+
+    impl Agent for Silent {
+        fn name(&self) -> &'static str {
+            "Silent"
+        }
+
+        fn program(&self) -> Program {
+            Program {
+                name: "sh",
+                folders: &[],
+                unset: &[],
+                set: &[],
+            }
+        }
+
+        fn naming(&self, ask: &mut dyn Ask) -> Option<Vec<String>> {
+            assert_eq!(ask.run(&["-c", "exec sleep 60"], ""), None);
+            let script = format!("echo > '{}'", self.asked.display());
+            Some(vec!["-c".into(), script])
+        }
+
+        fn abilities(&self) -> Abilities {
+            unimplemented!()
+        }
+
+        fn models(&self) -> Option<Vec<Model>> {
+            unimplemented!()
+        }
+
+        fn health(&self, _: &mut dyn Ask) -> Health {
+            unimplemented!()
+        }
+
+        fn guide(&self) -> Guide {
+            unimplemented!()
+        }
+
+        fn mention(&self, _: &str) -> String {
+            unimplemented!()
+        }
+
+        fn launch(&self, _: &Launch, _: &Host) -> Start {
+            unimplemented!()
+        }
+
+        fn listing(&self) -> Option<Start> {
+            unimplemented!()
+        }
+
+        fn trial(&self, _: &Cut, _: &Host) -> Option<Start> {
+            unimplemented!()
+        }
+
+        fn can_cut(&self, _: &[Event]) -> Result<Option<String>, Trouble> {
+            unimplemented!()
+        }
+    }
 
     /// A repository with a commit and a worktree of it, in a folder that goes with this.
     pub(super) struct Fixture {
@@ -953,6 +1024,26 @@ mod tests {
         let now = inspect(fixture.worktree.clone());
         fixture.remove(Loss::Agreed(now)).unwrap();
         assert!(!fixture.is_there());
+    }
+
+    #[test]
+    fn a_stop_ends_what_is_asked_before_the_names() {
+        let asked = std::env::temp_dir().join(redshift_core::id::new_id());
+        let silent = Silent {
+            asked: asked.clone(),
+        };
+        let running = Arc::new(Mutex::new(Running::default()));
+        let commands = Commands(running.clone());
+        let began = Instant::now();
+        let names = std::thread::scope(|scope| {
+            let names = scope.spawn(|| ask_for_names(&silent, "Fix it", &running));
+            std::thread::sleep(Duration::from_millis(300));
+            drop(commands);
+            names.join().unwrap()
+        });
+        assert_eq!(names, None);
+        assert!(began.elapsed() < NAMING_LIMIT / 2);
+        assert!(!asked.exists(), "the names are not asked for any more");
     }
 
     #[test]

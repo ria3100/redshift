@@ -146,7 +146,7 @@ struct TerminalScreen: View {
                     }
                     .disabled(obstacle != nil)
                 }
-                IconButton(L10n.terminalHide, symbol: "xmark", size: .toolbar, tooltip: L10n.terminalHide + " (⇧⌘D)") {
+                IconButton(L10n.terminalHide, symbol: "xmark", size: .toolbar, tooltip: Shortcut.terminal.after(L10n.terminalHide)) {
                     rust.send(.toggleTerminal)
                 }
             }

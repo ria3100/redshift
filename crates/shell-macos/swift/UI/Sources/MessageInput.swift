@@ -50,7 +50,11 @@ struct MessageInput: NSViewRepresentable {
         view.takesLostFocus = isChat
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
-        if onSubmitLater != nil { view.onSubmitLater = { context.coordinator.parent.onSubmitLater?() } }
+        view.onShortcut = { event in
+            guard Shortcut.sendLater.matches(event), let submit = context.coordinator.parent.onSubmitLater else { return false }
+            submit()
+            return true
+        }
         if onComposing != nil { view.onComposing = { context.coordinator.parent.onComposing?($0) } }
         view.updateDragTypeRegistration()
         context.coordinator.followUndo(of: view)

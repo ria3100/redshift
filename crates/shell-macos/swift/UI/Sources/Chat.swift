@@ -338,7 +338,7 @@ struct ChatScreen: View {
     private var topBar: some View {
         HStack(spacing: Spacing.standard) {
             if !model.snapshot.panels.sidebar {
-                IconButton(L10n.sidebarToggle, symbol: "sidebar.left", size: .toolbar, tooltip: L10n.sidebarToggle + " (⌃⌘S)") {
+                IconButton(L10n.sidebarToggle, symbol: "sidebar.left", size: .toolbar, tooltip: Shortcut.sidebar.after(L10n.sidebarToggle)) {
                     rust.send(.toggleSidebar)
                 }
                 .materialInk()
@@ -355,13 +355,13 @@ struct ChatScreen: View {
                 }
                 WatchControls(session: session) { rust.send($0) }.id(session.id)
                 if barWidth >= compactBar {
-                    IconButton(L10n.terminalToggle, symbol: "terminal", isOn: model.snapshot.panels.terminal, size: .toolbar, tooltip: L10n.terminalToggle + " (⇧⌘D)") {
+                    IconButton(L10n.terminalToggle, symbol: "terminal", isOn: model.snapshot.panels.terminal, size: .toolbar, tooltip: Shortcut.terminal.after(L10n.terminalToggle)) {
                         rust.send(.toggleTerminal)
                     }
                     .materialInk()
                 }
                 if !isTight {
-                    IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.beside == .changes, size: .toolbar, tooltip: L10n.changesToggle + " (⌘D)") {
+                    IconButton(L10n.changesToggle, symbol: "plus.forwardslash.minus", isOn: model.snapshot.panels.beside == .changes, size: .toolbar, tooltip: Shortcut.changes.after(L10n.changesToggle)) {
                         rust.send(.toggleChanges)
                     }
                     .materialInk()
@@ -1422,7 +1422,7 @@ private struct Composer: View {
                 HStack(spacing: Spacing.standard) {
                     Text(L10n.chatNext)
                     Image(systemName: "arrow.right").accessibilityHidden(true)
-                    Text(verbatim: "⌘J").foregroundStyle(ColorRole.secondaryText)
+                    Text(verbatim: Shortcut.nextWaiting.text).foregroundStyle(ColorRole.secondaryText)
                 }
             }
             .buttonStyle(.normal)
@@ -1577,9 +1577,9 @@ private struct Composer: View {
 
     private var placeholder: String {
         let denies = model.guarded?.denies ?? []
-        if model.snapshot.approvals.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderApproval }
-        if model.snapshot.inquiries.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderQuestion }
-        return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking
+        if model.snapshot.approvals.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderApproval(key: Shortcut.sendLater.text) }
+        if model.snapshot.inquiries.contains(where: { $0.asker == nil && denies.contains($0.id) }) { return L10n.chatPlaceholderQuestion(key: Shortcut.sendLater.text) }
+        return model.snapshot.workingSince == nil ? L10n.chatPlaceholder : L10n.chatPlaceholderWorking(key: Shortcut.sendLater.text)
     }
 
     /// There is nothing to send.
@@ -1618,11 +1618,11 @@ private struct Composer: View {
         Menu {
             Button { send() } label: {
                 Text(sendingDenies ? L10n.chatSendDeny : L10n.queueSendNow)
-                Text(verbatim: "↩")
+                Text(verbatim: Shortcut.send.text)
             }
             Button(action: sendLater) {
                 Text(L10n.queueSendLater)
-                Text(verbatim: "⌘↩")
+                Text(verbatim: Shortcut.sendLater.text)
             }
         } label: {
             Image(systemName: "chevron.down")
@@ -1661,7 +1661,7 @@ private struct Composer: View {
         .buttonStyle(.bare(radius: Radius.row, ring: .around))
         .disabled(!Connection.shared.isOpen || isStopping || !stops && !canSend)
         .opacity(!Connection.shared.isOpen || isStopping || !stops && !canSend ? Sizing.disabledOpacity : 1)
-        .help(stops ? label + " (⌘.)" : label)
+        .help(stops ? Shortcut.stop.after(label) : label)
         .accessibilityLabel(label)
     }
 

@@ -375,9 +375,9 @@ struct FindBar: View {
                     .accessibilityLabel(count.spoken)
             }
             HStack(spacing: 0) {
-                IconButton(L10n.menuFindPrevious, symbol: "chevron.up", tooltip: L10n.menuFindPrevious + " (⇧⌘G)") { finder.go(forward: false) }
+                IconButton(L10n.menuFindPrevious, symbol: "chevron.up", tooltip: Shortcut.findPrevious.after(L10n.menuFindPrevious)) { finder.go(forward: false) }
                     .disabled(!hasAny)
-                IconButton(L10n.menuFindNext, symbol: "chevron.down", tooltip: L10n.menuFindNext + " (⌘G)") { finder.go(forward: true) }
+                IconButton(L10n.menuFindNext, symbol: "chevron.down", tooltip: Shortcut.findNext.after(L10n.menuFindNext)) { finder.go(forward: true) }
                     .disabled(!hasAny)
                 IconButton(L10n.findClose, symbol: "xmark") { finder.close() }
             }

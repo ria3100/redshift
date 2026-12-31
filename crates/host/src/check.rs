@@ -75,20 +75,37 @@ pub(crate) fn end_all() {
     }
 }
 
+/// How long an answer is waited for.
+#[derive(Clone, Copy)]
+pub(crate) struct Until<'a> {
+    pub(crate) limit: Duration,
+    /// Whether nobody wants the answer any more.
+    pub(crate) stopped: &'a dyn Fn() -> bool,
+}
+
+impl From<Duration> for Until<'_> {
+    fn from(limit: Duration) -> Self {
+        Self {
+            limit,
+            stopped: &|| false,
+        }
+    }
+}
+
 /// Asks the agent's program.
 pub(crate) struct Asked<'a> {
     agent: &'a dyn Agent,
-    limit: Duration,
+    until: Until<'a>,
 }
 
 impl<'a> Asked<'a> {
     fn new(agent: &'a dyn Agent) -> Self {
-        Self::within(agent, LIMIT)
+        Self::until(agent, LIMIT.into())
     }
 
-    /// With `limit` for each answer.
-    pub(crate) fn within(agent: &'a dyn Agent, limit: Duration) -> Self {
-        Self { agent, limit }
+    /// `until` holds for each answer.
+    pub(crate) fn until(agent: &'a dyn Agent, until: Until<'a>) -> Self {
+        Self { agent, until }
     }
 }
 
@@ -96,19 +113,23 @@ impl Ask for Asked<'_> {
     fn run(&mut self, arguments: &[&str], input: &str) -> Option<Answered> {
         let mut command = command_of(&self.agent.program())?;
         command.args(arguments);
-        answer(command, input, self.limit)
+        answer(command, input, self.until)
     }
 
     fn talk(&mut self, start: Start) -> Option<Vec<Event>> {
         let mut command = command_of(&self.agent.program())?;
         command.current_dir(std::env::temp_dir());
-        hear_out(command, start, self.limit)
+        hear_out(command, start, self.until)
     }
 }
 
 /// Runs a program to its end, with an input of a few lines at most. `None` if it did not end by
 /// itself in time.
-pub(crate) fn answer(mut command: Command, input: &str, limit: Duration) -> Option<Answered> {
+pub(crate) fn answer<'a>(
+    mut command: Command,
+    input: &str,
+    until: impl Into<Until<'a>>,
+) -> Option<Answered> {
     command
         // Not in a project: some programs read settings from the folder they are in.
         .current_dir(std::env::temp_dir())
@@ -126,7 +147,7 @@ pub(crate) fn answer(mut command: Command, input: &str, limit: Duration) -> Opti
     }
     let said = child.stdout.take().map(read);
     let complained = child.stderr.take().map(read);
-    let success = wait(&mut child, group, limit)?;
+    let success = wait(&mut child, group, until.into())?;
     let text = |heard: Heard<Vec<u8>>| String::from_utf8_lossy(&heard.all()).into_owned();
     Some(Answered {
         success,
@@ -138,7 +159,11 @@ pub(crate) fn answer(mut command: Command, input: &str, limit: Duration) -> Opti
 /// Runs a program to its end and lets the connection talk to it, without a word from the user. Its
 /// input is closed once no answer is awaited, which is to end it. Returns what was heard, also if it
 /// had to be ended; `None` if it did not run.
-pub(crate) fn hear_out(mut command: Command, start: Start, limit: Duration) -> Option<Vec<Event>> {
+pub(crate) fn hear_out<'a>(
+    mut command: Command,
+    start: Start,
+    until: impl Into<Until<'a>>,
+) -> Option<Vec<Event>> {
     command
         .args(start.arguments)
         .stdin(Stdio::piped())
@@ -147,7 +172,7 @@ pub(crate) fn hear_out(mut command: Command, start: Start, limit: Duration) -> O
     let (mut child, group) = begin(&mut command)?;
     let pipes = child.stdin.take().zip(child.stdout.take());
     let heard = pipes.map(|(stdin, stdout)| converse(start.connection, stdin, stdout));
-    wait(&mut child, group, limit);
+    wait(&mut child, group, until.into());
     Some(heard?.all())
 }
 
@@ -161,10 +186,11 @@ fn begin(command: &mut Command) -> Option<(Child, i32)> {
 }
 
 /// Whether it succeeded; `None` if it did not end by itself.
-fn wait(child: &mut Child, group: i32, limit: Duration) -> Option<bool> {
+fn wait(child: &mut Child, group: i32, until: Until<'_>) -> Option<bool> {
     let began = Instant::now();
-    let mut asked_to_end = false;
+    let mut asked_to_end: Option<Instant> = None;
     loop {
+        let is_over = began.elapsed() > until.limit || (until.stopped)();
         {
             let mut running = running();
             // Waiting for it frees its ID.
@@ -173,14 +199,16 @@ fn wait(child: &mut Child, group: i32, limit: Duration) -> Option<bool> {
                 running.retain(|other| *other != group);
                 return ended
                     .ok()?
-                    .filter(|_| !asked_to_end)
+                    .filter(|_| asked_to_end.is_none())
                     .map(|end| end.success());
             }
             if running.contains(&group) {
-                if began.elapsed() > limit + GRACE {
-                    tell_group(group, Signal::Kill);
-                } else if began.elapsed() > limit && !asked_to_end {
-                    asked_to_end = true;
+                if let Some(asked) = asked_to_end {
+                    if asked.elapsed() > GRACE {
+                        tell_group(group, Signal::Kill);
+                    }
+                } else if is_over {
+                    asked_to_end = Some(Instant::now());
                     tell_group(group, Signal::End);
                 }
             }

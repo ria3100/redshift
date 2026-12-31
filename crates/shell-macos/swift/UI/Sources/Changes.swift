@@ -347,7 +347,7 @@ struct ChangesScreen: View {
                     .textRole(.caption)
             }
             Spacer(minLength: 0)
-            IconButton(L10n.changesClose, symbol: "xmark", size: .toolbar, tooltip: L10n.changesClose + " (⌘D)") {
+            IconButton(L10n.changesClose, symbol: "xmark", size: .toolbar, tooltip: Shortcut.changes.after(L10n.changesClose)) {
                 rust.send(.toggleChanges)
             }
             .materialInk()

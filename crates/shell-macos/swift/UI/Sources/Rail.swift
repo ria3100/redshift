@@ -14,7 +14,7 @@ private struct RailItem: Identifiable {
     var isOn = false
     /// What there is to look at, with the title; shown as a dot.
     var notice: String?
-    var shortcut: String?
+    var shortcut: Shortcut?
     let action: Action
 
     var id: String { title }
@@ -54,14 +54,14 @@ struct Rail: View {
     }
 
     private var others: [RailItem] {
-        [RailItem(title: L10n.settingsTitle, symbol: "gearshape", shortcut: "⌘,", action: .openSettings(agent: nil))]
+        [RailItem(title: L10n.settingsTitle, symbol: "gearshape", shortcut: .settings, action: .openSettings(agent: nil))]
     }
 
     private func button(_ item: RailItem) -> some View {
         let label = item.notice ?? item.title
         return IconButton(
             label, symbol: item.symbol, isOn: item.isOn, size: .rail,
-            tooltip: item.shortcut.map { "\(label) (\($0))" }
+            tooltip: item.shortcut?.after(label)
         ) {
             send(item.action)
         }

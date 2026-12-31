@@ -8,7 +8,8 @@ import AppKit
 final class MessageTextView: NSTextView {
     var onFiles: (([String]) -> Void)?
     var onImage: ((Data) -> Void)?
-    var onSubmitLater: (() -> Void)?
+    /// Whether a key with ⌘ was for the field that has the keys, while nothing is composed.
+    var onShortcut: ((NSEvent) -> Bool)?
     var onComposing: ((Bool) -> Void)?
     /// Takes the focus when the part that has it goes away and nobody or, behind a sheet, just the next part gets it.
     /// A text that goes away without a sheet leaves it to nobody.
@@ -19,7 +20,6 @@ final class MessageTextView: NSTextView {
     private var isTaking = false
     private var isComposing = false { didSet { if isComposing != oldValue { onComposing?(isComposing) } } }
 
-    private static let returns: Set<String> = ["\r", "\u{3}"]
     private static let images: [NSPasteboard.PasteboardType] = [.png, .tiff]
 
     /// What is composed stays as text when the keys go elsewhere, as they do when the field is hidden.
@@ -114,12 +114,8 @@ final class MessageTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard let onSubmitLater, modifiers == .command, Self.returns.contains(event.charactersIgnoringModifiers ?? ""),
-              window?.firstResponder === self, !hasMarkedText()
-        else { return super.performKeyEquivalent(with: event) }
-        onSubmitLater()
-        return true
+        if let onShortcut, window?.firstResponder === self, !hasMarkedText(), onShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
