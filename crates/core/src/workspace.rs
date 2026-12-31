@@ -18,6 +18,7 @@ use crate::id::new_id;
 use crate::limit::{Limit, Stage};
 use crate::lost::Lost;
 use crate::operation::Operation;
+use crate::pull::Pulls;
 use crate::queue::{Queue, Saying};
 use crate::rewind::{Cut, Halfway};
 use crate::settings::Defaults;
@@ -264,6 +265,9 @@ pub struct Session {
     /// The last of them, until the conversation has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saying: Option<Saying>,
+    /// The pull requests that were found for its branches.
+    #[serde(default, skip_serializing_if = "Pulls::is_empty")]
+    pub pulls: Pulls,
     /// Stays after its pull request is merged or closed, until the user begins another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Watch>,
@@ -442,6 +446,7 @@ impl Session {
             comments: Vec::new(),
             queue: Queue::default(),
             saying: None,
+            pulls: Pulls::default(),
             watch: None,
             watch_answered: None,
             limit: None,

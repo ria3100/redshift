@@ -248,8 +248,7 @@ fn delete(kept: &Kept) {
         let (worktree, branch, head) = state.fits(&session, kept)?;
         let project = &state.workspace.session(&session)?.project;
         let project = state.workspace.project(project)?.path.clone();
-        let live = state.lives.get(&session);
-        let has_pull = live.is_some_and(|live| live.publish.pull.is_some());
+        let has_pull = state.may_have_pull(&session, &branch);
         let cleared = Cleared {
             worktree,
             branch,

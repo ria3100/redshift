@@ -55,6 +55,14 @@ impl State {
         Some(&live.publish)
     }
 
+    /// A pull request of `branch` is known, whether or not GitHub answered since the launch.
+    pub(super) fn may_have_pull(&self, session: &str, branch: &str) -> bool {
+        let live = self.lives.get(session);
+        let remembers = |entry: &Session| entry.known_pulls().on(branch).is_some();
+        live.is_some_and(|live| live.publish.pull.is_some())
+            || self.workspace.session(session).is_some_and(remembers)
+    }
+
     /// What the user can do about the session's branch, the next step first, and whether that can be
     /// done now. The agent takes all steps but the push, which it cannot while anything goes on.
     pub(super) fn steps(&self, session: &Session) -> Vec<(Step, bool)> {
@@ -95,17 +103,22 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::path::PathBuf;
+
+    use redshift_core::watch::Ended;
     use redshift_git::{Destination, Publication};
 
     use super::super::testing::with_sessions;
     use super::*;
     use crate::contract::{Action, ProgramState, SetupKind, TroubleKind};
-    use crate::github::Trouble;
+    use crate::github::tests::output;
+    use crate::github::{Output, Trouble};
     use crate::publish::Reading;
-    use crate::publish::tests::pull;
+    use crate::publish::tests::{Project, pull, said};
 
     /// With changes to commit and commits to push in session "a".
-    fn with_changes() -> (State, std::path::PathBuf) {
+    fn with_changes() -> (State, PathBuf) {
         let (mut state, data) = with_sessions();
         state.lives.get_mut("a").unwrap().publish.local = Some(Publication {
             branch: "work".into(),
@@ -217,5 +230,322 @@ mod tests {
         live.working_since = Some(1);
         assert!(live.busy_since().is_some() && live.activity() != Activity::Idle);
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// GitHub, as `gh` tells of it: the pull requests with their branch and state.
+    #[derive(Default)]
+    struct Hub {
+        pulls: Vec<(u32, &'static str, &'static str)>,
+        /// What it says about a pull request that is asked for by its number.
+        refuses: Option<&'static str>,
+        /// What it says about a branch.
+        refuses_branches: Option<&'static str>,
+    }
+
+    const GONE: &str = "GraphQL: Could not resolve to a PullRequest with the number of 12.";
+    const NO_ACCESS: &str = "GraphQL: Could not resolve to a Repository with the name 'o/r'.";
+    const OFFLINE: &str = "error connecting to api.github.com";
+
+    impl Hub {
+        fn new(pulls: &[(u32, &'static str, &'static str)]) -> Self {
+            Self {
+                pulls: pulls.to_vec(),
+                ..Self::default()
+            }
+        }
+
+        fn answer(&self, args: &[&str], branch: &str) -> Output {
+            let tell = |found: Option<&(u32, &str, &str)>, none: &str| match found {
+                Some((number, head, state)) => said(*number, head, state),
+                None => output(1, "", none),
+            };
+            match args {
+                ["pr", "view", "--json", _] => {
+                    if let Some(refusal) = self.refuses_branches {
+                        return output(1, "", refusal);
+                    }
+                    let all = self.pulls.iter().filter(|(_, head, _)| *head == branch);
+                    let found = all.max_by_key(|(number, _, state)| (*state == "OPEN", *number));
+                    tell(found, "no pull requests found for branch")
+                }
+                ["pr", "view", url, "--json", _] => {
+                    if let Some(refusal) = self.refuses {
+                        return output(1, "", refusal);
+                    }
+                    let number = url.strip_prefix("https://github.com/o/r/pull/").unwrap();
+                    let is_it = |pull: &&(u32, _, _)| pull.0.to_string() == number;
+                    tell(self.pulls.iter().find(is_it), GONE)
+                }
+                _ => panic!("{args:?}"),
+            }
+        }
+    }
+
+    /// Session "a" in a repository, on branch "work" with a commit of its own.
+    struct Desk {
+        state: State,
+        project: Project,
+        data: PathBuf,
+    }
+
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.data);
+        }
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let (state, data) = with_sessions();
+            let project = Project::at(state.folder("a").unwrap());
+            let desk = Self {
+                state,
+                project,
+                data,
+            };
+            desk.switch("work");
+            desk
+        }
+
+        fn switch(&self, branch: &str) {
+            self.project.git(&["switch", "-q", "-C", branch]);
+            let commit = ["commit", "-q", "--allow-empty", "-m", branch];
+            self.project.git(&commit);
+        }
+
+        fn return_to(&self, branch: &str) {
+            self.project.git(&["switch", "-q", branch]);
+        }
+
+        fn read(&mut self, hub: &Hub) {
+            let folder = self.state.folder("a").unwrap();
+            let publish = &mut self.state.lives.get_mut("a").unwrap().publish;
+            assert!(publish.begin(&folder));
+            let head = std::fs::read_to_string(folder.join(".git/HEAD")).unwrap();
+            let branch = head.trim().strip_prefix("ref: refs/heads/").unwrap();
+            let readings = RefCell::new(Vec::new());
+            let lookup = self.state.lookup("a");
+            let gh = |args: &[&str]| Ok(hub.answer(args, branch));
+            crate::publish::ask(&folder, lookup, &gh, &|reading| {
+                readings.borrow_mut().push(reading);
+            });
+            for reading in readings.into_inner() {
+                self.state.publish_read("a", &folder, reading);
+            }
+        }
+
+        fn publish(&self) -> &Publish {
+            &self.state.lives["a"].publish
+        }
+
+        /// The number in the top bar.
+        fn shown(&self) -> Option<u32> {
+            Some(self.state.publish_item("a")?.pull?.number)
+        }
+
+        /// The pull request after which archiving is suggested.
+        fn suggests(&self) -> Option<u32> {
+            let screen = self.state.screens.get(ScreenId::WINDOW).unwrap();
+            self.state.chat(screen).session.unwrap().merged
+        }
+
+        fn creates(&self) -> bool {
+            self.publish().can_create_pull()
+        }
+
+        fn session(&mut self) -> &mut Session {
+            self.state.workspace.session_mut("a").unwrap()
+        }
+
+        /// Watches the pull request that is shown.
+        fn watch(&mut self) {
+            let watch = self.publish().watch().unwrap();
+            self.session().begin_watch(watch);
+        }
+
+        /// The app is started again.
+        fn restart(&mut self) {
+            let saved = serde_json::to_string(self.session()).unwrap();
+            *self.session() = serde_json::from_str(&saved).unwrap();
+            self.state.lives.get_mut("a").unwrap().publish = Publish::default();
+        }
+    }
+
+    #[test]
+    fn an_open_pull_request_stays_the_one_of_its_branch() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        assert_eq!(desk.shown(), Some(12));
+        desk.watch();
+        let both = Hub::new(&[(12, "work", "OPEN"), (13, "work", "OPEN")]);
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(12), "the watched one");
+        desk.session().end_watch();
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(12), "nor without a watch");
+        desk.restart();
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(12), "nor after a restart");
+        desk.read(&Hub::new(&[(12, "work", "CLOSED"), (13, "work", "OPEN")]));
+        assert_eq!(desk.shown(), Some(13), "the open one takes its place");
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(13));
+    }
+
+    #[test]
+    fn a_session_saved_without_a_pull_request_finds_it_by_the_branch() {
+        let mut desk = Desk::new();
+        let saved = serde_json::to_string(desk.session()).unwrap();
+        assert!(!saved.contains("pulls"), "as it was saved before");
+        desk.restart();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        assert_eq!(desk.shown(), Some(12));
+        assert_eq!(desk.session().pulls.on("work").unwrap().number, 12);
+    }
+
+    #[test]
+    fn each_branch_keeps_its_pull_request() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        let hub = Hub::new(&[
+            (12, "work", "OPEN"),
+            (13, "work", "OPEN"),
+            (14, "other", "OPEN"),
+        ]);
+        desk.switch("other");
+        desk.read(&hub);
+        assert_eq!(desk.shown(), Some(14));
+        desk.switch("new");
+        desk.read(&hub);
+        assert_eq!(desk.shown(), None);
+        assert!(desk.creates(), "that branch has none");
+        desk.return_to("work");
+        desk.read(&hub);
+        assert_eq!(desk.shown(), Some(12), "the one from before");
+        desk.return_to("other");
+        desk.read(&hub);
+        assert_eq!(desk.shown(), Some(14));
+    }
+
+    #[test]
+    fn a_created_pull_request_takes_the_place_of_the_one_before() {
+        let closed = Hub::new(&[(12, "work", "CLOSED")]);
+        // Someone opened the old one again meanwhile.
+        let both = Hub::new(&[(12, "work", "OPEN"), (13, "work", "OPEN")]);
+        let mut desk = Desk::new();
+        desk.read(&closed);
+        let step = Step::CreatePull;
+        desk.state.take_step(ScreenId::WINDOW, "a", step);
+        assert!(desk.state.lives["a"].working_since.is_some());
+        desk.read(&closed);
+        assert!(desk.publish().expects_new, "the agent is not done");
+        desk.state.lives.get_mut("a").unwrap().working_since = None;
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(13));
+        assert!(!desk.publish().expects_new);
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(13), "it is remembered");
+    }
+
+    #[test]
+    fn a_created_pull_request_does_not_take_over_a_watch() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        desk.watch();
+        desk.state.lives.get_mut("a").unwrap().publish.expects_new = true;
+        let both = Hub::new(&[(12, "work", "OPEN"), (13, "work", "OPEN")]);
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(12));
+        // The watch has not looked yet.
+        desk.read(&Hub::new(&[(12, "work", "MERGED"), (13, "work", "OPEN")]));
+        assert_eq!(desk.shown(), Some(13));
+        assert_eq!(desk.session().watch.as_ref().unwrap().pull, 12);
+        assert_eq!(desk.suggests(), None);
+        desk.session().watch.as_mut().unwrap().ended = Some(Ended::Merged);
+        desk.read(&both);
+        assert_eq!(desk.shown(), Some(13), "after the watch, too");
+        assert_eq!(desk.session().watch.as_ref().unwrap().pull, 12);
+    }
+
+    #[test]
+    fn archiving_is_not_suggested_while_the_watched_pull_request_is_open() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        desk.watch();
+        desk.switch("other");
+        let hub = Hub::new(&[(12, "work", "OPEN"), (13, "other", "MERGED")]);
+        desk.read(&hub);
+        assert_eq!((desk.shown(), desk.suggests()), (Some(13), None));
+        desk.session().end_watch();
+        assert_eq!(desk.suggests(), Some(13));
+    }
+
+    #[test]
+    fn archiving_is_not_suggested_while_the_next_pull_request_is_open() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        desk.watch();
+        desk.session().watch.as_mut().unwrap().ended = Some(Ended::Merged);
+        desk.read(&Hub::new(&[(12, "work", "MERGED"), (13, "work", "OPEN")]));
+        assert_eq!((desk.shown(), desk.suggests()), (Some(13), None));
+        desk.read(&Hub::new(&[(12, "work", "MERGED"), (13, "work", "CLOSED")]));
+        assert_eq!(desk.suggests(), Some(12));
+    }
+
+    #[test]
+    fn without_an_answer_nothing_is_suggested() {
+        let merged = Hub::new(&[(12, "work", "MERGED")]);
+        let mut desk = Desk::new();
+        for refusal in [OFFLINE, GONE, NO_ACCESS] {
+            desk.read(&merged);
+            assert_eq!(desk.suggests(), Some(12));
+            assert!(desk.creates(), "there are commits to push");
+            let silent = Hub {
+                refuses: Some(refusal),
+                ..Hub::default()
+            };
+            for restarts in [false, true] {
+                if restarts {
+                    desk.restart();
+                    assert!(desk.state.may_have_pull("a", "work"));
+                    assert_eq!((desk.suggests(), desk.creates()), (None, false));
+                }
+                desk.read(&silent);
+                assert_eq!((desk.suggests(), desk.creates()), (None, false));
+            }
+            desk.read(&silent);
+            assert!(desk.publish().trouble().is_some(), "it is told");
+            assert!(desk.session().pulls.on("work").is_some());
+        }
+        // Whether there is another one is not known.
+        desk.read(&merged);
+        let half = Hub {
+            refuses_branches: Some(OFFLINE),
+            ..merged
+        };
+        desk.read(&half);
+        assert_eq!((desk.suggests(), desk.creates()), (None, false));
+    }
+
+    #[test]
+    fn an_open_pull_request_takes_the_place_of_one_that_is_gone() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "OPEN")]));
+        desk.read(&Hub::new(&[(13, "work", "MERGED")]));
+        assert_eq!(desk.shown(), Some(12), "a merged one is no answer");
+        desk.read(&Hub::new(&[(13, "work", "OPEN")]));
+        assert_eq!(desk.shown(), Some(13));
+    }
+
+    #[test]
+    fn a_remembered_pull_request_is_asked_about_without_a_remote() {
+        let mut desk = Desk::new();
+        desk.read(&Hub::new(&[(12, "work", "MERGED")]));
+        desk.project.git(&["remote", "remove", "origin"]);
+        desk.read(&Hub {
+            refuses: Some(OFFLINE),
+            ..Hub::default()
+        });
+        assert_eq!(desk.suggests(), None);
     }
 }

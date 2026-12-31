@@ -110,7 +110,7 @@ use crate::leftovers;
 use crate::message::{self, ToScreen};
 use crate::operation::Run;
 use crate::process::{Report, tail_of};
-use crate::publish::{self, Publish, Reading};
+use crate::publish::{self, Lookup, Publish, Reading};
 use crate::snapshot::{self, Branches};
 use crate::work::{self, Preparation, Prepared, Preparing};
 
@@ -1403,6 +1403,9 @@ impl State {
     }
 
     fn ask_for_pull(&mut self, session: &str) {
+        if let Some(live) = self.lives.get_mut(session) {
+            live.publish.expects_new = true;
+        }
         let known = self.known(session);
         let branch = self
             .lives
@@ -1538,18 +1541,31 @@ impl State {
         if !live.publish.begin(&folder) {
             return;
         }
-        let known = self.known(session);
+        let lookup = self.lookup(session);
         let owner = session.to_owned();
-        publish::read(folder.clone(), known, move |reading| {
+        publish::read(folder.clone(), lookup, move |reading| {
             with(|state| state.publish_read(&owner, &folder, reading));
             refresh_soon();
         });
+    }
+
+    fn lookup(&self, session: &str) -> Lookup {
+        let entry = self.workspace.session(session);
+        let live = self.lives.get(session);
+        Lookup {
+            known: self.known(session),
+            pulls: entry.map_or_default(Session::known_pulls),
+            // A watched one stays until its watch ends.
+            expects_new: live.is_some_and(|live| live.publish.expects_new)
+                && self.watch(session).is_none(),
+        }
     }
 
     fn publish_read(&mut self, session: &str, folder: &Path, reading: Reading) {
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
+        let is_answer = matches!(reading, Reading::Pull { .. });
         let before = live.publish.pull_branch();
         let again = live.publish.heard(folder, reading);
         // The pull request says what the branch is compared with.
@@ -1564,8 +1580,30 @@ impl State {
                 }
             }
         }
+        if is_answer {
+            self.remember_pull(session, again);
+        }
         if again {
             self.read_publish(session);
+        }
+    }
+
+    /// Keeps which pull request was found. The one that the agent was asked for is there at the latest
+    /// when it is done, unless what was read is `old`.
+    fn remember_pull(&mut self, session: &str, old: bool) {
+        let is_watched = self.watch(session).is_some();
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        if !old && !is_watched && live.activity() == Activity::Idle {
+            live.publish.expects_new = false;
+        }
+        let found = live.publish.pull_ref();
+        let entry = self.workspace.session_mut(session);
+        if let (Some(entry), Some(found)) = (entry, found)
+            && entry.pulls.remember(found)
+        {
+            self.save_workspace();
         }
     }
 

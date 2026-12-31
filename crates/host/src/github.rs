@@ -46,6 +46,11 @@ impl Trouble {
     pub(crate) fn is_limit(&self) -> bool {
         matches!(self, Self::NoAnswer(said) if said.to_lowercase().contains("rate limit"))
     }
+
+    /// GitHub answered that there is no such thing, or none that the user may see.
+    pub(crate) fn is_gone(&self) -> bool {
+        matches!(self, Self::NoAnswer(said) if said.contains("Could not resolve to a "))
+    }
 }
 
 impl From<io::Error> for Trouble {

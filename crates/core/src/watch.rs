@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::pull::{PullRef, Pulls};
 use crate::workspace::{Activity, Outcome, Session};
 
 /// How often the agent works on the same problem.
@@ -326,6 +327,15 @@ impl Watch {
         self.ended.is_none()
     }
 
+    fn pull_ref(&self) -> PullRef {
+        PullRef {
+            host: self.host.clone(),
+            repository: self.repository.clone(),
+            number: self.pull,
+            branch: self.branch.clone(),
+        }
+    }
+
     /// Nothing made for the watch has to be pushed any more.
     pub fn pushed(&mut self) {
         self.awaits_push = false;
@@ -601,10 +611,22 @@ impl Session {
         }
     }
 
+    /// Which pull request each branch has. A watched one comes before the one that was found.
+    pub fn known_pulls(&self) -> Pulls {
+        let mut pulls = self.pulls.clone();
+        if let Some(watch) = self.watch.as_ref().filter(|watch| watch.is_on()) {
+            pulls.remember(watch.pull_ref());
+        }
+        pulls
+    }
+
     /// The pull request was merged and the user has not said to keep the session. `known` is what
-    /// is known without a watch.
+    /// is known without a watch. Only to be asked if the current branch has no open one.
     pub fn merged(&self, known: Option<u32>) -> Option<u32> {
         let watched = self.watch.as_ref();
+        if watched.is_some_and(Watch::is_on) {
+            return None;
+        }
         watched
             .filter(|watch| watch.ended == Some(Ended::Merged))
             .map(|watch| watch.pull)
@@ -1299,6 +1321,9 @@ mod tests {
         assert!(!session.watch.as_ref().unwrap().is_on());
         assert_eq!(session.status(Activity::Idle), Status::PullEnded);
         assert_eq!(session.merged(None), Some(12));
+        session.watch.as_mut().unwrap().ended = None;
+        assert_eq!(session.merged(Some(13)), None, "the watched one is open");
+        session.watch.as_mut().unwrap().ended = Some(Ended::Merged);
         session.kept_after = Some(12);
         assert_eq!(session.merged(None), None);
         session.settle();

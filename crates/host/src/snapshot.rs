@@ -792,6 +792,7 @@ fn header(
         snoozed_until: session.snoozed_until.map(seconds),
         merged: live
             .filter(|live| session.can_be_archived(live.activity()))
+            .filter(|live| live.publish.has_no_open_pull())
             .and_then(|live| {
                 let pull = live.publish.pull.as_ref();
                 let merged = pull.filter(|pull| pull.state == publish::PullState::Merged);

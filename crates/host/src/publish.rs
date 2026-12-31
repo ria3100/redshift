@@ -8,6 +8,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use redshift_core::pull::{PullRef, Pulls};
 use redshift_core::watch::Watch;
 use redshift_git::{Destination, Known, Publication, PullBranch};
 use redshift_os::on_main;
@@ -51,6 +52,21 @@ impl Pull {
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, PullState::Draft | PullState::Open)
     }
+
+    /// Of two of one branch the greater one counts.
+    fn rank(&self) -> (bool, u32) {
+        (self.is_open(), self.number)
+    }
+
+    fn pull_ref(&self, branch: &str) -> Option<PullRef> {
+        let mut path = self.url.strip_prefix("https://")?.split('/');
+        Some(PullRef {
+            host: path.next()?.to_owned(),
+            repository: format!("{}/{}", path.next()?, path.next()?),
+            number: self.number,
+            branch: branch.to_owned(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,6 +78,16 @@ enum Progress {
     ReadingOld,
 }
 
+/// What is known of whether the branch has a pull request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Answer {
+    #[default]
+    Unknown,
+    /// It is not a branch that one is made from.
+    NotAsked,
+    Heard,
+}
+
 /// What is known about a session's branch.
 #[derive(Default)]
 pub(crate) struct Publish {
@@ -69,13 +95,14 @@ pub(crate) struct Publish {
     folder: PathBuf,
     pub(crate) local: Option<Publication>,
     pub(crate) pull: Option<Pull>,
-    /// GitHub has answered whether there is a pull request.
-    on_github: bool,
+    answer: Answer,
     /// GitHub has answered about this folder, whatever the branch was.
     answered: bool,
     /// Why GitHub gave no answer the last time, and how often in a row.
     trouble: Option<(Trouble, u32)>,
     pub(crate) pushing: bool,
+    /// The agent was asked to create a pull request, which then takes the place of the one before.
+    pub(crate) expects_new: bool,
     progress: Progress,
 }
 
@@ -102,6 +129,7 @@ impl Publish {
     /// Takes in what was read of `folder`. Returns whether to read again.
     pub(crate) fn heard(&mut self, folder: &Path, reading: Reading) -> bool {
         let ends = !matches!(reading, Reading::Local(_));
+        let mut is_of_another = false;
         if self.folder == folder {
             match reading {
                 Reading::Local(local) => {
@@ -113,15 +141,15 @@ impl Publish {
                     }
                     self.local = local;
                 }
-                Reading::Pull(pull) => {
-                    // A branch begun from another one that has a pull request is not that one.
-                    self.pull = pull.filter(|pull| {
-                        !matches!(
-                            self.local.as_ref().map(|local| &local.destination),
-                            Some(Destination::To { branch, .. }) if *branch != pull.head
-                        )
-                    });
-                    self.on_github = true;
+                // The agent switched to another one meanwhile.
+                Reading::Pull { branch, .. }
+                    if self.local.as_ref().map(|local| &local.branch) != Some(&branch) =>
+                {
+                    is_of_another = true;
+                }
+                Reading::Pull { pull, .. } => {
+                    self.pull = pull;
+                    self.answer = Answer::Heard;
                     self.answered = true;
                     self.trouble = None;
                 }
@@ -136,15 +164,18 @@ impl Publish {
                 Reading::NoPull => {
                     self.trouble = None;
                     self.forget_pull();
+                    if self.local.is_some() {
+                        self.answer = Answer::NotAsked;
+                    }
                 }
             }
         }
-        ends && std::mem::take(&mut self.progress) == Progress::ReadingOld
+        ends && (std::mem::take(&mut self.progress) == Progress::ReadingOld || is_of_another)
     }
 
     fn forget_pull(&mut self) {
         self.pull = None;
-        self.on_github = false;
+        self.answer = Answer::Unknown;
     }
 
     pub(crate) fn can_push(&self) -> bool {
@@ -158,6 +189,13 @@ impl Publish {
         let (trouble, times) = self.trouble.as_ref()?;
         let is_certain = !matches!(trouble, Trouble::NoAnswer(_));
         (is_certain || *times >= FAILURES).then_some(trouble)
+    }
+
+    /// The last reading made sure that the branch has no open pull request.
+    pub(crate) fn has_no_open_pull(&self) -> bool {
+        self.answer != Answer::Unknown
+            && self.trouble.is_none()
+            && !self.pull.as_ref().is_some_and(Pull::is_open)
     }
 
     /// Whether GitHub is asked again before anything happens here.
@@ -197,13 +235,18 @@ impl Publish {
         pull_branch(&local.branch, pull)
     }
 
+    /// The pull request as it is remembered.
+    pub(crate) fn pull_ref(&self) -> Option<PullRef> {
+        let (local, pull) = (self.local.as_ref()?, self.pull.as_ref()?);
+        pull.pull_ref(&local.branch)
+    }
+
     /// A watch over the pull request, if it is open.
     pub(crate) fn watch(&self) -> Option<Watch> {
         let local = self.local.as_ref()?;
         let pull = self.pull.as_ref().filter(|pull| pull.is_open())?;
-        let host = pull.url.strip_prefix("https://")?.split('/').next()?;
-        let repository = self.pull_branch()?.repository;
-        let place = (host, repository.as_str());
+        let found = pull.pull_ref(&local.branch)?;
+        let place = (found.host.as_str(), found.repository.as_str());
         Some(Watch::new(pull.number, place, &local.branch, &pull.head))
     }
 
@@ -214,27 +257,32 @@ impl Publish {
         let work = match &self.pull {
             None => local.ahead,
             Some(pull) if pull.is_open() => return false,
+            // There may be an open one by now.
+            Some(_) if self.trouble.is_some() => return false,
             // What was merged or closed is no reason for another one.
             Some(_) => local.unpushed,
         };
-        self.on_github && !local.is_main && (work > 0 || local.uncommitted > 0)
+        self.answer == Answer::Heard && !local.is_main && (work > 0 || local.uncommitted > 0)
     }
 }
 
 fn pull_branch(branch: &str, pull: &Pull) -> Option<PullBranch> {
-    let mut path = pull.url.strip_prefix("https://")?.split('/').skip(1);
     Some(PullBranch {
         branch: branch.to_owned(),
         base: pull.base.clone(),
         head: pull.commit.clone(),
-        repository: format!("{}/{}", path.next()?, path.next()?),
+        repository: pull.pull_ref(branch)?.repository,
     })
 }
 
 /// `Local` comes first, and once more if there is a pull request; then one of the others.
 pub(crate) enum Reading {
     Local(Option<Publication>),
-    Pull(Option<Pull>),
+    Pull {
+        /// The branch that was asked about.
+        branch: String,
+        pull: Option<Pull>,
+    },
     /// That leaves open whether there is a pull request.
     NoAnswer {
         trouble: Trouble,
@@ -245,10 +293,18 @@ pub(crate) enum Reading {
     NoPull,
 }
 
+/// What is known before Git and GitHub are asked.
+pub(crate) struct Lookup {
+    pub(crate) known: Known,
+    pub(crate) pulls: Pulls,
+    /// A newer pull request takes the place of an open one that is remembered.
+    pub(crate) expects_new: bool,
+}
+
 /// Asks Git, then GitHub; `report` runs on the main thread for each.
 pub(crate) fn read(
     folder: PathBuf,
-    known: Known,
+    lookup: Lookup,
     report: impl Fn(Reading) + Send + Clone + 'static,
 ) {
     std::thread::spawn(move || {
@@ -256,30 +312,32 @@ pub(crate) fn read(
             let report = report.clone();
             on_main(move || report(reading));
         };
-        ask(&folder, known, &|args| gh(&folder, args, u64::MAX), &tell);
+        ask(&folder, lookup, &|args| gh(&folder, args, u64::MAX), &tell);
     });
 }
 
-fn ask(
-    folder: &Path,
-    mut known: Known,
-    gh: &dyn Fn(&[&str]) -> Result<Output, Trouble>,
-    tell: &dyn Fn(Reading),
-) {
+pub(crate) fn ask(folder: &Path, lookup: Lookup, gh: Gh<'_>, tell: &dyn Fn(Reading)) {
+    let Lookup {
+        mut known,
+        pulls,
+        expects_new,
+    } = lookup;
     let look = |known: &Known| {
         crate::work::repository(folder).and_then(|repository| repository.publication(known).ok())
     };
     let local = look(&known);
     tell(Reading::Local(local.clone()));
-    let asked = local.filter(|local| local.destination != Destination::Nowhere && !local.is_main);
+    let remembered = local.as_ref().and_then(|local| pulls.on(&local.branch));
+    let asked = local.as_ref().filter(|local| {
+        remembered.is_some() || (local.destination != Destination::Nowhere && !local.is_main)
+    });
     let Some(local) = asked else {
         return tell(Reading::NoPull);
     };
-    let head = head_elsewhere(&local);
-    let mut args = vec!["pr", "view"];
-    args.extend(head.as_deref());
-    args.extend(["--json", PULL_FIELDS]);
-    let pull = pull(gh(&args));
+    let pull = match remembered {
+        Some(remembered) => follow(remembered, local, expects_new, gh),
+        None => search(local, gh),
+    };
     if let Ok(Some(pull)) = &pull {
         // It tells where the branch began and what is on GitHub.
         let found = pull_branch(&local.branch, pull);
@@ -289,14 +347,62 @@ fn ask(
         }
     }
     tell(match pull {
-        Ok(pull) => Reading::Pull(pull),
+        Ok(pull) => Reading::Pull {
+            branch: local.branch.clone(),
+            pull,
+        },
         Err(trouble) => Reading::NoAnswer {
             trouble,
-            is_on_github: crate::work::repository(folder)
-                .and_then(|repository| repository.addresses().ok())
-                .is_some_and(|all| all.iter().any(|address| is_github(address))),
+            is_on_github: remembered.is_some()
+                || crate::work::repository(folder)
+                    .and_then(|repository| repository.addresses().ok())
+                    .is_some_and(|all| all.iter().any(|address| is_github(address))),
         },
     });
+}
+
+type Gh<'a> = &'a dyn Fn(&[&str]) -> Result<Output, Trouble>;
+
+/// The pull request that `remembered` tells, or the one that took its place. If it cannot be read,
+/// only an open one is an answer: that there is none would not be certain.
+fn follow(
+    remembered: &PullRef,
+    local: &Publication,
+    expects_new: bool,
+    gh: Gh<'_>,
+) -> Result<Option<Pull>, Trouble> {
+    let before = match view(Some(&remembered.url()), gh) {
+        Ok(pull) => pull,
+        Err(trouble) if trouble.is_gone() => {
+            let other = search(local, gh)?.filter(Pull::is_open);
+            return other.map(Some).ok_or(trouble);
+        }
+        Err(trouble) => return Err(trouble),
+    };
+    if before.as_ref().is_some_and(Pull::is_open) && !expects_new {
+        return Ok(before);
+    }
+    let all = before.into_iter().chain(search(local, gh)?);
+    Ok(all.max_by_key(Pull::rank))
+}
+
+/// The pull request that `gh` finds by the branch: the newest one, open ones first.
+fn search(local: &Publication, gh: Gh<'_>) -> Result<Option<Pull>, Trouble> {
+    let pull = view(head_elsewhere(local).as_deref(), gh)?;
+    // A branch begun from another one that has a pull request is not that one.
+    Ok(pull.filter(|pull| {
+        !matches!(
+            &local.destination,
+            Destination::To { branch, .. } if *branch != pull.head
+        )
+    }))
+}
+
+fn view(about: Option<&str>, gh: Gh<'_>) -> Result<Option<Pull>, Trouble> {
+    let mut args = vec!["pr", "view"];
+    args.extend(about);
+    args.extend(["--json", PULL_FIELDS]);
+    pull(gh(&args))
 }
 
 /// The branch that is pushed to, as `owner:name`, if it is one of a fork that has another name
@@ -325,7 +431,7 @@ pub(crate) fn push(
     });
 }
 
-/// The pull request of the current branch, from what `gh` said.
+/// The pull request that was asked about, from what `gh` said.
 fn pull(output: Result<Output, Trouble>) -> Result<Option<Pull>, Trouble> {
     let output = output?;
     if output.stderr.contains("no pull requests found") {
@@ -420,7 +526,7 @@ pub(crate) mod tests {
             ..Publish::default()
         };
         assert!(!publish.can_create_pull(), "GitHub was not heard yet");
-        publish.on_github = true;
+        publish.answer = Answer::Heard;
         assert!(publish.can_create_pull());
         publish.pull = Some(pull(""));
         assert!(!publish.can_create_pull(), "it is open");
@@ -444,7 +550,7 @@ pub(crate) mod tests {
             };
             let publish = Publish {
                 local: Some(local),
-                on_github: true,
+                answer: Answer::Heard,
                 pull,
                 ..Publish::default()
             };
@@ -502,7 +608,7 @@ pub(crate) mod tests {
             let mut publish = Publish::default();
             hear(&mut publish, no_answer(trouble.clone(), true));
             assert_eq!(publish.trouble(), Some(&trouble), "at once");
-            hear(&mut publish, Reading::Pull(None));
+            hear(&mut publish, answered("work", None));
             assert_eq!(publish.trouble(), None);
         }
         let mut publish = Publish::default();
@@ -526,7 +632,7 @@ pub(crate) mod tests {
         assert!(!publish.is_looked_at());
         // On a company's server, which the address does not tell.
         publish.begin(folder);
-        publish.heard(folder, Reading::Pull(None));
+        publish.heard(folder, answered("work", None));
         publish.begin(folder);
         publish.heard(folder, on_branch("other"));
         publish.heard(folder, no_answer(Trouble::SignedOut, false));
@@ -540,27 +646,23 @@ pub(crate) mod tests {
         }
     }
 
+    fn answered(branch: &str, pull: Option<Pull>) -> Reading {
+        Reading::Pull {
+            branch: branch.to_owned(),
+            pull,
+        }
+    }
+
     #[test]
-    fn a_pull_request_of_another_branch_is_ignored() {
+    fn an_answer_about_a_branch_that_was_left_is_dropped() {
         let folder = Path::new("/project");
         let mut publish = Publish::default();
         publish.begin(folder);
-        let local = |name: &str| {
-            Reading::Local(Some(Publication {
-                branch: "alice/main".to_owned(),
-                destination: to(name),
-                ..Publication::default()
-            }))
-        };
-        publish.heard(folder, local("work"));
-        publish.heard(folder, Reading::Pull(Some(pull(""))));
-        let known = publish.pull_branch().unwrap();
-        assert_eq!(known.branch, "alice/main");
-        assert_eq!(known.repository, "o/r");
-        publish.begin(folder);
-        publish.heard(folder, local("alice/main"));
-        publish.heard(folder, Reading::Pull(Some(pull(""))));
-        assert!(publish.pull.is_none());
+        publish.heard(folder, on_branch("a"));
+        publish.heard(folder, on_branch("b"));
+        let again = publish.heard(folder, answered("a", Some(pull(""))));
+        assert!(again && publish.pull_ref().is_none());
+        assert!(!publish.has_no_open_pull(), "it was not asked about");
     }
 
     fn on_branch(name: &str) -> Reading {
@@ -580,11 +682,11 @@ pub(crate) mod tests {
         assert!(!publish.heard(old, on_branch("old")));
         assert!(!publish.begin(new), "one reading at a time");
         assert!(publish.local.is_none(), "it was of the old folder");
-        assert!(publish.heard(old, Reading::Pull(Some(pull("")))));
-        assert!(publish.pull.is_none() && !publish.on_github);
+        assert!(publish.heard(old, answered("old", Some(pull("")))));
+        assert!(publish.pull.is_none() && publish.answer == Answer::Unknown);
         assert!(publish.begin(new));
         assert!(!publish.heard(new, on_branch("new")));
-        assert!(!publish.heard(new, Reading::Pull(None)));
+        assert!(!publish.heard(new, answered("new", None)));
         assert!(publish.can_create_pull());
     }
 
@@ -595,7 +697,7 @@ pub(crate) mod tests {
         let mut publish = Publish::default();
         publish.begin(folder);
         publish.heard(folder, on_branch("a"));
-        publish.heard(folder, Reading::Pull(Some(pull(""))));
+        publish.heard(folder, answered("a", Some(pull(""))));
         publish.begin(folder);
         publish.heard(folder, on_branch("a"));
         publish.heard(folder, failed());
@@ -624,12 +726,17 @@ pub(crate) mod tests {
     }
 
     /// A project whose settings can be made those that `gh pr checkout` leaves.
-    struct Project(PathBuf);
+    pub(crate) struct Project(PathBuf);
 
     impl Project {
         fn new() -> Self {
             let folder = std::env::temp_dir().join(format!("redshift-pull-{}", new_id()));
             std::fs::create_dir(&folder).unwrap();
+            Self::at(folder)
+        }
+
+        /// Is deleted in the end.
+        pub(crate) fn at(folder: PathBuf) -> Self {
             let project = Self(folder);
             project.git(&["init", "-q", "-b", "main"]);
             project.git(&["config", "user.name", "Test"]);
@@ -639,7 +746,7 @@ pub(crate) mod tests {
             project
         }
 
-        fn git(&self, args: &[&str]) {
+        pub(crate) fn git(&self, args: &[&str]) {
             let git = find_program("git", &[]).unwrap();
             let mut command = Command::new(git);
             command.args(args).current_dir(&self.0);
@@ -659,6 +766,11 @@ pub(crate) mod tests {
             let asked = RefCell::new(None);
             let publish = RefCell::new(Publish::default());
             publish.borrow_mut().begin(&self.0);
+            let lookup = Lookup {
+                known: Known::default(),
+                pulls: Pulls::default(),
+                expects_new: false,
+            };
             let gh = |args: &[&str]| {
                 let about = match args {
                     ["pr", "view", "--json", _] => None,
@@ -668,7 +780,7 @@ pub(crate) mod tests {
                 *asked.borrow_mut() = about.map(str::to_owned);
                 Ok(answer(about))
             };
-            super::ask(&self.0, Known::default(), &gh, &|reading| {
+            super::ask(&self.0, lookup, &gh, &|reading| {
                 publish.borrow_mut().heard(&self.0, reading);
             });
             (asked.into_inner(), publish.into_inner())
@@ -682,7 +794,7 @@ pub(crate) mod tests {
     }
 
     /// What `gh` says of pull request `number`, made from `head`.
-    fn said(number: u32, head: &str, state: &str) -> Output {
+    pub(crate) fn said(number: u32, head: &str, state: &str) -> Output {
         let json = format!(
             r#"{{"number":{number},"title":"Add zip","url":"https://github.com/o/r/pull/{number}","state":"{state}","isDraft":false,"mergeable":"MERGEABLE","baseRefName":"main","headRefName":"{head}","headRefOid":"abc","statusCheckRollup":[]}}"#
         );
@@ -756,5 +868,7 @@ pub(crate) mod tests {
         project.git(&["switch", "-q", "-c", "new"]);
         let (asked, publish) = project.read(&none);
         assert!(asked.is_none() && publish.pull.is_none());
+        let publish = project.read(&|_| said(7, "work", "OPEN")).1;
+        assert!(publish.pull.is_none(), "it is of the branch before");
     }
 }
