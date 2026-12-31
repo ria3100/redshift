@@ -1112,7 +1112,9 @@ fn a_turn_that_only_begins_can_be_stopped() {
 fn a_message_that_was_not_sent_is_dropped_by_a_stop() {
     let mut talk = Talk::new(&launch(Mode::Ask), &host());
     talk.prompt(None, "Go", &[]);
-    assert_eq!(talk.interrupt().events, ended(TurnEnd::Interrupted, None));
+    let (how, last) = (TurnEnd::Interrupted, Last::AsBefore);
+    let end = [Event::Spent(None), Event::TurnEnded { how, last }];
+    assert_eq!(talk.interrupt().events, end);
     let (all, _) = open(&mut talk);
     assert!(
         all.iter()

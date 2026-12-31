@@ -28,8 +28,8 @@ use crate::form::{Field, filled};
 use crate::health::{capitalized, numbers};
 use crate::places::Places;
 use crate::{
-    Answer, Approval, Connection, Context, Effort, Event, Host, Image, Inquiry, Launch, Model,
-    Onward, Output, Reply, Scope, Trouble, TurnEnd,
+    Answer, Approval, Connection, Context, Effort, Event, Host, Image, Inquiry, Last, Launch,
+    Model, Onward, Output, Reply, Scope, Trouble, TurnEnd,
 };
 
 const NOT_FOUND: u64 = 404;
@@ -657,9 +657,9 @@ impl Talk {
     fn end_turn(&mut self, how: TurnEnd, output: &mut Output) {
         self.end_text(output);
         self.works = false;
+        let last = Last::of(self.last.take(), self.said);
         self.said = self.is_saying() || !self.queued.is_empty();
         self.stopping = false;
-        let last = self.last.take().into();
         output.events.extend([
             Event::Spent(self.spent.take()),
             Event::TurnEnded { how, last },

@@ -539,6 +539,13 @@ impl From<Option<String>> for Last {
     }
 }
 
+impl Last {
+    /// `said` is whether anything was sent for the turn.
+    fn of(message: Option<String>, said: bool) -> Self {
+        if said { message.into() } else { Self::AsBefore }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnEnd {
     Done,
