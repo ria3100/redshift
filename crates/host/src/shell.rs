@@ -149,7 +149,7 @@ pub(crate) struct State {
 pub(crate) struct Program {
     /// Never of another, as that of the group can be.
     pub(crate) id: String,
-    group: i32,
+    pub(crate) group: i32,
     pub(crate) name: String,
 }
 
@@ -678,21 +678,25 @@ pub(crate) mod tests {
 
     /// As a screen of this width does.
     pub(crate) fn show(shell: &Shell, columns: u16) {
-        let mut fit = unseen();
-        fit.size.columns = columns;
-        shell.line().fit(ScreenId::WINDOW, 1, fit);
+        show_at(ScreenId::WINDOW, shell, columns);
     }
 
-    fn enter(shell: &Shell, text: &str) {
+    pub(crate) fn show_at(at: ScreenId, shell: &Shell, columns: u16) {
+        let mut fit = unseen();
+        fit.size.columns = columns;
+        shell.line().fit(at, 1, fit);
+    }
+
+    fn enter(at: ScreenId, shell: &Shell, text: &str) {
         let input = Input::Text {
             number: 1,
             text: Typed(text.into()),
             is_pasted: false,
         };
-        shell.line().enter(ScreenId::WINDOW, input);
+        shell.line().enter(at, input);
     }
 
-    fn press(shell: &Shell, key: Key, modifiers: Modifiers) {
+    fn press(at: ScreenId, shell: &Shell, key: Key, modifiers: Modifiers) {
         let event = KeyEvent {
             key,
             action: KeyAction::Press,
@@ -701,13 +705,17 @@ pub(crate) mod tests {
             alone: None,
             option: OptionKey::Types,
         };
-        shell.line().enter(ScreenId::WINDOW, Input::Key { event });
+        shell.line().enter(at, Input::Key { event });
     }
 
     /// Has a shell without a terminal do it. That would make the end of a line of what Return sends.
     pub(crate) fn type_line(shell: &Shell, line: &str) {
-        enter(shell, line);
-        press(shell, Key::J, CONTROL);
+        type_line_at(ScreenId::WINDOW, shell, line);
+    }
+
+    pub(crate) fn type_line_at(at: ScreenId, shell: &Shell, line: &str) {
+        enter(at, shell, line);
+        press(at, shell, Key::J, CONTROL);
     }
 
     struct Tried {
@@ -774,11 +782,11 @@ pub(crate) mod tests {
         }
 
         fn enter(&self, text: &str) {
-            enter(&self.shell, text);
+            enter(ScreenId::WINDOW, &self.shell, text);
         }
 
         fn press(&self, key: Key, modifiers: Modifiers) {
-            press(&self.shell, key, modifiers);
+            press(ScreenId::WINDOW, &self.shell, key, modifiers);
         }
 
         /// Has the shell in a terminal do it.

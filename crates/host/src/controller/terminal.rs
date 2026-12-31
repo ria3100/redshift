@@ -492,9 +492,10 @@ mod tests {
 
     use super::super::question::answered;
     use super::super::testing::{take, with_sessions};
-    use super::super::{STATE, perform};
+    use super::super::{STATE, add_screen, close_screen, open_screen, perform};
     use super::*;
-    use crate::shell::tests::{show, type_line};
+    use crate::leftovers;
+    use crate::shell::tests::{show, show_at, type_line, type_line_at};
     use redshift_protocol::contract::{Departure, DepartureStage};
     use redshift_protocol::message::{Answer, Wish};
 
@@ -531,11 +532,15 @@ mod tests {
     }
 
     fn open() -> String {
+        open_at(AT)
+    }
+
+    fn open_at(at: ScreenId) -> String {
         let session = "a".into();
-        perform(AT, Action::NewShell { session });
-        crate::controller::shown(AT, u64::MAX);
+        perform(at, Action::NewShell { session });
+        crate::controller::shown(at, u64::MAX);
         let shell = on(|state| {
-            take(state, AT).into_iter().find_map(|what| match what {
+            take(state, at).into_iter().find_map(|what| match what {
                 ToScreen::ShowTerminal { shell } => shell,
                 _ => None,
             })
@@ -711,9 +716,13 @@ mod tests {
 
     /// What the screen is asked, if anything, and by which ID.
     fn asked() -> Option<(String, String)> {
-        crate::controller::shown(AT, u64::MAX);
+        asked_at(AT)
+    }
+
+    fn asked_at(at: ScreenId) -> Option<(String, String)> {
+        crate::controller::shown(at, u64::MAX);
         on(|state| {
-            let shown = take(state, AT).into_iter();
+            let shown = take(state, at).into_iter();
             let mut asked = shown.filter_map(|what| match what {
                 ToScreen::Ask {
                     id,
@@ -860,6 +869,51 @@ mod tests {
         answered(AT, &question, Answer::Confirmed);
         assert!(is_archived());
         reach(&id, &shell, Phase::Over);
+    }
+
+    #[test]
+    fn a_shell_that_was_opened_from_another_mac_is_guarded_as_one_of_this() {
+        let _app = App::new();
+        let far = add_screen().unwrap();
+        open_screen(far, "en");
+        let session = "a".into();
+        perform(far, Action::SelectSession { session });
+        let id = open_at(far);
+        assert_eq!(tabs(), [&*id], "the window has the tab too");
+        assert!(!on(|state| state.is_at_rest("a")), "its worktree stays");
+
+        let shell = shell(&id);
+        show_at(far, &shell, 80);
+        type_line_at(far, &shell, "exec sleep 60");
+        let start = Instant::now();
+        while shell.ran().iter().all(|program| program.name != "sleep") {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let group = shell.ran()[0].group;
+        assert!(leftovers::recorded(group).is_some_and(|all| all.contains(&group)));
+        assert!(on(|state| state.work().needs_consent()));
+        let wish = Wish {
+            purpose: Departure::Quit,
+            agreed: Vec::new(),
+        };
+        on(|state| state.depart(wish));
+        assert!(!passes(12), "nobody agreed to end it");
+        assert_eq!(stage_of_departure(), DepartureStage::Programs);
+        on(State::stay);
+
+        let close = || {
+            let (session, tab) = ("a".into(), id.clone());
+            perform(far, Action::CloseTab { session, tab });
+        };
+        close();
+        assert_eq!(asked(), None, "who closes it is asked");
+        let (question, text) = asked_at(far).expect("sleep would be ended");
+        assert!(text.contains("sleep"), "{text}");
+        answered(far, &question, Answer::Cancelled);
+        close_screen(far);
+        assert_eq!(tabs(), [&*id], "it goes on without the other Mac");
+        assert_eq!(shell.state().phase, Phase::Runs);
     }
 
     #[test]

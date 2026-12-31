@@ -164,6 +164,8 @@ A host of another build or version is not asked. Its agents are counted from the
 
 An app on another machine runs `ssh`, which starts `redshift --connect` here (`connect.rs`). That carries the bytes between `ssh` and the socket of the host without reading them. It starts no host: one from there would not have the user's login, which agents need. No app does this yet.
 
+Its screen may do all that the window may, but for what only works on this Mac and for quitting (`is_only_for_this_mac`, `depart`). That includes shells: who gets in through `ssh` has a shell of this Mac already, so refusing one here would protect nothing.
+
 As it passes on what anybody gives it, the host asks more of it than of a window (`admit::admit`, `remote_login.rs`):
 
 - Sharing is on. When it is turned off, the connections end.
