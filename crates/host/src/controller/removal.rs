@@ -609,7 +609,6 @@ impl State {
         if !self.is_removal(id) || state.course.is_active() != runs {
             return None;
         }
-        let leave_it = Choice::Safe(tr!("removal-leave"));
         let go_on_anyway = Choice::Destructive(tr!("removal-go-on"));
         let output = end_of(&state.output);
         Some(if runs {
@@ -617,7 +616,12 @@ impl State {
                 title: tr!("removal-long-title"),
                 message: tr!("removal-long-message"),
                 output,
-                choices: vec![Choice::Safe(tr!("removal-wait")), go_on_anyway, leave_it],
+                choices: vec![
+                    Choice::Safe(tr!("removal-wait")),
+                    go_on_anyway,
+                    // Not `Cancel`: that could be taken for waiting as well.
+                    Choice::Safe(tr!("removal-leave")),
+                ],
             }
         } else {
             let result = result(&state).unwrap_or_default();
@@ -625,7 +629,7 @@ impl State {
                 title: tr!("removal-failed-title"),
                 message: tr!("removal-failed-message", result = result),
                 output,
-                choices: vec![leave_it, go_on_anyway],
+                choices: vec![Choice::Cancel(tr!("removal-leave")), go_on_anyway],
             }
         })
     }
@@ -707,8 +711,8 @@ mod tests {
         with(f).unwrap()
     }
 
-    /// The question that was sent last, with how many choices it has.
-    fn asked() -> Option<(String, usize)> {
+    /// The question that was sent last, with its choices.
+    fn asked() -> Option<(String, Vec<Choice>)> {
         shown(AT, u64::MAX);
         on(|state| {
             let sent = std::mem::take(&mut state.for_screens);
@@ -716,7 +720,7 @@ mod tests {
                 ToScreen::Ask {
                     id,
                     question: Question::Choose { choices, .. },
-                } => Some((id, choices.len())),
+                } => Some((id, choices)),
                 _ => None,
             })
         })
@@ -731,7 +735,9 @@ mod tests {
         let cleaning = Cleaning::new("sleep 0.3");
         ask(&cleaning.removal, &cleaning.run);
         let (id, choices) = asked().unwrap();
-        assert_eq!(choices, 3, "it still runs");
+        assert_eq!(choices.len(), 3, "it still runs");
+        let cancels = |choice: &Choice| matches!(choice, Choice::Cancel(_));
+        assert!(!choices.iter().any(cancels), "Esc decides nothing");
         cleaning.wait();
         run_changed(&cleaning.run);
         assert!(is_there(), "the dialog is open");
@@ -753,7 +759,9 @@ mod tests {
         run_changed(&cleaning.run);
         answered(AT, &id, Answer::Chosen(0));
         let (id, choices) = asked().unwrap();
-        assert_eq!(choices, 2, "it failed");
+        let [Choice::Cancel(_), Choice::Destructive(_)] = &choices[..] else {
+            panic!("it failed, and Esc leaves the worktree: {choices:?}");
+        };
         answered(AT, &id, Answer::Chosen(0));
         assert!(is_there());
         assert!(on(|state| state.removals.is_empty()), "it was left");

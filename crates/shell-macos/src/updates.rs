@@ -80,7 +80,7 @@ fn postpones(mtm: MainThreadMarker, install: &DynBlock<dyn Fn()>) -> bool {
     }
     let message = message.join("\n");
     let choices = [
-        Choice::Safe(tr!("update-later")),
+        Choice::Cancel(tr!("update-later")),
         Choice::Destructive(tr!("update-now")),
     ];
     if choose(mtm, &tr!("update-title"), &message, "", &choices) == 1 {

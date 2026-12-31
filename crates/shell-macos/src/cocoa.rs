@@ -59,12 +59,14 @@ pub(crate) fn fill(parent: &NSView, view: &NSView) {
     parent.addSubview(view);
 }
 
-/// Says something the user has to know. Runs a nested event loop, so hold no borrow.
+/// Says something the user has to know; Esc and ⌘. close it too. Runs a nested event
+/// loop, so hold no borrow.
 pub(crate) fn tell(mtm: MainThreadMarker, title: &str, message: &str) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(message));
-    alert.runModal();
+    let ok = alert.buttons().firstObject();
+    run_with_cancel(mtm, &alert, ok);
 }
 
 /// Asks for a time after `first`; times are seconds since 1970. Runs a nested event loop, so hold
@@ -98,7 +100,7 @@ pub(crate) fn ask_time(
     let cancel = alert.addButtonWithTitle(&NSString::from_str(&tr!("dialog-cancel")));
     cancel.setKeyEquivalent(&NSString::from_str("\u{1b}"));
     alert.window().setInitialFirstResponder(Some(&picker));
-    (run_with_cancel(mtm, &alert, cancel) == NSAlertFirstButtonReturn)
+    (run_with_cancel(mtm, &alert, Some(cancel)) == NSAlertFirstButtonReturn)
         .then(|| picker.dateValue().timeIntervalSince1970() as i64)
 }
 
@@ -121,12 +123,19 @@ pub(crate) fn confirm(mtm: MainThreadMarker, title: &str, message: &str, button:
     let go_on = alert.addButtonWithTitle(&NSString::from_str(button));
     go_on.setHasDestructiveAction(true);
     go_on.setKeyEquivalent(&NSString::from_str(""));
-    run_with_cancel(mtm, &alert, cancel) == NSAlertFirstButtonReturn + 1
+    run_with_cancel(mtm, &alert, Some(cancel)) == NSAlertFirstButtonReturn + 1
 }
 
 /// Runs the alert with Esc and ⌘. pressing `cancel`, whatever its one key equivalent is and whether
-/// or not the menu has ⌘. too.
-fn run_with_cancel(mtm: MainThreadMarker, alert: &NSAlert, cancel: Retained<NSButton>) -> isize {
+/// or not the menu has ⌘. too. Without it, they do nothing.
+fn run_with_cancel(
+    mtm: MainThreadMarker,
+    alert: &NSAlert,
+    cancel: Option<Retained<NSButton>>,
+) -> isize {
+    let Some(cancel) = cancel else {
+        return alert.runModal();
+    };
     let window = alert.window();
     let press = RcBlock::new(move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event.
@@ -166,8 +175,8 @@ fn cancels(key: &NSEvent) -> bool {
 }
 
 /// Asks what to do about something that wrote `output`, and returns the position of the answer.
-/// Return stands for the first choice, which has to be a safe one. Runs a nested event loop, so
-/// hold no borrow.
+/// Return stands for the first choice, which has to be a safe one, and Esc and ⌘. for the one that
+/// is `Cancel`, if any. Runs a nested event loop, so hold no borrow.
 pub(crate) fn choose(
     mtm: MainThreadMarker,
     title: &str,
@@ -178,12 +187,17 @@ pub(crate) fn choose(
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(message));
+    let mut cancel = None;
     for choice in choices {
-        let (Choice::Safe(name) | Choice::Destructive(name)) = choice;
+        let (Choice::Safe(name) | Choice::Cancel(name) | Choice::Destructive(name)) = choice;
         let button = alert.addButtonWithTitle(&NSString::from_str(name));
-        if matches!(choice, Choice::Destructive(_)) {
-            button.setHasDestructiveAction(true);
-            button.setKeyEquivalent(&NSString::from_str(""));
+        match choice {
+            Choice::Safe(_) => {}
+            Choice::Cancel(_) => cancel = Some(button),
+            Choice::Destructive(_) => {
+                button.setHasDestructiveAction(true);
+                button.setKeyEquivalent(&NSString::from_str(""));
+            }
         }
     }
     if !output.is_empty() {
@@ -209,7 +223,8 @@ pub(crate) fn choose(
             window.makeFirstResponder(None);
         });
     }
-    usize::try_from(alert.runModal() - NSAlertFirstButtonReturn).unwrap_or_default()
+    let answer = run_with_cancel(mtm, &alert, cancel);
+    usize::try_from(answer - NSAlertFirstButtonReturn).unwrap_or_default()
 }
 
 #[cfg(test)]

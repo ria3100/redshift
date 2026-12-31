@@ -210,6 +210,8 @@ pub enum Question {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Choice {
     Safe(String),
+    /// A safe one that Esc and ⌘. stand for. Without it they do nothing.
+    Cancel(String),
     Destructive(String),
 }
 
@@ -308,7 +310,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "675a36817131754bbf64758de898517a9614672eac6080bb7ad383e5a51eba82",
+        "b005f313cfb9badd464eac8b0e1efa1feffbe7a98635e36cab58d9804cc81431",
     );
 
     /// The declarations in this file, without comments and layout.
