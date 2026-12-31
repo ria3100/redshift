@@ -60,7 +60,7 @@ private struct MarkdownBlockView: View {
         case .paragraph:
             prose(block.text)
         case let .heading(level):
-            Text(inline(block.text).marking(mark))
+            LinkedText(text: inline(block.text).marking(mark))
                 .textRole(level <= 2 ? .heading : .listRow, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -93,7 +93,7 @@ private struct MarkdownBlockView: View {
     private var mark: FindMark? { marks.texts.first ?? nil }
 
     private func prose(_ text: AttributedString) -> some View {
-        Text(inline(text).marking(mark))
+        LinkedText(text: inline(text).marking(mark))
             .textRole(.listRow)
             .lineSpacing(Spacing.small)
             .fixedSize(horizontal: false, vertical: true)
@@ -110,7 +110,7 @@ private struct MarkdownBlockView: View {
                         ForEach(0 ..< columns, id: \.self) { column in
                             let text = column < row.count ? row[column] : AttributedString()
                             let mark = column < row.count && !marks.texts.isEmpty ? marks.texts[firsts[index] + column] : nil
-                            Text(inline(text).marking(mark))
+                            LinkedText(text: inline(text).marking(mark))
                                 .findSide(mark, in: inline(text))
                                 .textRole(.body, weight: index == 0 ? .semibold : .regular)
                                 .foregroundStyle(index == 0 ? ColorRole.secondaryText : ColorRole.text)
