@@ -186,7 +186,7 @@ define_class!(
                 link::send(FromScreen::Bye);
                 return NSApplicationTerminateReply::TerminateNow;
             }
-            if !ENDS_ALL.take() && serve::is_shared() {
+            if !ENDS_ALL.take() && serve::is_shared() && !serve::is_updated() {
                 QUITTING.set(Quitting::Parts);
                 IS_AWAITED.set(true);
                 // Else with the next connection.

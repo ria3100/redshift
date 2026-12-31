@@ -16,7 +16,7 @@ use redshift_core::store::Store;
 
 use crate::macos::process::own_program;
 use crate::socket::Lock;
-use crate::{KEPT_ARGUMENT, profile, registration, rest, serve};
+use crate::{KEPT_ARGUMENT, profile, registration, rest, serve, update};
 
 /// A keeper has its lock for as long as it runs, and says there which app it is of.
 const RUNNING: &str = "keeper.lock";
@@ -46,6 +46,12 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Result<()> {
     let mut failures = 0;
     loop {
         let lock = Lock::wait(&data)?;
+        // The program can be gone for a moment then.
+        if update::is_on(&data) {
+            drop(lock);
+            std::thread::sleep(REST_POLL);
+            continue;
+        }
         if !program.exists() {
             return Ok(());
         }

@@ -65,5 +65,6 @@ mod publish;
 mod rest;
 mod rewind;
 mod snapshot;
+mod update;
 mod watch;
 mod work;

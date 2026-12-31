@@ -29,7 +29,7 @@ use crate::macos::process::{info, own_program, when_asked_to_end};
 use crate::macos::{after, run_main_loop, soon};
 use crate::message::{FromScreen, PROTOCOL, Report, ToScreen};
 use crate::socket::{self, Door, Lock, Role};
-use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing};
+use crate::{HOST_ARGUMENT, KEPT_ARGUMENT, profile, registration, rest, sharing, update};
 
 /// Seconds that who connects has to say hello.
 const PATIENCE: f64 = 10.0;
@@ -37,6 +37,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// Seconds that the host waits for a screen to come back, and between looks whether it can end then.
 const ALONE: f64 = 60.0;
 const ALONE_POLL: f64 = 5.0;
+/// Between looks at whether work goes on, while an update waits for it.
+const UPDATE_POLL: f64 = 1.0;
 /// For a screen to take the last message.
 const PARTING: Duration = Duration::from_secs(2);
 /// Seconds between looks at whether a command can be told what came of sharing.
@@ -69,6 +71,8 @@ thread_local! {
     static WAITS: Cell<u64> = const { Cell::new(0) };
     /// The user stopped the host, and it ends once the screens are gone.
     static STOPS: Cell<bool> = const { Cell::new(false) };
+    /// It ends for an update, once no agent works.
+    static MAKES_WAY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Starts the host apart from this process, so that it does not end with it. `arguments` are such as
@@ -107,18 +111,21 @@ pub fn launch(arguments: impl IntoIterator<Item = OsString>) -> Result<Child> {
 pub fn run() -> Result<()> {
     let data = profile::data();
     // Before anything of the data is read, and before agents that were left are ended.
-    let Some(_lock) = Lock::take(&data)? else {
+    let Some(lock) = Lock::take(&data)? else {
         return Ok(());
     };
+    // For `scripts/update.sh`, which asks only this process to end.
+    lock.write(format!("{}\n", std::process::id()).as_bytes())?;
     let (mark, value) = socket::mark(&data);
     // SAFETY: No other thread runs yet.
     unsafe { std::env::set_var(mark, value) };
     let store = profile::store();
     let is_kept = std::env::args_os().any(|argument| argument == KEPT_ARGUMENT);
-    if is_kept && rest::is_on(&store) {
+    if is_kept && (rest::is_on(&store) || update::is_on(&data)) {
         return Ok(());
     }
     rest::end(&store);
+    update::end(&data);
     when_asked_to_end(|| soon(stop))?;
     own_program()?;
     controller::load(carry_out);
@@ -132,6 +139,12 @@ pub fn run() -> Result<()> {
 #[must_use]
 pub fn is_stopped() -> bool {
     rest::is_on(&profile::store())
+}
+
+/// Whether the app is about to be replaced, so that its host is to end too.
+#[must_use]
+pub fn is_updated() -> bool {
+    update::is_on(&profile::data())
 }
 
 /// Whether the host goes on without a window.
@@ -210,10 +223,19 @@ fn has_screen() -> bool {
 /// Ends for the user, who did not ask in a screen. The screens go first, so that what was done there
 /// before still counts.
 fn stop() {
-    if STOPS.replace(true) {
+    if STOPS.get() {
         return;
     }
-    rest::begin(&profile::store());
+    if is_updated() {
+        if !MAKES_WAY.replace(true) {
+            make_way();
+            return;
+        }
+        // Asked a second time, it does not wait.
+    } else {
+        rest::begin(&profile::store());
+    }
+    STOPS.set(true);
     GUESTS.with_borrow(|guests| {
         for guest in guests.iter().filter(|guest| guest.screen.is_some()) {
             guest.link.send(ToScreen::Stopped);
@@ -226,8 +248,29 @@ fn stop() {
     }
 }
 
+/// Ends once no agent works, also none that waits for the user, unless the update is given up. A
+/// window is left to the script, as it would start another host.
+fn make_way() {
+    if STOPS.get() {
+        return;
+    }
+    let data = profile::data();
+    if !update::is_on(&data) {
+        MAKES_WAY.set(false);
+        update::end_wait(&data);
+        return;
+    }
+    let working = controller::working().max(usize::from(controller::works_alone()));
+    if working == 0 && !has_screen() {
+        end();
+    }
+    update::wait_for(&data, working);
+    after(UPDATE_POLL, make_way);
+}
+
 /// Ends the work, saves everything, and ends this process.
 fn end() {
+    update::end_wait(&profile::data());
     controller::shut_down();
     drop(DOOR.take());
     for guest in GUESTS.take() {
@@ -308,7 +351,9 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         ) if has_key(guest, &key) => welcome(guest, protocol, &language),
         (Some(_), Heard::Message(FromScreen::Bye)) => {
             if !STOPS.get() && role_of(guest) == Some(Role::Window) {
-                rest::begin(&profile::store());
+                if !is_updated() {
+                    rest::begin(&profile::store());
+                }
                 end();
             } else {
                 leave(guest);

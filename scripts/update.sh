@@ -13,8 +13,13 @@
 # From the moment Redshift is asked to quit, the update goes on even if what started it ends, such as
 # an agent in Redshift.
 #
+# If Redshift allows connections from other machines and has no window, this waits until no agent
+# works, for as long as that takes, and says how to give up or not to wait. Started by such an agent
+# itself, it goes on in the background then.
+#
 # REDSHIFT_UPDATE_TEST=<folder> tries it with a test build (<ID>.test), and with the app, the one kept
-# and the data in that folder. Other test builds that run are left alone.
+# and the data in that folder. Other test builds that run are left alone. REDSHIFT_UPDATE_MARK_SECONDS
+# is how often a trial renews its mark.
 set -euo pipefail
 
 # Build output beyond this is deleted, the largest part first.
@@ -30,6 +35,8 @@ HOST_SECONDS=20
 REFUSED_SECONDS=90
 # It has to run this long to count as opened.
 STEADY_SECONDS=3
+# How often the mark of the update is renewed, which counts for ten minutes (crates/host/src/update.rs).
+MARK_SECONDS=60
 KEPT_LOGS=5
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -39,6 +46,7 @@ source="$place/source"
 bundle_id="io.github.ria3100.redshift"
 name="Redshift"
 installed="/Applications/Redshift.app"
+data="$HOME/Library/Application Support/redshift"
 # Not named .app, so that macOS does not take it for a second Redshift.
 kept="$place/Redshift.previous"
 bundle_args=(--release)
@@ -51,7 +59,11 @@ if [[ -n "${REDSHIFT_UPDATE_TEST:-}" ]]; then
     installed="$trial/Applications/Redshift.app"
     kept="$trial/Redshift.previous"
     bundle_args+=(--test)
-    open_args=(-g --env "REDSHIFT_DATA=$trial/data")
+    data="$trial/data"
+    MARK_SECONDS="${REDSHIFT_UPDATE_MARK_SECONDS:-$MARK_SECONDS}"
+    open_args=(-g --env "REDSHIFT_DATA=$data")
+    [[ -z "${REDSHIFT_DEBUG_REGISTRATION:-}" ]] ||
+        open_args+=(--env "REDSHIFT_DEBUG_REGISTRATION=$REDSHIFT_DEBUG_REGISTRATION")
 fi
 # Where the app was run from before it was installed.
 developed="$root/target/debug/$name.app"
@@ -123,6 +135,74 @@ hosts() {
         { pid = $1; sub(/^ *[0-9]+ /, "") } index($0 " ", host " ") == 1 { print pid }'
 }
 
+# Whether the host goes on without a window, and macOS starts it again.
+is_shared() { [[ -e "$data/host.keeper" ]]; }
+
+# check_trial <app>: a release build of a trial would register itself with macOS, once the data says so.
+check_trial() {
+    [[ -n "${REDSHIFT_UPDATE_TEST:-}" ]] && is_shared || return 0
+    grep -q -a REDSHIFT_DEBUG_REGISTRATION "$1/Contents/MacOS/redshift" 2>/dev/null ||
+        fail "$data/host.keeper is there, so $1, which is no debug build, would register itself with macOS. Nothing was changed; try it with --restore and two debug builds."
+}
+
+# While the mark is there, no host is started for the user, and one that is asked to end waits for its
+# agents. A host of the new app takes it away.
+begin_mark() {
+    : >"$data/host.update"
+    [[ -z "$marker" ]] || return 0
+    # Not longer than this update, however that ends.
+    while sleep "$MARK_SECONDS" && kill -0 "$$" 2>/dev/null; do touch -c "$data/host.update"; done 2>/dev/null &
+    marker=$!
+    # Else bash tells when it is killed.
+    disown "$marker"
+}
+
+end_mark() {
+    [[ -n "$marker" ]] || return 0
+    # It ignores what this ignored when it began.
+    pkill -KILL -P "$marker" 2>/dev/null || true
+    kill -KILL "$marker" 2>/dev/null || true
+    marker=""
+    rm -f "$data/host.update"
+}
+
+# Ends the shared host that works without a window, once its agents are done.
+end_shared_host() {
+    local host waits last="" end=$((SECONDS + QUIT_SECONDS)) window
+    host="$(cat "$data/host.lock" 2>/dev/null || true)"
+    # From before hosts wrote this.
+    [[ -n "$host" ]] || return 0
+    if [[ "$(hosts)" != "$host" ]]; then
+        [[ "$(ps -ww -o command= -p "$host" 2>/dev/null)" != *"/MacOS/redshift --host"* ]] ||
+            fail "another copy of $name works with the same data (process $host); the app was not replaced. Quit it first."
+        return 0
+    fi
+    trap 'say "Stopped waiting; the app was not replaced."; exit 130' TERM INT HUP
+    kill -TERM "$host" 2>/dev/null || true
+    while is_running "$host"; do
+        waits="$(cat "$data/host.waits" 2>/dev/null || true)"
+        if [[ -n "$waits" && "$waits" != "$last" ]]; then
+            if ((waits > 0)); then
+                say "Waiting for the agents that are working: $waits."
+                if [[ -z "$last" ]]; then
+                    say "To give up the update:         kill $$"
+                    say "To stop them and update now:   kill $host"
+                    # An agent that waits for this would be waited for.
+                    [[ -z "${REDSHIFT_HOST:-}" ]] || : >"$result.apart"
+                fi
+            fi
+            last="$waits"
+        fi
+        window="$(running)"
+        if [[ "$waits" == 0 && "$window" == *$'\t'"$installed" ]]; then
+            quit "${window%%$'\t'*}" "$installed"
+        fi
+        [[ -n "$last" ]] || ((SECONDS < end)) || fail "$name does not end; the app was not replaced."
+        sleep 1
+    done
+    trap '' TERM INT HUP
+}
+
 # Only for hosts that this update has started.
 end_hosts() {
     local end=$((SECONDS + HOST_SECONDS)) pid
@@ -139,7 +219,7 @@ end_hosts() {
 quit() {
     local pid="$1" before question="" answered=0 end
     before="$(windows "$pid" all)"
-    say "Quitting $name…"
+    say "Quitting ${name}…"
     ask_to_quit "$pid"
     end=$((SECONDS + QUIT_SECONDS))
     while is_running "$pid"; do
@@ -285,6 +365,7 @@ work() {
 
     if [[ "$what" == restore ]]; then
         [[ -d "$kept" ]] || fail "there is no earlier app at $kept."
+        check_trial "$kept"
         fresh="$kept"
     else
         build
@@ -312,11 +393,13 @@ $apps"
     check_ours "$installed"
     is_running "$caller" || fail "what started the update has ended; the app was not replaced."
     trap '' TERM INT HUP
+    ! is_shared || begin_mark
     [[ -z "$pid" ]] || quit "$pid" "$installed"
+    ! is_shared || end_shared_host
     # Without its app, an agent still works there.
     [[ -z "$(hosts)" ]] || fail "$name is still at work without its window; the app was not replaced. Open $installed, quit it, and update again."
 
-    say "Replacing $installed…"
+    say "Replacing ${installed}…"
     if ! swap; then
         [[ -z "$pid" ]] || launch "$installed" || true
         fail "the app could not be replaced; the one from before is in its place."
@@ -325,6 +408,8 @@ $apps"
         [[ -z "$(running)" ]] || fail "$installed was replaced and is running, but not steadily. The one from before is at $outgoing until the next update."
         if [[ -e "$outgoing" ]]; then
             say "The new app did not start. Putting back the one from before…"
+            # Its host took the mark away, and would be stopped for good without.
+            [[ -z "$marker" ]] || begin_mark
             end_hosts
             put_back
         else
@@ -360,9 +445,10 @@ main() {
     if [[ "${1:-}" == --work ]]; then
         shift
         # The lock is held by lockf, which runs this.
-        trap 'status=$?; rm -rf "$incoming"; echo "$status" >"$result"' EXIT
-        trap 'say "Stopped; the app was not replaced."; exit 130' TERM INT HUP
+        marker=""
         result="$3"
+        trap 'status=$?; rm -rf "$incoming"; end_mark; rm -f "$result.apart"; echo "$status" >"$result"' EXIT
+        trap 'say "Stopped; the app was not replaced."; exit 130' TERM INT HUP
         work "$1" "$2"
         return
     fi
@@ -374,11 +460,12 @@ main() {
     *) fail "unknown option $1" ;;
     esac
     (($# <= 1)) || fail "too many arguments"
+    [[ "$what" == restore ]] || check_trial "the app that would be built"
 
     # The build takes the toolchain of what it builds, and its own folders.
     unset IN_NIX_SHELL CARGO_TARGET_DIR GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
     mkdir -p "$place/logs"
-    local log worker result old
+    local log worker result old stopped=false
     log="$place/logs/$(date +%Y%m%d-%H%M%S)-$$.log"
     result="${log%.log}.status"
     : >"$log"
@@ -394,12 +481,21 @@ main() {
         open STDERR, ">&", \*STDOUT;
         exec @ARGV or die "exec: $!"' "$log" \
         lockf -k -s -t 0 "$place/lock" "$BASH" "$self" --work "$what" "$$" "$result")"
-    trap 'kill -TERM -- "-$worker" 2>/dev/null || true' INT TERM HUP
+    trap 'stopped=true; kill -TERM -- "-$worker" 2>/dev/null || true' INT TERM HUP
     exec 3<"$log"
     while is_running "$worker"; do
         follow
+        if [[ -f "$result.apart" ]]; then
+            rm -f "$result.apart"
+            say "The update goes on in the background once this agent is done too. What comes of it: $log"
+            exit 0
+        fi
         sleep 0.3
     done
+    if $stopped; then
+        # lockf ends before what it runs, which says so and tidies up.
+        for _ in {1..30}; do [[ -f "$result" ]] || sleep 0.1; done
+    fi
     follow
     # Without a result, lockf did not get to run it.
     [[ -f "$result" ]] || fail "another update is running."

@@ -10,8 +10,7 @@
 //! what is registered anew, until it failed to start that twice. So only a keeper that runs counts,
 //! and it is registered once more if none came in that time.
 
-use std::ffi::OsStr;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

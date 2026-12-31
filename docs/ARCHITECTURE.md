@@ -62,6 +62,15 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 While `host.rest` counts, the keeper starts nothing and looks again every 3 s. A host that it started ends if the mark came meanwhile, where one that an app started removes it. `redshift host stop` makes the mark also if no host runs. It may be in another login than the keeper, so it names none; the keeper that waits by then puts in its own, and one that starts later removes it.
 
+`host.update` in the data folder says that `scripts/update.sh` is about to replace the app of a shared host (`update.rs`). The script renews it each minute, and it counts for ten minutes after that, so an update that was cut off does not stop the host for good. A host that starts removes it. While it counts:
+
+- The keeper starts nothing and looks again every 3 s, also if its program is gone for a moment.
+- Quit ends the host too, and asks first if agents are working.
+- A host that ends writes no `host.rest`, so that the keeper starts another if the update is given up.
+- `SIGTERM` has the host end once no agent works, however long that takes. One that waits for the user counts as working here, since what it asks would be lost. The host writes the number to `host.waits` for the script, and goes on as before when the mark no longer counts. A second `SIGTERM` ends it at once. It does not end by itself while it has a window, which would start another host; the script has that quit.
+
+The host writes its process ID into `host.lock`. The script asks only that process to end, and only if it is a host of the app that is replaced.
+
 macOS starts it once the app has registered `Contents/Library/LaunchAgents/<bundle ID>.keeper.plist` (`registration.rs`, with `SMAppService` in `macos/login_item.rs`). A debug test build can do it with `--registration on`, `off` and `status`. A debug build registers nothing by itself, however it is asked, so that no trial does it by accident: `REDSHIFT_DEBUG_REGISTRATION` has to be `macos`. With the absolute path of a file it pretends what the file says instead: `enabled`, `needsApproval`, `broken` or `stuck`, which cannot be taken away. Without either, it fails and says why. A host has the variable from the app or the keeper that starts it, so a property list that is registered for a trial has to have it too. A release build does not know it.
 
 - If the app is replaced or moved, macOS cannot start the keeper any more, but still says that it is enabled, and registering it once more does nothing. So `host.keeper` in the data folder notes the hash of the signature and the place that it was registered for. A host that starts and has another of either takes the registration away and makes a new one, which ends the keeper but not the host. Without that file, macOS is not asked at all.
@@ -309,7 +318,7 @@ A build that is signed without a certificate is the same only as itself, so an a
 - `updates.rs` loads Sparkle when the app starts, if the app has it, and leaves windows, checks and installing to it. Only `scripts/release.sh` puts it in, so other builds are neither linked with it nor show its command. Where it looks and what it accepts are in `Info.plist` ([RELEASING.md](RELEASING.md#updates-in-the-app)).
 - Once the user wants to install an update, `UpdaterDelegate` holds it back while agents work or commands run that end by themselves, and asks: when that is done, or now. Commands that do not end by themselves are stopped, and the user is told their names before. Work that ended is noticed with the next `Menus`.
 - To install, Sparkle quits the app like the user does, so `applicationShouldTerminate` ends the host first. It asks about agents that are working, unless the user just chose “now”. After a cancel it installs at the next quit.
-- `scripts/update.sh` replaces the app only when its host is gone too. If one runs without its app, it stops and says what to do. Before it puts the old app back, it ends the host that the new one started.
+- `scripts/update.sh` replaces the app only when its host is gone too. If one runs without its app, it stops and says what to do, unless the host is shared: then it has the host end once its agents are done ([The keeper](#the-keeper)). If such an agent started it, it goes on in the background, as the two would wait for each other. In a trial it refuses a release build whose data says that a keeper is wanted, since that would register itself with macOS. Before it puts the old app back, it ends the host that the new one started.
 - If the app is replaced by hand while its host runs, what the host starts as a relay or a gate is the new program. Both get `PROTOCOL` as their last argument and refuse to work if theirs is another. The gate also refuses a host that is neither at its own path nor signed as it is. Edits are refused then, never let through.
 
 ## Changes
