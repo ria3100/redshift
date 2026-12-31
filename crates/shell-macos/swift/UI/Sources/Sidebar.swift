@@ -15,9 +15,6 @@ private let newSessionRowHeight: CGFloat = 24
 private let chevronSize: CGFloat = 9
 private let plusSize: CGFloat = 11
 private let statusSize: CGFloat = 16
-private let dotSize: CGFloat = 7
-private let blinkDuration: Double = 0.8
-private let blinkMinOpacity: Double = 0.25
 
 @Observable
 final class SidebarModel {
@@ -248,7 +245,8 @@ private struct BotCell: View {
             VStack(spacing: Spacing.small) {
                 Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
                     .font(.system(size: botSymbolSize, weight: .medium))
-                    .symbolOnGlass(isUsable ? bot.tint.color : nil)
+                    .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                    .materialInk()
                     .frame(height: Sizing.control)
                 Text(bot.name)
                     .textRole(.caption)
@@ -549,10 +547,15 @@ private struct SessionRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let operation = session.operation { OperationStateMark(mark: operation) }
                     if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
-                    StatusMark(status: session.status)
+                    if let state { StateDot(meaning: state.meaning, text: state.text, onGlass: true).frame(width: statusSize) }
                 }
                 HStack(spacing: Spacing.small) {
+                    if let state {
+                        StateWord(meaning: state.meaning, text: state.text, onGlass: true, isSelected: isSelected)
+                            .textRole(.caption, weight: .semibold)
+                    }
                     Group {
+                        if state != nil { Text(verbatim: "·").accessibilityHidden(true) }
                         place
                         TimelineView(.everyMinute) { context in
                             if let until = session.snoozedUntil {
@@ -583,6 +586,11 @@ private struct SessionRow: View {
         .help(tooltip(title))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var state: (meaning: StateMeaning, text: StateText)? {
+        guard let meaning = session.meaning, let text = session.stateText else { return nil }
+        return (meaning, text)
     }
 
     /// All that may be cut short in the row.
@@ -676,146 +684,6 @@ private struct OperationStateMark: View {
         case .failed: L10n.operationMarkFailed(names: mark.names)
         case .removing: L10n.operationMarkRemoving
         }
-    }
-}
-
-private struct StatusMark: View {
-    let status: SessionStatus
-
-    var body: some View {
-        Group {
-            switch status {
-            case .needsApproval:
-                Circle()
-                    .fill(ColorRole.accent)
-                    .frame(width: dotSize, height: dotSize)
-                    .help(L10n.sidebarStatusWaiting)
-                    .accessibilityLabel(L10n.sidebarStatusWaiting)
-            case .working:
-                BlinkingDot()
-                    .help(L10n.sidebarStatusWorking)
-                    .accessibilityLabel(L10n.sidebarStatusWorking)
-            case .stopping:
-                BlinkingDot()
-                    .help(L10n.chatStopping)
-                    .accessibilityLabel(L10n.chatStopping)
-            case .halfway:
-                symbol("exclamationmark.triangle.fill", ColorRole.warning, L10n.rewindStatusUnfinished)
-            case .failed:
-                symbol("exclamationmark.circle.fill", ColorRole.danger, L10n.sidebarStatusFailed)
-            case .cutOff:
-                symbol("power.circle.fill", ColorRole.accent, L10n.sidebarStatusCutOff)
-            case .done:
-                symbol("checkmark.circle.fill", ColorRole.success, L10n.sidebarStatusDone)
-            case .stuck:
-                symbol("eye.trianglebadge.exclamationmark", ColorRole.danger, L10n.watchStatusStuck)
-            case .awaitsPush:
-                symbol("arrow.up.circle.fill", ColorRole.accent, L10n.watchStatusPush)
-            case .rewound:
-                symbol("eye.slash.fill", ColorRole.accent, L10n.watchStatusRewound)
-            case .pullEnded:
-                symbol("arrow.triangle.merge", nil, L10n.watchStatusEnded)
-            case .returned:
-                symbol("clock.fill", ColorRole.accent, L10n.attentionReturned)
-            case .booked:
-                symbol("clock.arrow.circlepath", nil, L10n.limitStatusBooked)
-            case .asksToResume:
-                symbol("questionmark.circle.fill", ColorRole.accent, L10n.limitStatusAsks)
-            case .snoozed, .idle:
-                EmptyView()
-            }
-        }
-        .frame(width: status == .idle || status == .snoozed ? 0 : statusSize, height: statusSize)
-    }
-
-    private func symbol(_ name: String, _ color: Color?, _ label: String) -> some View {
-        Image(systemName: name)
-            .font(TextRole.body.font())
-            .symbolOnGlass(color)
-            .help(label)
-            .accessibilityLabel(label)
-    }
-}
-
-private struct BlinkingDot: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        BlinkingLayer(blinks: !reduceMotion)
-            .frame(width: dotSize, height: dotSize)
-            .accessibilityElement()
-    }
-}
-
-/// Blinks in Core Animation: one that SwiftUI repeats takes the app's time for every frame.
-private struct BlinkingLayer: NSViewRepresentable {
-    let blinks: Bool
-
-    func makeNSView(context: Context) -> BlinkingDotView { BlinkingDotView() }
-
-    func updateNSView(_ view: BlinkingDotView, context: Context) { view.blinks = blinks }
-}
-
-private final class BlinkingDotView: NSView {
-    private static let blink = "blink"
-    private let dot = CALayer()
-
-    var blinks = false {
-        didSet { if blinks != oldValue { animate() } }
-    }
-
-    init() {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.addSublayer(dot)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("made in code only") }
-
-    override var wantsUpdateLayer: Bool { true }
-
-    /// Called again when the appearance changes, which the color follows.
-    override func updateLayer() {
-        withoutActions { dot.backgroundColor = NSColor.systemYellow.cgColor }
-    }
-
-    override func layout() {
-        super.layout()
-        withoutActions {
-            dot.frame = bounds
-            dot.cornerRadius = bounds.height / 2
-        }
-    }
-
-    /// A layer outside a window loses its animations.
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        animate()
-    }
-
-    /// The row takes the clicks.
-    override func hitTest(_: NSPoint) -> NSView? { nil }
-
-    private func animate() {
-        dot.removeAnimation(forKey: Self.blink)
-        guard blinks, window != nil else { return }
-        let animation = CABasicAnimation(keyPath: #keyPath(CALayer.opacity))
-        animation.fromValue = 1
-        animation.toValue = blinkMinOpacity
-        animation.duration = blinkDuration
-        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        animation.autoreverses = true
-        animation.repeatCount = .infinity
-        animation.isRemovedOnCompletion = false
-        dot.add(animation, forKey: Self.blink)
-    }
-
-    private func withoutActions(_ change: () -> Void) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        change()
-        CATransaction.commit()
     }
 }
 

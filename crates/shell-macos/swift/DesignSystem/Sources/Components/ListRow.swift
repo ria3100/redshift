@@ -11,7 +11,6 @@ public struct ListRow: View {
     let title: String
     let image: Image?
     let symbol: String?
-    let symbolColor: Color?
     let detail: String?
     let isSelected: Bool
     let label: String
@@ -25,7 +24,6 @@ public struct ListRow: View {
         self.title = title
         self.image = image
         self.symbol = symbol
-        self.symbolColor = nil
         self.detail = nil
         self.isSelected = isSelected
         self.label = title
@@ -34,14 +32,12 @@ public struct ListRow: View {
     }
 
     /// - Parameters:
-    ///   - symbolColor: Tells this one from others by its color (a bot's).
     ///   - label: What VoiceOver reads: the title and the detail, put together by the caller in
     ///     the user's language.
-    public init(_ title: String, image: Image? = nil, symbol: String? = nil, symbolColor: Color? = nil, detail: String, label: String, isSelected: Bool = false, tooltip: String? = nil, action: @escaping () -> Void) {
+    public init(_ title: String, image: Image? = nil, symbol: String? = nil, detail: String, label: String, isSelected: Bool = false, tooltip: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.image = image
         self.symbol = symbol
-        self.symbolColor = symbolColor
         self.detail = detail
         self.isSelected = isSelected
         self.label = label
@@ -67,7 +63,7 @@ public struct ListRow: View {
                 } else if let symbol {
                     Image(systemName: symbol)
                         .font(TextRole.body.font())
-                        .foregroundStyle(symbolColor ?? ColorRole.secondaryText)
+                        .foregroundStyle(ColorRole.secondaryText)
                         .frame(width: Sizing.icon)
                 }
                 if let detail {

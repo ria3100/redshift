@@ -54,6 +54,50 @@ public enum ColorRole {
     }
 }
 
+/// What the state of something means, in pale colors. The system's are too strong for many small
+/// marks beside each other. What means nothing of these is monochrome.
+public enum StatusColor: CaseIterable, Sendable {
+    case failed, done, waiting, working
+
+    /// The fill of a small dot.
+    public var mark: Ink { Ink(color: self, use: .mark) }
+
+    /// The word beside it: strong enough to be read when small, and more so on a selected row.
+    public func text(isSelected: Bool = false) -> Ink { Ink(color: self, use: isSelected ? .strongText : .text) }
+
+    fileprivate nonisolated enum Use { case mark, text, strongText }
+
+    public struct Ink: ShapeStyle {
+        fileprivate let color: StatusColor
+        fileprivate let use: Use
+
+        public nonisolated func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+            let isStrong = use == .text && environment.colorSchemeContrast == .increased
+            let hex = color.hex(isStrong ? .strongText : use, dark: environment.colorScheme == .dark)
+            let part = { (shift: Int) in Double(hex >> shift & 0xFF) / 255 }
+            return Color(.sRGB, red: part(16), green: part(8), blue: part(0)).resolve(in: environment)
+        }
+    }
+
+    private nonisolated func hex(_ use: Use, dark: Bool) -> Int {
+        let (mark, text, strongText) = switch (self, dark) {
+        case (.failed, false): (0xF07F7F, 0xB91C1C, 0x991B1B)
+        case (.done, false): (0x5CBF94, 0x047857, 0x065F46)
+        case (.waiting, false): (0x6FA3F5, 0x1D4ED8, 0x1E40AF)
+        case (.working, false): (0xE5B548, 0x92400E, 0x7C3E0C)
+        case (.failed, true): (0xF5A3A3, 0xFECDCD, 0xFEE2E2)
+        case (.done, true): (0x8FD9B0, 0xB4EFCB, 0xD1FAE0)
+        case (.waiting, true): (0x93C5FD, 0xBFDBFE, 0xDBEAFE)
+        case (.working, true): (0xF2D675, 0xFBE59A, 0xFEF3C7)
+        }
+        return switch use {
+        case .mark: mark
+        case .text: text
+        case .strongText: strongText
+        }
+    }
+}
+
 /// In light darker than the system color, and darker still with Increase Contrast. A `Color` made of
 /// an `NSColor` would not know of the contrast.
 public struct SecondaryTextOnGlass: ShapeStyle {
@@ -111,6 +155,18 @@ public enum Fill: ShapeStyle, CaseIterable, Sendable {
         let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let contrast = Self.increasedContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return NSColor.labelColor.withAlphaComponent(alpha(dark: dark, increasedContrast: contrast))
+    }
+}
+
+extension StatusColor {
+    /// Display names for the gallery.
+    var name: String {
+        switch self {
+        case .failed: "Failed"
+        case .done: "Done"
+        case .waiting: "Waiting"
+        case .working: "Working"
+        }
     }
 }
 

@@ -9,7 +9,8 @@ import AppKit
 import DesignSystem
 import SwiftUI
 
-private let markFill: Double = 0.22
+/// Behind a bot's name. Text views and attributed text need a color of AppKit.
+private let markFill = NSColor(name: nil) { Fill.selected.nsColor(for: $0) }
 
 /// A message that is not sent yet.
 struct Draft: Equatable {
@@ -36,7 +37,7 @@ func marked(_ text: String, _ mentions: [BotMention]) -> AttributedString {
         guard range.location >= end, NSMaxRange(range) <= units.length, units.substring(with: range) == mention.written else { continue }
         result += AttributedString(units.substring(with: NSRange(location: end, length: range.location - end)))
         var name = AttributedString(mention.written)
-        name.backgroundColor = mention.bot.bot.tint.color.opacity(markFill)
+        name.backgroundColor = Color(nsColor: markFill)
         result += name
         end = NSMaxRange(range)
     }
@@ -73,7 +74,7 @@ extension NSTextView {
     func mark(_ bot: PointedBot, at location: Int) {
         let range = NSRange(location: location, length: bot.written.utf16.count)
         guard let textStorage, NSMaxRange(range) <= textStorage.length, (string as NSString).substring(with: range) == bot.written else { return }
-        textStorage.addAttributes([.botMark: BotMark(bot), .backgroundColor: NSColor(bot.bot.tint.color).withAlphaComponent(markFill)], range: range)
+        textStorage.addAttributes([.botMark: BotMark(bot), .backgroundColor: markFill], range: range)
     }
 
     /// Marks these bots and no others.

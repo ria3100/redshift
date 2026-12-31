@@ -58,8 +58,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 
 - From the top: Bots, Needs Attention, then the projects, 24pt apart. All of it scrolls under the top bar.
 - **Bots** are cards with symbol and name, the description in the tooltip. A click starts a session with that bot in the
-  current project; editing, its memory, showing it in the Finder and deleting are in the context menu. A bot's color is
-  one of five, the only free color in the app.
+  current project; editing, its memory, showing it in the Finder and deleting are in the context menu. Bots have
+  no color of their own; the symbol tells them apart.
 - **Bots of the project** come first, with a small folder in the corner; they hide one of the user's own with the same
   name. A bot whose folder cannot be used is gray with a warning triangle, and its tooltip says why.
 - **Agreement** (`BotAgreement`): before a project's bot is used for the first time, and when one of its files has
@@ -100,16 +100,25 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   A small spinner after the chevron, "Checking worktrees", stands there while the question about removing the project takes
   longer than usual; Remove Project… is off meanwhile. A schedule whose sessions are to be deleted shows the same after its
   bot's name and in its editor.
-- **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the
+- **Session rows** have two lines: the project's monogram, the title (14pt) and a dot for the state; then its word, the branch, the
   age and, at the right, the bot or the agent that works in it. Claude Code is the usual one and is not named, nor in the
   tooltip, so the branch has the room. While an approval or a question waits, what it asks replaces the branch. The title is semibold while there is something to look at.
   Names that do not fit end in "…"; the times and the marks always show, and the tooltip has the whole of each name. No text
   in a row has a fixed size that it could outgrow: one row that is too wide moves the whole sidebar out of view.
   It is the start of the first message until the agent that names the branch gives a better one; a session without a
   worktree of its own keeps it.
-- State marks: accent dot (waits for the user), yellow blinking dot (works; still with Reduce Motion), red exclamation
-  mark (failed), accent power symbol (interrupted by the end of the app), green check mark (done and not seen yet), accent clock (the snooze is over),
-  gray clock with an arrow (resumes after a usage limit), accent question mark (asks whether to resume). Each has a label.
+- **State** (`States.swift`): a dot of 7pt at the end of the first line and a short word at the start of the second, both in the
+  color of what the state means (`StatusColor`). The host says what it means (`StateMeaning`); the screen has the words and the colors. The dot has
+  no other shapes or sizes. It blinks while the agent works, but not with Reduce Motion. The whole of what the word says is its tooltip and what
+  VoiceOver reads, once. An idle or snoozed session has neither. When there is no room, the word stays and the branch or what is asked gives way.
+
+  | Meaning | Color | Words |
+  |---|---|---|
+  | failed | red | Failed, Not fixed (the watch gave up) |
+  | done | green | Done (and not seen yet) |
+  | waits for the user | blue | Needs approval, Question, Cut off, Resume?, To push, Watch paused, Unfinished (starting over), Snooze over |
+  | works | yellow | Working, Stopping |
+  | only told | secondary | Until reset, PR ended |
 - **Commands**: a small terminal symbol before the state mark while one runs, red and filled after one failed unseen. It
   never takes the place of the agent's mark.
 - **Workers**: a small person in a circle and their number in the same place, only while they work.
@@ -130,8 +139,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Work that did not end**: "You stopped the agent" with a stop symbol. If the app quit or crashed, the row has a power
   symbol, says which it was, and has "Continue Work" as long as nothing else was said, also in the Session menu.
 - **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
-  with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light fill in
-  the bot's color. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
+  with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light gray
+  fill. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
   Send"; Cancel puts the message back.
 - **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Asked Critic, working for 2m", then
   "Asked Critic · 2m" or how it ended, and small what was remembered. An answer that the agent does not have yet is
@@ -250,7 +259,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   screen since it was opened, saving keeps it open with a warning above the buttons, as in the schedule editor. The same
   warning names the commands that have a name but no text; a row with neither is left out.
 - **Schedules** (`Schedules.swift`) are listed in the sidebar: for each its bot, times, project, a switch, and what goes on,
-  the next run or what is in the way, with a button that helps. The last run is in the tooltip. Schedules in a bot's menu
+  the next run or what is in the way, with a button that helps. The last run is in the tooltip.
+  A run has the same dot, colors and words as a session, in the row while it goes on and in the history, where the line below has what
+  the word leaves out (why it was skipped). Schedules in a bot's menu
   lists only those of that bot, with a button that shows all. A click on a row opens the editor, a sheet, and so do the plus
   and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions; its history opens them.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
@@ -269,9 +280,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   with a warning triangle when something could not be solved, and what goes on in its tooltip. It opens a popover with the
   switch, what the watch does or waits for and when it last looked, with Resume or Try Again beside it, why pushing
   automatically failed, the switch for that, what was not solved, and the comments that are only shown, each with a button that opens it in the browser. Both switches and
-  both buttons are in the Session menu too, without keys. In the sidebar, a blue arrow means that fixes wait to be pushed, a red eye that something was not
-  solved, a blue crossed-out eye that the watch is paused because the
-  session started over, a gray merge mark that the pull request is merged or closed.
+  both buttons are in the Session menu too, without keys. In the sidebar, "To push" means that fixes wait to be pushed, "Not fixed" that something was not
+  solved, "Watch paused" that it is because the session started over, "PR ended" that the pull request is merged or closed.
 - **Completions**: a `FloatingList` over the composer while a file (`@`) or a command (`/` at the start) is typed. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
   While it is closed, Tab goes to the next part. Shift-Tab always goes to the one before, and Option-Tab types a tab.
@@ -293,8 +303,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   were shown, they are shown again with a warning. The queue and the comments are hidden meanwhile.
 - "Started over from here" stands in the conversation where that was done, with "Undo…" on the last one, also in the
   Session menu. The undo has the same panel with an Undo button in place of the text.
-- If starting over was not finished, a card over the composer says so, and the sidebar has an orange warning
-  triangle, also at the top under what needs the user. The card has "Put Back…" and "Leave as It Is"; nothing can
+- If starting over was not finished, a card over the composer says so, and the sidebar says "Unfinished",
+  also at the top under what needs the user. The card has "Put Back…" and "Leave as It Is"; nothing can
   be sent until then.
 - A session of an agent that this version does not know has a line with an orange warning triangle over the composer.
   It shows the name it was saved with, has no menus for the approval mode and the model, and cannot send.

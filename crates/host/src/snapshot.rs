@@ -26,7 +26,7 @@ use redshift_core::timeline::{
 };
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
-    Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Tint, Workspace, monogram,
+    Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Workspace, monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
 use redshift_os::short_time;
@@ -36,16 +36,16 @@ use crate::changes::Changes;
 use crate::checks::{Outcome, one_line};
 use crate::contract::{
     AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
-    BotTint, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
-    CommentItem, Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice,
-    EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile,
-    GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
+    ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
+    Completing, CompletionItem, CompletionList, DefaultModel, DelegationChoice, EffortItem,
+    ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile, GivenItem,
+    HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
     NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
     PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
-    RemarkItem, SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus,
-    SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot, Step, StepItem,
-    TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult,
-    WorkStatus, WorkerModel,
+    RemarkItem, RunResult, SessionHeader, SessionItem, SessionPlace, SessionProgress,
+    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
+    StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark,
+    WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
 };
 use crate::controller::Live;
 use crate::controller::agents::{Agents, Found, can_choose_agent};
@@ -119,10 +119,12 @@ pub(crate) fn sidebar(
         let live = lives.get(&session.id);
         let activity = live.map_or_default(Live::activity);
         let has_folder = workspace.folder_to_show(session).is_some();
+        let status = status_of(session, live, activity);
         SessionItem {
             id: session.id.clone(),
             title: session.name().to_owned(),
-            status: status_of(session, live, activity),
+            meaning: meaning(&status),
+            status,
             can_archive: session.can_be_archived(activity),
             can_snooze: session.can_be_snoozed(activity),
             waiting_for: live.and_then(|live| asks_to_do(live, workspace.folder_of(session))),
@@ -1569,11 +1571,45 @@ fn status(status: Status) -> SessionStatus {
     }
 }
 
+/// `None` where there is nothing to say.
+fn meaning(status: &SessionStatus) -> Option<StateMeaning> {
+    Some(match status {
+        SessionStatus::Failed | SessionStatus::Stuck => StateMeaning::Failed,
+        SessionStatus::Done => StateMeaning::Done,
+        SessionStatus::NeedsApproval
+        | SessionStatus::Halfway
+        | SessionStatus::CutOff
+        | SessionStatus::AwaitsPush
+        | SessionStatus::Rewound
+        | SessionStatus::Returned
+        | SessionStatus::AsksToResume => StateMeaning::Waits,
+        SessionStatus::Working | SessionStatus::Stopping => StateMeaning::Working,
+        SessionStatus::PullEnded | SessionStatus::Booked => StateMeaning::Other,
+        SessionStatus::Snoozed | SessionStatus::Idle => return None,
+    })
+}
+
+/// A run that ended waits for nobody: its session does, if anything.
+pub(crate) fn run_meaning(result: &RunResult) -> StateMeaning {
+    match result {
+        RunResult::Failed => StateMeaning::Failed,
+        RunResult::Done => StateMeaning::Done,
+        RunResult::Waits => StateMeaning::Waits,
+        RunResult::Running => StateMeaning::Working,
+        RunResult::Booked
+        | RunResult::Stopped
+        | RunResult::Interrupted
+        | RunResult::Limited
+        | RunResult::Skipped
+        | RunResult::SkippedWaiting
+        | RunResult::SkippedInUse => StateMeaning::Other,
+    }
+}
+
 pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> Option<BotItem> {
     if let Some(own) = &session.project_bot {
         let look = Look {
             symbol: own.symbol.clone(),
-            tint: own.tint,
         };
         return Some(bot(&own.id, &own.name, &look));
     }
@@ -1604,13 +1640,6 @@ pub(crate) fn bot(folder: &str, name: &str, look: &Look) -> BotItem {
         id: folder.to_owned(),
         name: name.to_owned(),
         symbol: look.symbol.clone(),
-        tint: match look.tint {
-            Tint::Green => BotTint::Green,
-            Tint::Orange => BotTint::Orange,
-            Tint::Yellow => BotTint::Yellow,
-            Tint::Blue => BotTint::Blue,
-            Tint::Purple => BotTint::Purple,
-        },
     }
 }
 
@@ -1638,6 +1667,57 @@ pub(crate) fn seconds(time: i64) -> f64 {
 mod tests {
     use super::*;
     use redshift_core::detail::{Excerpt, Patch};
+
+    #[test]
+    fn what_waits_for_the_user_means_the_same_whatever_the_state() {
+        let of = |status: Status| meaning(&super::status(status));
+        for status in [
+            Status::NeedsApproval,
+            Status::Halfway,
+            Status::CutOff,
+            Status::AwaitsPush,
+            Status::Rewound,
+            Status::Returned,
+            Status::AsksToResume,
+        ] {
+            assert_eq!(of(status), Some(StateMeaning::Waits), "{status:?}");
+        }
+        assert_eq!(of(Status::Stuck), of(Status::Failed));
+        assert_eq!(of(Status::Failed), Some(StateMeaning::Failed));
+        assert_eq!(of(Status::Done), Some(StateMeaning::Done));
+        assert_eq!(of(Status::Working), Some(StateMeaning::Working));
+        for status in [Status::Booked, Status::PullEnded] {
+            assert_eq!(of(status), Some(StateMeaning::Other), "{status:?}");
+        }
+        for status in [Status::Snoozed, Status::Idle] {
+            assert_eq!(of(status), None, "{status:?}");
+        }
+        assert_eq!(meaning(&SessionStatus::Stopping), of(Status::Working));
+    }
+
+    #[test]
+    fn a_run_means_what_its_session_does_until_it_ends() {
+        for (result, status) in [
+            (RunResult::Running, Status::Working),
+            (RunResult::Waits, Status::NeedsApproval),
+            (RunResult::Booked, Status::Booked),
+            (RunResult::Done, Status::Done),
+            (RunResult::Failed, Status::Failed),
+        ] {
+            let session = meaning(&super::status(status));
+            assert_eq!(Some(run_meaning(&result)), session, "{result:?}");
+        }
+        for result in [
+            RunResult::Stopped,
+            RunResult::Interrupted,
+            RunResult::Limited,
+            RunResult::Skipped,
+            RunResult::SkippedWaiting,
+            RunResult::SkippedInUse,
+        ] {
+            assert_eq!(run_meaning(&result), StateMeaning::Other, "{result:?}");
+        }
+    }
 
     #[test]
     fn a_long_output_shows_its_ends_until_asked() {

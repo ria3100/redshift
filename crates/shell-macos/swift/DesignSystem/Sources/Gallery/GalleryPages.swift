@@ -91,6 +91,16 @@ private struct FoundationsPage: View {
                     }
                 }
             }
+            GallerySection("States", note: "A dot and its word. Darker words in light, stronger ones with Increase Contrast.") {
+                SampleRow(spacing: Spacing.medium) {
+                    ForEach(StatusColor.allCases, id: \.self) { color in
+                        HStack(spacing: Spacing.small) {
+                            Circle().fill(color.mark).frame(width: 7, height: 7)
+                            Text(color.name).textRole(.caption, weight: .semibold).foregroundStyle(color.text())
+                        }
+                    }
+                }
+            }
             GallerySection("Fills", note: "The text color at an alpha; stronger with Increase Contrast.") {
                 SampleRow(spacing: Spacing.standard) {
                     ForEach(Fill.allCases, id: \.self) { fill in

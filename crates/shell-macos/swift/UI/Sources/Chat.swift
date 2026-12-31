@@ -1491,7 +1491,7 @@ private struct Composer: View {
         return FloatingList(items, highlighted: highlighted) { completion, isHighlighted in
             let item = completion.item
             ListRow(
-                item.title, symbol: completion.symbol, symbolColor: item.bot?.bot.tint.color, detail: item.detail,
+                item.title, symbol: completion.symbol, detail: item.detail,
                 label: item.detail.isEmpty ? item.title : item.title + ", " + item.detail,
                 isSelected: isHighlighted, tooltip: item.detail.isEmpty ? item.title : item.detail
             ) { take(item) }

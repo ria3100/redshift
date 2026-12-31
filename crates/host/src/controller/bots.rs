@@ -19,7 +19,7 @@ use redshift_core::schedule::BotRef;
 use redshift_core::store::Whose;
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Notice};
-use redshift_core::workspace::{Bot, Look, Place, Project, Session, Tint, Worker, Workspace};
+use redshift_core::workspace::{Bot, Look, Place, Project, Session, Worker, Workspace};
 use redshift_os::{on_main, trash};
 
 use super::question::{About, is_with};
@@ -27,9 +27,7 @@ use super::screen::ScreenId;
 use super::{State, refresh_soon, with};
 use crate::bots::{self, Draft, FOLDER, Found, Home, Problem, Read, Saved};
 use crate::contract::Action;
-use crate::contract::{
-    BotItem, BotSaved, BotSheet, BotSheetPurpose, BotTint, MemoryPage, MemorySheet,
-};
+use crate::contract::{BotItem, BotSaved, BotSheet, BotSheetPurpose, MemoryPage, MemorySheet};
 use crate::memory::{Edit, Memory, Page};
 use crate::message::ToScreen;
 use crate::profile;
@@ -145,7 +143,6 @@ pub(super) fn copy_of(folder: &str, read: &Read, look: &Look) -> Bot {
         name: read.name.clone(),
         instructions: read.text().to_owned(),
         symbol: look.symbol.clone(),
-        tint: look.tint,
         skills: read.skills.clone(),
     }
 }
@@ -186,16 +183,6 @@ pub(crate) fn look_of(project: &Project, folder: &str) -> Look {
 pub(crate) fn own_look(workspace: &Workspace, folder: &str) -> Look {
     let known = workspace.own_bots.iter().find(|bot| bot.folder == folder);
     known.map_or_default(|bot| bot.look.clone())
-}
-
-pub(super) fn tint_of(tint: &BotTint) -> Tint {
-    match tint {
-        BotTint::Green => Tint::Green,
-        BotTint::Orange => Tint::Orange,
-        BotTint::Yellow => Tint::Yellow,
-        BotTint::Blue => Tint::Blue,
-        BotTint::Purple => Tint::Purple,
-    }
 }
 
 /// What an agent gets to work as `bot`. `None` if the user removed it.
@@ -448,19 +435,14 @@ impl State {
                 name,
                 body,
                 symbol,
-                tint: color,
             } => {
-                let look = Look {
-                    symbol,
-                    tint: tint_of(&color),
-                };
                 self.save_bot(
                     at,
                     draft,
                     project,
                     bot.zip(mark),
                     Draft { name, body },
-                    look,
+                    Look { symbol },
                 );
             }
             Action::ShowMemory { project, bot } => self.show_memory(at, project.as_deref(), &bot),
@@ -919,7 +901,6 @@ mod tests {
     fn look() -> Look {
         Look {
             symbol: "hammer".into(),
-            tint: Tint::Purple,
         }
     }
 

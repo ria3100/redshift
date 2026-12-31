@@ -2,7 +2,7 @@
 
 A SwiftUI design system for Mac apps on macOS 26 and later: the values every screen is built from, the parts, and the rules for Liquid Glass and motion. It knows nothing about any one app; parts that only make sense in one app (an address bar, a tab row) are built in that app from these.
 
-The look is monochrome. Character comes from glass and motion, not from color: there is no brand color and no per-item color.
+The look is monochrome. Character comes from glass and motion, not from color: there is no brand color and no per-item color. Only a state may have a color, a pale one (`StatusColor`).
 
 ## Principles
 
@@ -86,7 +86,7 @@ The system font only; monospaced only for code (`codeText()`). `Symbols.ttf` is 
 
 ### Color (`ColorRole`, `Fill`)
 
-Each role is a system semantic color, so it follows the theme, the accent color and Increase Contrast. Never write a color value; only the 16 colors that programs in a terminal choose by name are values (`TerminalColors`), as the system has none that can be read as text in both themes. On the window color all have at least 4.5:1 but black in dark, and with Increase Contrast more.
+Each role is a system semantic color, so it follows the theme, the accent color and Increase Contrast. Never write a color value. Two sets are values, each in one place: the 16 colors that programs in a terminal choose by name (`TerminalColors`), as the system has none that can be read as text in both themes, and those of states (`StatusColor`), as the system's are too strong for a column of small marks. On the window color all text in them has at least 4.5:1 but the terminal's black in dark, and with Increase Contrast more.
 
 | Role | System color | Use |
 |---|---|---|
@@ -101,6 +101,8 @@ Each role is a system semantic color, so it follows the theme, the accent color 
 | `accent` | control accent | notification dots |
 | `focusRing` | keyboard focus indicator | the focus ring |
 | `danger` / `warning` / `success` | system red / orange / green | errors and deleting / needs a look / done |
+
+`StatusColor` is for what a state means: `failed` (red), `done` (green), `waiting` (blue, the user has to act), `working` (yellow). `.mark` fills a small dot, `.text(isSelected:)` is the word beside it, darker in light and lighter in dark, and more so on a selected row and with Increase Contrast. A dot never stands without its word. A state that means none of these is in the secondary color.
 
 The fills are the text color at an alpha, used as shape styles (`.background(Fill.hover, in: shape)`); AppKit drawing uses `Fill.nsColor(for:)` at draw time.
 
@@ -143,7 +145,7 @@ Every part has these states, each visible without color: normal; hover; pressed;
 | `FormLinkRow` | a row in a form card that opens something (a search result, a sub-page) | title, detail and a chevron; its text starts where `SettingsRow` text does |
 | `Toggle(…).formSwitch()` | an on/off setting in a form row | the track is `Fill.on` when on and `Fill.selected` when off, in the key window or not, so on reads at a glance without the accent; VoiceOver gets a standard switch; the row gives its name |
 | `HelpButton` (`Help`) | a longer explanation of a setting | a muted "?" after the name; tooltip and, when pressed, a popover `helpText` wide that Esc closes on its own; VoiceOver reads its label |
-| `ListRow` | a clickable row in a list; a detail that does not fit beside the title keeps up to a third of the row, and the title truncates; `symbolColor:` where the symbol's color means something | one button for VoiceOver, named with the title and the detail |
+| `ListRow` | a clickable row in a list; a detail that does not fit beside the title keeps up to a third of the row, and the title truncates | one button for VoiceOver, named with the title and the detail |
 | `FloatingList` | suggestions or results floating under the control they belong to | reading glass; see "Lists in floating parts" |
 | `Tile` | a page to open with one click, in a grid of shortcuts | the site's icon, else the title's first letter; `symbol:` for an add tile |
 | `EmptyState` | an empty list or page | what is missing, how to fill it, and the actions that do |
@@ -183,7 +185,7 @@ Floating parts use Liquid Glass (`glassEffect`, `GlassEffectContainer`); do not 
 - **Reduce Transparency**: the glass goes and the frame is an opaque gray (white 0.92 in light, 0.19 in dark), so the panels on it, opaque too, keep their edges.
 - **Increase Contrast**: the layer is 0.7 in light and 0.85 in dark while the window is active, 0.55 and 0.75 while it is not.
 
-Text and symbols there use `.materialInk()`, which blends them with the glass and keeps them readable where plain colors would not be; secondary text is `secondaryTextOnGlass`. Colors that mean something (a status, a bot) are plain.
+Text and symbols there use `.materialInk()`, which blends them with the glass and keeps them readable where plain colors would not be; secondary text is `secondaryTextOnGlass`. The word of a status on it uses `.statusInk()`, which does the same in light and leaves the pale colors of dark plain; dots are plain.
 
 The lowest WCAG ratios over white, black and a saturated picture behind the window, from window captures without content and the colors drawn on them:
 

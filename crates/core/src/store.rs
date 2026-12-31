@@ -756,6 +756,36 @@ mod tests {
     }
 
     #[test]
+    fn bots_that_were_saved_with_a_color_are_read() {
+        let store = store();
+        std::fs::create_dir_all(&store.root).unwrap();
+        let json = SAVED
+            .replace(
+                r#""own_bots":[]"#,
+                r#""own_bots":[{"folder":"review","look":{"symbol":"eyeglasses","tint":"green"}}]"#,
+            )
+            .replace(
+                r#""setup":"","#,
+                r#""setup":"","bots":{"lint":{"agreed":"m","look":{"symbol":"hammer","tint":"purple"}}},"#,
+            )
+            .replace(
+                r#""bot":null"#,
+                r#""bot":null,"project_bot":{"id":"lint","name":"Lint","instructions":"Look.","symbol":"hammer","tint":"orange"}"#,
+            );
+        std::fs::write(store.root.join(WORKSPACE_FILE), json).unwrap();
+        let workspace = store.load_workspace().unwrap().unwrap();
+        assert_eq!(workspace.own_bots[0].look.symbol, "eyeglasses");
+        let known = &workspace.projects[0].bots["lint"];
+        assert_eq!(known.agreed.as_deref(), Some("m"));
+        assert_eq!(known.look.as_ref().unwrap().symbol, "hammer");
+        let bot = workspace.sessions[0].project_bot.as_ref().unwrap();
+        assert_eq!((&*bot.name, &*bot.symbol), ("Lint", "hammer"));
+        store.save_workspace(&workspace).unwrap();
+        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
     fn a_conversation_without_an_id_is_saved_without_one() {
         let store = store();
         std::fs::create_dir_all(store.root.join(SESSIONS_DIR)).unwrap();

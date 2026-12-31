@@ -21,7 +21,7 @@ The parts, the values and the rules for glass are in
   window becomes or stops being key or main, and when an accessibility setting changes; its colors follow the theme by
   themselves.
 - Text and symbols on it use `.materialInk()`, also on the faint fills there (a selected row, a bot's cell), and
-  `secondaryTextOnGlass` for the secondary color. Symbols in a color of their own (a status, a bot) are plain;
+  `secondaryTextOnGlass` for the secondary color. Symbols in a color of their own (a status) are plain;
   `.symbolOnGlass(_:)` is for those that have one only at times. Parts that
   are on glass in one place and on a panel in another take `onGlass`.
 - The panels of content (the conversation, the changes) are `.panel()`: the window color at 0.75, or 0.667 in an inactive
@@ -36,12 +36,14 @@ The parts, the values and the rules for glass are in
 
 | Color | Use |
 |---|---|
-| Green, orange, yellow, blue, purple | a bot's symbol |
-| Accent | besides switches and focus: the dot of a session that waits for the user, the mark of a question and of a choice taken |
-| Yellow | the dot of a session that works |
+| `StatusColor` | the dot and the word of a session's state and of a schedule's run, by what it means: red failed, green done, blue waits for the user, yellow works. What only is told is in the secondary color |
+| Accent | besides switches and focus: the dots of the rail, the mark of a question and of a choice taken |
 | Yellow, orange fill | a text that is looked for in the conversation, and the one the user is at (black text, and a frame around its row) |
 | Warning | the shield of an approval card |
-| Danger, success | a session that failed, a session that is done |
+| Danger, success | the state of an errand, of a command and of a pull request |
+
+Bots have no color: they are told apart by symbol and name, everywhere in the secondary color. Many small marks in strong
+colors beside each other look like no one thing.
 
 ## 5. SF Symbols
 

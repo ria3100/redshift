@@ -26,7 +26,6 @@ struct BotDraft: Identifiable {
     var name = ""
     var instructions = ""
     var symbol = symbols[0]
-    var tint = BotTint.blue
 
     init() {}
 
@@ -36,7 +35,6 @@ struct BotDraft: Identifiable {
         name = sheet.bot.name
         instructions = sheet.body
         symbol = sheet.bot.symbol
-        tint = sheet.bot.tint
     }
 }
 
@@ -66,10 +64,6 @@ struct BotEditor: View {
                     }
                 }
             }
-            Picker(L10n.botsEditorColor, selection: $draft.tint) {
-                ForEach(BotTint.all, id: \.self) { Text($0.name).tag($0) }
-            }
-            .pickerStyle(.segmented)
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .textRole(.body)
@@ -130,7 +124,7 @@ struct BotEditor: View {
         problem = nil
         send(.saveBot(
             draft: draft.id.uuidString, project: draft.project, bot: draft.bot?.folder, mark: draft.bot?.mark,
-            name: draft.name, body: draft.instructions, symbol: draft.symbol, tint: draft.tint
+            name: draft.name, body: draft.instructions, symbol: draft.symbol
         ))
     }
 }
@@ -153,7 +147,7 @@ struct BotAgreement: View {
         VStack(alignment: .leading, spacing: Spacing.large) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
                 Image(systemName: sheet.bot.symbol)
-                    .foregroundStyle(sheet.bot.tint.color)
+                    .foregroundStyle(ColorRole.secondaryText)
                     .accessibilityHidden(true)
                 Text(isAgain ? L10n.botsAgreeAgainTitle(name: sheet.bot.name) : L10n.botsAgreeTitle(name: sheet.bot.name))
                     .fixedSize(horizontal: false, vertical: true)

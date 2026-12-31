@@ -227,7 +227,6 @@ contract! {
         id: String,
         name: String,
         symbol: String,
-        tint: BotTint,
     }
 
     /// A bot that the user can point at in a message.
@@ -302,6 +301,8 @@ contract! {
         /// Empty until the first message.
         title: String,
         status: SessionStatus,
+        /// `None` if the row says nothing of the state.
+        meaning: Option<StateMeaning>,
         can_archive: bool,
         can_snooze: bool,
         /// What the agent asks to do, while it waits.
@@ -744,6 +745,7 @@ contract! {
         /// `None` if there is none any more.
         session: Option<String>,
         result: RunResult,
+        meaning: StateMeaning,
         /// How often in a row it was skipped for the same reason.
         times: u32,
     }
@@ -1272,9 +1274,18 @@ contract! {
 
     enum SidebarPlace { Sessions, Schedules }
 
-    enum BotTint { Green, Orange, Yellow, Blue, Purple }
-
     enum SessionStatus { NeedsApproval, Working, Stopping, Halfway, Failed, CutOff, Stuck, AwaitsPush, Rewound, Done, Returned, PullEnded, Snoozed, Booked, AsksToResume, Idle }
+
+    /// What a state is for the user, whatever it is the state of.
+    enum StateMeaning {
+        Failed,
+        Done,
+        /// The user has to answer or to do something.
+        Waits,
+        Working,
+        /// It is only told.
+        Other,
+    }
 
     enum OperationMarkState { Runs, Failed, Removing }
 
@@ -1597,7 +1608,7 @@ contract! {
         /// A bot is one of the user's own without `project`.
         EditBot { project: Option<String>, bot: String },
         /// Makes a bot without `bot`. With it, `mark` is that of the content that was changed.
-        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: String, tint: BotTint },
+        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: String },
         DeleteBot { project: Option<String>, bot: String },
         RevealBot { project: Option<String>, bot: String },
         ShowMemory { project: Option<String>, bot: String },

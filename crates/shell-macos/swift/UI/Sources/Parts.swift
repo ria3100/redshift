@@ -65,31 +65,6 @@ struct CopyButton: View {
     }
 }
 
-extension BotTint {
-    /// A bot is told from the others at a glance by its color, besides its symbol and name.
-    var color: Color {
-        switch self {
-        case .green: Color(nsColor: .systemGreen)
-        case .orange: Color(nsColor: .systemOrange)
-        case .yellow: Color(nsColor: .systemYellow)
-        case .blue: Color(nsColor: .systemBlue)
-        case .purple: Color(nsColor: .systemPurple)
-        }
-    }
-
-    var name: String {
-        switch self {
-        case .green: L10n.botsColorGreen
-        case .orange: L10n.botsColorOrange
-        case .yellow: L10n.botsColorYellow
-        case .blue: L10n.botsColorBlue
-        case .purple: L10n.botsColorPurple
-        }
-    }
-
-    static let all: [BotTint] = [.green, .orange, .yellow, .blue, .purple]
-}
-
 extension View {
     /// `materialInk` for what is on the window's glass, in the color of text, only at times.
     @ViewBuilder
@@ -136,8 +111,8 @@ struct AgentChip: View {
         let secondary = onGlass ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.secondaryText)
         HStack(spacing: Spacing.small) {
             Image(systemName: bot?.symbol ?? "sparkle")
-                .foregroundStyle(bot.map { AnyShapeStyle($0.tint.color) } ?? secondary)
-                .materialInk(if: onGlass && bot == nil)
+                .foregroundStyle(secondary)
+                .materialInk(if: onGlass)
                 .accessibilityHidden(true)
             Text(bot?.name ?? agent)
                 .foregroundStyle(secondary)

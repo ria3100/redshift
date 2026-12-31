@@ -15,8 +15,22 @@ private struct MaterialInk: ViewModifier {
     }
 }
 
+private struct StatusInk: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.blendMode(scheme == .dark ? .normal : .plusDarker)
+    }
+}
+
 public extension View {
     func materialInk() -> some View {
         modifier(MaterialInk())
+    }
+
+    /// For a word in a color of `StatusColor` on the glass. In light it darkens with what is behind
+    /// the window. In dark it stays plain: blending would turn the pale color white.
+    func statusInk() -> some View {
+        modifier(StatusInk())
     }
 }

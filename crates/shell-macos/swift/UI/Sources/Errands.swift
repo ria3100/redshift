@@ -14,8 +14,6 @@ let workerSymbol = "person.crop.circle"
 extension ErrandItem {
     fileprivate var symbol: String { bot?.symbol ?? workerSymbol }
 
-    fileprivate var tint: Color { bot?.tint.color ?? ColorRole.secondaryText }
-
     /// A bot is stopped with the agent that waits for it.
     var canStop: Bool { isWorker && state == .running }
 
@@ -76,7 +74,6 @@ struct ErrandRow: View {
                 Button { press(.main) } label: {
                     HStack(spacing: Spacing.standard) {
                         Image(systemName: errand.symbol)
-                            .foregroundStyle(errand.tint)
                             .frame(width: Sizing.icon)
                             .accessibilityHidden(true)
                         ErrandText(errand: errand) { errand.line(at: $0) }.lineLimit(1)
@@ -178,7 +175,8 @@ struct ErrandsScreen: View {
     private func title(_ errand: ErrandItem) -> some View {
         HStack(spacing: Spacing.standard) {
             Image(systemName: errand.symbol)
-                .symbolOnGlass(errand.bot?.tint.color)
+                .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                .materialInk()
                 .accessibilityHidden(true)
             Text(verbatim: errand.name).textRole(.body, weight: .semibold).materialInk().lineLimit(1).help(errand.name)
         }

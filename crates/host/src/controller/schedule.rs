@@ -1246,25 +1246,27 @@ impl State {
             .is_some_and(|id| activity_of(&self.lives, id) == Activity::NeedsApproval);
         let entry = session.as_ref().and_then(|id| self.workspace.session(id));
         let is_booked = entry.is_some_and(is_booked);
+        let result = match run.state {
+            RunState::Running if waits => RunResult::Waits,
+            RunState::Running if is_booked => RunResult::Booked,
+            RunState::Running => RunResult::Running,
+            RunState::Done => RunResult::Done,
+            RunState::Failed => RunResult::Failed,
+            RunState::Stopped => RunResult::Stopped,
+            RunState::Interrupted => RunResult::Interrupted,
+            RunState::Limited => RunResult::Limited,
+            RunState::Skipped { why } => match why {
+                Why::Running => RunResult::Skipped,
+                Why::Waiting => RunResult::SkippedWaiting,
+                Why::InUse => RunResult::SkippedInUse,
+            },
+        };
         ScheduleRun {
             at: seconds(run.at),
             by_hand: run.cause == Cause::Hand,
             session,
-            result: match run.state {
-                RunState::Running if waits => RunResult::Waits,
-                RunState::Running if is_booked => RunResult::Booked,
-                RunState::Running => RunResult::Running,
-                RunState::Done => RunResult::Done,
-                RunState::Failed => RunResult::Failed,
-                RunState::Stopped => RunResult::Stopped,
-                RunState::Interrupted => RunResult::Interrupted,
-                RunState::Limited => RunResult::Limited,
-                RunState::Skipped { why } => match why {
-                    Why::Running => RunResult::Skipped,
-                    Why::Waiting => RunResult::SkippedWaiting,
-                    Why::InUse => RunResult::SkippedInUse,
-                },
-            },
+            meaning: snapshot::run_meaning(&result),
+            result,
             times: run.times,
         }
     }

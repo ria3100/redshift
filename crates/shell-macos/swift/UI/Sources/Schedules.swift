@@ -87,7 +87,8 @@ private struct ScheduleRow: View {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.standard) {
                         Image(systemName: item.bot.symbol)
-                            .foregroundStyle(item.bot.tint.color)
+                            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+                            .materialInk()
                             .frame(width: Sizing.icon)
                             .accessibilityHidden(true)
                         Text(verbatim: item.bot.name)
@@ -106,11 +107,12 @@ private struct ScheduleRow: View {
                             Text(verbatim: project)
                         }
                         .lineLimit(1)
-                        state
+                        outlook
                     }
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .materialInk()
+                    if item.isBusy, let run = item.runs.first { RunNote(run: run) }
                     if let problem = item.problem { Problem(problem, onGlass: true) }
                 }
                 .padding(.horizontal, rowLeading)
@@ -161,12 +163,10 @@ private struct ScheduleRow: View {
         Binding { item.on } set: { send(.setScheduleOn(schedule: item.id, on: $0)) }
     }
 
-    /// What goes on, else what comes next; a problem says more than either.
+    /// What comes next, unless something goes on; a problem says more.
     @ViewBuilder
-    private var state: some View {
-        if item.isBusy, let run = item.runs.first {
-            Label(run.text, systemImage: run.result.symbol)
-        } else if item.on, item.problem == nil {
+    private var outlook: some View {
+        if !item.isBusy, item.on, item.problem == nil {
             if let reset = item.limitResetsAt {
                 Label(
                     L10n.limitReached(time: shortTime(reset, in: .middleOfSentence)),
@@ -184,7 +184,7 @@ private struct ScheduleRow: View {
     private func tooltip(_ project: String) -> String {
         var lines = [L10n.schedulesEditNamed(bot: item.bot.name, project: project)]
         if let run = item.runs.first {
-            lines.append(L10n.schedulesLast(result: run.text, time: shortTime(run.at, in: .middleOfSentence)))
+            lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
         }
         return lines.joined(separator: "\n")
     }
@@ -523,6 +523,19 @@ struct ScheduleEditor: View {
     }
 }
 
+/// What goes on in a row on the window's glass.
+private struct RunNote: View {
+    let run: ScheduleRun
+
+    var body: some View {
+        HStack(spacing: Spacing.small) {
+            StateDot(meaning: run.meaning, text: run.stateText, onGlass: true)
+            StateWord(meaning: run.meaning, text: run.stateText, onGlass: true)
+        }
+        .textRole(.caption, weight: .semibold)
+    }
+}
+
 private struct RunRow: View {
     let run: ScheduleRun
     let open: (String) -> Void
@@ -540,13 +553,13 @@ private struct RunRow: View {
 
     private func content(_ time: String, opens: Bool) -> some View {
         HStack(spacing: Spacing.standard) {
-            Image(systemName: run.result.symbol)
-                .foregroundStyle(run.result.color)
-                .frame(width: Sizing.icon)
-                .accessibilityHidden(true)
+            StateDot(meaning: run.meaning, text: run.stateText).frame(width: Sizing.icon)
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(run.text).textRole(.body)
-                Text(verbatim: [time, cause].compactMap { $0 }.joined(separator: " · "))
+                StateWord(meaning: run.meaning, text: run.stateText)
+                    .textRole(.body)
+                    // The line below says it too.
+                    .accessibilityHidden(run.stateText.saysMore)
+                Text(verbatim: [time, cause, run.stateText.saysMore ? run.stateText.full : nil].compactMap { $0 }.joined(separator: " · "))
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
             }
@@ -602,48 +615,6 @@ struct Problem: View {
 
 extension ScheduleBot {
     fileprivate var choice: Choices.Bot { Choices.Bot(folder: bot.id, isOfProject: isOfProject) }
-}
-
-extension ScheduleRun {
-    fileprivate var text: String {
-        switch result {
-        case .running: L10n.schedulesResultRunning
-        case .waits: L10n.schedulesResultWaits
-        case .booked: L10n.schedulesResultBooked
-        case .done: L10n.schedulesResultDone
-        case .failed: L10n.schedulesResultFailed
-        case .stopped: L10n.schedulesResultStopped
-        case .interrupted: L10n.schedulesResultInterrupted
-        case .limited: L10n.schedulesResultLimited
-        case .skipped: L10n.schedulesResultSkipped(count: Int(times))
-        case .skippedWaiting: L10n.schedulesSkippedWaiting(count: Int(times))
-        case .skippedInUse: L10n.schedulesSkippedInUse(count: Int(times))
-        }
-    }
-}
-
-extension RunResult {
-    fileprivate var symbol: String {
-        switch self {
-        case .running: "circle.dotted"
-        case .waits: "hand.raised.fill"
-        case .done: "checkmark.circle.fill"
-        case .failed: "xmark.octagon.fill"
-        case .stopped, .interrupted: "stop.circle"
-        case .booked, .limited: "gauge.with.dots.needle.100percent"
-        case .skipped, .skippedWaiting, .skippedInUse: "forward.end"
-        }
-    }
-
-    fileprivate var color: Color {
-        switch self {
-        case .waits: ColorRole.warning
-        case .done: ColorRole.success
-        case .failed: ColorRole.danger
-        case .running, .booked, .stopped, .interrupted, .limited, .skipped, .skippedWaiting, .skippedInUse:
-            ColorRole.secondaryText
-        }
-    }
 }
 
 extension ScheduleTrigger {

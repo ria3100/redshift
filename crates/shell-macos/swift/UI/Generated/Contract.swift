@@ -10,13 +10,11 @@ nonisolated public struct BotItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var symbol: String
-    public var tint: BotTint
 
-    public init(id: String, name: String, symbol: String, tint: BotTint) {
+    public init(id: String, name: String, symbol: String) {
         self.id = id
         self.name = name
         self.symbol = symbol
-        self.tint = tint
     }
 }
 
@@ -122,6 +120,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var id: String
     public var title: String
     public var status: SessionStatus
+    public var meaning: StateMeaning?
     public var canArchive: Bool
     public var canSnooze: Bool
     public var waitingFor: String?
@@ -140,10 +139,11 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var hasFolder: Bool
     public var canReveal: Bool
 
-    public init(id: String, title: String, status: SessionStatus, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
+    public init(id: String, title: String, status: SessionStatus, meaning: StateMeaning?, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
         self.id = id
         self.title = title
         self.status = status
+        self.meaning = meaning
         self.canArchive = canArchive
         self.canSnooze = canSnooze
         self.waitingFor = waitingFor
@@ -745,13 +745,15 @@ nonisolated public struct ScheduleRun: Codable, Hashable, Sendable {
     public var byHand: Bool
     public var session: String?
     public var result: RunResult
+    public var meaning: StateMeaning
     public var times: UInt32
 
-    public init(at: Double, byHand: Bool, session: String?, result: RunResult, times: UInt32) {
+    public init(at: Double, byHand: Bool, session: String?, result: RunResult, meaning: StateMeaning, times: UInt32) {
         self.at = at
         self.byHand = byHand
         self.session = session
         self.result = result
+        self.meaning = meaning
         self.times = times
     }
 }
@@ -1651,52 +1653,6 @@ nonisolated public enum SidebarPlace: Codable, Hashable, Sendable {
     }
 }
 
-nonisolated public enum BotTint: Codable, Hashable, Sendable {
-    case green
-    case orange
-    case yellow
-    case blue
-    case purple
-
-    private enum CodingKeys: String, CodingKey {
-        case type
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        switch try container.decode(String.self, forKey: .type) {
-        case "green":
-            self = .green
-        case "orange":
-            self = .orange
-        case "yellow":
-            self = .yellow
-        case "blue":
-            self = .blue
-        case "purple":
-            self = .purple
-        case let other:
-            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
-        }
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .green:
-            try container.encode("green", forKey: .type)
-        case .orange:
-            try container.encode("orange", forKey: .type)
-        case .yellow:
-            try container.encode("yellow", forKey: .type)
-        case .blue:
-            try container.encode("blue", forKey: .type)
-        case .purple:
-            try container.encode("purple", forKey: .type)
-        }
-    }
-}
-
 nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
     case needsApproval
     case working
@@ -1794,6 +1750,52 @@ nonisolated public enum SessionStatus: Codable, Hashable, Sendable {
             try container.encode("asksToResume", forKey: .type)
         case .idle:
             try container.encode("idle", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum StateMeaning: Codable, Hashable, Sendable {
+    case failed
+    case done
+    case waits
+    case working
+    case other
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "failed":
+            self = .failed
+        case "done":
+            self = .done
+        case "waits":
+            self = .waits
+        case "working":
+            self = .working
+        case "other":
+            self = .other
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .failed:
+            try container.encode("failed", forKey: .type)
+        case .done:
+            try container.encode("done", forKey: .type)
+        case .waits:
+            try container.encode("waits", forKey: .type)
+        case .working:
+            try container.encode("working", forKey: .type)
+        case .other:
+            try container.encode("other", forKey: .type)
         }
     }
 }
@@ -3831,7 +3833,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case agreeToBot(sheet: String)
     case closeBotSheet(sheet: String)
     case editBot(project: String?, bot: String)
-    case saveBot(draft: String, project: String?, bot: String?, mark: String?, name: String, body: String, symbol: String, tint: BotTint)
+    case saveBot(draft: String, project: String?, bot: String?, mark: String?, name: String, body: String, symbol: String)
     case deleteBot(project: String?, bot: String)
     case revealBot(project: String?, bot: String)
     case showMemory(project: String?, bot: String)
@@ -3948,7 +3950,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, side, start, step, symbol, text, tint, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, side, start, step, symbol, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3997,7 +3999,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "editBot":
             self = .editBot(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "saveBot":
-            self = .saveBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), body: try container.decode(String.self, forKey: .body), symbol: try container.decode(String.self, forKey: .symbol), tint: try container.decode(BotTint.self, forKey: .tint))
+            self = .saveBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), body: try container.decode(String.self, forKey: .body), symbol: try container.decode(String.self, forKey: .symbol))
         case "deleteBot":
             self = .deleteBot(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "revealBot":
@@ -4307,7 +4309,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("editBot", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)
             try container.encode(bot, forKey: .bot)
-        case let .saveBot(draft, project, bot, mark, name, body, symbol, tint):
+        case let .saveBot(draft, project, bot, mark, name, body, symbol):
             try container.encode("saveBot", forKey: .type)
             try container.encode(draft, forKey: .draft)
             try container.encodeIfPresent(project, forKey: .project)
@@ -4316,7 +4318,6 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(name, forKey: .name)
             try container.encode(body, forKey: .body)
             try container.encode(symbol, forKey: .symbol)
-            try container.encode(tint, forKey: .tint)
         case let .deleteBot(project, bot):
             try container.encode("deleteBot", forKey: .type)
             try container.encodeIfPresent(project, forKey: .project)

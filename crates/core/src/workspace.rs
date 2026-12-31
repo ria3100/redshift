@@ -63,14 +63,12 @@ pub struct KnownBot {
 pub struct Look {
     /// An SF Symbol.
     pub symbol: String,
-    pub tint: Tint,
 }
 
 impl Default for Look {
     fn default() -> Self {
         Self {
             symbol: "sparkles".to_owned(),
-            tint: Tint::Blue,
         }
     }
 }
@@ -138,16 +136,6 @@ impl Mode {
     pub const ALL: [Self; 4] = [Self::Ask, Self::AcceptEdits, Self::Auto, Self::Full];
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Tint {
-    Green,
-    Orange,
-    Yellow,
-    Blue,
-    Purple,
-}
-
 /// A bot of the user's own, which every project has. The rest of it is in its folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwnBot {
@@ -164,7 +152,6 @@ pub struct Bot {
     pub instructions: String,
     /// An SF Symbol.
     pub symbol: String,
-    pub tint: Tint,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<Skill>,
 }
@@ -1166,7 +1153,6 @@ mod tests {
             name: "Reviewer".into(),
             instructions: instructions.into(),
             symbol: "hammer".into(),
-            tint: Tint::Purple,
             skills: Vec::new(),
         }
     }

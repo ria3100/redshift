@@ -11,7 +11,7 @@ use redshift_core::schedule::BotRef;
 use redshift_core::workspace::Look;
 use redshift_os::on_main;
 
-use super::bots::{look_of, own_look, tint_of};
+use super::bots::{look_of, own_look};
 use super::screen::ScreenId;
 use super::{State, When, refresh_soon, with};
 use crate::bots::{self, Head, Home, Problem, Read};
@@ -56,10 +56,7 @@ pub(super) fn mention(BotMention { at, bot }: BotMention) -> Mention {
 
 fn helper(PointedBot { bot, of_project }: PointedBot) -> Helper {
     Helper {
-        look: Look {
-            symbol: bot.symbol,
-            tint: tint_of(&bot.tint),
-        },
+        look: Look { symbol: bot.symbol },
         name: bot.name,
         bot: if of_project {
             BotRef::Project(bot.id)
