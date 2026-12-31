@@ -216,6 +216,7 @@ mod ffi {
             len: usize,
         ) -> bool;
         pub(super) fn redshift_ui_show_waiting(host: *mut c_void);
+        pub(super) fn redshift_ui_find(host: *mut c_void, step: u8);
         pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
     }
 }
@@ -293,6 +294,22 @@ pub(crate) fn show_guard(chat: &NSView, state: &GuardState) -> bool {
 pub(crate) fn show_waiting(chat: Retained<NSView>) {
     // SAFETY: `chat` is the host view that Swift made, and is kept until then.
     defer_to_swift(move || unsafe { ffi::redshift_ui_show_waiting(pointer(&chat)) });
+}
+
+/// What the user does about a text that they look for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Finding {
+    /// Opens the field, or selects what is in it.
+    Begin,
+    Next,
+    Previous,
+}
+
+/// Looks for a text in the conversation that `chat` shows.
+pub(crate) fn find(chat: Retained<NSView>, step: Finding) {
+    // SAFETY: `chat` is the host view that Swift made, and is kept until then.
+    defer_to_swift(move || unsafe { ffi::redshift_ui_find(pointer(&chat), step as u8) });
 }
 
 /// There is something new in the shell that `view` shows, a view that `redshift_shell_open` was given

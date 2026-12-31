@@ -42,6 +42,7 @@ impl State {
         Selected {
             session: id.to_owned(),
             project: session.project.clone(),
+            can_find: live.is_some_and(|live| !live.exchange.timeline.is_empty()),
             is_working: activity != Activity::Idle,
             is_stopping: live.is_some_and(super::Live::is_stopping),
             can_force_stop: live.is_some_and(super::Live::can_force_stop),

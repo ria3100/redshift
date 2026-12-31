@@ -165,6 +165,13 @@ pub(crate) fn build(
             item(&tr!("menu-copy"), sel!(copy:), "c"),
             item(&tr!("menu-paste"), sel!(pasteAsPlainText:), "v"),
             item(&tr!("menu-select-all"), sel!(selectAll:), "a"),
+            line(),
+            item(&tr!("menu-find"), sel!(findInChat:), "f"),
+            item(&tr!("menu-find-next"), sel!(findNextInChat:), "g"),
+            with(
+                item(&tr!("menu-find-previous"), sel!(findPreviousInChat:), "g"),
+                COMMAND_SHIFT,
+            ),
         ],
     );
     let session = session_menu(mtm);

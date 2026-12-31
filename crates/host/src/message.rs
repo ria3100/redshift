@@ -496,6 +496,8 @@ pub struct Work {
     pub has_others: bool,
     /// Sessions that go on by themselves once a usage limit is reset.
     pub booked: usize,
+    /// Some changes cannot be saved now, and would be lost.
+    pub is_unsaved: bool,
 }
 
 impl Work {
@@ -503,6 +505,12 @@ impl Work {
     #[must_use]
     pub fn goes_on(&self) -> bool {
         self.agents > 0 || !self.runs.is_empty() || self.has_others
+    }
+
+    /// Whether the user is to agree before it is cut off.
+    #[must_use]
+    pub fn needs_consent(&self) -> bool {
+        self.goes_on() || self.is_unsaved
     }
 }
 
@@ -678,6 +686,8 @@ pub struct Menus {
 pub struct Selected {
     pub session: String,
     pub project: String,
+    /// Something was said that a text can be looked for in.
+    pub can_find: bool,
     pub is_working: bool,
     /// The user stopped it, and it has not ended.
     pub is_stopping: bool,
@@ -745,7 +755,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "0d3fbd534d624cdfd2657c2dd3fffe28a2cc0a99aa2cb2aa87d84473db974412",
+        "06aa1dfc49b155c2db0a45cef8f17ff48213da98708990e0066dcdba40a6f6fe",
     );
 
     /// The declarations in this file, without comments and layout.

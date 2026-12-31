@@ -43,9 +43,11 @@ final class ChatModel {
     @ObservationIgnored private var answering: String?
     fileprivate let rust: RustBridge
     fileprivate let editor = MessageEditor(isChat: true)
+    let finder: Finder
 
     init(_ snapshot: ChatSnapshot, rust: RustBridge) {
         self.rust = rust
+        finder = Finder { rust.send($0) }
         list = RowList(snapshot.rows, earlier: Int(snapshot.earlier))
         self.snapshot = snapshot.withoutRows
     }
@@ -54,8 +56,10 @@ final class ChatModel {
         if new.session?.id == snapshot.session?.id {
             list.apply(new.rows, keep: Int(new.keep), grows: new.grows, keepEnd: Int(new.keepEnd), earlier: Int(new.earlier))
         } else {
+            finder.end()
             list = RowList(new.rows, earlier: Int(new.earlier))
         }
+        finder.apply(new.find)
         let new = new.withoutRows
         // While text streams, only rows change.
         guard new != snapshot else { return }
@@ -125,6 +129,13 @@ final class ChatModel {
         list.show(snapshot.approvals.count + snapshot.inquiries.count > 1 ? first : nil)
     }
 
+    /// What the menu or a button does about the text that the user looks for, as in `redshift_ui_find`.
+    func find(_ step: UInt8) {
+        guard let session = snapshot.session, !list.rows.isEmpty else { return }
+        guard step > 0, finder.isOpen else { return finder.open(in: list, of: session.id) }
+        finder.go(forward: step == 1)
+    }
+
     /// What the user starts over from, if that has a text.
     private var redo: RedoItem? { snapshot.redo.flatMap { $0.undoes ? nil : $0 } }
 
@@ -162,6 +173,7 @@ extension ChatSnapshot {
         rest.grows = nil
         rest.keepEnd = 0
         rest.earlier = 0
+        rest.find = nil
         return rest
     }
 }
@@ -255,6 +267,11 @@ struct ChatScreen: View {
                     VStack(spacing: 0) {
                         Conversation(model: model, session: session, rust: rust)
                             .id(session.id)
+                            .overlay(alignment: .topTrailing) {
+                                if model.finder.isOpen { FindBar(finder: model.finder).transition(.opacity) }
+                            }
+                            .animation(.fade, value: model.finder.isOpen)
+                            .onChange(of: Connection.shared.isOpen) { _, isOpen in if isOpen { model.finder.look() } }
                             .needsHost()
                         // Takes what it needs first, and is lower where that is more than there is.
                         Composer(model: model, session: session, rust: rust)
@@ -447,9 +464,12 @@ private final class Following {
     @ObservationIgnored var goal: CGFloat?
     @ObservationIgnored private(set) var stay: () -> Void = {}
     @ObservationIgnored private(set) var revealed: (Bool) -> Void = { _ in }
+    @ObservationIgnored var showFound: (FindMark) -> Void = { _ in }
+    @ObservationIgnored private(set) var found: (FindMark) -> Void = { _ in }
 
     init() {
         stay = { [weak self] in self?.follows = false }
+        found = { [weak self] mark in self?.showFound(mark) }
         revealed = { [weak self] atEnd in if !atEnd { self?.follows = false } }
     }
 }
@@ -483,6 +503,8 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
     let session: String
     let errand: String?
     let rust: RustBridge
+    /// How much of the top is covered. It can be scrolled free.
+    var covered: CGFloat = 0
     @ViewBuilder let content: (RowActions) -> Content
     @State private var position = ScrollPosition()
     @State private var state = Following()
@@ -499,7 +521,9 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     .overlay(alignment: .bottom) { Color.clear.frame(height: 1).id(end).accessibilityHidden(true) }
                     .coordinateSpace(.named(conversationSpace))
             }
+                .contentMargins(.top, covered, for: .scrollContent)
                 .environment(\.onReveal, state.revealed)
+                .environment(\.onFound, state.found)
                 .modifier(ListKeys(
                     label: L10n.chatList, hint: L10n.chatListHint, value: list.spot.map(list.spoken) ?? "",
                     focused: $focused, position: $position, act: { act($0, toEnd: toEnd) }
@@ -507,7 +531,7 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .onScrollPhaseChange { _, phase in
                     state.userScrolls = phase == .interacting || phase == .decelerating || phase == .tracking
-                    if state.userScrolls { state.goal = nil; list.wish = nil } else { DispatchQueue.main.async(execute: check) }
+                    if state.userScrolls { state.goal = nil; list.wish = nil; list.found() } else { DispatchQueue.main.async(execute: check) }
                 }
                 .onScrollGeometryChange(for: Place.self, of: Place.init) { before, now in
                     if let goal = state.goal {
@@ -551,6 +575,18 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                             reader.scrollTo(card, anchor: .bottom)
                         }
                     }
+                    state.showFound = { mark in
+                        DispatchQueue.main.async {
+                            guard list.sought == mark else { return }
+                            list.found()
+                            state.goal = nil
+                            reader.scrollTo(mark, anchor: .center)
+                        }
+                    }
+                    list.seek = { mark in
+                        state.follows = false
+                        if let top = list.place(RowSpot(row: mark.row, part: .main)) { go(toRow: top) } else { state.showFound(mark) }
+                    }
                     list.ask = { rust.send(.showEarlier(session: session, row: $0, toStart: $1)) }
                     list.moved = {
                         if state.follows { toEnd() } else if let goal = state.goal { position.scrollTo(y: goal) }
@@ -569,15 +605,11 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                 .onChange(of: list.spot) { _, spot in
                     guard focused, let spot else { return }
                     if !list.shows(spot) { state.follows = false }
-                    if let top = list.place(spot) {
-                        let goal = max(list.origin + top - (state.place?.box ?? 0) / 2, 0)
-                        state.goal = goal
-                        position.scrollTo(y: goal)
-                    }
+                    if let top = list.place(spot) { go(toRow: top) }
                     AccessibilityNotification.Announcement(list.spoken(spot)).post()
                 }
                 .overlay(alignment: .top) {
-                    if list.earlier > 0, list.wish != nil || state.isAtStart { EarlierRow() }
+                    if list.earlier > 0, list.wish != nil || list.lacksSought || state.isAtStart { EarlierRow().padding(.top, covered) }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if !state.follows, !state.isAtEnd {
@@ -591,6 +623,13 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     }
                 }
         }
+    }
+
+    /// Has the row that is placed at `top` in the middle.
+    private func go(toRow top: CGFloat) {
+        let goal = max(list.origin + top - (state.place?.box ?? 0) / 2, 0)
+        state.goal = goal
+        position.scrollTo(y: goal)
     }
 
     /// Places the rows that what shows needs, and asks for those that are not here yet.
@@ -705,7 +744,7 @@ private struct Conversation: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GrowingScroll(restart: model.list.turns, list: model.list, session: session.id, errand: nil, rust: rust) { actions in
+            GrowingScroll(restart: model.list.turns, list: model.list, session: session.id, errand: nil, rust: rust, covered: model.finder.isOpen ? findBarRoom : 0) { actions in
                 VStack(alignment: .leading, spacing: Spacing.large) {
                     if !model.list.rows.isEmpty { RowsView(list: model.list, actions: actions).equatable() }
                     ForEach(snapshot.approvals, id: \.key) { approval in
@@ -756,11 +795,12 @@ struct RowView: View, Equatable {
                 VStack(alignment: .leading, spacing: Spacing.standard) {
                     if !files.isEmpty { AttachmentList(files: files) }
                     if !text.isEmpty {
-                        Text(marked(text, mentions))
+                        Text(marked(text, mentions).marking(model.find))
                             .textRole(.listRow)
                             .lineSpacing(Spacing.small)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
+                            .findAnchor(model.find, in: text)
                     }
                 }
                 .padding(.horizontal, Spacing.medium)
@@ -768,6 +808,7 @@ struct RowView: View, Equatable {
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
                 .focusRing(!canRedo && model.current != nil, in: RoundedRectangle.rounded(Radius.floating))
                 .listStop(model.stop(.main))
+                .findFrame(model.find, count: model.find.map { findRanges(of: $0.text, in: text).count } ?? 0)
             }
             .padding(.leading, canRedo ? userInset - Sizing.iconButton - Spacing.small : userInset)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -783,7 +824,7 @@ struct RowView: View, Equatable {
         case .unreadable:
             note(L10n.chatUnreadable, symbol: "questionmark.circle")
         case let .assistant(_, text, _):
-            Markdown(source: text, row: model).equatable()
+            Markdown(source: text, row: model, find: model.find).equatable()
         case let .work(_, summary, isOpen, entries):
             WorkRow(summary: summary, entries: entries, isOpen: isOpen, model: model, press: press)
         case let .errand(_, errand):

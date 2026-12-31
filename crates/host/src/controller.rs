@@ -19,6 +19,7 @@ pub(crate) mod delegation;
 mod departure;
 mod draft;
 pub(crate) mod errand;
+mod find;
 pub(crate) mod github;
 pub(crate) mod limit;
 mod looking;
@@ -832,6 +833,7 @@ impl State {
                     screen.asks_earlier = Some(Earlier { row, to_start });
                 }
             }
+            Action::Find { .. } | Action::FindBeside { .. } => self.perform_find(at, action),
             action @ Action::ShowGiven { .. } => self.perform_errand(at, action),
             Action::ShowResult {
                 session,
@@ -912,6 +914,8 @@ impl State {
             Action::ForceStop { session } => self.force_stop(&session),
             action @ (Action::OpenWork { .. }
             | Action::ShowEarlier { .. }
+            | Action::Find { .. }
+            | Action::FindBeside { .. }
             | Action::ShowResult { .. }
             | Action::ShowGiven { .. }
             | Action::CopyAnswer { .. }

@@ -13,7 +13,7 @@ use redshift_host::contract::{Action, GuardState, SidePanel, Writing};
 use redshift_host::message::{Part, Shown};
 
 use crate::link::Silence;
-use crate::swift_ui::SwiftView;
+use crate::swift_ui::{Finding, SwiftView};
 
 /// The parts of the window.
 const WINDOW: [Part; 5] = [
@@ -88,6 +88,13 @@ pub(crate) fn show_guard(state: &GuardState) -> bool {
 pub(crate) fn show_waiting() {
     if let Some(chat) = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone())) {
         crate::swift_ui::show_waiting(chat);
+    }
+}
+
+/// Looks for a text in the conversation of the chat.
+pub(crate) fn find(step: Finding) {
+    if let Some(chat) = VIEWS.with_borrow(|views| Some(views.get(&Part::Chat)?.view.clone())) {
+        crate::swift_ui::find(chat, step);
     }
 }
 

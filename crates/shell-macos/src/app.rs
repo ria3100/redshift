@@ -34,6 +34,7 @@ use redshift_os::after;
 
 use crate::cocoa::{choose, confirm, fill, keep_tab_order, keep_when_closed, menu_item};
 use crate::quitting::{Answer, Done, Greeting, Quitting, Reply, Use, lines};
+use crate::swift_ui::Finding;
 use crate::views::Views;
 use crate::window_glass::WindowGlass;
 use crate::{drafts, front, guard, link, views};
@@ -296,6 +297,24 @@ define_class!(
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
             show_window();
             perform(Action::NextWaiting);
+        }
+
+        #[unsafe(method(findInChat:))]
+        fn find_in_chat(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            views::find(Finding::Begin);
+        }
+
+        #[unsafe(method(findNextInChat:))]
+        fn find_next_in_chat(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            views::find(Finding::Next);
+        }
+
+        #[unsafe(method(findPreviousInChat:))]
+        fn find_previous_in_chat(&self, _sender: Option<&AnyObject>) {
+            show_window();
+            views::find(Finding::Previous);
         }
 
         #[unsafe(method(allowApproval:))]
@@ -604,6 +623,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     if action == Some(sel!(stopSession:)) {
         item.setTitle(&NSString::from_str(&stop_title(selected)));
         selected.is_working && (!selected.is_stopping || selected.can_force_stop)
+    } else if action.is_some_and(finds) {
+        selected.can_find
     } else if action == Some(sel!(resumeQueue:)) {
         selected.has_queue_on_hold
     } else if action == Some(sel!(resumeAfterLimit:)) {
@@ -714,6 +735,12 @@ fn step_of(action: Sel) -> Option<Step> {
 fn check(item: &NSMenuItem, on: bool) -> bool {
     item.setState(state_of(on));
     true
+}
+
+fn finds(action: Sel) -> bool {
+    action == sel!(findInChat:)
+        || action == sel!(findNextInChat:)
+        || action == sel!(findPreviousInChat:)
 }
 
 /// Whether an item about what waits for the user can be used. Keeps the approval that it answers.

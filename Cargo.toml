@@ -24,6 +24,7 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
 similar = "2.7"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 redshift-os = { path = "crates/os" }
 redshift-core = { path = "crates/core" }

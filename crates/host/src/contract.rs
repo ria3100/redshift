@@ -972,6 +972,23 @@ contract! {
         uses_own: bool,
     }
 
+    /// A text that the user looks for in a conversation.
+    struct FindItem {
+        text: String,
+        total: u32,
+        /// Where the user is among them. `None` if there are none.
+        at: Option<FindPlace>,
+    }
+
+    struct FindPlace {
+        /// Counts all, from 1.
+        number: u32,
+        row: u32,
+        /// Counts those in the row, from 0: they are not across paragraphs, cells of a table or blocks of
+        /// code.
+        nth: u32,
+    }
+
     /// The chat of the selected session. The first `keep` rows are those the screen already has for
     /// this session; `rows` follow them.
     struct ChatSnapshot {
@@ -987,6 +1004,8 @@ contract! {
         keep_end: u32,
         /// How many rows come before all of these. They are sent once the screen asks.
         earlier: u32,
+        /// While the user looks for something. Its row may not be here yet, but it follows then.
+        find: Option<FindItem>,
         approvals: Vec<ApprovalItem>,
         inquiries: Vec<InquiryItem>,
         /// Seconds since 1970, while the agent works.
@@ -1622,6 +1641,11 @@ contract! {
         /// Asks for rows before the first one that the screen has, `row`: as many as show for a while, or
         /// as many as go at once if the user wants the very first.
         ShowEarlier { session: String, row: u32, to_start: bool },
+        /// Looks for a text in what the user and the agent said, upwards from the row `near`, the last one
+        /// that shows. The same text stays where it is; without any, the search ends.
+        Find { session: String, text: String, near: u32 },
+        /// Goes to the next place with the text, or the one before.
+        FindBeside { session: String, forward: bool },
         /// Shows all or only the ends of what came of a tool call.
         ShowResult { session: String, errand: Option<String>, tool: String, full: bool },
         /// Copies what the agent said at the end of the turn that ended at `row`.

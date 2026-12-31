@@ -1,0 +1,102 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What an agent writes, as blocks. Foundation parses the Markdown; this puts the pieces it marks
+// into blocks.
+
+import Foundation
+
+struct MarkdownBlock: Equatable {
+    enum Kind: Equatable {
+        case paragraph
+        case heading(Int)
+        case code
+        case item(marker: String, depth: Int, first: Bool)
+        case quote
+        case rule
+        /// Rows of cells, the first of them the header.
+        case table([[AttributedString]])
+    }
+
+    var kind: Kind
+    var text = AttributedString()
+
+    /// What a code block says.
+    var code: String? { kind == .code ? String(text.characters).trimmingCharacters(in: .newlines) : nil }
+
+    /// Each that is drawn on its own.
+    var texts: [String] {
+        if let code { return [code] }
+        if case let .table(rows) = kind { return rows.flatMap { $0.map { String($0.characters) } } }
+        return [String(text.characters)]
+    }
+}
+
+func markdownBlocks(_ source: String) -> [MarkdownBlock] {
+    let options = AttributedString.MarkdownParsingOptions(
+        interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible
+    )
+    guard let parsed = try? AttributedString(markdown: source, options: options) else {
+        return [MarkdownBlock(kind: .paragraph, text: AttributedString(source))]
+    }
+    var blocks: [MarkdownBlock] = []
+    var lastBlock: Int?
+    var lastItem: Int?
+    for run in parsed.runs {
+        var piece = AttributedString(parsed[run.range])
+        piece.presentationIntent = nil
+        guard let parts = run.presentationIntent?.components, let leaf = parts.first else {
+            blocks.append(MarkdownBlock(kind: .paragraph, text: piece))
+            lastBlock = nil
+            continue
+        }
+        if let table = parts.first(where: { if case .table = $0.kind { true } else { false } }) {
+            let isNew = table.identity != lastBlock
+            if isNew { blocks.append(MarkdownBlock(kind: .table([]))) }
+            lastBlock = table.identity
+            guard case .table(var rows)? = blocks.last?.kind else { continue }
+            var row = 0
+            var column = 0
+            for part in parts {
+                switch part.kind {
+                case let .tableRow(rowIndex): row = rowIndex
+                case .tableHeaderRow: row = 0
+                case let .tableCell(columnIndex): column = columnIndex
+                default: break
+                }
+            }
+            while rows.count <= row { rows.append([]) }
+            while rows[row].count <= column { rows[row].append(AttributedString()) }
+            rows[row][column].append(piece)
+            blocks[blocks.count - 1].kind = .table(rows)
+            continue
+        }
+        if leaf.identity == lastBlock, !blocks.isEmpty {
+            blocks[blocks.count - 1].text.append(piece)
+            continue
+        }
+        lastBlock = leaf.identity
+        let kind: MarkdownBlock.Kind
+        if case .codeBlock = leaf.kind {
+            kind = .code
+        } else if case let .header(level) = leaf.kind {
+            kind = .heading(level)
+        } else if case .thematicBreak = leaf.kind {
+            kind = .rule
+        } else if let index = parts.firstIndex(where: { if case .listItem = $0.kind { true } else { false } }),
+                  case let .listItem(ordinal) = parts[index].kind {
+            let depth = parts.filter { if case .listItem = $0.kind { true } else { false } }.count
+            var ordered = false
+            if index + 1 < parts.count, case .orderedList = parts[index + 1].kind { ordered = true }
+            kind = .item(marker: ordered ? "\(ordinal)." : "•", depth: depth, first: parts[index].identity != lastItem)
+            lastItem = parts[index].identity
+        } else if parts.contains(where: { if case .blockQuote = $0.kind { true } else { false } }) {
+            kind = .quote
+        } else {
+            kind = .paragraph
+        }
+        blocks.append(MarkdownBlock(kind: kind, text: kind == .rule ? AttributedString() : piece))
+    }
+    return blocks
+}

@@ -39,6 +39,7 @@ The parts, the values and the rules for glass are in
 | Green, orange, yellow, blue, purple | a bot's symbol |
 | Accent | besides switches and focus: the dot of a session that waits for the user, the mark of a question and of a choice taken |
 | Yellow | the dot of a session that works |
+| Yellow, orange fill | a text that is looked for in the conversation, and the one the user is at (black text, and a frame around its row) |
 | Warning | the shield of an approval card |
 | Danger, success | a session that failed, a session that is done |
 

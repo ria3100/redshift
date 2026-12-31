@@ -1126,6 +1126,30 @@ nonisolated public struct WrittenAnswer: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct FindItem: Codable, Hashable, Sendable {
+    public var text: String
+    public var total: UInt32
+    public var at: FindPlace?
+
+    public init(text: String, total: UInt32, at: FindPlace?) {
+        self.text = text
+        self.total = total
+        self.at = at
+    }
+}
+
+nonisolated public struct FindPlace: Codable, Hashable, Sendable {
+    public var number: UInt32
+    public var row: UInt32
+    public var nth: UInt32
+
+    public init(number: UInt32, row: UInt32, nth: UInt32) {
+        self.number = number
+        self.row = row
+        self.nth = nth
+    }
+}
+
 nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var hasProjects: Bool
     public var agents: [ProgramItem]
@@ -1135,6 +1159,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var rows: [ChatRow]
     public var keepEnd: UInt32
     public var earlier: UInt32
+    public var find: FindItem?
     public var approvals: [ApprovalItem]
     public var inquiries: [InquiryItem]
     public var workingSince: Double?
@@ -1156,7 +1181,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var hearsWhileAsking: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, attachments: [AttachmentItem], completion: CompletionList?, branches: BranchList?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, departure: DepartureItem?, hearsWhileAsking: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1165,6 +1190,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.rows = rows
         self.keepEnd = keepEnd
         self.earlier = earlier
+        self.find = find
         self.approvals = approvals
         self.inquiries = inquiries
         self.workingSince = workingSince
@@ -3826,6 +3852,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case keepUnfinished(session: String)
     case openWork(session: String, errand: String?, row: UInt32, on: Bool)
     case showEarlier(session: String, row: UInt32, toStart: Bool)
+    case find(session: String, text: String, near: UInt32)
+    case findBeside(session: String, forward: Bool)
     case showResult(session: String, errand: String?, tool: String, full: Bool)
     case copyAnswer(session: String, errand: String?, row: UInt32)
     case decide(session: String, errand: String?, approval: String, decision: Decision)
@@ -3915,7 +3943,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, side, start, step, symbol, text, tint, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, side, start, step, symbol, text, tint, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4015,6 +4043,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .openWork(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), row: try container.decode(UInt32.self, forKey: .row), on: try container.decode(Bool.self, forKey: .on))
         case "showEarlier":
             self = .showEarlier(session: try container.decode(String.self, forKey: .session), row: try container.decode(UInt32.self, forKey: .row), toStart: try container.decode(Bool.self, forKey: .toStart))
+        case "find":
+            self = .find(session: try container.decode(String.self, forKey: .session), text: try container.decode(String.self, forKey: .text), near: try container.decode(UInt32.self, forKey: .near))
+        case "findBeside":
+            self = .findBeside(session: try container.decode(String.self, forKey: .session), forward: try container.decode(Bool.self, forKey: .forward))
         case "showResult":
             self = .showResult(session: try container.decode(String.self, forKey: .session), errand: try container.decodeIfPresent(String.self, forKey: .errand), tool: try container.decode(String.self, forKey: .tool), full: try container.decode(Bool.self, forKey: .full))
         case "copyAnswer":
@@ -4379,6 +4411,15 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(session, forKey: .session)
             try container.encode(row, forKey: .row)
             try container.encode(toStart, forKey: .toStart)
+        case let .find(session, text, near):
+            try container.encode("find", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(text, forKey: .text)
+            try container.encode(near, forKey: .near)
+        case let .findBeside(session, forward):
+            try container.encode("findBeside", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(forward, forKey: .forward)
         case let .showResult(session, errand, tool, full):
             try container.encode("showResult", forKey: .type)
             try container.encode(session, forKey: .session)

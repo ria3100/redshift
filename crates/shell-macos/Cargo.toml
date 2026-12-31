@@ -24,5 +24,8 @@ objc2-core-foundation = { workspace = true, default-features = false, features =
 objc2-user-notifications = { workspace = true, default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2.workspace = true
 
+[dev-dependencies]
+redshift-core.workspace = true
+
 [lints]
 workspace = true

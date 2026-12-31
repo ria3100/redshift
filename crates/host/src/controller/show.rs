@@ -240,7 +240,7 @@ impl Screen {
         }
     }
 
-    /// Leaves out the rows that the screen does not have yet and did not ask for.
+    /// Leaves out the rows that the screen does not have yet and does not need.
     fn leave_out_earlier(&mut self, chat: &mut ChatSnapshot) {
         let asked = self.asks_earlier.take();
         let Some(session) = chat.session.as_ref().map(|session| session.id.clone()) else {
@@ -269,12 +269,33 @@ impl Screen {
             // The rest follows once this shows, so that other things are not held up.
             self.asks_earlier = (asked.to_start && from > 0).then_some(asked);
         }
+        if let Some(finding) = &mut self.finding
+            && let Some(found) = found_row(chat)
+        {
+            // The user hears of it first.
+            let sent = self.feed.sent.as_ref();
+            let is_told = sent.is_some_and(|sent| found_row(&sent.chat) == Some(found));
+            if is_told && found < chat.rows[from].id() {
+                let amount = Amount {
+                    rows: ALL.rows,
+                    ..SOME
+                };
+                let wanted = chat.rows.partition_point(|row| row.id() < found);
+                from = begin(&chat.rows[..from], amount).max(wanted);
+            }
+            finding.lacks_row = found < chat.rows[from].id();
+        }
         // Even one that comes to be before the first is to show then.
         let row = if from == 0 { 0 } else { chat.rows[from].id() };
         self.begins = Some(Row { session, row });
         chat.rows.drain(..from);
         chat.earlier = u32::try_from(from).unwrap_or(u32::MAX);
     }
+}
+
+fn found_row(chat: &ChatSnapshot) -> Option<u32> {
+    let at = chat.find.as_ref()?.at.as_ref()?;
+    Some(at.row)
 }
 
 /// Where the last rows begin that are no more than `amount`.
@@ -424,10 +445,10 @@ impl State {
         self.go_on_with_earlier(at);
     }
 
-    /// Has the screen sent more as soon as it shows this, if it wants all rows.
+    /// Has the screen sent more as soon as it shows this, if it is to have more rows.
     fn go_on_with_earlier(&mut self, at: ScreenId) {
         if let Some(screen) = self.screens.get_mut(at)
-            && screen.asks_earlier.is_some()
+            && (screen.asks_earlier.is_some() || screen.lacks_found_row())
         {
             screen.feed.is_behind = screen.feed.is_waiting();
         }
@@ -449,6 +470,7 @@ impl State {
             return;
         };
         if let Some(screen) = self.screens.get_mut(at) {
+            screen.find_in(&mut sent.chat);
             screen.leave_out_earlier(&mut sent.chat);
         }
         let settings = sent.settings.clone().map(Snapshot::Settings);
@@ -551,6 +573,7 @@ impl State {
     fn refresh_chat(&mut self, at: ScreenId) {
         let mut chat = self.made_for(at, |screen| self.chat(screen));
         if let Some((screen, chat)) = self.screens.get_mut(at).zip(chat.as_mut()) {
+            screen.find_in(chat);
             screen.leave_out_earlier(chat);
         }
         if let Some(chat) = chat
@@ -954,6 +977,135 @@ mod tests {
             (0, 56, 944),
         ];
         assert_eq!((&all[..], others), (&expected[..], 3));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// The number and the row of where the user is, how many rows the screen lacks, and how many come.
+    type SentChat = (Option<(u32, u32)>, u32, usize);
+
+    /// What the screen is sent of the conversation until nothing more comes.
+    fn sent_chats(state: &mut State, at: ScreenId) -> Vec<SentChat> {
+        let mut all = Vec::new();
+        loop {
+            let sent = take(state, at);
+            let chats = snapshots(&sent).filter_map(|snapshot| match snapshot {
+                Snapshot::Chat(chat) => {
+                    let place = chat.find.as_ref().and_then(|find| find.at.as_ref());
+                    let rows = chat.rows.len();
+                    Some((place.map(|at| (at.number, at.row)), chat.earlier, rows))
+                }
+                _ => None,
+            });
+            let before = all.len();
+            all.extend(chats);
+            if all.len() == before {
+                return all;
+            }
+            shows(state, at);
+            state.catch_up(at);
+        }
+    }
+
+    fn far_with_a_long_conversation(state: &mut State) -> ScreenId {
+        let far = state.screens.add(Some("a".into()));
+        let mut items: Vec<Item> = (0..1000)
+            .map(|_| Item::Assistant {
+                text: "x".repeat(1000),
+            })
+            .collect();
+        for at in [100, 300, 900] {
+            items[at] = Item::Assistant {
+                text: "**fo**und".into(),
+            };
+        }
+        state.lives.get_mut("a").unwrap().exchange.timeline = Timeline::restore(items);
+        open(state, far);
+        take(state, far);
+        shows(state, far);
+        far
+    }
+
+    fn look_for(state: &mut State, at: ScreenId, text: &str) {
+        let action = Action::Find {
+            session: "a".into(),
+            text: text.into(),
+            near: 1000,
+        };
+        state.perform(at, action);
+        state.refresh();
+    }
+
+    fn go_beside(state: &mut State, at: ScreenId, forward: bool) {
+        let action = Action::FindBeside {
+            session: "a".into(),
+            forward,
+        };
+        state.perform(at, action);
+        state.refresh();
+    }
+
+    #[test]
+    fn a_far_screen_hears_of_all_places_and_gets_the_rows_up_to_where_the_user_goes() {
+        let (mut state, data) = with_sessions();
+        let far = far_with_a_long_conversation(&mut state);
+        let first = state.screens.get(far).unwrap().begins.clone().unwrap().row;
+        look_for(&mut state, far, "FOUND");
+        let sent = sent_chats(&mut state, far);
+        let ids = [sent[0].0.unwrap().1];
+        assert!(ids[0] >= first, "it is here");
+        assert_eq!((sent.len(), sent[0].0.unwrap().0), (1, 3));
+        go_beside(&mut state, far, false);
+        let sent = sent_chats(&mut state, far);
+        let place = sent[0].0;
+        assert_eq!(place.unwrap().0, 2);
+        assert_eq!(sent[0].2, 0, "the user hears of it first");
+        assert!(sent.len() > 2, "bit by bit");
+        assert!(sent.iter().all(|sent| sent.0 == place));
+        assert_eq!(sent.last().unwrap().1, 300, "nothing before it");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn no_more_rows_come_once_the_user_ends_the_search_or_goes_elsewhere() {
+        let (mut state, data) = with_sessions();
+        let far = far_with_a_long_conversation(&mut state);
+        look_for(&mut state, far, "found");
+        sent_chats(&mut state, far);
+        go_beside(&mut state, far, true);
+        let step = |state: &mut State| {
+            shows(state, far);
+            state.catch_up(far);
+            take(state, far);
+            state.screens.get(far).unwrap().begins.clone().unwrap().row
+        };
+        take(&mut state, far);
+        let first = step(&mut state);
+        assert!(first > 101);
+        look_for(&mut state, far, "");
+        shows(&mut state, far);
+        state.catch_up(far);
+        assert!(sent_chats(&mut state, far).len() <= 1);
+        let screen = state.screens.get(far).unwrap();
+        assert_eq!(screen.begins.as_ref().unwrap().row, first);
+        assert!(screen.finding.is_none());
+
+        look_for(&mut state, far, "found");
+        state.screens.get_mut(far).unwrap().selected = Some("b".into());
+        state.refresh();
+        shows(&mut state, far);
+        state.catch_up(far);
+        assert!(state.screens.get(far).unwrap().finding.is_none());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn each_screen_looks_for_its_own() {
+        let (mut state, data) = with_sessions();
+        let far = far_with_a_long_conversation(&mut state);
+        open(&mut state, AT);
+        look_for(&mut state, AT, "xx");
+        assert!(state.screens.get(far).unwrap().finding.is_none());
+        assert!(state.screens.get(AT).unwrap().finding.is_some());
         std::fs::remove_dir_all(data).unwrap();
     }
 

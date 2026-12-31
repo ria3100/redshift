@@ -6,7 +6,8 @@
 //! build stays in the background and runs each line of its standard input as an action of a
 //! screen (the JSON of `Action`). `write` also shows what it writes, as if typed. The line
 //! `drafts` prints what the screen has of what the user is writing, `guard` what the user can do
-//! about approvals, `show-waiting` scrolls to them, `quit` quits, and `quit when done` does that
+//! about approvals, `show-waiting` scrolls to them, `find`, `find next` and `find previous` are those
+//! of the menu, `quit` quits, and `quit when done` does that
 //! once the work is done.
 //!
 //! For the text fields of the window, without real keys: `fields` prints them and which one has the
@@ -23,7 +24,7 @@ use redshift_host::contract::{Action, Writing};
 use redshift_host::socket::AS_FAR;
 use redshift_os::on_main;
 
-use crate::swift_ui::defer_to_swift;
+use crate::swift_ui::{Finding, defer_to_swift};
 
 pub(crate) fn reads_actions() -> bool {
     static READS: LazyLock<bool> = LazyLock::new(|| {
@@ -66,6 +67,15 @@ pub(crate) fn start() {
                 }
                 "show-waiting" => {
                     on_main(crate::views::show_waiting);
+                    continue;
+                }
+                "find" | "find next" | "find previous" => {
+                    let step = match line.as_str() {
+                        "find" => Finding::Begin,
+                        "find next" => Finding::Next,
+                        _ => Finding::Previous,
+                    };
+                    on_main(move || crate::views::find(step));
                     continue;
                 }
                 "quit" => {

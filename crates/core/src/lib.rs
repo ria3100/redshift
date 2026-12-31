@@ -15,6 +15,7 @@ pub mod delegation;
 pub mod detail;
 pub mod draft;
 pub mod errand;
+pub mod find;
 pub mod git;
 pub mod id;
 pub mod launched;

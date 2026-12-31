@@ -4,7 +4,7 @@
 
 //! Views that can be tried on their own, each with a program in `tests/swift` that shows nothing.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FLAGS: [&str; 6] = [
@@ -16,10 +16,11 @@ const FLAGS: [&str; 6] = [
     "arm64-apple-macos26.0",
 ];
 
-#[test]
-fn a_menu_marks_what_holds_when_a_choice_does_not_come_about() {
+/// Builds the program of `test` with the files of the app that it tries.
+#[expect(clippy::unwrap_used, reason = "only tests build it")]
+fn build(name: &str, sources: &str, test: &str) -> PathBuf {
     let crate_folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join("answerable-picker");
+    let program = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     // As the build script does: a nix shell sets these to an SDK that Xcode's compiler cannot use.
     let status = Command::new("/usr/bin/xcrun")
         .env_remove("DEVELOPER_DIR")
@@ -28,12 +29,77 @@ fn a_menu_marks_what_holds_when_a_choice_does_not_come_about() {
         .args(FLAGS)
         .arg("-o")
         .arg(&program)
-        .arg(crate_folder.join("swift/UI/Sources/AnswerablePicker.swift"))
-        .arg(crate_folder.join("tests/swift/AnswerablePickerTest.swift"))
+        .arg(crate_folder.join("swift/UI/Sources").join(sources))
+        .arg(crate_folder.join("tests/swift").join(test))
         .status()
         .unwrap();
-    assert!(status.success());
+    assert!(status.success(), "{test} does not build");
+    program
+}
+
+#[test]
+fn a_menu_marks_what_holds_when_a_choice_does_not_come_about() {
+    let program = build(
+        "answerable-picker",
+        "AnswerablePicker.swift",
+        "AnswerablePickerTest.swift",
+    );
     let output = Command::new(&program).output().unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{said}");
+}
+
+/// The host finds a text by its own reading of the Markdown, and the screen marks it by that of
+/// Foundation.
+#[test]
+fn the_host_reads_markdown_as_the_screen_does() {
+    let program = build(
+        "markdown-blocks",
+        "MarkdownBlocks.swift",
+        "MarkdownBlocksTest.swift",
+    );
+    let texts = [
+        "a **b** c",
+        "one\ntwo",
+        "one  \ntwo",
+        "one\\\ntwo",
+        "# h `x`\n\ntext",
+        "- a\n- b\n  - c\n\n    more\n- [ ] task",
+        "1. a\n2. b",
+        "> q\n> r\n>\n> s",
+        "```rust\nlet x;\n\nlet y;\n```",
+        "    ind\n    b",
+        "|a|b|\n|-|-|\n|c|d `e`|",
+        "|a|\n|-|\n|`x\\|y`|",
+        "<b>x</b> y <!-- c -->",
+        "<div>\nraw\n</div>\n\nafter",
+        "![alt text](x.png) [l](u \"title\")",
+        "~~gone~~ ~x~ stay",
+        "a&amp;b &lt; \\*c\\*",
+        "https://example.com <https://example.com>",
+        "---\n\na",
+        "日本**語**\n次",
+        "```\nopen",
+        "- a\n\n  ```\n  code\n  ```\n- b\nc",
+        "\"quoted\" -- it's...",
+        "*un closed **x",
+        "",
+        "[ref]\n\n[ref]: http://a.b",
+    ];
+    let output = Command::new(&program)
+        .arg(serde_json::to_string(&texts).unwrap())
+        .output()
+        .unwrap();
+    let screen: Vec<Vec<String>> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(screen.len(), texts.len());
+    let trimmed = |blocks: Vec<String>| {
+        let blocks = blocks
+            .iter()
+            .map(|block| block.trim_matches('\n').to_owned());
+        blocks.collect::<Vec<_>>()
+    };
+    for (text, screen) in texts.iter().zip(screen) {
+        let host = trimmed(redshift_core::find::blocks(text));
+        assert_eq!(host, trimmed(screen), "{text:?}");
+    }
 }

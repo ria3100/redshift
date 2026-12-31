@@ -12,6 +12,7 @@ use redshift_core::agent::AgentId;
 use super::bots::{Remembered, Sheet as BotSheet};
 use super::branches::Listing;
 use super::draft::Copies;
+use super::find::Finding;
 use super::mention::Asking;
 use super::operation::Sheet as CommandSheet;
 use super::question::Questions;
@@ -79,6 +80,7 @@ pub(crate) struct Screen {
     /// The first row that it was sent of the conversation that it shows.
     pub(super) begins: Option<Row>,
     pub(super) asks_earlier: Option<Earlier>,
+    pub(super) finding: Option<Finding>,
 }
 
 /// A row of a conversation.
@@ -162,6 +164,7 @@ impl Screen {
             shows_settings: false,
             begins: None,
             asks_earlier: None,
+            finding: None,
         }
     }
 

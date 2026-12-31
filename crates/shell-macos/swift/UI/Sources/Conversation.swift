@@ -37,6 +37,8 @@ final class RowModel {
     /// What the request took is shown in full.
     var showsTokens = false
     let copied = CopyMark()
+    /// The text that the user looks for, if any.
+    fileprivate(set) var find: FindMark?
     /// Where the keyboard is in it.
     fileprivate(set) var current: RowPart?
     /// A key brought the keyboard here, and it does not show yet.
@@ -67,6 +69,15 @@ final class RowModel {
         let codes = markdownBlocks(text).compactMap(\.code)
         found = (text, codes)
         return codes
+    }
+
+    /// The texts of the row that can be looked through, each drawn on its own.
+    var texts: [String] {
+        switch row {
+        case let .user(_, text, _, _, _): [text]
+        case let .assistant(_, text, _): markdownBlocks(text).flatMap(\.texts)
+        default: []
+        }
     }
 
     /// What the keyboard goes through, from the top. A message of the user is one also when nothing can be done with it.
@@ -175,6 +186,12 @@ final class RowList {
     private(set) var earlier: Int
     /// Where the user wants to go as soon as those rows are here.
     var wish: ListKey?
+    /// The text that the user looks for, and where they are.
+    @ObservationIgnored private var finding: (text: String, at: FindPlace?)?
+    /// Where the view is to go as soon as that is drawn.
+    private(set) var sought: FindMark?
+    /// Goes to a row, so that it is drawn.
+    @ObservationIgnored var seek: (FindMark) -> Void = { _ in }
     /// Asks for rows before this one, for the very first if the user wants to go there.
     @ObservationIgnored var ask: (_ row: UInt32, _ toStart: Bool) -> Void = { _, _ in }
     @ObservationIgnored private var asked: UInt32?
@@ -222,6 +239,49 @@ final class RowList {
         asked = first
         askedForStart = toStart
         ask(first, toStart)
+    }
+
+    /// The last row that shows.
+    var lastSeen: UInt32 { seen.max() ?? rows.last?.id ?? 0 }
+
+    /// The row that the user goes to is not here yet.
+    var lacksSought: Bool { sought.map { index(of: $0.row) == nil } ?? false }
+
+    /// Marks `text` in all rows, and `goes` to `place`.
+    func find(_ text: String?, at place: FindPlace?, goes: Bool = false) {
+        finding = text.map { ($0, place) }
+        markFound()
+        if place == nil { sought = nil } else if goes { seekAgain() }
+    }
+
+    func seekAgain() {
+        guard let finding, let at = finding.at else { return }
+        // Rows that were asked for otherwise come along.
+        askAgain()
+        wish = nil
+        let mark = FindMark(text: finding.text, row: at.row, nth: Int(at.nth))
+        sought = mark
+        if !lacksSought { seek(mark) }
+    }
+
+    /// The view is there, or the user scrolled elsewhere.
+    func found() { if sought != nil { sought = nil } }
+
+    /// The text in which `place` is.
+    func found(_ place: FindPlace) -> String? {
+        guard let finding, let row = index(of: place.row) else { return nil }
+        var left = Int(place.nth)
+        return rows[row].texts.first { text in
+            left -= findRanges(of: finding.text, in: text).count
+            return left < 0
+        }
+    }
+
+    private func markFound() {
+        for model in rows {
+            let mark = finding.map { FindMark(text: $0.text, row: model.id, nth: $0.at.flatMap { $0.row == model.id ? Int($0.nth) : nil }) }
+            if model.find != mark { model.find = mark }
+        }
     }
 
     /// What was asked may be lost.
@@ -390,6 +450,7 @@ final class RowList {
             if model.row != row { model.row = row }
             shared += 1
         }
+        let lacked = lacksSought
         if end != keep + shared || new.count != shared {
             // What is placed stays when something changes before it.
             let by = end <= lower && end < rows.count ? new.count - (end - keep) : 0
@@ -409,6 +470,8 @@ final class RowList {
                 anchor.top = first.top ?? room(0 ..< lower)
             }
         }
+        if finding != nil { markFound() }
+        if lacked, !lacksSought, let sought { seek(sought) }
         if let spot, index(of: spot.row).map({ $0 >= keep }) ?? true { settle() }
         if isEarlier || wish != nil { checkSoon() }
     }
