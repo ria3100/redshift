@@ -8,8 +8,8 @@
 use std::io::{BufReader, Result};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ type Make<S> = Box<dyn FnOnce() -> S + Send>;
 
 /// Sends values of `S`. The connection ends when it is dropped, after what was sent before.
 pub struct Link<S> {
-    waiting: Sender<Make<S>>,
+    waiting: Arc<Sender<Make<S>>>,
     sends: JoinHandle<()>,
 }
 
@@ -76,9 +76,15 @@ impl<S: Serialize + 'static> Link<S> {
             hear(Heard::Closed);
         })?;
         Ok(Self {
-            waiting: link,
+            waiting: Arc::new(link),
             sends,
         })
+    }
+
+    /// To send from another thread.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no shell sends yet"))]
+    pub(crate) fn outlet(&self) -> Outlet<S> {
+        Outlet(Arc::downgrade(&self.waiting))
     }
 
     pub fn send(&self, message: S)
@@ -101,6 +107,19 @@ impl<S: Serialize + 'static> Link<S> {
         let start = Instant::now();
         while !self.sends.is_finished() && start.elapsed() < patience {
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// Sends through a [`Link`], which does not last longer for it. After its end, nothing is sent.
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell sends yet"))]
+pub(crate) struct Outlet<S>(Weak<Sender<Make<S>>>);
+
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell sends yet"))]
+impl<S: Send + 'static> Outlet<S> {
+    pub(crate) fn send(&self, message: S) {
+        if let Some(waiting) = self.0.upgrade() {
+            let _ = waiting.send(Box::new(move || message));
         }
     }
 }
@@ -143,6 +162,28 @@ mod tests {
                 panic!("{number}");
             };
             assert_eq!(text.trim_end(), number.to_string());
+        }
+        assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
+    }
+
+    #[test]
+    fn an_outlet_sends_in_order_and_does_not_keep_the_connection() {
+        let (one, other) = UnixStream::pair().unwrap();
+        let (here, _own) = link(&one, LIMITS);
+        let (_there, heard) = link(&other, LIMITS);
+        let outlet = here.outlet();
+        here.send("1".into());
+        let outlet = std::thread::spawn(move || {
+            outlet.send("2".into());
+            outlet
+        });
+        let outlet = outlet.join().unwrap();
+        here.send("3".into());
+        drop(here);
+        outlet.send("4".into());
+        for text in ["1", "2", "3"] {
+            let expected = Heard::Message(text.to_owned());
+            assert_eq!(heard.recv_timeout(PATIENCE), Ok(expected));
         }
         assert_eq!(heard.recv_timeout(PATIENCE), Ok(Heard::Closed));
     }

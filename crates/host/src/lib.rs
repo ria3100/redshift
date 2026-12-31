@@ -58,6 +58,8 @@ mod controller;
 mod display;
 mod exchange;
 mod leftovers;
+#[cfg_attr(not(test), expect(dead_code, reason = "no shell has one yet"))]
+mod line;
 mod login_path;
 mod memory;
 mod operation;

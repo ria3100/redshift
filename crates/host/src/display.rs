@@ -102,20 +102,35 @@ impl Watcher {
         }
     }
 
-    fn tell(&mut self, what: Told) {
+    /// Whether something of this `cost` can wait. If not, it is behind from now on.
+    fn has_room(&mut self, cost: usize) -> bool {
         if self.lacks.is_some() {
-            return;
+            return false;
         }
         let on_way = self.on_way.iter().map(|(_, cost)| cost);
         let ahead = on_way.sum::<usize>() + self.waits.iter().map(Told::cost).sum::<usize>();
-        if ahead + what.cost() > MOST_AHEAD {
+        let has_room = ahead + cost <= MOST_AHEAD;
+        if !has_room {
             self.waits = Vec::new();
             self.lacks = Some(Due::Screen);
+        }
+        has_room
+    }
+
+    fn tell_bytes(&mut self, bytes: &[u8]) {
+        if !self.has_room(bytes.len()) {
             return;
         }
-        match (self.waits.last_mut(), what) {
-            (Some(Told::Bytes(before)), Told::Bytes(bytes)) => before.extend(bytes),
-            (_, what) => self.waits.push(what),
+        if let Some(Told::Bytes(before)) = self.waits.last_mut() {
+            before.extend_from_slice(bytes);
+        } else {
+            self.waits.push(Told::Bytes(bytes.to_vec()));
+        }
+    }
+
+    fn tell_size(&mut self, size: Size, cell: CellSize) {
+        if self.has_room(SIZE_BYTES) {
+            self.waits.push(Told::Size(size, cell));
         }
     }
 
@@ -171,24 +186,32 @@ impl Display {
         self.is_stuck = false;
         self.quiet_at = now + QUIET;
         for watcher in &mut self.watchers {
-            watcher.tell(Told::Bytes(bytes.to_vec()));
+            watcher.tell_bytes(bytes);
         }
         self.terminal.write(bytes)
     }
 
-    /// Returns what programs are told about that. The size goes to every screen, also if it is the
-    /// same as before: the one that asked waits for it.
-    pub(crate) fn fit(&mut self, fit: &Fit) -> Result<Vec<u8>, Error> {
+    /// Returns what programs are told about that. The size that it has then goes to every screen, also
+    /// if it stayed as it was or cannot be had: the one that asked waits for it.
+    pub(crate) fn fit(&mut self, fit: &Fit) -> Vec<u8> {
         let mut answer = Vec::new();
         if self.size() != (fit.size, fit.cell) {
-            answer = self.terminal.resize(fit.size, fit.cell)?;
-            (self.size, self.cell) = (fit.size, fit.cell);
+            match self.terminal.resize(fit.size, fit.cell) {
+                Ok(told) => {
+                    answer = told;
+                    (self.size, self.cell) = (fit.size, fit.cell);
+                }
+                Err(error) => eprintln!("redshift: a terminal did not take its size: {error}"),
+            }
         }
         for watcher in &mut self.watchers {
-            watcher.tell(Told::Size(fit.size, fit.cell));
+            watcher.tell_size(self.size, self.cell);
         }
-        answer.extend(self.terminal.set_colors(&fit.colors)?);
-        Ok(answer)
+        match self.terminal.set_colors(&fit.colors) {
+            Ok(told) => answer.extend(told),
+            Err(error) => eprintln!("redshift: a terminal did not take its colors: {error}"),
+        }
+        answer
     }
 
     /// Sends the screen all there is and then what comes, also if it watched before.
@@ -386,7 +409,7 @@ mod tests {
                 display.write(part, now);
                 if index % 5 == 4 {
                     let columns = 40 + u16::try_from(index % 60).unwrap();
-                    display.fit(&fit(columns, 20)).unwrap();
+                    display.fit(&fit(columns, 20));
                 }
                 pass(&mut display, &mut follower, now);
                 now += 3 * MOMENT;
@@ -414,7 +437,7 @@ mod tests {
         assert_eq!(sent(display.take_due(later)), [Told::Bytes(b"a".into())]);
         display.write(b"b", later + MOMENT);
         display.write(b"c", later + 2 * MOMENT);
-        display.fit(&fit(70, 20)).unwrap();
+        display.fit(&fit(70, 20));
         display.write(b"d", later + 3 * MOMENT);
         assert_eq!(display.take_due(later + 3 * MOMENT), []);
         assert_eq!(display.due_at(), Some(later + GAP));
@@ -532,7 +555,7 @@ mod tests {
         display.write(b"\x1b[?2048h", now);
         display.take_due(now + GAP);
         for (columns, is_new) in [(80, false), (70, true), (70, false)] {
-            let answer = display.fit(&fit(columns, 24)).unwrap();
+            let answer = display.fit(&fit(columns, 24));
             assert_eq!(!answer.is_empty(), is_new, "{columns}");
         }
         let told = display.take_due(now + 2 * GAP);
@@ -544,8 +567,20 @@ mod tests {
             });
             assert_eq!(columns.collect::<Vec<_>>(), [80, 70, 70]);
         }
-        assert!(display.fit(&fit(0, 24)).is_err());
-        assert_eq!(display.size().0.columns, 70);
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_had_is_answered_with_the_one_there_is() {
+        let now = Instant::now();
+        let mut display = display(now);
+        display.watch(WINDOW, now);
+        display.take_due(now);
+        assert_eq!(display.fit(&fit(0, 24)), b"");
+        assert_eq!(display.size(), (fit(80, 24).size, CELL));
+        display.fit(&fit(70, 20));
+        let told = display.take_due(now + GAP).into_iter();
+        let expected = [fit(80, 24), fit(70, 20)].map(|fit| Told::Size(fit.size, CELL));
+        assert_eq!(told.map(|parcel| parcel.what).collect::<Vec<_>>(), expected);
     }
 
     #[test]
@@ -555,7 +590,7 @@ mod tests {
         display.watch(WINDOW, now);
         display.take_due(now);
         for number in 0..10_000 {
-            display.fit(&fit(60 + number % 20, 24)).unwrap();
+            display.fit(&fit(60 + number % 20, 24));
         }
         assert_eq!(display.watchers[0].lacks, Some(Due::Screen));
         assert_eq!(display.watchers[0].waits, []);
@@ -602,7 +637,7 @@ mod tests {
         let mut light = fit(80, 24);
         light.colors.scheme = Scheme::Light;
         light.colors.background = Rgb([255; 3]);
-        assert_eq!(display.fit(&light), Ok(b"\x1b[?997;2n".to_vec()));
+        assert_eq!(display.fit(&light), b"\x1b[?997;2n");
         assert_eq!(
             display.write(b"\x1b]11;?\x07", now),
             b"\x1b]11;rgb:ffff/ffff/ffff\x07"
@@ -639,7 +674,7 @@ mod tests {
                 rest = &rest[length..];
                 if below(10) == 0 {
                     let columns = 30 + u16::try_from(below(90)).unwrap();
-                    display.fit(&fit(columns, 24)).unwrap();
+                    display.fit(&fit(columns, 24));
                 }
                 for parcel in display.take_due(now) {
                     let screen = screens.iter_mut().find(|it| it.0 == parcel.to).unwrap();
