@@ -40,6 +40,8 @@ impl Loaded {
 
 pub(crate) struct Changes {
     pub(crate) scope: ChangesScope,
+    /// The session whose turn `scope` names, if it names one.
+    turn_of: Option<String>,
     /// The session that `loaded` is of.
     pub(crate) session: Option<String>,
     pub(crate) loaded: Loaded,
@@ -53,6 +55,7 @@ impl Default for Changes {
     fn default() -> Self {
         Self {
             scope: ChangesScope::Uncommitted,
+            turn_of: None,
             session: None,
             loaded: Loaded::nothing(ChangesState::NoSession),
             reading: None,
@@ -62,6 +65,29 @@ impl Default for Changes {
 }
 
 impl Changes {
+    /// Shows `scope` of the session from now on.
+    pub(crate) fn choose(&mut self, scope: ChangesScope, session: Option<String>) {
+        let is_turn = matches!(scope, ChangesScope::Turn { .. });
+        self.turn_of = session.clone().filter(|_| is_turn);
+        self.scope = scope;
+        self.clear(session, ChangesState::Loading);
+    }
+
+    /// The turn to show, if it is one of the session.
+    pub(crate) fn turn_in(&self, session: &str) -> Option<u32> {
+        match self.scope {
+            ChangesScope::Turn { id } if self.turn_of.as_deref() == Some(session) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn leave_turn(&mut self) {
+        if matches!(self.scope, ChangesScope::Turn { .. }) {
+            self.scope = ChangesScope::Uncommitted;
+            self.turn_of = None;
+        }
+    }
+
     /// Forgets the files; `state` says why there are none.
     pub(crate) fn clear(&mut self, session: Option<String>, state: ChangesState) {
         self.session = session;

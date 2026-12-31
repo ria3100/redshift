@@ -267,6 +267,7 @@ A build that is signed without a certificate is the same only as itself, so an a
 - Every state is a Git tree: the files as they are, including new ones, are written to a tree through a temporary index, so the user's own index is not touched. A difference is always one between two trees.
 - A tree is recorded before and after each turn, and the end of the turn keeps both. References under `refs/redshift/<session>` keep them from `git gc`; see “Starting over”.
 - In the project's folder, a turn's changes include what others changed there meanwhile.
+- A turn to show is kept with its session (`Changes::choose`). If another session is selected, or the turn is gone, the panel shows what is not committed.
 - Only one reading runs at a time; what changes meanwhile is read once after it. The panel's snapshot is made only when something in it changed.
 - Comments are kept with the session until the next message, which carries them with the lines they are about.
 

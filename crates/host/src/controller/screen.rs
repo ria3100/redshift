@@ -283,7 +283,7 @@ mod tests {
     use redshift_agent::{Command, Event};
     use redshift_core::detail::{Detail, Excerpt};
     use redshift_core::errand::{Errand, Record, State as ErrandState};
-    use redshift_core::timeline::{Item, ToolKind};
+    use redshift_core::timeline::{Item, ToolKind, TurnChanges};
     use redshift_core::workspace::{Outcome, Place};
 
     use super::super::State;
@@ -581,6 +581,155 @@ mod tests {
         screen.publish_of = Some("b".into());
         app.state.follow_selection_at(ONE);
         assert_eq!(app.screen(ONE).changes.scope, ChangesScope::Uncommitted);
+    }
+
+    /// Ends a turn in the session that changed something, and returns its row.
+    fn end_turn(app: &mut App, session: &str) -> u32 {
+        let live = app.state.lives.get_mut(session).unwrap();
+        let timeline = &mut live.exchange.timeline;
+        let row = timeline.items().len();
+        timeline.push(Item::TurnEnd {
+            seconds: 1,
+            request: None,
+            changes: None,
+            onward: false,
+            spent: None,
+        });
+        let tree = |name: &str| format!("{session}-{name}");
+        timeline.set_changes(
+            row,
+            TurnChanges {
+                before: tree("before"),
+                after: tree("after"),
+                added: 1,
+                removed: 0,
+                files: 1,
+            },
+        );
+        u32::try_from(row).unwrap()
+    }
+
+    /// Opens or closes the changes, or selects a session, as the app does it.
+    fn turn_to(app: &mut App, panel: Option<SidePanel>, session: &str) {
+        app.select(ONE, session);
+        let screen = app.state.screens.get_mut(ONE).unwrap();
+        // Nobody asks GitHub here.
+        screen.publish_of = Some(session.into());
+        app.state.follow_selection_at(ONE);
+        app.state.screens.get_mut(ONE).unwrap().panel = panel;
+        app.state.read_changes(ONE);
+    }
+
+    fn show_turn(app: &mut App, id: u32) {
+        let scope = ChangesScope::Turn { id };
+        app.state.perform(ONE, Action::ShowChanges { scope });
+    }
+
+    /// The session and scope that are read for the panel.
+    fn read_for(app: &App) -> Option<(&str, &ChangesScope)> {
+        let (session, scope) = app.screen(ONE).changes.reading.as_ref()?;
+        Some((session, scope))
+    }
+
+    const OPEN: Option<SidePanel> = Some(SidePanel::Changes);
+    const UNCOMMITTED: ChangesScope = ChangesScope::Uncommitted;
+
+    #[test]
+    fn a_turn_is_not_looked_for_in_another_session() {
+        // The other session has no such row, or a turn of its own there.
+        for has_turn in [false, true] {
+            let mut app = App::new();
+            let id = end_turn(&mut app, "a");
+            if has_turn {
+                assert_eq!(end_turn(&mut app, "b"), id);
+            }
+            turn_to(&mut app, None, "a");
+            show_turn(&mut app, id);
+            turn_to(&mut app, None, "a");
+            turn_to(&mut app, None, "b");
+            turn_to(&mut app, OPEN, "b");
+            assert_eq!(read_for(&app), Some(("b", &UNCOMMITTED)));
+        }
+    }
+
+    #[test]
+    fn a_turn_is_still_shown_when_the_panel_opens_again() {
+        let mut app = App::new();
+        let id = end_turn(&mut app, "a");
+        show_turn(&mut app, id);
+        // As when the app comes to the front before the panel is open.
+        app.state.read_all_changes();
+        turn_to(&mut app, OPEN, "a");
+        assert_eq!(read_for(&app), Some(("a", &ChangesScope::Turn { id })));
+    }
+
+    #[test]
+    fn a_turn_that_is_gone_is_not_waited_for() {
+        let mut app = App::new();
+        show_turn(&mut app, 7);
+        turn_to(&mut app, OPEN, "a");
+        assert_eq!(read_for(&app), Some(("a", &UNCOMMITTED)));
+    }
+
+    #[test]
+    fn the_whole_branch_is_shown_of_the_next_session_too() {
+        let mut app = App::new();
+        let scope = ChangesScope::Branch;
+        let show = Action::ShowChanges {
+            scope: scope.clone(),
+        };
+        app.state.perform(ONE, show);
+        turn_to(&mut app, None, "a");
+        turn_to(&mut app, OPEN, "b");
+        assert_eq!(read_for(&app), Some(("b", &scope)));
+    }
+
+    #[test]
+    fn the_session_of_a_turn_can_go_while_the_panel_is_closed() {
+        let mut app = App::new();
+        let id = end_turn(&mut app, "a");
+        show_turn(&mut app, id);
+        turn_to(&mut app, None, "a");
+        let delete = |app: &mut App, session: &str| {
+            app.state.remove_session(session);
+            app.state.forget(session);
+            app.state.open_selected();
+        };
+        delete(&mut app, "a");
+        let next = app.selected()[0].unwrap().to_owned();
+        turn_to(&mut app, OPEN, &next);
+        assert_eq!(read_for(&app), Some((&*next, &UNCOMMITTED)));
+
+        let mut app = App::new();
+        let id = end_turn(&mut app, "a");
+        show_turn(&mut app, id);
+        turn_to(&mut app, None, "a");
+        for session in ["a", "b", "c"] {
+            delete(&mut app, session);
+        }
+        app.state.screens.get_mut(ONE).unwrap().panel = OPEN;
+        app.state.read_changes(ONE);
+        assert_eq!(read_for(&app), None);
+        let shown = app.state.changes(app.screen(ONE));
+        assert_eq!(shown.state, ChangesState::NoSession);
+    }
+
+    #[test]
+    fn what_was_being_read_as_the_panel_closed_does_not_hold_up_the_next() {
+        let mut app = App::new();
+        let id = end_turn(&mut app, "a");
+        show_turn(&mut app, id);
+        turn_to(&mut app, OPEN, "a");
+        let read = app.screen(ONE).changes.reading.clone().unwrap();
+        turn_to(&mut app, None, "a");
+        turn_to(&mut app, OPEN, "b");
+        let late = Loaded {
+            state: ChangesState::Ready,
+            base: None,
+            files: Vec::new(),
+        };
+        app.state.changes_read(ONE, &read, late);
+        assert_eq!(read_for(&app), Some(("b", &UNCOMMITTED)));
     }
 
     #[test]

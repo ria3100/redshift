@@ -866,10 +866,7 @@ impl State {
             Action::ToggleOutput => ToScreen::TogglePanel(SidePanel::Output),
             Action::ShowChanges { scope } => {
                 if let Some(screen) = self.screens.get_mut(at) {
-                    screen.changes.scope = scope;
-                    // Of the selected session at once: the scope would not outlast another one.
-                    let selected = screen.selected.clone();
-                    screen.changes.clear(selected, ChangesState::Loading);
+                    screen.changes.choose(scope, screen.selected.clone());
                     screen.changes_differ = true;
                 }
                 ToScreen::ShowPanel(SidePanel::Changes)
@@ -2438,10 +2435,6 @@ impl State {
         };
         let differs =
             screen.panel == Some(SidePanel::Changes) && screen.changes.session != screen.selected;
-        // A turn is of one session.
-        if differs && matches!(screen.changes.scope, ChangesScope::Turn { .. }) {
-            screen.changes.scope = ChangesScope::Uncommitted;
-        }
         if screen.publish_of != screen.selected {
             screen.publish_of.clone_from(&screen.selected);
             if let Some(selected) = screen.selected.clone() {
@@ -2482,6 +2475,14 @@ impl State {
             screen.changes_differ = true;
             return;
         };
+        let turn = screen.changes.turn_in(&session);
+        let has_turn = turn.is_some_and(|turn| self.turn_trees(&session, turn).is_some());
+        let Some(screen) = self.screens.get_mut(at) else {
+            return;
+        };
+        if !has_turn {
+            screen.changes.leave_turn();
+        }
         if screen.changes.session.as_ref() != Some(&session) {
             let loading = ChangesState::Loading;
             screen.changes.clear(Some(session.clone()), loading);

@@ -18,7 +18,7 @@ use redshift_core::workspace::{Activity, Place, Session};
 
 use super::mention::Then;
 use super::screen::ScreenId;
-use super::{ChangesScope, State, discard, now, refresh_soon, report_error, with, worktree_of};
+use super::{State, discard, now, refresh_soon, report_error, with, worktree_of};
 use crate::agent::Running;
 use crate::contract::Action;
 use crate::leftovers;
@@ -503,11 +503,8 @@ impl State {
             }
         };
         for screen in self.screens.iter_mut() {
-            let changes = &mut screen.changes;
-            // The panel is about no session while it is closed.
-            let is_others = changes.session.as_deref().is_some_and(|of| of != session);
-            if !is_others && matches!(changes.scope, ChangesScope::Turn { .. }) {
-                changes.scope = ChangesScope::Uncommitted;
+            if screen.changes.turn_in(session).is_some() {
+                screen.changes.leave_turn();
             }
         }
         self.save_items(session);
