@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn shapes_are_known() {
-        for shape in ["─", "█", "▟", "\u{e0b0}", "\u{1fb00}"] {
+        for shape in ["─", "█", "▟", "\u{e0b0}", "\u{e0b7}", "\u{1fb00}"] {
             assert!(is_shape(shape));
         }
         for text in ["", "a", "日", "\u{e0a0}", "●"] {

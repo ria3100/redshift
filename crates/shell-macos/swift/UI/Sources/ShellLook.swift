@@ -11,6 +11,8 @@ private let lineGap: CGFloat = 2
 private let lineWidth: CGFloat = 1
 /// Characters whose glyphs are kept.
 private let mostKept = 8192
+/// The separators of prompts that are drawn as shapes.
+private let firstSeparators: ClosedRange<UInt32> = 0xE0B0...0xE0B7
 
 /// The fonts of a terminal, and what they need to stay in its cells.
 final class ShellFont {
@@ -22,6 +24,7 @@ final class ShellFont {
     private var kept: [Key: Glyph] = [:]
     /// Of ASCII, for each of `fonts`; 0 if the font does not have it.
     private let plain: [[CGGlyph]]
+    private let separators: [CGPath]
 
     private struct Key: Hashable {
         let text: String
@@ -64,6 +67,12 @@ final class ShellFont {
         let height = onPixels(ascent + descent + lineGap)
         cell = CGSize(width: (advance.width * scale).rounded() / scale, height: height)
         baseline = onPixels(ascent + (height - ascent - descent) / 2)
+        separators = firstSeparators.map { [cell] in separator($0, in: cell) }
+    }
+
+    /// From the top left of its cell.
+    func separatorPath(_ scalar: UInt32) -> CGPath? {
+        firstSeparators.contains(scalar) ? separators[Int(scalar - firstSeparators.lowerBound)] : nil
     }
 
     /// Its advance is that of a cell.
@@ -128,6 +137,12 @@ struct ShellRowLook {
         let color: CGColor
     }
 
+    private struct Figure {
+        let path: CGPath
+        let x: CGFloat
+        let color: CGColor
+    }
+
     private struct Line {
         let line: CTLine
         let at: CGPoint
@@ -144,6 +159,7 @@ struct ShellRowLook {
 
     private var backgrounds: [(x: CGFloat, width: CGFloat, argb: UInt32)] = []
     private var fills: [Fill] = []
+    private var figures: [Figure] = []
     private var runs: [Run] = []
     private var lines: [Line] = []
     private var rules: [Rule] = []
@@ -174,6 +190,10 @@ struct ShellRowLook {
                 for part in parts.rects {
                     fills.append(Fill(rect: part.scaled(to: CGSize(width: width, height: font.cell.height), at: x), color: color.copy(alpha: color.alpha * parts.alpha) ?? color))
                 }
+                continue
+            }
+            if let first = scalars.first, scalars.count == 1, let path = font.separatorPath(first.value) {
+                figures.append(Figure(path: path, x: x, color: color))
                 continue
             }
             let glyph = font.glyph(text, style: style, isWide: cell.is_wide)
@@ -234,6 +254,13 @@ struct ShellRowLook {
         for fill in fills {
             context.setFillColor(color ?? fill.color)
             context.fill(fill.rect)
+        }
+        for figure in figures {
+            context.setFillColor(color ?? figure.color)
+            var place = CGAffineTransform(translationX: figure.x, y: 0)
+            guard let path = figure.path.copy(using: &place) else { continue }
+            context.addPath(path)
+            context.fillPath()
         }
         context.saveGState()
         context.scaleBy(x: 1, y: -1)
@@ -321,4 +348,31 @@ private func blockParts(_ scalar: UInt32) -> (rects: [CGRect], alpha: CGFloat)? 
         return (rects, 1)
     default: return nil
     }
+}
+
+/// One of `firstSeparators`, which continue the background of the cell next to them: a triangle or half
+/// an ellipse, or only its line, to the right or to the left.
+private func separator(_ scalar: UInt32, in cell: CGSize) -> CGPath {
+    let kind = scalar - firstSeparators.lowerBound
+    let (isLine, isLeft, isRound) = (kind & 1 != 0, kind & 2 != 0, kind & 4 != 0)
+    let half = isLine ? lineWidth / 2 : 0
+    let middle = cell.height / 2
+    var place = CGAffineTransform(translationX: isLeft ? cell.width : 0, y: 0).scaledBy(x: isLeft ? -1 : 1, y: 1)
+    let path = CGMutablePath()
+    if isRound {
+        let ellipse = CGAffineTransform(translationX: 0, y: middle).scaledBy(x: cell.width - half, y: middle - half)
+        path.addArc(center: .zero, radius: 1, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false, transform: ellipse)
+    } else {
+        // The corner of a line reaches further than half its width.
+        let corner = half * hypot(cell.width, middle) / middle
+        path.addLines(between: [.zero, CGPoint(x: cell.width - corner, y: middle), CGPoint(x: 0, y: cell.height)])
+    }
+    guard isLine else {
+        path.closeSubpath()
+        return path.copy(using: &place) ?? path
+    }
+    let line = path.copy(strokingWithWidth: lineWidth, lineCap: .square, lineJoin: .miter, miterLimit: 10)
+    let area = CGPath(rect: CGRect(origin: .zero, size: cell), transform: nil)
+    let inside = line.intersection(area)
+    return inside.copy(using: &place) ?? inside
 }
