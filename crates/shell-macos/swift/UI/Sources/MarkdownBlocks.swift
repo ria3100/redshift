@@ -33,14 +33,17 @@ struct MarkdownBlock: Equatable {
     }
 }
 
-/// A link that cannot be opened becomes text, which reads the same.
-func markdownBlocks(_ source: String, canOpen: (URL) -> Bool = { _ in false }) -> [MarkdownBlock] {
+/// A link that cannot be opened becomes text, which reads the same. `visible` gives a text with its
+/// hidden characters as codes, or `nil` if it has none; blocks of code keep theirs.
+func markdownBlocks(_ source: String, canOpen: (URL) -> Bool = { _ in false }, visible: (String) -> String? = { _ in nil }) -> [MarkdownBlock] {
     let options = AttributedString.MarkdownParsingOptions(
         interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible
     )
     guard let parsed = try? AttributedString(markdown: source, options: options) else {
-        return [MarkdownBlock(kind: .paragraph, text: AttributedString(source))]
+        return [MarkdownBlock(kind: .paragraph, text: AttributedString(visible(source) ?? source))]
     }
+    // Markdown can also write a character as its number or name (`&#x202E;`).
+    let mayHide = source.utf8.contains(UInt8(ascii: "&")) || visible(source) != nil
     var blocks: [MarkdownBlock] = []
     var lastBlock: Int?
     var lastItem: Int?
@@ -48,6 +51,10 @@ func markdownBlocks(_ source: String, canOpen: (URL) -> Bool = { _ in false }) -
         var piece = AttributedString(parsed[run.range])
         piece.presentationIntent = nil
         if let link = piece.link, !canOpen(link) { piece.link = nil }
+        let isInCodeBlock = if case .codeBlock? = run.presentationIntent?.components.first?.kind { true } else { false }
+        if mayHide, !isInCodeBlock, let shown = visible(String(piece.characters)) {
+            piece = AttributedString(shown, attributes: piece.runs.first?.attributes ?? AttributeContainer())
+        }
         guard let parts = run.presentationIntent?.components, let leaf = parts.first else {
             blocks.append(MarkdownBlock(kind: .paragraph, text: piece))
             lastBlock = nil

@@ -27,6 +27,10 @@ void redshift_ui_view_closed(uint64_t view);
 /// A UI string in the app's language. `args` is null or a JSON object of Fluent arguments.
 /// Free the result with redshift_ui_free_string.
 char *redshift_ui_text(const char *key, const char *args);
+
+/// UTF-8 with every character that would not show as its code, or null if it has none. Free the
+/// result with redshift_ui_free_string.
+char *redshift_ui_visible(const uint8_t *text, size_t len);
 void redshift_ui_free_string(char *text);
 
 /// What the screens name keys for.

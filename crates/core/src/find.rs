@@ -12,6 +12,7 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::fold::Folded;
+use crate::text::visible;
 
 /// One of the places where the text is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -218,6 +219,7 @@ fn count(blocks: &[Folded], needle: &Folded) -> u32 {
 }
 
 /// What each paragraph, heading, cell of a table and block of code of a Markdown text reads as.
+/// Outside of blocks of code, characters that would not show read as their codes.
 pub fn blocks(markdown: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut block = String::new();
@@ -227,15 +229,23 @@ pub fn blocks(markdown: &str) -> Vec<String> {
         }
     };
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut in_code = false;
     for event in Parser::new_ext(markdown, options) {
         match event {
+            Event::Text(text) if in_code => block.push_str(&text),
             Event::Text(text) | Event::Code(text) | Event::InlineHtml(text) | Event::Html(text) => {
-                block.push_str(&text);
+                block.push_str(&visible(&text));
             }
             Event::SoftBreak => block.push(' '),
             Event::HardBreak => block.push('\n'),
-            Event::Start(tag) if !is_inline(&tag) => end(&mut block),
-            Event::End(tag) if !is_inline_end(tag) => end(&mut block),
+            Event::Start(tag) if !is_inline(&tag) => {
+                in_code = matches!(tag, Tag::CodeBlock(_));
+                end(&mut block);
+            }
+            Event::End(tag) if !is_inline_end(tag) => {
+                in_code = false;
+                end(&mut block);
+            }
             _ => {}
         }
     }
@@ -285,6 +295,8 @@ mod tests {
             ("ab", "|a|b|\n|-|-|\n|ab|b|", 1),
             ("aa", "aaaa", 2),
             ("*", "**a**", 0),
+            ("202e", "a&#x202E;b\u{202E}", 2),
+            ("202e", "```\na\u{202E}\n```", 0),
             ("", "a", 0),
         ] {
             let found = search(text, 0).look([(0, Said::Markdown(markdown))].into_iter());

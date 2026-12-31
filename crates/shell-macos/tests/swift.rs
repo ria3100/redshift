@@ -4,12 +4,14 @@
 
 //! Views that can be tried on their own, each with a program in `tests/swift` that shows nothing.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
 use redshift_core::find::{Said, Search};
 use redshift_core::fold::ranges;
+use redshift_core::text::visible;
 
 const FLAGS: [&str; 6] = [
     "-swift-version",
@@ -71,8 +73,11 @@ fn read_blocks(what: &str, texts: &[&str]) -> Vec<Vec<String>> {
             "MarkdownBlocksTest.swift",
         )
     });
+    let hidden =
+        ('\0'..=char::MAX).filter(|c| matches!(visible(c.encode_utf8(&mut [0; 4])), Cow::Owned(_)));
+    let hidden = serde_json::to_string(&hidden.map(u32::from).collect::<Vec<_>>()).unwrap();
     let output = Command::new(&*PROGRAM)
-        .args([what, &serde_json::to_string(texts).unwrap()])
+        .args([what, &serde_json::to_string(texts).unwrap(), &hidden])
         .output()
         .unwrap();
     serde_json::from_slice(&output.stdout).unwrap()
@@ -89,6 +94,31 @@ fn only_links_that_can_be_opened_are_links() {
         ],
     );
     assert_eq!(read, [["https://a.b"]; 3]);
+}
+
+/// Written in the text or as codes of Markdown.
+#[test]
+fn characters_that_do_not_show_are_shown_but_not_in_code() {
+    let read = read_blocks(
+        "texts",
+        &[
+            "a\u{202E}b&#x202E;c&rlm;d **e&#8203;** `f\u{202E}`",
+            "|&#x202E;a|\n|-|\n|b\u{200B}|",
+            "# &#x202E;a\n\n- b&#x202E;",
+            "```\na\u{202E}b &#x202E;\n```",
+            "[a&#x202E;b](https://a.b)",
+            "👩\u{200D}💻 &amp; 日本語",
+        ],
+    );
+    let shown: [&[&str]; 6] = [
+        &["a⟨U+202E⟩b⟨U+202E⟩c⟨U+200F⟩d e⟨U+200B⟩ f⟨U+202E⟩"],
+        &["⟨U+202E⟩a", "b⟨U+200B⟩"],
+        &["⟨U+202E⟩a", "b⟨U+202E⟩"],
+        &["a\u{202E}b &#x202E;"],
+        &["a⟨U+202E⟩b"],
+        &["👩\u{200D}💻 & 日本語"],
+    ];
+    assert_eq!(read, shown);
 }
 
 #[test]
@@ -149,6 +179,11 @@ fn the_host_reads_markdown_as_the_screen_does() {
         "*un closed **x",
         "",
         "[ref]\n\n[ref]: http://a.b",
+        "a\u{202E}b&#x202E;c `d\u{200B}` **&rlm;**",
+        "```\na\u{202E}b\n```\n\n    c\u{202E}",
+        "|a\u{200B}|\n|-|\n|&#8203;|",
+        "<b>\u{202E}</b>\n\n<div>\n\u{202E}\n</div>",
+        "a\r\nb\u{85}c\u{7}d",
     ];
     let screen = read_blocks("texts", &texts);
     assert_eq!(screen.len(), texts.len());
@@ -170,6 +205,7 @@ fn the_host_reads_markdown_as_the_screen_does() {
             "'",
             ".",
             "a",
+            "202e",
         ] {
             let mut search = Search::default();
             search.look_for(wanted.into(), 0);

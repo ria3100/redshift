@@ -47,6 +47,14 @@ nonisolated func localized(_ key: String, _ args: [String: any L10nArgument] = [
     return String(cString: raw)
 }
 
+/// `text` with every character that would not show as its code, or `nil` if it has none.
+nonisolated func visible(_ text: String) -> String? {
+    var text = text
+    guard let raw = text.withUTF8({ redshift_ui_visible($0.baseAddress, $0.count) }) else { return nil }
+    defer { redshift_ui_free_string(raw) }
+    return String(cString: raw)
+}
+
 nonisolated private struct AnyEncodable: Encodable {
     let value: any Encodable
     init(_ value: any Encodable) { self.value = value }

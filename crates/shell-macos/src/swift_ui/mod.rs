@@ -16,6 +16,7 @@
 //! - Entry points catch panics, which would otherwise abort the app when they leave an
 //!   `extern "C"` function. A panicking action is dropped and logged; the app keeps running.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char};
@@ -484,11 +485,29 @@ pub unsafe extern "C" fn redshift_ui_text(key: *const c_char, args: *const c_cha
     })
 }
 
-/// Frees a string from `redshift_ui_text`.
+/// `text` with every character that would not show as its code, or null if it has none. A pure
+/// lookup, as `redshift_ui_text`. Free the result with `redshift_ui_free_string`.
 ///
 /// # Safety
 ///
-/// `text` came from `redshift_ui_text` and is freed once.
+/// `text` points to `len` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_visible(text: *const u8, len: usize) -> *mut c_char {
+    guarded("redshift_ui_visible", std::ptr::null_mut(), || {
+        // SAFETY: The caller passes readable bytes.
+        let text = String::from_utf8_lossy(unsafe { passed(text, len) });
+        match redshift_screen::visible(&text) {
+            Cow::Borrowed(_) => std::ptr::null_mut(),
+            Cow::Owned(shown) => CString::new(shown).unwrap_or_default().into_raw(),
+        }
+    })
+}
+
+/// Frees a string from `redshift_ui_text` or `redshift_ui_visible`.
+///
+/// # Safety
+///
+/// `text` came from one of them and is freed once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn redshift_ui_free_string(text: *mut c_char) {
     if !text.is_null() {

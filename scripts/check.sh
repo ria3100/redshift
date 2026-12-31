@@ -128,9 +128,10 @@ boundaries() {
         echo "error: only main.rs may use crates/host; a screen talks to it through crates/protocol" >&2
         found=1
     fi
-    # Rules that a screen needs too: which texts are the same, and which addresses can be opened.
+    # Rules that a screen needs too: which texts are the same, which addresses can be opened,
+    # and which characters would not show.
     if in_code 'redshift_core' crates/screen/src |
-        sed -E 's/redshift_core::(address|fold)([^a-z_]|$)//g' | grep redshift_core; then
+        sed -E 's/redshift_core::(address|fold|text::visible)([^a-z_]|$)//g' | grep redshift_core; then
         echo "error: these are not among the parts of crates/core that a screen may use" >&2
         found=1
     fi

@@ -75,7 +75,7 @@ final class RowModel {
     var texts: [String] {
         switch row {
         case let .user(_, text, _, _, _): [text]
-        case let .assistant(_, text, _): markdownBlocks(text).flatMap(\.texts)
+        case let .assistant(_, text, _): markdownBlocks(text, visible: visible).flatMap(\.texts)
         default: []
         }
     }
