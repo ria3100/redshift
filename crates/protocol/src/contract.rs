@@ -654,7 +654,7 @@ redshift_shape::contract! {
         addresses: Vec<String>,
         /// The end of its output can go into the message.
         can_quote: bool,
-        /// It runs and was not told to stop yet, or did not end when it was.
+        /// The user can stop it, or keep it from beginning again once it has ended.
         can_stop: bool,
         can_run_again: bool,
         can_close: bool,

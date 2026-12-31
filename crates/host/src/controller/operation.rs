@@ -211,7 +211,8 @@ impl State {
                 }
             }
             Action::StopRun { session, run } => {
-                if let Some(entry) = self.entry_mut(&session, &run) {
+                let entry = self.entry_mut(&session, &run);
+                if let Some(entry) = entry.filter(|entry| entry.can_stop()) {
                     entry.again = None;
                     entry.run.stop();
                 }
@@ -699,6 +700,8 @@ impl State {
     }
 
     pub(super) fn run_item(&self, entry: &Entry) -> RunItem {
+        // It looks at the state too, which is locked from here on.
+        let can_stop = entry.can_stop();
         let state = entry.run.state();
         let course = &state.course;
         let outcome = course.outcome();
@@ -727,7 +730,7 @@ impl State {
                 Vec::new()
             },
             can_quote: outcome == Some(Outcome::Failed) && !entry.is_cleanup,
-            can_stop: course.can_stop(),
+            can_stop,
             can_run_again: !entry.is_cleanup && self.cannot_run(&entry.session).is_none(),
             can_close: self.can_close(entry),
         }
@@ -752,6 +755,11 @@ fn save_commands(
 }
 
 impl Entry {
+    /// The user can stop it, or keep it from beginning again once it has ended.
+    fn can_stop(&self) -> bool {
+        self.again.is_some() || self.run.state().course.can_stop()
+    }
+
     fn has_failed(&self) -> bool {
         self.run.state().course.outcome() == Some(Outcome::Failed) && !self.is_cleanup
     }
@@ -1006,18 +1014,41 @@ mod tests {
             perform(AT, Action::StopRun { session, run });
         };
         assert!(run().can_stop);
-        stop();
-        assert!(!run().can_stop);
         on(|state| {
             let run = state.operations.run(&id).unwrap();
             run.state().course.gave_up();
         });
         assert!(run().can_stop, "it did not end");
+        stop();
+        assert!(!run().can_stop);
         end("sleep 60");
         let ended = run();
         assert!(!ended.can_stop);
         stop();
         assert_eq!(run(), ended);
+    }
+
+    #[test]
+    fn a_command_can_be_kept_from_beginning_again() {
+        for stops in [true, false] {
+            let _app = App::new(&["sleep 60"]);
+            start("sleep 60");
+            let run = || runs().next().unwrap();
+            let (session, before) = ("a".to_owned(), run().id);
+            let again = Action::RunAgain {
+                session: session.clone(),
+                run: before.clone(),
+            };
+            perform(AT, again);
+            assert!(run().can_stop, "it is to begin again");
+            if stops {
+                let run = before.clone();
+                perform(AT, Action::StopRun { session, run });
+            }
+            assert_eq!(run().can_stop, !stops);
+            end("sleep 60");
+            assert_eq!(run().id == before, stops);
+        }
     }
 
     #[test]
