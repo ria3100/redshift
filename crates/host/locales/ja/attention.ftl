@@ -25,3 +25,5 @@ attention-notify-approval = 許可待ち
 attention-notify-question = 質問あり
 attention-notify-done = 完了
 attention-notify-failed = 失敗
+attention-several-title = お知らせ { $count } 件
+attention-several = Redshift を開いていない間に届きました

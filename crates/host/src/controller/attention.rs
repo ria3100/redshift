@@ -5,16 +5,16 @@
 //! What the user has something to do about, notifications of it, and putting sessions away.
 
 use redshift_core::attention::{Alert, Snooze};
-use redshift_core::text::visible;
 use redshift_core::workspace::Session;
 use redshift_os::{after, time_offset};
 
+use super::notices::Notice;
 use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with};
 use crate::contract::Action;
 use crate::contract::SnoozeUntil;
-use crate::message::{Notification, Sight, ToScreen};
+use crate::message::{Sight, ToScreen};
 use crate::snapshot::activity_of;
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
@@ -30,6 +30,7 @@ pub fn seen(at: ScreenId, sight: Sight) {
         if let Some(screen) = state.screens.get_mut(at) {
             screen.sight = sight;
         }
+        state.tell_what_was_missed(at);
     });
 }
 
@@ -198,43 +199,13 @@ impl State {
         }
     }
 
-    /// Says only which session it is and what it is about: others may see the screen.
     pub(super) fn notify(&mut self, session: &str, alert: Alert) {
-        let Some(entry) = self.workspace.session(session) else {
-            return;
-        };
-        let title = visible(&entry.title).into_owned();
-        let project = self
-            .workspace
-            .project(&entry.project)
-            .map_or_else(String::new, |project| visible(&project.name).into_owned());
-        let text = || match alert {
-            Alert::Approval => tr!("attention-notify-approval"),
-            Alert::Question => tr!("attention-notify-question"),
-            Alert::Done => tr!("attention-notify-done"),
-            Alert::Failed => tr!("attention-notify-failed"),
-            Alert::Limit => tr!("limit-notify"),
-            Alert::Push => tr!("watch-notify-push"),
-            Alert::Stuck => tr!("watch-notify-stuck"),
-            Alert::Operation => tr!("operation-notify-failed"),
-        };
-        self.notified.insert(session.to_owned());
-        self.send_to_all(|| {
-            ToScreen::Notify(Notification {
-                id: session.to_owned(),
-                title: if title.is_empty() {
-                    tr!("sidebar-untitled")
-                } else {
-                    title.clone()
-                },
-                project: project.clone(),
-                text: text(),
-            })
-        });
+        self.give_notice(Notice::Session(session.to_owned(), alert));
     }
 
     /// Takes back the notifications of sessions that want no attention any more.
     pub(super) fn withdraw_notifications(&mut self) {
+        self.withdraw_several();
         if self.notified.is_empty() {
             return;
         }

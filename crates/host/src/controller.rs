@@ -22,6 +22,7 @@ mod looking;
 pub(crate) mod lost;
 mod mention;
 pub mod menus;
+mod notices;
 pub(crate) mod operation;
 pub mod question;
 mod removal;
@@ -74,6 +75,7 @@ use self::delegation::{Ended, delegation_of};
 use self::errand::Errands;
 use self::github::Github;
 use self::mention::Then;
+use self::notices::Notices;
 use self::operation::Operations;
 use self::question::About;
 use self::removal::Removal;
@@ -299,6 +301,7 @@ struct State {
     bots: Bots,
     /// Sessions with a notification that macOS may still show.
     notified: HashSet<String>,
+    notices: Notices,
     /// The end of the next snooze is being waited for.
     awaits_snooze: bool,
     watching: Watching,
@@ -632,6 +635,12 @@ pub fn show_settings(at: ScreenId) {
 
 /// Shows what a notification that was clicked is about.
 pub fn open_notified(at: ScreenId, id: String) {
+    if notices::is_several(&id) {
+        if let Some(action) = with(State::open_several).flatten() {
+            perform(at, action);
+        }
+        return;
+    }
     let action = if schedule::is_notification(&id) {
         Action::ShowPlace {
             place: SidebarPlace::Schedules,
@@ -720,6 +729,7 @@ impl State {
             next_serial: 0,
             bots,
             notified: HashSet::new(),
+            notices: Notices::default(),
             awaits_snooze: false,
             watching: Watching::default(),
             github: Github::default(),

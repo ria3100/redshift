@@ -7,7 +7,7 @@
 
 use std::cmp::Reverse;
 
-use crate::watch::Watch;
+use crate::watch::{News, Watch};
 use crate::workspace::{Activity, Outcome, Project, Session, Status, Workspace};
 
 const HOUR: i64 = 3600;
@@ -138,6 +138,27 @@ impl Session {
 }
 
 impl Session {
+    /// Whether the user has to be told of `alert` still, which was some time ago.
+    pub fn holds(&self, alert: Alert, activity: Activity) -> bool {
+        if self.archived || self.snoozed_until.is_some() {
+            return false;
+        }
+        let watch = self.watch.as_ref();
+        let is_idle = activity == Activity::Idle && self.halfway.is_none();
+        match alert {
+            Alert::Approval | Alert::Question => activity == Activity::NeedsApproval,
+            Alert::Done => is_idle && self.unseen == Some(Outcome::Done),
+            Alert::Failed | Alert::Limit => {
+                is_idle
+                    && self.unseen == Some(Outcome::Failed)
+                    && self.limit.is_some() == (alert == Alert::Limit)
+            }
+            Alert::Push => is_idle && watch.is_some_and(|watch| watch.awaits_push),
+            Alert::Stuck => is_idle && watch.is_some_and(|it| it.news == Some(News::Stuck)),
+            Alert::Operation => self.operation_failed,
+        }
+    }
+
     /// Records that an operation failed. Returns whether to notify the user of it.
     pub fn note_failed_operation(&mut self, seen: bool) -> bool {
         self.operation_failed = !seen;
@@ -428,6 +449,47 @@ mod tests {
                 .unwrap()
                 .note_failed_operation(false)
         );
+    }
+
+    #[test]
+    fn an_alert_holds_as_long_as_what_it_is_about() {
+        let mut workspace = workspace(&["a"]);
+        let session = &mut workspace.sessions[0];
+        let all = [
+            Alert::Approval,
+            Alert::Question,
+            Alert::Done,
+            Alert::Failed,
+            Alert::Limit,
+            Alert::Push,
+            Alert::Stuck,
+            Alert::Operation,
+        ];
+        let hold = |session: &Session, activity| -> Vec<Alert> {
+            let hold = |alert: &Alert| session.holds(*alert, activity);
+            all.into_iter().filter(hold).collect()
+        };
+        assert_eq!(hold(session, Activity::Idle), []);
+        assert_eq!(
+            hold(session, Activity::NeedsApproval),
+            [Alert::Approval, Alert::Question]
+        );
+        session.unseen = Some(Outcome::Done);
+        session.operation_failed = true;
+        assert_eq!(
+            hold(session, Activity::Idle),
+            [Alert::Done, Alert::Operation]
+        );
+        assert_eq!(hold(session, Activity::Working), [Alert::Operation]);
+        session.unseen = Some(Outcome::Failed);
+        let mut watch = watching();
+        watch.awaits_push = true;
+        watch.news = Some(News::Stuck);
+        session.watch = Some(watch);
+        let expected = [Alert::Failed, Alert::Push, Alert::Stuck, Alert::Operation];
+        assert_eq!(hold(session, Activity::Idle), expected);
+        session.snoozed_until = Some(1);
+        assert_eq!(hold(session, Activity::Idle), []);
     }
 
     #[test]

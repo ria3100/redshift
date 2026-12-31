@@ -25,3 +25,5 @@ attention-notify-approval = Waiting for your approval
 attention-notify-question = Has a question for you
 attention-notify-done = Done
 attention-notify-failed = Failed
+attention-several-title = { $count } notices
+attention-several = They came while Redshift was not open

@@ -26,6 +26,7 @@ use redshift_os::{after, on_main, short_time, time_offset, time_offset_in, time_
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
 use super::looking::Group;
+use super::notices::Notice;
 use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{From, Message, State, now, refresh_soon, report_error, with, worktree_of};
@@ -37,7 +38,7 @@ use crate::contract::{
     ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
 use crate::i18n;
-use crate::message::{Notification, ToScreen};
+use crate::message::ToScreen;
 use crate::profile;
 use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
 use crate::work::{self, spawn};
@@ -112,24 +113,6 @@ struct Examined {
     worktrees: usize,
 }
 
-/// What the user is told about a schedule while they do not look at it.
-#[derive(Clone, Copy)]
-enum Notice {
-    /// Something keeps it from running.
-    Blocked,
-    /// It was turned off as it kept failing.
-    GaveUp,
-}
-
-impl Notice {
-    fn text(self) -> String {
-        match self {
-            Self::Blocked => tr!("schedules-notify-blocked"),
-            Self::GaveUp => tr!("schedules-notify-gave-up"),
-        }
-    }
-}
-
 /// What can be chosen in a project.
 #[derive(Default)]
 struct Ground {
@@ -157,8 +140,6 @@ pub(super) struct Scheduling {
     /// Those that are looked at before they begin.
     begins: HashSet<String>,
     obstacles: HashMap<String, Obstacle>,
-    /// What no screen was there for. The next one that comes is sent it.
-    untold: HashMap<String, Notice>,
     notified: HashSet<String>,
     /// As last read, by project.
     grounds: HashMap<String, Ground>,
@@ -197,6 +178,11 @@ pub(super) fn start() {
 /// Whether a notification is about a schedule, and not a session.
 pub(super) fn is_notification(id: &str) -> bool {
     id.starts_with(NOTIFICATION)
+}
+
+/// The ID of the notification about a schedule.
+pub(super) fn notification_of(schedule: &str) -> String {
+    format!("{NOTIFICATION}{schedule}")
 }
 
 /// The only place that tells how a run ended from how its turn did.
@@ -553,13 +539,12 @@ impl State {
             let is_new = !schedule.told && cause == Some(Cause::Time);
             self.scheduling.obstacles.insert(id.to_owned(), obstacle);
             if is_new {
-                self.tell_of_schedule(id, Notice::Blocked);
+                self.give_notice(Notice::Blocked(id.to_owned()));
             }
         } else {
             let was_told = std::mem::take(&mut schedule.told);
             self.scheduling.obstacles.remove(id);
-            self.scheduling.untold.remove(id);
-            let old = format!("{NOTIFICATION}{id}");
+            let old = notification_of(id);
             if self.scheduling.notified.remove(&old) {
                 self.send_to_all(|| ToScreen::Withdraw(vec![old.clone()]));
             }
@@ -726,7 +711,7 @@ impl State {
         };
         let id = schedule.id.clone();
         if schedule.finish(session, ending_of(outcome)) {
-            self.tell_of_schedule(&id, Notice::GaveUp);
+            self.give_notice(Notice::GaveUp(id));
         }
         let _ = self.save_schedules();
     }
@@ -739,64 +724,23 @@ impl State {
         let _ = self.save_schedules();
     }
 
-    /// Tells it on every screen that is there, or else on the first one that comes.
-    fn tell_of_schedule(&mut self, id: &str, notice: Notice) {
-        self.scheduling.untold.insert(id.to_owned(), notice);
-        let there = self.screens.iter().filter(|screen| screen.feed.is_open());
-        let there: Vec<ScreenId> = there.map(|screen| screen.id).collect();
-        self.send_untold(&there);
+    pub(super) fn is_blocked(&self, id: &str) -> bool {
+        self.scheduling.obstacles.contains_key(id)
+            && self.scheduling.kept.get(id).is_some_and(|it| it.on)
     }
 
-    /// Sends what no screen was there for to one that came.
-    pub(super) fn tell_what_was_missed(&mut self, at: ScreenId) {
-        self.send_untold(&[at]);
+    pub(super) fn schedule_name(&self, schedule: &Schedule) -> String {
+        self.bot_item(schedule).name
     }
 
-    fn send_untold(&mut self, to: &[ScreenId]) {
-        if to.is_empty() || self.scheduling.untold.is_empty() {
-            return;
-        }
-        let mut untold = std::mem::take(&mut self.scheduling.untold);
-        let ids = self.scheduling.kept.all.iter().map(|it| it.id.clone());
-        let mut must_save = false;
-        for id in ids.collect::<Vec<_>>() {
-            let Some(notice) = untold.remove(&id) else {
-                continue;
-            };
-            self.send_notice(to, &id, notice);
-            if matches!(notice, Notice::Blocked)
-                && let Some(schedule) = self.scheduling.kept.get_mut(&id)
-            {
-                schedule.told = true;
-                must_save = true;
-            }
-        }
-        if must_save {
+    /// The user was told about the schedule, on a screen that is there.
+    pub(super) fn note_told(&mut self, id: &str, notice: &Notice) {
+        self.scheduling.notified.insert(notification_of(id));
+        if matches!(notice, Notice::Blocked(_))
+            && let Some(schedule) = self.scheduling.kept.get_mut(id)
+        {
+            schedule.told = true;
             let _ = self.save_schedules();
-        }
-    }
-
-    fn send_notice(&mut self, to: &[ScreenId], id: &str, notice: Notice) {
-        let Some(schedule) = self.scheduling.kept.get(id) else {
-            return;
-        };
-        let project = self.workspace.project(&schedule.plan.project);
-        let project = project.map_or_else(String::new, |p| visible(&p.name).into_owned());
-        let title = self.bot_item(schedule).name;
-        let id = format!("{NOTIFICATION}{id}");
-        self.scheduling.notified.insert(id.clone());
-        for at in to {
-            let what = self.made_for(*at, |_| {
-                ToScreen::Notify(Notification {
-                    id: id.clone(),
-                    title: title.clone(),
-                    project: project.clone(),
-                    text: notice.text(),
-                })
-            });
-            if let Some(what) = what {
-                self.send_to(*at, what);
-            }
         }
     }
 
@@ -922,6 +866,7 @@ impl State {
         if !old.is_empty() {
             self.send_to_all(|| ToScreen::Withdraw(old.clone()));
         }
+        self.saw_schedules();
         self.look_at_schedules();
     }
 
@@ -1301,9 +1246,11 @@ mod tests {
     use redshift_agent::{Approval, Event};
     use redshift_core::timeline::ToolKind;
 
+    use super::super::attention::seen;
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
     use super::*;
+    use crate::message::Sight;
 
     const AT: ScreenId = ScreenId::WINDOW;
 
@@ -1372,6 +1319,12 @@ mod tests {
         with(f).unwrap()
     }
 
+    /// The app is there, but not in front.
+    fn connect(at: ScreenId) {
+        open_screen(at, "en");
+        seen(at, Sight::default());
+    }
+
     /// The host ends and begins again.
     fn restart() {
         on(|state| {
@@ -1432,13 +1385,13 @@ mod tests {
         app.block();
         assert!(!app.edit(|entry| entry.told), "nobody was");
         let far = add_screen().unwrap();
-        open_screen(far, "en");
-        open_screen(AT, "en");
+        connect(far);
+        connect(AT);
         assert_eq!((told(far), told(AT)), (blocked(), Vec::new()));
         assert!(app.edit(|entry| entry.told));
         app.block();
         part_screen(AT);
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!((told(far), told(AT)), (Vec::new(), Vec::new()), "once");
         close_screen(far);
     }
@@ -1447,8 +1400,8 @@ mod tests {
     fn every_screen_that_is_there_is_told_at_once() {
         let app = App::new();
         let far = add_screen().unwrap();
-        open_screen(far, "en");
-        open_screen(AT, "en");
+        connect(far);
+        connect(AT);
         app.block();
         assert_eq!((told(far), told(AT)), (blocked(), blocked()));
     }
@@ -1458,13 +1411,13 @@ mod tests {
         let app = App::new();
         app.block();
         app.note(None, None);
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!(told(AT), Vec::<String>::new(), "it can run again");
         part_screen(AT);
         app.block();
         let schedule = app.schedule.clone();
         on(|state| state.drop_schedules(|other| other.id == schedule));
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!(told(AT), Vec::<String>::new(), "it was deleted");
     }
 
@@ -1472,11 +1425,11 @@ mod tests {
     fn what_was_seen_is_not_told_to_the_next_screen() {
         let app = App::new();
         app.block();
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!(told(AT), blocked());
         on(|state| state.show_schedules(AT, None));
         let far = add_screen().unwrap();
-        open_screen(far, "en");
+        connect(far);
         assert_eq!(told(far), Vec::<String>::new());
     }
 
@@ -1485,7 +1438,7 @@ mod tests {
         let app = App::new();
         app.edit(|entry| entry.failures = 2);
         on(|state| state.end_run("a", Some(Outcome::Failed), 1));
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!(told(AT), [tr!("schedules-notify-gave-up")]);
         assert!(!app.edit(|entry| entry.told), "nothing is in its way");
     }
@@ -1496,12 +1449,12 @@ mod tests {
         app.block();
         restart();
         app.block();
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!(told(AT), blocked());
         part_screen(AT);
         restart();
         app.block();
-        open_screen(AT, "en");
+        connect(AT);
         assert_eq!(told(AT), Vec::<String>::new());
     }
 }

@@ -75,7 +75,6 @@ pub fn open_screen(at: ScreenId, language: &str) {
         screen.go_on();
         state.send_all(at);
         state.return_text(at);
-        state.tell_what_was_missed(at);
     });
 }
 
