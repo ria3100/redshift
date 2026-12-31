@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use redshift_core::id::new_id;
 use redshift_core::operation::{Step, Stop};
 use redshift_os::group::{Exit, Pack, Signal, exit_of};
 use redshift_os::on_main;
@@ -134,9 +135,18 @@ pub(crate) struct State {
     /// How it ended, if that was soon and not well.
     pub(crate) failure: Option<Exit>,
     /// As [`Shell::programs`], when it was looked at last.
-    pub(crate) ran: Vec<String>,
+    pub(crate) ran: Vec<Program>,
     lives: Option<Lives>,
     closes: bool,
+}
+
+/// What runs in a shell: a group of processes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Program {
+    /// Never of another, as that of the group can be.
+    pub(crate) id: String,
+    group: i32,
+    pub(crate) name: String,
 }
 
 #[derive(Clone)]
@@ -218,7 +228,7 @@ impl Shell {
     }
 
     /// As [`Self::programs`], but as it was at the last look.
-    pub(crate) fn ran(&self) -> Vec<String> {
+    pub(crate) fn ran(&self) -> Vec<Program> {
         let state = self.state();
         if state.phase == Phase::Runs {
             state.ran.clone()
@@ -230,6 +240,22 @@ impl Shell {
     /// The names of the programs that run in it, the one in front first. Empty while it waits for a
     /// command.
     pub(crate) fn programs(&self) -> Vec<String> {
+        self.look().into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Whether nothing runs now but those of [`Self::ran`] with these IDs.
+    pub(crate) fn runs_only(&self, ids: &[String]) -> bool {
+        let runs = self.look();
+        let ran = self.ran();
+        let is_one = |group| {
+            let mut known = ran.iter().filter(|program| ids.contains(&program.id));
+            known.any(|program| program.group == group)
+        };
+        runs.into_iter().all(|(group, _)| is_one(group))
+    }
+
+    /// The groups that run, and their names.
+    fn look(&self) -> Vec<(i32, String)> {
         let lives = {
             let state = self.state();
             state.lives.clone().filter(|_| state.phase == Phase::Runs)
@@ -337,10 +363,12 @@ impl Shell {
                 if has_exit && !runs {
                     break;
                 }
-                let runs = self.programs();
-                let is_new = runs != self.state().ran;
-                if is_new {
-                    self.state().ran = runs;
+                let runs = self.look();
+                let mut state = self.state();
+                let runs = recognized(&state.ran, runs);
+                if runs != state.ran {
+                    state.ran = runs;
+                    drop(state);
                     self.report(report);
                 }
             }
@@ -411,7 +439,17 @@ impl Found {
     }
 }
 
-fn programs(shell: i32, front: Option<i32>) -> Vec<String> {
+/// What runs now, where those of `ran` that still do keep their IDs.
+fn recognized(ran: &[Program], runs: Vec<(i32, String)>) -> Vec<Program> {
+    let program = |(group, name)| {
+        let before = ran.iter().find(|program| program.group == group);
+        let id = before.map_or_else(new_id, |program| program.id.clone());
+        Program { id, group, name }
+    };
+    runs.into_iter().map(program).collect()
+}
+
+fn programs(shell: i32, front: Option<i32>) -> Vec<(i32, String)> {
     let mut found: Vec<Found> = std::iter::once(shell)
         .chain(children(shell))
         .filter_map(Found::of)
@@ -426,14 +464,14 @@ fn programs(shell: i32, front: Option<i32>) -> Vec<String> {
     names(shell, front, &found, is_shell)
 }
 
-/// The programs that run in `shell` as [`Shell::programs`] has them. `front` is the group that has the
+/// The programs that run in `shell` as [`Shell::programs`] has them, with their groups. `front` is the group that has the
 /// keyboard, and `found` are the shell, what it started, and all in the groups of those.
 fn names(
     shell: i32,
     front: Option<i32>,
     found: &[Found],
     is_shell: impl Fn(&Path) -> bool,
-) -> Vec<String> {
+) -> Vec<(i32, String)> {
     // The parts of a prompt can have a session of their own.
     let jobs = (found.iter())
         .filter(|one| one.parent == shell && one.session == Some(shell))
@@ -451,12 +489,13 @@ fn names(
             .into_iter()
             .chain(of())
             .find_map(|one| one.program.as_deref());
-        program.map(name_of)
+        program.map(|program| (*group, name_of(program)))
     };
     let own = found.iter().find(|one| one.pid == shell);
     let own = own.and_then(|own| own.program.as_deref());
     // It runs another program in its own place.
-    let instead = own.filter(|program| !is_shell(program)).map(name_of);
+    let instead = own.filter(|program| !is_shell(program));
+    let instead = instead.map(|program| (shell, name_of(program)));
     instead
         .into_iter()
         .chain(groups.iter().filter_map(name))
@@ -469,7 +508,6 @@ pub(crate) mod tests {
     use std::os::unix::net::UnixStream;
     use std::process::Stdio;
 
-    use redshift_core::id::new_id;
     use redshift_os::group::{exists, lead_session, tell};
     use redshift_vt::{Key, KeyAction, KeyEvent, Modifiers, OptionKey};
 
@@ -756,7 +794,8 @@ pub(crate) mod tests {
         let own = one(SHELL, 1, SHELL, SHELL, "/bin/zsh");
         let told = |front, others: &[Found]| {
             let found = [std::slice::from_ref(&own), others].concat();
-            names(SHELL, Some(front), &found, is_shell)
+            let all = names(SHELL, Some(front), &found, is_shell);
+            all.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
         };
         let none: [&str; 0] = [];
         assert_eq!(told(SHELL, &[]), none);
@@ -775,7 +814,19 @@ pub(crate) mod tests {
         assert_eq!(told(70, &[one(70, SHELL, 70, SHELL, "")]), none);
         // `exec`
         let own = one(SHELL, 1, SHELL, SHELL, "/bin/cat");
-        assert_eq!(names(SHELL, Some(SHELL), &[own], is_shell), ["cat"]);
+        let all = names(SHELL, Some(SHELL), &[own], is_shell);
+        assert_eq!(all, [(SHELL, "cat".to_owned())]);
+    }
+
+    #[test]
+    fn a_program_keeps_its_id_until_it_ends() {
+        let first = recognized(&[], vec![(7, "sleep".into())]);
+        let both = recognized(&first, vec![(8, "vim".into()), (7, "sleep".into())]);
+        assert_eq!(both[1], first[0]);
+        assert_ne!(both[0].id, first[0].id);
+        let none = recognized(&both, Vec::new());
+        let again = recognized(&none, vec![(7, "sleep".into())]);
+        assert_ne!(again[0].id, first[0].id, "another one");
     }
 
     #[test]

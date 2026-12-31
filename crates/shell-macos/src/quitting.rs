@@ -6,7 +6,7 @@
 //! up to `app.rs`.
 
 use redshift_host::contract::Departure;
-use redshift_host::message::{Choice, Work};
+use redshift_host::message::{Choice, Wish, Work};
 use redshift_host::tr;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,7 +29,9 @@ enum Stage {
 pub(crate) struct Quitting {
     stage: Stage,
     /// What the app does once the work is done. The host waits for that.
-    wish: Option<Departure>,
+    wish: Option<Wish>,
+    /// The programs in shells that the user was told of when asked last.
+    told: Vec<String>,
     /// The user has said that the app may do this next, also if work is stopped for it.
     agreed: Option<Departure>,
     /// The host was told that the user is in a dialog.
@@ -37,7 +39,7 @@ pub(crate) struct Quitting {
 }
 
 /// What comes next when the app was asked to quit.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Reply {
     /// It quits.
     Quit,
@@ -50,7 +52,7 @@ pub(crate) enum Reply {
     /// The host is told to end.
     End,
     /// It does not quit now, but once the work is done.
-    Depart,
+    Depart(Wish),
     Stay,
 }
 
@@ -80,7 +82,7 @@ pub(crate) enum Done {
 pub(crate) enum Use {
     Goes,
     /// The host waits anew.
-    Ended(Departure),
+    Ended(Wish),
     /// Nothing waits for it any more.
     Moot,
 }
@@ -90,7 +92,7 @@ pub(crate) enum Use {
 pub(crate) enum Greeting {
     End,
     Part,
-    Go(Option<Departure>),
+    Go(Option<Wish>),
 }
 
 impl Quitting {
@@ -126,7 +128,10 @@ impl Quitting {
                 self.wish = None;
                 (Stage::Parts, Reply::Part)
             }
-            _ if work.needs_consent() && agreed.is_none() => (Stage::Asks, Reply::Ask),
+            _ if work.needs_consent() && agreed.is_none() => {
+                self.told = work.programs();
+                (Stage::Asks, Reply::Ask)
+            }
             _ => (Stage::Ends, Reply::End),
         };
         self.stage = stage;
@@ -142,7 +147,10 @@ impl Quitting {
         }
         self.stage = Stage::No;
         match answer {
-            Answer::WhenDone => Reply::Depart,
+            Answer::WhenDone => Reply::Depart(Wish {
+                purpose: Departure::Quit,
+                agreed: std::mem::take(&mut self.told),
+            }),
             Answer::Now => {
                 self.stage = Stage::Ends;
                 Reply::End
@@ -160,11 +168,12 @@ impl Quitting {
 
     /// It waits for the work to update then.
     pub(crate) fn is_to_update(&self) -> bool {
-        self.wish == Some(Departure::Update)
+        let wish = self.wish.as_ref();
+        wish.is_some_and(|wish| wish.purpose == Departure::Update)
     }
 
-    pub(crate) fn wish_for(&mut self, purpose: Departure) {
-        self.wish = Some(purpose);
+    pub(crate) fn wish_for(&mut self, wish: Wish) {
+        self.wish = Some(wish);
     }
 
     pub(crate) fn forget_wish(&mut self) {
@@ -181,9 +190,9 @@ impl Quitting {
             Some(_) if self.stage == Stage::No && is_busy => Done::InUse {
                 is_new: !std::mem::replace(&mut self.is_in_use, true),
             },
-            Some(purpose) if self.stage == Stage::No => {
+            Some(wish) if self.stage == Stage::No => {
                 self.go();
-                Done::Go(purpose)
+                Done::Go(wish.purpose)
             }
             _ => Done::Nothing,
         }
@@ -191,7 +200,7 @@ impl Quitting {
 
     /// Whether the user, who was in a dialog as the work was done, still is.
     pub(crate) fn look_at_use(&mut self, is_busy: bool) -> Use {
-        let Some(purpose) = self.wish.clone() else {
+        let Some(wish) = self.wish.clone() else {
             self.is_in_use = false;
             return Use::Moot;
         };
@@ -199,12 +208,12 @@ impl Quitting {
             return Use::Goes;
         }
         self.is_in_use = false;
-        Use::Ended(purpose)
+        Use::Ended(wish)
     }
 
     /// Goes on with what was wished for. The user is not asked again.
     pub(crate) fn go(&mut self) -> Option<Departure> {
-        self.agreed = self.wish.take();
+        self.agreed = self.wish.take().map(|wish| wish.purpose);
         self.agreed.clone()
     }
 
@@ -302,12 +311,29 @@ pub(crate) fn stays(work: &Work, purpose: &Departure) -> Option<String> {
 
 /// The programs in shells, if there are any.
 fn shells(work: &Work) -> Option<String> {
-    (!work.shells.is_empty()).then(|| tr!("dialog-quit-shells", names = work.shells.join(", ")))
+    let names = work.in_shells().join(", ");
+    (!names.is_empty()).then(|| tr!("dialog-quit-shells", names = names))
 }
 
 #[cfg(test)]
 mod tests {
+    use redshift_host::message::Running;
+
     use super::*;
+
+    fn wish(purpose: Departure) -> Wish {
+        Wish {
+            purpose,
+            agreed: Vec::new(),
+        }
+    }
+
+    fn program(name: &str) -> Running {
+        Running {
+            id: format!("id of {name}"),
+            name: name.into(),
+        }
+    }
 
     fn works() -> Work {
         Work {
@@ -350,7 +376,7 @@ mod tests {
         };
         assert_eq!(Quitting::default().asked(false, &stays), Reply::End);
         let shells = Work {
-            shells: vec!["vim".into()],
+            shells: vec![vec![program("vim")]],
             ..Work::default()
         };
         assert!(!shells.goes_on(), "they are not waited for");
@@ -361,7 +387,7 @@ mod tests {
     #[test]
     fn the_question_says_what_is_lost() {
         let programs = Work {
-            shells: vec!["vim".into()],
+            shells: vec![vec![program("vim")]],
             ..Work::default()
         };
         let both = Work {
@@ -389,7 +415,7 @@ mod tests {
         assert_eq!(quitting.asked(true, &unsaved()), Reply::Part);
 
         let mut quitting = Quitting::default();
-        quitting.wish_for(Departure::Quit);
+        quitting.wish_for(wish(Departure::Quit));
         assert!(quitting.would_lose(false, &unsaved()));
         assert!(!quitting.would_lose(true, &unsaved()), "the host goes on");
         assert!(!quitting.would_lose(false, &works()));
@@ -398,8 +424,26 @@ mod tests {
         assert_eq!(quitting.asked(false, &unsaved()), Reply::End);
 
         let mut quitting = Quitting::default();
-        quitting.wish_for(Departure::Update);
+        quitting.wish_for(wish(Departure::Update));
         assert!(quitting.would_lose(true, &unsaved()), "the host ends");
+    }
+
+    #[test]
+    fn the_user_agrees_only_to_end_the_programs_that_the_question_named() {
+        let mut quitting = Quitting::default();
+        let work = Work {
+            shells: vec![vec![program("sleep")], vec![program("vim")]],
+            ..works()
+        };
+        assert_eq!(quitting.asked(false, &work), Reply::Ask);
+        let wish = Wish {
+            purpose: Departure::Quit,
+            agreed: vec!["id of sleep".into(), "id of vim".into()],
+        };
+        assert_eq!(quitting.answered(Answer::WhenDone), Reply::Depart(wish));
+        quitting.asked(false, &works());
+        let none = Reply::Depart(super::tests::wish(Departure::Quit));
+        assert_eq!(quitting.answered(Answer::WhenDone), none);
     }
 
     #[test]
@@ -413,7 +457,10 @@ mod tests {
         assert!(!quitting.has_begun() && quitting.wish.as_ref().is_none());
 
         let mut quitting = asking();
-        assert_eq!(quitting.answered(Answer::WhenDone), Reply::Depart);
+        assert_eq!(
+            quitting.answered(Answer::WhenDone),
+            Reply::Depart(wish(Departure::Quit))
+        );
         assert!(!quitting.has_begun(), "the window can be used");
     }
 
@@ -421,7 +468,7 @@ mod tests {
     fn the_wish_leads_to_the_end_without_another_question() {
         for purpose in [Departure::Quit, Departure::Update] {
             let mut quitting = Quitting::default();
-            quitting.wish_for(purpose.clone());
+            quitting.wish_for(wish(purpose.clone()));
             assert_eq!(quitting.work_is_done(false), Done::Go(purpose));
             assert_eq!(quitting.work_is_done(false), Done::Nothing, "once");
             // Something may have begun just now.
@@ -440,7 +487,7 @@ mod tests {
             // Once the work is done, or as the user does not wait for that.
             for is_now in [false, true] {
                 let mut quitting = Quitting::default();
-                quitting.wish_for(purpose.clone());
+                quitting.wish_for(wish(purpose.clone()));
                 if is_now {
                     assert_eq!(quitting.go().as_ref(), Some(&purpose));
                 } else {
@@ -455,12 +502,16 @@ mod tests {
     #[test]
     fn a_dialog_of_the_app_is_waited_for() {
         let mut quitting = Quitting::default();
-        quitting.wish_for(Departure::Quit);
+        let wish = Wish {
+            purpose: Departure::Quit,
+            agreed: vec!["id of vim".into()],
+        };
+        quitting.wish_for(wish.clone());
         assert_eq!(quitting.work_is_done(true), Done::InUse { is_new: true });
         let still = Done::InUse { is_new: false };
         assert_eq!(quitting.work_is_done(true), still, "a new host asks too");
         assert_eq!(quitting.look_at_use(true), Use::Goes);
-        let ended = Use::Ended(Departure::Quit);
+        let ended = Use::Ended(wish);
         assert_eq!(quitting.look_at_use(false), ended);
         assert_eq!(quitting.work_is_done(true), Done::InUse { is_new: true });
         quitting.forget_wish();
@@ -470,13 +521,16 @@ mod tests {
     #[test]
     fn a_second_question_leaves_the_wish_unless_it_is_answered_otherwise() {
         let mut quitting = Quitting::default();
-        quitting.wish_for(Departure::Update);
+        quitting.wish_for(wish(Departure::Update));
         assert_eq!(quitting.asked(false, &works()), Reply::Ask);
         assert_eq!(quitting.work_is_done(false), Done::Nothing, "it is open");
         assert_eq!(quitting.answered(Answer::Cancel), Reply::Stay);
-        assert_eq!(quitting.wish.as_ref(), Some(&Departure::Update));
+        assert_eq!(quitting.wish, Some(wish(Departure::Update)));
         quitting.asked(false, &works());
-        assert_eq!(quitting.answered(Answer::WhenDone), Reply::Depart);
+        assert_eq!(
+            quitting.answered(Answer::WhenDone),
+            Reply::Depart(wish(Departure::Quit))
+        );
         quitting.forget_wish();
         assert_eq!(
             quitting.work_is_done(false),
@@ -506,7 +560,7 @@ mod tests {
         assert!(quitting.is_leaving() && !quitting.host_stopped());
 
         let mut quitting = Quitting::default();
-        quitting.wish_for(Departure::Quit);
+        quitting.wish_for(wish(Departure::Quit));
         assert!(quitting.host_stopped());
         assert_eq!(quitting.work_is_done(false), Done::Nothing);
     }
@@ -515,8 +569,11 @@ mod tests {
     fn a_new_host_hears_of_the_wish() {
         let mut quitting = Quitting::default();
         assert_eq!(quitting.welcomed(), Greeting::Go(None));
-        quitting.wish_for(Departure::Quit);
-        assert_eq!(quitting.welcomed(), Greeting::Go(Some(Departure::Quit)));
+        quitting.wish_for(wish(Departure::Quit));
+        assert_eq!(
+            quitting.welcomed(),
+            Greeting::Go(Some(wish(Departure::Quit)))
+        );
         assert_eq!(quitting.asked(true, &works()), Reply::Part);
         assert_eq!(quitting.welcomed(), Greeting::Part);
         assert_eq!(quitting.wish, None, "the host goes on");
@@ -542,7 +599,7 @@ mod tests {
             waiting: 1,
             runs: vec!["Test".into(), "Build".into()],
             stays: vec!["Server".into()],
-            shells: vec!["vim, node".into()],
+            shells: vec![vec![program("vim"), program("node")]],
             has_others: true,
             booked: 1,
             is_unsaved: false,

@@ -25,8 +25,8 @@
   on, it has only “Quit” and Cancel, Return cancels, and a logout does not ask. If only programs in the terminal
   run, it asks whether to quit, and there is nothing to wait for.
 - While the app waits for that, a line at the top of the chat's panel says so (`Departure.swift`), whatever is selected. It
-  says too if a session waits for the user, with a button that goes round those, if changes cannot be saved, or if a dialog
-  is open. The same line is
+  says too if a session waits for the user, with a button that goes round those, if a program runs in the terminal that the
+  question did not name, if changes cannot be saved, or if a dialog is open. The same line is
   there for an update.
 - Delete and Remove from Redshift are disabled while the session, or one of the project's, is being deleted or starts over.
 - Without the host (`Connection.swift`), what shows is dimmed and disabled after half a second (`.needsHost()`), and a line

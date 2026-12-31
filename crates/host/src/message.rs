@@ -108,7 +108,7 @@ pub enum FromScreen {
     Leave,
     /// The app is to be told once the work is done ([`ToScreen::Done`]), for this, or not any more. If
     /// it was asked for before, the wait begins anew.
-    Depart(Option<Departure>),
+    Depart(Option<Wish>),
     /// The app was told that ([`ToScreen::Done`]), but the user is in a sheet or a menu that only it
     /// knows of. [`Self::Depart`] comes again once they are not.
     InUse,
@@ -483,6 +483,24 @@ pub struct Report {
     pub sharing: Option<Sharing>,
 }
 
+/// What the app is to do once the work is done.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wish {
+    pub purpose: Departure,
+    /// The programs in shells that the user agreed to end ([`Running::id`]). Others are waited for.
+    pub agreed: Vec<String>,
+}
+
+/// A program that runs in a shell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Running {
+    /// Of this one only, also among hosts.
+    pub id: String,
+    pub name: String,
+}
+
 /// What would be cut off if the host ended now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -495,9 +513,9 @@ pub struct Work {
     pub runs: Vec<String>,
     /// The names of those that do not.
     pub stays: Vec<String>,
-    /// The names of the programs in each shell in which some run. They may never end, but can have
-    /// what the user did not save.
-    pub shells: Vec<String>,
+    /// The programs in each shell in which some run. They may never end, but can have what the user did
+    /// not save.
+    pub shells: Vec<Vec<Running>>,
     /// Something else goes on, such as a deletion.
     pub has_others: bool,
     /// Sessions that go on by themselves once a usage limit is reset. After a restart the user is
@@ -518,6 +536,23 @@ impl Work {
     #[must_use]
     pub fn has_running(&self) -> bool {
         self.goes_on() || !self.shells.is_empty()
+    }
+
+    /// The IDs of the programs in shells.
+    #[must_use]
+    pub fn programs(&self) -> Vec<String> {
+        let all = self.shells.iter().flatten();
+        all.map(|program| program.id.clone()).collect()
+    }
+
+    /// The names of the programs, together for each shell.
+    #[must_use]
+    pub fn in_shells(&self) -> Vec<String> {
+        let names = |programs: &Vec<Running>| {
+            let names: Vec<&str> = programs.iter().map(|program| &*program.name).collect();
+            names.join(", ")
+        };
+        self.shells.iter().map(names).collect()
     }
 
     /// Whether the user is to agree before it is cut off.

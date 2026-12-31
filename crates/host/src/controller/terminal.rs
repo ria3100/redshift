@@ -19,9 +19,9 @@ use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, now, with};
 use crate::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
-use crate::message::{Question, ToScreen};
+use crate::message::{Question, Running, ToScreen};
 use crate::operation::Stopping;
-use crate::shell::{self, Phase, Shell};
+use crate::shell::{self, Phase, Program, Shell};
 use crate::shells;
 
 /// What a screen has of the terminal.
@@ -80,11 +80,21 @@ impl Shells {
         self.of(session).flat_map(ShellTab::programs).collect()
     }
 
-    /// The names of what runs, together for each shell in which something does.
-    pub(super) fn at_work(&self) -> Vec<String> {
-        let programs = self.tabs.iter().map(ShellTab::programs);
-        let some = programs.filter(|programs| !programs.is_empty());
-        some.map(|programs| programs.join(", ")).collect()
+    /// What runs, for each shell in which something does.
+    pub(super) fn at_work(&self) -> Vec<Vec<Running>> {
+        let running = |program: Program| Running {
+            id: program.id,
+            name: visible(&program.name).into_owned(),
+        };
+        let all = self.tabs.iter().map(|tab| tab.shell.ran());
+        all.filter(|programs| !programs.is_empty())
+            .map(|programs| programs.into_iter().map(running).collect())
+            .collect()
+    }
+
+    /// Whether nothing runs now but those of [`Self::at_work`] with these IDs.
+    pub(super) fn run_only(&self, ids: &[String]) -> bool {
+        self.tabs.iter().all(|tab| tab.shell.runs_only(ids))
     }
 
     fn at<'a>(&'a self, ground: &'a Path) -> impl Iterator<Item = &'a ShellTab> {
@@ -124,7 +134,8 @@ impl ShellTab {
 
     pub(super) fn programs(&self) -> Vec<String> {
         let ran = self.shell.ran().into_iter();
-        ran.map(|name| visible(&name).into_owned()).collect()
+        ran.map(|program| visible(&program.name).into_owned())
+            .collect()
     }
 
     pub(super) fn close(&self) -> Stopping {
@@ -135,7 +146,8 @@ impl ShellTab {
     /// Of the program in front, or else of the shell.
     fn name(&self) -> String {
         let front = self.shell.state().ran.first().cloned();
-        let name = front.unwrap_or_else(|| shell::name_of(&own_shell()));
+        let name = front.map(|program| program.name);
+        let name = name.unwrap_or_else(|| shell::name_of(&own_shell()));
         visible(&name).into_owned()
     }
 
@@ -470,7 +482,8 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, perform};
     use super::*;
-    use crate::message::Answer;
+    use crate::contract::{Departure, DepartureStage};
+    use crate::message::{Answer, Wish};
     use crate::shell::tests::{show, type_line};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -659,7 +672,7 @@ mod tests {
         show(&shell, 80);
         type_line(&shell, "exec sleep 60");
         let start = Instant::now();
-        while shell.ran() != ["sleep"] {
+        while shell.ran().iter().all(|program| program.name != "sleep") {
             assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -704,6 +717,71 @@ mod tests {
         assert_eq!((asked(), tabs().len()), (None, 0), "it did not begin");
     }
 
+    /// Has `seconds` pass for the app that is to quit. Returns whether it is told to.
+    fn passes(seconds: u32) -> bool {
+        crate::controller::shown(AT, u64::MAX);
+        on(|state| {
+            let start = Instant::now();
+            for second in 0..seconds {
+                state.look_at_departure(start + Duration::from_secs(second.into()));
+            }
+            take(state, AT).contains(&ToScreen::Done)
+        })
+    }
+
+    fn stage_of_departure() -> DepartureStage {
+        let screen = |state: &State| state.departure_item(state.screens.get(AT).unwrap());
+        on(|state| screen(state).unwrap().stage)
+    }
+
+    #[test]
+    fn the_app_does_not_quit_while_a_program_runs_that_the_user_did_not_agree_to_end() {
+        let _app = App::new();
+        let id = open();
+        let shell = shell(&id);
+        show(&shell, 80);
+        // Each program gets a group of its own.
+        type_line(&shell, "set -m; sleep 60 &");
+        let runs = |what: &str, count: usize| {
+            let start = Instant::now();
+            while shell.ran().len() != count {
+                assert!(start.elapsed() < PATIENCE, "{what}: {:?}", shell.ran());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        runs("the first", 1);
+        let agreed = on(|state| state.work().programs());
+        let wish = Wish {
+            purpose: Departure::Quit,
+            agreed,
+        };
+        on(|state| state.depart(wish.clone()));
+        assert_eq!(stage_of_departure(), DepartureStage::Ending);
+        assert!(passes(12), "the user agreed");
+
+        on(|state| state.depart(wish.clone()));
+        type_line(&shell, "kill %1; wait; sleep 60 &");
+        let first = wish.agreed.clone();
+        let start = Instant::now();
+        while shell.ran().is_empty() || shell.ran()[0].id == first[0] {
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!passes(60), "another with the same name in the same shell");
+        assert_eq!(stage_of_departure(), DepartureStage::Programs);
+        type_line(&shell, "kill %1 %2; wait");
+        runs("the end", 0);
+        assert!(passes(12));
+
+        on(|state| state.depart(wish));
+        type_line(&shell, "sleep 60 &");
+        let start = Instant::now();
+        while shell.programs().is_empty() {
+            assert!(start.elapsed() < PATIENCE);
+        }
+        assert!(!passes(12), "also if it began since the last look");
+    }
+
     #[test]
     fn what_runs_in_a_shell_is_named_before_it_is_ended() {
         let _app = App::new();
@@ -717,7 +795,7 @@ mod tests {
         let shell = sleep(&open());
         on(|state| {
             let work = state.work();
-            assert_eq!(work.shells, ["sleep"]);
+            assert_eq!(work.in_shells(), ["sleep"]);
             assert!(work.needs_consent() && !work.goes_on());
             assert!(state.is_operated("a"));
             assert_eq!(state.stops("a"), ["sleep"]);

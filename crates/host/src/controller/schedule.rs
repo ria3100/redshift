@@ -1416,6 +1416,7 @@ mod tests {
     use super::*;
     use crate::contract::Departure;
     use crate::message::Sight;
+    use crate::message::Wish;
 
     const AT: ScreenId = ScreenId::WINDOW;
 
@@ -1630,7 +1631,13 @@ mod tests {
         on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
         app.edit(|entry| entry.owed = true);
         let runs = || app.edit(|entry| (entry.owed, entry.runs.len()));
-        super::super::depart(AT, Some(Departure::Quit));
+        super::super::depart(
+            AT,
+            Some(Wish {
+                purpose: Departure::Quit,
+                agreed: Vec::new(),
+            }),
+        );
         on(State::look_at_clock);
         assert_eq!(runs(), (true, 1), "neither begun nor skipped");
         super::super::depart(AT, None);
@@ -1970,7 +1977,13 @@ mod tests {
     fn no_room_is_made_while_the_app_waits_to_quit() {
         let runs = Runs::new(MOST_WORKTREES);
         runs.examined(Some(Cause::Time));
-        super::super::depart(AT, Some(Departure::Quit));
+        super::super::depart(
+            AT,
+            Some(Wish {
+                purpose: Departure::Quit,
+                agreed: Vec::new(),
+            }),
+        );
         finish(|_| {});
         runs.examined(Some(Cause::Time));
         assert!(!waits() && !runs.is_full());

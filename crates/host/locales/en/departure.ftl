@@ -9,6 +9,7 @@ departure-waiting =
         [one] One session is waiting for you
        *[other] { $count } sessions are waiting for you
     }
+departure-programs = Waiting because a program is running in the terminal
 departure-unsaved = Waiting because changes can’t be saved
 departure-edits = Waiting because a dialog is open
 departure-ending-quit = The work is done. Quitting soon.

@@ -1513,6 +1513,8 @@ contract! {
         Works,
         /// So it does, and an agent waits for the user.
         Waits,
+        /// Only programs run in the terminal, and the user did not agree to end them all.
+        Programs,
         /// Only some changes cannot be saved.
         Unsaved,
         /// Only a dialog or a sheet is open.

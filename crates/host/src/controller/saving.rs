@@ -179,7 +179,7 @@ mod tests {
     use super::super::testing::{take, with_sessions};
     use super::*;
     use crate::contract::{Departure, DepartureStage};
-    use crate::message::ToScreen;
+    use crate::message::{ToScreen, Wish};
 
     const LONG: Duration = Duration::from_secs(20);
 
@@ -209,7 +209,10 @@ mod tests {
     #[test]
     fn the_app_does_not_quit_by_itself_with_something_unsaved() {
         let (mut state, data, heard, talk) = unwritable();
-        state.depart(Departure::Quit);
+        state.depart(Wish {
+            purpose: Departure::Quit,
+            agreed: Vec::new(),
+        });
         let begun = Instant::now();
         let after = |seconds| begun + Duration::from_secs(seconds);
         let is_told = |state: &mut State| {

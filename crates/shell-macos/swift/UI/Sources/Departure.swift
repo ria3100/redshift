@@ -30,6 +30,7 @@ struct DepartureNote: View {
         switch departure.stage {
         case .works, .ending: isUpdate ? "arrow.down.circle" : "power"
         case .waits: "hand.raised"
+        case .programs: "terminal"
         case .unsaved: "externaldrive.badge.exclamationmark"
         case .edits: "macwindow"
         }
@@ -39,6 +40,7 @@ struct DepartureNote: View {
         switch departure.stage {
         case .works: isUpdate ? L10n.departureUpdate : L10n.departureQuit
         case .waits: L10n.departureWaiting(count: Int(departure.waiting))
+        case .programs: L10n.departurePrograms
         case .unsaved: L10n.departureUnsaved
         case .edits: L10n.departureEdits
         case .ending: isUpdate ? L10n.departureEndingUpdate : L10n.departureEndingQuit

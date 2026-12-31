@@ -5,6 +5,7 @@
 departure-quit = 作業が終わったら終了します
 departure-update = 作業が終わったら更新します
 departure-waiting = 確認待ちのセッションが { $count } 件あります
+departure-programs = ターミナルでプログラムが動いているため、待っています
 departure-unsaved = 変更を保存できないため、待っています
 departure-edits = ダイアログが開いているため、待っています
 departure-ending-quit = 作業が終わりました。まもなく終了します

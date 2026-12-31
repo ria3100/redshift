@@ -277,8 +277,8 @@ fn status(form: Form) -> i32 {
                     screens: report.screens,
                     working: report.work.agents,
                     runs: report.work.runs.len(),
+                    shells: report.work.in_shells(),
                     stays: report.work.stays,
-                    shells: report.work.shells,
                 }),
                 ..Status::default()
             }
@@ -530,7 +530,7 @@ fn stop_found(found: Found, now: bool) -> i32 {
                         complain(&tr!(
                             "host-stop-shells",
                             count = work.shells.len(),
-                            names = work.shells.join(", ")
+                            names = work.in_shells().join(", ")
                         ));
                     }
                     if work.has_others {

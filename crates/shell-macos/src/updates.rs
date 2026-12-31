@@ -15,7 +15,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_se
 use objc2_app_kit::{NSApplication, NSMenuItem};
 use objc2_foundation::{NSBundle, NSError, NSInteger, ns_string};
 use redshift_host::contract::Departure;
-use redshift_host::message::{Choice, Work};
+use redshift_host::message::{Choice, Wish, Work};
 use redshift_host::tr;
 
 use crate::app;
@@ -138,7 +138,8 @@ fn asks_first(
             reply.call((choice,));
             return;
         }
-        let answer = ask(mtm);
+        let work = app::work();
+        let answer = ask(mtm, &work);
         if answer == Answer::Now {
             app::agree_to_update();
         }
@@ -149,7 +150,7 @@ fn asks_first(
                 reply: reply.clone(),
                 refused,
             }));
-            app::update_when_done();
+            wait_for(&work);
             close_windows(mtm);
         }
     })
@@ -168,14 +169,23 @@ fn close_windows(mtm: MainThreadMarker) {
 
 /// Asks again about an update that waits, also if the work is done by now.
 fn ask_again(mtm: MainThreadMarker) {
-    match ask_about(mtm, &app::work()) {
-        Answer::WhenDone => {}
+    let work = app::work();
+    match ask_about(mtm, &work) {
+        Answer::WhenDone => wait_for(&work),
         Answer::Now => app::depart_now(),
         Answer::Cancel => {
             answer_waiting(|waiting| waiting.refused);
             app::stay();
         }
     }
+}
+
+/// The user was told of `work`, and agreed to end the programs in it that run in shells.
+fn wait_for(work: &Work) {
+    app::depart(Wish {
+        purpose: Departure::Update,
+        agreed: work.programs(),
+    });
 }
 
 /// What Sparkle hears at once, if anything.
@@ -188,18 +198,17 @@ fn choice_for(answer: Answer, refused: NSInteger) -> Option<NSInteger> {
 }
 
 /// Asks about what the update would cut off, if there is anything.
-fn ask(mtm: MainThreadMarker) -> Answer {
-    let work = app::work();
+fn ask(mtm: MainThreadMarker, work: &Work) -> Answer {
     if work.goes_on() {
-        return ask_about(mtm, &work);
+        return ask_about(mtm, work);
     }
     let agrees = if !work.shells.is_empty() {
         let title = tr!("update-shells-title");
-        let message = question(&work, &Departure::Update);
+        let message = question(work, &Departure::Update);
         confirm(mtm, &title, &message, &tr!("update-button"))
     } else if work.is_unsaved {
-        agrees_to_lose(mtm, &work)
-    } else if let Some(stays) = stays(&work, &Departure::Update) {
+        agrees_to_lose(mtm, work)
+    } else if let Some(stays) = stays(work, &Departure::Update) {
         let choices = [
             Choice::Safe(tr!("update-button")),
             Choice::Cancel(tr!("dialog-cancel")),

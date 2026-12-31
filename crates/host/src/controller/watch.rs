@@ -545,6 +545,7 @@ mod tests {
     use super::super::testing::with_sessions;
     use super::*;
     use crate::contract::Departure;
+    use crate::message::Wish;
 
     fn look(state: &mut State) {
         let seen = Seen {
@@ -620,7 +621,13 @@ mod tests {
     fn no_turn_begins_for_a_watch_before_the_app_quits() {
         let (state, data) = with_sessions();
         super::super::STATE.set(Some(state));
-        super::super::depart(ScreenId::WINDOW, Some(Departure::Quit));
+        super::super::depart(
+            ScreenId::WINDOW,
+            Some(Wish {
+                purpose: Departure::Quit,
+                agreed: Vec::new(),
+            }),
+        );
         with(|state| {
             let watch = Watch::new(12, ("github.com", "o/r"), "work", "work");
             state.workspace.session_mut("a").unwrap().begin_watch(watch);

@@ -27,7 +27,7 @@ use redshift_host::contract::{
     Step,
 };
 use redshift_host::message::{
-    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen, Work,
+    Choice, FromScreen, Menus, PROTOCOL, Part, Selected, Shown, Sight, ToScreen, Wish, Work,
 };
 use redshift_host::{serve, tr};
 use redshift_os::after;
@@ -883,9 +883,10 @@ fn reply_with(reply: &Reply) -> NSApplicationTerminateReply {
             IS_AWAITED.set(true);
             NSApplicationTerminateReply::TerminateLater
         }
-        Reply::Depart => {
+        Reply::Depart(wish) => {
             link::send(FromScreen::GoOn);
-            quit_when_done();
+            crate::updates::forget();
+            depart(wish.clone());
             NSApplicationTerminateReply::TerminateCancel
         }
         Reply::Ask | Reply::Stay => {
@@ -905,17 +906,10 @@ pub(crate) fn agree_to_update() {
     });
 }
 
-/// The app is to quit once the work is done, also if it was to update.
-pub(crate) fn quit_when_done() {
-    with_quitting(|quitting| quitting.wish_for(Departure::Quit));
-    crate::updates::forget();
-    link::send(FromScreen::Depart(Some(Departure::Quit)));
-}
-
-/// The app is to update once the work is done.
-pub(crate) fn update_when_done() {
-    with_quitting(|quitting| quitting.wish_for(Departure::Update));
-    link::send(FromScreen::Depart(Some(Departure::Update)));
+/// The app is to do that once the work is done.
+pub(crate) fn depart(wish: Wish) {
+    with_quitting(|quitting| quitting.wish_for(wish.clone()));
+    link::send(FromScreen::Depart(Some(wish)));
 }
 
 /// The user agreed not to wait for the work.
@@ -959,7 +953,7 @@ fn look_at_use() {
         let is_busy = front::is_busy(mtm);
         match with_quitting(|quitting| quitting.look_at_use(is_busy)) {
             Use::Goes => look_at_use(),
-            Use::Ended(purpose) => link::send(FromScreen::Depart(Some(purpose))),
+            Use::Ended(wish) => link::send(FromScreen::Depart(Some(wish))),
             Use::Moot => {}
         }
     });

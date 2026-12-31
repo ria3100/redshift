@@ -12,8 +12,8 @@ use redshift_os::after;
 use super::schedule::is_booked;
 use super::screen::{Screen, ScreenId};
 use super::{Live, State, now, refresh_soon, with};
-use crate::contract::{Departure, DepartureItem, DepartureStage};
-use crate::message::{ToScreen, Work};
+use crate::contract::{DepartureItem, DepartureStage};
+use crate::message::{ToScreen, Wish, Work};
 use crate::snapshot::{activity_of, count};
 
 /// How long nothing has to go on before the app is told: more often follows soon, and the user may
@@ -26,7 +26,7 @@ const TICK: f64 = 1.0;
 pub(super) struct Departing {
     /// Tells it from another wish.
     serial: u64,
-    purpose: Departure,
+    wish: Wish,
     /// Nothing goes on since then, and the user did nothing.
     quiet_since: Option<Instant>,
     /// The app was told to quit.
@@ -42,12 +42,12 @@ pub fn work() -> Work {
 
 /// The app is to be told once the work is done, or not any more. Only the window's app can ask for
 /// that, as only it ends the host.
-pub fn depart(at: ScreenId, purpose: Option<Departure>) {
+pub fn depart(at: ScreenId, wish: Option<Wish>) {
     if at.is_far() {
         return;
     }
-    with(|state| match purpose {
-        Some(purpose) => state.depart(purpose),
+    with(|state| match wish {
+        Some(wish) => state.depart(wish),
         None => state.stay(),
     });
     refresh_soon();
@@ -155,12 +155,12 @@ impl State {
         self.departing.is_some()
     }
 
-    pub(super) fn depart(&mut self, purpose: Departure) {
+    pub(super) fn depart(&mut self, wish: Wish) {
         self.next_serial += 1;
         let serial = self.next_serial;
         self.departing = Some(Departing {
             serial,
-            purpose,
+            wish,
             quiet_since: None,
             is_told: false,
             is_in_use: false,
@@ -177,8 +177,16 @@ impl State {
     }
 
     pub(super) fn look_at_departure(&mut self, now: Instant) {
+        let Some(departing) = &self.departing else {
+            return;
+        };
         let work = self.work();
-        let is_done = !work.goes_on() && !work.is_unsaved && !self.has_dialog();
+        // What began since the last look at a shell counts too.
+        let is_done = !work.goes_on()
+            && !work.is_unsaved
+            && !self.has_dialog()
+            && !departing.waits_for_programs(&work)
+            && self.shells.run_only(&departing.wish.agreed);
         let Some(departing) = &mut self.departing else {
             return;
         };
@@ -208,6 +216,8 @@ impl State {
             DepartureStage::Waits
         } else if work.goes_on() {
             DepartureStage::Works
+        } else if departing.waits_for_programs(&work) {
+            DepartureStage::Programs
         } else if work.is_unsaved {
             DepartureStage::Unsaved
         } else if self.has_dialog() {
@@ -216,7 +226,7 @@ impl State {
             DepartureStage::Ending
         };
         Some(DepartureItem {
-            purpose: departing.purpose.clone(),
+            purpose: departing.wish.purpose.clone(),
             stage,
             waiting: count(work.waiting),
             can_go_to: self.next_asking(screen.id).is_some(),
@@ -229,6 +239,13 @@ impl State {
         let mut found = (self.workspace).attention(|session| activity_of(&self.lives, session));
         found.retain(|session| self.activity_to_end(session) == Activity::NeedsApproval);
         self.after_selected(at, &found)
+    }
+}
+
+impl Departing {
+    fn waits_for_programs(&self, work: &Work) -> bool {
+        let mut all = work.shells.iter().flatten();
+        all.any(|program| !self.wish.agreed.contains(&program.id))
     }
 }
 
@@ -256,7 +273,7 @@ mod tests {
     use super::super::rewind::{Purpose, Redo};
     use super::super::testing::{open, shows, take, with_sessions};
     use super::*;
-    use crate::contract::{Action, Writing};
+    use crate::contract::{Action, Departure, Writing};
     use crate::message::{FromScreen, Revision};
 
     const AT: ScreenId = ScreenId::WINDOW;
@@ -275,7 +292,7 @@ mod tests {
         /// Nothing goes on, and the app is to quit.
         fn new() -> Self {
             let (mut state, data) = with_sessions();
-            state.depart(Departure::Quit);
+            state.depart(wish());
             let now = Instant::now();
             Self { state, data, now }
         }
@@ -330,6 +347,13 @@ mod tests {
                 for_watch,
                 frees_queue: false,
             });
+        }
+    }
+
+    fn wish() -> Wish {
+        Wish {
+            purpose: Departure::Quit,
+            agreed: Vec::new(),
         }
     }
 
@@ -469,7 +493,7 @@ mod tests {
         app.state.departing.as_mut().unwrap().is_in_use = true;
         assert_eq!(app.stage(), DepartureStage::Edits);
         assert!(!app.passes(60));
-        app.state.depart(Departure::Quit);
+        app.state.depart(wish());
         assert_eq!(app.stage(), DepartureStage::Ending, "it is closed");
         assert!(app.passes(11));
     }
