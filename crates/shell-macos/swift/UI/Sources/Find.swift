@@ -293,7 +293,10 @@ final class Finder {
 
     private func focus() {
         guard let field else { return }
-        DispatchQueue.main.async { field.selectText(nil) }
+        DispatchQueue.main.async {
+            // The field only says that it has the keyboard if it is given that. Then its text is selected too.
+            if field.currentEditor() == nil { field.window?.makeFirstResponder(field) } else { field.selectText(nil) }
+        }
     }
 }
 
