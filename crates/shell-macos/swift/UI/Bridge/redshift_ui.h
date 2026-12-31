@@ -15,6 +15,12 @@ void redshift_ui_action(uint64_t view, const uint8_t *json, size_t len);
 /// Puts UTF-8 on the clipboard.
 void redshift_ui_copy(const uint8_t *text, size_t len);
 
+/// Whether an address in UTF-8 that others wrote may be opened. Swift may ask at any time.
+bool redshift_ui_can_open(const uint8_t *address, size_t len);
+
+/// Opens it on a later turn of the main run loop, if it may be opened.
+void redshift_ui_open(const uint8_t *address, size_t len);
+
 /// Tells Rust a view is gone.
 void redshift_ui_view_closed(uint64_t view);
 

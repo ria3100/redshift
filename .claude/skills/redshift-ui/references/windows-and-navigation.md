@@ -195,6 +195,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   work, as Markdown (`Timeline::answer`; the host sends it, as the screen may not have all rows). Every copy button is a
   `CopyButton`, a check for a moment once it is pressed, and VoiceOver says "Copied". `front::copy` alone writes to the
   clipboard.
+- **Links** in Markdown are only pages (`http`, `https`) and mails. An address of another kind, a path, or one that looks
+  like another (a user name before the host, hidden characters) stays as the text it is, with no sign of a link.
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too, if it would.

@@ -22,7 +22,7 @@ struct Markdown: View, Equatable {
     nonisolated static func == (a: Markdown, b: Markdown) -> Bool { a.source == b.source && a.row === b.row && a.find == b.find }
 
     var body: some View {
-        let blocks = markdownBlocks(source)
+        let blocks = markdownBlocks(source, canOpen: canOpen)
         let marks = marks(in: blocks)
         VStack(alignment: .leading, spacing: Spacing.medium) {
             ForEach(blocks.indices, id: \.self) { index in

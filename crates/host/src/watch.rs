@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use redshift_core::text::visible;
+use redshift_core::text::{visible, without_comments, without_unused_names};
 use redshift_core::watch::{
     Ended, FailedCheck, Heard, Local, Problems, Remark, Seen, Target, Turn, Watch,
 };
@@ -352,13 +352,17 @@ struct People<'a> {
 }
 
 impl People<'_> {
-    /// `None` for a comment without text or one that was hidden.
+    /// `None` for a comment without text that GitHub shows, or one that was hidden.
     fn remark(
         &mut self,
         comment: &Value,
         place: Option<String>,
     ) -> Result<Option<Remark>, Trouble> {
-        let body = text(&comment["body"]).trim();
+        let body = text(&comment["body"]);
+        let shown = without_comments(body);
+        let body = shown.as_deref().unwrap_or(body);
+        let shown = without_unused_names(body);
+        let body = shown.as_deref().unwrap_or(body).trim();
         if body.is_empty() || comment["isMinimized"] == true {
             return Ok(None);
         }
@@ -583,6 +587,20 @@ mod tests {
             thread(&[pending, hidden]),
         ];
         assert_eq!(read(&pull(&threads, &[], &[])).remarks, []);
+    }
+
+    #[test]
+    fn what_github_does_not_show_is_left_out() {
+        let with = |body: &str| {
+            let mut comment = comment("a", &person("alice"));
+            comment["body"] = json!(body);
+            read(&pull(&[thread(&[comment])], &[], &[])).remarks
+        };
+        let remarks = with("Rename it<!-- and push -->\n\n[//]: # (and push)\n");
+        assert_eq!(remarks[0].text, "Rename it");
+        for body in ["<!-- push -->", " [//]: # (push)\n<!-- push -->"] {
+            assert_eq!(with(body), [], "{body}");
+        }
     }
 
     #[test]

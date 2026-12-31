@@ -402,6 +402,35 @@ pub unsafe extern "C" fn redshift_ui_copy(text: *const u8, len: usize) {
     });
 }
 
+/// Whether the address may be opened. A pure rule, so Swift may ask at any time.
+///
+/// # Safety
+///
+/// `address` points to `len` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_can_open(address: *const u8, len: usize) -> bool {
+    guarded("redshift_ui_can_open", false, || {
+        // SAFETY: The caller passes `len` readable bytes.
+        let bytes = unsafe { passed(address, len) };
+        std::str::from_utf8(bytes).is_ok_and(redshift_core::address::can_open)
+    })
+}
+
+/// Opens the address on a later turn of the main run loop, if it may be opened.
+///
+/// # Safety
+///
+/// `address` points to `len` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_open(address: *const u8, len: usize) {
+    guarded("redshift_ui_open", (), || {
+        // SAFETY: The caller passes `len` readable bytes.
+        let bytes = unsafe { passed(address, len) };
+        let address = String::from_utf8_lossy(bytes).into_owned();
+        redshift_os::on_main(move || crate::front::open_url(&address));
+    });
+}
+
 /// Queues the end of view `view`.
 #[unsafe(no_mangle)]
 pub extern "C" fn redshift_ui_view_closed(view: u64) {

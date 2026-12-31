@@ -299,7 +299,19 @@ fn paths_of(panel: &NSOpenPanel) -> Answer {
     Answer::Paths(paths.collect())
 }
 
+/// Opens a page or a mail. The address can be from what others wrote.
 pub(crate) fn open_url(url: &str) {
+    if !redshift_core::address::can_open(url) {
+        eprintln!("redshift: not opened: {url:?}");
+    } else if crate::debug::reads_actions() {
+        eprintln!("redshift: opened: {url}");
+    } else {
+        open_own(url);
+    }
+}
+
+/// Opens what only the app itself chose.
+pub(crate) fn open_own(url: &str) {
     if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
         NSWorkspace::sharedWorkspace().openURL(&url);
     }

@@ -24,10 +24,10 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
     private let apply: (Model, UnsafePointer<UInt8>?, Int) -> Bool
     private let rebuildsOnAppearance: Bool
     private let measures: Bool
-    private var hosting: NSHostingView<Content>?
+    private var hosting: NSHostingView<Opening<Content>>?
     /// Measures the content at a given width (`NSHostingView` has no such call). It is a second
     /// copy of the content, so hosts are only for small screens without side effects when made.
-    private var measure: NSHostingController<Content>?
+    private var measure: NSHostingController<Opening<Content>>?
     private var appearanceName: NSAppearance.Name?
     /// The content's height at the current width: AppKit gives the width, SwiftUI wraps text in
     /// it, and this tells AppKit the resulting height.
@@ -67,7 +67,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
     override func layout() {
         super.layout()
         guard let measure, bounds.width > 0 else { return }
-        measure.rootView = content(model)
+        measure.rootView = Opening(content: content(model))
         let fitting = measure.sizeThatFits(in: NSSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
         if abs(fitting - height.constant) > 0.5 {
             height.constant = fitting
@@ -87,7 +87,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
     private func makeHosting() {
         let focused = window?.firstResponder.flatMap { $0 as? NSView }.map { $0.isDescendant(of: self) } ?? false
         hosting?.removeFromSuperview()
-        let view = NSHostingView(rootView: content(model))
+        let view = NSHostingView(rootView: Opening(content: content(model)))
         view.translatesAutoresizingMaskIntoConstraints = false
         // Content changes (a row appearing) invalidate the intrinsic size, which lays this view
         // out again; its height comes from `layout`.
@@ -105,7 +105,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
         ])
         hosting = view
         if measures {
-            measure = NSHostingController(rootView: content(model))
+            measure = NSHostingController(rootView: Opening(content: content(model)))
         }
         if focused { window?.makeFirstResponder(view) }
     }

@@ -132,7 +132,7 @@ pub(crate) fn open_settings() {
     if crate::debug::reads_actions() {
         eprintln!("redshift: settings: {url}");
     } else {
-        crate::front::open_url(&url);
+        crate::front::open_own(&url);
     }
 }
 

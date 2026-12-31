@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use redshift_core::find::{Said, Search};
 use redshift_core::fold::ranges;
@@ -52,15 +53,39 @@ fn a_menu_marks_what_holds_when_a_choice_does_not_come_about() {
     assert!(output.status.success(), "{said}");
 }
 
+#[expect(clippy::unwrap_used, reason = "only tests read them")]
+fn read_blocks(what: &str, texts: &[&str]) -> Vec<Vec<String>> {
+    static PROGRAM: LazyLock<PathBuf> = LazyLock::new(|| {
+        build(
+            "markdown-blocks",
+            "MarkdownBlocks.swift",
+            "MarkdownBlocksTest.swift",
+        )
+    });
+    let output = Command::new(&*PROGRAM)
+        .args([what, &serde_json::to_string(texts).unwrap()])
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn only_links_that_can_be_opened_are_links() {
+    let read = read_blocks(
+        "links",
+        &[
+            "[a](https://a.b) **[c](file:///etc/hosts)** [d](notes.txt) [e](x-other:f)",
+            "- <https://a.b>\n- <file:///etc/hosts>",
+            "|a|\n|-|\n|[b](https://a.b) [c](file:///etc/hosts)|",
+        ],
+    );
+    assert_eq!(read, [["https://a.b"]; 3]);
+}
+
 /// The host finds a text by its own reading of the Markdown, and the screen marks it by that of
 /// Foundation.
 #[test]
 fn the_host_reads_markdown_as_the_screen_does() {
-    let program = build(
-        "markdown-blocks",
-        "MarkdownBlocks.swift",
-        "MarkdownBlocksTest.swift",
-    );
     let texts = [
         "**か**\u{3099} か\u{3099}き `ｶﾞｷ` がき",
         "|ＡＢＣ|abc|\n|-|-|\n|カタカナ|ｶﾀｶﾅ ひらかな|",
@@ -92,11 +117,7 @@ fn the_host_reads_markdown_as_the_screen_does() {
         "",
         "[ref]\n\n[ref]: http://a.b",
     ];
-    let output = Command::new(&program)
-        .arg(serde_json::to_string(&texts).unwrap())
-        .output()
-        .unwrap();
-    let screen: Vec<Vec<String>> = serde_json::from_slice(&output.stdout).unwrap();
+    let screen = read_blocks("texts", &texts);
     assert_eq!(screen.len(), texts.len());
     let trimmed = |blocks: Vec<String>| {
         let blocks = blocks
