@@ -53,6 +53,8 @@ mod operation;
 mod places;
 mod process;
 mod publish;
+#[cfg_attr(not(test), expect(dead_code, reason = "no screen shows it yet"))]
+mod pull;
 mod remote_login;
 mod rewind;
 mod shell;

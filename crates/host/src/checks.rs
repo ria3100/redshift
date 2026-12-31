@@ -31,6 +31,8 @@ pub(crate) struct Check {
     /// When this run began, which sets it apart from the others; empty if GitHub does not say.
     pub(crate) run: String,
     pub(crate) outcome: Outcome,
+    /// The base branch asks for it. Only known where the question asked for `isRequired`.
+    pub(crate) required: bool,
 }
 
 /// Reads what GitHub lists: runs of Actions and results that other services report, in two shapes.
@@ -66,6 +68,7 @@ pub(crate) fn read<'a>(
                 ),
                 run: began(check).unwrap_or_default().to_owned(),
                 outcome: outcome(check),
+                required: check["isRequired"] == true,
             }
         })
         .collect()
@@ -92,6 +95,11 @@ fn outcome(check: &Value) -> Outcome {
         (None, Some("WAITING")) => return Outcome::Held,
         (None, _) => return Outcome::Pending,
     };
+    result_of(result)
+}
+
+/// Of a run that ended, or of what another service reported.
+pub(crate) fn result_of(result: &str) -> Outcome {
     match result {
         "SUCCESS" | "NEUTRAL" | "SKIPPED" => Outcome::Passed,
         "PENDING" | "EXPECTED" => Outcome::Pending,

@@ -21,13 +21,13 @@ use crate::checks::{self, Outcome, one_line};
 use crate::github::{Trouble, gh};
 
 /// Bytes of an answer of GitHub that are read; a longer one is an error.
-const MOST_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MOST_BYTES: u64 = 8 * 1024 * 1024;
 /// People whose permission is asked for in one look. Comments of any more are only shown.
 const MOST_PEOPLE: usize = 20;
 /// How long an answer about a person's permission holds.
 const PERMISSION_HOLDS: Duration = Duration::from_mins(10);
 /// Requests of the hour that are left to the user's own commands.
-const RESERVE: u64 = 500;
+pub(crate) const RESERVE: u64 = 500;
 /// Characters of a comment that the agent is told.
 const MOST_TEXT: usize = 4000;
 
@@ -151,7 +151,7 @@ fn local(repository: &Repository, known: &Known) -> io::Result<Local> {
     })
 }
 
-fn invalid() -> io::Error {
+pub(crate) fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
 }
 
@@ -227,15 +227,15 @@ fn is_refusal(error: &str) -> bool {
             .any(|code| error.contains(code))
 }
 
-fn text(value: &Value) -> &str {
+pub(crate) fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
-fn nodes(value: &Value) -> impl DoubleEndedIterator<Item = &Value> {
+pub(crate) fn nodes(value: &Value) -> impl DoubleEndedIterator<Item = &Value> {
     value["nodes"].as_array().into_iter().flatten()
 }
 
-fn is_cut(value: &Value) -> bool {
+pub(crate) fn is_cut(value: &Value) -> bool {
     value["totalCount"].as_u64().unwrap_or_default() > nodes(value).count() as u64
 }
 

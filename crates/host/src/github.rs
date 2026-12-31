@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use redshift_agent::{Guide, Health, Standing};
+use serde_json::Value;
 
 use crate::login_path::login_path;
 use crate::process::find_program;
@@ -89,6 +90,16 @@ impl Output {
         } else {
             Trouble::NoAnswer(self.stderr.trim().to_owned())
         })
+    }
+
+    /// The answer to a query of several things. Those that GitHub could not tell are null in it,
+    /// which `gh` takes for a failure.
+    pub(crate) fn answer_in_part(self) -> Result<Value, Trouble> {
+        let told: Option<Value> = serde_json::from_slice(&self.stdout).ok();
+        match told.filter(|told| told["data"].is_object()) {
+            Some(told) => Ok(told),
+            None => Ok(serde_json::from_slice(&self.answer()?)?),
+        }
     }
 }
 
