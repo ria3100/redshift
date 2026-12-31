@@ -126,6 +126,27 @@ pub struct Left {
     pub loose: usize,
 }
 
+impl Left {
+    /// All that was done in the worktree is committed to a branch, so nothing is lost without it.
+    pub fn loses_nothing(&self) -> bool {
+        self.files == 0 && self.loose == 0
+    }
+}
+
+/// Why a worktree was not removed.
+#[derive(Debug)]
+pub enum Unremoved {
+    /// Something in it would be lost.
+    Loses,
+    Git(io::Error),
+}
+
+impl From<io::Error> for Unremoved {
+    fn from(error: io::Error) -> Self {
+        Self::Git(error)
+    }
+}
+
 /// The branch of a worktree that was removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gone<'a> {
@@ -334,17 +355,25 @@ impl Repository {
 
     /// What would be lost or left behind without the worktree this is in.
     pub fn left(&self, made: &Made) -> io::Result<Left> {
+        let at_risk = self.at_risk()?;
         let branch = self.branch();
-        let loose = match branch {
-            Some(_) => 0,
-            None => self.count(&["HEAD", "--not", "--branches", "--remotes", "--tags"])?,
-        };
         // Only the branch made with the worktree goes with it, and only while it is unused.
         let goes = branch.as_ref() == Some(&made.branch) && self.commit("HEAD")? == made.base;
         Ok(Left {
-            files: self.at_stake()?,
             branch: branch.filter(|_| !goes),
-            loose,
+            ..at_risk
+        })
+    }
+
+    /// What would be lost without the worktree this is in, and nothing of what stays.
+    fn at_risk(&self) -> io::Result<Left> {
+        Ok(Left {
+            files: self.at_stake()?,
+            branch: None,
+            loose: match self.branch() {
+                Some(_) => 0,
+                None => self.count(&["HEAD", "--not", "--branches", "--remotes", "--tags"])?,
+            },
         })
     }
 
@@ -675,14 +704,14 @@ impl Repository {
     }
 
     /// Removes the worktree at `root`, and its branch if nothing came of that. Without
-    /// `discard`, fails when there are changes that are not committed.
+    /// `discard`, fails when anything would be lost.
     pub fn remove_worktree(
         &self,
         root: &Path,
         branch: &str,
         base: &str,
         discard: bool,
-    ) -> io::Result<()> {
+    ) -> Result<(), Unremoved> {
         self.clear_worktree(root, discard)?;
         if self.commit(&format!("refs/heads/{branch}")).is_ok() {
             self.delete_unused_branch(branch, base)?;
@@ -690,19 +719,17 @@ impl Repository {
         Ok(())
     }
 
-    /// Removes the worktree at `root` and leaves its branch. Without `discard`, fails when there are
-    /// changes that are not committed.
-    pub fn clear_worktree(&self, root: &Path, discard: bool) -> io::Result<()> {
+    /// Removes the worktree at `root` and leaves its branch. Without `discard`, fails when anything
+    /// would be lost.
+    pub fn clear_worktree(&self, root: &Path, discard: bool) -> Result<(), Unremoved> {
         if !root.exists() {
-            return self.run(&["worktree", "prune"]).map(drop);
+            self.run(&["worktree", "prune"])?;
+            return Ok(());
         }
-        let there = self.at(root);
-        if !discard && !there.root()?.overlooked()?.is_empty() && there.at_stake()? > 0 {
-            return Err(io::Error::other(
-                "it has changes in files that Git was told to overlook",
-            ));
+        if !discard && !self.at(root).at_risk()?.loses_nothing() {
+            return Err(Unremoved::Loses);
         }
-        // Git itself looks for changes, and does not see new files if the user set so.
+        // Git itself looks for changes too, and does not see new files if the user set so.
         let mut args = vec![
             "-c",
             "status.showUntrackedFiles=normal",
@@ -713,7 +740,8 @@ impl Repository {
             args.push("--force");
         }
         args.extend(["--", text_of(root)?]);
-        self.run(&args).map(drop)
+        self.run(&args)?;
+        Ok(())
     }
 
     /// Makes the worktree at `root` again, with `branch` checked out. One whose removal was cut off
@@ -1502,6 +1530,31 @@ pub(crate) mod tests {
         ]);
         let left = there.left(&made(&worktree)).unwrap();
         assert_eq!((left.branch, left.loose), (None, 1));
+    }
+
+    #[test]
+    fn commits_on_no_branch_keep_a_worktree_unless_discarded() {
+        let Fixture {
+            repository, parent, ..
+        } = &fixture();
+        let made = repository.add_worktree(parent, "work", &[]).unwrap();
+        let there = repository.at(&made.folder);
+        let remove =
+            |discard| repository.remove_worktree(&made.root, &made.branch, &made.base, discard);
+        there.runs(&[
+            &["switch", "-q", "--detach"],
+            &["commit", "-q", "--allow-empty", "-m", "loose"],
+        ]);
+        assert!(matches!(remove(false), Err(Unremoved::Loses)));
+        assert!(matches!(
+            repository.clear_worktree(&made.root, false),
+            Err(Unremoved::Loses)
+        ));
+        assert!(made.root.exists());
+        there.runs(&[&["branch", "-q", "saved"]]);
+        remove(false).unwrap();
+        assert!(!made.root.exists(), "the commit is on a branch by now");
+        assert!(repository.commit("refs/heads/saved").is_ok());
     }
 
     #[test]

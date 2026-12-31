@@ -527,12 +527,10 @@ pub fn is_only_a_run(items: &[Item]) -> bool {
 }
 
 impl Workspace {
-    /// The sessions of a schedule that have a worktree.
-    pub fn worktrees_of(&self, schedule: &str) -> impl Iterator<Item = &Session> {
-        self.sessions.iter().filter(move |session| {
-            session.schedule.as_deref() == Some(schedule)
-                && matches!(session.place, Place::Worktree(_))
-        })
+    /// The sessions that a schedule began, with a worktree or without.
+    pub fn begun_by(&self, schedule: &str) -> impl Iterator<Item = &Session> {
+        let sessions = self.sessions.iter();
+        sessions.filter(move |session| session.schedule.as_deref() == Some(schedule))
     }
 
     /// Notes that runs in these sessions were cut off, for the user to see.
@@ -603,10 +601,11 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::clearing::Cleared;
     use crate::delegation::Delegation;
     use crate::errand::{Errand, Helper, State};
     use crate::timeline::Reason;
-    use crate::workspace::{Look, Outcome};
+    use crate::workspace::{Look, Outcome, Worktree};
 
     /// Monday, 2027-03-01 00:00 UTC.
     const MONDAY: i64 = 20_878 * DAY;
@@ -990,6 +989,36 @@ mod tests {
         workspace.session_mut(&id).unwrap().limit = None;
         assert!(!can(&workspace, Activity::Working));
         assert!(!can(&workspace, Activity::NeedsApproval));
+    }
+
+    #[test]
+    fn a_session_whose_worktree_was_cleared_can_still_be_tidied() {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/shop"));
+        let mut schedule = daily(MONDAY);
+        schedule.plan.project = project;
+        let beginning = Beginning::own("review", "Review".into());
+        let id = workspace
+            .add_scheduled(&schedule, beginning, MONDAY)
+            .unwrap();
+        workspace.session_mut(&id).unwrap().place = Place::Cleared(Cleared {
+            worktree: Worktree {
+                root: "/w/fix".into(),
+                folder: "/w/fix".into(),
+                branch: "fix".into(),
+                base: "b".into(),
+                base_branch: None,
+            },
+            branch: "fix".into(),
+            head: "b".into(),
+            without_branch: true,
+            at: MONDAY,
+        });
+        let [session] = workspace.begun_by(&schedule.id).collect::<Vec<_>>()[..] else {
+            panic!("it is still one of the schedule");
+        };
+        assert!(workspace.can_be_tidied(session, Activity::Idle));
+        assert_eq!(workspace.begun_by("another").count(), 0);
     }
 
     #[test]

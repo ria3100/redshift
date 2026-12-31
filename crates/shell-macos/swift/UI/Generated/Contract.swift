@@ -131,8 +131,10 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var bot: BotItem?
     public var operation: OperationMark?
     public var workers: UInt32
+    public var archived: Bool
+    public var archiveStops: Bool
 
-    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32) {
+    public init(id: String, title: String, status: SessionStatus, waitingFor: String?, question: String?, branch: String?, updatedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, archiveStops: Bool) {
         self.id = id
         self.title = title
         self.status = status
@@ -145,6 +147,8 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.bot = bot
         self.operation = operation
         self.workers = workers
+        self.archived = archived
+        self.archiveStops = archiveStops
     }
 }
 
@@ -447,6 +451,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var canWatch: UInt32?
     public var offersWatch: UInt32?
     public var archived: Bool
+    public var archiveStops: Bool
     public var worktreeNote: String?
     public var snoozedUntil: Double?
     public var merged: UInt32?
@@ -457,7 +462,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
     public var limit: LimitItem?
     public var isLost: Bool
 
-    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: UInt32?, archived: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
+    public init(id: String, title: String, project: String, projectId: String, monogram: String, path: String, branch: String?, place: SessionPlace, canChoosePlace: Bool, agent: String, agentId: String, canChooseAgent: Bool, cannotGoOn: String?, bot: BotItem?, mode: AgentMode, modes: [AgentMode], editsStay: Bool, delegation: DelegationChoice?, canChooseDelegation: Bool, model: String?, models: [ModelItem], effort: String?, efforts: [EffortItem], publish: PublishItem?, watch: WatchItem?, canWatch: UInt32?, offersWatch: UInt32?, archived: Bool, archiveStops: Bool, worktreeNote: String?, snoozedUntil: Double?, merged: UInt32?, operations: [OperationItem], cannotRun: String?, stops: [String], usage: UsageItem?, limit: LimitItem?, isLost: Bool) {
         self.id = id
         self.title = title
         self.project = project
@@ -486,6 +491,7 @@ nonisolated public struct SessionHeader: Codable, Hashable, Sendable {
         self.canWatch = canWatch
         self.offersWatch = offersWatch
         self.archived = archived
+        self.archiveStops = archiveStops
         self.worktreeNote = worktreeNote
         self.snoozedUntil = snoozedUntil
         self.merged = merged
@@ -629,12 +635,12 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var problem: String?
     public var limitResetsAt: Double?
     public var canReview: Bool
-    public var worktrees: UInt32
+    public var sessions: UInt32
     public var canTidy: Bool
     public var isBusy: Bool
     public var runs: [ScheduleRun]
 
-    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, worktrees: UInt32, canTidy: Bool, isBusy: Bool, runs: [ScheduleRun]) {
+    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, isBusy: Bool, runs: [ScheduleRun]) {
         self.id = id
         self.bot = bot
         self.isOfProject = isOfProject
@@ -653,7 +659,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.problem = problem
         self.limitResetsAt = limitResetsAt
         self.canReview = canReview
-        self.worktrees = worktrees
+        self.sessions = sessions
         self.canTidy = canTidy
         self.isBusy = isBusy
         self.runs = runs

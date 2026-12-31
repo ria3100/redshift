@@ -236,13 +236,20 @@ impl Screens {
         showing.map(|screen| screen.id).collect()
     }
 
-    /// The session is gone; `next` is selected in its place.
-    pub(super) fn forget(&mut self, session: &str, next: Option<&str>) {
+    /// Selects `next` wherever the session is selected. Returns whether it was anywhere.
+    pub(super) fn leave(&mut self, session: &str, next: Option<&str>) -> bool {
+        let mut left = false;
+        for screen in self.iter_mut().filter(|screen| screen.shows(session)) {
+            screen.selected = next.map(str::to_owned);
+            left = true;
+        }
+        left
+    }
+
+    /// The session is gone, and no screen shows it any more.
+    pub(super) fn forget(&mut self, session: &str) {
         for screen in self.iter_mut() {
             screen.visits.remove(session);
-            if screen.shows(session) {
-                screen.selected = next.map(str::to_owned);
-            }
         }
     }
 

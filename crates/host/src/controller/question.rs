@@ -14,6 +14,7 @@ use redshift_core::id::new_id;
 use redshift_core::schedule::{BotRef, Schedule};
 use redshift_core::text::visible;
 
+use super::removal::{Going, Tidied};
 use super::screen::{Screen, ScreenId};
 use super::{State, attention, now, removal, settle, with};
 use crate::macos::{after, time_offset};
@@ -40,6 +41,7 @@ pub(super) enum About {
     },
     RemoveProject {
         project: String,
+        going: Going,
     },
     /// `kept` is what its worktree has, if there is one.
     DeleteSession {
@@ -48,7 +50,7 @@ pub(super) enum About {
     },
     /// Sessions of a schedule that have nothing to lose.
     Tidy {
-        goes: Vec<(String, Kept)>,
+        goes: Vec<Tidied>,
     },
     /// The cleanup command `run` takes long, or else failed.
     Cleanup {
@@ -61,7 +63,7 @@ pub(super) enum About {
         removal: String,
         session: String,
         kept: Kept,
-        then: Vec<(String, Kept)>,
+        then: Vec<Tidied>,
     },
     DeleteSchedule {
         schedule: String,
@@ -210,21 +212,23 @@ impl State {
                     suggested,
                 })?
             }
-            About::RemoveProject { project } => self.question_of_project(project)?,
+            About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
                 if self.is_rewinding(session) || self.is_removing(session) {
                     return None;
                 }
+                let losses = match kept {
+                    None => tr!("dialog-delete-session-message"),
+                    Some(kept) => {
+                        removal::losses(tr!("dialog-delete-worktree-message"), kept.left.as_ref())
+                    }
+                };
+                let stops = self.about_stopping([&**session].into_iter());
+                let parts: Vec<_> = [losses].into_iter().chain(stops).collect();
                 Question::Confirm {
                     title: tr!("dialog-delete-session-title", title = entry.title.clone()),
-                    message: match kept {
-                        None => tr!("dialog-delete-session-message"),
-                        Some(kept) => removal::losses(
-                            tr!("dialog-delete-worktree-message"),
-                            kept.left.as_ref(),
-                        ),
-                    },
+                    message: parts.join("\n\n"),
                     button: tr!("dialog-delete-button"),
                 }
             }
@@ -266,21 +270,6 @@ impl State {
         })
     }
 
-    fn question_of_project(&self, project: &str) -> Option<Question> {
-        let name = self.workspace.project(project)?.name.clone();
-        let sessions = || self.workspace.sessions_of(project);
-        if sessions().any(|session| self.is_rewinding(&session.id) || self.is_removing(&session.id))
-        {
-            return None;
-        }
-        let message = tr!("dialog-remove-project-message", count = sessions().count());
-        Some(Question::Confirm {
-            title: tr!("dialog-remove-project-title", name = name),
-            message: self.with_schedules(message, |schedule| schedule.plan.project == project),
-            button: tr!("dialog-remove-project-button"),
-        })
-    }
-
     fn question_of_bot(&self, project: Option<&str>, bot: &str) -> Option<Question> {
         let path = bots::place(&self.home(project)?, bot)?;
         path.symlink_metadata().ok()?;
@@ -312,21 +301,6 @@ impl State {
             0 => message,
             count => format!("{message}\n\n{}", tr!("schedules-go-too", count = count)),
         }
-    }
-
-    /// Whether the user has to agree again, as `asked` does not say what goes any more.
-    fn differs(&self, about: &About, asked: &Question, is_now: &Question) -> bool {
-        match about {
-            About::RemoveProject { project } => asked != is_now && self.has_something(project),
-            About::DeleteBot { .. } => asked != is_now,
-            _ => false,
-        }
-    }
-
-    /// Whether anything goes with the project.
-    pub(super) fn has_something(&self, project: &str) -> bool {
-        self.workspace.sessions_of(project).next().is_some()
-            || self.count_schedules(|schedule| schedule.plan.project == project) > 0
     }
 }
 
@@ -384,12 +358,16 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         }
         return;
     }
+    let confirmed = answer == Answer::Confirmed;
+    if matches!(about, About::RemoveProject { .. }) && !confirmed {
+        return;
+    }
     let Some(is_now) = with(|state| state.question(at, &about)).flatten() else {
         void(at, about);
         return;
     };
-    let confirmed = answer == Answer::Confirmed;
-    if confirmed && with(|state| state.differs(&about, asked, &is_now)) == Some(true) {
+    // It does not say what goes any more.
+    if confirmed && matches!(about, About::DeleteBot { .. }) && *asked != is_now {
         with(|state| {
             if let Some(screen) = state.screens.get_mut(at) {
                 screen.questions.waiting.push_front(about);
@@ -407,11 +385,11 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
             },
             _,
         ) => {
-            removal::end_changed(at, &removal, confirmed.then_some((&*session, &kept)));
+            removal::end_changed(at, &removal, confirmed.then_some((&*session, kept)));
             removal::tidy_next(at, then);
         }
-        (About::RemoveProject { project }, Answer::Confirmed) => {
-            removal::begin_project(at, project);
+        (About::RemoveProject { project, going }, Answer::Confirmed) => {
+            removal::begin_project(at, project, &going);
         }
         (About::DeleteSession { session, kept }, Answer::Confirmed) => {
             removal::begin_session(at, session, kept);
@@ -453,6 +431,8 @@ fn void(at: ScreenId, about: About) {
                 state.refresh();
             });
         }
+        // Something else goes by now, so the user has to agree to that.
+        About::RemoveProject { project, .. } => removal::remove_project(at, project),
         About::DeleteBot { .. } => {
             with(State::read_bots);
         }
@@ -490,6 +470,7 @@ mod tests {
 
     use redshift_agent::{Approval, Event, TurnEnd};
     use redshift_core::agent::AgentId;
+    use redshift_core::operation::{Kind, Operation};
     use redshift_core::schedule::{Plan, Trigger};
     use redshift_core::timeline::ToolKind;
     use redshift_core::workspace::{Mode, Place, Worktree};
@@ -555,6 +536,11 @@ mod tests {
 
     impl Drop for App {
         fn drop(&mut self) {
+            let runs: Vec<_> = on(|state| state.operations.all().cloned().collect());
+            for run in runs {
+                run.stop();
+                run.wait();
+            }
             let _ = std::fs::remove_dir_all(&self.data);
         }
     }
@@ -709,6 +695,87 @@ mod tests {
         answered(AT, &third.0, Answer::Confirmed);
         assert!(is_removing("b"));
         assert!(is_quiet());
+    }
+
+    /// A command that goes on, in the session.
+    fn run(app: &App, session: &str) {
+        let operation = Operation {
+            id: "dev".into(),
+            name: "Dev server".into(),
+            command: "sleep 30".into(),
+            kind: Kind::Stays,
+        };
+        on(|state| {
+            let project = state.workspace.project_mut(&app.project).unwrap();
+            project.operations = vec![operation];
+        });
+        let (session, operation) = (session.into(), "dev".into());
+        perform(AT, Action::RunOperation { session, operation });
+    }
+
+    fn work_in(session: &str) {
+        on(|state| state.lives.get_mut(session).unwrap().working_since = Some(now()));
+    }
+
+    #[test]
+    fn a_question_says_what_is_stopped() {
+        let app = App::new();
+        let cancelled = || {
+            let asked = asked();
+            answered(AT, &asked.0, Answer::Cancelled);
+            message(&asked)
+        };
+        delete("a");
+        let nothing = cancelled();
+        assert!(!nothing.contains("stopped"), "nothing runs: {nothing}");
+        app.remove_project();
+        assert!(!cancelled().contains("stopped"));
+        work_in("a");
+        run(&app, "b");
+        delete("a");
+        let agent = cancelled();
+        assert!(agent.contains("still working") && !agent.contains("command"));
+        delete("b");
+        let command = cancelled();
+        assert!(!command.contains("still working") && command.contains("command"));
+        app.remove_project();
+        let both = cancelled();
+        assert!(both.contains("still working") && both.contains("command"));
+        assert_eq!(on(|state| state.active_runs("b").len()), 1, "it goes on");
+    }
+
+    #[test]
+    fn an_agent_that_ends_meanwhile_does_not_ask_again_about_a_project() {
+        let app = App::new();
+        work_in("a");
+        app.remove_project();
+        let (id, _) = asked();
+        end_turn("a");
+        answered(AT, &id, Answer::Confirmed);
+        assert!(is_quiet(), "no more goes than the user agreed to");
+        assert!(is_removing("a"));
+    }
+
+    #[test]
+    fn archiving_goes_on_to_the_neighbour_and_says_before_that_it_stops_commands() {
+        let app = App::new();
+        let archive = |session: &str| {
+            let (session, on) = (session.into(), true);
+            perform(AT, Action::SetArchived { session, on });
+        };
+        let selected = || on(|state| state.screens.selected(AT).map(str::to_owned));
+        let stops = |session: &str| on(|state| state.archive_stops(session));
+        archive("a");
+        assert_eq!(selected().as_deref(), Some("b"));
+        run(&app, "c");
+        assert!(stops("c") && !stops("b"));
+        let run = on(|state| state.operations.all().next().unwrap().clone());
+        archive("c");
+        assert_eq!(selected().as_deref(), Some("b"), "another was archived");
+        assert!(run.wait(), "it was stopped");
+        assert!(is_quiet(), "nothing is asked or told");
+        archive("b");
+        assert_eq!(selected(), None, "none is left, as after deleting");
     }
 
     #[test]
@@ -876,7 +943,8 @@ mod tests {
                     session.place = worktree(&app.data);
                     session.schedule = Some("s".into());
                 }
-                let goes = ["b", "c"].map(|session| (session.to_owned(), kept(0)));
+                let goes = [("b", Some(kept(0))), ("c", None)];
+                let goes = goes.map(|(session, kept)| (session.to_owned(), kept));
                 let goes = goes.to_vec();
                 state.ask_user(AT, About::Tidy { goes });
             });
@@ -888,7 +956,7 @@ mod tests {
         assert!(!is_removing("b"), "the agent works there by now");
         assert!(is_removing("c"));
         assert!(is_quiet());
-        let goes = vec![("b".to_owned(), kept(0))];
+        let goes = vec![("b".to_owned(), Some(kept(0)))];
         on(|state| state.ask_user(AT, About::Tidy { goes }));
         assert!(is_quiet(), "none is left");
     }

@@ -4,6 +4,7 @@
 
 attention-title = 対応待ち
 attention-archive = セッションを片付ける
+attention-archive-stops = 片付けてコマンドを停止
 attention-unarchive = 片付け済みから戻す
 attention-archived = 片付け済み
 attention-archived-note = 片付け済み。メッセージを送ると元に戻る

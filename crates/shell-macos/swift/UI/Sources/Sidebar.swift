@@ -344,11 +344,11 @@ private struct ProjectGroup: View {
         return active + [.inactive] + (project.inactiveExpanded ? project.inactive.map(Entry.session) : [])
     }
 
-    private func row(_ session: SessionItem, isArchived: Bool = false) -> some View {
+    private func row(_ session: SessionItem) -> some View {
         SessionRow(session: session, monogram: project.monogram, isSelected: session.id == selected) {
             rust.send(.selectSession(session: session.id))
         }
-        .contextMenu { SessionMenu(session: session, isArchived: isArchived, rust: rust) }
+        .contextMenu { SessionMenu(session: session, rust: rust) }
     }
 
     private var inactive: some View {
@@ -363,7 +363,7 @@ private struct ProjectGroup: View {
             rust.send(.setArchiveExpanded(project: project.id, on: !project.archiveExpanded))
         }
         if project.archiveExpanded {
-            ForEach(project.archived, id: \.id) { row($0, isArchived: true) }
+            ForEach(project.archived, id: \.id) { row($0) }
         }
     }
 
@@ -491,15 +491,14 @@ private struct FoldHeader: View {
 /// What can be done about a session; all of it is in the Session menu too.
 private struct SessionMenu: View {
     let session: SessionItem
-    var isArchived = false
     let rust: RustBridge
 
     var body: some View {
         let isBlank = session.title.isEmpty
-        if isArchived {
+        if session.archived {
             Button(L10n.attentionUnarchive) { rust.send(.setArchived(session: session.id, on: false)) }
         } else {
-            Button(L10n.attentionArchive) { rust.send(.setArchived(session: session.id, on: true)) }
+            Button(session.archiveStops ? L10n.attentionArchiveStops : L10n.attentionArchive) { rust.send(.setArchived(session: session.id, on: true)) }
                 .disabled(isBlank || session.status == .working || session.status == .needsApproval)
             Menu(L10n.attentionSnooze) {
                 snooze(L10n.attentionSnoozeHour, .hour)

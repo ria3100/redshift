@@ -4,6 +4,7 @@
 
 attention-title = Needs Attention
 attention-archive = Archive Session
+attention-archive-stops = Archive and Stop Commands
 attention-unarchive = Unarchive Session
 attention-archived = Archived
 attention-archived-note = Archived. A message brings it back.

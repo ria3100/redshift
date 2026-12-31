@@ -155,7 +155,8 @@ pub struct Listed<'a> {
 
 impl Workspace {
     /// `is_at_rest` tells whether nothing goes on or is prepared in a session besides its agent. The
-    /// selected session is never hidden: it is among the inactive only while their list is open.
+    /// selected session is never hidden: it is among the inactive or the archived only while their
+    /// list is open.
     pub fn listed(
         &self,
         project: &Project,
@@ -171,9 +172,10 @@ impl Workspace {
             .filter(|session| session.project == project.id)
         {
             let id = session.id.as_str();
-            let list = if session.archived {
+            let is_selected = selected == Some(id);
+            let list = if session.archived && (project.archive_expanded || !is_selected) {
                 &mut listed.archived
-            } else if (project.inactive_expanded || selected != Some(id))
+            } else if (project.inactive_expanded || !is_selected)
                 && session.is_inactive(activity(id), now)
                 && is_at_rest(id)
             {
@@ -626,5 +628,23 @@ mod tests {
         assert_eq!(at(&workspace), ["", "b a"]);
         workspace.projects[0].inactive_expanded = false;
         assert_eq!(at(&workspace), ["b", "a"]);
+    }
+
+    #[test]
+    fn the_selected_session_is_among_the_archived_only_while_they_are_shown() {
+        let mut workspace = workspace(&["b", "a"]);
+        workspace.session_mut("a").unwrap().archive(0);
+        workspace.select("a");
+        let archived = |workspace: &Workspace| {
+            let (project, selected) = (&workspace.projects[0], workspace.selected.as_deref());
+            let all = workspace.listed(project, selected, 1, |_| Activity::Idle, |_| true);
+            (all.active.len(), all.archived.len())
+        };
+        assert_eq!(archived(&workspace), (2, 0), "it stands in its place");
+        workspace.projects[0].archive_expanded = true;
+        assert_eq!(archived(&workspace), (1, 1));
+        workspace.projects[0].archive_expanded = false;
+        workspace.select("b");
+        assert_eq!(archived(&workspace), (1, 1), "the other is left");
     }
 }

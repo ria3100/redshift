@@ -69,12 +69,15 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   those whose age is a day or more and where nothing goes on, waits, is new or is unsent (`Workspace::listed`). The
   selected session is never hidden: while the list is closed it stands in its usual place, while it is open in the list.
   The number is what the list has or would show. The project's own number counts them too.
-- **Archived** is a folded list at the end of a project, there only if it has sessions.
+- **Archived** is a folded list at the end of a project, there only if it has sessions. The selected session is not hidden
+  here either: while the list is closed it stands in its usual place.
 - Both lists have the same header (`FoldHeader`), start closed and stay as the user leaves them. VoiceOver says how many
   sessions there are and whether the list is expanded.
 - **Snoozed** sessions stay where they are, with a moon and the time in place of branch and age. The time can be chosen
   in an alert with a date field.
-- Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply.
+- Archive and Snooze are in a row's context menu and in the Session menu, off when they do not apply. Archiving the
+  selected session selects its neighbour, as deleting does. While commands run there, the
+  item is called Archive and Stop Commands, and so is the button after a merge.
 - **Project headers** are 28pt, body text in the secondary color with a chevron after the name; a click collapses. The
   number of sessions shows only while collapsed. Full path as the tooltip.
 - **Session rows** have two lines: the project's monogram, the title (14pt) and a mark for the state; then the branch, the

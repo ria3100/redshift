@@ -317,6 +317,9 @@ contract! {
         operation: Option<OperationMark>,
         /// How many workers work.
         workers: u32,
+        archived: bool,
+        /// Commands run there, which archiving it stops.
+        archive_stops: bool,
     }
 
     /// What goes on in a session besides its agent.
@@ -540,6 +543,8 @@ contract! {
         /// The same, if the user was not asked about it yet.
         offers_watch: Option<u32>,
         archived: bool,
+        /// Commands run there, which archiving it stops.
+        archive_stops: bool,
         /// That its worktree was deleted, or why it was not.
         worktree_note: Option<String>,
         /// Seconds since 1970.
@@ -663,9 +668,9 @@ contract! {
         limit_resets_at: Option<f64>,
         /// The user can agree to the bot's files.
         can_review: bool,
-        /// Its sessions that have a worktree.
-        worktrees: u32,
-        /// There are too many of them.
+        /// The sessions it began that are still there.
+        sessions: u32,
+        /// They have too many worktrees.
         can_tidy: bool,
         /// Its last run goes on.
         is_busy: bool,

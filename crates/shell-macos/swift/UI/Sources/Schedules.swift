@@ -136,9 +136,9 @@ private struct ScheduleRow: View {
         .contextMenu {
             Button(L10n.schedulesEdit, action: edit).disabled(!canEdit)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }.disabled(item.isBusy || !canEdit)
-            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.worktrees == 0)
+            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.disabled(item.sessions == 0)
             Divider()
-            Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }
+            Button(L10n.schedulesDelete, role: .destructive) { send(.deleteSchedule(schedule: item.id)) }
         }
     }
 
@@ -465,13 +465,13 @@ struct ScheduleEditor: View {
                     }
                 }
             }
-            if item.worktrees > 0 { worktrees(item) }
+            if item.sessions > 0 { sessions(item) }
         }
     }
 
-    private func worktrees(_ item: ScheduleItem) -> some View {
+    private func sessions(_ item: ScheduleItem) -> some View {
         HStack {
-            Note(L10n.schedulesWorktrees(count: Int(item.worktrees)))
+            Note(L10n.schedulesSessions(count: Int(item.sessions)))
             Spacer()
             Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }.buttonStyle(.normal)
         }
@@ -480,7 +480,7 @@ struct ScheduleEditor: View {
     private var buttons: some View {
         HStack(spacing: Spacing.standard) {
             if let item {
-                Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }.buttonStyle(.normal)
+                Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }.buttonStyle(.destructive)
             }
             Spacer()
             Button(L10n.dialogCancel, action: leave)

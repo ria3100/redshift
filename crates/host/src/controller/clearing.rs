@@ -290,7 +290,7 @@ fn remove(project: &Path, cleared: &Cleared, drops_branch: bool) -> End {
     match work::clear(&repository, cleared, drops_branch) {
         Ok(without_branch) => End::Gone { without_branch },
         Err(error) => {
-            eprintln!("redshift: could not delete a worktree: {error}");
+            eprintln!("redshift: could not delete a worktree: {error:?}");
             if work::is_worktree(&cleared.worktree, &cleared.branch) {
                 End::Stays
             } else {
@@ -440,10 +440,10 @@ impl State {
 /// The branch and the commit that a worktree is at, if all that is in it can be had again. Not if
 /// that could not be told.
 fn committed(due: Due, worktree: &Worktree, kept: &Kept) -> Option<(String, String)> {
-    let (left, moment) = (kept.left.as_ref()?, kept.moment.as_ref()?);
+    let moment = kept.moment.as_ref()?;
     let branch = moment.branch.as_ref()?;
     let is_unused = *branch == worktree.branch && moment.head == worktree.base;
-    let fits = left.files == 0 && left.loose == 0 && (due == Due::Committed || is_unused);
+    let fits = kept.loses_nothing() && (due == Due::Committed || is_unused);
     fits.then(|| (branch.clone(), moment.head.clone()))
 }
 

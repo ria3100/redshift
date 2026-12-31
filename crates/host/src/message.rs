@@ -570,6 +570,8 @@ pub struct Selected {
     pub runs: Vec<String>,
     pub is_archived: bool,
     pub can_archive: bool,
+    /// Commands run there, which archiving it stops.
+    pub archive_stops: bool,
     pub is_snoozed: bool,
     pub can_snooze: bool,
     pub is_watched: bool,
@@ -599,7 +601,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "9f0b51a67cda90c41e4e663dbdebaae41b9548e3fa4a09f45532516c5fea03ba",
+        "0e4cb0316fb358647e01860f9e0d76b58ac25d40786ffbd2a4063c0aaad2c416",
     );
 
     /// The declarations in this file, without comments and layout.

@@ -414,8 +414,7 @@ impl State {
         if cause.is_some() {
             self.scheduling.begins.insert(id.to_owned());
         }
-        let worktrees = self.workspace.worktrees_of(id);
-        let worktrees: Vec<_> = worktrees
+        let worktrees: Vec<_> = (self.workspace.begun_by(id))
             .filter_map(|session| worktree_of(&session.place))
             .collect();
         let id = id.to_owned();
@@ -596,9 +595,7 @@ impl State {
 
     /// Archives the sessions of earlier runs that the user has read and that left nothing to do.
     fn put_away_read(&self, schedule: &str) {
-        let sessions = self.workspace.sessions.iter();
-        let found: Vec<_> = sessions
-            .filter(|session| session.schedule.as_deref() == Some(schedule))
+        let found: Vec<_> = (self.workspace.begun_by(schedule))
             .filter(|session| self.can_put_away(session))
             .map(|session| (session.id.clone(), worktree_of(&session.place)))
             .collect();
@@ -1063,7 +1060,7 @@ impl State {
                 .flatten()
                 .map(seconds),
             can_review: matches!(obstacle, Some(Obstacle::NotAgreed { .. })),
-            worktrees: snapshot::count(self.workspace.worktrees_of(&schedule.id).count()),
+            sessions: snapshot::count(self.workspace.begun_by(&schedule.id).count()),
             can_tidy: obstacle == Some(&Obstacle::TooManyWorktrees),
             is_busy: self.is_busy(&schedule.id),
             runs: schedule.runs.iter().map(|run| self.run_of(run)).collect(),

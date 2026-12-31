@@ -1077,7 +1077,9 @@ private struct PutAwayNote: View {
             }
         } else if let pull = session.merged {
             note("arrow.triangle.merge", L10n.attentionMerged(number: String(pull))) {
-                Button(L10n.attentionMergedArchive) { send(.setArchived(session: session.id, on: true)) }
+                Button(session.archiveStops ? L10n.attentionArchiveStops : L10n.attentionMergedArchive) {
+                    send(.setArchived(session: session.id, on: true))
+                }
                 IconButton(L10n.attentionMergedKeep, symbol: "xmark") { send(.keepSession(session: session.id, pull: pull)) }
             }
         } else if let pull = session.offersWatch {

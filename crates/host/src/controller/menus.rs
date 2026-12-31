@@ -65,6 +65,7 @@ impl State {
             runs: self.active_runs(id),
             is_archived: session.archived,
             can_archive: session.can_be_archived(activity),
+            archive_stops: self.archive_stops(id),
             is_snoozed: session.snoozed_until.is_some(),
             can_snooze: session.can_be_snoozed(activity),
             is_watched: watch.is_some(),

@@ -14,3 +14,29 @@ removal-go-on = Delete Anyway
 removal-leave = Do Not Delete
 removal-changed-title = The worktree has changed. Delete it?
 removal-changed-message = Since you were asked, something in it changed. The conversation and the worktree are deleted.
+removal-worktrees-go =
+    { $count ->
+        [one] { $count } worktree is deleted. Its commits stay on their branch.
+       *[other] { $count } worktrees are deleted. Their commits stay on their branches.
+    }
+removal-worktrees-stay =
+    { $count ->
+        [one] { $count } worktree stays, as it has changes that are not committed or commits that are on no branch.
+       *[other] { $count } worktrees stay, as they have changes that are not committed or commits that are on no branch.
+    }
+removal-worktrees-unknown =
+    { $count ->
+        [one] { $count } worktree stays, as it could not be read.
+       *[other] { $count } worktrees stay, as they could not be read.
+    }
+removal-stops-agents =
+    { $count ->
+        [one] { $count } agent is still working and will be stopped.
+       *[other] { $count } agents are still working and will be stopped.
+    }
+removal-stops-commands =
+    { $count ->
+        [one] { $count } running command will be stopped.
+       *[other] { $count } running commands will be stopped.
+    }
+removal-would-lose = It has changes that are not committed, or commits that are on no branch.

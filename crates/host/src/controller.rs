@@ -1237,12 +1237,16 @@ impl State {
 
     /// Removes the session from the list. Screens that show it go on to its neighbour.
     fn remove_session(&mut self, session: &str) {
-        let is_shown = self.screens.is_shown(session);
         let next = self.workspace.remove_session(session);
-        self.screens.forget(session, next.as_deref());
-        if is_shown
+        self.leave(session, next.as_deref());
+        self.screens.forget(session);
+    }
+
+    /// Screens that show the session go on to `next`.
+    fn leave(&mut self, session: &str, next: Option<&str>) {
+        if self.screens.leave(session, next)
             && let Some(next) = next
-            && let Some(next) = self.workspace.session_mut(&next)
+            && let Some(next) = self.workspace.session_mut(next)
         {
             next.settle();
         }
@@ -1961,7 +1965,7 @@ impl State {
                     self.save_workspace();
                 }
             } else if let Some(worktree) = prepared.place.as_ref().and_then(worktree_of) {
-                work::remove(project, worktree, true, |_, _| {});
+                work::remove(project, worktree, work::Loss::Anything, |_, _| {});
             }
             return;
         };
@@ -2637,6 +2641,7 @@ impl State {
         let projects = sidebar.projects.iter_mut();
         for item in projects.flat_map(|item| item.sessions.iter_mut().chain(&mut item.archived)) {
             item.operation = self.operation_mark(&item.id);
+            item.archive_stops = self.archive_stops(&item.id);
         }
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
@@ -2659,6 +2664,7 @@ impl State {
             (session.operations, session.cannot_run) = self.operation_items(&session.id);
             session.publish = self.publish_item(&session.id);
             session.stops = self.stops(&session.id);
+            session.archive_stops = self.archive_stops(&session.id);
             session.usage = self.usage_item(&session.id);
             session.limit = self.limit_item(&session.id);
             if let Some(since) = self.removing_since(&session.id) {

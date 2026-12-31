@@ -579,10 +579,28 @@ impl Workspace {
     /// Removes a session. Returns its neighbour in the project's list, which is selected in its
     /// place where it was.
     pub fn remove_session(&mut self, id: &str) -> Option<String> {
+        let next = self.leave(id);
+        self.sessions.retain(|session| session.id != id);
+        next
+    }
+
+    /// Archives a session. Returns its neighbour in the project's list, which is selected in its
+    /// place where it was.
+    pub fn archive(&mut self, id: &str, now: i64) -> Option<String> {
+        let next = self.leave(id);
+        if let Some(session) = self.session_mut(id) {
+            session.archive(now);
+        }
+        next
+    }
+
+    /// Selects the neighbour of a session in its place, if it is selected. Returns the neighbour: the
+    /// one after it that is not archived, or else the one before.
+    fn leave(&mut self, id: &str) -> Option<String> {
         let index = self.sessions.iter().position(|session| session.id == id)?;
-        let removed = self.sessions.remove(index);
-        let (newer, older) = self.sessions.split_at(index);
-        let same = |session: &&Session| session.project == removed.project && !session.archived;
+        let (newer, rest) = self.sessions.split_at(index);
+        let (left, older) = rest.split_first()?;
+        let same = |session: &&Session| session.project == left.project && !session.archived;
         let next = older
             .iter()
             .find(same)
@@ -740,6 +758,22 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn archiving_the_selected_session_selects_its_neighbour() {
+        let (mut workspace, project) = workspace();
+        let old = used_session(&mut workspace, &project, "old");
+        let middle = used_session(&mut workspace, &project, "middle");
+        let new = used_session(&mut workspace, &project, "new");
+        workspace.select(&middle);
+        assert_eq!(workspace.archive(&middle, 5).as_ref(), Some(&old));
+        assert_eq!(workspace.selected.as_ref(), Some(&old));
+        assert_eq!(workspace.session(&middle).unwrap().archived_at, Some(5));
+        workspace.archive(&new, 5);
+        assert_eq!(workspace.selected.as_ref(), Some(&old), "it stays");
+        assert_eq!(workspace.archive(&old, 5), None, "all are archived");
+        assert_eq!(workspace.selected, None);
     }
 
     #[test]

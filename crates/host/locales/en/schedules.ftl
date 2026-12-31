@@ -91,10 +91,10 @@ schedules-when-unknown = A kind this version does not know
 schedules-unknown-trigger = This version of Redshift does not know when it should run. It is kept, but does not run.
 schedules-no-full = A schedule cannot have full access. Choose other permissions.
 schedules-too-many = Its sessions have { $count } worktrees. Delete some of them, and it goes on.
-schedules-worktrees =
+schedules-sessions =
     { $count ->
-        [one] { $count } session with a worktree
-       *[other] { $count } sessions with worktrees
+        [one] { $count } session
+       *[other] { $count } sessions
     }
 schedules-tidy = Delete Sessions without Changes…
 schedules-tidy-title =
@@ -102,7 +102,7 @@ schedules-tidy-title =
         [one] Delete { $count } session of this schedule?
        *[other] Delete { $count } sessions of this schedule?
     }
-schedules-tidy-message = Their conversations are deleted, with what the bot reported there. So are their worktrees, with the files that Git ignores. Commits stay on their branches. Sessions stay that you have not looked at, that have changes that are not committed, that stopped at a usage limit, or where something still goes on.
+schedules-tidy-message = Their conversations are deleted, with what the bot reported there. So are their worktrees, with the files that Git ignores. Commits stay on their branches. Sessions stay that you have not looked at, that have changes that are not committed or commits that are on no branch, that stopped at a usage limit, or where something still goes on.
 schedules-tidy-none-title = No session can be deleted
-schedules-tidy-none = Those that are left are ones you have not looked at, have changes that are not committed, stopped at a usage limit, are still in use, or are the one you are looking at.
+schedules-tidy-none = Those that are left are ones you have not looked at, have changes that are not committed or commits that are on no branch, stopped at a usage limit, are still in use, or are the one you are looking at.
 schedules-bot-gone = Its folder is no longer there.

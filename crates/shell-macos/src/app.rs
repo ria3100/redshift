@@ -614,6 +614,8 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
     } else if action == Some(sel!(archiveSession:)) {
         item.setTitle(&NSString::from_str(&if selected.is_archived {
             tr!("attention-unarchive")
+        } else if selected.archive_stops {
+            tr!("attention-archive-stops")
         } else {
             tr!("attention-archive")
         }));

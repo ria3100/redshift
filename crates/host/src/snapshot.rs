@@ -125,17 +125,7 @@ pub(crate) fn sidebar(
                         .find_map(|(_, talk)| talk.approvals.first())
                 })
                 .map(|approval| headline(approval, workspace.folder_of(session))),
-            question: live
-                .and_then(|live| {
-                    live.exchanges()
-                        .find_map(|(_, talk)| talk.inquiries.first())
-                })
-                .and_then(|inquiry| inquiry.questions.first())
-                .map(|question| visible(first_line(&question.text)).into_owned())
-                .or_else(|| {
-                    let asks = live.is_some_and(Live::asks_to_go_on);
-                    asks.then(|| tr!("delegation-asks"))
-                }),
+            question: live.and_then(asked_in),
             branch: branch_of(workspace, session, branches),
             updated_at: seconds(session.updated_at),
             snoozed_until: session.snoozed_until.map(seconds),
@@ -143,6 +133,8 @@ pub(crate) fn sidebar(
             bot: bot_of(workspace, bots, session),
             operation: None,
             workers: count(live.map_or(0, Live::workers)),
+            archived: session.archived,
+            archive_stops: false,
         }
     };
     let project_item = |project: &Project| {
@@ -728,6 +720,7 @@ fn header(
         can_watch,
         offers_watch: can_watch.filter(|pull| session.offers_watch(*pull)),
         archived: session.archived,
+        archive_stops: false,
         worktree_note: worktree_note(session, live),
         snoozed_until: session.snoozed_until.map(seconds),
         merged: live
@@ -744,6 +737,16 @@ fn header(
         limit: None,
         is_lost: session.is_lost(),
     })
+}
+
+/// What the user is asked in the session, in a line.
+fn asked_in(live: &Live) -> Option<String> {
+    let mut talks = live.exchanges();
+    let inquiry = talks.find_map(|(_, talk)| talk.inquiries.first());
+    let question = inquiry.and_then(|inquiry| inquiry.questions.first());
+    question
+        .map(|question| visible(first_line(&question.text)).into_owned())
+        .or_else(|| live.asks_to_go_on().then(|| tr!("delegation-asks")))
 }
 
 /// What the user should know about the session's worktree.

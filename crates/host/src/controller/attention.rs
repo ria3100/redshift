@@ -38,17 +38,13 @@ impl State {
         match action {
             Action::SetArchived { session, on } => {
                 let activity = activity_of(&self.lives, &session);
-                let mut stops = false;
-                if let Some(session) = self.workspace.session_mut(&session) {
-                    if !on {
-                        session.bring_back();
-                    } else if session.can_be_archived(activity) {
-                        session.archive(now());
-                        stops = true;
-                    }
-                }
-                if stops {
-                    self.stop_operations(&session);
+                let Some(entry) = self.workspace.session_mut(&session) else {
+                    return;
+                };
+                if !on {
+                    entry.bring_back();
+                } else if entry.can_be_archived(activity) {
+                    self.archive(&session);
                 }
             }
             Action::SetArchiveExpanded { project, on } => {
@@ -82,6 +78,19 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    /// Screens that show the session go on to its neighbour, as when it is deleted.
+    fn archive(&mut self, session: &str) {
+        let next = self.workspace.archive(session, now());
+        self.leave(session, next.as_deref());
+        self.open_selected();
+        self.stop_operations(session);
+    }
+
+    /// Whether commands run in the session, which archiving it stops.
+    pub(super) fn archive_stops(&self, session: &str) -> bool {
+        !self.active_runs(session).is_empty()
     }
 
     pub(super) fn can_snooze(&self, session: &str) -> bool {

@@ -9,8 +9,8 @@ dialog-add-project-message = Choose the folder agents will work in.
 dialog-remove-project-title = Remove “{ $name }” from Redshift?
 dialog-remove-project-message =
     { $count ->
-        [one] Its session is deleted from Redshift. The folder itself is not touched. Worktrees with changes that are not committed stay.
-       *[other] Its { $count } sessions are deleted from Redshift. The folder itself is not touched. Worktrees with changes that are not committed stay.
+        [one] Its session is deleted from Redshift. The folder itself is not touched.
+       *[other] Its { $count } sessions are deleted from Redshift. The folder itself is not touched.
     }
 dialog-remove-project-button = Remove
 dialog-delete-session-title = Delete “{ $title }”?

@@ -6,7 +6,7 @@
 //! turn, recording what a turn changed, and removing worktrees.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
 use redshift_core::workspace::{Place, Worktree, title_of};
 use redshift_git::{
-    Gone, Left, Made, Repository, Unrestored, branch_name, chance_name, folder_name,
+    Gone, Left, Made, Repository, Unremoved, Unrestored, branch_name, chance_name, folder_name,
 };
 
 use crate::agent::{explain, host};
@@ -40,6 +40,8 @@ const LISTING_LIMIT: Duration = Duration::from_secs(15);
 const MAX_FILES: usize = 50_000;
 /// Files and folders looked at in a folder that is no repository.
 const MAX_WALKED: usize = 10_000;
+/// Worktrees that are looked at together.
+const LOOKS: usize = 4;
 const POLL: Duration = Duration::from_millis(50);
 /// Bytes of the first message that a branch is named by.
 const NAMING_INPUT: usize = 4000;
@@ -305,7 +307,7 @@ pub(crate) fn bring_back(repository: &Repository, cleared: &Cleared) -> Result<S
         return Ok(head);
     }
     if let Err(error) = repository.clear_worktree(&worktree.root, false) {
-        eprintln!("redshift: could not remove a worktree: {error}");
+        eprintln!("redshift: could not remove a worktree: {error:?}");
     }
     Err(tr!("clearing-no-folder", folder = folder(&worktree.folder)))
 }
@@ -316,7 +318,7 @@ pub(crate) fn clear(
     repository: &Repository,
     cleared: &Cleared,
     drops_branch: bool,
-) -> std::io::Result<bool> {
+) -> Result<bool, Unremoved> {
     let root = &cleared.worktree.root;
     if let Err(error) = repository.clear_worktree(root, false)
         && root.exists()
@@ -664,6 +666,46 @@ pub(crate) struct Kept {
     pub(crate) moment: Option<Moment>,
 }
 
+impl Kept {
+    pub(crate) fn loses_nothing(&self) -> bool {
+        loses_nothing(self.left.as_ref())
+    }
+}
+
+/// Whether nothing is lost without a worktree that has this. Not if that could not be told.
+pub(crate) fn loses_nothing(left: Option<&Left>) -> bool {
+    left.is_some_and(Left::loses_nothing)
+}
+
+/// What only the worktree has; `None` if that cannot be told.
+pub(crate) fn left(worktree: Worktree) -> Option<Left> {
+    repository(&worktree.folder)?.left(&made(worktree)).ok()
+}
+
+/// The same of many, in their order and without those that are not there.
+pub(crate) fn left_in_all(worktrees: Vec<(String, Worktree)>) -> Vec<(String, Option<Left>)> {
+    let there = worktrees.into_iter().enumerate();
+    let queue = Mutex::new(there.filter(|(_, (_, worktree))| worktree.root.exists()));
+    let next = || {
+        let mut queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.next()
+    };
+    let looked = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..LOOKS {
+            scope.spawn(|| {
+                while let Some((place, (session, worktree))) = next() {
+                    let left = left(worktree);
+                    let mut looked = looked.lock().unwrap_or_else(PoisonError::into_inner);
+                    looked.insert(place, (session, left));
+                }
+            });
+        }
+    });
+    let looked = looked.into_inner().unwrap_or_else(PoisonError::into_inner);
+    looked.into_values().collect()
+}
+
 pub(crate) fn inspect(worktree: Worktree) -> Kept {
     let Some(repository) = repository(&worktree.folder) else {
         return Kept::default();
@@ -680,30 +722,193 @@ pub(crate) fn is_unused(worktree: Worktree) -> bool {
         .is_some_and(|there| there.is_unused(&made(worktree)).unwrap_or(false))
 }
 
-/// Removes a worktree of the repository `project` is in. Unless `discard`, one with changes that
-/// are not committed stays, and `kept` hears why on the main thread.
+/// What may be lost with a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Loss {
+    Nothing,
+    /// What the user agreed to, and nothing if it has something else by now.
+    Agreed(Kept),
+    Anything,
+}
+
+impl Loss {
+    /// Whether the worktree may go with what it has now.
+    fn covers(self, worktree: &Worktree) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Agreed(kept) => {
+                kept.left.is_some() && !kept.loses_nothing() && inspect(worktree.clone()) == kept
+            }
+            Self::Anything => true,
+        }
+    }
+}
+
+/// Removes a worktree of the repository `project` is in. One with which more than `loss` would be
+/// lost stays, and `kept` hears why on the main thread.
 pub(crate) fn remove(
     project: PathBuf,
     worktree: Worktree,
-    discard: bool,
+    loss: Loss,
     kept: impl FnOnce(PathBuf, String) + Send + 'static,
 ) {
     spawn(move || {
         let Some(repository) = repository(&project) else {
             return;
         };
-        let removed =
-            repository.remove_worktree(&worktree.root, &worktree.branch, &worktree.base, discard);
-        match removed {
-            Ok(()) => leave_parent(&worktree.root),
-            Err(error) => on_main(move || kept(worktree.root, error.to_string())),
+        if let Err(why) = remove_now(&repository, &worktree, loss) {
+            on_main(move || {
+                let reason = match why {
+                    Unremoved::Loses => tr!("removal-would-lose"),
+                    Unremoved::Git(error) => visible(&error.to_string()).into_owned(),
+                };
+                kept(worktree.root, reason);
+            });
         }
     });
+}
+
+fn remove_now(repository: &Repository, worktree: &Worktree, loss: Loss) -> Result<(), Unremoved> {
+    let discard = loss.covers(worktree);
+    let (root, branch, base) = (&worktree.root, &worktree.branch, &worktree.base);
+    repository.remove_worktree(root, branch, base, discard)?;
+    leave_parent(root);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository with a commit and a worktree of it, in a folder that goes with this.
+    struct Fixture {
+        folder: PathBuf,
+        repository: Repository,
+        worktree: Worktree,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("redshift-work-{}", redshift_core::id::new_id()));
+            let project = folder.join("shop");
+            std::fs::create_dir_all(&project).unwrap();
+            git(&project, &["init", "-q", "-b", "main"]);
+            git(&project, &["commit", "-q", "--allow-empty", "-m", "one"]);
+            let repository = repository(&project).unwrap();
+            let made = repository
+                .add_worktree(&folder.join("worktrees"), "fix", &[])
+                .unwrap();
+            let worktree = Worktree {
+                root: made.root,
+                folder: made.folder,
+                branch: made.branch,
+                base: made.base,
+                base_branch: made.base_branch,
+            };
+            Self {
+                folder,
+                repository,
+                worktree,
+            }
+        }
+
+        fn commit_on_no_branch(&self) {
+            let there = &self.worktree.folder;
+            git(there, &["switch", "-q", "--detach"]);
+            git(there, &["commit", "-q", "--allow-empty", "-m", "loose"]);
+        }
+
+        fn remove(&self, loss: Loss) -> Result<(), Unremoved> {
+            remove_now(&self.repository, &self.worktree, loss)
+        }
+
+        fn is_there(&self) -> bool {
+            self.worktree.root.exists()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(folder)
+            .status();
+        assert!(status.unwrap().success(), "{args:?}");
+    }
+
+    #[test]
+    fn a_worktree_goes_only_if_nothing_is_lost() {
+        let fixture = Fixture::new();
+        assert!(loses_nothing(left(fixture.worktree.clone()).as_ref()));
+        // After the look.
+        fixture.commit_on_no_branch();
+        assert!(!loses_nothing(left(fixture.worktree.clone()).as_ref()));
+        assert!(matches!(
+            fixture.remove(Loss::Nothing),
+            Err(Unremoved::Loses)
+        ));
+        assert!(fixture.is_there());
+        git(&fixture.worktree.folder, &["branch", "-q", "saved"]);
+        fixture.remove(Loss::Nothing).unwrap();
+        assert!(!fixture.is_there());
+    }
+
+    #[test]
+    fn many_worktrees_are_told_in_their_order() {
+        let fixture = Fixture::new();
+        let mut all = Vec::new();
+        for number in 0..2 * LOOKS {
+            let name = format!("w{number}");
+            let made = fixture
+                .repository
+                .add_worktree(&fixture.folder.join("worktrees"), &name, &[])
+                .unwrap();
+            for file in 0..number {
+                std::fs::write(made.folder.join(format!("{file}.txt")), "mine\n").unwrap();
+            }
+            let worktree = Worktree {
+                root: made.root,
+                folder: made.folder,
+                branch: made.branch,
+                base: made.base,
+                base_branch: made.base_branch,
+            };
+            all.push((name, worktree));
+        }
+        std::fs::remove_dir_all(&all[1].1.root).unwrap();
+        let looked = left_in_all(all);
+        let files: Vec<_> = looked
+            .into_iter()
+            .map(|(name, left)| (name, left.unwrap().files))
+            .collect();
+        let there = (0..2 * LOOKS).filter(|number| *number != 1);
+        let expected: Vec<_> = there.map(|number| (format!("w{number}"), number)).collect();
+        assert_eq!(files, expected);
+    }
+
+    #[test]
+    fn only_what_the_user_agreed_to_is_lost() {
+        let fixture = Fixture::new();
+        fixture.commit_on_no_branch();
+        let before = inspect(fixture.worktree.clone());
+        std::fs::write(fixture.worktree.folder.join("new.txt"), "mine\n").unwrap();
+        assert!(matches!(
+            fixture.remove(Loss::Agreed(before)),
+            Err(Unremoved::Loses)
+        ));
+        assert!(fixture.is_there(), "there is a new file by now");
+        let now = inspect(fixture.worktree.clone());
+        fixture.remove(Loss::Agreed(now)).unwrap();
+        assert!(!fixture.is_there());
+    }
 
     #[test]
     fn an_answer_has_a_branch_and_a_title() {
