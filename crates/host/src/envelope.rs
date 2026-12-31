@@ -3,9 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Values between a screen and the host as bytes. An envelope is JSON, and goes in pieces, so that
-//! what is large does not hold up what is small. A piece begins with four bytes: its [`Lane`],
-//! whether more of the envelope follows in that lane, and its length. What is in an envelope is never
-//! logged.
+//! what is large does not hold up what is small. A piece begins with four bytes: its [`Lane`], its
+//! flags, of which [`MORE`] is the only one, and two for its length, the higher first. What is in an
+//! envelope is never logged.
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
@@ -20,8 +20,8 @@ pub const TO_SCREEN: usize = 256 << 20;
 pub(crate) const PIECE: usize = 32 << 10;
 
 const HEAD: usize = 4;
-const LANE_SHIFT: u32 = 30;
-const MORE: u32 = 1 << 29;
+/// More of the envelope follows in the same lane.
+const MORE: u8 = 1;
 
 /// Envelopes in one lane stay in order. Those in different ones overtake each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,17 +37,16 @@ pub(crate) enum Lane {
 impl Lane {
     const ALL: [Self; 3] = [Self::Pulse, Self::Shell, Self::Main];
 
-    fn bits(self) -> u32 {
-        (match self {
+    fn number(self) -> u8 {
+        match self {
+            Self::Main => 0,
             Self::Pulse => 1,
             Self::Shell => 2,
-            Self::Main => 0,
-        }) << LANE_SHIFT
+        }
     }
 
-    fn of(head: u32) -> Option<Self> {
-        let bits = head >> LANE_SHIFT << LANE_SHIFT;
-        Self::ALL.into_iter().find(|lane| lane.bits() == bits)
+    fn of(number: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|lane| lane.number() == number)
     }
 }
 
@@ -89,11 +88,11 @@ impl Sealed {
         let rest = self.bytes.len() - HEAD - self.sent;
         let length = rest.min(PIECE);
         let is_last = length == rest;
-        let more = if is_last { 0 } else { MORE };
-        let head = self.lane.bits() | more | u32::try_from(length).map_err(Error::other)?;
+        let flags = if is_last { 0 } else { MORE };
+        let [high, low] = u16::try_from(length).map_err(Error::other)?.to_be_bytes();
         // Takes the place of what was sent before.
         let piece = &mut self.bytes[self.sent..][..HEAD + length];
-        piece[..HEAD].copy_from_slice(&head.to_be_bytes());
+        piece[..HEAD].copy_from_slice(&[self.lane.number(), flags, high, low]);
         to.write_all(piece)?;
         to.flush()?;
         self.sent += length;
@@ -143,17 +142,20 @@ impl Reader {
     pub(crate) fn next<T: DeserializeOwned>(&mut self, from: &mut impl Read) -> Result<Opened<T>> {
         let mut head = [0; HEAD];
         from.read_exact(&mut head)?;
-        let head = u32::from_be_bytes(head);
+        let [lane, flags, high, low] = head;
         let refuse = |why: &str| {
             eprintln!("redshift: a connection is ended, as a piece {why}");
             Err(Error::from(ErrorKind::InvalidData))
         };
-        let Some(lane) = Lane::of(head) else {
+        let Some(lane) = Lane::of(lane) else {
             return refuse("is in no lane");
         };
-        let has_more = head & MORE != 0;
-        let size = head & (MORE - 1);
-        let length = usize::try_from(size).unwrap_or(usize::MAX);
+        if flags & !MORE != 0 {
+            return refuse("has an unknown flag");
+        }
+        let has_more = flags == MORE;
+        let size = u16::from_be_bytes([high, low]);
+        let length = usize::from(size);
         if length > PIECE {
             return refuse("is too large");
         }
@@ -209,8 +211,9 @@ mod tests {
         }
     }
 
-    fn piece(head: u32, bytes: &[u8]) -> Vec<u8> {
-        [&head.to_be_bytes(), bytes].concat()
+    fn piece(lane: u8, flags: u8, bytes: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(bytes.len()).unwrap().to_be_bytes();
+        [&[lane, flags], &length[..], bytes].concat()
     }
 
     fn reader() -> Reader {
@@ -283,7 +286,7 @@ mod tests {
     #[test]
     fn what_cannot_be_read_is_left_out_and_the_next_is_read() {
         for bad in [&b"\"one}"[..], b"7", b""] {
-            let bad = piece(u32::try_from(bad.len()).unwrap(), bad);
+            let bad = piece(0, 0, bad);
             let bytes = [bad, pieces("next", Lane::Main).concat()].concat();
             assert_eq!(
                 read(reader(), &bytes).0,
@@ -307,20 +310,40 @@ mod tests {
     #[test]
     fn what_is_never_sent_ends_the_reading() {
         let next = pieces("next", Lane::Main).concat();
-        let size = u32::try_from(PIECE).unwrap();
         let full = vec![b' '; PIECE];
-        let main = piece(MORE | size, &full);
-        for bad in [
-            piece(3 << LANE_SHIFT, b""),
-            piece(size + 1, &full),
-            piece(Lane::Pulse.bits() | MORE | size, &full),
+        let mut all = vec![
+            piece(Lane::Pulse.number(), MORE, &full),
             // More than an envelope may have, before its end.
-            main.repeat(5),
-        ] {
+            piece(0, MORE, &full).repeat(5),
+        ];
+        all.extend((3..=u8::MAX).map(|lane| piece(lane, 0, b"7")));
+        all.extend((1..8).map(|bit| piece(0, 1 << bit, b"7")));
+        all.push(piece(0, MORE | 1 << 7, b"7"));
+        for bad in all {
             let (opened, why) = read(reader(), &[bad, next.clone()].concat());
             assert!(!opened.contains(&whole("next")));
             assert_eq!(why, ErrorKind::InvalidData);
         }
+    }
+
+    #[test]
+    fn a_piece_has_32_kb_and_no_more() {
+        let text = "x".repeat(PIECE - 2);
+        let json = serde_json::to_vec(&text).unwrap();
+        assert_eq!(json.len(), 0x8000);
+        let full = [&b"\0\0\x80\0"[..], &json].concat();
+        assert_eq!(pieces(&text, Lane::Main).concat(), full);
+        let expected = (vec![whole(&text)], ErrorKind::UnexpectedEof);
+        assert_eq!(read(Reader::new(LIMIT), &full), expected);
+
+        // One more goes in two, and is not taken in one.
+        let text = "x".repeat(PIECE - 1);
+        let json = serde_json::to_vec(&text).unwrap();
+        let parts = [&b"\0\x01\x80\0"[..], &json[..PIECE], b"\0\0\0\x01\""];
+        assert_eq!(pieces(&text, Lane::Main).concat(), parts.concat());
+        let large = [&b"\0\0\x80\x01"[..], &json].concat();
+        let expected = (Vec::new(), ErrorKind::InvalidData);
+        assert_eq!(read(reader(), &large), expected);
     }
 
     #[test]

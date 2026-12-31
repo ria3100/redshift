@@ -127,13 +127,13 @@ A host of another build or version is not asked. Its agents are counted from the
 
 ### Pieces and lanes
 
-An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece says in its first four bytes which lane it is in, whether more of the envelope follows, and how long it is; a small envelope is one piece, which any version reads. There are three lanes, and only within one everything stays in order (`link::Way`):
+An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece begins with four bytes: the number of its lane, its flags (the lowest bit: more of the envelope follows; no other has a meaning yet), and its length in two bytes, the higher first. A small envelope is one piece, which any version reads. There are three lanes, and only within one everything stays in order (`link::Way`):
 
 - `First`: `Ping` and `Pong`, before all else that waits.
 - `Beside`: for shells. While both have something, a piece of it and one of the rest take turns.
 - `InOrder`: everything else. `Leave` and `Bye` are `Last`: they also wait for all that went beside before them, as the host lets go of the connection then.
 
-A piece of the ordered lane counts as a sign of life of the host (`Heard::Part`); one of a shell does not, as shells do not go by the main thread. Nothing in pieces is sent or taken before `Hello` or `Welcome`. The connection ends if a piece is in an unknown lane or too large, or if an envelope becomes larger than allowed, before all of it is there.
+A piece of the ordered lane counts as a sign of life of the host (`Heard::Part`); one of a shell does not, as shells do not go by the main thread. Nothing in pieces is sent or taken before `Hello` or `Welcome`. The connection ends if a piece is in an unknown lane, has an unknown flag or is too large, or if an envelope becomes larger than allowed, before all of it is there.
 
 Sockets are waited for with `poll` (`macos/reading.rs`): a `recv` that waits by itself is sometimes not woken when the other side shuts down right after it sent something.
 
