@@ -5,7 +5,8 @@
 #
 # Writes the licenses of what is linked into the app: the Rust crates (cargo-about) to
 # licenses/ThirdPartyLicenses.html, and the Rust standard library to licenses/RustStandardLibrary.html.
-# licenses/Sparkle.txt is from the version in scripts/release.sh, which compares the two.
+# licenses/Sparkle.txt is from the version in scripts/release.sh, which compares the two;
+# licenses/libghostty-vt.txt is from the one in flake.nix, which a test in crates/vt compares.
 #
 # Usage: scripts/licenses.sh [--check]
 #   --check: only fail if they were written for other crates, or another Rust.
@@ -25,7 +26,7 @@ crates="$(cargo tree -q --locked -e normal,no-proc-macro --target aarch64-apple-
 inputs="$({
     echo "$crates"
     rustc --version
-    cat licenses/about.toml licenses/Sparkle.txt scripts/licenses.sh scripts/licenses.py
+    cat licenses/about.toml licenses/Sparkle.txt licenses/libghostty-vt.txt scripts/licenses.sh scripts/licenses.py
 } | shasum -a 256 | cut -d ' ' -f 1)"
 
 if [[ "${1:-}" == --check ]]; then

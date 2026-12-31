@@ -15,7 +15,7 @@ Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claud
 
 ## Build
 
-Requires Xcode and Nix as well.
+Requires Xcode and Nix as well. The scripts enter the Nix development shell by themselves. For `cargo` alone, run `nix develop` first (or use direnv): the shell has the Rust toolchain and sets `LIBGHOSTTY_VT` to the terminal library, without which the build stops and says so. The first time it downloads both; after that a build needs no network.
 
 ```sh
 scripts/check.sh                   # checks, then builds the .app
@@ -55,6 +55,7 @@ Sessions that work in the project's folder see each other's changes.
 | `crates/core` | Projects, sessions, bots, the timeline of a chat, and saving them |
 | `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI, and the Agent Client Protocol for Antigravity) |
 | `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
+| `crates/vt` | A terminal without a screen, from [libghostty-vt](https://ghostty.org) |
 | `crates/host` | What Redshift does: its state, the running agents and commands, and the UI strings |
 | `crates/shell-macos` | The app: windows, dialogs, and the SwiftUI screens in `swift/` |
 

@@ -52,6 +52,13 @@ def section(license, crates):
     yield f"<pre>{escape(license['text'].strip())}</pre>"
 
 
+def own_text(name, address, file):
+    """Something that is no crate, with the text that is kept for it."""
+    yield f"<h2>{escape(name)}</h2>"
+    yield f"<p class='crates'><a href='{address}'>{address}</a></p>"
+    yield f"<pre>{escape(file.read_text(encoding='utf-8').strip())}</pre>"
+
+
 def main():
     about, inputs, output = sys.argv[1:]
     linked = {tuple(line.split()[:2]) for line in sys.stdin if line.strip()}
@@ -74,9 +81,8 @@ def main():
         f"<p>{APP} is under the Mozilla Public License 2.0 (<a href='LICENSE'>LICENSE</a>). "
         f"Its source code is at <a href='{SOURCE}'>{SOURCE}</a>.</p>",
         "<p>It includes the software below, and <a href='RustStandardLibrary.html'>the Rust standard library</a>.</p>",
-        "<h2>Sparkle</h2>",
-        "<p class='crates'><a href='https://sparkle-project.org'>https://sparkle-project.org</a></p>",
-        f"<pre>{escape((Path(output).parent / 'Sparkle.txt').read_text().strip())}</pre>",
+        *own_text("Sparkle", "https://sparkle-project.org", Path(output).with_name("Sparkle.txt")),
+        *own_text("libghostty-vt", "https://ghostty.org", Path(output).with_name("libghostty-vt.txt")),
         "<h2>Rust crates</h2>",
         *body,
         "</body></html>",
