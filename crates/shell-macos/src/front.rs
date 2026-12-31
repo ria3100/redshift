@@ -184,15 +184,13 @@ pub(crate) fn answer_to(mtm: MainThreadMarker, question: &Question) -> Answer {
             panel.setPrompt(Some(&NSString::from_str(&tr!("attach-choose-button"))));
             paths_of(&panel)
         }
-        Question::Folder => {
+        Question::Folder { message, button } => {
             let panel = NSOpenPanel::openPanel(mtm);
             panel.setCanChooseFiles(false);
             panel.setCanChooseDirectories(true);
             panel.setCanCreateDirectories(true);
-            panel.setPrompt(Some(&NSString::from_str(&tr!("dialog-add-project-button"))));
-            panel.setMessage(Some(&NSString::from_str(&tr!(
-                "dialog-add-project-message"
-            ))));
+            panel.setPrompt(Some(&NSString::from_str(button)));
+            panel.setMessage(Some(&NSString::from_str(message)));
             paths_of(&panel)
         }
     }

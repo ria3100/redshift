@@ -35,6 +35,14 @@ pub(crate) struct Memory {
     path: PathBuf,
 }
 
+/// Holds the memories of the bots of the project in this folder, from the user's own bots on.
+fn of_bots(project: &Path) -> Option<PathBuf> {
+    let name = project.file_name()?.to_string_lossy();
+    let mark = sha256(project.as_os_str().as_encoded_bytes());
+    let folder = format!("{}-{}", folder_name(&name), &mark[..MARK_LENGTH]);
+    Some(Path::new(PROJECTS).join(folder))
+}
+
 /// A file of a memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Page {
@@ -62,12 +70,27 @@ impl Memory {
 
     /// Of a bot of the project in this folder. All worktrees of the project have the same.
     pub(crate) fn of_project(root: &Path, project: &Path, bot: &str) -> Option<Self> {
-        let name = project.file_name()?.to_string_lossy();
-        let mark = sha256(project.as_os_str().as_encoded_bytes());
-        let folder = format!("{}-{}", folder_name(&name), &mark[..MARK_LENGTH]);
+        let folder = of_bots(project)?;
         is_folder_name(bot).then(|| Self {
             root: root.to_path_buf(),
-            path: Path::new(PROJECTS).join(folder).join(bot),
+            path: folder.join(bot),
+        })
+    }
+
+    /// Has the bots of a project whose folder moved find what they remember. Returns where that still
+    /// is if it could not, as there is something for the new folder already.
+    pub(crate) fn move_project(root: &Path, from: &Path, to: &Path) -> Result<(), PathBuf> {
+        let (Some(from), Some(to)) = (of_bots(from), of_bots(to)) else {
+            return Ok(());
+        };
+        let (from, to) = (root.join(from), root.join(to));
+        if from == to || from.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        // An empty folder makes way; one with something in it does not.
+        std::fs::rename(&from, &to).map_err(|error| {
+            eprintln!("redshift: could not move what bots remember: {error}");
+            from
         })
     }
 
@@ -282,6 +305,22 @@ mod tests {
             base: base.into(),
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn what_a_projects_bots_remember_goes_with_its_folder() {
+        let root = Root::new();
+        let go = |to: &str| Memory::move_project(&root.0, Path::new("/old/shop"), Path::new(to));
+        assert_eq!(go("/new/shop"), Ok(()), "there is nothing yet");
+        let old = root.project("/old/shop").folder();
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(INDEX), "one").unwrap();
+        assert_eq!(go("/new/shop"), Ok(()));
+        let new = root.project("/new/shop").folder();
+        assert_eq!(fs::read_to_string(new.join(INDEX)).unwrap(), "one");
+        fs::create_dir_all(&old).unwrap();
+        assert_eq!(go("/new/shop"), Err(old.parent().unwrap().into()));
+        assert_eq!(fs::read_to_string(new.join(INDEX)).unwrap(), "one");
     }
 
     #[test]

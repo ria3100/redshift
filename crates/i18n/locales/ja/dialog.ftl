@@ -48,6 +48,26 @@ dialog-delete-bot-button = ゴミ箱に入れる
 dialog-delete-project-bot-memory = この Bot のセッションは指示とスキルを保ったまま続きます。コミットはしません。Bot の記憶は { $folder } に残り、同じ名前のフォルダの Bot を作るとまた使われます。
 dialog-no-folder-title = フォルダが見つかりません
 dialog-no-folder-message = { $path } は移動または削除されています。
+dialog-moved-choose = フォルダを選び直す…
+dialog-moved-message = 「{ $name }」のフォルダの今の場所を選択
+dialog-moved-button = このフォルダを使う
+dialog-moved-refused = プロジェクトのフォルダは変わっていません
+dialog-moved-is-there = { $folder } が見つかったため、選び直す必要はありません。
+dialog-moved-busy = このプロジェクトのエージェントかコマンドが動いています。終わるのを待つか停止してから、選び直してください。
+dialog-moved-other = { $folder } は、このプロジェクトのリポジトリではありません。最初のコミットもリモートも一致しません。
+dialog-moved-taken = { $folder } は、すでにプロジェクト「{ $name }」のフォルダです。
+dialog-moved-worktree = { $folder } はセッションの worktree の中にあります。プロジェクト自体のフォルダを選んでください。
+dialog-moved-unsure-title = 「{ $name }」でこのフォルダを使いますか？
+dialog-moved-unsure-message =
+    { $folder }
+
+    比べるための情報がないため、同じプロジェクトかどうかを確かめられません。
+dialog-moved-left-title = 新しいフォルダに引き継げなかったものがあります
+dialog-moved-left-worktrees =
+    次のセッションの worktree は、新しいフォルダのリポジトリにつなげませんでした。ファイルは残っています。
+
+    { $names }
+dialog-moved-left-memory = プロジェクトの Bot の記憶は移せなかったため、{ $folder } に残っています。
 dialog-default-full-title = 新しいセッションをフルアクセスで始めますか？
 dialog-default-full-message = エージェントは、確認なしでコマンドを実行し、ファイルを変更、削除します。これから始めるすべてのセッションに適用されます。
 dialog-default-full-confirm = フルアクセスで始める

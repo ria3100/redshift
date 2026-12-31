@@ -7,7 +7,7 @@
 //! time it is asked, and again once it is answered.
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use redshift_core::attention::Snooze;
 use redshift_core::id::new_id;
@@ -18,7 +18,7 @@ use redshift_os::{after, time_offset};
 
 use super::removal::{Going, Tidied};
 use super::screen::{Screen, ScreenId};
-use super::{State, attention, now, removal, settle, with};
+use super::{State, attention, moved, now, removal, settle, with};
 use crate::memory::Memory;
 use crate::work::Kept;
 use crate::{bots, profile, snapshot};
@@ -35,6 +35,19 @@ pub(super) enum About {
         is_everywhere: bool,
     },
     AddProject,
+    /// The folder of the project is gone.
+    NoFolder {
+        project: String,
+    },
+    /// Where it is now.
+    MovedProject {
+        project: String,
+    },
+    /// It could not be told whether `folder` is the project's.
+    UseFolder {
+        project: String,
+        folder: PathBuf,
+    },
     Attach {
         session: String,
     },
@@ -225,7 +238,10 @@ impl State {
                 title: title.clone(),
                 message: message.clone(),
             },
-            About::AddProject => Question::Folder,
+            About::AddProject => question_of_new_project(),
+            About::NoFolder { .. } | About::MovedProject { .. } | About::UseFolder { .. } => {
+                self.question_of_moving(about)?
+            }
             About::Attach { session } => {
                 self.workspace.session(session)?;
                 Question::Files
@@ -358,6 +374,13 @@ impl State {
             0 => message,
             count => format!("{message}\n\n{}", tr!("schedules-go-too", count = count)),
         }
+    }
+}
+
+fn question_of_new_project() -> Question {
+    Question::Folder {
+        message: tr!("dialog-add-project-message"),
+        button: tr!("dialog-add-project-button"),
     }
 }
 
@@ -497,6 +520,10 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
                 with(|state| state.add_project(at, Path::new(folder)));
             }
         }
+        (
+            about @ (About::NoFolder { .. } | About::MovedProject { .. } | About::UseFolder { .. }),
+            answer,
+        ) => moved::follow(at, about, answer),
         (About::Attach { session }, Answer::Paths { paths }) => {
             with(|state| state.attach_files(at, &session, paths));
         }
@@ -1359,6 +1386,9 @@ mod tests {
         let paths = vec![app.data.to_string_lossy().into_owned()];
         for action in [
             Action::AddProject,
+            Action::ChooseProjectFolder {
+                project: app.project.clone(),
+            },
             Action::ChooseFiles {
                 session: session.clone(),
             },

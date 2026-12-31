@@ -142,6 +142,8 @@ redshift_shape::contract! {
         checks_worktrees: bool,
         /// All of its sessions can be deleted.
         can_remove: bool,
+        /// Its folder is not there, so the user can choose it again.
+        is_missing: bool,
     }
 
     struct SidebarSnapshot {
@@ -1526,6 +1528,8 @@ redshift_shape::contract! {
     enum Action else Unknown {
         AddProject,
         RemoveProject { project: String },
+        /// Its folder was moved.
+        ChooseProjectFolder { project: String },
         RevealProject { project: String },
         SetExpanded { project: String, on: bool },
         SelectSession { session: String },

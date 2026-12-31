@@ -76,6 +76,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
   that ask something, then failed or interrupted by the end of the app, done and not seen, and back from a snooze. Without any, there is no header.
   ⌘J goes through it in its order.
+- **A project whose folder is gone** has "Choose Folder Again…" in its menu in the place of "Show in Finder". Showing or
+  copying that folder says that it was moved or deleted, with the same button. It opens the panel for a folder; what is refused
+  has a dialog with the reason, and a folder that nothing is known to compare with is asked about.
 - ⇧⌘[ and ⇧⌘] go to the previous and the next session that the list of projects shows, from top to bottom and round again
   (`Workspace::beside`), past what is folded. Needs Attention does not count, as its sessions are in their projects too.
 - **Rename…** in the same menus asks for a name in a dialog, with the present one selected. The given name stands

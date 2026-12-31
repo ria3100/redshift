@@ -400,7 +400,11 @@ private struct ProjectGroup: View {
             Button(L10n.menuNewSessionInFolder) { rust.send(.newSession(project: project.id, bot: nil, inFolder: true)) }
             Divider()
             Button(L10n.operationEdit) { rust.send(.editCommands(project: project.id)) }
-            Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
+            if project.isMissing {
+                Button(L10n.dialogMovedChoose) { rust.send(.chooseProjectFolder(project: project.id)) }
+            } else {
+                Button(L10n.sidebarReveal) { rust.send(.revealProject(project: project.id)) }
+            }
             Divider()
             Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
                 .disabled(project.checksWorktrees || !project.canRemove)

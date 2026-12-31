@@ -378,7 +378,7 @@ redshift_shape::contract! {
             /// Files and folders to attach.
             Files,
             /// The folder of a project.
-            Folder,
+            Folder { message: String, button: String },
             /// Never sent.
             #[serde(other)]
             Unknown,

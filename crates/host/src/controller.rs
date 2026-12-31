@@ -26,6 +26,7 @@ mod looking;
 pub(crate) mod lost;
 mod mention;
 pub mod menus;
+mod moved;
 mod notices;
 pub(crate) mod operation;
 pub mod question;
@@ -325,6 +326,8 @@ struct State {
     lives: HashMap<String, Live>,
     drafts: Drafting,
     branches: Branches,
+    /// The projects whose folder was not there when the branches were read.
+    missing: HashSet<String>,
     /// Where new worktrees of a project begin, for those with a session whose place can be chosen.
     latest_mains: HashMap<PathBuf, String>,
     /// The commands of an agent in a project; empty while they are asked for.
@@ -395,6 +398,7 @@ fn is_only_for_this_mac(action: &Action) -> bool {
     matches!(
         action,
         Action::AddProject
+            | Action::ChooseProjectFolder { .. }
             | Action::ChooseFiles { .. }
             | Action::Attach { .. }
             | Action::RevealProject { .. }
@@ -469,6 +473,7 @@ pub fn load(carry_out: CarryOut) {
         state.tell_user(None, || (tr!("bots-first-failed-title"), problem.text()));
     }
     state.tell_if_lost();
+    state.note_origins();
     STATE.set(Some(state));
     watch_pull();
     watch::start();
@@ -760,6 +765,7 @@ impl State {
             lives: HashMap::new(),
             drafts: Drafting::default(),
             branches: Branches::new(),
+            missing: HashSet::new(),
             latest_mains: HashMap::new(),
             commands: HashMap::new(),
             agents,
@@ -1017,6 +1023,7 @@ impl State {
     fn show(&mut self, at: ScreenId, action: Action) {
         let what = match action {
             Action::AddProject => return self.ask_user(at, About::AddProject),
+            Action::ChooseProjectFolder { project } => return self.choose_moved(at, project),
             Action::ChooseFiles { session } => {
                 return self.ask_user(at, About::Attach { session });
             }
@@ -1054,9 +1061,10 @@ impl State {
             }
             Action::OpenLoginItems => ToScreen::OpenLoginItems,
             Action::RevealProject { project } => match self.workspace.project(&project) {
-                Some(project) => ToScreen::Reveal {
-                    path: project.path.to_string_lossy().into_owned(),
+                Some(entry) if entry.path.is_dir() => ToScreen::Reveal {
+                    path: entry.path.to_string_lossy().into_owned(),
                 },
+                Some(_) => return self.ask_user(at, About::NoFolder { project }),
                 None => return,
             },
             Action::RevealSession { session } => match self.folder_shown(at, &session) {
@@ -1092,6 +1100,12 @@ impl State {
         if folder.is_dir() {
             return Some(path);
         }
+        let project = session.project.clone();
+        // Another Mac chooses no folder here.
+        if !at.is_far() && self.workspace.project(&project)?.path == folder {
+            self.ask_user(at, About::NoFolder { project });
+            return None;
+        }
         let path = visible(&path).into_owned();
         self.tell_user(Some(at), || {
             (
@@ -1104,6 +1118,7 @@ impl State {
 
     fn add_project(&mut self, at: ScreenId, folder: &Path) {
         let project = self.workspace.add_project(folder);
+        self.note_origins();
         self.new_session(at, Some(&project), None, None);
     }
 
@@ -1154,6 +1169,7 @@ impl State {
                 self.screens.mark_changes(&session);
             }
             action @ (Action::AddProject
+            | Action::ChooseProjectFolder { .. }
             | Action::ChooseFiles { .. }
             | Action::ToggleSidebar
             | Action::ToggleChanges
@@ -2938,6 +2954,8 @@ impl State {
             .into_iter()
             .filter_map(|folder| Some((folder.to_path_buf(), git::branch(folder)?)))
             .collect();
+        let missing = (self.workspace.projects.iter()).filter(|project| !project.path.is_dir());
+        self.missing = missing.map(|project| project.id.clone()).collect();
     }
 
     /// Shows on each screen the changes of the session that is selected there now, and how far they
@@ -3105,6 +3123,7 @@ impl State {
             let group = looking::Group::Project(item.id.clone());
             item.checks_worktrees = self.looking.is_told(&group);
             item.can_remove = self.can_remove(&item.id);
+            item.is_missing = self.missing.contains(&item.id);
             let sessions = item.sessions.iter_mut().chain(&mut item.inactive);
             for session in sessions.chain(&mut item.archived) {
                 session.can_delete = self.can_delete(&session.id);

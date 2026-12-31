@@ -52,6 +52,9 @@
         "chooseFiles": {
           "session": "text"
         },
+        "chooseProjectFolder": {
+          "project": "text"
+        },
         "closeBotSheet": {
           "sheet": "text"
         },
@@ -1558,6 +1561,7 @@
         "id": "text",
         "inactive": "[SessionItem]",
         "inactiveExpanded": "bool",
+        "isMissing": "bool",
         "monogram": "text",
         "name": "text",
         "path": "text",
@@ -1607,7 +1611,10 @@
           "title": "text"
         },
         "files": {},
-        "folder": {},
+        "folder": {
+          "button": "text",
+          "message": "text"
+        },
         "notice": {
           "message": "text",
           "title": "text"

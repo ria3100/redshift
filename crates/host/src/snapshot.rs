@@ -139,6 +139,7 @@ pub(crate) fn sidebar(
             archive_expanded: project.archive_expanded,
             checks_worktrees: false,
             can_remove: true,
+            is_missing: false,
         }
     };
     SidebarSnapshot {

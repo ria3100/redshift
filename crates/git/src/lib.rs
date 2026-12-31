@@ -8,6 +8,7 @@
 mod diff;
 mod latest;
 mod name;
+mod origin;
 mod repository;
 mod rewind;
 

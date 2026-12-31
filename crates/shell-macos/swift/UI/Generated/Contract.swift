@@ -189,8 +189,9 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var archiveExpanded: Bool
     public var checksWorktrees: Bool
     public var canRemove: Bool
+    public var isMissing: Bool
 
-    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool, canRemove: Bool) {
+    public init(id: String, name: String, monogram: String, path: String, expanded: Bool, sessions: [SessionItem], inactive: [SessionItem], inactiveExpanded: Bool, archived: [SessionItem], archiveExpanded: Bool, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
         self.id = id
         self.name = name
         self.monogram = monogram
@@ -203,6 +204,7 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
         self.archiveExpanded = archiveExpanded
         self.checksWorktrees = checksWorktrees
         self.canRemove = canRemove
+        self.isMissing = isMissing
     }
 }
 
@@ -4299,6 +4301,7 @@ nonisolated public enum Decision: Codable, Hashable, Sendable {
 nonisolated public enum Action: Codable, Hashable, Sendable {
     case addProject
     case removeProject(project: String)
+    case chooseProjectFolder(project: String)
     case revealProject(project: String)
     case setExpanded(project: String, on: Bool)
     case selectSession(session: String)
@@ -4451,6 +4454,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .addProject
         case "removeProject":
             self = .removeProject(project: try container.decode(String.self, forKey: .project))
+        case "chooseProjectFolder":
+            self = .chooseProjectFolder(project: try container.decode(String.self, forKey: .project))
         case "revealProject":
             self = .revealProject(project: try container.decode(String.self, forKey: .project))
         case "setExpanded":
@@ -4741,6 +4746,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("addProject", forKey: .type)
         case let .removeProject(project):
             try container.encode("removeProject", forKey: .type)
+            try container.encode(project, forKey: .project)
+        case let .chooseProjectFolder(project):
+            try container.encode("chooseProjectFolder", forKey: .type)
             try container.encode(project, forKey: .project)
         case let .revealProject(project):
             try container.encode("revealProject", forKey: .type)

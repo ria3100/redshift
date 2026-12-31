@@ -49,6 +49,32 @@ pub struct Project {
     /// The list of its inactive sessions is open.
     #[serde(default)]
     pub inactive_expanded: bool,
+    /// Which repository it is in, to know that again if the folder is moved. `None` if it was in none
+    /// or never looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// Tells a repository from others.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The commits its history begins with.
+    pub commits: Vec<String>,
+    /// Marks of its remotes' addresses, which can have a password in them.
+    pub remotes: Vec<String>,
+}
+
+impl Origin {
+    /// Whether a repository is the same, which has the commits that `has` says and these remotes.
+    pub fn is_in(&self, has: impl Fn(&str) -> bool, remotes: &[String]) -> bool {
+        self.commits.iter().any(|commit| has(commit))
+            || self.remotes.iter().any(|remote| remotes.contains(remote))
+    }
+
+    /// There is nothing to tell it by.
+    pub fn is_empty(&self) -> bool {
+        self.commits.is_empty() && self.remotes.is_empty()
+    }
 }
 
 /// What the user decided about a project's bot.
@@ -650,14 +676,10 @@ impl Workspace {
         if let Some(project) = self.projects.iter().find(|project| project.path == path) {
             return project.id.clone();
         }
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
         let id = new_id();
         self.projects.push(Project {
             id: id.clone(),
-            name,
+            name: name_of(path),
             path: path.to_path_buf(),
             expanded: true,
             setup: String::new(),
@@ -666,8 +688,19 @@ impl Workspace {
             bots: HashMap::new(),
             archive_expanded: false,
             inactive_expanded: false,
+            origin: None,
         });
         id
+    }
+
+    /// The project's folder is at `path` now. Its sessions stay as they are.
+    pub fn move_project(&mut self, id: &str, path: &Path) {
+        if let Some(project) = self.project_mut(id) {
+            if project.name == name_of(&project.path) {
+                project.name = name_of(path);
+            }
+            path.clone_into(&mut project.path);
+        }
     }
 
     /// Removes a project from the list with its sessions. Returns the sessions' IDs.
@@ -829,6 +862,14 @@ pub fn monogram(name: &str) -> String {
     letters.to_uppercase()
 }
 
+/// What a project in this folder is called.
+fn name_of(folder: &Path) -> String {
+    folder.file_name().map_or_else(
+        || folder.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -862,6 +903,35 @@ mod tests {
         let id = workspace.begin(project, None, Place::Folder, 0).unwrap();
         workspace.session_mut(&id).unwrap().title = title.into();
         id
+    }
+
+    #[test]
+    fn a_project_keeps_its_sessions_when_its_folder_moves() {
+        let mut workspace = Workspace::default();
+        let project = workspace.add_project(Path::new("/old/shop"));
+        workspace.move_project(&project, Path::new("/new/store"));
+        let moved = workspace.project(&project).unwrap();
+        assert_eq!(
+            (&*moved.name, &*moved.path),
+            ("store", Path::new("/new/store"))
+        );
+        workspace.project_mut(&project).unwrap().name = "Ours".into();
+        workspace.move_project(&project, Path::new("/new/shop"));
+        assert_eq!(workspace.project(&project).unwrap().name, "Ours");
+        assert_eq!(workspace.add_project(Path::new("/new/shop")), project);
+    }
+
+    #[test]
+    fn a_repository_is_the_same_by_its_first_commit_or_a_remote() {
+        let origin = Origin {
+            commits: vec!["a".into(), "b".into()],
+            remotes: vec!["r".into()],
+        };
+        let remotes = |remote: &str| [remote.to_owned()];
+        assert!(origin.is_in(|commit| commit == "b", &[]));
+        assert!(origin.is_in(|_| false, &remotes("r")));
+        assert!(!origin.is_in(|commit| commit == "c", &remotes("s")));
+        assert!(Origin::default().is_empty() && !origin.is_empty());
     }
 
     #[test]

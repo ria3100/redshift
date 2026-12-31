@@ -72,6 +72,26 @@ dialog-delete-bot-button = Move to Trash
 dialog-delete-project-bot-memory = The bot’s sessions keep its instructions and skills. Nothing is committed. What it remembers stays in { $folder }, and a bot with the same folder name has it again.
 dialog-no-folder-title = Folder Not Found
 dialog-no-folder-message = { $path } was moved or deleted.
+dialog-moved-choose = Choose Folder Again…
+dialog-moved-message = Choose where the folder of “{ $name }” is now.
+dialog-moved-button = Use This Folder
+dialog-moved-refused = The project’s folder was not changed
+dialog-moved-is-there = { $folder } is there again, so there is nothing to change.
+dialog-moved-busy = An agent or a command of this project is still running. Stop it or wait until it ends, then choose the folder again.
+dialog-moved-other = { $folder } is not the repository of this project. Neither its first commit nor its remotes are the same.
+dialog-moved-taken = { $folder } is already the folder of the project “{ $name }”.
+dialog-moved-worktree = { $folder } belongs to the worktree of a session. Choose the folder of the project itself.
+dialog-moved-unsure-title = Use this folder for “{ $name }”?
+dialog-moved-unsure-message =
+    { $folder }
+
+    Redshift has nothing to compare it with, so it can’t tell whether this is the same project.
+dialog-moved-left-title = Not everything found the new folder
+dialog-moved-left-worktrees =
+    The worktrees of these sessions could not be connected to the repository in the new folder. Their files are still there:
+
+    { $names }
+dialog-moved-left-memory = What the project’s bots remember stays in { $folder }, as it could not be moved.
 dialog-default-full-title = Begin new sessions with full access?
 dialog-default-full-message = Agents will run commands and change or delete files without asking you. This applies to every session you begin from now on.
 dialog-default-full-confirm = Use Full Access
