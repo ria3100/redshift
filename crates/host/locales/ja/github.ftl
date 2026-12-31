@@ -7,5 +7,5 @@ github-trouble = GitHub
 github-missing = GitHub CLI が見つからない
 github-signed-out = GitHub へのログインが必要
 github-no-answer = GitHub から応答なし。時間をおいて再確認。
-github-needed = 使えるようにすると、PR の作成、状態の表示、見守りができる。
+github-needed = 使えるようにすると、PR の作成、状態の表示、見守りができます。
 github-unclear = プログラムはありますが、GitHub にログインしているか確認できませんでした。ネットワークを確かめてから、もう一度調べてください。

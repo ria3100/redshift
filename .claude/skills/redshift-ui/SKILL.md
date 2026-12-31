@@ -64,12 +64,35 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 
 - Every user-visible string is in the Fluent catalogs (`crates/host/locales/<language>/<area>.ftl`; see "UI strings" in CLAUDE.md): `L10n.<name>` in Swift, `tr!` in Rust. English is the source; edit `en`, then every other language.
 - English: Title Case for menu items, buttons and window titles; sentence case for descriptions, tooltips and messages. Short verb phrases or nouns ("New Session", "Add Project…").
-- Japanese keeps the established wording: no です・ます form, short verb phrases or nouns (「新しいタスク」「プロジェクトを追加…」).
+- One thing has one word, and one kind of text one form: see "Words" below.
 - Items that ask for further input or confirmation when clicked end with "…" (a single ellipsis character) in every language.
 - Use Fluent variables for inserted values and selectors for plurals, so translations can reorder and inflect; never join translated fragments in code.
 - Symbol-only buttons get a label, which is also the tooltip unless the tooltip says more.
 - Confirmation sheets state in the title what will happen, and the button for an irreversible action is a verb ("Delete").
 - Check that text fits in both languages (`-AppleLanguages "(en)"`). If it does not, let it wrap, widen the field or shorten the wording.
+
+### Words
+
+| Japanese | English | Used for |
+|---|---|---|
+| 対応待ち | Needs Attention | The whole group in the sidebar: also what failed, is done or waits to be pushed |
+| 確認待ち | Waiting for you | One session or errand whose agent waits for an answer: permission, a question, or whether to resume |
+| 許可 / 拒否 | Allow / Deny | Letting an agent do what it asks for (never 「承認」) |
+| 質問 / 回答 | Question / Answer | What an agent asks / what the user says to it |
+| 停止 | Stop, Stopped | The user stops one thing, and what comes of it |
+| 中断 | Cut off | Work that ended halfway because Redshift ended |
+| 終了 | Quit; End | Redshift or a program ends |
+| 再開 / 続ける | Resume / Continue | Going on with what was held until some time / asking for the rest of what was cut off |
+
+| Text | Form in Japanese |
+|---|---|
+| Explanations in dialogs, settings, panels and cards | です・ます, with 「。」 |
+| Rows of the conversation, and notes and states of one line | No 「。」 at the end, only between two sentences; a sentence is in です・ます |
+| Buttons and menu items | A short verb or noun (「作業を続ける」「プロジェクトを追加…」) |
+| Tooltips and names of states | A short noun phrase, no 「。」 |
+| Questions | 「…しますか？」 |
+
+In English, a note of one sentence has no period, and one of two sentences has them.
 
 ## Review checklist
 

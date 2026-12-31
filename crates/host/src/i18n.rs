@@ -228,6 +228,36 @@ mod tests {
         }
     }
 
+    /// See "Words" in the `redshift-ui` skill.
+    #[test]
+    fn japanese_keeps_to_its_words_and_forms() {
+        const AVOIDED: [&str; 4] = ["承認", "版", "据え置", "手元"];
+        const ONE_LINE_AREAS: [&str; 8] = [
+            "chat-",
+            "limit-",
+            "lost-",
+            "menu-",
+            "queue-",
+            "sidebar-",
+            "watch-state-",
+            "watch-wait-",
+        ];
+        const ONE_LINE_KINDS: [&str; 3] = ["-title", "-button", "-tooltip"];
+        for source in catalog("ja") {
+            for line in source.lines().filter(|line| !line.starts_with('#')) {
+                let avoided = AVOIDED.iter().find(|word| line.contains(**word));
+                assert_eq!(avoided, None, "{line}");
+                let Some((id, text)) = line.split_once(" = ") else {
+                    continue;
+                };
+                let is_one_line = ONE_LINE_KINDS.iter().any(|kind| id.ends_with(kind))
+                    || ONE_LINE_AREAS.iter().any(|area| id.starts_with(area))
+                        && !id.ends_with("-message");
+                assert!(!(is_one_line && text.ends_with('。')), "{line}");
+            }
+        }
+    }
+
     /// Every key looked up with `tr!` in the sources names a message in the source catalog.
     #[test]
     fn used_keys_exist() {

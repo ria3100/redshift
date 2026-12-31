@@ -3,6 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 lost-row = エージェントに、この会話の記録が残っていません
-lost-note = 会話の記録が残っていない。新しい会話には、やり取りの一部を渡す
+lost-note = 会話の記録が残っていません。新しい会話には、やり取りの一部を渡します
 lost-renew = 新しい会話で続ける
 lost-renewed = 新しい会話で続けています。最初の依頼と直近 { $turns } ターンを渡しました

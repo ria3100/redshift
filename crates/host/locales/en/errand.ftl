@@ -4,7 +4,7 @@
 
 errand-changed = The files of “{ $bot }” have changed since you agreed to them. Point at it with @ again to look at them.
 errand-no-bot = “{ $bot }” does not exist any more.
-errand-limit = The usage limit was reached. It is reset at { $time }.
+errand-limit = The usage limit was reached. It resets at { $time }.
 errand-timed-out = Stopped, as it was not done after { $minutes } minutes.
 errand-running = Asked { $bot }, working for { $time }
 errand-done = Asked { $bot } · { $time }
@@ -12,7 +12,7 @@ errand-stopped = Asked { $bot } · stopped
 errand-failed = Asked { $bot } · failed
 errand-limited = Asked { $bot } · usage limit reached
 errand-timed-out-short = Asked { $bot } · ran out of time
-errand-cut-off = Asked { $bot } · cut off as the app ended
+errand-cut-off = Asked { $bot } · cut off as Redshift ended
 errand-remembered =
     { $count ->
         [one] { $count } thing remembered
@@ -31,7 +31,7 @@ errand-state-stopped = Stopped
 errand-state-failed = Failed
 errand-state-limited = Usage limit reached
 errand-state-timed-out = Ran out of time
-errand-state-cut-off = Cut off as the app ended
+errand-state-cut-off = Cut off as Redshift ended
 errand-request = Request
 errand-given-files =
     { $count ->

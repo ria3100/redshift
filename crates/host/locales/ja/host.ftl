@@ -5,7 +5,7 @@
 host-reconnecting = つなぎ直しています。入力は続けられます
 host-silent = 応答を待っています。入力は続けられます
 host-silent-title = Redshift が応答していません
-host-silent-message = エージェントを動かす部分から返事がありません。待つと元に戻ることがあります。止めると、作業中のエージェントと実行中のコマンドが中断されます。会話は残りますが、最後の部分が失われることがあります。
+host-silent-message = エージェントを動かす部分から応答がありません。待つと元に戻ることがあります。止めると、作業中のエージェントと実行中のコマンドが中断されます。会話は残りますが、最後の部分が失われることがあります。
 host-silent-shared = ほかのマシンからの接続も切れます。
 host-silent-wait = 待つ
 host-silent-restart = 止めて再起動

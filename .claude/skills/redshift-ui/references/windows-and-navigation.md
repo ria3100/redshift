@@ -105,9 +105,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   works, the running call shows under it. Paths inside the project are shown from its folder on.
 - **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Asked for the watch",
   with a clock, "Asked by a schedule", with a tray, "Workers reported", or with a play symbol, "Resumed after the usage limit" or
-  "Continued after the interruption".
+  "Continued after being cut off".
   It is the app's and not the user's, so it is no bubble.
-- **Interrupted work**: "You stopped the agent." with a stop symbol. If the app quit or crashed, the row has a power
+- **Work that did not end**: "You stopped the agent" with a stop symbol. If the app quit or crashed, the row has a power
   symbol, says which it was, and has "Continue Work" as long as nothing else was said, also in the Session menu.
 - **Bots in a message**: `@` lists the bots before the files, with their symbol and description, those of the project
   with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light fill in
