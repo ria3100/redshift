@@ -59,7 +59,7 @@ may_rely_on() {
     agent) echo "core" ;;
     protocol) echo "core os vt" ;;
     host) echo "agent core git i18n os protocol vt" ;;
-    shell-macos) echo "agent core host i18n os protocol vt" ;;
+    shell-macos) echo "core host i18n os protocol vt" ;;
     *) return 1 ;;
     esac
 }

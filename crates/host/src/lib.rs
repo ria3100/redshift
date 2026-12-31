@@ -14,17 +14,23 @@ extern crate redshift_os;
 #[macro_use]
 extern crate redshift_i18n;
 
+use std::ffi::OsString;
+
+use redshift_agent::{GATE_ARGUMENT, RELAY_ARGUMENT};
 pub use redshift_os::process::leave_sockets;
+use redshift_protocol::arguments::{
+    COMMAND_ARGUMENT, CONNECT_ARGUMENT, HOST_ARGUMENT, KEEP_ARGUMENT,
+};
 
 mod attach;
-pub mod command;
-pub mod connect;
-pub mod gate;
-pub mod keep;
+mod command;
+mod connect;
+mod gate;
+mod keep;
 mod profile;
-pub mod registration;
-pub mod relay;
-pub mod serve;
+mod registration;
+mod relay;
+mod serve;
 mod sharing;
 
 mod admit;
@@ -53,3 +59,48 @@ mod shells;
 mod snapshot;
 mod watch;
 mod work;
+
+/// Does what the arguments after the program ask of the host's side, and returns the exit code. `None`
+/// if they ask for nothing of it.
+pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Option<i32> {
+    let mut arguments = arguments.into_iter();
+    let first = arguments.next()?;
+    if first == RELAY_ARGUMENT {
+        if let Some(socket) = arguments.next() {
+            relay::carry(socket.as_ref(), arguments.next().as_deref());
+        }
+        return Some(0);
+    }
+    if first == HOST_ARGUMENT {
+        return Some(code_of(serve::run(), "the host cannot run"));
+    }
+    if first == KEEP_ARGUMENT {
+        return Some(code_of(keep::run(arguments), "the host cannot be kept"));
+    }
+    if registration::ARGUMENT.is_some_and(|argument| first == argument) {
+        return Some(registration::run(arguments.next().as_deref()));
+    }
+    if first == COMMAND_ARGUMENT {
+        return Some(command::run(arguments));
+    }
+    if first == CONNECT_ARGUMENT {
+        return Some(connect::run());
+    }
+    if first == GATE_ARGUMENT {
+        let is_answered = arguments
+            .next()
+            .is_some_and(|socket| gate::ask(socket.as_ref(), arguments.next().as_deref()));
+        return Some(i32::from(!is_answered));
+    }
+    None
+}
+
+fn code_of(result: std::io::Result<()>, failure: &str) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("redshift: {failure}: {error}");
+            1
+        }
+    }
+}

@@ -436,7 +436,6 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-user-notifications",
- "redshift-agent",
  "redshift-core",
  "redshift-host",
  "redshift-i18n",
