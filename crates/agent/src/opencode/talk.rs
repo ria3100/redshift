@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use super::call::{Call, Request, questions};
 use super::http::{Heard, Method, Refusal, escaped, heard, request};
-use super::{OLDEST, OLDEST_NAME, rules};
+use super::rules::rules;
+use super::{OLDEST, OLDEST_NAME};
 use crate::form::{Field, filled};
 use crate::health::{capitalized, numbers};
 use crate::places::Places;
@@ -85,8 +86,12 @@ enum Sent {
     /// The rules of the conversation with this ID.
     Rules(String),
     Model,
-    /// Tells the conversation, which should have the rules of this mode.
-    Open(Mode),
+    /// The agents of OpenCode, to open the conversation then or because they changed.
+    Agents {
+        opens: bool,
+    },
+    /// Tells the conversation, which should have these rules.
+    Open(Value),
     Prompt,
     Stop,
     /// Answers to the form at this path.
@@ -98,6 +103,13 @@ enum Sent {
 struct Listed {
     model: Model,
     efforts: Vec<Effort>,
+}
+
+/// The rules that a conversation has.
+struct Given {
+    /// The one that works in it, if that is known.
+    agent: Option<String>,
+    rules: Value,
 }
 
 /// What waits for the user, by its ID.
@@ -141,6 +153,10 @@ pub(super) struct Talk {
     stopping: bool,
     /// Nothing was said since the user stopped it.
     halted: bool,
+    /// The agents of OpenCode with their rules, the default one first.
+    agents: Vec<(String, Vec<Value>)>,
+    /// By conversation, also of subagents.
+    given: BTreeMap<String, Given>,
     /// Subagents, and whether they work.
     others: BTreeMap<String, bool>,
     /// Their last report should begin a turn. The number tells this wait from others.
@@ -190,6 +206,8 @@ impl Talk {
             works: false,
             stopping: false,
             halted: false,
+            agents: Vec::new(),
+            given: BTreeMap::new(),
             others: BTreeMap::new(),
             waking: None,
             last: None,
@@ -268,7 +286,15 @@ impl Talk {
                     self.open(default.as_deref(), output);
                 }
             }
-            Sent::Open(mode) => self.opened(&told["data"], mode, output),
+            Sent::Agents { opens } => {
+                self.agents = agents(&told["data"]);
+                if opens {
+                    self.choose_model(output);
+                } else {
+                    self.keep_rules(output);
+                }
+            }
+            Sent::Open(rules) => self.opened(&told["data"], &rules, output),
             Sent::Prompt => self.taken(&told["data"], output),
             Sent::Stop if told["interrupted"] == false => self.nothing_ran(output),
             Sent::Rules(_) | Sent::Model | Sent::Stop | Sent::Form(_) | Sent::Other => {}
@@ -323,13 +349,34 @@ impl Talk {
             self.breaks(trouble, output);
             return;
         }
-        let Purpose::Talk(talk) = &self.purpose else {
+        if matches!(self.purpose, Purpose::Look { .. }) {
             self.get(Sent::Models, "/api/model", output);
+        } else {
+            self.ask_for_agents(true, output);
+        }
+    }
+
+    fn ask_for_agents(&mut self, opens: bool, output: &mut Output) {
+        let path = self.in_folder("/api/agent");
+        self.get(Sent::Agents { opens }, &path, output);
+    }
+
+    fn in_folder(&self, path: &str) -> String {
+        let Purpose::Talk(talk) = &self.purpose else {
+            return path.to_owned();
+        };
+        let folder = escaped(&talk.host.folder.to_string_lossy());
+        format!("{path}?location%5Bdirectory%5D={folder}")
+    }
+
+    fn choose_model(&mut self, output: &mut Output) {
+        let Purpose::Talk(talk) = &self.purpose else {
             return;
         };
         if talk.launch.model.is_none() && talk.launch.effort.is_some() {
             // How much it thinks can only be said with a model.
-            self.get(Sent::Default(Vec::new()), "/api/model/default", output);
+            let path = self.in_folder("/api/model/default");
+            self.get(Sent::Default(Vec::new()), &path, output);
         } else {
             self.open(None, output);
         }
@@ -371,7 +418,7 @@ impl Talk {
             return;
         };
         let launch = &talk.launch;
-        let mode = launch.mode;
+        let rules = self.rules_for(None);
         let model = match launch.model.as_deref().or(default) {
             Some(name) => {
                 let Some(model) = named(name, launch.effort.as_deref()) else {
@@ -385,13 +432,13 @@ impl Talk {
         if !launch.resume {
             let mut body = json!({
                 "location": { "directory": talk.host.folder },
-                "permissions": rules(mode),
+                "permissions": rules,
             });
             if let Some(model) = model {
                 body["model"] = model;
             }
             self.request(
-                Sent::Open(mode),
+                Sent::Open(rules),
                 Method::Post,
                 "/api/session",
                 &body,
@@ -403,32 +450,56 @@ impl Talk {
             self.breaks(Trouble::NoConversation, output);
             return;
         };
-        self.give_rules(&session, mode, output);
+        self.give_rules(&session, &rules, output);
         let path = at(&session, "");
         if let Some(model) = model {
             let body = json!({ "model": model });
             let path = format!("{path}/model");
             self.request(Sent::Model, Method::Post, &path, &body, output);
         }
-        self.get(Sent::Open(mode), &path, output);
+        self.get(Sent::Open(rules), &path, output);
     }
 
-    fn give_rules(&mut self, session: &str, mode: Mode, output: &mut Output) {
+    /// What the mode of now means for an agent of OpenCode, or for the default one.
+    fn rules_for(&self, agent: Option<&str>) -> Value {
+        let mode = match &self.purpose {
+            Purpose::Talk(talk) => talk.launch.mode,
+            Purpose::Look { .. } => Mode::Ask,
+        };
+        let named = self.agents.iter().find(|(id, _)| Some(&**id) == agent);
+        let agent = named.or(self.agents.first());
+        rules(mode, agent.map_or(&[], |(_, rules)| rules))
+    }
+
+    /// Has each conversation get the rules that it should have now.
+    fn keep_rules(&mut self, output: &mut Output) {
+        let mut changed = Vec::new();
+        for (session, given) in &self.given {
+            let rules = self.rules_for(given.agent.as_deref());
+            if rules != given.rules {
+                changed.push((session.clone(), rules));
+            }
+        }
+        for (session, rules) in changed {
+            self.give_rules(&session, &rules, output);
+            if let Some(given) = self.given.get_mut(&session) {
+                given.rules = rules;
+            }
+        }
+    }
+
+    fn give_rules(&mut self, session: &str, rules: &Value, output: &mut Output) {
         let sent = Sent::Rules(session.to_owned());
-        let body = json!({ "permissions": rules(mode) });
+        let body = json!({ "permissions": rules });
         self.request(sent, Method::Patch, &at(session, ""), &body, output);
     }
 
-    fn opened(&mut self, told: &Value, mode: Mode, output: &mut Output) {
-        let Purpose::Talk(talk) = &self.purpose else {
-            return;
-        };
-        let now = talk.launch.mode;
+    fn opened(&mut self, told: &Value, rules: &Value, output: &mut Output) {
         let Some(session) = told["id"].as_str() else {
             self.breaks(Trouble::Refused("no session".to_owned()), output);
             return;
         };
-        if told["permissions"] != rules(mode) {
+        if told["permissions"] != *rules {
             let problem = format!("permissions: {}", told["permissions"]);
             self.breaks(Trouble::Refused(problem), output);
             return;
@@ -439,10 +510,18 @@ impl Talk {
             conversation: self.session.clone(),
         });
         self.uses(&told["model"], output);
-        if now != mode {
-            self.give_rules(session, now, output);
-        }
+        self.has_rules(session, told, output);
         self.go_on(output);
+    }
+
+    /// `told` has the agent and the rules of a conversation, as far as they are known.
+    fn has_rules(&mut self, session: &str, told: &Value, output: &mut Output) {
+        let given = Given {
+            agent: told["agent"].as_str().map(str::to_owned),
+            rules: told["permissions"].clone(),
+        };
+        self.given.insert(session.to_owned(), given);
+        self.keep_rules(output);
     }
 
     fn uses(&mut self, model: &Value, output: &mut Output) {
@@ -582,6 +661,7 @@ impl Talk {
             return;
         }
         match kind {
+            "agent.updated" => return self.ask_for_agents(false, output),
             "permission.asked" => return self.asked(data, output),
             "form.created" => return self.form(&data["form"], output),
             "permission.replied" => return self.withdraw(&data["requestID"], output),
@@ -727,22 +807,16 @@ impl Talk {
 
     /// Something of a subagent. No other conversations run on this server.
     fn other(&mut self, kind: &str, session: &str, data: &Value, output: &mut Output) {
-        let Purpose::Talk(talk) = &self.purpose else {
-            return;
-        };
-        let mode = talk.launch.mode;
         match kind {
             "session.created" if data["parentID"].is_string() => {
                 self.others.insert(session.to_owned(), false);
-                if data["permissions"] != rules(mode) {
-                    self.give_rules(session, mode, output);
-                }
+                self.has_rules(session, data, output);
             }
             "session.execution.started" => {
                 // It may be from before this process, with the rules of then.
-                let known = self.others.insert(session.to_owned(), !self.halted);
-                if known.is_none() {
-                    self.give_rules(session, mode, output);
+                self.others.insert(session.to_owned(), !self.halted);
+                if !self.given.contains_key(session) {
+                    self.has_rules(session, &Value::Null, output);
                 }
                 if self.halted {
                     self.stop_other(session, output);
@@ -803,7 +877,7 @@ impl Talk {
             command.map(|call| Always::Same(asks.action.to_owned(), call.input.clone()))
         };
         let is_allowed = match &always {
-            Some(Always::Edits) => self.edits,
+            Some(Always::Edits) => self.edits || talk.launch.mode == Mode::AcceptEdits,
             Some(Always::Same(action, input)) => {
                 let mut allowed = self.allowed.iter();
                 allowed.any(|(known, before)| known == action && before == input)
@@ -930,14 +1004,7 @@ impl Connection for Talk {
         if let Purpose::Talk(talk) = &mut self.purpose {
             talk.launch.mode = mode;
         }
-        if self.stage == Stage::Open {
-            let own = self.session.clone().unwrap_or_default();
-            self.give_rules(&own, mode, &mut output);
-            let others: Vec<String> = self.others.keys().cloned().collect();
-            for session in others {
-                self.give_rules(&session, mode, &mut output);
-            }
-        }
+        self.keep_rules(&mut output);
         Some(output)
     }
 
@@ -1067,6 +1134,15 @@ impl Connection for Talk {
         }
         output
     }
+}
+
+/// The IDs and rules of a list of `Agent.Info`.
+fn agents(told: &Value) -> Vec<(String, Vec<Value>)> {
+    let agents = told.as_array().into_iter().flatten().filter_map(|agent| {
+        let rules = agent["permissions"].as_array().cloned();
+        Some((agent["id"].as_str()?.to_owned(), rules.unwrap_or_default()))
+    });
+    agents.collect()
 }
 
 fn at(session: &str, rest: &str) -> String {

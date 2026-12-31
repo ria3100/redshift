@@ -9,11 +9,11 @@
 
 mod call;
 mod http;
+mod rules;
 mod talk;
 
 use redshift_core::rewind::Cut;
 use redshift_core::workspace::Mode;
-use serde_json::{Value, json};
 
 use self::talk::Talk;
 use crate::health::{offered, version};
@@ -139,24 +139,6 @@ fn start(connection: Talk) -> Start {
         relays: false,
         gate: None,
     }
-}
-
-/// What OpenCode may do in a mode. The last rule that fits counts, and these come after the user's
-/// own. Without any it would do nearly everything unasked.
-fn rules(mode: Mode) -> Value {
-    let rule =
-        |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
-    let edits = match mode {
-        Mode::Full => return json!([rule("*", "allow")]),
-        Mode::AcceptEdits => "allow",
-        // It has no automatic mode, so that must not mean more than the strictest.
-        Mode::Ask | Mode::Auto => "ask",
-    };
-    json!([
-        rule("shell", "ask"),
-        rule("edit", edits),
-        rule("external_directory", "ask"),
-    ])
 }
 
 #[cfg(test)]

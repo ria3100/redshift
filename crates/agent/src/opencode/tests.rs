@@ -11,7 +11,9 @@ use redshift_core::delegation::Delegation;
 use redshift_core::detail::Detail;
 use redshift_core::spent::Tokens;
 use redshift_core::timeline::ToolKind;
+use serde_json::{Value, json};
 
+use super::rules::rules;
 use super::*;
 use crate::health::tests::program;
 use crate::{
@@ -102,6 +104,43 @@ fn session(permissions: &Value) -> Value {
     } })
 }
 
+/// The permissions of the agent `build`, as in the documentation.
+fn build() -> Vec<Value> {
+    vec![
+        rule("*", "*", "allow"),
+        rule("read", "*.env", "ask"),
+        rule("read", "*.env.*", "ask"),
+        rule("read", "*.env.example", "allow"),
+        rule("question", "*", "allow"),
+    ]
+}
+
+/// Those of `explore`, as far as the tests need them.
+fn explore() -> Vec<Value> {
+    let mut all = build();
+    all.push(rule("*", "*", "deny"));
+    all.extend(["shell", "grep", "read"].map(|action| rule(action, "*", "allow")));
+    all
+}
+
+fn given(mode: Mode) -> Value {
+    rules(mode, &build())
+}
+
+/// Of `Agent.Info`, as far as it is read. The default one comes first.
+fn agents() -> Value {
+    json!({ "data": [
+        { "id": "build", "permissions": build() }, { "id": "explore", "permissions": explore() },
+    ] })
+}
+
+/// Answers the first steps. Returns the last one, which opens the conversation.
+fn greeted(talk: &mut Talk) -> Value {
+    let info = sent(&talk.start()).remove(0);
+    let list = sent(&reply(talk, &info, 200, &json!({ "version": "2.7.0" }))).remove(0);
+    sent(&reply(talk, &list, 200, &agents())).remove(0)
+}
+
 /// Answers each step until the conversation is open. Returns what was sent and heard on the way.
 fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
     let mut all = sent(&talk.start());
@@ -116,7 +155,10 @@ fn open(talk: &mut Talk) -> (Vec<Value>, Vec<Event>) {
         let (method, path) = (&request["method"], request["path"].as_str().unwrap());
         let body = match path {
             "/api/info" => json!({ "version": "2.7.0" }),
-            "/api/model/default" => json!({ "data": model("acme", "small", &[]) }),
+            _ if path.starts_with("/api/agent?") => agents(),
+            _ if path.starts_with("/api/model/default?") => {
+                json!({ "data": model("acme", "small", &[]) })
+            }
             _ if path.ends_with("/prompt") => continue,
             _ if method == "PATCH" || path.ends_with("/model") => Value::Null,
             _ => session(&permissions),
@@ -201,35 +243,154 @@ fn file(name: &str) -> Value {
     json!({ "file": name, "patch": patch, "status": "modified", "additions": 1, "deletions": 1 })
 }
 
+fn rule(action: &str, resource: &str, effect: &str) -> Value {
+    json!({ "action": action, "resource": resource, "effect": effect })
+}
+
+/// What decides about it, as OpenCode's `permission/policy.ts` does.
+fn effect<'a>(rules: &'a Value, action: &str, resource: &str) -> &'a str {
+    let fits = |text: &str, pattern: &Value| {
+        let pattern = pattern.as_str().unwrap();
+        match pattern.split('*').collect::<Vec<_>>()[..] {
+            [whole] => text == whole,
+            [start, end] => {
+                text.len() >= start.len() + end.len()
+                    && text.starts_with(start)
+                    && text.ends_with(end)
+            }
+            ["", middle, ""] => text.contains(middle),
+            [start, middle, ""] => text
+                .strip_prefix(start)
+                .is_some_and(|rest| rest.contains(middle)),
+            _ => panic!("{pattern}"),
+        }
+    };
+    let mut from_last = rules.as_array().unwrap().iter().rev();
+    let decides = from_last
+        .find(|rule| fits(action, &rule["action"]) && fits(resource, &rule["resource"]))
+        .unwrap();
+    decides["effect"].as_str().unwrap()
+}
+
 #[test]
 fn each_mode_has_its_rules() {
-    let rule =
-        |action: &str, effect: &str| json!({ "action": action, "resource": "*", "effect": effect });
-    let asks = |edits: &str| {
-        json!([
-            rule("shell", "ask"),
-            rule("edit", edits),
-            rule("external_directory", "ask")
-        ])
-    };
-    assert_eq!(rules(Mode::Ask), asks("ask"));
-    assert_eq!(rules(Mode::Auto), asks("ask"), "never more than was chosen");
-    assert_eq!(rules(Mode::AcceptEdits), asks("allow"));
-    assert_eq!(rules(Mode::Full), json!([rule("*", "allow")]));
+    let table = [
+        ("read", "a.rs", "allow"),
+        ("read", ".env", "ask"),
+        ("read", "x/.env.local", "ask"),
+        ("read", ".env.example", "allow"),
+        ("glob", "*.rs", "allow"),
+        ("grep", "x", "allow"),
+        ("question", "*", "allow"),
+        ("todowrite", "*", "allow"),
+        ("skill", "x", "allow"),
+        ("subagent", "explore", "allow"),
+        ("execute", "*", "allow"),
+        ("shell", "ls", "ask"),
+        ("edit", "a.rs", "ask"),
+        ("external_directory", "/x/*", "ask"),
+        ("webfetch", "https://example.com", "ask"),
+        ("websearch", "x", "ask"),
+        ("docs_search", "*", "ask"),
+        ("unknown_plugin_tool", "*", "ask"),
+        ("automation_create", "*", "deny"),
+    ];
+    // Also before the agents are known.
+    for agent in [build(), Vec::new()] {
+        for (action, resource, expected) in table {
+            for mode in [Mode::Ask, Mode::Auto, Mode::AcceptEdits] {
+                let rules = rules(mode, &agent);
+                assert_eq!(
+                    effect(&rules, action, resource),
+                    expected,
+                    "{action} {mode:?}"
+                );
+            }
+            let expected = if expected == "deny" { "deny" } else { "allow" };
+            let rules = rules(Mode::Full, &agent);
+            assert_eq!(effect(&rules, action, resource), expected, "{action}");
+        }
+    }
     assert!(!OpenCode.abilities().modes.contains(&Mode::Auto));
+}
+
+#[test]
+fn what_the_user_denies_stays_denied() {
+    let mut agent = build();
+    agent.extend([
+        rule("read", "secrets/*", "deny"),
+        rule("read", "notes/*", "ask"),
+        rule("shell", "*", "deny"),
+        rule("shell", "git status*", "allow"),
+        rule("docs_*", "*", "allow"),
+        rule("edit", "vendor/*", "deny"),
+    ]);
+    for (action, resource, asking, full) in [
+        ("read", "secrets/a", "deny", "deny"),
+        ("read", "notes/a", "ask", "allow"),
+        ("read", "a.rs", "allow", "allow"),
+        ("shell", "git push", "deny", "deny"),
+        ("shell", "git status", "ask", "allow"),
+        ("docs_search", "*", "ask", "allow"),
+        ("edit", "vendor/a", "deny", "deny"),
+    ] {
+        for mode in [Mode::Ask, Mode::AcceptEdits] {
+            assert_eq!(
+                effect(&rules(mode, &agent), action, resource),
+                asking,
+                "{action}"
+            );
+        }
+        assert_eq!(
+            effect(&rules(Mode::Full, &agent), action, resource),
+            full,
+            "{action}"
+        );
+    }
+    let explore = rules(Mode::Full, &explore());
+    assert_eq!(effect(&explore, "edit", "a.rs"), "deny");
+    assert_eq!(effect(&explore, "read", "a.rs"), "allow");
+    let explore = rules(Mode::Ask, &self::explore());
+    assert_eq!(effect(&explore, "edit", "a.rs"), "deny");
+    assert_eq!(effect(&explore, "shell", "ls"), "ask");
+}
+
+#[test]
+fn each_conversation_gets_the_rules_of_its_agent() {
+    let mut talk = working(Mode::Ask);
+    let child = json!({ "parentID": OWN, "agent": "explore", "permissions": given(Mode::Ask) });
+    let output = of(&mut talk, CHILD, "created", &child);
+    assert_eq!(asked(&output), ["PATCH /api/session/ses_2"]);
+    let expected = rules(Mode::Ask, &explore());
+    assert_eq!(sent(&output)[0]["body"]["permissions"], expected);
+
+    // The user changed the settings.
+    let output = event(&mut talk, "agent.updated", &json!({}));
+    let mut strict = build();
+    strict.push(rule("read", "*", "deny"));
+    let list = json!({ "data": [
+        { "id": "build", "permissions": strict }, { "id": "explore", "permissions": explore() },
+    ] });
+    let output = reply(&mut talk, &sent(&output)[0], 200, &list);
+    assert_eq!(asked(&output), ["PATCH /api/session/ses_1"]);
+    assert_eq!(
+        sent(&output)[0]["body"]["permissions"],
+        rules(Mode::Ask, &strict)
+    );
 }
 
 #[test]
 fn a_new_conversation_gets_its_rules_and_model() {
     let mut talk = Talk::new(&launch(Mode::Ask), &host());
     let (all, events) = open(&mut talk);
-    assert_eq!(all.len(), 2);
+    assert_eq!(all.len(), 3);
     assert_eq!(all[0]["path"], "/api/info");
-    assert_eq!(all[1]["path"], "/api/session");
+    assert_eq!(all[1]["path"], "/api/agent?location%5Bdirectory%5D=%2Fw");
+    assert_eq!(all[2]["path"], "/api/session");
     assert_eq!(
-        all[1]["body"],
+        all[2]["body"],
         json!({
-            "location": { "directory": "/w" }, "permissions": rules(Mode::Ask),
+            "location": { "directory": "/w" }, "permissions": given(Mode::Ask),
             "model": { "providerID": "acme", "id": "big/one", "variant": "high" },
         })
     );
@@ -244,20 +405,21 @@ fn an_effort_alone_goes_with_the_default_model() {
     let mut launch = launch(Mode::Ask);
     launch.model = None;
     let (all, _) = open(&mut Talk::new(&launch, &host()));
-    assert_eq!(all[1]["path"], "/api/model/default");
+    let default = "/api/model/default?location%5Bdirectory%5D=%2Fw";
+    assert_eq!(all[2]["path"], default);
     let model = json!({ "providerID": "acme", "id": "small", "variant": "high" });
-    assert_eq!(all[2]["body"]["model"], model);
+    assert_eq!(all[3]["body"]["model"], model);
     launch.effort = None;
     let (all, _) = open(&mut Talk::new(&launch, &host()));
-    assert_eq!(all.len(), 2);
-    assert!(all[1]["body"]["model"].is_null());
+    assert_eq!(all.len(), 3);
+    assert!(all[2]["body"]["model"].is_null());
 }
 
 #[test]
 fn a_conversation_goes_on_with_the_rules_of_now() {
     let mut talk = Talk::new(&resumed(Mode::AcceptEdits), &host());
     let (all, events) = open(&mut talk);
-    let steps: Vec<_> = all[1..]
+    let steps: Vec<_> = all[2..]
         .iter()
         .map(|sent| (&sent["method"], &sent["path"]))
         .collect();
@@ -269,7 +431,7 @@ fn a_conversation_goes_on_with_the_rules_of_now() {
             ["GET", "/api/session/ses_1"],
         ])
     );
-    assert_eq!(all[1]["body"]["permissions"], rules(Mode::AcceptEdits));
+    assert_eq!(all[2]["body"]["permissions"], given(Mode::AcceptEdits));
     assert!(matches!(events[0], Event::Ready { .. }));
 }
 
@@ -277,15 +439,8 @@ fn a_conversation_goes_on_with_the_rules_of_now() {
 fn a_conversation_with_other_rules_is_not_used() {
     let mut talk = Talk::new(&launch(Mode::Ask), &host());
     talk.prompt(None, "Go", &[]);
-    let info = sent(&talk.start()).remove(0);
-    let create = sent(&reply(
-        &mut talk,
-        &info,
-        200,
-        &json!({ "version": "2.7.0" }),
-    ))
-    .remove(0);
-    let output = reply(&mut talk, &create, 200, &session(&rules(Mode::Full)));
+    let create = greeted(&mut talk);
+    let output = reply(&mut talk, &create, 200, &session(&given(Mode::Full)));
     assert!(matches!(
         output.events[..],
         [Event::Broken(Trouble::Refused(_))]
@@ -299,7 +454,10 @@ fn what_keeps_it_from_starting_is_told() {
     let hello = |launch: &Launch, version: &str| {
         let mut talk = Talk::new(launch, &host());
         let info = sent(&talk.start()).remove(0);
-        let output = reply(&mut talk, &info, 200, &json!({ "version": version }));
+        let mut output = reply(&mut talk, &info, 200, &json!({ "version": version }));
+        if let Some(list) = sent(&output).first() {
+            output = reply(&mut talk, list, 200, &agents());
+        }
         (talk, output)
     };
     let (_, output) = hello(&launch(Mode::Ask), "2.0.17");
@@ -349,7 +507,7 @@ fn what_keeps_it_from_starting_is_told() {
 #[test]
 fn a_changed_mode_holds_at_once_and_for_subagents() {
     let mut talk = working(Mode::Full);
-    let child = json!({ "parentID": OWN, "permissions": rules(Mode::Full) });
+    let child = json!({ "parentID": OWN, "permissions": given(Mode::Full) });
     assert_eq!(of(&mut talk, CHILD, "created", &child).send, [""; 0]);
     let output = talk.set_mode(Mode::Ask).unwrap();
     assert_eq!(
@@ -358,7 +516,7 @@ fn a_changed_mode_holds_at_once_and_for_subagents() {
     );
     let requests = sent(&output);
     for request in &requests {
-        assert_eq!(request["body"]["permissions"], rules(Mode::Ask));
+        assert_eq!(request["body"]["permissions"], given(Mode::Ask));
     }
     let gone = error("SessionNotFoundError");
     assert_eq!(
@@ -373,7 +531,7 @@ fn a_changed_mode_holds_at_once_and_for_subagents() {
 #[test]
 fn a_subagent_that_keeps_looser_rules_ends_the_conversation() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": rules(Mode::Full) });
+    let child = json!({ "parentID": OWN, "permissions": given(Mode::Full) });
     let output = of(&mut talk, CHILD, "created", &child);
     assert_eq!(asked(&output), ["PATCH /api/session/ses_2"]);
     let output = reply(&mut talk, &sent(&output)[0], 500, &Value::Null);
@@ -386,20 +544,13 @@ fn a_subagent_that_keeps_looser_rules_ends_the_conversation() {
 #[test]
 fn the_mode_can_change_while_the_conversation_opens() {
     let mut talk = Talk::new(&launch(Mode::Full), &host());
-    let info = sent(&talk.start()).remove(0);
-    let create = sent(&reply(
-        &mut talk,
-        &info,
-        200,
-        &json!({ "version": "2.7.0" }),
-    ))
-    .remove(0);
+    let create = greeted(&mut talk);
     talk.prompt(None, "Go", &[]);
     assert_eq!(talk.set_mode(Mode::Ask).unwrap().send, [""; 0]);
-    let output = reply(&mut talk, &create, 200, &session(&rules(Mode::Full)));
+    let output = reply(&mut talk, &create, 200, &session(&given(Mode::Full)));
     let steps = ["PATCH /api/session/ses_1", "POST /api/session/ses_1/prompt"];
     assert_eq!(asked(&output), steps, "the stricter rules come first");
-    assert_eq!(sent(&output)[0]["body"]["permissions"], rules(Mode::Ask));
+    assert_eq!(sent(&output)[0]["body"]["permissions"], given(Mode::Ask));
 }
 
 #[test]
@@ -639,9 +790,44 @@ fn edits_in_the_folder_can_be_allowed_for_the_session() {
 }
 
 #[test]
+fn accepted_edits_are_those_of_the_folder() {
+    let edit = |path: &str| permission(OWN, "edit", &[path], &json!({ "files": [file(path)] }));
+    let mut talk = working(Mode::AcceptEdits);
+    for path in ["a.rs", "src/b.rs", "/w/c.rs"] {
+        let output = event(&mut talk, "permission.asked", &edit(path));
+        assert_eq!(output.events, [], "{path}");
+        assert_eq!(verdict(&output), json!({ "decision": "once" }));
+    }
+    for path in [
+        "/etc/a",
+        ".git/hooks/pre-commit",
+        "sub/.GIT/config",
+        ".opencode/plugin/a.ts",
+        ".claude/skills/a.md",
+        "opencode.json",
+        "box:/w/a.rs",
+    ] {
+        let output = event(&mut talk, "permission.asked", &edit(path));
+        assert_eq!(approval(&output).session_scope, [], "{path}");
+        talk.answer("per_1", &Answer::Deny);
+    }
+    let required = json!({ "files": [file("a.rs")], "required": true });
+    let output = event(
+        &mut talk,
+        "permission.asked",
+        &permission(OWN, "edit", &["a.rs"], &required),
+    );
+    approval(&output);
+    talk.answer("per_1", &Answer::Deny);
+    talk.set_mode(Mode::Ask);
+    let output = event(&mut talk, "permission.asked", &edit("a.rs"));
+    approval(&output);
+}
+
+#[test]
 fn a_subagent_can_ask_too() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": rules(Mode::Ask) });
+    let child = json!({ "parentID": OWN, "permissions": given(Mode::Ask) });
     of(&mut talk, CHILD, "created", &child);
     let output = called(
         &mut talk,
@@ -899,7 +1085,7 @@ fn a_message_that_was_not_sent_is_dropped_by_a_stop() {
 #[test]
 fn subagents_work_on_after_the_turn() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": rules(Mode::Ask) });
+    let child = json!({ "parentID": OWN, "permissions": given(Mode::Ask) });
     of(&mut talk, CHILD, "created", &child);
     of(&mut talk, CHILD, "execution.started", &json!({}));
     own(&mut talk, "execution.succeeded", &json!({}));
@@ -919,7 +1105,7 @@ fn subagents_work_on_after_the_turn() {
 #[test]
 fn a_stop_holds_for_subagents_too() {
     let mut talk = working(Mode::Ask);
-    let child = json!({ "parentID": OWN, "permissions": rules(Mode::Ask) });
+    let child = json!({ "parentID": OWN, "permissions": given(Mode::Ask) });
     of(&mut talk, CHILD, "created", &child);
     of(&mut talk, CHILD, "execution.started", &json!({}));
     let stops = [
