@@ -65,6 +65,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - **Needs Attention** lists sessions of all projects with the same rows, which also stay in their projects: first those
   that ask something, then failed or interrupted by the end of the app, done and not seen, and back from a snooze. Without any, there is no header.
   ⌘J goes through it in its order.
+- A session's menu, and the Session menu, copy the path of its folder and show it in the Finder. Both are off while its
+  worktree is not made yet or was deleted (`Workspace::folder_to_show`); on another Mac only the path can be copied.
 - **Inactive** is a folded list after a project's other sessions and before New Session, there only if it has sessions:
   those whose age is a day or more and where nothing goes on, waits, is new or is unsent (`Workspace::listed`). The
   selected session is never hidden: while the list is closed it stands in its usual place, while it is open in the list.
@@ -156,6 +158,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   press, Esc goes to the message field. Home, End, Page Up and Page Down scroll. The first time, it begins at the lowest thing
   that shows. Going up stops following the end, ↓ after the last thing goes there. Approvals and questions are not part of
   it: each of their buttons is a stop for Tab. The errand's panel is the same.
+- **Copying**: the row where a turn ended has a button for the answer, which is what the agent said after the last of its
+  work, as Markdown (`Timeline::answer`; the host sends it, as the screen may not have all rows). Every copy button is a
+  `CopyButton`, a check for a moment once it is pressed, and VoiceOver says "Copied". `front::copy` alone writes to the
+  clipboard.
 - **Question card**: in the timeline, last. Each question with its choices (round marks for one, square for several) and
   a field for another answer, then Skip and Answer, which waits until every question has an answer. What is filled in
   stays while the user looks at other sessions. The composer's placeholder says that a message answers too.

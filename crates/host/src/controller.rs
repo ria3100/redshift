@@ -359,6 +359,7 @@ fn is_only_for_this_mac(action: &Action) -> bool {
             | Action::ChooseFiles { .. }
             | Action::Attach { .. }
             | Action::RevealProject { .. }
+            | Action::RevealSession { .. }
             | Action::RevealBot { .. }
             | Action::OpenLoginItems
     )
@@ -804,6 +805,18 @@ impl State {
                     }
                 }
             }
+            Action::CopyAnswer {
+                session,
+                errand,
+                row,
+            } => {
+                let row = usize::try_from(row).unwrap_or_default();
+                let talk = self.talk_of(&session, errand);
+                let exchange = self.exchange_mut(&session, talk.as_deref());
+                if let Some(answer) = exchange.and_then(|it| it.timeline.answer(row)) {
+                    self.send_to(at, ToScreen::Copy(answer));
+                }
+            }
             Action::Decide {
                 session,
                 errand,
@@ -859,6 +872,7 @@ impl State {
             | Action::ShowEarlier { .. }
             | Action::ShowResult { .. }
             | Action::ShowGiven { .. }
+            | Action::CopyAnswer { .. }
             | Action::Decide { .. }) => self.attend(at, action),
             action @ (Action::Complete { .. }
             | Action::Attach { .. }
@@ -959,6 +973,14 @@ impl State {
                 Some(project) => ToScreen::Reveal(project.path.to_string_lossy().into_owned()),
                 None => return,
             },
+            Action::RevealSession { session } => match self.folder_shown(at, &session) {
+                Some(folder) => ToScreen::Reveal(folder),
+                None => return,
+            },
+            Action::CopyFolder { session } => match self.folder_shown(at, &session) {
+                Some(folder) => ToScreen::Copy(folder),
+                None => return,
+            },
             Action::OpenPull { session } => {
                 let live = self.lives.get(&session);
                 match live.and_then(|live| live.publish.pull.as_ref()) {
@@ -972,6 +994,24 @@ impl State {
             _ => return,
         };
         self.send_to(at, what);
+    }
+
+    /// The path of the session's folder. If the folder is gone, the user is told.
+    fn folder_shown(&mut self, at: ScreenId, session: &str) -> Option<String> {
+        let session = self.workspace.session(session)?;
+        let folder = self.workspace.folder_to_show(session)?;
+        let path = folder.to_string_lossy().into_owned();
+        if folder.is_dir() {
+            return Some(path);
+        }
+        let path = visible(&path).into_owned();
+        self.tell_user(Some(at), || {
+            (
+                tr!("dialog-no-folder-title"),
+                tr!("dialog-no-folder-message", path = path.clone()),
+            )
+        });
+        None
     }
 
     fn add_project(&mut self, at: ScreenId, folder: &Path) {
@@ -1062,6 +1102,8 @@ impl State {
             | Action::OpenSettings { .. }
             | Action::OpenLoginItems
             | Action::RevealProject { .. }
+            | Action::RevealSession { .. }
+            | Action::CopyFolder { .. }
             | Action::OpenPull { .. }
             | Action::OpenRemark { .. }) => self.show(at, action),
             other => self.perform_operation(at, other),

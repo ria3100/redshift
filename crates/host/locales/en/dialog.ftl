@@ -47,3 +47,5 @@ dialog-worktree-kept-message =
     { $reason }
 dialog-delete-bot-button = Move to Trash
 dialog-delete-project-bot-memory = The bot’s sessions keep its instructions and skills. Nothing is committed. What it remembers stays in { $folder }, and a bot with the same folder name has it again.
+dialog-no-folder-title = Folder Not Found
+dialog-no-folder-message = { $path } was moved or deleted.

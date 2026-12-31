@@ -309,6 +309,15 @@ pub(crate) fn reveal(path: &str) {
         .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
 }
 
+/// The one place that writes to the clipboard. A build that is run by actions leaves the user's alone.
+pub(crate) fn copy(text: &str) {
+    if crate::debug::reads_actions() {
+        eprintln!("redshift: copied: {text}");
+        return;
+    }
+    crate::cocoa::copy(text);
+}
+
 /// Bounces the Dock icon once, if another app is in front.
 pub(crate) fn call_user() {
     if let Some(mtm) = MainThreadMarker::new() {

@@ -160,7 +160,7 @@ struct SidebarScreen: View {
                 Button(L10n.botsMemory) { rust.send(.showMemory(project: project, bot: bot)) }
                 Button(L10n.schedulesOfBot) { rust.send(.showSchedules(project: project, bot: bot)) }
             }
-            Button(L10n.botsReveal) { rust.send(.revealBot(project: project, bot: bot)) }
+            Button(L10n.sidebarReveal) { rust.send(.revealBot(project: project, bot: bot)) }
             if entry.problem == nil {
                 Divider()
                 Button(L10n.botsDelete, role: .destructive) { rust.send(.deleteBot(project: project, bot: bot)) }
@@ -512,6 +512,11 @@ private struct SessionMenu: View {
                 Button(L10n.attentionSnoozeEnd) { rust.send(.endSnooze(session: session.id)) }
             }
         }
+        Divider()
+        Button(L10n.sidebarCopyFolder) { rust.send(.copyFolder(session: session.id)) }
+            .disabled(!session.hasFolder)
+        Button(L10n.sidebarReveal) { rust.send(.revealSession(session: session.id)) }
+            .disabled(!session.canReveal)
         Divider()
         Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
     }

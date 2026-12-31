@@ -111,7 +111,7 @@ struct Markdown: View, Equatable {
         let blocks = markdownBlocks(source)
         VStack(alignment: .leading, spacing: Spacing.medium) {
             ForEach(blocks.indices, id: \.self) { index in
-                MarkdownBlockView(block: blocks[index], stop: row?.stop(.copy(blocks[..<index].count { $0.kind == .code })))
+                MarkdownBlockView(block: blocks[index], row: row, part: .copy(blocks[..<index].count { $0.kind == .code }))
             }
         }
         .textSelection(.enabled)
@@ -121,7 +121,8 @@ struct Markdown: View, Equatable {
 
 private struct MarkdownBlockView: View {
     let block: MarkdownBlock
-    let stop: ListStop?
+    let row: RowModel?
+    let part: RowPart
 
     var body: some View {
         switch block.kind {
@@ -133,7 +134,7 @@ private struct MarkdownBlockView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         case .code:
-            CodeBlock(text: block.code ?? "", stop: stop)
+            CodeBlock(text: block.code ?? "", part: part, stop: row?.stop(part), rowCopied: row?.copied)
         case let .item(marker, depth, first):
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(first ? marker : "")
@@ -198,8 +199,12 @@ private struct MarkdownBlockView: View {
 /// Code or a command, with a button to copy it under the pointer and where the keyboard is.
 struct CodeBlock: View {
     let text: String
+    let part: RowPart
     /// The keyboard is at it by the keys of the conversation. Without it, Tab goes there.
     let stop: ListStop?
+    /// Of the row that it is in, whose keys copy it too.
+    let rowCopied: CopyMark?
+    @State private var ownCopied = CopyMark()
     @State private var hovered = false
     @FocusState private var focused: Bool
 
@@ -210,7 +215,7 @@ struct CodeBlock: View {
                 .textSelection(.enabled)
                 .fixedSize()
                 .padding(Spacing.medium)
-                .accessibilityAction(named: L10n.chatCopy) { copy(text) }
+                .accessibilityAction(named: L10n.chatCopy, press)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
@@ -225,8 +230,15 @@ struct CodeBlock: View {
         .onHover { hovered = $0 }
     }
 
+    private var copied: CopyMark { rowCopied ?? ownCopied }
+
+    private func press() {
+        copy(text)
+        copied.show(part)
+    }
+
     private var button: some View {
-        IconButton(L10n.chatCopy, symbol: "doc.on.doc") { copy(text) }
+        CopyButton(L10n.chatCopy, isDone: copied.part == part, action: press)
             .background(ColorRole.page, in: RoundedRectangle.rounded(Radius.button))
             .padding(Spacing.standard)
     }

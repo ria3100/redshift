@@ -12,6 +12,7 @@ sidebar-inactive = Inactive
 sidebar-list-open = { $count }, expanded
 sidebar-list-closed = { $count }, collapsed
 sidebar-reveal = Show in Finder
+sidebar-copy-folder = Copy Folder Path
 sidebar-remove-project = Remove Project…
 sidebar-delete-session = Delete Session…
 sidebar-status-waiting = Waiting for you

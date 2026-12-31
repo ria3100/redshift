@@ -116,6 +116,7 @@ pub(crate) fn sidebar(
     let session_item = |session: &Session| {
         let live = lives.get(&session.id);
         let activity = live.map_or_default(Live::activity);
+        let has_folder = workspace.folder_to_show(session).is_some();
         SessionItem {
             id: session.id.clone(),
             title: session.title.clone(),
@@ -138,6 +139,8 @@ pub(crate) fn sidebar(
             workers: count(live.map_or(0, Live::workers)),
             archived: session.archived,
             archive_stops: false,
+            has_folder,
+            can_reveal: has_folder && !screen.id.is_far(),
         }
     };
     let project_item = |project: &Project| {
@@ -1056,6 +1059,7 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
             seconds,
             spent,
             changes,
+            has_answer,
         } => ChatRow::TurnEnd {
             id: count(*id),
             seconds: u32::try_from(*seconds).unwrap_or(u32::MAX),
@@ -1072,6 +1076,7 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
                 added: count(changes.added),
                 removed: count(changes.removed),
             }),
+            has_answer: *has_answer,
         },
     }
 }

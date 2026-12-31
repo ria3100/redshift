@@ -31,3 +31,5 @@ dialog-worktree-kept-message =
     { $reason }
 dialog-delete-bot-button = ゴミ箱に入れる
 dialog-delete-project-bot-memory = この Bot のセッションは指示とスキルを保ったまま続きます。コミットはしません。Bot の記憶は { $folder } に残り、同じ名前のフォルダの Bot を作るとまた使われます。
+dialog-no-folder-title = フォルダが見つかりません
+dialog-no-folder-message = { $path } は移動または削除されています。

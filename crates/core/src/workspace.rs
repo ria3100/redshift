@@ -481,6 +481,15 @@ impl Workspace {
         }
     }
 
+    /// The folder that is a session's to show or to copy: not that of the project while its worktree
+    /// is not made yet.
+    pub fn folder_to_show<'a>(&'a self, session: &'a Session) -> Option<&'a Path> {
+        match session.place {
+            Place::NewWorktree => None,
+            _ => self.folder_of(session),
+        }
+    }
+
     pub fn sessions_of<'a>(&'a self, project: &'a str) -> impl Iterator<Item = &'a Session> {
         self.sessions
             .iter()

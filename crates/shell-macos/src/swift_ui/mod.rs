@@ -357,6 +357,20 @@ pub unsafe extern "C" fn redshift_ui_action(view: u64, json: *const u8, len: usi
     });
 }
 
+/// Puts `len` bytes of UTF-8 on the clipboard.
+///
+/// # Safety
+///
+/// `text` points to `len` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_copy(text: *const u8, len: usize) {
+    guarded("redshift_ui_copy", (), || {
+        // SAFETY: The caller passes `len` readable bytes.
+        let bytes = unsafe { passed(text, len) };
+        crate::front::copy(&String::from_utf8_lossy(bytes));
+    });
+}
+
 /// Queues the end of view `view`.
 #[unsafe(no_mangle)]
 pub extern "C" fn redshift_ui_view_closed(view: u64) {

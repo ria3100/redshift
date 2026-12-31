@@ -28,7 +28,6 @@ bots-scope-all = All Projects
 bots-scope-project = This Project
 bots-scope-note = Makes a folder in { $folder } of { $project }. It is not committed.
 bots-start-project = New session with { $name }, from the project’s repository
-bots-reveal = Show in Finder
 bots-unusable = { $name } cannot be used: { $reason }
 bots-agree-title = Use “{ $name }”?
 bots-agree-message = This bot comes with the repository of { $project }. The agent will follow these files:

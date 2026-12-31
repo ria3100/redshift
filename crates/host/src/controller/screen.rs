@@ -31,7 +31,7 @@ impl ScreenId {
     pub(crate) const OTHER: Self = Self(1);
 
     /// It is on another Mac, where the files of this one are not.
-    pub(super) fn is_far(self) -> bool {
+    pub(crate) fn is_far(self) -> bool {
         self != Self::WINDOW
     }
 }
@@ -41,7 +41,7 @@ impl ScreenId {
     reason = "each is about another part of the screen"
 )]
 pub(crate) struct Screen {
-    pub(super) id: ScreenId,
+    pub(crate) id: ScreenId,
     pub(super) feed: Feed,
     /// That its user reads, one of [`crate::i18n::LANGUAGES`].
     pub(super) language: &'static str,

@@ -483,6 +483,16 @@ define_class!(
             on_selected(|session| Action::DeleteSession { session });
         }
 
+        #[unsafe(method(copyFolder:))]
+        fn copy_folder(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::CopyFolder { session });
+        }
+
+        #[unsafe(method(revealSession:))]
+        fn reveal_session(&self, _sender: Option<&AnyObject>) {
+            on_selected(|session| Action::RevealSession { session });
+        }
+
         #[unsafe(method(archiveSession:))]
         fn archive_session(&self, _sender: Option<&AnyObject>) {
             let on = selected().is_some_and(|selected| !selected.is_archived);
@@ -645,6 +655,10 @@ fn validate(item: &NSMenuItem, menus: &Menus) -> bool {
             tr!("attention-archive")
         }));
         selected.is_archived || selected.can_archive
+    } else if action == Some(sel!(copyFolder:)) {
+        selected.has_folder
+    } else if action == Some(sel!(revealSession:)) {
+        selected.can_reveal
     } else if action == Some(sel!(openPullRequest:)) {
         selected.has_pull
     } else if action == Some(sel!(watchPullRequest:)) {
@@ -919,6 +933,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         ToScreen::OpenUrl(url) => front::open_url(&url),
         ToScreen::OpenLoginItems => redshift_host::macos::open_login_items(),
         ToScreen::Reveal(path) => front::reveal(&path),
+        ToScreen::Copy(text) => front::copy(&text),
         ToScreen::ToggleSidebar => toggle_sidebar(),
         ToScreen::ShowSidebar => {
             if is_sidebar_shown() == Some(false) {

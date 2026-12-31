@@ -28,7 +28,6 @@ bots-scope-all = すべてのプロジェクト
 bots-scope-project = このプロジェクト
 bots-scope-note = { $project } の { $folder } にフォルダを作成します。コミットはしません。
 bots-start-project = { $name }で新しいセッション（プロジェクトのリポジトリの Bot）
-bots-reveal = Finder に表示
 bots-unusable = { $name } は使えません: { $reason }
 bots-agree-title = 「{ $name }」を使いますか？
 bots-agree-message = { $project } のリポジトリに含まれる Bot です。エージェントは次のファイルに従います。

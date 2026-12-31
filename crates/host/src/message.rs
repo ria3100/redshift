@@ -141,6 +141,8 @@ pub enum ToScreen<S = Snapshot> {
     OpenLoginItems,
     /// Among the files of its folder.
     Reveal(String),
+    /// Text for the clipboard.
+    Copy(String),
     ToggleSidebar,
     /// It may be shown already.
     ShowSidebar,
@@ -609,6 +611,10 @@ pub struct Selected {
     pub can_archive: bool,
     /// Commands run there, which archiving it stops.
     pub archive_stops: bool,
+    /// It has a folder to copy the path of.
+    pub has_folder: bool,
+    /// The Finder of this screen's Mac can show it.
+    pub can_reveal: bool,
     pub is_snoozed: bool,
     pub can_snooze: bool,
     pub is_watched: bool,
@@ -640,7 +646,7 @@ mod tests {
     /// What the types looked like with [`PROTOCOL`].
     const SHAPE: (u32, &str) = (
         1,
-        "52fdd78ae610988794e9f5aaacfb473d28ec6a1a4e8471d4a6b3a899b1ae7b64",
+        "d9cfc9f014b97b2e505ceaf07f1c8ce521485296270e5b627cb0e2997e62a8b4",
     );
 
     /// The declarations in this file, without comments and layout.

@@ -17,6 +17,8 @@ enum RowPart: Hashable {
     case stop
     /// Shows what a request took.
     case tokens
+    /// Copies what the agent said at the end.
+    case answer
 }
 
 /// Where the keyboard is in a conversation.
@@ -34,6 +36,7 @@ final class RowModel {
     var showsRequest = false
     /// What the request took is shown in full.
     var showsTokens = false
+    let copied = CopyMark()
     /// Where the keyboard is in it.
     fileprivate(set) var current: RowPart?
     /// A key brought the keyboard here, and it does not show yet.
@@ -77,7 +80,8 @@ final class RowModel {
         case let .redone(_, canUndo): canUndo ? [.main] : []
         case let .interrupted(_, _, canContinue): canContinue ? [.main] : []
         case let .failed(_, _, agent, _): agent == nil ? [] : [.main]
-        case let .turnEnd(_, _, tokens, changes): (tokens == nil ? [] : [.tokens]) + (changes == nil ? [] : [.main])
+        case let .turnEnd(_, _, tokens, changes, hasAnswer):
+            (tokens == nil ? [] : [.tokens]) + (hasAnswer ? [.answer] : []) + (changes == nil ? [] : [.main])
         case .unreadable, .notRemembered: []
         }
     }
@@ -94,8 +98,9 @@ final class RowModel {
         case (.redone, _): L10n.rewindUndoBegin
         case (.interrupted, _): L10n.chatContinue
         case (.failed, _): L10n.agentSettings
-        case let (.turnEnd(_, _, tokens, _), .tokens): tokens?.spoken ?? ""
-        case let (.turnEnd(_, _, _, changes), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
+        case let (.turnEnd(_, _, tokens, _, _), .tokens): tokens?.spoken ?? ""
+        case (.turnEnd, .answer): L10n.chatCopyAnswer
+        case let (.turnEnd(_, _, _, changes, _), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
         case let (.assistant, .copy(index)):
             [L10n.chatCopy, codes.indices.contains(index) ? codes[index] : ""].joined(separator: ", ")
         case let (.work(_, _, _, entries), .result(id)):
@@ -522,13 +527,19 @@ struct RowActions {
             stay()
             rust.send(.openWork(session: session, errand: errand, row: id, on: !isOpen))
         case let (.assistant, .copy(index)):
-            if model.codes.indices.contains(index) { copy(model.codes[index]) }
+            if model.codes.indices.contains(index) {
+                copy(model.codes[index])
+                model.copied.show(part)
+            }
         case let (.errand(_, errand), .stop): rust.send(.stopWorker(session: session, errand: errand.id))
         case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
         case let (.failed(_, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
         case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))
         case (.turnEnd, .tokens): model.showsTokens.toggle()
-        case let (.turnEnd(id, _, _, _), _): rust.send(.showChanges(scope: .turn(id: id)))
+        case let (.turnEnd(id, _, _, _, _), .answer):
+            rust.send(.copyAnswer(session: session, errand: errand, row: id))
+            model.copied.show(part)
+        case let (.turnEnd(id, _, _, _, _), _): rust.send(.showChanges(scope: .turn(id: id)))
         default: break
         }
     }
@@ -548,11 +559,6 @@ struct RowActions {
             press(.main, of: model)
         }
     }
-}
-
-func copy(_ text: String) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
 }
 
 /// The placed rows of a conversation.

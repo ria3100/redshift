@@ -5,6 +5,7 @@
 // Parts that both screens use.
 
 import DesignSystem
+import RedshiftUIBridge
 import SwiftUI
 
 /// The bar at the top of both columns. Its content is centered on the window's own buttons, whose
@@ -20,6 +21,49 @@ private let lineFill: Double = 0.14
 
 private let monogramSide: CGFloat = 18
 private let monogramRadius: CGFloat = 4
+
+private let copiedTime: Duration = .seconds(1.5)
+
+func copy(_ text: String) {
+    // An empty text has no address.
+    guard !text.isEmpty else { return }
+    Array(text.utf8).withUnsafeBufferPointer { redshift_ui_copy($0.baseAddress, $0.count) }
+}
+
+/// Which part was just copied, for a moment.
+@Observable
+final class CopyMark {
+    private(set) var part: RowPart?
+    @ObservationIgnored private var end: Task<Void, Never>?
+
+    func show(_ part: RowPart = .main) {
+        self.part = part
+        AccessibilityNotification.Announcement(L10n.chatCopied).post()
+        end?.cancel()
+        end = Task { [weak self] in
+            try? await Task.sleep(for: copiedTime)
+            if !Task.isCancelled { self?.part = nil }
+        }
+    }
+}
+
+struct CopyButton: View {
+    let label: String
+    let isDone: Bool
+    let tooltip: String?
+    let action: () -> Void
+
+    init(_ label: String, isDone: Bool, tooltip: String? = nil, action: @escaping () -> Void) {
+        self.label = label
+        self.isDone = isDone
+        self.tooltip = tooltip
+        self.action = action
+    }
+
+    var body: some View {
+        IconButton(label, symbol: isDone ? "checkmark" : "doc.on.doc", tooltip: tooltip, action: action)
+    }
+}
 
 extension BotTint {
     /// A bot is told from the others at a glance by its color, besides its symbol and name.

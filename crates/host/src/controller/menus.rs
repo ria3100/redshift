@@ -28,7 +28,7 @@ impl State {
                 .selected
                 .as_deref()
                 .and_then(|selected| self.workspace.session(selected))
-                .map(|session| self.menus_of(session)),
+                .map(|session| self.menus_of(screen, session)),
         }
     }
 
@@ -39,11 +39,12 @@ impl State {
             .count()
     }
 
-    fn menus_of(&self, session: &Session) -> Selected {
+    fn menus_of(&self, screen: &Screen, session: &Session) -> Selected {
         let id = session.id.as_str();
         let live = self.lives.get(id);
         let activity = activity_of(&self.lives, id);
         let limit = self.limit_item(id);
+        let has_folder = self.workspace.folder_to_show(session).is_some();
         let watch = self.watch(id);
         let (operations, obstacle) = self.operation_items(id);
         Selected {
@@ -75,6 +76,8 @@ impl State {
             is_archived: session.archived,
             can_archive: session.can_be_archived(activity),
             archive_stops: self.archive_stops(id),
+            has_folder,
+            can_reveal: has_folder && !screen.id.is_far(),
             is_snoozed: session.snoozed_until.is_some(),
             can_snooze: session.can_be_snoozed(activity),
             is_watched: watch.is_some(),

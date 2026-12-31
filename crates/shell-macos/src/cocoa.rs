@@ -15,7 +15,8 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAutoresizingMaskOptions, NSButton, NSDatePicker,
     NSDatePickerElementFlags, NSDatePickerStyle, NSEvent, NSEventMask, NSEventModifierFlags,
-    NSFont, NSFontWeightRegular, NSMenuItem, NSTextInputClient as _, NSTextView, NSView, NSWindow,
+    NSFont, NSFontWeightRegular, NSMenuItem, NSPasteboard, NSPasteboardTypeString,
+    NSTextInputClient as _, NSTextView, NSView, NSWindow,
 };
 use objc2_foundation::{NSDate, NSRange, NSSize, NSString};
 use redshift_host::macos::after;
@@ -46,6 +47,14 @@ pub(crate) fn menu_item(
             &NSString::from_str(key),
         )
     }
+}
+
+pub(crate) fn copy(text: &str) {
+    let clipboard = NSPasteboard::generalPasteboard();
+    clipboard.clearContents();
+    // SAFETY: The constant is initialized when AppKit is loaded.
+    let kind = unsafe { NSPasteboardTypeString };
+    clipboard.setString_forType(&NSString::from_str(text), kind);
 }
 
 /// Prevents AppKit from releasing the window on close, which would double-free with `Retained`.

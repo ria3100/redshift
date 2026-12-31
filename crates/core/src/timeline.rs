@@ -233,6 +233,7 @@ pub enum Row<'a> {
         seconds: u64,
         spent: Option<Tokens>,
         changes: Option<&'a TurnChanges>,
+        has_answer: bool,
     },
     Unreadable {
         id: usize,
@@ -538,6 +539,35 @@ impl Timeline {
             .rposition(|item| matches!(item, Item::Notice(Notice::Redone)))
     }
 
+    /// What the agent said after the last of its work in the turn that ended at `index`, as it wrote
+    /// it. `None` if that is nothing.
+    pub fn answer(&self, index: usize) -> Option<String> {
+        let mut texts: Vec<&str> = self.answer_texts(index).collect();
+        texts.reverse();
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
+    }
+
+    /// The last one first.
+    fn answer_texts(&self, index: usize) -> impl Iterator<Item = &str> {
+        let ended = matches!(self.items.get(index), Some(Item::TurnEnd { .. }));
+        let before = self.items.get(..index).filter(|_| ended);
+        before
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .take_while(|item| {
+                matches!(
+                    item,
+                    Item::Assistant { .. } | Item::Notice(_) | Item::Unreadable { .. }
+                )
+            })
+            .filter_map(|item| match item {
+                Item::Assistant { text } => Some(text.trim()),
+                _ => None,
+            })
+            .filter(|text| !text.is_empty())
+    }
+
     /// What the turn that ended at `index` changed.
     pub fn changes(&self, index: usize) -> Option<&TurnChanges> {
         match self.items.get(index)? {
@@ -626,6 +656,7 @@ impl Timeline {
                     seconds: request.unwrap_or(*seconds),
                     spent: *spent,
                     changes: changes.as_ref(),
+                    has_answer: self.answer_texts(id).next().is_some(),
                 }),
                 Item::Unreadable { .. } => rows.push(Row::Unreadable { id }),
             }
@@ -787,6 +818,44 @@ mod tests {
                 changes: None
             })
         );
+    }
+
+    #[test]
+    fn the_answer_is_what_was_said_after_the_work() {
+        let say = |text: &str| Item::Assistant { text: text.into() };
+        let end = |items: Vec<Item>, notice| {
+            let mut timeline = Timeline::default();
+            for item in items {
+                timeline.push(item);
+            }
+            let end = timeline.end_turn(1, notice);
+            let Some(Row::TurnEnd { has_answer, .. }) = timeline.rows().pop() else {
+                panic!("no end");
+            };
+            let answer = timeline.answer(end);
+            assert_eq!(has_answer, answer.is_some());
+            assert_eq!(timeline.answer(0), None, "no turn ended there");
+            answer
+        };
+        let user = || Item::user("a");
+        let work = || tool("t", ToolKind::Command, "ls");
+        let first = vec![
+            user(),
+            say("I look."),
+            work(),
+            say("**Done.**\n"),
+            say("Next?"),
+        ];
+        assert_eq!(end(first, None).as_deref(), Some("**Done.**\n\nNext?"));
+        assert_eq!(end(vec![user(), say("Yes")], None).as_deref(), Some("Yes"));
+        assert_eq!(end(vec![user(), say("I look."), work()], None), None);
+        assert_eq!(end(vec![user(), say("Old"), user()], None), None);
+        assert_eq!(end(vec![user(), work(), say(" ")], None), None);
+        let stopped = end(
+            vec![user(), work(), say("So far")],
+            Some(Notice::Interrupted),
+        );
+        assert_eq!(stopped.as_deref(), Some("So far"));
     }
 
     #[test]

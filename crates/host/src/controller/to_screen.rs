@@ -33,6 +33,8 @@ impl State {
 mod tests {
     use redshift_core::agent::AgentId;
     use redshift_core::attention::Alert;
+    use redshift_core::timeline::Item;
+    use redshift_core::workspace::Place;
 
     use super::super::testing::{open, take, with_sessions};
     use super::*;
@@ -67,6 +69,85 @@ mod tests {
             assert_eq!(state.for_screens.pop_front(), Some((other, expected)));
         }
         assert!(state.for_screens.is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_folder_goes_to_the_screen_that_asks() {
+        let (mut state, data) = with_sessions();
+        let other = state.screens.add(None);
+        open(&mut state, other);
+        let copy = || Action::CopyFolder {
+            session: "a".into(),
+        };
+        let reveal = || Action::RevealSession {
+            session: "a".into(),
+        };
+        let has_folder = |state: &State| {
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            let item = &state.sidebar(screen).projects[0].sessions[0];
+            let menus = state.menus(screen).selected.unwrap();
+            assert_eq!(
+                (menus.has_folder, menus.can_reveal),
+                (item.has_folder, item.can_reveal)
+            );
+            let far = state.screens.get(other).unwrap();
+            let there = &state.sidebar(far).projects[0].sessions[0];
+            assert!(!there.can_reveal && there.has_folder == item.has_folder);
+            assert_eq!(item.can_reveal, item.has_folder);
+            item.has_folder
+        };
+        let folder = state.workspace.projects[0].path.clone();
+        let path = folder.to_string_lossy().into_owned();
+        assert!(has_folder(&state));
+        state.perform(other, copy());
+        state.perform(ScreenId::WINDOW, reveal());
+        assert_eq!(
+            state.for_screens.drain(..).collect::<Vec<_>>(),
+            [
+                (other, ToScreen::Copy(path.clone())),
+                (ScreenId::WINDOW, ToScreen::Reveal(path.clone())),
+            ]
+        );
+
+        std::fs::remove_dir(&folder).unwrap();
+        state.perform(other, copy());
+        assert!(matches!(
+            state.for_screens.pop_front(),
+            Some((at, ToScreen::Ask { question: Question::Notice { message, .. }, .. }))
+                if at == other && message.contains(&path)
+        ));
+
+        // The project's folder is not the one that it will work in.
+        state.workspace.session_mut("a").unwrap().place = Place::NewWorktree;
+        assert!(!has_folder(&state));
+        state.perform(other, copy());
+        assert!(state.for_screens.is_empty());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_screen_that_asks() {
+        let (mut state, data) = with_sessions();
+        let other = state.screens.add(None);
+        let timeline = &mut state.lives.get_mut("a").unwrap().exchange.timeline;
+        timeline.push(Item::user("Look"));
+        timeline.push(Item::Assistant {
+            text: "**Done**".into(),
+        });
+        let end = u32::try_from(timeline.end_turn(1, None)).unwrap();
+        for row in [end, end - 1, end + 1] {
+            let action = Action::CopyAnswer {
+                session: "a".into(),
+                errand: None,
+                row,
+            };
+            state.perform(other, action);
+        }
+        assert_eq!(
+            state.for_screens.drain(..).collect::<Vec<_>>(),
+            [(other, ToScreen::Copy("**Done**".into()))]
+        );
         let _ = std::fs::remove_dir_all(data);
     }
 

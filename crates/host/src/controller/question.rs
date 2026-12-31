@@ -1209,6 +1209,9 @@ mod tests {
             Action::RevealProject {
                 project: app.project.clone(),
             },
+            Action::RevealSession {
+                session: "a".into(),
+            },
         ] {
             perform(far, action);
         }

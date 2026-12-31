@@ -143,6 +143,7 @@ extension SetupKind {
 /// A command to run elsewhere, all of it in view, with a button to copy it.
 private struct CommandLine: View {
     let command: String
+    @State private var copied = CopyMark()
 
     var body: some View {
         HStack(spacing: Spacing.standard) {
@@ -151,9 +152,9 @@ private struct CommandLine: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            IconButton(L10n.agentSetupCopy(command: command), symbol: "doc.on.doc", tooltip: L10n.chatCopy) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
+            CopyButton(L10n.agentSetupCopy(command: command), isDone: copied.part != nil, tooltip: L10n.chatCopy) {
+                copy(command)
+                copied.show()
             }
         }
         .padding(.vertical, Spacing.small)

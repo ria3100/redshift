@@ -161,7 +161,7 @@ extension ChatRow {
     var id: UInt32 {
         switch self {
         case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _), let .interrupted(id, _, _),
-             let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _, _): id
+             let .failed(id, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .turnEnd(id, _, _, _, _): id
         }
     }
 }
@@ -767,16 +767,16 @@ struct RowView: View, Equatable {
             }
         case let .notRemembered(_, text, reason):
             memory(L10n.chatNotRemembered, text: text, detail: reason)
-        case let .turnEnd(_, seconds, tokens, changes):
+        case let .turnEnd(_, seconds, tokens, changes, hasAnswer):
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: Spacing.medium) { turnEnd(seconds, tokens, changes) }
-                VStack(alignment: .leading, spacing: Spacing.standard) { turnEnd(seconds, tokens, changes) }
+                HStack(spacing: Spacing.medium) { turnEnd(seconds, tokens, changes, hasAnswer) }
+                VStack(alignment: .leading, spacing: Spacing.standard) { turnEnd(seconds, tokens, changes, hasAnswer) }
             }
         }
     }
 
     @ViewBuilder
-    private func turnEnd(_ seconds: UInt32, _ tokens: TokenCounts?, _ changes: ChangeCounts?) -> some View {
+    private func turnEnd(_ seconds: UInt32, _ tokens: TokenCounts?, _ changes: ChangeCounts?, _ hasAnswer: Bool) -> some View {
         HStack(spacing: Spacing.small) {
             note(L10n.chatWorked(time: spokenDuration(Int(seconds))), symbol: "clock")
             if let tokens {
@@ -785,6 +785,10 @@ struct RowView: View, Equatable {
                     .foregroundStyle(ColorRole.secondaryText)
                     .accessibilityHidden(true)
                 TokensButton(tokens: tokens, model: model) { press(.tokens) }
+            }
+            if hasAnswer {
+                CopyButton(L10n.chatCopyAnswer, isDone: model.copied.part == .answer) { press(.answer) }
+                    .listStop(model.stop(.answer))
             }
         }
         if let changes {

@@ -322,6 +322,10 @@ contract! {
         archived: bool,
         /// Commands run there, which archiving it stops.
         archive_stops: bool,
+        /// It has a folder to copy the path of.
+        has_folder: bool,
+        /// The Finder of this screen's Mac can show it.
+        can_reveal: bool,
     }
 
     /// What goes on in a session besides its agent.
@@ -1266,7 +1270,7 @@ contract! {
         Remembered { id: u32, note: String, file: Option<String> },
         NotRemembered { id: u32, note: String, reason: String },
         /// `tokens` only if all that the request took is known.
-        TurnEnd { id: u32, seconds: u32, tokens: Option<TokenCounts>, changes: Option<ChangeCounts> },
+        TurnEnd { id: u32, seconds: u32, tokens: Option<TokenCounts>, changes: Option<ChangeCounts>, has_answer: bool },
         /// Something was here that this version cannot read.
         Unreadable { id: u32 },
     }
@@ -1388,6 +1392,9 @@ contract! {
         /// In the current project without `project`.
         NewSession { project: Option<String>, bot: Option<String>, in_folder: bool },
         DeleteSession { session: String },
+        RevealSession { session: String },
+        /// Copies the path of the folder it works in.
+        CopyFolder { session: String },
         SetArchived { session: String, on: bool },
         SetArchiveExpanded { project: String, on: bool },
         SetInactiveExpanded { project: String, on: bool },
@@ -1450,6 +1457,8 @@ contract! {
         ShowEarlier { session: String, row: u32, to_start: bool },
         /// Shows all or only the ends of what came of a tool call.
         ShowResult { session: String, errand: Option<String>, tool: String, full: bool },
+        /// Copies what the agent said at the end of the turn that ended at `row`.
+        CopyAnswer { session: String, errand: Option<String>, row: u32 },
         Decide { session: String, errand: Option<String>, approval: String, decision: Decision },
         /// Asks for `completion`; without `of`, ends it.
         Complete { session: String, of: Option<Completing> },

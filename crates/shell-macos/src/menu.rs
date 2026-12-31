@@ -309,6 +309,9 @@ fn session_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
                 ],
             ),
             line(),
+            item(&tr!("sidebar-copy-folder"), sel!(copyFolder:), ""),
+            item(&tr!("sidebar-reveal"), sel!(revealSession:), ""),
+            line(),
             item(&tr!("menu-delete-session"), sel!(deleteSession:), ""),
         ],
     )

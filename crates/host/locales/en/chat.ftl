@@ -36,6 +36,8 @@ chat-failed = The agent stopped with an error
 chat-unprepared = The work could not begin
 chat-unreadable = This part of the conversation cannot be read
 chat-copy = Copy
+chat-copy-answer = Copy answer
+chat-copied = Copied
 chat-work-commands =
     { $count ->
         [one] { $count } command
