@@ -1349,9 +1349,9 @@ redshift_shape::contract! {
         Work { id: u32, summary: String, has_failed: bool, is_open: bool, entries: Vec<WorkEntry> },
         Errand { id: u32, errand: ErrandItem },
         Interrupted { id: u32, by: Interruption, can_continue: bool },
-        /// `agent` is the one to set up before it can go on. With `resets_at`, in seconds since
-        /// 1970, the usage limit is the reason, and there is no `text`.
-        Failed { id: u32, text: String, resets_at: Option<f64>, agent: Option<String>, failure: Failure },
+        /// With `resets_at`, in seconds since 1970, the usage limit is the reason, and there is no
+        /// `text`.
+        Failed { id: u32, text: String, resets_at: Option<f64>, remedy: Option<Remedy>, failure: Failure },
         /// A new conversation goes on from here, and was told `text` of the one before.
         Renewed { id: u32, text: String, turns: u32 },
         /// `file` is the page of the bot's memory that has more, if there is more.
@@ -1381,6 +1381,14 @@ redshift_shape::contract! {
         Unprepared,
         /// The agent has no record of the conversation.
         Lost,
+    }
+
+    /// What the user can do about a turn that failed.
+    enum Remedy {
+        /// The agent has to be installed, updated or signed in to first.
+        SetUp { agent: String },
+        /// The folder of the project is gone.
+        ChooseFolder { project: String },
     }
 
     /// What can be open at the right of the chat, one at a time.

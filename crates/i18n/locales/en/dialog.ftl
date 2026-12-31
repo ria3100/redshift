@@ -86,6 +86,14 @@ dialog-moved-unsure-message =
     { $folder }
 
     Redshift has nothing to compare it with, so it can’t tell whether this is the same project.
+dialog-moved-cut-title = Use this folder?
+dialog-moved-cut-message =
+    { $folder }
+
+    The repository in this folder does not have the worktrees of these sessions. If you use it, they stay disconnected from their repository. Their files are kept:
+
+    { $names }
+dialog-moved-more = and { $count } more
 dialog-moved-left-title = Not everything found the new folder
 dialog-moved-left-worktrees =
     The worktrees of these sessions could not be connected to the repository in the new folder. Their files are still there:

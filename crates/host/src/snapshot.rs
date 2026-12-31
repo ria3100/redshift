@@ -54,10 +54,11 @@ use redshift_protocol::contract::{
     FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption, LineChange,
     LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem, ProgramState,
     ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile,
-    RedoItem, RedoState, RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace,
-    SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage,
-    SidebarPlace, SidebarSnapshot, StateMeaning, StepItem, TokenCounts, TroubleKind, Unfinished,
-    WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
+    RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState, SessionHeader, SessionItem,
+    SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep,
+    ShellStage, SidebarPlace, SidebarSnapshot, StateMeaning, StepItem, TokenCounts, TroubleKind,
+    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    WorktreeNote,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -1211,21 +1212,23 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
             },
             text: text.clone(),
             resets_at: resets_at.map(seconds),
-            agent: agent.filter(|_| *needs_setup).cloned().map(String::from),
+            remedy: agent.filter(|_| *needs_setup).map(|agent| Remedy::SetUp {
+                agent: agent.clone().into(),
+            }),
         },
         Notice::Unprepared { text } => ChatRow::Failed {
             id,
             failure: Failure::Unprepared,
             text: text.clone(),
             resets_at: None,
-            agent: None,
+            remedy: None,
         },
         Notice::Lost => ChatRow::Failed {
             id,
             failure: Failure::Lost,
             text: String::new(),
             resets_at: None,
-            agent: None,
+            remedy: None,
         },
         Notice::Renewed { text, turns } => ChatRow::Renewed {
             id,

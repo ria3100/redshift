@@ -62,6 +62,14 @@ dialog-moved-unsure-message =
     { $folder }
 
     比べるための情報がないため、同じプロジェクトかどうかを確かめられません。
+dialog-moved-cut-title = このフォルダを使いますか？
+dialog-moved-cut-message =
+    { $folder }
+
+    次のセッションの worktree は、このフォルダのリポジトリにはありません。このフォルダを使うと、リポジトリとのつながりが切れたままになります。ファイルは残ります。
+
+    { $names }
+dialog-moved-more = ほか { $count } 件
 dialog-moved-left-title = 新しいフォルダに引き継げなかったものがあります
 dialog-moved-left-worktrees =
     次のセッションの worktree は、新しいフォルダのリポジトリにつなげませんでした。ファイルは残っています。

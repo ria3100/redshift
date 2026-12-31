@@ -852,7 +852,7 @@ struct RowView: View, Equatable {
             }
         case let .renewed(_, text, turns):
             RenewedRow(turns: turns, text: text, isOpen: model.showsRequest, stop: model.stop(.main)) { press(.main) }
-        case let .failed(_, text, resetsAt, agent, failure):
+        case let .failed(_, text, resetsAt, remedy, failure):
             let text = resetsAt.map { L10n.errandLimit(time: shortTime($0, in: .middleOfSentence)) } ?? text
             VStack(alignment: .leading, spacing: Spacing.standard) {
                 Label(failure.title, systemImage: failure == .limit ? "gauge.with.dots.needle.100percent" : "exclamationmark.triangle.fill")
@@ -864,8 +864,8 @@ struct RowView: View, Equatable {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if agent != nil {
-                    Button(L10n.agentSettings) { press(.main) }.buttonStyle(.normal).listStop(model.stop(.main))
+                if let remedy {
+                    Button(remedy.title) { press(.main) }.buttonStyle(.normal).listStop(model.stop(.main))
                 }
             }
             .padding(Spacing.medium)

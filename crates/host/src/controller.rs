@@ -3123,7 +3123,7 @@ impl State {
             let group = looking::Group::Project(item.id.clone());
             item.checks_worktrees = self.looking.is_told(&group);
             item.can_remove = self.can_remove(&item.id);
-            item.is_missing = self.missing.contains(&item.id);
+            item.is_missing = self.can_choose_folder(screen.id, &item.id);
             let sessions = item.sessions.iter_mut().chain(&mut item.inactive);
             for session in sessions.chain(&mut item.archived) {
                 session.can_delete = self.can_delete(&session.id);
@@ -3181,6 +3181,9 @@ impl State {
                 _ => None,
             });
             self.offer_stop(&session.id, errands);
+            if self.can_choose_folder(screen.id, &session.project_id) {
+                moved::offer_folder(&session.project_id, &mut chat.rows);
+            }
             chat.takes_message = self.takes_message(&session.id);
             chat.is_recalled = self.recalled(&session.id).is_some();
             chat.can_send_queued = self.can_send_queued(&session.id);

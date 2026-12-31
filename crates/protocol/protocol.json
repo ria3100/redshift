@@ -746,9 +746,9 @@
           "id": "u32"
         },
         "failed": {
-          "agent": "text?",
           "failure": "Failure",
           "id": "u32",
+          "remedy": "Remedy?",
           "resetsAt": "f64?",
           "text": "text"
         },
@@ -1704,6 +1704,16 @@
         "id": "text",
         "place": "text?",
         "text": "text"
+      }
+    },
+    "Remedy": {
+      "oneOf": {
+        "chooseFolder": {
+          "project": "text"
+        },
+        "setUp": {
+          "agent": "text"
+        }
       }
     },
     "Report": {

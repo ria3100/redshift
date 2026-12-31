@@ -3246,7 +3246,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case work(id: UInt32, summary: String, hasFailed: Bool, isOpen: Bool, entries: [WorkEntry])
     case errand(id: UInt32, errand: ErrandItem)
     case interrupted(id: UInt32, by: Interruption, canContinue: Bool)
-    case failed(id: UInt32, text: String, resetsAt: Double?, agent: String?, failure: Failure)
+    case failed(id: UInt32, text: String, resetsAt: Double?, remedy: Remedy?, failure: Failure)
     case renewed(id: UInt32, text: String, turns: UInt32)
     case remembered(id: UInt32, note: String, file: String?)
     case notRemembered(id: UInt32, note: String, reason: String)
@@ -3255,7 +3255,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case unreadable(id: UInt32)
 
     private enum CodingKeys: String, CodingKey {
-        case type, agent, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, hasAnswer, hasFailed, id, isOpen, mentions, note, reason, resetsAt, seconds, streaming, summary, text, tokens, turns
+        case type, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, hasAnswer, hasFailed, id, isOpen, mentions, note, reason, remedy, resetsAt, seconds, streaming, summary, text, tokens, turns
     }
 
     public init(from decoder: any Decoder) throws {
@@ -3278,7 +3278,7 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
         case "interrupted":
             self = .interrupted(id: try container.decode(UInt32.self, forKey: .id), by: try container.decode(Interruption.self, forKey: .by), canContinue: try container.decode(Bool.self, forKey: .canContinue))
         case "failed":
-            self = .failed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), resetsAt: try container.decodeIfPresent(Double.self, forKey: .resetsAt), agent: try container.decodeIfPresent(String.self, forKey: .agent), failure: try container.decode(Failure.self, forKey: .failure))
+            self = .failed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), resetsAt: try container.decodeIfPresent(Double.self, forKey: .resetsAt), remedy: try container.decodeIfPresent(Remedy.self, forKey: .remedy), failure: try container.decode(Failure.self, forKey: .failure))
         case "renewed":
             self = .renewed(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), turns: try container.decode(UInt32.self, forKey: .turns))
         case "remembered":
@@ -3337,12 +3337,12 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
             try container.encode(id, forKey: .id)
             try container.encode(by, forKey: .by)
             try container.encode(canContinue, forKey: .canContinue)
-        case let .failed(id, text, resetsAt, agent, failure):
+        case let .failed(id, text, resetsAt, remedy, failure):
             try container.encode("failed", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encodeIfPresent(resetsAt, forKey: .resetsAt)
-            try container.encodeIfPresent(agent, forKey: .agent)
+            try container.encodeIfPresent(remedy, forKey: .remedy)
             try container.encode(failure, forKey: .failure)
         case let .renewed(id, text, turns):
             try container.encode("renewed", forKey: .type)
@@ -3450,6 +3450,39 @@ nonisolated public enum Failure: Codable, Hashable, Sendable {
             try container.encode("unprepared", forKey: .type)
         case .lost:
             try container.encode("lost", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum Remedy: Codable, Hashable, Sendable {
+    case setUp(agent: String)
+    case chooseFolder(project: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, agent, project
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "setUp":
+            self = .setUp(agent: try container.decode(String.self, forKey: .agent))
+        case "chooseFolder":
+            self = .chooseFolder(project: try container.decode(String.self, forKey: .project))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .setUp(agent):
+            try container.encode("setUp", forKey: .type)
+            try container.encode(agent, forKey: .agent)
+        case let .chooseFolder(project):
+            try container.encode("chooseFolder", forKey: .type)
+            try container.encode(project, forKey: .project)
         }
     }
 }

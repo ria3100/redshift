@@ -263,7 +263,7 @@
     {"id":7,"summary":"a","hasFailed":true,"isOpen":true,"entries":[{"id":"a","kind":{"type":"command"},"name":"a","detail":"a","status":{"type":"running"},"result":null,"full":true}],"type":"work"},
     {"id":7,"errand":{"id":"a","name":"a","bot":null,"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true},"type":"errand"},
     {"id":7,"by":{"type":"user"},"canContinue":true,"type":"interrupted"},
-    {"id":7,"text":"a","resetsAt":0.5,"agent":"a","failure":{"type":"error"},"type":"failed"},
+    {"id":7,"text":"a","resetsAt":0.5,"remedy":{"agent":"a","type":"setUp"},"failure":{"type":"error"},"type":"failed"},
     {"id":7,"text":"a","turns":7,"type":"renewed"},
     {"id":7,"note":"a","file":"a","type":"remembered"},
     {"id":7,"note":"a","reason":"a","type":"notRemembered"},
@@ -782,6 +782,10 @@
   ],
   "RemarkItem": [
     {"id":"a","author":"a","place":"a","text":"a"}
+  ],
+  "Remedy": [
+    {"agent":"a","type":"setUp"},
+    {"project":"a","type":"chooseFolder"}
   ],
   "Report": [
     {"screens":7,"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"sharing":{"on":true,"state":{"type":"ready"}}}

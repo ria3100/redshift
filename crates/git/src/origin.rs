@@ -14,6 +14,25 @@ use crate::Repository;
 /// Begins what the file `.git` of a worktree says.
 const LINK: &str = "gitdir: ";
 
+/// How a worktree and its repository find each other: the file `.git` of the worktree, and the file
+/// `gitdir` of its entry in the repository.
+struct Joint {
+    link: PathBuf,
+    old_link: String,
+    new_link: String,
+    back: PathBuf,
+    old_back: String,
+    new_back: String,
+    entry: PathBuf,
+}
+
+/// Why a worktree cannot be connected.
+struct Apart {
+    why: io::Error,
+    /// It was connected as far as can be told, until the project goes elsewhere.
+    is_new: bool,
+}
+
 impl Repository {
     /// The commits without a parent that the one checked out goes back to. Git reads all of them for
     /// that, so it can take long.
@@ -34,53 +53,88 @@ impl Repository {
     /// folder that a project had in it. Nothing changes unless that repository had the worktree and
     /// this one has it. `git worktree repair` would also change all others.
     pub fn rejoin(&self, root: &Path, before: &Path) -> io::Result<()> {
-        let link = root.canonicalize()?.join(".git");
-        if !link.symlink_metadata()?.is_file() {
-            return Err(refused("its .git is no plain file"));
+        let joint = self.joint(root, before).map_err(|apart| apart.why)?;
+        let Joint {
+            link, back, entry, ..
+        } = &joint;
+        let joined = replace(back, &joint.old_back, &joint.new_back)
+            .and_then(|()| replace(link, &joint.old_link, &joint.new_link))
+            .and_then(|()| self.at(root).is_at(entry));
+        if joined.is_err() {
+            replace(link, &joint.new_link, &joint.old_link)?;
+            replace(back, &joint.new_back, &joint.old_back)?;
         }
-        let old_link = read(&link)?;
+        joined
+    }
+
+    /// Whether the worktree at `root` led to the repository around `before`, and [`Self::rejoin`]
+    /// would refuse it. Changes nothing.
+    pub fn cuts_off(&self, root: &Path, before: &Path) -> bool {
+        self.joint(root, before).is_err_and(|apart| apart.is_new)
+    }
+
+    /// What has to be written to have the worktree lead here.
+    fn joint(&self, root: &Path, before: &Path) -> Result<Joint, Apart> {
+        let old = |why| Apart { why, is_new: false };
+        let root = root.canonicalize().map_err(old)?;
+        let link = root.join(".git");
+        let old_link = read(&link).map_err(old)?;
         let to = old_link.strip_prefix(LINK).map(line);
-        let to = to.ok_or_else(|| refused("its .git does not lead to a repository"))?;
-        let from = plain(&root.canonicalize()?.join(to));
-        let name = from.file_name().ok_or(ErrorKind::InvalidData)?;
-        let entry = self.shared_dir()?.join("worktrees").join(name);
-        let entry = entry.canonicalize()?;
-        let is_done = from == entry;
+        let to = to.ok_or_else(|| old(refused("its .git does not lead to a repository")))?;
+        let from = plain(&root.join(to));
+        let entry = self.entry_named(&from);
+        let is_done = entry.as_ref().is_ok_and(|entry| *entry == from);
         if !is_done && !was_around(&from, before) {
-            return Err(refused("it was in another repository"));
+            return Err(old(refused("it was in another repository")));
         }
+        let new = |why| Apart {
+            why,
+            is_new: !is_done,
+        };
+        let entry = entry.map_err(new)?;
         let back = entry.join("gitdir");
-        if !back.symlink_metadata()?.is_file() {
-            return Err(refused("what the repository says of it is no plain file"));
+        for file in [&link, &back] {
+            if !file.symlink_metadata().map_err(new)?.is_file() {
+                let why = format!("{} is no plain file", file.display());
+                return Err(new(refused(&why)));
+            }
         }
-        let old_back = read(&back)?;
+        let old_back = read(&back).map_err(new)?;
         // From where the repository was, or from here if this was cut off before.
         let leads = |from: &Path| {
             let to = plain(&from.join(line(&old_back))).canonicalize();
             to.is_ok_and(|to| to == link)
         };
         if !leads(&from) && !leads(&entry) {
-            return Err(refused("the repository has another worktree there"));
+            return Err(new(refused("the repository has another worktree there")));
         }
         let new_back = if Path::new(line(&old_back)).is_relative() {
-            format!("{}\n", text(&relative(&entry, &link))?)
+            format!("{}\n", text(&relative(&entry, &link)).map_err(new)?)
         } else {
             old_back.clone()
         };
         let new_link = if Path::new(to).is_relative() {
-            relative(link.parent().unwrap_or(root), &entry)
+            relative(&root, &entry)
         } else {
             entry.clone()
         };
-        let new_link = format!("{LINK}{}\n", text(&new_link)?);
-        let joined = replace(&back, &old_back, &new_back)
-            .and_then(|()| replace(&link, &old_link, &new_link))
-            .and_then(|()| self.at(root).is_at(&entry));
-        if joined.is_err() {
-            replace(&link, &new_link, &old_link)?;
-            replace(&back, &new_back, &old_back)?;
-        }
-        joined
+        let new_link = format!("{LINK}{}\n", text(&new_link).map_err(new)?);
+        Ok(Joint {
+            link,
+            old_link,
+            new_link,
+            back,
+            old_back,
+            new_back,
+            entry,
+        })
+    }
+
+    /// What this repository has under the name that a worktree had in another place.
+    fn entry_named(&self, from: &Path) -> io::Result<PathBuf> {
+        let name = from.file_name().ok_or(ErrorKind::InvalidData)?;
+        let entry = self.shared_dir()?.join("worktrees").join(name);
+        entry.canonicalize()
     }
 
     /// Whether Git finds the entry of a worktree from its folder, with its commit and its branch.
@@ -260,6 +314,10 @@ mod tests {
             self.repository.rejoin(&self.mine, &self.before)
         }
 
+        fn cuts_off(&self) -> bool {
+            self.repository.cuts_off(&self.mine, &self.before)
+        }
+
         /// It is refused, and all is as it was.
         fn stays(&self) {
             let says = self.says();
@@ -285,6 +343,9 @@ mod tests {
             let before = theirs();
             let mine = moved.repository.at(&moved.mine);
             assert!(mine.head().is_err());
+            let says = moved.says();
+            assert!(!moved.cuts_off());
+            assert_eq!(moved.says(), says, "it only looks");
             moved.rejoin().unwrap();
             assert_eq!(mine.branch().as_deref(), Some("mine"));
             assert_eq!(theirs(), before);
@@ -320,6 +381,7 @@ mod tests {
         for is_relative in [false, true] {
             let moved = moved(is_relative, |_| {});
             std::fs::write(moved.entry().join("HEAD"), "ref: refs/heads/none\n").unwrap();
+            assert!(!moved.cuts_off(), "it was broken before");
             moved.stays();
         }
     }
@@ -335,11 +397,19 @@ mod tests {
                 .is_err()
         );
         assert_eq!(one.says(), says);
+        assert!(!one.repository.cuts_off(&one.mine, &before.join("sub")));
+
+        let broken = moved(false, |mine| {
+            std::fs::write(mine.join(".git"), "nothing\n").unwrap();
+        });
+        assert!(!broken.cuts_off());
+        broken.stays();
 
         let linked = moved(false, |mine| {
             std::fs::rename(mine.join(".git"), mine.join("link")).unwrap();
             std::os::unix::fs::symlink("link", mine.join(".git")).unwrap();
         });
+        assert!(linked.cuts_off(), "Git read it");
         linked.stays();
 
         let other = moved(false, |_| {});
@@ -348,6 +418,7 @@ mod tests {
             format!("{}\n", other.theirs.join(".git").display()),
         )
         .unwrap();
+        assert!(other.cuts_off());
         other.stays();
     }
 
@@ -370,6 +441,7 @@ mod tests {
                 add(&copy, &at.with_file_name("of-clone"));
             }
             for repository in [&copy, &other.repository] {
+                assert!(repository.cuts_off(&moved.mine, &moved.before));
                 assert!(repository.rejoin(&moved.mine, &moved.before).is_err());
                 assert_eq!(moved.says(), says);
             }

@@ -43,10 +43,11 @@ pub(super) enum About {
     MovedProject {
         project: String,
     },
-    /// It could not be told whether `folder` is the project's.
+    /// Whether to go to `folder` although this means what is to be `agreed` to.
     UseFolder {
         project: String,
         folder: PathBuf,
+        agreed: moved::Agreed,
     },
     Attach {
         session: String,

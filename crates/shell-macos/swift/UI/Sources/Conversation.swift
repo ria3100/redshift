@@ -90,7 +90,7 @@ final class RowModel {
             [.main] + entries.filter { (isOpen || $0.status == .running) && $0.canShowMore != nil }.map { .result($0.id) }
         case let .redone(_, canUndo): canUndo ? [.main] : []
         case let .interrupted(_, _, canContinue): canContinue ? [.main] : []
-        case let .failed(_, _, _, agent, _): agent == nil ? [] : [.main]
+        case let .failed(_, _, _, remedy, _): remedy == nil ? [] : [.main]
         case let .turnEnd(_, _, tokens, changes, hasAnswer):
             (tokens == nil ? [] : [.tokens]) + (hasAnswer ? [.answer] : []) + (changes == nil ? [] : [.main])
         case .unreadable, .notRemembered, .notAsked, .compacted: []
@@ -108,7 +108,7 @@ final class RowModel {
         case (.remembered, _): L10n.chatMemory
         case (.redone, _): L10n.rewindUndoBegin
         case (.interrupted, _): L10n.chatContinue
-        case (.failed, _): L10n.agentSettings
+        case let (.failed(_, _, _, remedy, _), _): remedy?.title ?? ""
         case let (.turnEnd(_, _, tokens, _, _), .tokens): tokens?.spoken ?? ""
         case (.turnEnd, .answer): L10n.chatCopyAnswer
         case let (.turnEnd(_, _, _, changes, _), _): L10n.changesFiles(count: Int(changes?.files ?? 0))
@@ -118,6 +118,16 @@ final class RowModel {
             entries.first { $0.id == id }.map { ($0.canShowMore ?? "") + ", " + $0.detail } ?? ""
         case let (.work(_, summary, hasFailed, _, _), _): hasFailed ? summary + ", " + L10n.chatEntryFailed : summary
         default: ""
+        }
+    }
+}
+
+extension Remedy {
+    /// Of its button.
+    var title: String {
+        switch self {
+        case .setUp: L10n.agentSettings
+        case .chooseFolder: L10n.dialogMovedChoose
         }
     }
 }
@@ -605,7 +615,12 @@ struct RowActions {
             }
         case let (.errand(_, errand), .stop): rust.send(.stopErrand(session: session, errand: errand.id))
         case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
-        case let (.failed(_, _, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
+        case let (.failed(_, _, _, remedy, _), _):
+            switch remedy {
+            case let .setUp(agent): rust.send(.openSettings(agent: agent))
+            case let .chooseFolder(project): rust.send(.chooseProjectFolder(project: project))
+            case nil: break
+            }
         case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))
         case (.turnEnd, .tokens): model.showsTokens.toggle()
         case let (.turnEnd(id, _, _, _, _), .answer):

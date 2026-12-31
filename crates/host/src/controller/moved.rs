@@ -18,7 +18,11 @@ use crate::memory::Memory;
 use crate::profile;
 use crate::snapshot::{activity_of, with_tilde};
 use crate::work::{self, repository};
+use redshift_protocol::contract::{ChatRow, Failure, Remedy};
 use redshift_protocol::message::{Answer, Question};
+
+/// How many sessions a dialog names at most, if it leaves some out.
+const NAMED: usize = 8;
 
 /// What a folder is to a project.
 enum Match {
@@ -47,7 +51,7 @@ impl Left {
     fn text(&self) -> String {
         let mut parts = Vec::new();
         if !self.sessions.is_empty() {
-            let names = self.sessions.join("\n");
+            let names = list(&self.sessions);
             parts.push(tr!("dialog-moved-left-worktrees", names = names));
         }
         if let Some(memory) = &self.memory {
@@ -94,8 +98,8 @@ fn compare(folder: &Path, origin: Option<&Origin>) -> Match {
     }
 }
 
-/// Connects the worktrees that are there to the repository in `folder`. Returns the sessions of
-/// those that it does not have. `from` is where the project was.
+/// Connects the worktrees to the repository in `folder`. Returns the sessions of those that it does
+/// not have. `from` is where the project was.
 fn rejoin(folder: &Path, from: &Path, trees: Vec<Tree>) -> Vec<String> {
     let repository = repository(folder);
     let joins = |root: &Path| {
@@ -109,9 +113,36 @@ fn rejoin(folder: &Path, from: &Path, trees: Vec<Tree>) -> Vec<String> {
             .is_ok()
         })
     };
-    let there = trees.into_iter().filter(|(_, root)| root.is_dir());
-    let left = there.filter(|(_, root)| !joins(root));
+    let left = trees.into_iter().filter(|(_, root)| !joins(root));
     left.map(|(name, _)| name).collect()
+}
+
+/// The worktrees that lose their repository if the project goes on in `folder`.
+fn cut_off(folder: &Path, from: &Path, trees: &[Tree]) -> Vec<Tree> {
+    let repository = repository(folder);
+    let is_cut = |root: &Path| {
+        let repository = repository.as_ref();
+        repository.is_none_or(|repository| repository.cuts_off(root, from))
+    };
+    let cut = trees.iter().filter(|(_, root)| is_cut(root));
+    cut.cloned().collect()
+}
+
+/// What the user agreed to about a folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Agreed {
+    /// It cannot be told whether it is the project's.
+    is_unsure: bool,
+    /// These worktrees lose their repository.
+    trees: Vec<Tree>,
+}
+
+/// What became of going to a folder.
+enum Outcome {
+    Refused,
+    /// The user has to agree to this first. Nothing changed.
+    Asks(Agreed),
+    Went(Left, Option<Origin>),
 }
 
 /// Does what the user decided about a folder that is gone.
@@ -122,74 +153,124 @@ pub(super) fn follow(at: ScreenId, about: About, answer: Answer) {
         }
         (About::MovedProject { project }, Answer::Paths { paths }) => {
             if let Some(folder) = paths.into_iter().next() {
-                chosen(at, project, folder.into());
+                go(at, project, folder.into(), Agreed::default());
             }
         }
-        (About::UseFolder { project, folder }, Answer::Confirmed) => begin(at, project, folder),
+        (
+            About::UseFolder {
+                project,
+                folder,
+                agreed,
+            },
+            Answer::Confirmed,
+        ) => go(at, project, folder, agreed),
         _ => {}
     }
 }
 
-/// The user chose `folder` as where the project is now.
-fn chosen(at: ScreenId, project: String, folder: PathBuf) {
-    let origin = with(|state| {
-        if state.refuses(at, &project, Some(&folder)) {
-            return None;
-        }
-        Some(state.workspace.project(&project)?.origin.clone())
-    });
-    let Some(origin) = origin.flatten() else {
-        return;
-    };
-    let compared = {
-        let folder = folder.clone();
-        move || compare(&folder, origin.as_ref())
-    };
-    work::away(compared, move |found| match found {
-        Match::Same => begin(at, project, folder),
-        Match::Other => {
-            with(|state| {
-                state.tell_user(Some(at), || {
-                    (
-                        tr!("dialog-moved-refused"),
-                        tr!("dialog-moved-other", folder = shown(&folder)),
-                    )
-                });
-            });
-        }
-        Match::Unsure => {
-            with(|state| state.ask_user(at, About::UseFolder { project, folder }));
-        }
-    });
-}
-
-/// Goes to `folder`, unless something is in the way by now.
-fn begin(at: ScreenId, project: String, folder: PathBuf) {
+/// Goes to `folder`, where the user says that the project is now, if nothing is in the way and they
+/// agreed to all that this means.
+fn go(at: ScreenId, project: String, folder: PathBuf, agreed: Agreed) {
     let found = with(|state| {
         if state.refuses(at, &project, Some(&folder)) {
             return None;
         }
         let entry = state.workspace.project(&project)?;
-        Some((entry.path.clone(), state.trees_of(&project)))
+        let known = (entry.path.clone(), entry.origin.clone());
+        Some((known, state.trees_of(&project)))
     });
-    let Some((from, trees)) = found.flatten() else {
+    let Some(((from, origin), trees)) = found.flatten() else {
         return;
     };
-    let moves = {
+    let goes = {
         let folder = folder.clone();
-        move || {
-            let left = Left {
-                sessions: rejoin(&folder, &from, trees),
-                memory: Memory::move_project(&profile::bots(), &from, &folder).err(),
-            };
-            // Not what was known: the user may have agreed to another repository.
-            (left, origin_of(&folder, None))
-        }
+        move || try_to_go(&folder, &from, origin.as_ref(), trees, agreed)
     };
-    work::away(moves, move |(left, origin)| {
-        with(|state| state.moved(at, &project, &folder, &left, origin));
+    work::away(goes, move |outcome| {
+        with(|state| match outcome {
+            Outcome::Refused => state.tell_user(Some(at), || {
+                (
+                    tr!("dialog-moved-refused"),
+                    tr!("dialog-moved-other", folder = shown(&folder)),
+                )
+            }),
+            Outcome::Asks(agreed) => {
+                let about = About::UseFolder {
+                    project,
+                    folder,
+                    agreed,
+                };
+                state.ask_user(at, about);
+            }
+            Outcome::Went(left, origin) => state.moved(at, &project, &folder, &left, origin),
+        });
         refresh_soon();
     });
+}
+
+fn try_to_go(
+    folder: &Path,
+    from: &Path,
+    origin: Option<&Origin>,
+    mut trees: Vec<Tree>,
+    mut agreed: Agreed,
+) -> Outcome {
+    match compare(folder, origin) {
+        Match::Other => return Outcome::Refused,
+        Match::Unsure if !agreed.is_unsure => {
+            agreed.is_unsure = true;
+            agreed.trees.clear();
+            return Outcome::Asks(agreed);
+        }
+        Match::Same | Match::Unsure => {}
+    }
+    trees.retain(|(_, root)| root.is_dir());
+    let cut = cut_off(folder, from, &trees);
+    let is_agreed = |root: &Path| agreed.trees.iter().any(|(_, agreed)| agreed == root);
+    if !cut.iter().all(|(_, root)| is_agreed(root)) {
+        agreed.trees = cut;
+        return Outcome::Asks(agreed);
+    }
+    trees.retain(|tree| !cut.contains(tree));
+    let left = Left {
+        sessions: rejoin(folder, from, trees),
+        memory: Memory::move_project(&profile::bots(), from, folder).err(),
+    };
+    // Not what was known: the user may have agreed to another repository.
+    Outcome::Went(left, origin_of(folder, None))
+}
+
+/// Has the last turn offer to choose the project's folder, if it could not begin.
+pub(super) fn offer_folder(project: &str, rows: &mut [ChatRow]) {
+    let last_turn = rows.iter_mut().rev();
+    let mut last_turn = last_turn.take_while(|row| !matches!(row, ChatRow::User { .. }));
+    let last = last_turn.find_map(|row| match row {
+        ChatRow::Failed {
+            remedy,
+            failure: Failure::Unprepared,
+            ..
+        } => Some(remedy),
+        _ => None,
+    });
+    if let Some(remedy) = last {
+        *remedy = Some(Remedy::ChooseFolder {
+            project: project.to_owned(),
+        });
+    }
+}
+
+/// The names, one on each line, or only the first ones if there are many.
+fn list(names: &[String]) -> String {
+    let shown = if names.len() > NAMED + 1 {
+        NAMED
+    } else {
+        names.len()
+    };
+    let mut lines = names[..shown].to_vec();
+    if shown < names.len() {
+        lines.push(tr!("dialog-moved-more", count = names.len() - shown));
+    }
+    lines.join("\n")
 }
 
 fn shown(folder: &Path) -> String {
@@ -230,6 +311,12 @@ impl State {
                 }
             });
         });
+    }
+
+    /// Whether the folder of the project is gone, and the user of the screen can say where it is.
+    /// Another Mac chooses no folder here.
+    pub(super) fn can_choose_folder(&self, at: ScreenId, project: &str) -> bool {
+        !at.is_far() && self.missing.contains(project)
     }
 
     /// Has the user choose where the project's folder is now.
@@ -297,6 +384,19 @@ impl State {
                 message: tr!("dialog-moved-message", name = name),
                 button: tr!("dialog-moved-button"),
             },
+            About::UseFolder { folder, agreed, .. } if !agreed.trees.is_empty() => {
+                let names = agreed.trees.iter().map(|(name, _)| name.clone());
+                let names = list(&names.collect::<Vec<_>>());
+                Question::Confirm {
+                    title: tr!("dialog-moved-cut-title"),
+                    message: tr!(
+                        "dialog-moved-cut-message",
+                        folder = shown(folder),
+                        names = names
+                    ),
+                    button: tr!("dialog-moved-button"),
+                }
+            }
             About::UseFolder { folder, .. } => Question::Confirm {
                 title: tr!("dialog-moved-unsure-title", name = name),
                 message: tr!("dialog-moved-unsure-message", folder = shown(folder)),
@@ -360,6 +460,7 @@ impl State {
 mod tests {
     use std::process::Command;
 
+    use redshift_core::timeline::{Item, Notice};
     use redshift_core::workspace::Worktree;
 
     use super::super::testing::{take, with_sessions};
@@ -526,16 +627,21 @@ mod tests {
         let path = root.to_str().unwrap();
         let add = ["worktree", "add", "-q", "-b", "b", path];
         git(&app.at(repository), &add);
+        place(&root, "b");
+        root
+    }
+
+    /// The session works in the worktree, whose branch has the same name.
+    fn place(root: &Path, session: &str) {
         on(|state| {
-            state.workspace.session_mut("b").unwrap().place = Place::Worktree(Worktree {
-                root: root.clone(),
-                folder: root.clone(),
-                branch: "b".into(),
+            state.workspace.session_mut(session).unwrap().place = Place::Worktree(Worktree {
+                root: root.to_path_buf(),
+                folder: root.to_path_buf(),
+                branch: session.into(),
                 base: "main".into(),
                 base_branch: None,
             });
         });
-        root
     }
 
     #[test]
@@ -553,17 +659,112 @@ mod tests {
         assert!(work::repository(&root).unwrap().head().is_ok());
     }
 
-    #[test]
-    fn a_copy_leaves_the_worktrees_as_they_are() {
+    /// The user has to agree that the worktrees of these sessions are cut off.
+    fn asks_about_cut((id, question): (String, Question), folder: &Path, names: &str) -> String {
+        let Question::Confirm { title, message, .. } = question else {
+            panic!("{question:?}");
+        };
+        assert_eq!(title, tr!("dialog-moved-cut-title"));
+        let folder = shown(folder);
+        let words = tr!("dialog-moved-cut-message", folder = folder, names = names);
+        assert_eq!(message, words);
+        id
+    }
+
+    /// The project's repository was moved to "store" and has a copy in "copy".
+    fn copied() -> (App, PathBuf) {
         let app = App::in_repository();
         let root = give_worktree(&app, "shop");
         git(&app.at("shop"), &["clone", "-q", ".", "../copy"]);
         app.rename("shop", "store");
+        (app, root)
+    }
+
+    #[test]
+    fn a_copy_is_only_used_if_the_user_agrees_to_cut_the_worktrees_off() {
+        let (app, root) = copied();
         let link = || std::fs::read(root.join(".git")).unwrap();
-        let before = link();
-        let left = tr!("dialog-moved-left-worktrees", names = "b");
-        assert_eq!(told(app.go_to("copy").unwrap()), left);
+        let (before, saved) = (link(), on(|state| state.workspace.clone()));
+        let id = asks_about_cut(app.go_to("copy").unwrap(), &app.at("copy"), "b");
+        answered(AT, &id, Answer::Cancelled);
+        while work::go_on() {}
+        assert_eq!(asked(), None);
+        assert!(on(|state| state.workspace == saved), "nothing changed");
         assert_eq!(link(), before);
+
+        let id = asks_about_cut(app.go_to("copy").unwrap(), &app.at("copy"), "b");
+        answered(AT, &id, Answer::Confirmed);
+        while work::go_on() {}
+        assert_eq!(asked(), None, "the user knows what is left");
+        assert_eq!(app.folder(), app.at("copy"));
+        assert_eq!(link(), before);
+    }
+
+    #[test]
+    fn who_cancels_a_copy_can_choose_the_moved_repository() {
+        let (app, root) = copied();
+        let id = asks_about_cut(app.go_to("copy").unwrap(), &app.at("copy"), "b");
+        answered(AT, &id, Answer::Cancelled);
+        assert_eq!(app.go_to("store"), None);
+        assert!(work::repository(&root).unwrap().head().is_ok());
+    }
+
+    #[test]
+    fn what_changed_after_the_question_is_looked_at_again() {
+        let (app, _) = copied();
+        let ask = |names| asks_about_cut(app.go_to("copy").unwrap(), &app.at("copy"), names);
+        let confirm = |id: &str| {
+            answered(AT, id, Answer::Confirmed);
+            while work::go_on() {}
+            asked()
+        };
+        let id = ask("b");
+        // Another one that the copy does not have.
+        let second = app.at("second");
+        let path = second.to_str().unwrap();
+        git(
+            &app.at("store"),
+            &["worktree", "add", "-q", "-b", "c", path],
+        );
+        let was = format!(
+            "gitdir: {}/.git/worktrees/second\n",
+            app.at("shop").display()
+        );
+        std::fs::write(second.join(".git"), was).unwrap();
+        place(&second, "c");
+        let id = asks_about_cut(confirm(&id).unwrap(), &app.at("copy"), "b\nc");
+        // Another repository took its place.
+        std::fs::remove_dir_all(app.at("copy")).unwrap();
+        make_repository(&app.at("copy"), "other");
+        let other = tr!("dialog-moved-other", folder = shown(&app.at("copy")));
+        assert_eq!(told(confirm(&id).unwrap()), other);
+        assert_eq!(app.folder(), app.at("shop"));
+    }
+
+    #[test]
+    fn worktrees_that_are_gone_or_were_broken_before_are_not_asked_about() {
+        for is_gone in [true, false] {
+            let (app, root) = copied();
+            if is_gone {
+                std::fs::remove_dir_all(&root).unwrap();
+            } else {
+                std::fs::write(root.join(".git"), "nothing\n").unwrap();
+            }
+            let left = tr!("dialog-moved-left-worktrees", names = "b");
+            let said = app.go_to("copy").map(told);
+            assert_eq!(said, (!is_gone).then_some(left));
+            assert_eq!(app.folder(), app.at("copy"));
+        }
+    }
+
+    #[test]
+    fn many_sessions_are_counted() {
+        let names = |count: usize| (0..count).map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(list(&names(NAMED + 1)).lines().count(), NAMED + 1);
+        let many = list(&names(NAMED + 3));
+        assert_eq!(many.lines().count(), NAMED + 1);
+        let more = tr!("dialog-moved-more", count = 3);
+        assert_eq!(many.lines().last(), Some(&*more));
     }
 
     #[test]
@@ -626,6 +827,60 @@ mod tests {
             name = "store"
         );
         assert_eq!(told(app.go_to("store").unwrap()), taken);
+    }
+
+    #[test]
+    fn a_turn_that_could_not_begin_offers_to_choose_the_folder() {
+        let app = App::in_repository();
+        on(|state| {
+            let live = state.lives.get_mut("a").unwrap();
+            for text in ["one", "two"] {
+                live.exchange.timeline.push(Item::user(text));
+                let text = text.to_owned();
+                live.exchange
+                    .timeline
+                    .end_turn(0, Some(Notice::Unprepared { text }));
+            }
+        });
+        let offers = || {
+            on(|state| {
+                state.read_branches();
+                let rows = state.chat(state.screens.get(AT).unwrap()).rows;
+                let failed = rows.into_iter().filter_map(|row| match row {
+                    ChatRow::Failed { remedy, .. } => Some(remedy),
+                    _ => None,
+                });
+                failed.collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(offers(), [None, None], "something else was not ready");
+        app.rename("shop", "store");
+        assert!(!on(|state| {
+            let far = state.screens.add(None);
+            state.can_choose_folder(far, &app.project)
+        }));
+        let project = app.project.clone();
+        assert_eq!(offers(), [None, Some(Remedy::ChooseFolder { project })]);
+        on(|state| {
+            let live = state.lives.get_mut("a").unwrap();
+            live.exchange.timeline.push(Item::user("three"));
+        });
+        assert_eq!(offers(), [None, None], "a later turn began");
+    }
+
+    #[test]
+    fn a_folder_chosen_again_is_not_offered_any_more() {
+        let app = App::in_repository();
+        app.rename("shop", "store");
+        let can_choose = || {
+            on(|state| {
+                state.read_branches();
+                state.can_choose_folder(AT, &app.project)
+            })
+        };
+        assert!(can_choose());
+        assert_eq!(app.go_to("store"), None);
+        assert!(!can_choose());
     }
 
     #[test]
