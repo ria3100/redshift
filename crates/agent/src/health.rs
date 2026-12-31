@@ -69,14 +69,39 @@ pub(crate) fn numbers(version: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
-/// The version that `--version` tells first, or right after `name`, as it is written and in numbers.
-pub(crate) fn version(ask: &mut dyn Ask, name: &str) -> Option<(String, [u64; 3])> {
+/// The version in the first word that it says after one of `names`, whichever fits first, and its
+/// numbers.
+pub(crate) fn version(ask: &mut dyn Ask, names: &[&str]) -> Option<(String, [u64; 3])> {
     let answered = ask
         .run(&["--version"], "")
         .filter(|answered| answered.success)?;
-    let said = answered.said.trim_start().strip_prefix(name)?;
+    let said = answered.said.trim_start();
+    let said = names.iter().find_map(|name| said.strip_prefix(name))?;
     let word = said.split_whitespace().next()?;
     Some((word.to_owned(), numbers(word)?))
+}
+
+/// What a connection told that only looked: all models, the efforts of the default one if it is
+/// known, and then each model with its own. `None` if it told no model.
+pub(crate) fn offered(heard: &[Event]) -> Option<Offers> {
+    let mut offers = Offers::default();
+    let mut using = None;
+    for event in heard {
+        match event {
+            Event::Models(models) => offers.models.clone_from(models),
+            Event::Using(model) => using = Some(&**model),
+            Event::Efforts(efforts) => offers.set_efforts(using, efforts.clone()),
+            _ => {}
+        }
+    }
+    (!offers.models.is_empty()).then_some(offers)
+}
+
+/// The name of an effort that has only an ID.
+pub(crate) fn capitalized(word: &str) -> String {
+    let mut letters = word.chars();
+    let first = letters.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(letters).collect()
 }
 
 /// How much a model thinks, as it ends the IDs in a list, from the least on.
@@ -188,15 +213,15 @@ pub(crate) mod tests {
             ("1.6", None),
             ("", None),
         ] {
-            let found = version(&mut program(&[("--version", true, text)]), "");
+            let found = version(&mut program(&[("--version", true, text)]), &[""]);
             assert_eq!(found.map(|(_, numbers)| numbers), expected, "{text}");
         }
         assert_eq!(
-            version(&mut program(&[("--version", false, "1.6.4")]), ""),
+            version(&mut program(&[("--version", false, "1.6.4")]), &[""]),
             None
         );
-        assert_eq!(version(&mut program(&[]), ""), None);
-        let named = |text| version(&mut program(&[("--version", true, text)]), "codex-cli ");
+        assert_eq!(version(&mut program(&[]), &[""]), None);
+        let named = |text| version(&mut program(&[("--version", true, text)]), &["codex-cli "]);
         let found = named("codex-cli 0.180.0\n").map(|(text, _)| text);
         assert_eq!(found.as_deref(), Some("0.180.0"));
         assert_eq!(named("0.180.0"), None, "another program");

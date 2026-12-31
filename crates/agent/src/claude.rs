@@ -131,7 +131,7 @@ impl Agent for ClaudeCode {
     }
 
     fn health(&self, ask: &mut dyn Ask) -> Health {
-        let Some((version, numbers)) = version(ask, "") else {
+        let Some((version, numbers)) = version(ask, &[""]) else {
             return Health {
                 version: None,
                 standing: Standing::Unclear,
@@ -1518,6 +1518,23 @@ mod tests {
         let refused = |reason: &str| Err(Trouble::Refused(reason.into()));
         assert_eq!(can_cut(&[failed]), refused("no such message"));
         assert_eq!(can_cut(&[]), refused(""));
+    }
+
+    #[test]
+    fn a_trial_that_is_cut_off_is_no_consent() {
+        let answer = r#"{"type":"control_response","response":{"response":{"commands":[]}}}"#;
+        let begun = r#"{"type":"system","subtype":"init","session_id":"s","model":"m"}"#;
+        let tried = |lines: &[&str]| {
+            let mut claude = Claude::default();
+            claude.start();
+            let events = lines.iter().flat_map(|line| claude.handle(line).events);
+            ClaudeCode.can_cut(&events.collect::<Vec<_>>())
+        };
+        for length in 0..answer.len() {
+            let heard = tried(&[begun, &answer[..length]]);
+            assert!(heard.is_err(), "{length}: {heard:?}");
+        }
+        assert_eq!(tried(&[begun, answer]), Ok(None));
     }
 
     #[test]

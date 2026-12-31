@@ -13,7 +13,7 @@ use redshift_core::workspace::Mode;
 use serde_json::{Value, json};
 
 use self::talk::Talk;
-use crate::health::version;
+use crate::health::{offered, version};
 use crate::{
     Abilities, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers, Program,
     Standing, Start, Trouble,
@@ -59,7 +59,7 @@ impl Agent for Codex {
     }
 
     fn health(&self, ask: &mut dyn Ask) -> Health {
-        let Some((version, numbers)) = version(ask, "codex-cli ") else {
+        let Some((version, numbers)) = version(ask, &["codex-cli "]) else {
             return Health {
                 version: None,
                 standing: Standing::Unclear,
@@ -134,24 +134,6 @@ fn start(connection: Talk) -> Start {
         relays: false,
         gate: None,
     }
-}
-
-/// What [`Talk::look`] heard: all models, and then each with its efforts, the default one last.
-fn offered(heard: &[Event]) -> Option<Offers> {
-    let mut offers = Offers::default();
-    let mut using = None;
-    for event in heard {
-        match event {
-            Event::Models(models) => offers.models.clone_from(models),
-            Event::Using(model) => using = Some(&**model),
-            Event::Efforts(efforts) => {
-                offers.set_efforts(using, efforts.clone());
-                offers.set_efforts(None, efforts.clone());
-            }
-            _ => {}
-        }
-    }
-    (!offers.models.is_empty()).then_some(offers)
 }
 
 /// What Codex may do in a mode. It holds commands in a sandbox, and asks to leave that.

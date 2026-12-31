@@ -87,7 +87,7 @@ impl Agent for Antigravity {
 
     /// An older one is asked nothing more: what it makes of the command is not known.
     fn health(&self, ask: &mut dyn Ask) -> Health {
-        let Some((version, numbers)) = version(ask, "") else {
+        let Some((version, numbers)) = version(ask, &[""]) else {
             return Health {
                 version: None,
                 standing: Standing::Unclear,
@@ -346,5 +346,38 @@ mod tests {
         let broken = [Event::Broken(refused.clone())];
         assert_eq!(Antigravity.can_cut(&broken), Err(refused));
         assert_eq!(Antigravity.can_cut(&[]), Err(Trouble::NoAnswer));
+    }
+
+    #[test]
+    fn a_copy_that_is_cut_off_is_no_consent() {
+        let host = Host {
+            folder: "/w".into(),
+            executable: "/app/redshift".into(),
+            protocol: 1,
+            socket: "/run/tools".into(),
+            gate: "/run/gate/edits".into(),
+            gate_files: "/run/gate/hooks".into(),
+            resolve: |_| None,
+        };
+        let cut = Cut {
+            conversation: "s".into(),
+            at: "step-1".into(),
+        };
+        let info = json!({ "name": "Antigravity ACP Server", "version": OLDEST_NAME });
+        let hello = json!({ "protocolVersion": 1, "agentInfo": info });
+        let hello = json!({ "jsonrpc": "2.0", "id": 1, "result": hello }).to_string();
+        let copied = json!({ "sessionId": "copy" });
+        let copied = json!({ "jsonrpc": "2.0", "id": 2, "result": copied }).to_string();
+        let tried = |lines: &[&str]| {
+            let mut talk = Antigravity.trial(&cut, &host).unwrap().connection;
+            talk.start();
+            let events = lines.iter().flat_map(|line| talk.handle(line).events);
+            Antigravity.can_cut(&events.collect::<Vec<_>>())
+        };
+        for length in 0..copied.len() {
+            let heard = tried(&[&hello, &copied[..length]]);
+            assert_eq!(heard, Err(Trouble::NoAnswer), "{length}");
+        }
+        assert_eq!(tried(&[&hello, &copied]), Ok(Some("copy".into())));
     }
 }

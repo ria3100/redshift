@@ -12,7 +12,7 @@ use redshift_core::text::plain_output;
 use redshift_core::timeline::ToolKind;
 use serde_json::Value;
 
-use crate::acp::hunks;
+use crate::patch::{hunks, unified};
 
 /// A `ThreadItem`.
 pub(super) struct Item<'a>(pub(super) &'a Value);
@@ -140,34 +140,6 @@ fn changed(change: &Value) -> Vec<PatchHunk> {
         Some("delete") => hunks(Some(diff), ""),
         _ => unified(diff),
     }
-}
-
-fn unified(diff: &str) -> Vec<PatchHunk> {
-    let mut hunks: Vec<PatchHunk> = Vec::new();
-    for line in diff.lines() {
-        if let Some((old, new)) = begins(line) {
-            hunks.push(PatchHunk {
-                old,
-                new,
-                lines: Vec::new(),
-            });
-        } else if let Some(hunk) = hunks.last_mut()
-            && line.starts_with([' ', '+', '-'])
-        {
-            hunk.lines.push(line.to_owned());
-        }
-    }
-    hunks
-}
-
-/// `@@ -3,7 +3,8 @@`
-fn begins(line: &str) -> Option<(u32, u32)> {
-    let (old, new) = line.strip_prefix("@@ -")?.split_once(" +")?;
-    let number = |range: &str| {
-        let end = range.find(|digit: char| !digit.is_ascii_digit());
-        range[..end.unwrap_or(range.len())].parse().ok()
-    };
-    Some((number(old)?, number(new)?))
 }
 
 /// Codex runs most commands as `/bin/zsh -lc '…'`. Only where nothing in it is written in another

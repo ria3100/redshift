@@ -15,6 +15,9 @@ mod codex;
 mod form;
 mod health;
 mod mcp;
+#[cfg_attr(not(test), expect(dead_code, reason = "it cannot be chosen yet"))]
+mod opencode;
+mod patch;
 mod places;
 mod quota;
 

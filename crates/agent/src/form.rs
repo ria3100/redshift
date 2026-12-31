@@ -18,6 +18,18 @@ pub(crate) struct Field {
     own: Option<String>,
 }
 
+impl Field {
+    /// The user's own words are a value like the others.
+    pub(crate) fn new(key: String, values: Vec<Value>, multiple: bool) -> Self {
+        Self {
+            key,
+            values,
+            multiple,
+            own: None,
+        }
+    }
+}
+
 /// The questions of a form. A field that no question can stand for makes it none.
 pub(crate) fn form(schema: &Value) -> (Vec<Field>, Vec<Question>) {
     let Some(properties) = schema["properties"].as_object() else {

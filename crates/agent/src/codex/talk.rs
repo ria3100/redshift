@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::item::{Item, Shown, command};
 use super::{OLDEST, OLDEST_NAME, rules};
 use crate::form::{Field, filled, form};
-use crate::health::numbers;
+use crate::health::{capitalized, numbers};
 use crate::places::Places;
 use crate::{
     Answer, Approval, Choice, Connection, Effort, Event, Host, Image, Inquiry, Launch, Model,
@@ -276,11 +276,13 @@ impl Talk {
             self.list(Some(next), output);
             return;
         }
-        let mut all = std::mem::take(all);
+        let all = std::mem::take(all);
         self.is_over();
         let models = all.iter().map(|listed| listed.model.clone()).collect();
         output.events.push(Event::Models(models));
-        all.sort_by_key(|listed| listed.is_default);
+        let default = all.iter().find(|listed| listed.is_default);
+        let efforts = default.map(|listed| listed.efforts.clone());
+        output.events.extend(efforts.map(Event::Efforts));
         for Listed { model, efforts, .. } in all {
             output.events.push(Event::Using(model.id));
             output.events.push(Event::Efforts(efforts));
@@ -722,6 +724,7 @@ impl Talk {
         });
         self.approve(request, Waiting::Tool, asks, output);
     }
+
     /// Without a question that can be asked it is refused.
     fn inquire(
         &mut self,
@@ -988,12 +991,6 @@ fn listed(model: &Value) -> Option<Listed> {
             id,
         },
     })
-}
-
-fn capitalized(word: &str) -> String {
-    let mut letters = word.chars();
-    let first = letters.next().map(|first| first.to_ascii_uppercase());
-    first.into_iter().chain(letters).collect()
 }
 
 /// `None` if one of them cannot be asked. What is typed here is shown and kept, so that is so for a

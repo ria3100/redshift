@@ -11,12 +11,9 @@ use redshift_core::detail::{Detail, Excerpt, Patch, PatchHunk};
 use redshift_core::text::plain_output;
 use redshift_core::timeline::ToolKind;
 use serde_json::Value;
-use similar::{ChangeTag, TextDiff};
 
 use super::Dialect;
-
-/// Lines around a change.
-const CONTEXT: usize = 3;
+use crate::patch::hunks;
 
 pub(crate) struct Call<'a>(pub(crate) &'a Value);
 
@@ -181,35 +178,4 @@ fn lines_read(text: &str) -> Option<Detail> {
         count: (last + 1).checked_sub(first)?,
         total: total.trim().parse().ok()?,
     })
-}
-
-/// `old` is `None` for a new file.
-pub(crate) fn hunks(old: Option<&str>, new: &str) -> Vec<PatchHunk> {
-    let number = |index: usize| u32::try_from(index).unwrap_or(u32::MAX);
-    let diff = TextDiff::from_lines(old.unwrap_or_default(), new);
-    let groups = diff.grouped_ops(CONTEXT);
-    let hunks = groups.iter().filter_map(|group| {
-        let first = group.first()?;
-        let begins = |range: std::ops::Range<usize>| number(range.start).saturating_add(1);
-        let changes = group.iter().flat_map(|part| diff.iter_changes(part));
-        Some(PatchHunk {
-            old: if old.is_some() {
-                begins(first.old_range())
-            } else {
-                0
-            },
-            new: begins(first.new_range()),
-            lines: changes
-                .map(|change| {
-                    let mark = match change.tag() {
-                        ChangeTag::Equal => ' ',
-                        ChangeTag::Delete => '-',
-                        ChangeTag::Insert => '+',
-                    };
-                    format!("{mark}{}", change.value().trim_end_matches(['\n', '\r']))
-                })
-                .collect(),
-        })
-    });
-    hunks.collect()
 }
