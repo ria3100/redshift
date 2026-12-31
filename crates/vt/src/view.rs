@@ -107,6 +107,8 @@ pub enum CursorShape {
 /// On a wide character it is at the first of its cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
+    /// Programs hide it, but text that is not entered yet belongs there all the same.
+    pub is_shown: bool,
     pub x: u16,
     pub y: u16,
     pub shape: CursorShape,
@@ -266,8 +268,9 @@ impl View {
                 (&raw mut cursor).cast(),
             )
         };
-        let is_seen = code == sys::SUCCESS && cursor.visible && cursor.is_in_viewport;
-        is_seen.then(|| Cursor {
+        let is_there = code == sys::SUCCESS && cursor.is_in_viewport;
+        is_there.then(|| Cursor {
+            is_shown: cursor.visible,
             x: cursor.x - u16::from(cursor.wide_tail),
             y: cursor.y,
             shape: match cursor.style {
@@ -624,6 +627,7 @@ mod tests {
         terminal.write("aが".as_bytes());
         let mut view = shown(&mut terminal);
         let mut cursor = Cursor {
+            is_shown: true,
             x: 3,
             y: 0,
             shape: CursorShape::Block,
@@ -645,7 +649,8 @@ mod tests {
         cursor.shape = CursorShape::Underline;
         cursor.color = Some(Rgb([1, 2, 3]));
         assert_eq!(after("\x1b[4 q\x1b]12;#010203\x1b\\"), Some(cursor));
-        assert_eq!(after("\x1b[?25l"), None);
+        cursor.is_shown = false;
+        assert_eq!(after("\x1b[?25l"), Some(cursor));
         assert!(after("\x1b[?25h").is_some());
         assert!(after("\r\n\n\n\n\n\n").is_some());
         terminal.scroll_to(0);

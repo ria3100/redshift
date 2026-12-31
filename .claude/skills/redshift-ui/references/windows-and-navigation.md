@@ -306,7 +306,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   back. It says when the start was left out.
 - After a failure of a command that ends by itself, a button puts the end of the output into the composer, as a quotation
   after what is written there. It never sends.
-- **A shell** (`Shell.swift`, `ShellLook.swift`; no tab shows one yet) is drawn in cells: the font of code in the chat, 8pt from
+- **A shell** (`Shell.swift`, `ShellLook.swift`, `ShellWord.swift`; no tab shows one yet) is drawn in cells: the font of code in the chat, 8pt from
   the edges, in the colors of the window, on the panel itself unless a program chooses a background. Characters of two cells lie in the
   middle of them, one that is too wide is made smaller, and blocks (U+2580–259F)
   and the separators of prompts (U+E0B0–E0D7) are shapes without gaps; the thin ones up to U+E0B7 have the width of an underline.
@@ -318,6 +318,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - Keys go to the program while a shell has the focus, and typing brings the end back. ⌥ types characters, but ⌥← and ⌥→ go by
   words, ⌘← and ⌘→ to the ends of the line, and ⌘⌫ deletes to its start. ⌘. is ⌃C there; "Stop" in the menu always stops the
   agent. ⇧ with Page Up, Page Down, Home and End scrolls, unless the program has the whole screen. Other keys with ⌘ are the app's.
+- A word that an input method makes lies in the cells from the cursor on, over what is there, with a line below: a thick one for the
+  part that is being chosen (`ShellWord.swift`). It goes on in the next row, and moves up if it would end below the last. All keys
+  are the input method's until the word is entered, and only then does the program get it. ⌘., another session and
+  losing the focus drop it.
 - The mouse is for a program that asks for it, but with ⇧ or ⌘, and while the history is seen, for the user. The wheel scrolls the
   history, and is the arrows for a program that has the whole screen without asking for the mouse.
 - Only text is pasted (⌘V). Lines that the program would run at once are asked about first, and Return stands for Cancel there.

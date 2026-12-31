@@ -269,8 +269,8 @@ impl Replica {
         }
     }
 
-    /// What it takes to paste `text`, if it is not too much.
-    pub(crate) fn pasted(&mut self, text: String) -> Option<Input> {
+    /// What it takes to enter `text`, if it is not too much.
+    pub(crate) fn text(&mut self, text: String, is_pasted: bool) -> Option<Input> {
         let text = Typed(text);
         if !text.fits() {
             self.entered.missed(Miss::Dropped(Loss::TooLong));
@@ -280,7 +280,7 @@ impl Replica {
         Some(Input::Text {
             number: self.entered.last_text,
             text,
-            is_pasted: true,
+            is_pasted,
         })
     }
 
@@ -1130,7 +1130,7 @@ mod tests {
         assert_eq!(replica.missed(), Some(Miss::NotConnected));
         replica.enter(interrupt());
         assert_eq!(replica.missed(), None);
-        assert_eq!(replica.pasted("a".repeat((16 << 20) + 1)), None);
+        assert_eq!(replica.text("a".repeat((16 << 20) + 1), true), None);
         assert_eq!(replica.missed(), Some(Miss::Dropped(Loss::TooLong)));
 
         // Another host does not know what the last one dropped.
@@ -1144,7 +1144,7 @@ mod tests {
     fn a_text_is_open_until_the_host_settles_it() {
         let (_, mut replica) = both();
         let paste = |replica: &mut Replica| {
-            let input = replica.pasted("one\ntwo".into()).unwrap();
+            let input = replica.text("one\ntwo".into(), true).unwrap();
             let &Input::Text { number, .. } = &input else {
                 unreachable!()
             };

@@ -66,7 +66,7 @@ typedef struct {
     uint16_t columns;
     uint16_t cursor_x;
     uint16_t cursor_y;
-    /// 0 if there is none, 1 for a block, 2 for a bar, 3 for a line below.
+    /// 0 if there is none or it is hidden, 1 for a block, 2 for a bar, 3 for a line below.
     uint8_t cursor_shape;
     bool is_all_new;
     uint32_t cursor_color;
@@ -121,6 +121,8 @@ typedef enum __attribute__((enum_extensibility(closed))) : uint8_t {
     /// The focus goes to the next control of the window, or to the one before.
     RedshiftShellKeyNext,
     RedshiftShellKeyPrevious,
+    /// The word that is not entered yet goes.
+    RedshiftShellKeyDiscard,
 } RedshiftShellKey;
 
 /// The user presses or releases a key in the view; `event` is the `NSEvent`.
@@ -133,8 +135,10 @@ bool redshift_shell_mouse(uint64_t id, const void *event, float x, float y);
 /// The same with the wheel. `line` is how many points a line is high. The view scrolls if it was not
 /// for the program.
 bool redshift_shell_wheel(uint64_t id, const void *event, float x, float y, double line);
-/// The user pastes a text in the view.
-RedshiftShellKey redshift_shell_paste(uint64_t id, const uint8_t *text, size_t length);
+/// The user enters a text in the view, by pasting it or with an input method.
+RedshiftShellKey redshift_shell_text(uint64_t id, const uint8_t *text, size_t length, bool is_pasted);
+/// Whether the user is in the middle of a word that an input method makes, whenever that changes.
+void redshift_shell_compose(uint64_t id, bool is_composing);
 /// The user has read the notice of the frame.
 void redshift_shell_close_notice(uint64_t id);
 

@@ -114,10 +114,16 @@ final class ShellView: NSScrollView {
             let at = surface.cell(at: $0)
             return redshift_shell_mouse(id, Unmanaged.passUnretained($0).toOpaque(), Float(at.x), Float(at.y))
         }
-        surface.onPaste = { [weak self] text in
+        surface.onText = { [weak self] text, isPasted in
             guard let self else { return }
             var text = text
-            _ = done(text.withUTF8 { redshift_shell_paste(id, $0.baseAddress, $0.count) })
+            _ = done(text.withUTF8 { redshift_shell_text(id, $0.baseAddress, $0.count, isPasted) })
+        }
+        surface.onCompose = { [weak self] isComposing in
+            guard let self else { return }
+            redshift_shell_compose(id, isComposing)
+            // The word is at the cursor.
+            if isComposing, !state.follows { jump() }
         }
         let link = displayLink(target: self, selector: #selector(tick))
         link.isPaused = true
@@ -176,6 +182,7 @@ final class ShellView: NSScrollView {
         case .end: jump()
         case .next: window?.selectKeyView(following: surface)
         case .previous: window?.selectKeyView(preceding: surface)
+        case .discard: surface.discard()
         }
         return true
     }
@@ -389,7 +396,20 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate var onFocus: (Bool) -> Void = { _ in }
     fileprivate var onKey: (NSEvent) -> Bool = { _ in false }
     fileprivate var onKeyEquivalent: (NSEvent) -> Bool = { _ in false }
-    fileprivate var onPaste: (String) -> Void = { _ in }
+    fileprivate var onText: (_ text: String, _ isPasted: Bool) -> Void = { _, _ in }
+    fileprivate var onCompose: (Bool) -> Void = { _ in }
+    /// The word that an input method makes, and is not entered yet.
+    private var composed: ShellWord? {
+        didSet {
+            needsDisplay = true
+            if (composed == nil) != (oldValue == nil) { onCompose(composed != nil) }
+        }
+    }
+    /// What the input method makes of the key that it has now.
+    private var made: (texts: [String], isLeft: Bool)?
+    /// A key that is held and is no part of a word.
+    private var plainKey: UInt16?
+    private var columns = 0
     fileprivate var onMouse: (NSEvent) -> Bool = { _ in false }
     /// As `onFocus` was told last.
     private var hasFocus = false
@@ -464,11 +484,16 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         }
         looks = new
         seen = Int(frame.seen)
+        columns = Int(frame.columns)
         let now = Cursor(x: Int(frame.cursor_x), y: Int(frame.cursor_y), shape: frame.cursor_shape, color: frame.cursor_color, text: frame.cursor_text)
         if now != cursor {
             setNeedsDisplay(rect(of: cursor.y))
             setNeedsDisplay(rect(of: now.y))
             cursor = now
+            if composed != nil {
+                needsDisplay = true
+                inputContext?.invalidateCharacterCoordinates()
+            }
         }
         if frame.is_all_new || ownBackground != frame.background || before.count != rows.count { needsDisplay = true }
         ownBackground = frame.background
@@ -492,7 +517,38 @@ final class ShellSurface: NSView, NSMenuItemValidation {
             context.saveGState()
             context.translateBy(x: left, y: rect.minY)
             look.draw(in: context, font: font)
-            if cursor.shape != 0, cursor.y == row.y { drawCursor(on: look, in: context) }
+            if cursor.shape != 0, cursor.y == row.y, composed == nil { drawCursor(on: look, in: context) }
+            context.restoreGState()
+        }
+        if let composed { draw(composed, in: context) }
+    }
+
+    private func place(_ word: ShellWord) -> ShellWord.Placed {
+        word.placed(from: cursor.x, columns: columns, font: font)
+    }
+
+    /// The row that the word begins in. All of it is seen, also from the last row.
+    private func firstRow(_ placed: ShellWord.Placed) -> Int { min(cursor.y, seen - placed.rows.count) }
+
+    private func draw(_ word: ShellWord, in context: CGContext) {
+        let placed = place(word)
+        let text = ownBackground == 0 ? NSColor.labelColor : .readable(on: ownBackground)
+        for (index, cells) in placed.rows.enumerated() {
+            context.saveGState()
+            context.translateBy(x: left, y: rect(of: firstRow(placed) + index).minY)
+            if let start = cells.first?.x, let end = cells.last.map({ $0.x + $0.width }) {
+                let area = CGRect(x: CGFloat(start) * font.cell.width, y: 0, width: CGFloat(end - start) * font.cell.width, height: font.cell.height)
+                context.clear(area)
+                if ownBackground != 0 {
+                    context.setFillColor(CGColor.of(argb: ownBackground))
+                    context.fill(area)
+                }
+            }
+            ShellWord.draw(cells, in: context, font: font, color: text.cgColor)
+            if placed.caret.row == index, word.hasCaret {
+                context.setFillColor(text.cgColor)
+                context.fill(CGRect(x: CGFloat(placed.caret.x) * font.cell.width, y: 0, width: cursorWidth, height: font.cell.height))
+            }
             context.restoreGState()
         }
     }
@@ -534,7 +590,30 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         return true
     }
 
+    /// The input method has the first say. A key is the program's if it was left, or only types what
+    /// it does by itself.
     override func keyDown(with event: NSEvent) {
+        // macOS would offer accents for it.
+        if event.isARepeat, event.keyCode == plainKey { return press(event) }
+        plainKey = nil
+        let wasComposing = composed != nil
+        // The keys of macOS for text have some with Control that wait for another. Input methods change
+        // their mode with Control and Shift.
+        let held = event.modifierFlags
+        if !wasComposing, held.contains(.command) || held.contains(.control) && !held.contains(.shift) { return press(event) }
+        made = ([], false)
+        interpretKeyEvents([event])
+        let (texts, isLeft) = made ?? ([], false)
+        made = nil
+        if !wasComposing, composed == nil, texts.isEmpty ? isLeft : texts == [event.characters ?? ""] {
+            plainKey = event.keyCode
+            return press(event)
+        }
+        for text in texts { onText(text, false) }
+        if isLeft, composed == nil { press(event) }
+    }
+
+    private func press(_ event: NSEvent) {
         if !onKey(event) { super.keyDown(with: event) }
     }
 
@@ -548,11 +627,12 @@ final class ShellSurface: NSView, NSMenuItemValidation {
 
     /// Only text, like everything that programs read.
     @objc private func pasteAsPlainText(_ sender: Any?) {
-        if let text = NSPasteboard.general.string(forType: .string) { onPaste(text) }
+        if let text = NSPasteboard.general.string(forType: .string) { onText(text, true) }
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action != #selector(pasteAsPlainText) || NSPasteboard.general.availableType(from: [.string]) != nil
+        guard item.action == #selector(pasteAsPlainText) else { return true }
+        return composed == nil && NSPasteboard.general.availableType(from: [.string]) != nil
     }
 
     // MARK: The mouse
@@ -603,6 +683,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     @objc private func focusChanged() {
         guard isFocused != hasFocus else { return }
         hasFocus = isFocused
+        if !hasFocus { discard() }
         redrawCursor()
         onFocus(hasFocus)
     }
@@ -727,6 +808,58 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [
             .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
         ])
+    }
+}
+
+// MARK: Input methods
+
+extension ShellSurface: NSTextInputClient {
+    /// The word is not entered: the program gets nothing that the user has not agreed to.
+    fileprivate func discard() {
+        guard composed != nil else { return }
+        composed = nil
+        inputContext?.discardMarkedText()
+    }
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        composed = nil
+        let text = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        guard !text.isEmpty else { return }
+        // Without a key it is from the panel of characters, from dictation or from a click.
+        if made != nil { made?.texts.append(text) } else { onText(text, false) }
+    }
+
+    override func doCommand(by selector: Selector) { made?.isLeft = true }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = string as? NSAttributedString ?? NSAttributedString(string: string as? String ?? "")
+        composed = text.length == 0 ? nil : ShellWord(text: text, selected: selectedRange)
+    }
+
+    func unmarkText() { composed = nil }
+    func hasMarkedText() -> Bool { composed != nil }
+    func markedRange() -> NSRange { composed.map { NSRange(location: 0, length: $0.text.length) } ?? NSRange(location: NSNotFound, length: 0) }
+    func selectedRange() -> NSRange { composed?.selected ?? NSRange(location: 0, length: 0) }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [.underlineStyle, .markedClauseSegment] }
+
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        guard let text = composed?.text, NSMaxRange(range) <= text.length else { return nil }
+        actualRange?.pointee = range
+        return text.attributedSubstring(from: range)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        var (x, y) = (cursor.x, cursor.y)
+        if let composed {
+            let placed = place(composed)
+            let at = placed.cell(at: range.location)
+            (x, y) = (at.x, firstRow(placed) + at.row)
+        }
+        actualRange?.pointee = range
+        let area = CGRect(origin: CGPoint(x: left + CGFloat(x) * font.cell.width, y: rect(of: y).minY), size: font.cell)
+        return window?.convertToScreen(convert(area, to: nil)) ?? .zero
     }
 }
 

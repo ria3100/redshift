@@ -106,6 +106,13 @@ final class ShellFont {
         return glyph
     }
 
+    /// Whether a character takes two cells. Only for text that no terminal has: programs decide it for
+    /// the rest.
+    func isWide(_ text: String) -> Bool {
+        let attributed = NSAttributedString(string: text, attributes: [.font: fonts[0]])
+        return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(attributed), nil, nil, nil) > cell.width * 1.3
+    }
+
     private func make(_ text: String, _ own: CTFont, width: CGFloat, hasRoom: Bool) -> Glyph {
         var units = Array(text.utf16)
         let isOne = text.unicodeScalars.count == 1

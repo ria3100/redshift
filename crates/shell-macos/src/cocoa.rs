@@ -258,7 +258,7 @@ pub(crate) fn keep_tab_order(mtm: MainThreadMarker) {
 pub(crate) fn is_composing(window: &NSWindow) -> bool {
     let responder = window.firstResponder();
     let text = responder.and_then(|responder| responder.downcast::<NSTextView>().ok());
-    text.is_some_and(|text| text.hasMarkedText())
+    text.is_some_and(|text| text.hasMarkedText()) || shells::is_composing()
 }
 
 fn moves_focus(key: &NSEvent, window: &NSWindow) -> bool {

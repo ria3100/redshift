@@ -34,6 +34,8 @@ struct Shown {
     /// Keys that the program knows are held.
     held: Vec<Key>,
     pointer: Pointer,
+    /// The user is in the middle of a word that an input method makes.
+    is_composing: bool,
     /// Why something did not arrive, and how the user is told.
     missed: Option<(Miss, String)>,
 }
@@ -120,6 +122,11 @@ pub(crate) fn has_focus() -> bool {
     SHOWN.with_borrow(|all| all.iter().any(|shown| shown.has_focus))
 }
 
+/// Whether the user is in the middle of a word in a shell.
+pub(crate) fn is_composing() -> bool {
+    SHOWN.with_borrow(|all| all.iter().any(|shown| shown.is_composing))
+}
+
 impl Shown {
     /// Returns whether there is a host that takes it.
     fn enter(&mut self, input: Input) -> bool {
@@ -177,8 +184,8 @@ impl Shown {
         is_told
     }
 
-    fn paste(&mut self, text: String) -> KeyDone {
-        let input = self.replica.pasted(text);
+    fn text(&mut self, text: String, is_pasted: bool) -> KeyDone {
+        let input = self.replica.text(text, is_pasted);
         KeyDone::typed(input.is_some_and(|input| self.enter(input)))
     }
 
@@ -292,6 +299,7 @@ pub unsafe extern "C" fn redshift_shell_open(
             has_focus: false,
             held: Vec::new(),
             pointer: Pointer::default(),
+            is_composing: false,
             missed: None,
         };
         shown.tell();
@@ -387,6 +395,8 @@ pub enum KeyDone {
     End,
     Next,
     Previous,
+    /// The word that is not entered yet goes.
+    Discard,
 }
 
 impl KeyDone {
@@ -423,8 +433,15 @@ pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_
         if !cocoa::is_command_period(event) {
             return KeyDone::Other;
         }
-        let is_heard = on(id, |shown| shown.enter(keys::interrupt()));
-        KeyDone::typed(is_heard == Some(true))
+        let done = on(id, |shown| {
+            // As elsewhere, it cancels what is in front first.
+            if shown.is_composing {
+                KeyDone::Discard
+            } else {
+                KeyDone::typed(shown.enter(keys::interrupt()))
+            }
+        });
+        done.unwrap_or(KeyDone::Nothing)
     })
 }
 
@@ -469,22 +486,35 @@ pub unsafe extern "C" fn redshift_shell_wheel(
     })
 }
 
-/// The user pastes a text in the view.
+/// The user enters a text in the view, by pasting it or with an input method.
 ///
 /// # Safety
 ///
 /// `text` points to `length` readable bytes, if there are any.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn redshift_shell_paste(id: u64, text: *const u8, length: usize) -> KeyDone {
-    guarded("redshift_shell_paste", KeyDone::Nothing, || {
+pub unsafe extern "C" fn redshift_shell_text(
+    id: u64,
+    text: *const u8,
+    length: usize,
+    is_pasted: bool,
+) -> KeyDone {
+    guarded("redshift_shell_text", KeyDone::Nothing, || {
         // SAFETY: The caller passes that many bytes.
         let text = unsafe { passed(text, length) };
         if text.is_empty() {
             return KeyDone::Nothing;
         }
         let text = String::from_utf8_lossy(text).into_owned();
-        on(id, |shown| shown.paste(text)).unwrap_or(KeyDone::Nothing)
+        on(id, |shown| shown.text(text, is_pasted)).unwrap_or(KeyDone::Nothing)
     })
+}
+
+/// Whether the user is in the middle of a word that an input method makes.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_compose(id: u64, is_composing: bool) {
+    guarded("redshift_shell_compose", (), || {
+        on(id, |shown| shown.is_composing = is_composing);
+    });
 }
 
 /// The user has read the notice.
@@ -558,6 +588,7 @@ fn flat(shown: &mut Shown) -> ShellFrame {
         cursor_x: cursor.map_or(0, |cursor| cursor.x),
         cursor_y: cursor.map_or(0, |cursor| cursor.y),
         cursor_shape: cursor.map_or(0, |cursor| match cursor.shape {
+            _ if !cursor.is_shown => 0,
             CursorShape::Block => 1,
             CursorShape::Bar => 2,
             CursorShape::Underline => 3,
