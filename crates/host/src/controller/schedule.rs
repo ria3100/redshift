@@ -6,11 +6,12 @@
 //! work, begins its session and keeps what came of it. Nothing here selects a session or takes the
 //! focus.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use redshift_agent::Standing;
 use redshift_core::agent::AgentId;
+use redshift_core::clearing::is_time;
 use redshift_core::id::new_id;
 use redshift_core::limit::{Limit, Stage};
 use redshift_core::saving::Failing;
@@ -21,11 +22,12 @@ use redshift_core::schedule::{
 use redshift_core::store::{Saved, Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
-use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace};
+use redshift_core::workspace::{Activity, Mode, Outcome, Project, Session, Workspace, Worktree};
 use redshift_os::{after, on_main, short_time, time_offset, time_offset_in, time_zone};
 
 use super::agents::Found as FoundAgent;
 use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
+use super::clearing::{count_there, make_room_soon};
 use super::looking::Group;
 use super::notices::Notice;
 use super::question::About;
@@ -39,6 +41,7 @@ use crate::contract::{
     ScheduleSheet, ScheduleTrigger, SidebarPlace,
 };
 use crate::i18n;
+use crate::leftovers;
 use crate::message::ToScreen;
 use crate::profile;
 use crate::snapshot::{self, activity_of, agent_mode, agent_name, seconds};
@@ -143,6 +146,10 @@ pub(super) struct Scheduling {
     /// Those that are looked at before they begin.
     begins: HashSet<String>,
     obstacles: HashMap<String, Obstacle>,
+    /// Those with too many worktrees, and what is to begin once some of them are gone.
+    needs_room: BTreeMap<String, Option<Cause>>,
+    /// When making room was last tried without knowing that it helped, in seconds since 1970.
+    tried_room: HashMap<String, i64>,
     notified: HashSet<String>,
     /// As last read, by project.
     grounds: HashMap<String, Ground>,
@@ -267,6 +274,7 @@ impl State {
                 }
             }
             Action::RunSchedule { schedule } if !self.is_busy(&schedule) => {
+                self.scheduling.tried_room.remove(&schedule);
                 self.examine(&schedule, Some(Cause::Hand));
             }
             _ => {}
@@ -443,14 +451,16 @@ impl State {
         if cause.is_some() {
             self.scheduling.begins.insert(id.to_owned());
         }
-        let worktrees: Vec<_> = (self.workspace.begun_by(id))
-            .filter_map(|session| worktree_of(&session.place))
-            .collect();
+        let worktrees = self.worktrees_of(id);
         let id = id.to_owned();
-        spawn(move || {
-            let there = worktrees.iter().filter(|worktree| worktree.root.is_dir());
-            let examined = Examined {
-                worktrees: there.count(),
+        let look = move || {
+            let worktrees = count_there(&worktrees);
+            if worktrees >= MOST_WORKTREES {
+                // Until then none of them can go.
+                leftovers::wait();
+            }
+            Examined {
+                worktrees,
                 has_folder: folder.is_dir(),
                 has_commit: work::repository(&folder)
                     .is_some_and(|repository| repository.has_commit()),
@@ -461,11 +471,11 @@ impl State {
                         problem.text()
                     }
                 }),
-            };
-            on_main(move || {
-                with(|state| state.examined(&id, cause, examined));
-                refresh_soon();
-            });
+            }
+        };
+        work::away(look, move |examined| {
+            with(|state| state.examined(&id, cause, examined));
+            refresh_soon();
         });
     }
 
@@ -480,6 +490,11 @@ impl State {
         let may_begin = schedule.on && schedule.owed && !self.is_departing();
         let cause = cause.filter(|cause| *cause == Cause::Hand || may_begin);
         let obstacle = self.obstacle(schedule, &examined);
+        if examined.worktrees < MOST_WORKTREES {
+            self.scheduling.tried_room.remove(id);
+        } else if obstacle == Some(Obstacle::TooManyWorktrees) && self.waits_for_room(id, cause) {
+            return;
+        }
         let Some(cause) = cause else {
             self.note(id, obstacle, None);
             return;
@@ -537,6 +552,50 @@ impl State {
             Mode::Ask | Mode::AcceptEdits | Mode::Auto => {}
         }
         (examined.worktrees >= MOST_WORKTREES).then_some(Obstacle::TooManyWorktrees)
+    }
+
+    pub(super) fn worktrees_of(&self, schedule: &str) -> Vec<Worktree> {
+        let sessions = self.workspace.begun_by(schedule);
+        sessions
+            .filter_map(|session| worktree_of(&session.place))
+            .collect()
+    }
+
+    /// The schedule has too many worktrees. Returns whether it is still to be seen if some of them
+    /// can go, so that the user is not told yet.
+    fn waits_for_room(&mut self, id: &str, cause: Option<Cause>) -> bool {
+        let is_by_hand = cause == Some(Cause::Hand);
+        let is_on = self.scheduling.kept.get(id).is_some_and(|it| it.on);
+        let last = self.scheduling.tried_room.get(id).copied();
+        if self.agents.settings.keep_worktrees || !(is_on || is_by_hand) || !is_time(last, now()) {
+            return false;
+        }
+        if is_by_hand || !self.is_departing() {
+            let waits = self.scheduling.needs_room.entry(id.to_owned()).or_default();
+            if is_by_hand || waits.is_none() {
+                *waits = cause;
+            }
+            make_room_soon();
+        }
+        true
+    }
+
+    pub(super) fn needs_room(&self) -> Option<String> {
+        self.scheduling.needs_room.keys().next().cloned()
+    }
+
+    pub(super) fn needs_room_by_hand(&self, id: &str) -> bool {
+        self.scheduling.needs_room.get(id) == Some(&Some(Cause::Hand))
+    }
+
+    /// All that could go is gone, or as much as it took. Unless that was put off, the schedule goes
+    /// on, or the user is told.
+    pub(super) fn room_was_made(&mut self, id: &str, was_put_off: bool) {
+        let cause = self.scheduling.needs_room.remove(id).flatten();
+        if !was_put_off {
+            self.scheduling.tried_room.insert(id.to_owned(), now());
+            self.examine(id, cause);
+        }
     }
 
     /// What the user has to do before the agent can be used.
@@ -1341,10 +1400,15 @@ fn trigger_item(trigger: &Trigger) -> ScheduleTrigger {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
     use redshift_agent::{Approval, Event};
     use redshift_core::timeline::ToolKind;
+    use redshift_core::workspace::Place;
 
     use super::super::attention::seen;
+    use super::super::clearing::finish;
     use super::super::testing::{take, with_sessions};
     use super::super::{STATE, add_screen, close_screen, open_screen, part_screen};
     use super::*;
@@ -1569,5 +1633,350 @@ mod tests {
         assert_eq!(runs(), (true, 1), "neither begun nor skipped");
         super::super::depart(AT, None);
         assert_eq!(runs(), (false, 2), "the last run still goes on");
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(folder)
+            .status();
+        assert!(status.unwrap().success(), "{args:?}");
+    }
+
+    /// The oldest runs, which have a worktree as it was made. The others have a folder that counts.
+    const REAL: usize = 10;
+
+    /// A schedule with runs that are over and that nobody looked at, "r0" being the oldest.
+    struct Runs {
+        app: App,
+        count: usize,
+    }
+
+    impl Runs {
+        fn new(count: usize) -> Self {
+            let app = App::new();
+            app.edit(|entry| {
+                entry.finish("a", Ending::Done);
+                entry.owed = true;
+            });
+            let shop = app.data.join("shop");
+            git(&shop, &["init", "-q", "-b", "main"]);
+            std::fs::write(shop.join(".gitignore"), "build\n").unwrap();
+            git(&shop, &["add", "."]);
+            git(&shop, &["commit", "-q", "-m", "one"]);
+            let repository = work::repository(&shop).unwrap();
+            let here = repository.here().unwrap();
+            for number in 0..count {
+                let name = format!("r{number}");
+                let folder = app.data.join("worktrees");
+                let worktree = if number < REAL {
+                    let made = repository.add_worktree_at(&here, &folder, &name, &[]);
+                    let made = made.unwrap();
+                    Worktree {
+                        root: made.root,
+                        folder: made.folder,
+                        branch: made.branch,
+                        base: made.base,
+                        base_branch: made.base_branch,
+                    }
+                } else {
+                    let root = folder.join(&name);
+                    std::fs::create_dir(&root).unwrap();
+                    Worktree {
+                        folder: root.clone(),
+                        root,
+                        branch: name.clone(),
+                        base: String::new(),
+                        base_branch: None,
+                    }
+                };
+                on(|state| {
+                    let items = [Item::App {
+                        text: "Look".into(),
+                        reason: Reason::Schedule,
+                    }];
+                    state.store.save_items(&name, &items).unwrap();
+                    let schedule = state.scheduling.kept.get(&app.schedule).unwrap();
+                    let beginning = Beginning::own("checker", name.clone());
+                    let at = i64::try_from(number).unwrap();
+                    let id = state.workspace.add_scheduled(schedule, beginning, at);
+                    let session = state.workspace.session_mut(&id.unwrap()).unwrap();
+                    session.id = name;
+                    session.unseen = Some(Outcome::Done);
+                    session.place = Place::Worktree(worktree);
+                });
+            }
+            Self { app, count }
+        }
+
+        fn folder(&self, run: &str) -> PathBuf {
+            self.app.data.join("worktrees").join(run)
+        }
+
+        fn write(&self, run: &str, file: &str) {
+            std::fs::write(self.folder(run).join(file), "mine\n").unwrap();
+        }
+
+        fn commit(&self, run: &str) {
+            let args = ["commit", "-q", "--allow-empty", "-m", "mine"];
+            git(&self.folder(run), &args);
+        }
+
+        fn there(&self) -> usize {
+            count_there(&on(|state| state.worktrees_of(&self.app.schedule)))
+        }
+
+        fn found(&self) -> Examined {
+            let bots = self.app.data.join("bots");
+            let bot = bots.join("checker");
+            let home = Home::Own(bots);
+            std::fs::create_dir_all(&bot).unwrap();
+            std::fs::write(bot.join("SOUL.md"), "# Checker").unwrap();
+            Examined {
+                has_folder: true,
+                has_commit: true,
+                bot: Ok(bots::read(&home, "checker").unwrap()),
+                worktrees: self.there(),
+            }
+        }
+
+        /// What is in the way of the schedule was found out.
+        fn examined(&self, cause: Option<Cause>) {
+            let found = self.found();
+            on(|state| state.examined(&self.app.schedule, cause, found));
+        }
+
+        /// Nothing is in the way of the time that has come.
+        fn can_run(&self) -> bool {
+            let found = self.found();
+            on(|state| {
+                let schedule = state.scheduling.kept.get(&self.app.schedule).unwrap();
+                schedule.owed && state.obstacle(schedule, &found).is_none()
+            })
+        }
+
+        /// The run that the user wants is about to begin.
+        fn begins(&self) -> bool {
+            on(|state| state.scheduling.begins.remove(&self.app.schedule))
+        }
+
+        /// The runs whose worktree is gone.
+        fn gone(&self) -> Vec<String> {
+            let names = (0..self.count).map(|number| format!("r{number}"));
+            let gone: Vec<_> = names.filter(|run| !self.folder(run).exists()).collect();
+            for run in &gone {
+                assert!(on(|state| state.is_cleared(run)));
+            }
+            gone
+        }
+
+        fn is_full(&self) -> bool {
+            let obstacle = on(|state| state.scheduling.obstacles.get(&self.app.schedule).cloned());
+            obstacle == Some(Obstacle::TooManyWorktrees)
+        }
+    }
+
+    fn change(run: &str, f: impl FnOnce(&mut Session)) {
+        on(|state| f(state.workspace.session_mut(run).unwrap()));
+    }
+
+    fn waits() -> bool {
+        on(|state| state.needs_room().is_some())
+    }
+
+    #[test]
+    fn the_oldest_run_that_changed_nothing_makes_room() {
+        let runs = Runs::new(MOST_WORKTREES);
+        connect(AT);
+        runs.write("r0", "new.txt");
+        runs.commit("r1");
+        change("r2", |session| session.cut_off = true);
+        change("r3", |session| session.snoozed_until = Some(i64::MAX));
+        change("r4", |session| {
+            session.limit = Some(Limit {
+                resets_at: 0,
+                stage: Stage::Asks,
+                refused: 0,
+                for_watch: false,
+                frees_queue: false,
+            });
+        });
+        on(|state| {
+            state.open("r5");
+            state.lives.get_mut("r5").unwrap().working_since = Some(1);
+            state.screens.get_mut(AT).unwrap().selected = Some("r6".into());
+        });
+        git(&runs.folder("r7"), &["switch", "-q", "--detach"]);
+        let command = on(|state| {
+            state.workspace.projects[0].cleanup = "sleep 60".into();
+            let command = state.start_cleanup("r8").unwrap();
+            state.workspace.projects[0].cleanup.clear();
+            state.operations.run(&command).unwrap().clone()
+        });
+        // Goes with the worktree, as with one that is old.
+        runs.write("r9", "build");
+        runs.examined(Some(Cause::Time));
+        assert!(waits() && !runs.is_full());
+        finish(|_| {});
+        assert!(command.is_active());
+        command.stop();
+        command.wait();
+        assert_eq!(runs.gone(), ["r9"]);
+        assert!(runs.can_run(), "there is room for the next");
+        let kept = on(|state| {
+            let unseen = state.workspace.session("r9").unwrap().unseen;
+            (unseen, state.store.load_items("r9").unwrap().unwrap().len())
+        });
+        assert_eq!(kept, (Some(Outcome::Done), 1));
+        assert_eq!(told(AT), Vec::<String>::new());
+    }
+
+    #[test]
+    fn no_more_go_than_it_takes() {
+        let runs = Runs::new(MOST_WORKTREES + 2);
+        runs.examined(Some(Cause::Time));
+        finish(|_| {});
+        assert_eq!(runs.gone(), ["r0", "r1", "r2"]);
+        assert_eq!(runs.there(), MOST_WORKTREES - 1);
+        runs.examined(None);
+        assert!(!waits() && !runs.is_full());
+    }
+
+    #[test]
+    fn none_goes_if_there_is_room_by_then() {
+        let runs = Runs::new(MOST_WORKTREES);
+        runs.examined(Some(Cause::Time));
+        let mut looks = 0;
+        finish(|_| {
+            looks += 1;
+            if looks == 3 {
+                // The user deletes another one after the first look.
+                std::fs::remove_dir_all(runs.folder("r9")).unwrap();
+            }
+        });
+        assert!(runs.folder("r0").exists());
+        assert_eq!((looks, runs.there()), (3, MOST_WORKTREES - 1));
+        assert!(runs.can_run());
+    }
+
+    #[test]
+    fn a_run_that_changes_while_it_is_looked_at_stays() {
+        let runs = Runs::new(MOST_WORKTREES);
+        runs.examined(Some(Cause::Time));
+        // Before the end of its agent, the second look and the deletion.
+        let ways = [
+            (2, true),
+            (2, false),
+            (3, true),
+            (3, false),
+            (4, true),
+            (4, false),
+        ];
+        let mut looks = HashMap::new();
+        finish(|run| {
+            let look = looks.entry(run.to_owned()).or_insert(0);
+            *look += 1;
+            let way = run.strip_prefix('r').unwrap().parse::<usize>().unwrap();
+            match ways.get(way) {
+                Some((at, true)) if at == look => runs.write(run, "new.txt"),
+                Some((at, false)) if at == look => runs.commit(run),
+                _ => {}
+            }
+        });
+        for (way, (at, _)) in ways.iter().enumerate() {
+            let run = format!("r{way}");
+            assert!(looks[&run] >= *at, "{run}");
+            assert!(!on(|state| state.is_cleared(&run)), "{run}");
+        }
+        assert_eq!(runs.gone(), ["r6"]);
+    }
+
+    #[test]
+    fn a_run_that_is_shown_meanwhile_stays() {
+        let runs = Runs::new(MOST_WORKTREES);
+        runs.examined(Some(Cause::Time));
+        let mut looks = 0;
+        finish(|_| {
+            looks += 1;
+            if looks == 3 {
+                on(|state| state.screens.get_mut(AT).unwrap().selected = Some("r0".into()));
+            }
+        });
+        assert_eq!(runs.gone(), ["r1"]);
+    }
+
+    #[test]
+    fn the_user_is_told_once_if_no_worktree_can_go() {
+        let runs = Runs::new(MOST_WORKTREES);
+        connect(AT);
+        runs.write("r0", "new.txt");
+        runs.commit("r1");
+        for number in 2..MOST_WORKTREES {
+            change(&format!("r{number}"), |session| session.cut_off = true);
+        }
+        runs.examined(Some(Cause::Time));
+        finish(|_| {});
+        assert_eq!(told(AT), Vec::<String>::new(), "not before all was tried");
+        for _ in 0..3 {
+            runs.examined(Some(Cause::Time));
+            assert!(runs.is_full() && !waits(), "not tried every 30 s");
+        }
+        assert_eq!(told(AT), blocked());
+        assert!(runs.app.edit(|entry| entry.owed));
+        let schedule = runs.app.schedule.clone();
+        on(|state| state.perform_schedule(AT, Action::RunSchedule { schedule }));
+        runs.examined(Some(Cause::Hand));
+        assert!(waits(), "the user wants it now");
+        finish(|_| {});
+        assert_eq!(runs.gone(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_run_whose_cleanup_fails_stays_and_says_so() {
+        let runs = Runs::new(MOST_WORKTREES);
+        let cleanup = r#"[ "${PWD##*/}" != r0 ]"#;
+        on(|state| state.workspace.projects[0].cleanup = cleanup.into());
+        runs.examined(Some(Cause::Time));
+        finish(|_| {});
+        assert_eq!(runs.gone(), ["r1"]);
+        let is_hindered = |run: &str| {
+            let run = run.to_owned();
+            on(|state| state.workspace.session(&run).unwrap().hindered.is_some())
+        };
+        assert!(is_hindered("r0") && !is_hindered("r1"));
+    }
+
+    #[test]
+    fn nothing_goes_if_the_user_wants_worktrees_kept() {
+        let runs = Runs::new(MOST_WORKTREES);
+        connect(AT);
+        on(|state| state.agents.settings.keep_worktrees = true);
+        runs.examined(Some(Cause::Time));
+        assert!(runs.is_full() && !waits());
+        assert_eq!(told(AT), blocked());
+        on(|state| state.agents.settings.keep_worktrees = false);
+        runs.examined(Some(Cause::Time));
+        // Turned on again while it waits.
+        on(|state| state.agents.settings.keep_worktrees = true);
+        finish(|_| {});
+        assert_eq!(runs.gone(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn no_room_is_made_while_the_app_waits_to_quit() {
+        let runs = Runs::new(MOST_WORKTREES);
+        runs.examined(Some(Cause::Time));
+        super::super::depart(AT, Some(Departure::Quit));
+        finish(|_| {});
+        runs.examined(Some(Cause::Time));
+        assert!(!waits() && !runs.is_full());
+        assert_eq!(runs.gone(), Vec::<String>::new());
+        assert!(runs.app.edit(|entry| entry.owed), "for the next launch");
+        runs.examined(Some(Cause::Hand));
+        finish(|_| {});
+        assert_eq!(runs.gone(), ["r0"], "the user began it");
+        assert!(runs.begins());
     }
 }

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! When the worktree of an archived session is deleted by itself, and what is kept to make it again.
+//! When the worktree of a session is deleted by itself, and what is kept to make it again.
 
 use serde::{Deserialize, Serialize};
 
@@ -80,20 +80,22 @@ pub fn is_time(last: Option<i64>, now: i64) -> bool {
 
 impl Session {
     /// Which state of its worktree lets that go, as far as time tells.
-    fn due(&self, cleanup: &str, now: i64) -> Option<Due> {
+    fn due(&self, now: i64) -> Option<Due> {
         let archived = now - self.archived_at.filter(|_| self.archived)?;
-        let is_hindered = self.hindered.as_ref().is_some_and(|hindered| {
-            hindered.cleanup == cleanup && (hindered.at..hindered.at + RETRY).contains(&now)
-        });
-        if is_hindered || !matches!(self.place, Place::Worktree(_)) {
-            None
-        } else if archived >= PATIENCE {
+        if archived >= PATIENCE {
             Some(Due::Committed)
         } else if self.schedule.is_some() && archived >= PATIENCE_WITH_RUNS {
             Some(Due::Unused)
         } else {
             None
         }
+    }
+
+    /// Something kept its worktree a while ago, and would again.
+    fn is_hindered(&self, cleanup: &str, now: i64) -> bool {
+        self.hindered.as_ref().is_some_and(|hindered| {
+            hindered.cleanup == cleanup && (hindered.at..hindered.at + RETRY).contains(&now)
+        })
     }
 }
 
@@ -135,10 +137,25 @@ impl Workspace {
 
     /// Whether the worktree of a session may go, and in which state, as far as the session tells.
     pub fn clearing(&self, session: &Session, activity: Activity, now: i64) -> Option<Due> {
-        let project = self.project(&session.project)?;
         session
-            .due(&project.cleanup, now)
-            .filter(|_| self.can_be_tidied(session, activity) && session.snoozed_until.is_none())
+            .due(now)
+            .filter(|_| self.can_be_tidied(session, activity) && self.can_be_cleared(session, now))
+    }
+
+    /// The same if its schedule has as many worktrees as it may have. The user may not have seen
+    /// what came of the run: the conversation stays, and still counts as new.
+    pub fn making_room(&self, session: &Session, activity: Activity, now: i64) -> Option<Due> {
+        let may_go = session.schedule.is_some()
+            && session.is_at_an_end(activity)
+            && self.can_be_cleared(session, now);
+        may_go.then_some(Due::Unused)
+    }
+
+    fn can_be_cleared(&self, session: &Session, now: i64) -> bool {
+        let project = self.project(&session.project);
+        matches!(session.place, Place::Worktree(_))
+            && session.snoozed_until.is_none()
+            && project.is_some_and(|project| !session.is_hindered(&project.cleanup, now))
     }
 }
 
@@ -147,7 +164,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::limit::{Limit, Stage};
     use crate::queue::Queued;
+    use crate::workspace::Outcome;
 
     const NOW: i64 = 1000 * DAY;
 
@@ -197,6 +216,49 @@ mod tests {
         assert_eq!(due(&workspace, NOW + DAY - 1), None);
         assert_eq!(due(&workspace, NOW + DAY), Some(Due::Unused));
         assert_eq!(due(&workspace, NOW + PATIENCE), Some(Due::Committed));
+    }
+
+    #[test]
+    fn a_run_nobody_looked_at_makes_room_if_it_is_at_an_end() {
+        let mut workspace = workspace();
+        let goes = |workspace: &Workspace, activity| {
+            workspace.making_room(&workspace.sessions[0], activity, NOW)
+        };
+        assert_eq!(goes(&workspace, Activity::Idle), None, "the user's own");
+        let session = &mut workspace.sessions[0];
+        session.schedule = Some("k".into());
+        session.unseen = Some(Outcome::Done);
+        assert_eq!(goes(&workspace, Activity::Idle), Some(Due::Unused));
+        assert_eq!(due(&workspace, NOW), None, "only to make room");
+        for activity in [Activity::Working, Activity::NeedsApproval] {
+            assert_eq!(goes(&workspace, activity), None);
+        }
+        let keeps = |change: fn(&mut Session)| {
+            let mut workspace = workspace.clone();
+            change(&mut workspace.sessions[0]);
+            goes(&workspace, Activity::Idle).is_none()
+        };
+        assert!(keeps(|session| session.cut_off = true));
+        assert!(keeps(|session| session.snoozed_until = Some(NOW + DAY)));
+        assert!(keeps(|session| session.place = Place::Folder));
+        assert!(keeps(|session| {
+            session.limit = Some(Limit {
+                resets_at: NOW,
+                stage: Stage::Asks,
+                refused: 0,
+                for_watch: false,
+                frees_queue: false,
+            });
+        }));
+        assert!(keeps(|session| {
+            session.hindered = Some(Hindered {
+                why: Hindrance::CleanupFailed,
+                at: NOW,
+                cleanup: String::new(),
+            });
+        }));
+        workspace.sessions[0].archive(NOW);
+        assert_eq!(goes(&workspace, Activity::Idle), Some(Due::Unused));
     }
 
     #[test]

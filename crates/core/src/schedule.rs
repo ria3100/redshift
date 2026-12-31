@@ -27,7 +27,7 @@ pub const DAY_MINUTES: u32 = 24 * 60;
 const MOST_RUNS: usize = 20;
 /// Failures in a row after which a schedule is turned off.
 const MOST_FAILURES: u32 = 3;
-/// Worktrees of its sessions with which a schedule begins no more.
+/// Worktrees of its sessions with which a schedule begins no more, unless some of them can go.
 pub const MOST_WORKTREES: usize = 30;
 /// The clock may go back this far without anything running twice.
 const SET_BACK: i64 = HOUR;
@@ -560,6 +560,20 @@ pub fn is_only_a_run(items: &[Item]) -> bool {
         })
 }
 
+impl Session {
+    /// Whether nothing is left to do or to answer in it. It may still be new to the user.
+    pub(crate) fn is_at_an_end(&self, activity: Activity) -> bool {
+        activity == Activity::Idle
+            && !self.cut_off
+            && !self.operation_failed
+            && self.comments.is_empty()
+            && self.queue.is_empty()
+            && self.halfway.is_none()
+            && self.limit.is_none()
+            && !self.watch.as_ref().is_some_and(Watch::is_on)
+    }
+}
+
 impl Workspace {
     /// The sessions that a schedule began, with a worktree or without.
     pub fn begun_by(&self, schedule: &str) -> impl Iterator<Item = &Session> {
@@ -570,15 +584,7 @@ impl Workspace {
     /// Whether a session of a schedule may be deleted with the others as far as it itself tells:
     /// the user has seen what came of it, which may be said nowhere else, and is done with it.
     pub fn can_be_tidied(&self, session: &Session, activity: Activity) -> bool {
-        activity == Activity::Idle
-            && session.unseen.is_none()
-            && !session.cut_off
-            && !session.operation_failed
-            && session.comments.is_empty()
-            && session.queue.is_empty()
-            && session.halfway.is_none()
-            && session.limit.is_none()
-            && !session.watch.as_ref().is_some_and(Watch::is_on)
+        session.unseen.is_none() && session.is_at_an_end(activity)
     }
 
     /// Whether a session of a schedule may be archived when a later run begins, as far as it itself

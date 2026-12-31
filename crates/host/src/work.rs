@@ -70,6 +70,40 @@ pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Does `work` on a thread, and `then` on the main thread with what came of it.
+#[cfg(not(test))]
+pub(crate) fn away<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(T) + Send + 'static,
+) {
+    spawn(move || {
+        let done = work();
+        redshift_os::on_main(move || then(done));
+    });
+}
+
+/// Waits until the test does both.
+#[cfg(test)]
+pub(crate) fn away<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(T) + Send + 'static,
+) {
+    AWAY.with_borrow_mut(|away| away.push_back(Box::new(move || then(work()))));
+}
+
+#[cfg(test)]
+thread_local! {
+    static AWAY: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// Does the first that waits. Returns whether there was one.
+#[cfg(test)]
+pub(crate) fn go_on() -> bool {
+    let next = AWAY.with_borrow_mut(std::collections::VecDeque::pop_front);
+    next.map(|next| next()).is_some()
+}
+
 /// What a session needs before its agent hears the first message of a turn.
 pub(crate) struct Preparation {
     pub(crate) agent: &'static dyn Agent,

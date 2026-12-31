@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Deleting the worktrees of sessions that were archived a while ago, one by one and without asking.
+//! Deleting worktrees one by one and without asking: of sessions that were archived a while ago, and
+//! of the runs of a schedule that has too many.
 //! Whatever is not certain keeps a worktree. A session gets its worktree back when it goes on.
 
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use redshift_core::clearing::{Cleared, Due, Hindered, Hindrance, is_time};
 use redshift_core::operation::{Outcome, Phase};
 use redshift_core::saving::Failing;
+use redshift_core::schedule::MOST_WORKTREES;
 use redshift_core::store::Saved;
 use redshift_core::workspace::{Place, Session, Worktree};
 use redshift_os::{after, on_main};
@@ -26,8 +28,25 @@ const TICK: f64 = 3600.0;
 /// Seconds that a cleanup command may take.
 const LONG: f64 = 60.0;
 
+/// Why worktrees go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reason {
+    /// Their sessions were archived a while ago.
+    Age,
+    /// The schedule with this ID has as many as it may have. No more go than it takes.
+    Room(String),
+}
+
+/// What was found before a worktree goes.
+struct Look {
+    kept: Kept,
+    /// Worktrees of the schedule that room is made for.
+    there: usize,
+}
+
 /// The worktree that is being deleted.
 pub(super) struct Clearing {
+    reason: Reason,
     session: String,
     /// Seconds since 1970.
     since: i64,
@@ -80,29 +99,56 @@ fn put_right() {
         on_main(move || {
             let found = with(|state| {
                 state.put_back(mended);
-                state.may_go()
+                if state.clearing.is_some() {
+                    // Room is being made. They are looked for again after that.
+                    state.cleared_at = None;
+                    return None;
+                }
+                Some(state.may_go(&Reason::Age))
             });
-            next(found.unwrap_or_default());
+            if let Some(found) = found.flatten() {
+                next(&Reason::Age, found);
+            }
         });
     });
 }
 
+pub(super) fn make_room_soon() {
+    work::away(|| (), |()| make_room());
+}
+
+/// Makes room for the next schedule that waits for that, once nothing else is being deleted.
+fn make_room() {
+    let found = with(|state| {
+        let schedule = state.needs_room().filter(|_| state.clearing.is_none())?;
+        let reason = Reason::Room(schedule);
+        let sessions = state.may_go(&reason);
+        Some((reason, sessions))
+    });
+    if let Some((reason, sessions)) = found.flatten() {
+        next(&reason, sessions);
+    }
+}
+
 /// Begins with the first that may still go.
-fn next(mut sessions: Vec<String>) {
+fn next(reason: &Reason, mut sessions: Vec<String>) {
     let begun = with(|state| {
         state.clearing = None;
-        if state.is_departing() && !sessions.is_empty() {
+        if !sessions.is_empty() && state.puts_off(reason) {
             // They are looked for again after that.
-            state.cleared_at = None;
-            return None;
+            if *reason == Reason::Age {
+                state.cleared_at = None;
+            }
+            sessions.clear();
         }
         while !sessions.is_empty() {
             let id = sessions.remove(0);
             let entry = state.workspace.session(&id);
-            if let Some(entry) = entry.filter(|entry| state.due(entry).is_some())
+            if let Some(entry) = entry.filter(|entry| state.due(entry, reason).is_some())
                 && let Some(worktree) = worktree_of(&entry.place)
             {
                 state.clearing = Some(Clearing {
+                    reason: reason.clone(),
                     session: id,
                     since: now(),
                     then: sessions,
@@ -114,15 +160,49 @@ fn next(mut sessions: Vec<String>) {
                 return Some(worktree);
             }
         }
+        if let Reason::Room(schedule) = reason {
+            let was_put_off = state.puts_off(reason);
+            state.room_was_made(schedule, was_put_off);
+        }
         None
     });
     refresh_soon();
     if let Some(worktree) = begun.flatten() {
-        work::spawn(move || {
-            let kept = inspect(worktree);
-            on_main(move || looked(kept));
-        });
+        look(worktree, looked);
+    } else {
+        make_room();
     }
+}
+
+fn look(worktree: Worktree, then: fn(Look)) {
+    let beside = with(|state| match &state.clearing.as_ref()?.reason {
+        Reason::Age => None,
+        Reason::Room(schedule) => Some(state.worktrees_of(schedule)),
+    });
+    let beside = beside.flatten().unwrap_or_default();
+    let find = move || Look {
+        kept: inspect(worktree),
+        there: count_there(&beside),
+    };
+    work::away(find, then);
+}
+
+pub(super) fn count_there(worktrees: &[Worktree]) -> usize {
+    let there = worktrees.iter().filter(|worktree| worktree.root.is_dir());
+    there.count()
+}
+
+/// Deletes no more if there is room by now, whoever made it. Returns whether there is.
+fn has_room(there: usize) -> bool {
+    let has_room = with(|state| {
+        let clearing = state.clearing.as_mut()?;
+        let has_room = clearing.reason != Reason::Age && there < MOST_WORKTREES;
+        if has_room {
+            clearing.then.clear();
+        }
+        Some(has_room)
+    });
+    has_room.flatten().unwrap_or(false)
 }
 
 /// Goes on with the next one; `why` is what kept this one, if that is to be told.
@@ -130,20 +210,26 @@ fn leave(why: Option<Hindrance>) {
     let then = with(|state| {
         let clearing = state.clearing.take()?;
         if let Some(why) = why {
-            state.hinder(&clearing.session, why);
+            state.hinder(&clearing, why);
         }
         // What the user said meanwhile was kept in the queue.
         let entry = state.workspace.session(&clearing.session);
         if entry.is_some_and(|entry| !entry.queue.is_empty()) {
             state.go_on(&clearing.session);
         }
-        Some(clearing.then)
+        Some((clearing.reason, clearing.then))
     });
-    next(then.flatten().unwrap_or_default());
+    if let Some((reason, then)) = then.flatten() {
+        next(&reason, then);
+    }
 }
 
 /// Ends the agent that waits there, if the worktree may go as it is.
-fn looked(kept: Kept) {
+fn looked(Look { kept, there }: Look) {
+    if has_room(there) {
+        leave(None);
+        return;
+    }
     let ends = with(|state| {
         let session = state.clearing.as_ref()?.session.clone();
         state.fits(&session, &kept)?;
@@ -156,10 +242,16 @@ fn looked(kept: Kept) {
         leave(None);
         return;
     };
-    work::spawn(move || {
+    let end = move || {
         let agents: Vec<_> = agent.into_iter().collect();
-        let has_ended = crate::rewind::has_ended(&agents, &session);
-        on_main(move || if has_ended { clean_up() } else { leave(None) });
+        crate::rewind::has_ended(&agents, &session)
+    };
+    work::away(end, |has_ended| {
+        if has_ended {
+            clean_up();
+        } else {
+            leave(None);
+        }
     });
 }
 
@@ -227,17 +319,18 @@ fn look_again() {
         leave(None);
         return;
     };
-    work::spawn(move || {
-        let kept = inspect(worktree);
-        on_main(move || delete(&kept));
-    });
+    look(worktree, delete);
 }
 
 /// Saves that the worktree is gone before it goes: what is cut off after that can be put right.
-fn delete(kept: &Kept) {
+fn delete(Look { kept, there }: Look) {
+    if has_room(there) {
+        leave(None);
+        return;
+    }
     let looked = with(|state| {
         let clearing = state.clearing.as_ref()?;
-        Some((clearing.before == *kept, clearing.cleaned))
+        Some((clearing.before == kept, clearing.cleaned))
     });
     if let Some(Some((false, cleaned))) = looked {
         leave(cleaned.then_some(Hindrance::CleanupChanged));
@@ -245,7 +338,7 @@ fn delete(kept: &Kept) {
     }
     let begun = with(|state| {
         let session = state.clearing.as_ref()?.session.clone();
-        let (worktree, branch, head) = state.fits(&session, kept)?;
+        let (worktree, branch, head) = state.fits(&session, &kept)?;
         let project = &state.workspace.session(&session)?.project;
         let project = state.workspace.project(project)?.path.clone();
         let has_pull = state.may_have_pull(&session, &branch);
@@ -265,15 +358,18 @@ fn delete(kept: &Kept) {
         let saved = state.try_save_workspace();
         let files = [Saved::Workspace];
         state.once_saved(saved, &files, Failing::Drop, move |state, saved| {
-            if report_error("save the workspace", saved).is_some() {
-                work::spawn(move || {
-                    let end = remove(&project, &cleared, !has_pull);
-                    on_main(move || deleted(cleared, &end));
-                });
+            let is_saved = report_error("save the workspace", saved).is_some();
+            if is_saved && !state.screens.is_shown(&session) {
+                let gone = cleared.clone();
+                work::away(
+                    move || remove(&project, &cleared, &kept, !has_pull),
+                    move |end| deleted(gone, &end),
+                );
                 return;
             }
             if let Some(entry) = state.workspace.session_mut(&session) {
                 entry.place = before;
+                entry.setup_owed = true;
             }
             state.save_workspace();
             on_main(|| leave(None));
@@ -296,7 +392,11 @@ enum End {
     InPart,
 }
 
-fn remove(project: &Path, cleared: &Cleared, drops_branch: bool) -> End {
+/// Does nothing if it is not as it was found any more.
+fn remove(project: &Path, cleared: &Cleared, kept: &Kept, drops_branch: bool) -> End {
+    if inspect(cleared.worktree.clone()) != *kept {
+        return End::Stays;
+    }
     let Some(repository) = work::repository(project) else {
         return End::Stays;
     };
@@ -395,15 +495,25 @@ impl State {
         }
     }
 
-    fn may_go(&self) -> Vec<String> {
+    /// The oldest first.
+    fn may_go(&self, reason: &Reason) -> Vec<String> {
         let sessions = self.workspace.sessions.iter();
-        let due = sessions.filter(|session| self.due(session).is_some());
-        due.map(|session| session.id.clone()).collect()
+        let due = sessions.filter(|session| self.due(session, reason).is_some());
+        let mut due: Vec<_> = due.collect();
+        due.sort_by_key(|session| session.updated_at);
+        due.into_iter().map(|session| session.id.clone()).collect()
+    }
+
+    /// Nothing is to begin by itself. The user may still begin a run.
+    fn puts_off(&self, reason: &Reason) -> bool {
+        let is_by_hand =
+            matches!(reason, Reason::Room(schedule) if self.needs_room_by_hand(schedule));
+        self.is_departing() && !is_by_hand
     }
 
     /// In which state the worktree of a session may go now, as far as it is known without looking
     /// at that.
-    fn due(&self, session: &Session) -> Option<Due> {
+    fn due(&self, session: &Session, reason: &Reason) -> Option<Due> {
         let around = self.around(&session.id);
         let is_free = !self.agents.settings.keep_worktrees
             && !self.screens.is_shown(&session.id)
@@ -413,9 +523,14 @@ impl State {
             && !around.leftover
             && !around.pushing;
         let activity = activity_of(&self.lives, &session.id);
-        (self.workspace)
-            .clearing(session, activity, now())
-            .filter(|_| is_free)
+        let due = match reason {
+            Reason::Age => self.workspace.clearing(session, activity, now()),
+            Reason::Room(schedule) if session.schedule.as_ref() == Some(schedule) => {
+                self.workspace.making_room(session, activity, now())
+            }
+            Reason::Room(_) => None,
+        };
+        due.filter(|_| is_free)
     }
 
     /// The worktree of the session that is being cleared with its branch and commit, if that may
@@ -424,21 +539,23 @@ impl State {
         // It is not in the way of itself.
         let clearing = self.clearing.take();
         let session = self.workspace.session(id);
-        let due = session.and_then(|session| self.due(session));
+        let reason = clearing.as_ref().map(|clearing| &clearing.reason);
+        let due = session.and_then(|session| self.due(session, reason?));
         self.clearing = clearing;
         let worktree = worktree_of(&self.workspace.session(id)?.place)?;
         let (branch, head) = committed(due?, &worktree, kept)?;
         Some((worktree, branch, head))
     }
 
-    fn hinder(&mut self, id: &str, why: Hindrance) {
+    fn hinder(&mut self, clearing: &Clearing, why: Hindrance) {
+        let id = &clearing.session;
         let Some(session) = self.workspace.session(id) else {
             return;
         };
         let project = self.workspace.project(&session.project);
         let cleanup = project.map(|project| project.cleanup.clone());
         if let Some(session) = self.workspace.session_mut(id)
-            && session.archived
+            && (session.archived || clearing.reason != Reason::Age)
         {
             session.hindered = Some(Hindered {
                 why,
@@ -460,11 +577,40 @@ fn committed(due: Due, worktree: &Worktree, kept: &Kept) -> Option<(String, Stri
     fits.then(|| (branch.clone(), moment.head.clone()))
 }
 
+/// Does what waits until nothing is being deleted any more. `before` hears of each session whose
+/// worktree is about to be looked at or deleted.
+#[cfg(test)]
+pub(super) fn finish(mut before: impl FnMut(&str)) {
+    loop {
+        let goes = with(|state| {
+            let session = state.clearing.as_ref().map(|it| it.session.clone());
+            (session.is_some() || state.needs_room().is_some()).then_some(session)
+        });
+        let Some(session) = goes.flatten() else {
+            return;
+        };
+        if let Some(session) = session {
+            before(&session);
+        }
+        let cleanup = with(|state| {
+            let run = state.clearing.as_ref()?.cleanup.clone()?;
+            Some((state.operations.run(&run)?.clone(), run))
+        });
+        if let Some((run, id)) = cleanup.flatten() {
+            run.wait();
+            run_changed(&id);
+            continue;
+        }
+        assert!(work::go_on(), "nothing goes on");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use redshift_core::rewind::Moment;
     use redshift_git::Left;
 
+    use super::super::testing::with_sessions;
     use super::*;
 
     fn worktree() -> Worktree {
@@ -511,5 +657,27 @@ mod tests {
         assert!(goes(&kept(0, 0, Some("fix"), "b")));
         assert!(!goes(&kept(0, 0, Some("fix"), "c")));
         assert!(!goes(&kept(0, 0, Some("other"), "b")));
+    }
+
+    #[test]
+    fn what_kept_a_run_that_is_not_archived_is_remembered_too() {
+        let (mut state, data) = with_sessions();
+        let mut hinder = |reason| {
+            let clearing = Clearing {
+                reason,
+                session: "a".into(),
+                since: 0,
+                then: Vec::new(),
+                before: Kept::default(),
+                cleanup: None,
+                cleaned: true,
+                took_long: false,
+            };
+            state.hinder(&clearing, Hindrance::CleanupFailed);
+            state.workspace.session("a").unwrap().hindered.is_some()
+        };
+        assert!(!hinder(Reason::Age), "taken out of the archive meanwhile");
+        assert!(hinder(Reason::Room("k".into())));
+        let _ = std::fs::remove_dir_all(data);
     }
 }
