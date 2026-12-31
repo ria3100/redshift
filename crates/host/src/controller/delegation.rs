@@ -268,7 +268,8 @@ impl State {
         let model = self.agents.settings.worker_models.get(&entry.agent);
         let model = model.or(entry.model.as_ref()).cloned();
         // How much to think is chosen for a model.
-        let effort = entry.effort.clone().filter(|_| model == entry.model);
+        let effort = entry.effort.as_deref().filter(|_| model == entry.model);
+        let effort = (self.agents).effort_for(&entry.agent, model.as_deref(), effort);
         let own = errand::Talk {
             agent: entry.agent.clone(),
             model,
@@ -624,7 +625,7 @@ mod tests {
         session.delegation = Delegation::Auto;
         session.effort = Some("high".into());
         let agent = session.agent.clone();
-        let mut worker = |of_session: Option<&str>, of_workers: Option<&str>| {
+        let worker = |state: &mut State, of_session: Option<&str>, of_workers: Option<&str>| {
             state.workspace.session_mut("a").unwrap().model = of_session.map(str::to_owned);
             let models = &mut state.agents.settings.worker_models;
             models.clear();
@@ -637,11 +638,23 @@ mod tests {
             (model.map(str::to_owned), effort.map(str::to_owned))
         };
         let (opus, haiku, high) = (Some("opus"), Some("haiku"), Some("high"));
-        assert_eq!(worker(None, None), is(None, high));
-        assert_eq!(worker(opus, None), is(opus, high));
-        assert_eq!(worker(opus, opus), is(opus, high), "chosen, but the same");
-        assert_eq!(worker(opus, haiku), is(haiku, None));
-        assert_eq!(worker(None, haiku), is(haiku, None));
+        assert_eq!(worker(&mut state, None, None), is(None, high));
+        assert_eq!(worker(&mut state, opus, None), is(opus, high));
+        assert_eq!(
+            worker(&mut state, opus, opus),
+            is(opus, high),
+            "chosen, but the same"
+        );
+        assert_eq!(worker(&mut state, opus, haiku), is(haiku, None));
+        assert_eq!(worker(&mut state, None, haiku), is(haiku, None));
+
+        let offers = state.agents.offers.entry(agent.clone()).or_default();
+        offers.set_efforts(opus, Vec::new());
+        assert_eq!(
+            worker(&mut state, opus, opus),
+            is(opus, None),
+            "it has none"
+        );
         let _ = std::fs::remove_dir_all(data);
     }
 
