@@ -4124,6 +4124,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case closeTab(session: String, tab: String)
     case openAddress(session: String, run: String, address: String)
     case quoteRun(session: String, run: String)
+    case quoteShell(shell: String, text: String)
     case toggleTerminal
     case showErrand(session: String, errand: String)
     case showGiven(session: String, errand: String, on: Bool)
@@ -4177,7 +4178,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case readUsage
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, body, bot, cleanup, data, decision, delegation, denies, draft, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, of, on, operation, operations, pages, path, paths, place, project, pull, query, redo, remark, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -4359,6 +4360,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .openAddress(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run), address: try container.decode(String.self, forKey: .address))
         case "quoteRun":
             self = .quoteRun(session: try container.decode(String.self, forKey: .session), run: try container.decode(String.self, forKey: .run))
+        case "quoteShell":
+            self = .quoteShell(shell: try container.decode(String.self, forKey: .shell), text: try container.decode(String.self, forKey: .text))
         case "toggleTerminal":
             self = .toggleTerminal
         case "showErrand":
@@ -4816,6 +4819,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("quoteRun", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(run, forKey: .run)
+        case let .quoteShell(shell, text):
+            try container.encode("quoteShell", forKey: .type)
+            try container.encode(shell, forKey: .shell)
+            try container.encode(text, forKey: .text)
         case .toggleTerminal:
             try container.encode("toggleTerminal", forKey: .type)
         case let .showErrand(session, errand):

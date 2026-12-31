@@ -14,6 +14,11 @@ private let cursorWidth: CGFloat = 2
 /// New lines are read out once none came for this long, and no more than these.
 private let readingPause: Duration = .milliseconds(400)
 private let mostRead = 5
+/// While a selection is dragged past the edge: how often the view scrolls, and by up to how many lines,
+/// which is reached this far from the edge.
+private let dragPause: TimeInterval = 0.08
+private let mostDragged: CGFloat = 15
+private let dragRamp: CGFloat = 50
 
 /// What is around a terminal and changes with it.
 @Observable
@@ -82,6 +87,9 @@ final class ShellView: NSScrollView {
     private var id: UInt64 = 0
     private var link: CADisplayLink?
     private var isChanging = false
+    /// The last move of the mouse while it selects, and what scrolls while it is past the edge.
+    private var dragged: NSEvent?
+    private var dragging: Timer?
     fileprivate var onLeave: () -> Void = {}
     /// Lines of the history and of the screen, the first that is seen, and how many are.
     private var place: (total: UInt64, first: UInt64, seen: UInt64) = (0, 0, 0)
@@ -127,8 +135,24 @@ final class ShellView: NSScrollView {
         }
         surface.onMouse = { [weak self] in
             guard let self else { return false }
-            let at = surface.cell(at: $0)
-            return redshift_shell_mouse(id, Unmanaged.passUnretained($0).toOpaque(), Float(at.x), Float(at.y))
+            let isTaken = tell($0)
+            if $0.type != .mouseMoved { drag($0.type == .leftMouseDragged && !isTaken ? $0 : nil) }
+            return isTaken
+        }
+        surface.hasSelection = { [weak self] in self.map { redshift_shell_has_selection($0.id) } ?? false }
+        surface.follows = { [weak self] in self?.state.follows ?? true }
+        surface.onEdit = { [weak self] edit in
+            guard let self else { return }
+            switch edit {
+            case .copy: redshift_shell_copy(id)
+            case .quote:
+                redshift_shell_quote(id)
+                // The user goes on writing there.
+                MessageEditor.focusChat()
+            case .selectAll: redshift_shell_select_all(id)
+            case .jump: jump()
+            }
+            changed()
         }
         surface.onText = { [weak self] text, isPasted in
             guard let self else { return }
@@ -159,6 +183,7 @@ final class ShellView: NSScrollView {
         // It keeps this view.
         link?.invalidate()
         link = nil
+        drag(nil)
         if id != 0 { redshift_shell_close(id) }
         id = 0
     }
@@ -202,6 +227,43 @@ final class ShellView: NSScrollView {
         case .discard: surface.discard()
         }
         return true
+    }
+
+    private func tell(_ event: NSEvent) -> Bool {
+        let at = surface.cell(at: event)
+        // Something can be selected now, or not any more.
+        changed()
+        return redshift_shell_mouse(id, Unmanaged.passUnretained(event).toOpaque(), Float(at.x), Float(at.y))
+    }
+
+    /// Goes on scrolling while the mouse is held past the edge.
+    private func drag(_ event: NSEvent?) {
+        dragged = event
+        guard let event, lines(past: event) != 0 else {
+            dragging?.invalidate()
+            dragging = nil
+            return
+        }
+        guard dragging == nil else { return }
+        let timer = Timer(timeInterval: dragPause, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dragOn() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        dragging = timer
+    }
+
+    private func dragOn() {
+        guard let dragged else { return }
+        scroll(to: contentView.bounds.minY + lines(past: dragged) * surface.font.cell.height)
+        _ = tell(dragged)
+    }
+
+    private func lines(past event: NSEvent) -> CGFloat {
+        let (y, height) = (surface.convert(event.locationInWindow, from: nil).y, surface.bounds.height)
+        let past = y < 0 ? y : max(y - height, 0)
+        guard past != 0 else { return 0 }
+        let part = min(max(past / dragRamp, -1), 1)
+        return (past < 0 ? -1 : 1) + (part * (mostDragged - 1)).rounded()
     }
 
     /// The view moves by exactly what it is told. The scroll view itself leaves out some of it, and
@@ -414,6 +476,9 @@ private final class ShellPage: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// What the menus do to a terminal besides pasting.
+private enum ShellEdit { case copy, quote, selectAll, jump }
+
 /// The part that can be seen.
 final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate private(set) var font = ShellFont(size: TextRole.caption.size, scale: 2)
@@ -440,6 +505,10 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     private var plainKey: UInt16?
     private var columns = 0
     fileprivate var onMouse: (NSEvent) -> Bool = { _ in false }
+    fileprivate var onEdit: (ShellEdit) -> Void = { _ in }
+    fileprivate var hasSelection: () -> Bool = { false }
+    /// The end is seen.
+    fileprivate var follows: () -> Bool = { true }
     /// As `onFocus` was told last.
     private var hasFocus = false
     /// Where moves of the mouse are told.
@@ -453,6 +522,8 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     private struct Row: Equatable {
         let key: Key
         let y: Int
+        /// Cells.
+        let selected: Range<Int>
     }
 
     private struct Cursor: Equatable {
@@ -497,7 +568,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     fileprivate func take(_ frame: RedshiftShellFrame) {
         let cells = UnsafeBufferPointer(start: frame.cells, count: frame.cell_count)
         let text = UnsafeBufferPointer(start: frame.text, count: frame.text_length)
-        let before = Dictionary(rows.map { ($0.key, $0.y) }, uniquingKeysWith: { first, _ in first })
+        let before = Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         var new: [Key: ShellRowLook] = [:]
         rows = UnsafeBufferPointer(start: frame.rows, count: frame.row_count).map { row in
             let key = Key(one: row.id.0, two: row.id.1)
@@ -508,8 +579,10 @@ final class ShellSurface: NSView, NSMenuItemValidation {
             } else {
                 new[key] = looks[key] ?? ShellRowLook()
             }
-            if row.is_new || before[key] != Int(row.y) { setNeedsDisplay(rect(of: Int(row.y))) }
-            return Row(key: key, y: Int(row.y))
+            let selected = Int(row.selected.0)..<max(Int(row.selected.0), Int(row.selected.1))
+            let now = Row(key: key, y: Int(row.y), selected: selected)
+            if row.is_new || before[key] != now { setNeedsDisplay(rect(of: now.y)) }
+            return now
         }
         looks = new
         seen = Int(frame.seen)
@@ -546,10 +619,30 @@ final class ShellSurface: NSView, NSMenuItemValidation {
             context.saveGState()
             context.translateBy(x: left, y: rect.minY)
             look.draw(in: context, font: font)
+            if !row.selected.isEmpty { draw(row.selected, of: look, in: context) }
             if cursor.shape != 0, cursor.y == row.y, composed == nil { drawCursor(on: look, in: context) }
             context.restoreGState()
         }
         if let composed { draw(composed, in: context) }
+    }
+
+    /// In the colors of selected text, as programs choose theirs without knowing these.
+    private func draw(_ selected: Range<Int>, of look: ShellRowLook, in context: CGContext) {
+        // A wide character is selected as a whole.
+        let isWide = { (x: Int) in look.texts.contains { $0.isWide && $0.x == x } }
+        let start = selected.lowerBound - (isWide(selected.lowerBound - 1) ? 1 : 0)
+        let end = selected.upperBound + (isWide(selected.upperBound - 1) ? 1 : 0)
+        let area = CGRect(x: CGFloat(start) * font.cell.width, y: 0, width: CGFloat(end - start) * font.cell.width, height: font.cell.height)
+        let (back, text): (NSColor, NSColor) = isFocused
+            ? (.selectedTextBackgroundColor, .selectedTextColor)
+            : (.unemphasizedSelectedTextBackgroundColor, .unemphasizedSelectedTextColor)
+        context.saveGState()
+        context.clip(to: area)
+        context.clear(area)
+        context.setFillColor(back.cgColor)
+        context.fill(area)
+        look.draw(in: context, font: font, color: text.cgColor)
+        context.restoreGState()
     }
 
     private func place(_ word: ShellWord) -> ShellWord.Placed {
@@ -670,9 +763,37 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         if let text = NSPasteboard.general.string(forType: .string) { onText(text, true) }
     }
 
+    @objc private func copy(_ sender: Any?) { onEdit(.copy) }
+    @objc private func quoteSelection(_ sender: Any?) { onEdit(.quote) }
+    @objc private func jumpToEnd(_ sender: Any?) { onEdit(.jump) }
+    override func selectAll(_ sender: Any?) { onEdit(.selectAll) }
+
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard item.action == #selector(pasteAsPlainText) else { return true }
-        return composed == nil && NSPasteboard.general.availableType(from: [.string]) != nil
+        switch item.action {
+        case #selector(pasteAsPlainText): composed == nil && NSPasteboard.general.availableType(from: [.string]) != nil
+        case #selector(copy(_:)), #selector(quoteSelection): hasSelection()
+        case #selector(jumpToEnd): !follows()
+        default: true
+        }
+    }
+
+    /// A click with Control can be for the program, so `mouseDown` opens the menu for that.
+    override func menu(for event: NSEvent) -> NSMenu? { event.type == .leftMouseDown ? nil : menu() }
+
+    private func menu() -> NSMenu {
+        let menu = NSMenu()
+        for (title, action) in [
+            (L10n.terminalQuote, #selector(quoteSelection)),
+            (L10n.menuCopy, #selector(copy(_:))),
+            (L10n.menuPaste, #selector(pasteAsPlainText)),
+            (L10n.menuSelectAll, #selector(selectAll)),
+            (L10n.operationOutputJump, #selector(jumpToEnd)),
+        ] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        menu.insertItem(.separator(), at: 4)
+        menu.insertItem(.separator(), at: 1)
+        return menu
     }
 
     // MARK: The mouse
@@ -694,8 +815,10 @@ final class ShellSurface: NSView, NSMenuItemValidation {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        _ = onMouse(event)
+        if !onMouse(event), event.modifierFlags.contains(.control) { NSMenu.popUpContextMenu(menu(), with: event, for: self) }
     }
+
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
 
     override func mouseDragged(with event: NSEvent) { _ = onMouse(event) }
     override func mouseUp(with event: NSEvent) { _ = onMouse(event) }
@@ -725,6 +848,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         hasFocus = isFocused
         if !hasFocus { discard() }
         redrawCursor()
+        for row in rows where !row.selected.isEmpty { setNeedsDisplay(rect(of: row.y)) }
         onFocus(hasFocus)
     }
 
@@ -790,10 +914,17 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     override func accessibilityNumberOfCharacters() -> Int { value.length }
     override func accessibilityVisibleCharacterRange() -> NSRange { NSRange(location: 0, length: value.length) }
     override func accessibilityInsertionPointLineNumber() -> Int { cursor.y }
-    override func accessibilitySelectedText() -> String? { "" }
+    override func accessibilitySelectedText() -> String? { accessibilityString(for: accessibilitySelectedTextRange()) }
 
+    /// What can be seen of the selection, or where the cursor is.
     override func accessibilitySelectedTextRange() -> NSRange {
         let ranges = ranges
+        let selected = rows.filter { !$0.selected.isEmpty && ranges.indices.contains($0.y) }
+        if let first = selected.first, let last = selected.last {
+            let start = ranges[first.y].location + min(offset(of: first.selected.lowerBound, in: first.y), ranges[first.y].length)
+            let end = ranges[last.y].location + min(offset(of: last.selected.upperBound, in: last.y), ranges[last.y].length)
+            return NSRange(location: start, length: max(end - start, 0))
+        }
         guard ranges.indices.contains(cursor.y) else { return NSRange(location: value.length, length: 0) }
         return NSRange(location: ranges[cursor.y].location + offset(of: cursor.x, in: cursor.y), length: 0)
     }

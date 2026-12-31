@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use redshift_protocol::message::{
     Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
 };
-use redshift_vt::{Change, Cursor, Error, KeyAction, Place, Rgb, RowId, Style, Terminal, View};
+use redshift_vt::{
+    Change, Cursor, Error, KeyAction, MouseAction, MouseButton, MouseEvent, Place, Rgb, RowId,
+    Style, Terminal, Unit, View,
+};
 
 use crate::contrast::{Contrast, is_shape, is_symbol};
 
@@ -20,6 +23,8 @@ use crate::contrast::{Contrast, is_shape, is_symbol};
 const HISTORY: usize = 10_000;
 /// How long a program can have the window wait until it finished what it is changing.
 const MOST_HELD: Duration = Duration::from_secs(1);
+/// Lines of a selection whose text is watched for changes.
+const MOST_WATCHED: u32 = 1000;
 /// The bits of a style that draw something without a character: struck through, above, and below.
 const LINES: u16 = 0b111_1100_0000;
 
@@ -34,6 +39,8 @@ pub(crate) struct Row {
     /// Where its cells are among all.
     pub(crate) first: u32,
     pub(crate) count: u32,
+    /// The cells that are selected, from the first to before the end.
+    pub(crate) selected: [u16; 2],
     pub(crate) is_new: bool,
 }
 
@@ -108,6 +115,8 @@ pub(crate) struct Replica {
     is_all_new: bool,
     contrast: Contrast,
     frame: Frame,
+    /// The user holds the mouse after a press that selects.
+    selects: bool,
     asks: Asks,
     entered: Entered,
     said: Vec<ToShell>,
@@ -175,6 +184,7 @@ impl Replica {
             is_all_new: true,
             contrast: Contrast::new(),
             frame: Frame::default(),
+            selects: false,
             asks: Asks::default(),
             entered: Entered::default(),
             said: Vec::new(),
@@ -352,6 +362,54 @@ impl Replica {
         }
     }
 
+    /// The mouse does what is not for the program. `unit` is that of a press.
+    pub(crate) fn select(&mut self, event: MouseEvent, unit: Unit) {
+        let Some(terminal) = &mut self.terminal else {
+            return;
+        };
+        // That opens the menu.
+        if event.action == MouseAction::Press && event.modifiers.control {
+            return;
+        }
+        let done = match (event.action, event.button) {
+            (MouseAction::Press, Some(MouseButton::Left)) => {
+                self.selects = true;
+                terminal.begin_selection(event.at, unit)
+            }
+            (MouseAction::Move, Some(MouseButton::Left)) if self.selects => {
+                terminal.drag_selection(event.at)
+            }
+            (MouseAction::Release, Some(MouseButton::Left)) => {
+                self.selects = false;
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        report("select in", done);
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        if let Some(terminal) = &mut self.terminal {
+            report("select in", terminal.select_all());
+        }
+    }
+
+    pub(crate) fn has_selection(&self) -> bool {
+        (self.terminal.as_ref()).is_some_and(|terminal| terminal.selected_lines() > 0)
+    }
+
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        let text = self.terminal.as_ref()?.selected_text();
+        report("read", text).flatten()
+    }
+
+    /// The selection, if it is not to stay once a program writes something else there.
+    fn watched(&self) -> Option<String> {
+        let lines = self.terminal.as_ref()?.selected_lines();
+        let is_watched = !self.selects && (1..=MOST_WATCHED).contains(&lines);
+        is_watched.then(|| self.selected_text())?
+    }
+
     /// As it was after the last [`Next::Draw`].
     pub(crate) fn frame(&self) -> &Frame {
         &self.frame
@@ -393,6 +451,10 @@ impl Replica {
     }
 
     fn take_in(&mut self) {
+        if self.coming.is_empty() {
+            return;
+        }
+        let selected = self.watched();
         let mut shown = None;
         while let Some((_, what)) = self.coming.front() {
             if matches!(what, Display::Whole { .. })
@@ -425,6 +487,13 @@ impl Replica {
             }
         }
         self.said.extend(shown.map(ToShell::Ack));
+        // What is copied is what was chosen.
+        if selected.is_some()
+            && self.watched() != selected
+            && let Some(terminal) = &mut self.terminal
+        {
+            terminal.clear_selection();
+        }
     }
 
     fn replace(&mut self, Bytes(snapshot): &Bytes, has_history: bool) {
@@ -529,6 +598,7 @@ impl Replica {
                 y: row.y,
                 first: index(first),
                 count: index(frame.cells.len() - first),
+                selected: (row.selected).map_or([0; 2], |(first, last)| [first, last + 1]),
                 is_new: hash != old,
             });
         });
@@ -539,6 +609,11 @@ impl Replica {
         }
         Next::Draw
     }
+}
+
+fn report<T>(what: &str, done: Result<T, Error>) -> Option<T> {
+    done.inspect_err(|error| eprintln!("redshift: could not {what} a terminal: {error}"))
+        .ok()
 }
 
 /// What is to the left of a cell.
@@ -880,6 +955,48 @@ mod tests {
             replica.frame().cursor.map(|cursor| (cursor.x, cursor.y)),
             Some((0, 0))
         );
+    }
+
+    fn mouse(replica: &mut Replica, action: MouseAction, at: (f32, f32)) {
+        let event = MouseEvent {
+            action,
+            button: Some(MouseButton::Left),
+            modifiers: redshift_vt::Modifiers::default(),
+            at,
+        };
+        replica.select(event, Unit::Character);
+    }
+
+    #[test]
+    fn what_is_selected_stays_until_a_program_changes_it() {
+        let (mut host, mut replica) = both();
+        replica.hear(host.write(b"one\r\ntwo\r\nthree\r\n").unwrap());
+        host.settle(&mut replica);
+        mouse(&mut replica, MouseAction::Move, (2.5, 1.5));
+        assert!(!replica.has_selection(), "it was not pressed there");
+        mouse(&mut replica, MouseAction::Press, (1.1, 0.5));
+        mouse(&mut replica, MouseAction::Move, (1.9, 1.5));
+        assert_eq!(replica.go_on(Instant::now()), Next::Draw);
+        let selected = |replica: &Replica| -> Vec<[u16; 2]> {
+            let rows = replica.frame().rows.iter().map(|row| row.selected);
+            rows.filter(|[first, end]| end > first).collect()
+        };
+        assert_eq!(selected(&replica), [[1, 40], [0, 2]]);
+        assert_eq!(new(&replica), 0, "the lines look the same");
+        mouse(&mut replica, MouseAction::Release, (1.9, 1.5));
+        mouse(&mut replica, MouseAction::Move, (4.0, 2.5));
+        assert_eq!(replica.selected_text().as_deref(), Some("ne\ntw"));
+
+        let more = "more\r\n".repeat(9);
+        replica.hear(host.write(more.as_bytes()).unwrap());
+        host.settle(&mut replica);
+        assert_eq!(replica.selected_text().as_deref(), Some("ne\ntw"));
+        replica.select_all();
+        assert!(replica.selected_text().unwrap().starts_with("one\ntwo"));
+        replica.hear(host.write(b"\x1b[2;1Hother").unwrap());
+        host.settle(&mut replica);
+        assert!(!replica.has_selection(), "it is not what the user chose");
+        assert_eq!(selected(&replica), [[0; 2]; 0]);
     }
 
     #[test]

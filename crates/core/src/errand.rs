@@ -29,6 +29,8 @@ const MAX_CHANGES: usize = 48 * 1024;
 const MAX_NAMED: usize = 200;
 /// Files the bot edited that are named.
 const MAX_EDITED: usize = 50;
+/// Bytes that are quoted of what a program showed.
+const MAX_SHOWN: usize = 32_000;
 /// Bytes of an answer that the agent is told.
 const MAX_ANSWER: usize = 24 * 1024;
 /// Characters of what a bot is for.
@@ -111,7 +113,10 @@ impl Said {
         if other.text.is_empty() {
             return self.clone();
         }
-        let mut text = format!("{}\n\n", self.text);
+        let mut text = self.text.clone();
+        while !text.ends_with("\n\n") {
+            text.push('\n');
+        }
         let before = text.encode_utf16().count();
         text.push_str(&other.text);
         let moved = other.mentions.iter().map(|mention| Mention {
@@ -626,6 +631,15 @@ pub(crate) fn one_line(text: &str) -> String {
         .join(" ")
 }
 
+/// What the user chose of what a program showed, marked as a quotation. Empty without any text.
+pub fn quote_shown(text: &str) -> String {
+    let text = text.trim_matches('\n').trim_end();
+    if text.is_empty() {
+        return String::new();
+    }
+    quote(&cut(text, MAX_SHOWN))
+}
+
 pub(crate) fn quote(text: &str) -> String {
     let text = visible(text);
     let lines: Vec<String> = text.lines().map(|line| format!("> {line}")).collect();
@@ -694,6 +708,18 @@ mod tests {
             items: vec![Item::Assistant { text: text.into() }],
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn what_was_chosen_in_a_terminal_is_quoted_with_what_does_not_show() {
+        assert_eq!(
+            quote_shown("\n  a\n\nb\u{202E}c  \n"),
+            ">   a\n> \n> b⟨U+202E⟩c"
+        );
+        assert_eq!(quote_shown(" \n"), "");
+        let long = quote_shown(&"x\n".repeat(MAX_SHOWN));
+        assert!(long.ends_with("more bytes left out]"), "{long:.20}");
+        assert!(long.len() < MAX_SHOWN * 3);
     }
 
     #[test]

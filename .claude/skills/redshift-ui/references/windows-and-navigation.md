@@ -391,6 +391,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   losing the focus drop it.
 - The mouse is for a program that asks for it, but with ⇧ or ⌘, and while the history is seen, for the user. The wheel scrolls the
   history, and is the arrows for a program that has the whole screen without asking for the mouse.
+- Where the mouse is the user's, dragging selects, a double click whole words and a triple one lines, and past the edge it goes on
+  scrolling. The selection has the colors of selected text, and goes when a program writes over it. Selecting alone does not copy: ⌘C does,
+  and ⌘A selects the history too. "Add to Chat", in the Edit menu and in the one of a right click, puts it into the composer as a
+  quotation after what is written there, with characters that do not show made visible, and has the user write there. It never sends.
 - Only text is pasted (⌘V). Lines that the program would run at once are asked about first, and Return stands for Cancel there.
 - What did not arrive is told in one line on glass over the end of the shell, which VoiceOver reads out: no sound, no dialog. It goes
   when something arrives again, or with ×. The host words what it dropped (`Loss::text`).

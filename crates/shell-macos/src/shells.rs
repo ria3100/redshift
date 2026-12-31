@@ -14,8 +14,9 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSResponder};
 use redshift_i18n::tr;
 use redshift_os::after;
+use redshift_protocol::contract::Action;
 use redshift_protocol::message::{Choice, Fit, FromScreen, FromShell, Grid, Input, Loss, ToShell};
-use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent, OptionKey};
+use redshift_vt::{CursorShape, Key, KeyAction, KeyEvent, MouseEvent, OptionKey, Unit};
 
 use crate::cocoa::choose;
 use crate::keys::{Meaning, Scroll};
@@ -212,6 +213,15 @@ impl Shown {
         let terminal = self.replica.terminal();
         let input = terminal.and_then(|terminal| self.pointer.go(terminal, event));
         input.is_some_and(|input| self.enter(input))
+    }
+
+    /// Returns whether it was for the program.
+    fn click(&mut self, event: MouseEvent, unit: Unit) -> bool {
+        let is_told = self.point(event);
+        if !is_told {
+            self.replica.select(event, unit);
+        }
+        is_told
     }
 
     fn turn(&mut self, turn: Turn) -> bool {
@@ -522,7 +532,7 @@ pub unsafe extern "C" fn redshift_shell_key_equivalent(id: u64, event: *const c_
 }
 
 /// The mouse does something in the view at the place of a cell, counted from the top left of the
-/// screen with parts of cells. Returns whether it was for the program.
+/// screen with parts of cells. Returns whether it was for the program; else it selects.
 ///
 /// # Safety
 ///
@@ -536,8 +546,10 @@ pub unsafe extern "C" fn redshift_shell_mouse(
 ) -> bool {
     guarded("redshift_shell_mouse", false, || {
         // SAFETY: The caller passes one.
-        let event = keys::read_mouse(unsafe { &*event.cast::<NSEvent>() }, (x, y));
-        event.and_then(|event| on(id, |shown| shown.point(event))) == Some(true)
+        let event = unsafe { &*event.cast::<NSEvent>() };
+        let unit = keys::unit_of(event);
+        let event = keys::read_mouse(event, (x, y));
+        event.and_then(|event| on(id, |shown| shown.click(event, unit))) == Some(true)
     })
 }
 
@@ -583,6 +595,47 @@ pub unsafe extern "C" fn redshift_shell_text(
         let text = String::from_utf8_lossy(text).into_owned();
         on(id, |shown| shown.text(text, is_pasted)).unwrap_or(KeyDone::Nothing)
     })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_has_selection(id: u64) -> bool {
+    guarded("redshift_shell_has_selection", false, || {
+        on(id, |shown| shown.replica.has_selection()) == Some(true)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_select_all(id: u64) {
+    guarded("redshift_shell_select_all", (), || {
+        on(id, |shown| shown.replica.select_all());
+    });
+}
+
+/// Copies what is selected.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_copy(id: u64) {
+    guarded("redshift_shell_copy", (), || {
+        if let Some(text) = on(id, |shown| shown.replica.selected_text()).flatten() {
+            crate::front::copy(&text);
+        }
+    });
+}
+
+/// Puts what is selected into the message of the session.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_quote(id: u64) {
+    guarded("redshift_shell_quote", (), || {
+        let chosen = on(id, |shown| {
+            let text = shown.replica.selected_text()?;
+            Some((shown.shell.clone(), text))
+        });
+        if let Some((shell, text)) = chosen.flatten() {
+            // Not within a call of Swift.
+            after(0.0, move || {
+                app::perform(Action::QuoteShell { shell, text });
+            });
+        }
+    });
 }
 
 /// Whether the user is in the middle of a word that an input method makes.

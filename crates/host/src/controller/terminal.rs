@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use redshift_core::errand::quote_shown;
 use redshift_core::id::new_id;
 use redshift_core::rewind::overlap;
 use redshift_core::text::visible;
@@ -233,6 +234,15 @@ impl State {
                     Some(true) => self.ask_user(at, About::CloseShell { shell: tab }),
                     Some(false) => self.close_shell(&tab),
                     None => self.ask_to_close_run(at, &session, tab),
+                }
+            }
+            Action::QuoteShell { shell, text } => {
+                let session = self.shells.tab(&shell).map(|open| open.session.clone());
+                let text = quote_shown(&text);
+                if let Some(session) = session
+                    && !text.is_empty()
+                {
+                    self.quote(at, &session, &text);
                 }
             }
             // The others are done before they get here.
@@ -563,6 +573,23 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         changed(id);
+    }
+
+    #[test]
+    fn what_was_selected_goes_into_the_message_as_a_quotation() {
+        let _app = App::new();
+        let shell = open();
+        let quote = |shell: &str, text: &str| {
+            let (shell, text) = (shell.into(), text.into());
+            perform(AT, Action::QuoteShell { shell, text });
+        };
+        quote("another", "a");
+        quote(&shell, "\n");
+        quote(&shell, "a\u{200B}\nb\n");
+        quote(&shell, "c");
+        let message =
+            on(|state| state.change_drafts("a", |drafts| drafts.message.value().text.clone()));
+        assert_eq!(message.trim_end(), "> a⟨U+200B⟩\n> b\n\n> c");
     }
 
     #[test]

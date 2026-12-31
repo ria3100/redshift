@@ -6,6 +6,7 @@
 //! libghostty-vt does the work.
 
 mod input;
+mod selection;
 mod sys;
 mod view;
 
@@ -17,6 +18,8 @@ pub use input::{
     Edit, Key, KeyAction, KeyEvent, Keyboard, Modifiers, Mouse, MouseAction, MouseButton,
     MouseEvent, OptionKey, Wheel, typed,
 };
+use selection::Gesture;
+pub use selection::Unit;
 pub use view::{Cell, Change, Cursor, CursorShape, Row, RowId, Style, Underline, View};
 
 /// Bytes of a sequence that has not ended yet, which a snapshot can take along.
@@ -122,6 +125,8 @@ pub struct Terminal {
     handle: NonNull<c_void>,
     /// `None` before it has colors; then programs are not told either.
     scheme: Option<Scheme>,
+    /// From the first press of the mouse on.
+    gesture: Option<Gesture>,
 }
 
 // SAFETY: The library keeps nothing about threads; only one may use a terminal at a time, which
@@ -167,6 +172,7 @@ impl Terminal {
         Ok(Self {
             handle,
             scheme: None,
+            gesture: None,
         })
     }
 
@@ -392,6 +398,9 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if let Some(gesture) = self.gesture.take() {
+            gesture.free(self.handle.as_ptr());
+        }
         // SAFETY: The handle is valid, and not used after this.
         unsafe { sys::ghostty_terminal_free(self.handle.as_ptr()) };
     }

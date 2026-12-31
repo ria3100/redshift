@@ -19,6 +19,7 @@ terminal-close-message =
        *[other] These programs will be ended.
     }
 terminal-close-button = Close
+terminal-quote = Add to Chat
 terminal-paste-title =
     { $count ->
         [one] Paste { $count } line?

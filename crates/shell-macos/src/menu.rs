@@ -165,6 +165,7 @@ pub(crate) fn build(
             item(&tr!("menu-copy"), sel!(copy:), "c"),
             item(&tr!("menu-paste"), sel!(pasteAsPlainText:), "v"),
             item(&tr!("menu-select-all"), sel!(selectAll:), "a"),
+            item(&tr!("terminal-quote"), sel!(quoteSelection:), ""),
             line(),
             item(&tr!("menu-find"), sel!(findInChat:), "f"),
             item(&tr!("menu-find-next"), sel!(findNextInChat:), "g"),

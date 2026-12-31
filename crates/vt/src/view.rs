@@ -36,6 +36,8 @@ pub struct Row {
     pub y: i32,
     pub id: RowId,
     pub is_changed: bool,
+    /// The first and the last cell that are selected.
+    pub selected: Option<(u16, u16)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,6 +305,7 @@ impl View {
                 y: 0,
                 id: RowId::default(),
                 is_changed: false,
+                selected: None,
             };
             let mut cells = self.cells.handle();
             for (data, value) in [
@@ -314,6 +317,20 @@ impl View {
                 // SAFETY: The handles are valid, and each value has the type that the header names.
                 check(unsafe { sys::ghostty_render_state_row_get(rows, data, value) })?;
             }
+            let mut selected = sys::RowSelection {
+                size: size_of::<sys::RowSelection>(),
+                ..Default::default()
+            };
+            // SAFETY: The handle is valid, and the value has the type that the header names. It has
+            // none if nothing of the row is selected.
+            let code = unsafe {
+                sys::ghostty_render_state_row_get(
+                    rows,
+                    sys::ROW_SELECTION,
+                    (&raw mut selected).cast(),
+                )
+            };
+            row.selected = (code == sys::SUCCESS).then_some((selected.start_x, selected.end_x));
             look(
                 row,
                 Cells {

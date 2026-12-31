@@ -1570,6 +1570,8 @@ redshift_shape::contract! {
         OpenAddress { session: String, run: String, address: String },
         /// Puts the end of its output into the message.
         QuoteRun { session: String, run: String },
+        /// Puts what the user selected in a shell into the message of its session.
+        QuoteShell { shell: String, text: String },
         ToggleTerminal,
         /// Shows what a bot does or did.
         ShowErrand { session: String, errand: String },

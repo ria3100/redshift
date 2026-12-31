@@ -8,6 +8,7 @@ use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType};
 use redshift_protocol::message::Input;
 use redshift_vt::{
     Edit, Key, KeyAction, KeyEvent, Modifiers, MouseAction, MouseButton, MouseEvent, OptionKey,
+    Unit,
 };
 
 use crate::pointer::Turn;
@@ -101,6 +102,19 @@ pub(crate) fn read_mouse(event: &NSEvent, at: (f32, f32)) -> Option<MouseEvent> 
         modifiers: held(event),
         at,
     })
+}
+
+/// What a press selects: more with each of several in a row.
+pub(crate) fn unit_of(event: &NSEvent) -> Unit {
+    // Only events of buttons have a number.
+    if event.r#type() != NSEventType::LeftMouseDown {
+        return Unit::Character;
+    }
+    match event.clickCount() {
+        ..=1 => Unit::Character,
+        2 => Unit::Word,
+        _ => Unit::Line,
+    }
 }
 
 /// How the wheel is turned. A line is `line` points high.

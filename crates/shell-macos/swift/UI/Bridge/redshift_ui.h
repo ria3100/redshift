@@ -43,6 +43,8 @@ typedef struct {
     int32_t y;
     uint32_t first;
     uint32_t count;
+    /// The cells that are selected, from the first to before the end.
+    uint16_t selected[2];
     bool is_new;
 } RedshiftShellRow;
 
@@ -145,10 +147,15 @@ RedshiftShellKey redshift_shell_key(uint64_t id, const void *event, bool option_
 /// The same with a key before the menu takes it.
 RedshiftShellKey redshift_shell_key_equivalent(uint64_t id, const void *event);
 /// The mouse does something in the view; `event` is the `NSEvent`. The place is in cells from the top
-/// left of the screen, with parts of them. Returns whether it was for the program.
+/// left of the screen, with parts of them. Returns whether it was for the program; else it selects.
 bool redshift_shell_mouse(uint64_t id, const void *event, float x, float y);
-/// The same with the wheel. `line` is how many points a line is high. The view scrolls if it was not
-/// for the program.
+/// What the user selected in the view. The last two copy it, and put it into the message.
+bool redshift_shell_has_selection(uint64_t id);
+void redshift_shell_select_all(uint64_t id);
+void redshift_shell_copy(uint64_t id);
+void redshift_shell_quote(uint64_t id);
+/// The same as `redshift_shell_mouse` with the wheel. `line` is how many points a line is high. The view
+/// scrolls if it was not for the program.
 bool redshift_shell_wheel(uint64_t id, const void *event, float x, float y, double line);
 /// The user enters a text in the view, by pasting it or with an input method.
 RedshiftShellKey redshift_shell_text(uint64_t id, const uint8_t *text, size_t length, bool is_pasted);

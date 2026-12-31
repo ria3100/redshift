@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use redshift_core::attention::Alert;
-use redshift_core::errand::Said;
 use redshift_core::id::new_id;
 use redshift_core::launched::LaunchedGroup;
 use redshift_core::operation::{Exit, Kind, Operation, Outcome, Phase, port_for, tidy};
@@ -222,12 +221,7 @@ impl State {
                     && entry.session == session
                     && let Some(text) = entry.quotation()
                 {
-                    let said = Said {
-                        text: format!("{text}\n\n"),
-                        mentions: Vec::new(),
-                    };
-                    self.change_drafts(&session, |drafts| drafts.add(&said));
-                    self.goes_on_writing(at, &session);
+                    self.quote(at, &session, &text);
                 }
             }
             Action::EditCommands { project } => {

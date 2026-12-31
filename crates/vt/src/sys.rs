@@ -22,6 +22,7 @@ pub(crate) const OPT_COLOR_FOREGROUND: c_int = 12;
 pub(crate) const OPT_COLOR_BACKGROUND: c_int = 13;
 pub(crate) const OPT_COLOR_PALETTE: c_int = 15;
 pub(crate) const OPT_KITTY_IMAGE_STORAGE_LIMIT: c_int = 16;
+pub(crate) const OPT_SELECTION: c_int = 22;
 pub(crate) const OPT_SCROLLBACK_MAX_BYTES: c_int = 28;
 pub(crate) const OPT_SCROLLBACK_MAX_LINES: c_int = 29;
 pub(crate) const OPT_CONTINUATION_MAX_BYTES: c_int = 32;
@@ -32,6 +33,7 @@ pub(crate) const DATA_ROWS: c_int = 2;
 pub(crate) const DATA_ACTIVE_SCREEN: c_int = 6;
 pub(crate) const DATA_KITTY_KEYBOARD_FLAGS: c_int = 8;
 pub(crate) const DATA_SCROLLBAR: c_int = 9;
+pub(crate) const DATA_SELECTION: c_int = 31;
 pub(crate) const DATA_MODE: c_int = 37;
 pub(crate) const SCROLL_BOTTOM: c_int = 1;
 pub(crate) const SCROLL_ROW: c_int = 3;
@@ -53,6 +55,7 @@ pub(crate) const DIRTY_FALSE: c_int = 0;
 pub(crate) const DIRTY_PARTIAL: c_int = 1;
 pub(crate) const ROW_DIRTY: c_int = 1;
 pub(crate) const ROW_CELLS: c_int = 3;
+pub(crate) const ROW_SELECTION: c_int = 4;
 pub(crate) const ROW_VIEWPORT_Y: c_int = 6;
 pub(crate) const ROW_ID: c_int = 7;
 pub(crate) const CELLS_RAW: c_int = 1;
@@ -67,6 +70,20 @@ pub(crate) const COLOR_PALETTE: u8 = 1;
 pub(crate) const COLOR_RGB: u8 = 2;
 pub(crate) const CURSOR_BAR: c_int = 0;
 pub(crate) const CURSOR_UNDERLINE: c_int = 2;
+
+pub(crate) const POINT_VIEWPORT: c_int = 1;
+pub(crate) const POINT_SCREEN: c_int = 2;
+pub(crate) const GESTURE_PRESS: c_int = 0;
+pub(crate) const GESTURE_DRAG: c_int = 2;
+pub(crate) const GESTURE_CELL: c_int = 0;
+pub(crate) const GESTURE_WORD: c_int = 1;
+pub(crate) const GESTURE_LINE: c_int = 2;
+pub(crate) const GESTURE_OPT_REF: c_int = 1;
+pub(crate) const GESTURE_OPT_POSITION: c_int = 2;
+pub(crate) const GESTURE_OPT_BEHAVIORS: c_int = 7;
+pub(crate) const GESTURE_OPT_GEOMETRY: c_int = 9;
+pub(crate) const FORMATTER_UNWRAP: c_int = 2;
+pub(crate) const FORMATTER_SELECTION: c_int = 4;
 
 pub(crate) const MODS_SHIFT: u16 = 1;
 pub(crate) const MODS_CTRL: u16 = 1 << 1;
@@ -157,6 +174,81 @@ pub(crate) struct StateColors {
     pub(crate) cursor: Color,
     pub(crate) has_cursor: bool,
     pub(crate) palette: [Color; 256],
+}
+
+/// `GhosttyPointCoordinate`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Coordinate {
+    pub(crate) x: u16,
+    pub(crate) y: u32,
+}
+
+/// `GhosttyPoint`.
+#[repr(C)]
+pub(crate) struct Point {
+    pub(crate) tag: c_int,
+    pub(crate) value: PointValue,
+}
+
+/// `GhosttyPointValue`.
+#[repr(C)]
+pub(crate) union PointValue {
+    pub(crate) coordinate: Coordinate,
+    /// For its size.
+    _padding: [u64; 2],
+}
+
+impl From<Coordinate> for PointValue {
+    fn from(coordinate: Coordinate) -> Self {
+        Self { coordinate }
+    }
+}
+
+/// `GhosttyGridRef`. Only good until the terminal changes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GridRef {
+    pub(crate) node: *mut c_void,
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+}
+
+impl Default for GridRef {
+    fn default() -> Self {
+        Self {
+            node: std::ptr::null_mut(),
+            x: 0,
+            y: 0,
+        }
+    }
+}
+
+/// `GhosttySelection`. Only good until the terminal changes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Selection {
+    pub(crate) start: GridRef,
+    pub(crate) end: GridRef,
+    pub(crate) rectangle: bool,
+}
+
+/// `GhosttySelectionGestureGeometry`.
+#[repr(C)]
+pub(crate) struct Geometry {
+    pub(crate) columns: u32,
+    pub(crate) cell_width: u32,
+    pub(crate) padding_left: u32,
+    pub(crate) screen_height: u32,
+}
+
+/// `GhosttyRenderStateRowSelection`.
+#[repr(C)]
+#[derive(Default)]
+pub(crate) struct RowSelection {
+    pub(crate) size: usize,
+    pub(crate) start_x: u16,
+    pub(crate) end_x: u16,
 }
 
 /// `GhosttyStyleColor`. The first of the three bytes is the number in the palette, if it is one.
@@ -256,6 +348,61 @@ unsafe extern "C" {
         rows: u16,
         cell_width: u32,
         cell_height: u32,
+    ) -> c_int;
+
+    pub(crate) fn ghostty_terminal_grid_ref(
+        terminal: Handle,
+        point: Point,
+        place: *mut GridRef,
+    ) -> c_int;
+    pub(crate) fn ghostty_terminal_point_from_grid_ref(
+        terminal: Handle,
+        place: *const GridRef,
+        tag: c_int,
+        point: *mut Coordinate,
+    ) -> c_int;
+    pub(crate) fn ghostty_terminal_select_all(terminal: Handle, selection: *mut Selection)
+    -> c_int;
+    pub(crate) fn ghostty_selection_gesture_new(
+        allocator: *const c_void,
+        gesture: *mut Handle,
+    ) -> c_int;
+    /// Takes the terminal that the gesture was used with, or null if that is gone.
+    pub(crate) fn ghostty_selection_gesture_free(gesture: Handle, terminal: Handle);
+    pub(crate) fn ghostty_selection_gesture_reset(gesture: Handle, terminal: Handle);
+    pub(crate) fn ghostty_selection_gesture_event_new(
+        allocator: *const c_void,
+        event: *mut Handle,
+        kind: c_int,
+    ) -> c_int;
+    pub(crate) fn ghostty_selection_gesture_event_free(event: Handle);
+    pub(crate) fn ghostty_selection_gesture_event_set(
+        event: Handle,
+        option: c_int,
+        value: *const c_void,
+    ) -> c_int;
+    pub(crate) fn ghostty_selection_gesture_event(
+        gesture: Handle,
+        terminal: Handle,
+        event: Handle,
+        selection: *mut Selection,
+    ) -> c_int;
+    pub(crate) fn ghostty_formatter_terminal_new(
+        allocator: *const c_void,
+        formatter: *mut Handle,
+        terminal: Handle,
+    ) -> c_int;
+    pub(crate) fn ghostty_formatter_free(formatter: Handle);
+    pub(crate) fn ghostty_formatter_set(
+        formatter: Handle,
+        option: c_int,
+        value: *const c_void,
+    ) -> c_int;
+    pub(crate) fn ghostty_formatter_format_alloc(
+        formatter: Handle,
+        allocator: *const c_void,
+        bytes: *mut *mut u8,
+        length: *mut usize,
     ) -> c_int;
 
     pub(crate) fn ghostty_snapshot_encode_alloc(
@@ -478,6 +625,18 @@ mod tests {
                 "Style",
                 layout!(Style, foreground, background, underline, flags, reserved),
             ),
+            ("PointCoordinate", layout!(Coordinate, x, y)),
+            ("Point", layout!(Point, tag, value)),
+            ("GridRef", layout!(GridRef, node, x, y)),
+            ("Selection", layout!(Selection, start, end, rectangle)),
+            (
+                "SelectionGestureGeometry",
+                layout!(Geometry, columns, cell_width, padding_left, screen_height),
+            ),
+            (
+                "RenderStateRowSelection",
+                layout!(RowSelection, size, start_x, end_x),
+            ),
             ("Buffer", layout!(Buffer, bytes, capacity, length)),
             ("RenderStateRowId", layout!(RowId, 0)),
             ("String", layout!(Text, bytes, length)),
@@ -609,6 +768,41 @@ mod tests {
                 "SNAPSHOT_DECODER_DATA_SOURCE_OFFSET",
                 DECODER_DATA_SOURCE_OFFSET,
             ),
+        ] {
+            let line = format!(" GHOSTTY_{name} = {number},");
+            assert!(headers.contains(&line), "not in the headers: {line}");
+        }
+    }
+
+    #[test]
+    fn the_numbers_of_selecting_are_those_of_the_headers() {
+        let headers = headers(&[
+            "terminal.h",
+            "render.h",
+            "point.h",
+            "selection.h",
+            "formatter.h",
+        ]);
+        for (name, number) in [
+            ("TERMINAL_OPT_SELECTION", OPT_SELECTION),
+            ("TERMINAL_DATA_SELECTION", DATA_SELECTION),
+            ("RENDER_STATE_ROW_DATA_SELECTION", ROW_SELECTION),
+            ("POINT_TAG_VIEWPORT", POINT_VIEWPORT),
+            ("POINT_TAG_SCREEN", POINT_SCREEN),
+            ("SELECTION_GESTURE_EVENT_TYPE_PRESS", GESTURE_PRESS),
+            ("SELECTION_GESTURE_EVENT_TYPE_DRAG", GESTURE_DRAG),
+            ("SELECTION_GESTURE_BEHAVIOR_CELL", GESTURE_CELL),
+            ("SELECTION_GESTURE_BEHAVIOR_WORD", GESTURE_WORD),
+            ("SELECTION_GESTURE_BEHAVIOR_LINE", GESTURE_LINE),
+            ("SELECTION_GESTURE_EVENT_OPT_REF", GESTURE_OPT_REF),
+            ("SELECTION_GESTURE_EVENT_OPT_POSITION", GESTURE_OPT_POSITION),
+            (
+                "SELECTION_GESTURE_EVENT_OPT_BEHAVIORS",
+                GESTURE_OPT_BEHAVIORS,
+            ),
+            ("SELECTION_GESTURE_EVENT_OPT_GEOMETRY", GESTURE_OPT_GEOMETRY),
+            ("FORMATTER_OPT_UNWRAP", FORMATTER_UNWRAP),
+            ("FORMATTER_OPT_SELECTION", FORMATTER_SELECTION),
         ] {
             let line = format!(" GHOSTTY_{name} = {number},");
             assert!(headers.contains(&line), "not in the headers: {line}");

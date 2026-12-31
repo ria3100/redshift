@@ -365,6 +365,16 @@ impl State {
         }
     }
 
+    /// Puts a quotation after what the user is writing, for them to go on.
+    pub(super) fn quote(&mut self, at: ScreenId, session: &str, text: &str) {
+        let said = Said {
+            text: format!("{text}\n\n"),
+            mentions: Vec::new(),
+        };
+        self.change_drafts(session, |drafts| drafts.add(&said));
+        self.goes_on_writing(at, session);
+    }
+
     /// What the user did on the screen put text into the message, or into what they start over with.
     pub(super) fn goes_on_writing(&mut self, at: ScreenId, session: &str) {
         let again = self.drafts.get(session).and_then(|drafts| {
