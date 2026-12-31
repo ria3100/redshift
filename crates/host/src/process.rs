@@ -335,14 +335,26 @@ pub(crate) fn find_program(name: &str, folders: &[&str]) -> Option<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use redshift_os::group::exists;
     use redshift_os::process::program;
 
     use super::*;
 
+    /// One that never starts.
+    pub(crate) fn idle() -> Process {
+        Process {
+            lines: None,
+            waiting: Vec::new(),
+            relay: None,
+            shared: Arc::new(Mutex::new(Shared::default())),
+            thread: None,
+            is_forced: false,
+        }
+    }
+
     /// A process that runs `script`, and the ID that it writes on its first line.
-    fn process(script: &str) -> (Process, i32) {
+    pub(crate) fn process(script: &str) -> (Process, i32) {
         let mut child = Command::new("/bin/sh")
             .args(["-c", script])
             .stdout(Stdio::piped())
@@ -374,7 +386,7 @@ mod tests {
     }
 
     /// Returns what it runs, and what it started.
-    fn ids(process: &Process, child: i32) -> [i32; 2] {
+    pub(crate) fn ids(process: &Process, child: i32) -> [i32; 2] {
         while !program(child).is_some_and(|program| program.ends_with("sleep")) {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -383,7 +395,7 @@ mod tests {
     }
 
     /// One that ended has its ID until its parent waited for it, which others do here.
-    fn until_gone(all: [i32; 2], script: &str) {
+    pub(crate) fn until_gone(all: [i32; 2], script: &str) {
         let began = std::time::Instant::now();
         while all.map(exists) != [false; 2] {
             if began.elapsed().as_secs() >= 2 {
@@ -396,6 +408,14 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use redshift_os::group::exists;
+
+    use super::testing::{ids, process, until_gone};
+    use super::*;
 
     #[test]
     fn a_process_that_does_not_listen_is_ended_with_what_it_started() {

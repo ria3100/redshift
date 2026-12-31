@@ -289,3 +289,78 @@ impl Running {
         output.events
     }
 }
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+
+    use redshift_agent::Role;
+
+    use super::*;
+
+    /// The ID of a call, and what came of it.
+    type Returned = (String, Result<String, String>);
+
+    /// Passes on what comes of its calls, and does nothing else.
+    struct Caller(Sender<Returned>);
+
+    impl Connection for Caller {
+        fn start(&mut self) -> Output {
+            Output::default()
+        }
+
+        fn handle(&mut self, _message: &str) -> Output {
+            Output::default()
+        }
+
+        fn prompt(&mut self, _: Option<&str>, _: &str, _: &[Image]) -> Output {
+            Output::default()
+        }
+
+        fn set_mode(&mut self, _mode: Mode) -> Option<Output> {
+            None
+        }
+
+        fn interrupt(&mut self) -> Output {
+            Output::default()
+        }
+
+        fn answer(&mut self, _id: &str, _answer: &Answer) -> Output {
+            Output::default()
+        }
+
+        fn answer_questions(&mut self, _id: &str, _answers: Option<&[Reply]>) -> Output {
+            Output::default()
+        }
+
+        fn returned(&mut self, id: &str, result: Result<&str, &str>) -> Output {
+            let result = result.map(str::to_owned).map_err(str::to_owned);
+            let _ = self.0.send((id.to_owned(), result));
+            Output::default()
+        }
+    }
+
+    /// An agent that runs as `process`, and what its calls return.
+    pub(crate) fn caller(process: Process) -> (Running, Receiver<Returned>) {
+        let (returns, returned) = channel();
+        let running = Running {
+            serial: 1,
+            launch: Launch {
+                conversation: None,
+                resume: false,
+                cut: None,
+                mode: Mode::Ask,
+                model: None,
+                effort: None,
+                bot: None,
+                role: Role::Errand,
+            },
+            connection: Box::new(Caller(returns)),
+            process,
+            gate: None,
+            report: Rc::new(|_| {}),
+            timed: None,
+        };
+        (running, returned)
+    }
+}

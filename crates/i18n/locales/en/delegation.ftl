@@ -18,7 +18,6 @@ delegation-waits = Waiting for the Worker for { $time }
 delegation-reported = Workers reported
 delegation-more = More work from the Coordinator
 delegation-owed = Report not passed on yet
-delegation-stop-worker = Stop “{ $worker }”
 delegation-stop-menu = Stop Worker
 delegation-asks = The Coordinator and its Workers went back and forth many times. Go on?
 delegation-continue = Continue

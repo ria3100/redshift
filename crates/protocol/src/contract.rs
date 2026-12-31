@@ -928,6 +928,8 @@ redshift_shape::contract! {
         remembered: u32,
         /// The agent was not told yet what came of it.
         is_owed: bool,
+        /// The user can stop it and nothing else.
+        can_stop: bool,
     }
 
     /// More of a message of the agent.
@@ -1631,8 +1633,8 @@ redshift_shape::contract! {
         ShowGiven { session: String, errand: String, on: bool },
         CloseErrand,
         SetDelegation { session: String, delegation: DelegationChoice },
-        /// Stops the worker on this errand and nothing else.
-        StopWorker { session: String, errand: String },
+        /// Stops the bot or the worker on this errand and nothing else.
+        StopErrand { session: String, errand: String },
         /// Lets the agent hear of its workers again after it did many times.
         ContinueRequest { session: String },
         /// Asks the agent to commit, and so on.

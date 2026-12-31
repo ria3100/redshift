@@ -8,6 +8,7 @@ errand-limit = 利用上限に達しました。{ $time } にリセットされ�
 errand-timed-out = { $minutes }分以内に終わらなかったため停止しました。
 errand-running = { $bot } に依頼中 · { $time }
 errand-done = { $bot } に依頼 · { $time }
+errand-stop = 「{ $name }」を停止
 errand-stopped = { $bot } に依頼 · 停止
 errand-failed = { $bot } に依頼 · 失敗
 errand-limited = { $bot } に依頼 · 利用上限

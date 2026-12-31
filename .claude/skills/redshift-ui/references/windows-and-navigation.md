@@ -149,11 +149,12 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   with "Project" before it. A chosen one is marked in the text, in the composer and in the bubble, with a light gray
   fill. Before a message goes to a project's bot for the first time, the agreement sheet says "Agree and
   Send"; Cancel puts the message back.
-- **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Asked Critic, working for 2m", then
+- **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Asked Critic, working for 2m",
+  with a stop button after it while the host says that it can be stopped alone, then
   "Asked Critic · 2m" or how it ended, and small what was remembered. An answer that the agent does not have yet is
   a second, small line. It is no session in the sidebar and has no notification of its own.
 - **A Worker** has the same row with a person in a circle, or the symbol of the bot that it is: its title and
-  "Working for 2m", with a stop button after it while it works; then how it ended. A report that the agent does not have yet
+  "Working for 2m", with the same stop button; then how it ended. A report that the agent does not have yet
   is the second line. While only the Worker works, the last row says "Waiting for the Worker for 2m".
 - **The agent's own subagents** have no row. While only they work after the agent's turn, the last row says "Waiting for
   subagents for 2m", also for a workflow, the sidebar shows the session as working, and the button stops them. A Worker or

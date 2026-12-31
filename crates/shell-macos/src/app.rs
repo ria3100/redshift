@@ -397,7 +397,7 @@ define_class!(
                 ..
             }) = selected()
             {
-                perform(Action::StopWorker { session, errand });
+                perform(Action::StopErrand { session, errand });
             }
         }
 

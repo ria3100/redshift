@@ -8,6 +8,7 @@ errand-limit = The usage limit was reached. It resets { $time }.
 errand-timed-out = Stopped, as it was not done after { $minutes } minutes.
 errand-running = Asked { $bot }, working for { $time }
 errand-done = Asked { $bot } · { $time }
+errand-stop = Stop “{ $name }”
 errand-stopped = Asked { $bot } · stopped
 errand-failed = Asked { $bot } · failed
 errand-limited = Asked { $bot } · usage limit reached

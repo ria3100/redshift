@@ -128,7 +128,7 @@ impl State {
     pub(super) fn last_worker(&self, session: &str) -> Option<String> {
         let errands = self.lives.get(session)?.exchange.timeline.errands();
         let mut works = errands
-            .filter(|errand| errand.worker.is_some() && errand.state == errand::State::Running);
+            .filter(|errand| errand.worker.is_some() && self.can_stop_errand(session, errand));
         works.next_back().map(|errand| errand.id.clone())
     }
 
@@ -145,22 +145,6 @@ impl State {
                     let delegation = delegation.into();
                     entry.delegation_news |= entry.started && entry.delegation != delegation;
                     entry.delegation = delegation;
-                }
-            }
-            Action::StopWorker { session, errand } => {
-                let live = self.lives.get_mut(&session);
-                let found = live.and_then(|live| {
-                    let mut errands = live.exchange.timeline.errands();
-                    let errand = errands
-                        .find(|known| known.id == errand)
-                        .filter(|known| known.state == errand::State::Running)?;
-                    let worker = errand.worker.as_ref()?.id.clone();
-                    live.request.bar();
-                    Some(worker)
-                });
-                if let Some(worker) = found {
-                    let notice = Some(Notice::Interrupted);
-                    self.end_errand(&session, &worker, errand::State::Stopped, notice);
                 }
             }
             Action::ContinueRequest { session } => {

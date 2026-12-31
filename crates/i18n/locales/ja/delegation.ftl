@@ -18,7 +18,6 @@ delegation-waits = Worker の作業を待機中 · { $time }
 delegation-reported = Worker からの報告
 delegation-more = Coordinator からの追加の指示
 delegation-owed = 報告はまだ届いていません
-delegation-stop-worker = 「{ $worker }」を停止
 delegation-stop-menu = Worker を停止
 delegation-asks = Coordinator と Worker のやり取りが続いています。続けますか？
 delegation-continue = 続ける

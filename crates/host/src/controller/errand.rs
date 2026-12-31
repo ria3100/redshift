@@ -44,7 +44,7 @@ use crate::process::Report;
 use crate::snapshot;
 use crate::work::spawn;
 use redshift_protocol::contract::Action;
-use redshift_protocol::contract::{ErrandsSnapshot, SidePanel};
+use redshift_protocol::contract::{ErrandItem, ErrandsSnapshot, SidePanel};
 
 const LIMIT: Duration = Duration::from_secs(MAX_MINUTES * 60);
 /// Between looks at whether the time is up while the bot waits for the user.
@@ -99,7 +99,7 @@ struct Run {
     /// Of the conversation.
     talk: String,
     is_worker: bool,
-    /// The agent does not want it any more, so it hears nothing of it.
+    /// The agent hears nothing of its end: it does not want it any more, or was stopped with it.
     is_dismissed: bool,
     /// The request that it is for ended before it.
     is_left: bool,
@@ -284,8 +284,47 @@ impl State {
                     screen.visit_mut(&session).opened_mut(Some(&talk)).given = on;
                 }
             }
+            Action::StopErrand { session, errand } => self.stop_errand(&session, &errand),
             _ => {}
         }
+    }
+
+    /// The one rule for it, which the screens go by too.
+    pub(super) fn can_stop_errand(&self, session: &str, errand: &Errand) -> bool {
+        errand.state == errand::State::Running && !self.is_removing(session)
+    }
+
+    /// Says of `items`, which are errands of the session, whether they can be stopped.
+    pub(super) fn offer_stop<'a>(
+        &self,
+        session: &str,
+        items: impl Iterator<Item = &'a mut ErrandItem>,
+    ) {
+        for item in items {
+            let errand = self.errand(session, &item.id);
+            item.can_stop = errand.is_some_and(|errand| self.can_stop_errand(session, errand));
+        }
+    }
+
+    /// Ends one bot or worker with all that it runs. The agent goes on and hears of it.
+    fn stop_errand(&mut self, session: &str, id: &str) {
+        let errand = self.errand(session, id);
+        let Some(errand) = errand.filter(|errand| self.can_stop_errand(session, errand)) else {
+            return;
+        };
+        let (talk, is_worker) = (errand.talk().to_owned(), errand.worker.is_some());
+        let Some(live) = self.lives.get_mut(session) else {
+            return;
+        };
+        if is_worker {
+            live.request.bar();
+        }
+        if let Some(talk) = live.errands.talks.get_mut(&talk) {
+            // The agent goes on in the same folder.
+            talk.exchange.agent.take().and_then(Running::force_end);
+        }
+        let notice = Some(Notice::Interrupted);
+        self.end_errand(session, &talk, errand::State::Stopped, notice);
     }
 
     /// The errand `id`, or the last one in the conversation of that ID.
@@ -851,12 +890,14 @@ impl State {
         talk.is_some_and(|talk| talk.exchange.onward() != Onward::Nothing)
     }
 
-    /// Ends what the bot does, if one works.
-    pub(super) fn end_bot(&mut self, session: &str, state: errand::State, notice: Option<Notice>) {
+    /// Ends what the bot does, if one works, as the agent that asked it is stopped.
+    pub(super) fn stop_bot(&mut self, session: &str) {
         let live = self.lives.get_mut(session);
         let bot = live.and_then(|live| live.errands.bot_mut());
-        if let Some(talk) = bot.map(|bot| bot.talk.clone()) {
-            self.end_errand(session, &talk, state, notice);
+        if let Some(bot) = bot {
+            bot.is_dismissed = true;
+            let (talk, notice) = (bot.talk.clone(), Some(Notice::Interrupted));
+            self.end_errand(session, &talk, errand::State::Stopped, notice);
         }
     }
 
@@ -877,6 +918,11 @@ impl State {
         live.request.halt();
         if let Some(ended) = &mut live.ended {
             ended.outcome = None;
+        }
+        if state == errand::State::Stopped
+            && let Some(bot) = live.errands.bot_mut()
+        {
+            bot.is_dismissed = true;
         }
         let runs = live.errands.runs.iter();
         let talks: Vec<String> = runs.map(|run| run.talk.clone()).collect();
@@ -921,13 +967,7 @@ impl State {
         if let Some(errand) = live.exchange.timeline.errand_mut(&id) {
             errand.state = state;
             errand.seconds += seconds;
-            // The user who stops a bot does not want it to go on. An agent that is not told of its
-            // worker takes it to be at work.
-            errand.is_owed = if is_worker {
-                !is_dismissed
-            } else {
-                state != errand::State::Stopped
-            };
+            errand.is_owed = !is_dismissed;
         }
         // Otherwise the end of the turn sees to it.
         let live_rests = live.working_since.is_none();
@@ -935,7 +975,7 @@ impl State {
         let whose = Whose::Errand { session, id: of };
         report_error("remove a bot's copy", self.store.save_bot_files(whose, &[]));
         self.save_items(session);
-        if let Some(call) = call.filter(|_| state != errand::State::Stopped) {
+        if let Some(call) = call.filter(|_| !is_dismissed) {
             self.tell_result(session, &id, &call);
         }
         if is_worker {
@@ -1185,13 +1225,17 @@ impl State {
             .zip(shown)
             .and_then(|(live, errand)| live.errands.talks.get(errand.talk()));
         let folder: Option<PathBuf> = session.and_then(|session| self.folder(session));
+        let mut errands: Vec<ErrandItem> = live.map_or_else(Vec::new, |live| {
+            let errands = live.exchange.timeline.errands();
+            let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
+            last.map(snapshot::errand).collect()
+        });
+        if let Some(session) = session {
+            self.offer_stop(session, errands.iter_mut());
+        }
         ErrandsSnapshot {
             session: session.map(str::to_owned),
-            errands: live.map_or_else(Vec::new, |live| {
-                let errands = live.exchange.timeline.errands();
-                let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
-                last.map(snapshot::errand).collect()
-            }),
+            errands,
             shown: shown.map(|errand| errand.id.clone()),
             meaning: shown.map(|errand| {
                 let needs_user = talk.is_some_and(|talk| talk.exchange.needs_user());
@@ -1306,14 +1350,20 @@ fn watch_time(session: String, id: String, wait: Duration) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::Receiver;
+
     use redshift_agent::Approval;
     use redshift_core::store::Store;
     use redshift_core::timeline::ToolKind;
 
+    use super::super::removal::Removal;
     use super::super::testing::with_sessions;
     use super::super::{From, Message};
     use super::*;
-    use redshift_protocol::contract::{SessionProgress, StopItem};
+    use crate::agent::testing::caller;
+    use crate::process::Process;
+    use crate::process::testing::{idle, ids, process, until_gone};
+    use redshift_protocol::contract::{ChatRow, SessionProgress, StopItem};
 
     fn approval() -> Approval {
         Approval {
@@ -1514,6 +1564,156 @@ mod tests {
 
         let bot = Talk::new("Look".into(), None);
         assert_eq!(told(&bot).1, PROMPT);
+    }
+
+    /// A bot that runs a program which it leaves when it ends, and the IDs of both.
+    fn with_program() -> (Process, [i32; 2]) {
+        let (process, child) = process("/bin/sleep 60 & echo $!; wait");
+        let ids = ids(&process, child);
+        (process, ids)
+    }
+
+    /// The agent of the session "a" asked a bot that runs as `bot`. Returns what the agent hears of
+    /// its call.
+    fn asked(state: &mut State, bot: Process) -> Receiver<(String, Result<String, String>)> {
+        let (agent, heard) = caller(idle());
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.agent = Some(agent);
+        live.working_since = Some(now());
+        live.exchange.timeline.push(Item::user("Look"));
+        live.exchange.timeline.push(Item::Errand(Errand {
+            id: "e".into(),
+            helper: None,
+            worker: None,
+            state: errand::State::Running,
+            began: now(),
+            seconds: 0,
+            remembered: 0,
+            is_owed: false,
+            is_sent: false,
+        }));
+        goes_on(live, "e", false, Vec::new());
+        live.errands.talks.get_mut("e").unwrap().exchange.agent = Some(caller(bot).0);
+        live.errands.bot_mut().unwrap().call = Some(Asked {
+            session: "a".into(),
+            errand: None,
+            serial: 1,
+            call: "c".into(),
+        });
+        heard
+    }
+
+    fn stop_alone(state: &mut State) {
+        let (session, errand) = ("a".into(), "e".into());
+        state.perform_errand(ScreenId::WINDOW, Action::StopErrand { session, errand });
+    }
+
+    /// As the row in the conversation and the panel say.
+    fn can_stop(state: &State) -> [bool; 2] {
+        let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+        let rows = state.chat(screen).rows;
+        let mut errands = rows.iter().filter_map(|row| match row {
+            ChatRow::Errand { errand, .. } => Some(errand.can_stop),
+            _ => None,
+        });
+        let panel = state.errands_shown(screen).errands;
+        [errands.next().unwrap(), panel[0].can_stop]
+    }
+
+    #[test]
+    fn a_bot_is_stopped_alone_with_what_it_runs_and_the_agent_hears_of_it() {
+        let (mut state, data) = with_sessions();
+        let (bot, ids) = with_program();
+        let heard = asked(&mut state, bot);
+        assert_eq!(can_stop(&state), [true; 2]);
+        stop_alone(&mut state);
+        until_gone(ids, "a bot that is stopped");
+        assert_eq!(can_stop(&state), [false; 2]);
+
+        let (call, result) = heard.try_recv().unwrap();
+        assert_eq!(call, "c");
+        assert!(result.unwrap_err().starts_with("The user stopped the bot"));
+        let ended = state.errand("a", "e").unwrap();
+        assert_eq!(ended.state, errand::State::Stopped);
+        assert!(!ended.is_owed, "it is told once");
+        let live = &state.lives["a"];
+        assert!(live.working_since.is_some() && !live.is_stopping());
+        assert!(live.exchange.agent.is_some(), "the agent goes on");
+        stop_alone(&mut state);
+        assert!(heard.try_recv().is_err(), "it is over");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn an_agent_that_waits_no_more_hears_with_the_next_message_that_its_bot_was_stopped() {
+        let (mut state, data) = with_sessions();
+        let (bot, ids) = with_program();
+        let heard = asked(&mut state, bot);
+        state.withdraw_errand_call("a", "c");
+        stop_alone(&mut state);
+        until_gone(ids, "a bot that nobody waits for");
+        assert!(heard.try_recv().is_err());
+        let brought = state.bring_reports("a");
+        assert_eq!(brought.ids, ["e"]);
+        assert!(brought.text.unwrap().contains("The user stopped the bot"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_bot_that_is_stopped_with_its_agent_is_not_told_to_it() {
+        let (mut state, data) = with_sessions();
+        let heard = asked(&mut state, idle());
+        state.stop("a");
+        assert!(heard.try_recv().is_err());
+        let ended = state.errand("a", "e").unwrap();
+        assert_eq!(
+            (ended.state, ended.is_owed),
+            (errand::State::Stopped, false)
+        );
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_bot_of_a_session_that_is_deleted_is_not_stopped_alone() {
+        let (mut state, data) = with_sessions();
+        let _heard = asked(&mut state, idle());
+        state.removals.push(Removal::begun("a"));
+        assert_eq!(can_stop(&state), [false; 2]);
+        stop_alone(&mut state);
+        assert_eq!(
+            state.errand("a", "e").unwrap().state,
+            errand::State::Running
+        );
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_worker_that_is_stopped_alone_is_owed_to_the_agent_which_gives_out_no_more_work() {
+        let (mut state, data) = with_sessions();
+        let live = state.lives.get_mut("a").unwrap();
+        live.working_since = Some(now());
+        live.exchange.timeline.push(Item::Errand(Errand {
+            id: "e".into(),
+            helper: None,
+            worker: Some(Worker {
+                id: "w".into(),
+                title: "Tests".into(),
+            }),
+            state: errand::State::Running,
+            began: now(),
+            seconds: 0,
+            remembered: 0,
+            is_owed: false,
+            is_sent: false,
+        }));
+        goes_on(live, "w", true, Vec::new());
+        live.errands.runs[0].id = "e".into();
+        assert_eq!(can_stop(&state), [true; 2]);
+        stop_alone(&mut state);
+        let ended = state.errand("a", "e").unwrap();
+        assert_eq!((ended.state, ended.is_owed), (errand::State::Stopped, true));
+        assert!(state.lives["a"].request.is_barred());
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

@@ -103,7 +103,7 @@ final class RowModel {
         case let (.user(_, text, _, _, canRedo), _): canRedo ? L10n.rewindBegin + ", " + text : text
         case let (.app(_, _, reason), _): reason.title
         case let (.renewed(_, _, turns), _): L10n.lostRenewed(turns: Int(turns))
-        case let (.errand(_, errand), .stop): L10n.delegationStopWorker(worker: errand.name)
+        case let (.errand(_, errand), .stop): L10n.errandStop(name: errand.name)
         case let (.errand(_, errand), _): errand.line(at: .now)
         case (.remembered, _): L10n.chatMemory
         case (.redone, _): L10n.rewindUndoBegin
@@ -603,7 +603,7 @@ struct RowActions {
                 copy(model.codes[index])
                 model.copied.show(part)
             }
-        case let (.errand(_, errand), .stop): rust.send(.stopWorker(session: session, errand: errand.id))
+        case let (.errand(_, errand), .stop): rust.send(.stopErrand(session: session, errand: errand.id))
         case let (.errand(_, errand), _): rust.send(.showErrand(session: session, errand: errand.id))
         case let (.failed(_, _, _, agent, _), _): if let agent { rust.send(.openSettings(agent: agent)) }
         case (.remembered, _): rust.send(.showSessionMemory(session: session, errand: errand))

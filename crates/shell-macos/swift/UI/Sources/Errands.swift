@@ -14,9 +14,6 @@ let workerSymbol = "person.crop.circle"
 extension ErrandItem {
     fileprivate var symbol: String { bot?.symbol.name ?? workerSymbol }
 
-    /// A bot is stopped with the agent that waits for it.
-    var canStop: Bool { isWorker && state == .running }
-
     /// The time since it began, or how long it took.
     fileprivate func time(at now: Date) -> String {
         spokenDuration(state == .running ? max(Int(now.timeIntervalSince1970 - began), 0) : Int(seconds))
@@ -94,7 +91,7 @@ struct ErrandRow: View {
                 .listStop(model.stop(.main))
                 .help(L10n.errandShow(bot: errand.name))
                 if errand.canStop {
-                    IconButton(L10n.delegationStopWorker(worker: errand.name), symbol: "stop.circle") { press(.stop) }
+                    IconButton(L10n.errandStop(name: errand.name), symbol: "stop.circle") { press(.stop) }
                         .listStop(model.stop(.stop))
                 }
             }
@@ -161,8 +158,8 @@ struct ErrandsScreen: View {
             }
             Spacer(minLength: 0)
             if let errand = model.shown, errand.canStop, let session = model.snapshot.session {
-                IconButton(L10n.delegationStopWorker(worker: errand.name), symbol: "stop.circle", size: .toolbar) {
-                    rust.send(.stopWorker(session: session, errand: errand.id))
+                IconButton(L10n.errandStop(name: errand.name), symbol: "stop.circle", size: .toolbar) {
+                    rust.send(.stopErrand(session: session, errand: errand.id))
                 }
                 .materialInk()
             }

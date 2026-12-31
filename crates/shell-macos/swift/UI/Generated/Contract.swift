@@ -1334,8 +1334,9 @@ nonisolated public struct ErrandItem: Codable, Hashable, Sendable {
     public var seconds: UInt32
     public var remembered: UInt32
     public var isOwed: Bool
+    public var canStop: Bool
 
-    public init(id: String, name: String, bot: BotItem?, isWorker: Bool, state: ErrandState, began: Double, seconds: UInt32, remembered: UInt32, isOwed: Bool) {
+    public init(id: String, name: String, bot: BotItem?, isWorker: Bool, state: ErrandState, began: Double, seconds: UInt32, remembered: UInt32, isOwed: Bool, canStop: Bool) {
         self.id = id
         self.name = name
         self.bot = bot
@@ -1345,6 +1346,7 @@ nonisolated public struct ErrandItem: Codable, Hashable, Sendable {
         self.seconds = seconds
         self.remembered = remembered
         self.isOwed = isOwed
+        self.canStop = canStop
     }
 }
 
@@ -4313,7 +4315,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case showGiven(session: String, errand: String, on: Bool)
     case closeErrand
     case setDelegation(session: String, delegation: DelegationChoice)
-    case stopWorker(session: String, errand: String)
+    case stopErrand(session: String, errand: String)
     case continueRequest(session: String)
     case takeStep(session: String, step: Step)
     case checkGithub
@@ -4555,8 +4557,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .closeErrand
         case "setDelegation":
             self = .setDelegation(session: try container.decode(String.self, forKey: .session), delegation: try container.decode(DelegationChoice.self, forKey: .delegation))
-        case "stopWorker":
-            self = .stopWorker(session: try container.decode(String.self, forKey: .session), errand: try container.decode(String.self, forKey: .errand))
+        case "stopErrand":
+            self = .stopErrand(session: try container.decode(String.self, forKey: .session), errand: try container.decode(String.self, forKey: .errand))
         case "continueRequest":
             self = .continueRequest(session: try container.decode(String.self, forKey: .session))
         case "takeStep":
@@ -5023,8 +5025,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("setDelegation", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(delegation, forKey: .delegation)
-        case let .stopWorker(session, errand):
-            try container.encode("stopWorker", forKey: .type)
+        case let .stopErrand(session, errand):
+            try container.encode("stopErrand", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(errand, forKey: .errand)
         case let .continueRequest(session):

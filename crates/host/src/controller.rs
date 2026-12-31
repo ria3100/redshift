@@ -840,7 +840,9 @@ impl State {
                 }
             }
             Action::Find { .. } | Action::FindBeside { .. } => self.perform_find(at, action),
-            action @ Action::ShowGiven { .. } => self.perform_errand(at, action),
+            action @ (Action::ShowGiven { .. } | Action::StopErrand { .. }) => {
+                self.perform_errand(at, action);
+            }
             Action::ShowResult {
                 session,
                 errand,
@@ -962,9 +964,9 @@ impl State {
             | Action::ReadUsage) => self.perform_limit(action),
             Action::RenewConversation { session } => self.renew_talk(&session),
             Action::AskToRename { session } => self.ask_user(at, About::Rename { session }),
-            action @ (Action::SetDelegation { .. }
-            | Action::StopWorker { .. }
-            | Action::ContinueRequest { .. }) => self.perform_delegation(action),
+            action @ (Action::SetDelegation { .. } | Action::ContinueRequest { .. }) => {
+                self.perform_delegation(action);
+            }
             Action::SetSharing { on } => crate::sharing::set(on),
             Action::NextWaiting => self.go_to(at, self.next_waiting(at)),
             Action::NextAsking => self.go_to(at, self.next_asking(at)),
@@ -2804,7 +2806,7 @@ impl State {
     /// Ends the turn, if one runs. `outcome` is what the session's row says until the user looks.
     fn end_turn(&mut self, session: &str, notice: Option<Notice>, outcome: Option<Outcome>) {
         if notice == Some(Notice::Interrupted) {
-            self.end_bot(session, ErrandState::Stopped, notice.clone());
+            self.stop_bot(session);
         }
         let Some(live) = self.lives.get_mut(session) else {
             return;
@@ -3101,6 +3103,11 @@ impl State {
                 });
                 cut.take(1).for_each(|can_continue| *can_continue = true);
             }
+            let errands = chat.rows.iter_mut().filter_map(|row| match row {
+                ChatRow::Errand { errand, .. } => Some(errand),
+                _ => None,
+            });
+            self.offer_stop(&session.id, errands);
             chat.takes_message = self.takes_message(&session.id);
             chat.can_send_queued = self.can_send_queued(&session.id);
             chat.stop = self.stop_item(&session.id);

@@ -530,13 +530,16 @@ impl Errand {
                 format!("The {who} \"{name}\" ended without an answer.")
             }
             State::Done => format!("The {who} \"{name}\" answered."),
-            State::Stopped if self.worker.is_some() => {
-                format!("The user stopped the worker \"{name}\" before it was done.")
-            }
             State::CutOff => {
                 format!("The {who} \"{name}\" was cut off, as the app ended. It is not done.")
             }
-            State::Stopped => format!("The {who} \"{name}\" was stopped before it was done."),
+            State::Stopped if self.worker.is_none() => format!(
+                "The user stopped the bot \"{name}\" before it was done. Go on without it, and do \
+                 not ask it again unless the user wants that."
+            ),
+            State::Stopped => {
+                format!("The user stopped the {who} \"{name}\" before it was done.")
+            }
             State::Failed => format!("The {who} \"{name}\" failed."),
             State::Limited => format!(
                 "The {who} \"{name}\" could not go on because the usage limit was reached. Asking \
