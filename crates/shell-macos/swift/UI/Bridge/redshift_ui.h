@@ -99,6 +99,16 @@ typedef struct {
     bool has_room;
 } RedshiftShellCell;
 
+/// One of the places where the text is that the user looks for: cells side by side in a row, from the
+/// first to before the end. 0 is the first row that is seen.
+typedef struct {
+    int64_t row;
+    uint16_t first;
+    uint16_t end;
+    /// The user is at it.
+    bool is_current;
+} RedshiftShellMark;
+
 typedef struct {
     const RedshiftShellRow *rows;
     size_t row_count;
@@ -106,6 +116,8 @@ typedef struct {
     size_t cell_count;
     const uint8_t *text;
     size_t text_length;
+    const RedshiftShellMark *found;
+    size_t found_count;
     /// Lines of the history and of the screen, the first that is seen, and how many are.
     uint64_t total;
     uint64_t first;
@@ -205,6 +217,27 @@ bool redshift_shell_has_selection(uint64_t id);
 void redshift_shell_select_all(uint64_t id);
 void redshift_shell_copy(uint64_t id);
 void redshift_shell_quote(uint64_t id);
+/// The user looks for a text in the view, in UTF-8. Without one that ends.
+void redshift_shell_find(uint64_t id, const uint8_t *text, size_t length);
+/// Goes to the next place, or to the one before.
+void redshift_shell_find_beside(uint64_t id, bool forward);
+/// Whether the field for that has the keyboard, whenever that changes.
+void redshift_shell_finding(uint64_t id, bool is_finding);
+typedef struct {
+    /// What was looked for, in UTF-8.
+    const uint8_t *text;
+    size_t length;
+    uint32_t total;
+    /// Counts all from 1; 0 if there is nothing.
+    uint32_t number;
+    /// The user was taken there. Then `line` is what is there, in UTF-8.
+    bool is_moved;
+    const uint8_t *line;
+    size_t line_length;
+} RedshiftShellFound;
+/// Returns whether there is something new, once the last frame is another. What it points to is there
+/// until the next call.
+bool redshift_shell_found(uint64_t id, RedshiftShellFound *found);
 /// The same as `redshift_shell_mouse` with the wheel. `line` is how many points a line is high. The view
 /// scrolls if it was not for the program.
 bool redshift_shell_wheel(uint64_t id, const void *event, float x, float y, double line);

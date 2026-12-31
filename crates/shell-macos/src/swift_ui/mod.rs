@@ -217,6 +217,7 @@ mod ffi {
         pub(super) fn redshift_ui_show_waiting(host: *mut c_void);
         pub(super) fn redshift_ui_find(host: *mut c_void, step: u8);
         pub(super) fn redshift_ui_shell_changed(view: *mut c_void);
+        pub(super) fn redshift_ui_shell_find(view: *mut c_void, step: u8);
         pub(super) fn redshift_ui_shell_take_keyboard(view: *mut c_void);
     }
 }
@@ -312,6 +313,13 @@ pub(crate) fn find(chat: Retained<NSView>, step: Finding) {
 pub(crate) fn shell_changed(view: *mut std::ffi::c_void) {
     // SAFETY: The view is there until it closes the shell.
     unsafe { ffi::redshift_ui_shell_changed(view) };
+}
+
+/// Looks for a text in the shell that `view` shows, a view as for [`shell_changed`]. Only for what
+/// [`defer_to_swift`] runs.
+pub(crate) fn shell_finds(view: *mut std::ffi::c_void, step: Finding) {
+    // SAFETY: The view is there until it closes the shell.
+    unsafe { ffi::redshift_ui_shell_find(view, step as u8) };
 }
 
 /// The user is to type into the shell that `view` shows, a view as for [`shell_changed`]. Only for

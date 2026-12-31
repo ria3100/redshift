@@ -20,6 +20,7 @@ terminal-close-message =
     }
 terminal-close-button = Close
 terminal-quote = Add to Chat
+terminal-find-field = Search terminal
 terminal-paste-title =
     { $count ->
         [one] Paste { $count } line?

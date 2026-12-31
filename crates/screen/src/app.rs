@@ -338,8 +338,9 @@ impl App {
         self.own.guard_to_show(now)
     }
 
-    /// What the item of `command` is to be like in a menu that opens now.
-    pub fn menu_item(&mut self, command: &Command, now: Instant) -> Item {
+    /// What the item of `command` is to be like in a menu that opens now, while the user works in a
+    /// shell or not.
+    pub fn menu_item(&mut self, command: &Command, is_in_shell: bool, now: Instant) -> Item {
         if matches!(command, Command::Allow | Command::Deny) {
             self.answering.opened(self.own.guard(), now);
         }
@@ -348,6 +349,7 @@ impl App {
             menus: self.menus(),
             guard: self.own.guard(),
             answering: &self.answering,
+            is_in_shell,
         };
         menus::item(command, seen)
     }
@@ -659,7 +661,7 @@ mod tests {
         assert_eq!(trial.on(showed(false, None)), ["Lost"]);
         let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
         let goes = |trial: &mut Trial| {
-            let item = trial.app.menu_item(&Command::GoToWaiting, trial.now);
+            let item = trial.app.menu_item(&Command::GoToWaiting, false, trial.now);
             item.is_enabled
         };
         assert!(!goes(&mut trial));
@@ -797,7 +799,7 @@ mod tests {
         }));
         let can = |trial: &mut Trial| {
             let commands = [Command::Allow, Command::Deny];
-            commands.map(|it| trial.app.menu_item(&it, trial.now).is_enabled)
+            commands.map(|it| trial.app.menu_item(&it, false, trial.now).is_enabled)
         };
         assert_eq!(can(&mut trial), [false, false], "it just came up");
         assert_eq!(trial.app.chosen(&Command::Allow).len(), 0);

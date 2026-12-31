@@ -28,12 +28,44 @@ final class ShellState {
     fileprivate(set) var notice = ""
     /// Where the link leads that a click would open. Empty if there is none.
     fileprivate(set) var address = ""
-    @ObservationIgnored fileprivate weak var view: ShellView?
+    @ObservationIgnored fileprivate weak var view: ShellView? { didSet { search.view = view } }
+    let search = ShellSearch()
 
     func jump() { view?.jump() }
     func closeNotice() { view?.closeNotice() }
     /// Who typed in the shell shown before goes on in the next one.
     fileprivate var passesKeyboard = false
+}
+
+/// The search in a terminal and its history.
+final class ShellSearch: Findable {
+    let finder = Finder(label: L10n.terminalFindField)
+    fileprivate weak var view: ShellView?
+
+    init() {
+        finder.searched = self
+        finder.onFocus = { [weak self] in self?.view?.finding($0) }
+    }
+
+    func look(for text: String) { view?.find(text) }
+    func go(forward: Bool) { view?.findBeside(forward) }
+    func clear() { view?.find("") }
+    func takeKeyboard() { view?.takeKeyboard() }
+
+    /// As in `redshift_ui_find`.
+    fileprivate func find(_ step: UInt8) {
+        guard step > 0, finder.isOpen else { return finder.open() }
+        finder.go(forward: step == 1)
+    }
+
+    fileprivate func apply(_ found: RedshiftShellFound) {
+        let text = { (start: UnsafePointer<UInt8>?, length: Int) in
+            String(decoding: UnsafeBufferPointer(start: start, count: length), as: UTF8.self)
+        }
+        guard finder.isOpen, text(found.text, found.length) == finder.text else { return }
+        finder.show(FindCount(text: finder.text, at: found.number == 0 ? nil : Int(found.number), total: Int(found.total)))
+        if found.is_moved || found.number == 0 { finder.announce(text(found.line, found.line_length)) }
+    }
 }
 
 /// What the shell `shell` shows, with a way back to its end.
@@ -47,6 +79,11 @@ struct ShellPane: View {
     var body: some View {
         ShellContent(shell: shell, optionIsMeta: optionIsMeta, onLeave: onLeave, state: state)
             .id(shell)
+            .overlay(alignment: .topTrailing) {
+                if state.search.finder.isOpen { FindBar(finder: state.search.finder).transition(.opacity) }
+            }
+            .animation(.fade, value: state.search.finder.isOpen)
+            .onChange(of: shell) { state.search.finder.end() }
             .overlay(alignment: .bottomTrailing) {
                 VStack(alignment: .trailing, spacing: Spacing.standard) {
                     if !state.follows {
@@ -429,6 +466,12 @@ final class ShellView: NSScrollView {
         place = (frame.total, frame.first, frame.seen)
         columns = Int(frame.columns)
         surface.take(frame)
+        var found = RedshiftShellFound()
+        if redshift_shell_found(id, &found) {
+            let follows = place.first + place.seen >= place.total
+            if found.is_moved, state.follows != follows { state.follows = follows }
+            state.search.apply(found)
+        }
         arrange()
         // Another line can be under the mouse.
         if !state.address.isEmpty { showLink() }
@@ -496,6 +539,16 @@ final class ShellView: NSScrollView {
         if refresh() != 1 { placeSurface() }
         changed()
     }
+
+    fileprivate func find(_ text: String) {
+        var text = text
+        text.withUTF8 { redshift_shell_find(id, $0.baseAddress, $0.count) }
+        changed()
+    }
+
+    fileprivate func findBeside(_ forward: Bool) { redshift_shell_find_beside(id, forward) }
+    fileprivate func finding(_ isFinding: Bool) { redshift_shell_finding(id, isFinding) }
+    fileprivate func find(_ step: UInt8) { state.search.find(step) }
 
     func jump() {
         guard id != 0 else { return }
@@ -572,6 +625,13 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         let y: Int
         /// Cells.
         let selected: Range<Int>
+        let found: [Found]
+    }
+
+    /// Cells with the text that the user looks for.
+    private struct Found: Equatable {
+        let cells: Range<Int>
+        let isCurrent: Bool
     }
 
     private struct Cursor: Equatable {
@@ -617,6 +677,7 @@ final class ShellSurface: NSView, NSMenuItemValidation {
         let cells = UnsafeBufferPointer(start: frame.cells, count: frame.cell_count)
         let text = UnsafeBufferPointer(start: frame.text, count: frame.text_length)
         let before = Dictionary(rows.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let found = Dictionary(grouping: UnsafeBufferPointer(start: frame.found, count: frame.found_count)) { Int($0.row) }
         var new: [Key: ShellRowLook] = [:]
         rows = UnsafeBufferPointer(start: frame.rows, count: frame.row_count).map { row in
             let key = Key(one: row.id.0, two: row.id.1)
@@ -628,7 +689,9 @@ final class ShellSurface: NSView, NSMenuItemValidation {
                 new[key] = looks[key] ?? ShellRowLook()
             }
             let selected = Int(row.selected.0)..<max(Int(row.selected.0), Int(row.selected.1))
-            let now = Row(key: key, y: Int(row.y), selected: selected)
+            let now = Row(key: key, y: Int(row.y), selected: selected, found: (found[Int(row.y)] ?? []).map {
+                Found(cells: Int($0.first)..<max(Int($0.first), Int($0.end)), isCurrent: $0.is_current)
+            })
             if row.is_new || before[key] != now { setNeedsDisplay(rect(of: now.y)) }
             return now
         }
@@ -667,7 +730,15 @@ final class ShellSurface: NSView, NSMenuItemValidation {
             context.saveGState()
             context.translateBy(x: left, y: rect.minY)
             look.draw(in: context, font: font)
-            if !row.selected.isEmpty { draw(row.selected, of: look, in: context) }
+            for found in row.found {
+                if found.isCurrent {
+                    draw(found.cells, of: look, on: .orange, text: .black, in: context)
+                } else {
+                    let text = ownBackground == 0 ? NSColor.labelColor : .readable(on: ownBackground)
+                    draw(found.cells, of: look, on: .systemYellow.withAlphaComponent(FindMark.otherFill), text: text, in: context)
+                }
+            }
+            if !row.selected.isEmpty { drawSelection(row.selected, of: look, in: context) }
             for span in link where span.row == row.y {
                 context.setFillColor(NSColor.linkColor.cgColor)
                 context.fill(CGRect(
@@ -682,18 +753,26 @@ final class ShellSurface: NSView, NSMenuItemValidation {
     }
 
     /// In the colors of selected text, as programs choose theirs without knowing these.
-    private func draw(_ selected: Range<Int>, of look: ShellRowLook, in context: CGContext) {
+    private func drawSelection(_ selected: Range<Int>, of look: ShellRowLook, in context: CGContext) {
+        let (back, text): (NSColor, NSColor) = isFocused
+            ? (.selectedTextBackgroundColor, .selectedTextColor)
+            : (.unemphasizedSelectedTextBackgroundColor, .unemphasizedSelectedTextColor)
+        draw(selected, of: look, on: back, text: text, in: context)
+    }
+
+    private func draw(_ selected: Range<Int>, of look: ShellRowLook, on back: NSColor, text: NSColor, in context: CGContext) {
         // A wide character is selected as a whole.
         let isWide = { (x: Int) in look.texts.contains { $0.isWide && $0.x == x } }
         let start = selected.lowerBound - (isWide(selected.lowerBound - 1) ? 1 : 0)
         let end = selected.upperBound + (isWide(selected.upperBound - 1) ? 1 : 0)
         let area = CGRect(x: CGFloat(start) * font.cell.width, y: 0, width: CGFloat(end - start) * font.cell.width, height: font.cell.height)
-        let (back, text): (NSColor, NSColor) = isFocused
-            ? (.selectedTextBackgroundColor, .selectedTextColor)
-            : (.unemphasizedSelectedTextBackgroundColor, .unemphasizedSelectedTextColor)
         context.saveGState()
         context.clip(to: area)
         context.clear(area)
+        if ownBackground != 0 {
+            context.setFillColor(CGColor.of(argb: ownBackground))
+            context.fill(area)
+        }
         context.setFillColor(back.cgColor)
         context.fill(area)
         look.draw(in: context, font: font, color: text.cgColor)
@@ -1115,4 +1194,11 @@ public func redshiftUIShellTakeKeyboard(_ view: UnsafeMutableRawPointer?) {
 public func redshiftUIShellChanged(_ view: UnsafeMutableRawPointer?) {
     guard let view else { return }
     Unmanaged<ShellView>.fromOpaque(view).takeUnretainedValue().changed()
+}
+
+/// Looks for a text in `view`, a `ShellView`. `step` is as in `redshift_ui_find`.
+@_cdecl("redshift_ui_shell_find")
+public func redshiftUIShellFind(_ view: UnsafeMutableRawPointer?, _ step: UInt8) {
+    guard let view else { return }
+    Unmanaged<ShellView>.fromOpaque(view).takeUnretainedValue().find(step)
 }

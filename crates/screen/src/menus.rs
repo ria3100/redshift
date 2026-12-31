@@ -110,6 +110,8 @@ pub struct Seen<'a> {
     pub menus: &'a Menus,
     pub guard: &'a Guard,
     pub answering: &'a Answering,
+    /// The user works in a shell, where a text can be looked for too.
+    pub is_in_shell: bool,
 }
 
 /// The approval that the menu answers which is open: the one that waited the longest when it opened.
@@ -156,7 +158,9 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::PreviousSession | Command::NextSession => menus.has_beside,
         Command::Allow | Command::Deny => seen.answering.target.is_some(),
         Command::GoToWaiting => seen.guard.has_waiting(),
-        Command::FindInChat | Command::FindNext | Command::FindPrevious => selected.can_find,
+        Command::FindInChat | Command::FindNext | Command::FindPrevious => {
+            selected.can_find || seen.is_in_shell
+        }
         Command::Stop => {
             let can_stop =
                 selected.is_working && (!selected.is_stopping || selected.can_force_stop);
@@ -508,6 +512,7 @@ mod tests {
         menus: Menus,
         guard: Guard,
         answering: Answering,
+        is_in_shell: bool,
     }
 
     impl Trial {
@@ -523,6 +528,7 @@ mod tests {
                 menus: &self.menus,
                 guard: &self.guard,
                 answering: &self.answering,
+                is_in_shell: self.is_in_shell,
             };
             item(command, seen)
         }
@@ -583,6 +589,24 @@ mod tests {
             let expected = Item::enabled(*command == Command::OpenLicenses);
             assert_eq!(trial.item(command), expected, "{command:?}");
         }
+    }
+
+    #[test]
+    fn a_text_can_be_looked_for_in_a_shell_without_a_conversation() {
+        let mut trial = Trial {
+            is_in_shell: true,
+            ..Trial::default()
+        };
+        assert_eq!(
+            trial.enabled(),
+            [
+                Command::FindInChat,
+                Command::FindNext,
+                Command::FindPrevious,
+            ]
+        );
+        trial.is_closed = true;
+        assert!(!trial.item(&Command::FindInChat).is_enabled);
     }
 
     #[test]

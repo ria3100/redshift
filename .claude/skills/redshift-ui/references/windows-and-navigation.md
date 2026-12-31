@@ -172,7 +172,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   told, one after the other; the menu has each Worker once. The panel is only for reading: approvals show in the chat. It closes with a session that has none.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic
   if there is one, and a button that opens the memory. What could not be kept is told the same way with the reason.
-- **Find** (`FindBar` in `Find.swift`; ⌘F, also from a shell): a glass bar at the top right of the chat with the field, "3/12" or
+- **Find** (`FindBar` in `Find.swift`; ⌘F): a glass bar at the top right of the chat with the field, "3/12" or
   "No matches", the previous, the next and a close button. The first place is the nearest one upwards from what shows, as
   the user mostly looks for what was said before. Return and ⌘G go to the next, ⇧Return and ⇧⌘G to the previous, round at the
   ends; Esc closes and goes to the message field. ⌘F again selects what is in the field. What an input
@@ -180,6 +180,10 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   one the user is at orange with black text, and its row has an orange frame. These two colors are only for this: a fill
   of the text color could not be told from inline code. While it is open the conversation has room at the top for the bar.
   VoiceOver reads the place and its text when the user typed or moved, not when an answer changes the count. It closes when another session is selected.
+- **Find in a terminal**: while the keys go to a terminal or to its bar, ⌘F, ⌘G and ⇧⌘G are for that (`ShellSearch` in `Shell.swift`).
+  The same bar shows at the top right of the terminal, and its field says "Search terminal". The history is searched too. Places are
+  marked in the same colors, and one that is not seen is scrolled to the middle. Output goes on meanwhile and moves nobody. Esc goes
+  back to the terminal; another tab ends the search.
 - The view follows new text until the user scrolls away, opens something or goes up by key; a round button goes back to
   the end.
 - **Only the rows around what shows are placed** (`RowList` in `Conversation.swift`), so a long conversation costs no more

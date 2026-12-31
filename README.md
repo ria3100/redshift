@@ -37,7 +37,7 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - Streaming answers in Markdown, and what the agent ran and changed, with outputs and differences
 - Approving, approving for the session, or denying; writing a message denies and says what to do instead
 - Starting over from a message you sent: the conversation goes back, in a worktree the files and commits that were not pushed too, and it can be undone once
-- A text can be looked for in a conversation (⌘F), however long it is
+- A text can be looked for in a conversation or a terminal (⌘F), however long it is
 - Agent, approval mode and model per session; which agents can be used, and what new sessions begin with, in the settings (⌘,)
 - Stopping, and going on with a conversation after a restart
 - How much of the agent's allowance is used, and for Claude Code going on after a usage limit is reset, when you ask for it or always

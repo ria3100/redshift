@@ -10,12 +10,13 @@ use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::time::{Duration, Instant};
 
 use redshift_core::address::{is_page, page_at};
+use redshift_core::fold::byte_ranges;
 use redshift_i18n::tr;
 use redshift_protocol::message::{
-    Bytes, Display, Fit, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
+    Bytes, Display, Fit, Found, FromShell, Grid, Input, Loss, Outcome, ToShell, Typed,
 };
 use redshift_vt::{
-    Change, Cursor, Error, Key, KeyAction, KeyEvent, Modifiers, MouseAction, MouseButton,
+    Change, Cursor, Error, Key, KeyAction, KeyEvent, Mark, Modifiers, MouseAction, MouseButton,
     MouseEvent, OptionKey, Place, Rgb, RowId, Span, Style, Terminal, Unit, View,
 };
 
@@ -25,6 +26,10 @@ use crate::contrast::{Contrast, is_shape, is_symbol};
 const HISTORY: usize = 10_000;
 /// How long a program can have the window wait until it finished what it is changing.
 const MOST_HELD: Duration = Duration::from_secs(1);
+/// Lines that the field for a search covers.
+const BAR_ROWS: u64 = 4;
+/// Rows of a line that are looked through before and after what is seen.
+const MOST_AROUND: u64 = 64;
 /// Lines of a selection whose text is watched for changes.
 const MOST_WATCHED: u32 = 1000;
 /// The bits of a style that draw something without a character: struck through, above, and below.
@@ -72,12 +77,62 @@ pub struct Page {
     pub spans: Vec<Span>,
 }
 
+/// One of the places where the text is that the user looks for, as `RedshiftShellMark`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct FoundSpan {
+    /// 0 is the first that is seen.
+    pub row: i64,
+    pub first: u16,
+    /// Before this.
+    pub end: u16,
+    /// The user is at it.
+    pub is_current: bool,
+}
+
+/// What the user is told of a search.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct News {
+    pub text: String,
+    pub total: u32,
+    /// Counts all from 1; 0 if there is nothing.
+    pub number: u32,
+    /// The line where the user was taken. `None` if they stay where they are.
+    pub line: Option<String>,
+}
+
+/// Whether the user is to be taken to what they look for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Going {
+    /// They are there, or stay where they are.
+    #[default]
+    No,
+    /// Once the host says where.
+    Asked,
+    /// Once the history is here.
+    Lacks,
+}
+
+/// What the user looks for.
+#[derive(Debug, Default)]
+struct Search {
+    /// Empty if they do not.
+    text: String,
+    /// Where they are in what was found, and whether a program had the whole screen then.
+    here: Option<(Mark, bool)>,
+    going: Going,
+    news: Option<News>,
+    /// What was found is another, or the user is elsewhere in it.
+    is_new: bool,
+}
+
 /// What is to be drawn.
 #[derive(Debug, Default)]
 pub struct Frame {
     pub rows: Vec<Row>,
     pub cells: Vec<Cell>,
     pub text: String,
+    pub found: Vec<FoundSpan>,
     pub cursor: Option<Cursor>,
     /// Of what is under a block cursor.
     pub cursor_text: u32,
@@ -126,6 +181,7 @@ pub struct Replica {
     frame: Frame,
     /// The user holds the mouse after a press that selects.
     selects: bool,
+    search: Search,
     asks: Asks,
     entered: Entered,
     said: Vec<ToShell>,
@@ -207,6 +263,7 @@ impl Replica {
             contrast: Contrast::new(),
             frame: Frame::default(),
             selects: false,
+            search: Search::default(),
             asks: Asks::default(),
             entered: Entered::default(),
             said: Vec::new(),
@@ -226,6 +283,9 @@ impl Replica {
         self.answer = Answer::Awaited;
         self.said.push(ToShell::Watch);
         self.said.extend(self.asks.begin_anew());
+        if !self.search.text.is_empty() {
+            self.ask_for(self.search.text.clone());
+        }
     }
 
     /// Nothing changes before [`Self::go_on`].
@@ -433,6 +493,117 @@ impl Replica {
         }
     }
 
+    /// The user looks for `text`, or for nothing any more if it is empty.
+    pub fn find(&mut self, text: String) {
+        if !text.is_empty() {
+            self.search.going = Going::Asked;
+        } else if self.search.text.is_empty() {
+            return;
+        } else {
+            self.search.going = Going::No;
+            self.search.news = None;
+            self.forget_here();
+        }
+        self.search.text.clone_from(&text);
+        self.search.is_new = true;
+        self.ask_for(text);
+    }
+
+    pub fn find_beside(&mut self, forward: bool) {
+        if !self.search.text.is_empty() {
+            self.search.going = Going::Asked;
+            self.said.push(ToShell::FindBeside { forward });
+        }
+    }
+
+    /// From the last line that is seen on.
+    fn ask_for(&mut self, text: String) {
+        let place = self.place();
+        let below = place.total.saturating_sub(place.first + place.rows);
+        self.said.push(ToShell::Find { text, below });
+    }
+
+    /// What is new for the user of what they look for.
+    pub fn news(&mut self) -> Option<News> {
+        self.search.news.take()
+    }
+
+    fn forget_here(&mut self) {
+        if let (Some((mark, _)), Some(terminal)) = (self.search.here.take(), &mut self.terminal) {
+            terminal.unmark(mark);
+        }
+    }
+
+    /// Takes the user there if they asked for that.
+    fn show_found(&mut self, found: Found) {
+        if found.text != self.search.text {
+            return;
+        }
+        self.forget_here();
+        self.search.is_new = true;
+        let goes =
+            self.search.going == Going::Lacks || self.search.going == Going::Asked && found.goes;
+        let mut line = None;
+        if let (Some(at), Some(terminal)) = (&found.at, &mut self.terminal) {
+            let place = terminal.place();
+            if let Some(row) = place.total.checked_sub(at.below + 1) {
+                let is_full_screen = terminal.is_full_screen();
+                let mark = report("mark", terminal.mark(row, at.column));
+                self.search.here = mark.map(|mark| (mark, is_full_screen));
+                if goes {
+                    self.search.going = Going::No;
+                    // The first lines can be under the field.
+                    let top = place.first + BAR_ROWS.min(place.rows / 2);
+                    if !(top..place.first + place.rows).contains(&row) {
+                        terminal.scroll_to(row.saturating_sub(place.rows / 2));
+                    }
+                    line = Some(line_of(terminal, row).unwrap_or_default());
+                }
+            } else if goes {
+                self.search.going = Going::Lacks;
+            }
+        } else if goes {
+            self.search.going = Going::No;
+        }
+        self.search.news = Some(News {
+            text: found.text,
+            total: found.total,
+            number: found.at.map_or(0, |at| at.number),
+            // Nobody has asked yet about the one before.
+            line: line.or_else(|| self.search.news.take()?.line),
+        });
+    }
+
+    /// Where the text is in the lines that are seen.
+    fn found_spans(&self) -> Result<Vec<FoundSpan>, Error> {
+        let mut spans = Vec::new();
+        let Some(terminal) = (self.terminal.as_ref()).filter(|_| !self.search.text.is_empty())
+        else {
+            return Ok(spans);
+        };
+        let here = self.search.here.as_ref();
+        let here = here.filter(|(_, was_full)| *was_full == terminal.is_full_screen());
+        let here = here.and_then(|(mark, _)| terminal.marked(mark));
+        let place = terminal.place();
+        // A part of the rows beside those can be seen too.
+        let end = (place.first + place.rows + 1).min(place.total);
+        let mut row = terminal.start_of(place.first.saturating_sub(1), MOST_AROUND)?;
+        while row < end {
+            let line = terminal.read_line(row, end + MOST_AROUND)?;
+            for range in byte_ranges(&self.search.text, line.part()) {
+                let is_current = here.is_some() && line.cell(range.start) == here;
+                spans.extend(line.spans(range).iter().map(|span| FoundSpan {
+                    row: span.row,
+                    first: span.first,
+                    end: span.end,
+                    is_current,
+                }));
+            }
+            row = line.rows().1.max(row) + 1;
+        }
+        Ok(spans)
+    }
+
     pub fn has_selection(&self) -> bool {
         (self.terminal.as_ref()).is_some_and(|terminal| terminal.selected_lines() > 0)
     }
@@ -495,9 +666,11 @@ impl Replica {
         }
         let selected = self.watched();
         let mut shown = None;
+        let is_going = self.search.going != Going::No;
         while let Some((_, what)) = self.coming.front() {
             if matches!(what, Display::Whole { .. })
                 && self.answer != Answer::Here
+                && !is_going
                 && !self.is_at_end()
             {
                 break;
@@ -527,11 +700,16 @@ impl Replica {
                     }
                     self.see_size();
                 }
-                (Display::Found { .. }, _) | (_, None) => {}
+                (Display::Found { found }, Some(_)) => self.show_found(found),
+                (_, None) => {}
             }
         }
         self.said
             .extend(shown.map(|number| ToShell::Ack { number }));
+        if self.search.going == Going::Lacks && !self.has_history && self.answer != Answer::Awaited
+        {
+            self.watch();
+        }
         // What is copied is what was chosen.
         if selected.is_some()
             && self.watched() != selected
@@ -552,6 +730,7 @@ impl Replica {
                     terminal.scroll_to(place.total.saturating_sub(place.rows + below));
                 }
                 self.terminal = Some(terminal);
+                self.search.here = None;
                 self.has_history = has_history;
                 self.recolor();
                 self.see_size();
@@ -585,9 +764,12 @@ impl Replica {
         };
         // Lines that show the usual colors do not say that these changed.
         self.is_all_new |= own != self.frame.background;
-        if change == Change::Nothing && !self.is_all_new && cursor == self.frame.cursor {
+        let is_same = change == Change::Nothing && !self.is_all_new && !self.search.is_new;
+        if is_same && cursor == self.frame.cursor {
             return Next::Same;
         }
+        self.search.is_new = false;
+        self.frame.found = report("look through", self.found_spans()).unwrap_or_default();
         self.contrast.set_background(argb(background), own != 0);
         let under = (cursor.and_then(|cursor| cursor.color))
             .or_else(|| (self.asks.wanted.as_ref()).map(|fit| Rgb(fit.foreground)));
@@ -654,6 +836,13 @@ impl Replica {
         }
         Next::Draw
     }
+}
+
+/// The line that has the row, as far as it is near.
+fn line_of(terminal: &Terminal, row: u64) -> Option<String> {
+    let first = report("read", terminal.start_of(row, MOST_AROUND))?;
+    let line = report("read", terminal.read_line(first, row + MOST_AROUND))?;
+    Some(line.part().trim_start().to_owned())
 }
 
 fn report<T>(what: &str, done: Result<T, Error>) -> Option<T> {
@@ -826,6 +1015,7 @@ pub fn interrupt() -> Input {
 
 #[cfg(test)]
 mod tests {
+    use redshift_protocol::message::FoundAt;
     use redshift_vt::{CellSize, Size, screen_length};
 
     use super::*;
@@ -1234,6 +1424,109 @@ mod tests {
         replica.hear(host.write(b"!").unwrap());
         host.settle(&mut replica);
         assert_eq!(replica.terminal.unwrap().size(), host.terminal.size());
+    }
+
+    fn found(number: u32, below: u64, goes: bool) -> Display {
+        let at = Some(FoundAt {
+            number,
+            below,
+            column: 0,
+        });
+        Display::Found {
+            found: Found {
+                text: "line".into(),
+                total: 3000,
+                at,
+                goes,
+            },
+        }
+    }
+
+    /// The row of the place where the user is, among those that are marked.
+    fn marked(replica: &Replica) -> (usize, Vec<i64>) {
+        let found = &replica.frame().found;
+        let current = found.iter().filter(|span| span.is_current);
+        (found.len(), current.map(|span| span.row).collect())
+    }
+
+    #[test]
+    fn the_user_is_taken_to_what_they_look_for() {
+        let (mut host, mut replica) = both();
+        for number in 0..100 {
+            replica.hear(host.write(format!("line {number}\r\n").as_bytes()).unwrap());
+        }
+        host.settle(&mut replica);
+        replica.find("line".into());
+        let below = 0;
+        let text = "line".into();
+        assert_eq!(host.settle(&mut replica), [ToShell::Find { text, below }]);
+        assert_eq!(marked(&replica), (6, vec![]), "at once");
+        replica.hear(host.show(64, found(100, 1, true)));
+        host.settle(&mut replica);
+        assert_eq!(marked(&replica), (6, vec![4]));
+        assert!(replica.is_at_end(), "it was seen already");
+        let news = replica.news().unwrap();
+        assert_eq!((news.number, news.total), (100, 3000));
+        assert_eq!(news.line.as_deref(), Some("line 99"));
+        assert_eq!(replica.news(), None);
+
+        replica.find_beside(false);
+        replica.hear(host.show(64, found(50, 51, true)));
+        host.settle(&mut replica);
+        assert_eq!(marked(&replica), (8, vec![3]));
+        assert_eq!(lines(&replica)[4], "line 49");
+        // Then only the user moves.
+        replica.news();
+        replica.hear(host.write(b"line\r\n").unwrap());
+        replica.hear(host.show(64, found(50, 52, false)));
+        host.settle(&mut replica);
+        assert_eq!((marked(&replica), lines(&replica).len()), ((8, vec![3]), 8));
+        assert_eq!(replica.news().unwrap().line, None);
+        replica.scroll_to(90);
+        replica.hear(host.show(64, found(51, 51, false)));
+        host.settle(&mut replica);
+        assert_eq!((replica.place().first, marked(&replica).1), (90, vec![]));
+
+        replica.find(String::new());
+        let said = host.settle(&mut replica);
+        assert!(matches!(&said[..], [ToShell::Find { text, .. }] if text.is_empty()));
+        assert_eq!(marked(&replica), (0, vec![]));
+        replica.find(String::new());
+        assert_eq!(replica.said(), []);
+    }
+
+    #[test]
+    fn what_was_not_sent_is_awaited_and_then_shown() {
+        let (mut host, mut replica) = both();
+        for number in 0..3000 {
+            host.terminal.write(format!("line {number}\r\n").as_bytes());
+        }
+        let whole = host.whole(false);
+        replica.hear(whole);
+        host.settle(&mut replica);
+        replica.find("line".into());
+        host.settle(&mut replica);
+        replica.hear(host.show(64, found(11, 2990, true)));
+        let said = host.settle(&mut replica);
+        let asks = said.iter().filter(|what| **what == ToShell::Watch).count();
+        assert_eq!(asks, 1, "{said:?}");
+        assert!(said.iter().any(|what| matches!(what, ToShell::Find { .. })));
+        assert_eq!(marked(&replica).1, vec![0; 0]);
+        replica.hear(host.show(64, found(11, 2990, false)));
+        host.settle(&mut replica);
+        assert_eq!(marked(&replica), (8, vec![3]));
+        assert_eq!(lines(&replica)[4], "line 10");
+
+        // While the user looks at the history, a snapshot waits, but not for the next place.
+        let whole = host.whole(true);
+        replica.hear(whole);
+        host.settle(&mut replica);
+        assert_eq!(host.on_way.len(), 1);
+        replica.find_beside(true);
+        replica.hear(host.show(64, found(2000, 1001, true)));
+        host.settle(&mut replica);
+        assert_eq!(host.on_way, []);
+        assert_eq!(lines(&replica)[4], "line 1999");
     }
 
     #[test]

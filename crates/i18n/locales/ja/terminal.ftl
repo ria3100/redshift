@@ -20,6 +20,7 @@ terminal-close-message =
     }
 terminal-close-button = 閉じる
 terminal-quote = 会話に追加
+terminal-find-field = ターミナル内を検索
 terminal-paste-title = { $count } 行を貼り付けますか？
 terminal-paste-message = すぐに実行される可能性があります。
 terminal-paste = 貼り付け

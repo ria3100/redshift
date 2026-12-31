@@ -20,12 +20,14 @@ use redshift_vt::{
 };
 
 use crate::keys::{Meaning, Scroll};
-use crate::swift_ui::{guarded, passed, shell_changed, shell_takes_keyboard};
+use crate::swift_ui::{
+    Finding, defer_to_swift, guarded, passed, shell_changed, shell_finds, shell_takes_keyboard,
+};
 use crate::{app, cocoa, front, keys, run};
 use redshift_screen::app::App;
 use redshift_screen::paste;
 use redshift_screen::pointer::{Pointer, Turn};
-use redshift_screen::replica::{Cell, Miss, Next, Replica, Row, argb};
+use redshift_screen::replica::{Cell, FoundSpan, Miss, News, Next, Replica, Row, argb};
 
 /// What keys go to.
 type Keyboard = Option<Retained<NSResponder>>;
@@ -45,6 +47,10 @@ struct Shown {
     pressed: Option<String>,
     /// What the view was told of last.
     link: (String, Vec<ShellSpan>),
+    /// What the view was told of last.
+    news: News,
+    /// The field for a search in it has the keyboard.
+    is_finding: bool,
     /// The user is in the middle of a word that an input method makes.
     is_composing: bool,
     /// Why something did not arrive, and how the user is told.
@@ -160,6 +166,36 @@ pub(crate) fn give_keyboard(shell: String) {
 /// Whether keys go to a shell.
 pub(crate) fn has_focus() -> bool {
     SHOWN.with_borrow(|all| all.iter().any(|shown| shown.has_focus))
+}
+
+/// Whether the user works in a shell, so that they look for a text there.
+pub(crate) fn can_find() -> bool {
+    in_use().is_some()
+}
+
+/// Looks for a text in the shell that the user works in. Returns whether there is one.
+pub(crate) fn find(step: Finding) -> bool {
+    let id = in_use();
+    if let Some(id) = id {
+        defer_to_swift(move || {
+            // It may have been closed since.
+            let view = SHOWN.with_borrow(|all| {
+                let shown = all.iter().find(|shown| shown.id == id);
+                shown.map(|shown| shown.view)
+            });
+            if let Some(view) = view {
+                shell_finds(view, step);
+            }
+        });
+    }
+    id.is_some()
+}
+
+fn in_use() -> Option<u64> {
+    SHOWN.with_borrow(|all| {
+        let shown = all.iter().find(|shown| shown.has_focus || shown.is_finding);
+        shown.map(|shown| shown.id)
+    })
 }
 
 /// Whether the user is in the middle of a word in a shell.
@@ -316,6 +352,8 @@ pub struct ShellFrame {
     cell_count: usize,
     text: *const u8,
     text_length: usize,
+    found: *const FoundSpan,
+    found_count: usize,
     /// Lines of the history and of the screen, the first that is seen, and how many are.
     total: u64,
     first: u64,
@@ -368,6 +406,8 @@ pub unsafe extern "C" fn redshift_shell_open(
             pointer: Pointer::default(),
             pressed: None,
             link: Default::default(),
+            news: News::default(),
+            is_finding: false,
             is_composing: false,
             missed: None,
         };
@@ -716,6 +756,78 @@ pub extern "C" fn redshift_shell_quote(id: u64) {
     });
 }
 
+/// The user looks for a text in the shell. Without one that ends.
+///
+/// # Safety
+///
+/// `text` points to `length` readable bytes, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_find(id: u64, text: *const u8, length: usize) {
+    guarded("redshift_shell_find", (), || {
+        // SAFETY: The caller passes that many bytes.
+        let text = String::from_utf8_lossy(unsafe { passed(text, length) }).into_owned();
+        on(id, |shown| shown.replica.find(text));
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_find_beside(id: u64, forward: bool) {
+    guarded("redshift_shell_find_beside", (), || {
+        on(id, |shown| shown.replica.find_beside(forward));
+    });
+}
+
+/// Whether the field for that has the keyboard.
+#[unsafe(no_mangle)]
+pub extern "C" fn redshift_shell_finding(id: u64, is_finding: bool) {
+    guarded("redshift_shell_finding", (), || {
+        on(id, |shown| shown.is_finding = is_finding);
+    });
+}
+
+/// `RedshiftShellFound`.
+#[repr(C)]
+pub struct ShellFound {
+    text: *const u8,
+    length: usize,
+    total: u32,
+    number: u32,
+    is_moved: bool,
+    line: *const u8,
+    line_length: usize,
+}
+
+/// Returns whether there is something new. What it points to is there until the next call.
+///
+/// # Safety
+///
+/// `found` points to a place for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_shell_found(id: u64, found: *mut ShellFound) -> bool {
+    guarded("redshift_shell_found", false, || {
+        let news = on(id, |shown| {
+            shown.news = shown.replica.news()?;
+            let news = &shown.news;
+            let line = news.line.as_deref().unwrap_or_default();
+            Some(ShellFound {
+                text: news.text.as_ptr(),
+                length: news.text.len(),
+                total: news.total,
+                number: news.number,
+                is_moved: news.line.is_some(),
+                line: line.as_ptr(),
+                line_length: line.len(),
+            })
+        });
+        let Some(news) = news.flatten() else {
+            return false;
+        };
+        // SAFETY: The caller passes a place for one.
+        unsafe { found.write(news) };
+        true
+    })
+}
+
 /// Whether the user is in the middle of a word that an input method makes.
 #[unsafe(no_mangle)]
 pub extern "C" fn redshift_shell_compose(id: u64, is_composing: bool) {
@@ -788,6 +900,8 @@ fn flat(shown: &mut Shown) -> ShellFrame {
         cell_count: frame.cells.len(),
         text: frame.text.as_ptr(),
         text_length: frame.text.len(),
+        found: frame.found.as_ptr(),
+        found_count: frame.found.len(),
         total: place.total,
         first: place.first,
         seen: place.rows,

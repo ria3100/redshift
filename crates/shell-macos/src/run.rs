@@ -41,7 +41,8 @@ pub(crate) fn tell(event: Event) {
 
 /// What the item of `command` is to be like in a menu that opens now.
 pub(crate) fn menu_item(command: &Command) -> Item {
-    APP.with_borrow_mut(|app| app.menu_item(command, Instant::now()))
+    let is_in_shell = crate::shells::can_find();
+    APP.with_borrow_mut(|app| app.menu_item(command, is_in_shell, Instant::now()))
 }
 
 /// What the user did by choosing `command`.

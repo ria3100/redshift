@@ -15,7 +15,6 @@ private let barWidth: CGFloat = 320
 let findBarRoom = Spacing.large + Sizing.floatingBar
 /// Until what is typed counts as a whole.
 private let typingTime = Duration.seconds(0.15)
-private let otherFill = 0.35
 /// Shows beside what is found at the edge of what scrolls sideways: about one character.
 private let sideRoom = TextRole.body.size
 /// There are seldom more in one text.
@@ -23,6 +22,8 @@ private let usualRoom = 32
 
 /// Where a text is in a row, for its views.
 nonisolated struct FindMark: Hashable {
+    /// How strong the color is of those where the user is not.
+    static let otherFill = 0.35
     let text: String
     let row: UInt32
     /// The one that the user is at, if it is in this row.
@@ -60,7 +61,7 @@ extension AttributedString {
         for (index, range) in findRanges(of: mark.text, in: String(characters)).enumerated() {
             guard let range = Range(range, in: marked) else { continue }
             let isCurrent = index == mark.here
-            marked[range].backgroundColor = isCurrent ? .orange : .yellow.opacity(otherFill)
+            marked[range].backgroundColor = isCurrent ? .orange : .yellow.opacity(FindMark.otherFill)
             if isCurrent { marked[range].foregroundColor = .black }
         }
         return marked
@@ -224,6 +225,8 @@ final class Finder {
     /// Maybe of what was typed before.
     private(set) var count: FindCount?
     @ObservationIgnored weak var searched: Findable?
+    /// Whether the field has the keyboard, whenever that changes.
+    @ObservationIgnored var onFocus: (Bool) -> Void = { _ in }
     @ObservationIgnored weak var field: NSTextField? { didSet { focus() } }
     @ObservationIgnored private var typing: Task<Void, Never>?
 
@@ -366,7 +369,10 @@ struct FindBar: View {
                 text: $finder.text, label: finder.label, placeholder: finder.label,
                 onAccept: finder.look,
                 onCommand: press,
-                onFocusChange: { isFocused = $0 },
+                onFocusChange: {
+                    isFocused = $0
+                    finder.onFocus($0)
+                },
                 onMake: { finder.field = $0 }
             )
             if let count = finder.count, count.text == finder.text {
