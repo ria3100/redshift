@@ -21,6 +21,7 @@ use super::{State, now, with};
 use crate::operation::Stopping;
 use crate::shell::{self, Phase, Program, Shell};
 use crate::shells;
+use crate::snapshot;
 use redshift_protocol::contract::{Action, ShellItem, ShellStage, TabItem, TerminalSnapshot};
 use redshift_protocol::message::{Question, Running, ToScreen};
 
@@ -174,6 +175,7 @@ impl ShellTab {
         ShellItem {
             id: self.id.clone(),
             name,
+            meaning: snapshot::shell_meaning(&stage),
             stage,
         }
     }

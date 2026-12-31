@@ -168,13 +168,4 @@ extension RunState {
         case .failed: "exclamationmark.circle.fill"
         }
     }
-
-    var color: Color {
-        switch self {
-        case .runs, .lingers, .stops, .stopped: ColorRole.secondaryText
-        case .stuck: ColorRole.warning
-        case .done: ColorRole.success
-        case .failed: ColorRole.danger
-        }
-    }
 }

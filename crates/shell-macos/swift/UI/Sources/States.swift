@@ -83,7 +83,7 @@ extension ErrandItem {
 
 extension StateMeaning {
     /// `nil` for what is only told, in the secondary color.
-    fileprivate var color: StatusColor? {
+    var color: StatusColor? {
         switch self {
         case .failed: .failed
         case .done: .done
@@ -91,6 +91,14 @@ extension StateMeaning {
         case .working: .working
         case .other: nil
         }
+    }
+}
+
+extension View {
+    /// For a symbol on a panel whose shape tells the state.
+    @ViewBuilder
+    func stateColor(_ meaning: StateMeaning) -> some View {
+        if let color = meaning.color { foregroundStyle(color.mark) } else { foregroundStyle(ColorRole.secondaryText) }
     }
 }
 

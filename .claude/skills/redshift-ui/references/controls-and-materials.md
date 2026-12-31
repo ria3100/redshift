@@ -36,11 +36,12 @@ The parts, the values and the rules for glass are in
 
 | Color | Use |
 |---|---|
-| `StatusColor` | the dot and the word of a session's state, of a schedule's run and of an errand in its panel, and the dots of the rail (blue), by what it means: red failed, green done, blue waits for the user, yellow works. What only is told is in the secondary color |
+| `StatusColor` | the dot and the word of a session's state, of a schedule's run and of an errand in its panel, the dots of the rail (blue), and the symbol of a pull request, of a command and of a shell, by what it means: red failed, green done, blue waits for the user, yellow works. What only is told is in the secondary color |
 | Accent | besides switches and focus: the mark of a question and of a choice taken |
 | Yellow, orange fill | a text that is looked for in the conversation, and the one the user is at (black text, and a frame around its row) |
 | Warning | the shield of an approval card |
-| Danger, success | the state of a command and of a pull request |
+| Danger | errors, deleting, and a tool call that failed |
+| Success | an agent in the settings that can be used |
 
 Bots have no color: they are told apart by symbol and name, everywhere in the secondary color. Many small marks in strong
 colors beside each other look like no one thing.

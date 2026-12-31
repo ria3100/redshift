@@ -270,8 +270,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   and New Schedule… in the File menu. It stays when the sidebar goes back to the sessions; its history opens them.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens it in the browser: red
-  triangle (conflicts), red cross (checks failed), clock (running), orange pause (cancelled or waiting for a person),
-  green check mark (passed), merged, closed. Its title
+  triangle (conflicts), red cross (checks failed), gray clock (running), blue pause (cancelled or waiting for a person),
+  green check mark (passed), merged, closed, in the colors of `StatusColor`. Its title
   and state are the tooltip. Then one button for the next step, and a menu when there are more: Commit, Push, Resolve
   Conflicts, Fix Checks, Create Pull Request. The number of commits stands in the Push button, that
   of files in the tooltip. All steps are in the Session menu too, without keys, since they make work public. The host sends
@@ -339,7 +339,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 ## 5. Terminal (`Terminal.swift`, `Output.swift`)
 
 - A panel with a row of tabs, one for each command that ran in the session and one for each shell, in the order they were
-  opened in; running a command again keeps its place. A tab has the state as a symbol (a spinner while it runs), the name up to 180pt, and a button that
+  opened in; running a command again keeps its place. A tab has the state as a symbol (a spinner while it runs; green done, red failed or not to be stopped), the name up to 180pt, and a button that
   closes it. The tab of a shell has the terminal symbol and the name of the program in front, or else of the shell. At the
   right end are the button for another shell and the one that hides the terminal.
 - **New Terminal** (＋, the Run menu, the empty panel) opens a shell in the session's folder, shows it and has the user type

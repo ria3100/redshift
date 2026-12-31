@@ -22,7 +22,7 @@ use super::screen::{Screen, ScreenId};
 use super::terminal::ShellTab;
 use super::{State, clearing, now, removal, with};
 use crate::operation::{Order, Run, Stopping, is_free};
-use crate::snapshot::seconds;
+use crate::snapshot::{self, seconds};
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
     CommandSheet, OperationDraft, OperationItem, OperationKind, OperationMark, OperationMarkState,
@@ -708,19 +708,21 @@ impl State {
         let state = entry.run.state();
         let course = &state.course;
         let outcome = course.outcome();
+        let run = match (course.phase(), outcome) {
+            (Phase::Runs, _) => RunState::Runs,
+            (Phase::Lingers, _) => RunState::Lingers,
+            (Phase::Stops, _) => RunState::Stops,
+            (Phase::Stuck, _) => RunState::Stuck,
+            (Phase::Over, Some(Outcome::Done)) => RunState::Done,
+            (Phase::Over, Some(Outcome::Stopped)) => RunState::Stopped,
+            (Phase::Over, Some(Outcome::Failed) | None) => RunState::Failed,
+        };
         RunItem {
             id: entry.id.clone(),
             name: visible(&entry.operation.name).into_owned(),
             command: visible(&entry.operation.command).into_owned(),
-            state: match (course.phase(), outcome) {
-                (Phase::Runs, _) => RunState::Runs,
-                (Phase::Lingers, _) => RunState::Lingers,
-                (Phase::Stops, _) => RunState::Stops,
-                (Phase::Stuck, _) => RunState::Stuck,
-                (Phase::Over, Some(Outcome::Done)) => RunState::Done,
-                (Phase::Over, Some(Outcome::Stopped)) => RunState::Stopped,
-                (Phase::Over, Some(Outcome::Failed) | None) => RunState::Failed,
-            },
+            meaning: snapshot::operation_meaning(&run),
+            state: run,
             // That it was stopped says it all.
             result: result(&state).filter(|_| outcome != Some(Outcome::Stopped)),
             since: seconds(entry.since),

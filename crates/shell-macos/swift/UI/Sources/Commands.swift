@@ -63,7 +63,7 @@ struct RunControls: View {
                     ProgressView().controlSize(.mini)
                 } else {
                     Image(systemName: operation.hasFailed ? "exclamationmark.circle.fill" : "play.fill")
-                        .foregroundStyle(operation.hasFailed ? ColorRole.danger : ColorRole.text)
+                        .foregroundStyle(operation.hasFailed ? AnyShapeStyle(StatusColor.failed.mark) : AnyShapeStyle(ColorRole.text))
                         .materialInk(if: !operation.hasFailed)
                 }
                 if size == .full {

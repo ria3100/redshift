@@ -74,7 +74,7 @@ struct PublishControls: View {
         return Button { send(.openPull(session: session)) } label: {
             HStack(spacing: Spacing.small) {
                 Image(systemName: state.symbol)
-                    .symbolOnGlass(state.color)
+                    .symbolOnGlass(pull.meaning.color?.mark)
                     .accessibilityHidden(true)
                 Text(verbatim: "#\(pull.number)").monospacedDigit().materialInk()
             }
@@ -84,19 +84,19 @@ struct PublishControls: View {
         .accessibilityLabel([L10n.publishOpen, "#\(pull.number)", state.label].compactMap(\.self).joined(separator: ", "))
     }
 
-    private func state(_ pull: PullItem) -> (symbol: String, color: Color?, label: String?) {
+    private func state(_ pull: PullItem) -> (symbol: String, label: String?) {
         switch pull.state {
-        case .merged: return ("arrow.triangle.merge", nil, L10n.publishMerged)
-        case .closed: return ("xmark", nil, L10n.publishClosed)
+        case .merged: return ("arrow.triangle.merge", L10n.publishMerged)
+        case .closed: return ("xmark", L10n.publishClosed)
         case .open, .draft: break
         }
-        if pull.conflicts { return ("exclamationmark.triangle.fill", ColorRole.danger, L10n.publishHasConflicts) }
+        if pull.conflicts { return ("exclamationmark.triangle.fill", L10n.publishHasConflicts) }
         return switch pull.checks {
-        case .failed: ("xmark.circle.fill", ColorRole.danger, L10n.publishChecksFailed)
-        case .pending: ("clock", nil, L10n.publishChecksPending)
-        case .held: ("pause.circle.fill", ColorRole.warning, L10n.publishChecksHeld)
-        case .passed: ("checkmark.circle.fill", ColorRole.success, L10n.publishChecksPassed)
-        case .none: ("arrow.triangle.pull", nil, pull.state == .draft ? L10n.publishDraft : nil)
+        case .failed: ("xmark.circle.fill", L10n.publishChecksFailed)
+        case .pending: ("clock", L10n.publishChecksPending)
+        case .held: ("pause.circle.fill", L10n.publishChecksHeld)
+        case .passed: ("checkmark.circle.fill", L10n.publishChecksPassed)
+        case .none: ("arrow.triangle.pull", pull.state == .draft ? L10n.publishDraft : nil)
         }
     }
 }

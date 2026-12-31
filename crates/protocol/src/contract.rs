@@ -514,6 +514,7 @@ contract! {
         state: PullState,
         checks: ChecksState,
         conflicts: bool,
+        meaning: StateMeaning,
     }
 
     /// How the watch over the session's pull request goes.
@@ -829,6 +830,7 @@ contract! {
         name: String,
         command: String,
         state: RunState,
+        meaning: StateMeaning,
         /// How it ended, or why it did not start.
         result: Option<String>,
         /// Seconds since 1970.
@@ -849,6 +851,7 @@ contract! {
         /// Of the program in front, or else of the shell.
         name: String,
         stage: ShellStage,
+        meaning: StateMeaning,
     }
 
     /// The tabs of the selected session, and the output if the one shown is a run. The screen keeps

@@ -54,10 +54,10 @@ use redshift_protocol::contract::{
     HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
     NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
     PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
-    RemarkItem, RunResult, SessionHeader, SessionItem, SessionPlace, SessionProgress,
-    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, SidebarPlace, SidebarSnapshot,
-    StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark,
-    WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace, SessionProgress,
+    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage, SidebarPlace,
+    SidebarSnapshot, StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
+    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -929,25 +929,44 @@ pub(crate) fn publish_item(publish: &Publish, steps: Vec<(Step, bool)>) -> Optio
             .collect(),
         trouble: publish.trouble().map(trouble_item),
         pushing: publish.pushing,
-        pull: publish.pull.as_ref().map(|pull| PullItem {
-            number: pull.number,
-            title: pull.title.clone(),
-            state: match pull.state {
-                publish::PullState::Draft => PullState::Draft,
-                publish::PullState::Open => PullState::Open,
-                publish::PullState::Merged => PullState::Merged,
-                publish::PullState::Closed => PullState::Closed,
-            },
-            checks: match pull.checks {
-                None => ChecksState::None,
-                Some(Outcome::Pending) => ChecksState::Pending,
-                Some(Outcome::Passed) => ChecksState::Passed,
-                Some(Outcome::Held) => ChecksState::Held,
-                Some(Outcome::Failed) => ChecksState::Failed,
-            },
-            conflicts: pull.conflicts,
-        }),
+        pull: publish.pull.as_ref().map(pull_item),
     })
+}
+
+fn pull_item(pull: &publish::Pull) -> PullItem {
+    let state = match pull.state {
+        publish::PullState::Draft => PullState::Draft,
+        publish::PullState::Open => PullState::Open,
+        publish::PullState::Merged => PullState::Merged,
+        publish::PullState::Closed => PullState::Closed,
+    };
+    let checks = match pull.checks {
+        None => ChecksState::None,
+        Some(Outcome::Pending) => ChecksState::Pending,
+        Some(Outcome::Passed) => ChecksState::Passed,
+        Some(Outcome::Held) => ChecksState::Held,
+        Some(Outcome::Failed) => ChecksState::Failed,
+    };
+    PullItem {
+        number: pull.number,
+        title: pull.title.clone(),
+        meaning: pull_meaning(&state, &checks, pull.conflicts),
+        state,
+        checks,
+        conflicts: pull.conflicts,
+    }
+}
+
+/// Checks that are held need a person. Those that are pending are only told: the clock says it.
+fn pull_meaning(state: &PullState, checks: &ChecksState, conflicts: bool) -> StateMeaning {
+    match (state, checks) {
+        (PullState::Merged | PullState::Closed, _) => StateMeaning::Other,
+        _ if conflicts => StateMeaning::Failed,
+        (_, ChecksState::Failed) => StateMeaning::Failed,
+        (_, ChecksState::Held) => StateMeaning::Waits,
+        (_, ChecksState::Passed) => StateMeaning::Done,
+        (_, ChecksState::Pending | ChecksState::None) => StateMeaning::Other,
+    }
 }
 
 /// A conversation, which `agent` is one of the parties of.
@@ -1599,6 +1618,25 @@ pub(crate) fn errand_meaning(state: errand::State, needs_user: bool) -> StateMea
     }
 }
 
+/// One that goes on is only told: a server may run for days, and a spinner shows it. One that cannot
+/// be stopped asks nothing of the user: stopping it has failed.
+pub(crate) fn operation_meaning(run: &RunState) -> StateMeaning {
+    match run {
+        RunState::Done => StateMeaning::Done,
+        RunState::Failed | RunState::Stuck => StateMeaning::Failed,
+        RunState::Runs | RunState::Lingers | RunState::Stops | RunState::Stopped => {
+            StateMeaning::Other
+        }
+    }
+}
+
+pub(crate) fn shell_meaning(stage: &ShellStage) -> StateMeaning {
+    match stage {
+        ShellStage::Stuck => StateMeaning::Failed,
+        ShellStage::Goes | ShellStage::Stops | ShellStage::Ended { .. } => StateMeaning::Other,
+    }
+}
+
 pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> Option<BotItem> {
     if let Some(own) = &session.project_bot {
         let look = Look {
@@ -1729,6 +1767,33 @@ mod tests {
                 assert_eq!(errand_meaning(state, needs_user), expected, "{state:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_pull_request_waits_for_the_user_only_if_its_checks_do() {
+        for (checks, expected) in [
+            (ChecksState::None, StateMeaning::Other),
+            (ChecksState::Pending, StateMeaning::Other),
+            (ChecksState::Held, StateMeaning::Waits),
+            (ChecksState::Passed, StateMeaning::Done),
+            (ChecksState::Failed, StateMeaning::Failed),
+        ] {
+            for state in [PullState::Draft, PullState::Open] {
+                assert_eq!(pull_meaning(&state, &checks, false), expected);
+                assert_eq!(pull_meaning(&state, &checks, true), StateMeaning::Failed);
+            }
+            for state in [PullState::Merged, PullState::Closed] {
+                assert_eq!(pull_meaning(&state, &checks, true), StateMeaning::Other);
+            }
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_stopped_has_failed_in_a_run_and_in_a_shell() {
+        assert_eq!(operation_meaning(&RunState::Stuck), StateMeaning::Failed);
+        assert_eq!(shell_meaning(&ShellStage::Stuck), StateMeaning::Failed);
+        assert_eq!(operation_meaning(&RunState::Stops), StateMeaning::Other);
+        assert_eq!(shell_meaning(&ShellStage::Stops), StateMeaning::Other);
     }
 
     #[test]

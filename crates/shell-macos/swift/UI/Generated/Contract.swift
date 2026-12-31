@@ -430,13 +430,15 @@ nonisolated public struct PullItem: Codable, Hashable, Sendable {
     public var state: PullState
     public var checks: ChecksState
     public var conflicts: Bool
+    public var meaning: StateMeaning
 
-    public init(number: UInt32, title: String, state: PullState, checks: ChecksState, conflicts: Bool) {
+    public init(number: UInt32, title: String, state: PullState, checks: ChecksState, conflicts: Bool, meaning: StateMeaning) {
         self.number = number
         self.title = title
         self.state = state
         self.checks = checks
         self.conflicts = conflicts
+        self.meaning = meaning
     }
 }
 
@@ -895,6 +897,7 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
     public var name: String
     public var command: String
     public var state: RunState
+    public var meaning: StateMeaning
     public var result: String?
     public var since: Double
     public var took: Double?
@@ -903,11 +906,12 @@ nonisolated public struct RunItem: Codable, Hashable, Sendable {
     public var canRunAgain: Bool
     public var canClose: Bool
 
-    public init(id: String, name: String, command: String, state: RunState, result: String?, since: Double, took: Double?, addresses: [String], canQuote: Bool, canRunAgain: Bool, canClose: Bool) {
+    public init(id: String, name: String, command: String, state: RunState, meaning: StateMeaning, result: String?, since: Double, took: Double?, addresses: [String], canQuote: Bool, canRunAgain: Bool, canClose: Bool) {
         self.id = id
         self.name = name
         self.command = command
         self.state = state
+        self.meaning = meaning
         self.result = result
         self.since = since
         self.took = took
@@ -922,11 +926,13 @@ nonisolated public struct ShellItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var stage: ShellStage
+    public var meaning: StateMeaning
 
-    public init(id: String, name: String, stage: ShellStage) {
+    public init(id: String, name: String, stage: ShellStage, meaning: StateMeaning) {
         self.id = id
         self.name = name
         self.stage = stage
+        self.meaning = meaning
     }
 }
 

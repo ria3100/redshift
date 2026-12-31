@@ -668,7 +668,7 @@ private struct OperationStateMark: View {
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .materialInk()
             case .failed:
-                Image(systemName: "terminal.fill").foregroundStyle(ColorRole.danger)
+                Image(systemName: "terminal.fill").foregroundStyle(StatusColor.failed.mark)
             case .removing:
                 ProgressView().controlSize(.mini)
             }

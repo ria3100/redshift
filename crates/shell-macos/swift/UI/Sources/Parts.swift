@@ -74,7 +74,7 @@ extension View {
 
     /// For symbols on the window's glass: `color` if it means something, else the secondary color.
     @ViewBuilder
-    func symbolOnGlass(_ color: Color?) -> some View {
+    func symbolOnGlass(_ color: (some ShapeStyle)?) -> some View {
         if let color { foregroundStyle(color) } else { foregroundStyle(ColorRole.secondaryTextOnGlass).materialInk() }
     }
 

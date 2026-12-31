@@ -119,10 +119,6 @@ extension ShellStage {
         case .ended: "exclamationmark.circle"
         }
     }
-
-    fileprivate var color: Color {
-        self == .stuck ? RunState.stuck.color : ColorRole.secondaryText
-    }
 }
 
 /// Below the chat and what is beside it: a tab for each command that ran in the session, and for each
@@ -379,11 +375,11 @@ private struct TabButton: View {
         case .run(let run) where run.state.isActive && run.state != .stuck:
             ProgressView().controlSize(.mini).accessibilityHidden(true)
         case .run(let run):
-            Image(systemName: run.state.symbol).foregroundStyle(run.state.color).accessibilityHidden(true)
+            Image(systemName: run.state.symbol).stateColor(run.meaning).accessibilityHidden(true)
         case .shell(let shell) where shell.stage == .stops:
             ProgressView().controlSize(.mini).accessibilityHidden(true)
         case .shell(let shell):
-            Image(systemName: shell.stage.symbol).foregroundStyle(shell.stage.color).accessibilityHidden(true)
+            Image(systemName: shell.stage.symbol).stateColor(shell.meaning).accessibilityHidden(true)
         }
     }
 }
@@ -423,7 +419,7 @@ private struct RunHeader: View {
     private var state: some View {
         HStack(spacing: Spacing.small) {
             Image(systemName: run.state.symbol)
-                .foregroundStyle(run.state.color)
+                .stateColor(run.meaning)
                 .frame(width: Sizing.icon)
                 .accessibilityHidden(true)
             if let took = run.took {
