@@ -111,10 +111,7 @@ fn do_one(effect: Effect) {
             }
         }
         Effect::Later(event) => after(0.0, move || tell(*event)),
-        Effect::ShowState(state) => {
-            views::set_silence(state.silence);
-            views::set_connected(state.is_open);
-        }
+        Effect::ShowState(state) => views::show_connection(state),
         Effect::AskAboutHost(question) => {
             let facts = WIRE.with_borrow(|wire| wire.facts(&question));
             let answer = front::ask_about_host(mtm, &question, facts);

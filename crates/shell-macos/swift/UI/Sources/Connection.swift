@@ -5,9 +5,6 @@
 import DesignSystem
 import SwiftUI
 
-/// A host that is started again is mostly there before anybody has to be told.
-private let patience: Duration = .milliseconds(500)
-
 /// How long the host has not answered. The values are those in Rust.
 enum Silence: UInt8 {
     case none, late
@@ -23,20 +20,13 @@ final class Connection {
     private(set) var isOpen = true
     /// It has been gone for a while.
     private(set) var isMissing = false
-    fileprivate(set) var silence = Silence.none
-    @ObservationIgnored private var wait: Task<Void, Never>?
+    private(set) var silence = Silence.none
 
-    fileprivate func set(isOpen on: Bool) {
-        wait?.cancel()
-        isOpen = on
-        guard !on else {
-            isMissing = false
-            return
-        }
-        wait = Task {
-            try? await Task.sleep(for: patience)
-            if !Task.isCancelled { isMissing = true }
-        }
+    /// Sets only what is another, as each change has the screens drawn anew.
+    fileprivate func show(isOpen: Bool, isMissing: Bool, silence: Silence) {
+        if isOpen != self.isOpen { self.isOpen = isOpen }
+        if isMissing != self.isMissing { self.isMissing = isMissing }
+        if silence != self.silence { self.silence = silence }
     }
 }
 
@@ -52,13 +42,8 @@ private struct NeedsHost: ViewModifier {
     }
 }
 
-@_cdecl("redshift_ui_set_connected")
-public func redshiftUISetConnected(_ on: Bool) {
-    Connection.shared.set(isOpen: on)
-}
-
-@_cdecl("redshift_ui_set_silence")
-public func redshiftUISetSilence(_ silence: UInt8) {
-    guard let silence = Silence(rawValue: silence), silence != Connection.shared.silence else { return }
-    Connection.shared.silence = silence
+@_cdecl("redshift_ui_show_connection")
+public func redshiftUIShowConnection(_ isOpen: Bool, _ isMissing: Bool, _ silence: UInt8) {
+    guard let silence = Silence(rawValue: silence) else { return }
+    Connection.shared.show(isOpen: isOpen, isMissing: isMissing, silence: silence)
 }

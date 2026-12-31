@@ -201,8 +201,7 @@ mod ffi {
             len: usize,
         ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
-        pub(super) fn redshift_ui_set_connected(on: bool);
-        pub(super) fn redshift_ui_set_silence(silence: u8);
+        pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
         pub(super) fn redshift_ui_set_notifications_blocked(on: bool);
         pub(super) fn redshift_ui_show_draft(
             host: *mut c_void,
@@ -243,17 +242,12 @@ pub(crate) fn update(view: &NSView, json: &str) -> bool {
     unsafe { ffi::redshift_ui_update(pointer(view), json.as_ptr(), json.len()) }
 }
 
-/// Whether the screens can be used. As [`update`], this and the next two are only for what
-/// [`defer_to_swift`] runs.
-pub(crate) fn set_connected(on: bool) {
-    // SAFETY: Takes a value and is called on the main thread, where the queue runs.
-    unsafe { ffi::redshift_ui_set_connected(on) };
-}
-
-/// How long the host has not answered, for the screens to tell.
-pub(crate) fn set_silence(silence: redshift_screen::connection::Silence) {
-    // SAFETY: Takes a value and is called on the main thread.
-    unsafe { ffi::redshift_ui_set_silence(silence as u8) };
+/// What the screens show of the connection with the host. As [`update`], this and the next are only
+/// for what [`defer_to_swift`] runs.
+pub(crate) fn show_connection(state: redshift_screen::connection::State) {
+    let silence = state.silence as u8;
+    // SAFETY: Takes values and is called on the main thread, where the queue runs.
+    unsafe { ffi::redshift_ui_show_connection(state.is_open, state.is_missing, silence) };
 }
 
 /// Whether macOS lets no notifications of the app through, for the settings to tell.

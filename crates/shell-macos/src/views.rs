@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use redshift_protocol::contract::{Action, GuardState, SidePanel, Writing};
 use redshift_protocol::message::{Part, Shown};
-use redshift_screen::connection::Silence;
+use redshift_screen::connection::State;
 
 use crate::swift_ui::{Finding, SwiftView};
 
@@ -52,13 +52,8 @@ pub(crate) fn show(shown: Shown) -> bool {
     }
 }
 
-/// Whether what shows can still change, and the user can do something.
-pub(crate) fn set_connected(on: bool) {
-    crate::swift_ui::set_connected(on);
-}
-
-pub(crate) fn set_silence(silence: Silence) {
-    crate::swift_ui::set_silence(silence);
+pub(crate) fn show_connection(state: State) {
+    crate::swift_ui::show_connection(state);
 }
 
 /// Whether macOS lets no notifications of the app through.
