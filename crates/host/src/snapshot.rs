@@ -967,7 +967,7 @@ fn pull_item(pull: &publish::Pull) -> PullItem {
     };
     PullItem {
         number: pull.number,
-        title: pull.title.clone(),
+        title: visible(&pull.title).into_owned(),
         meaning: pull_meaning(&state, &checks, pull.conflicts),
         state,
         checks,
@@ -1881,6 +1881,13 @@ mod tests {
                 assert_eq!(errand_meaning(state, needs_user), expected, "{state:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_title_from_github_hides_nothing() {
+        let mut pull = publish::tests::pull("[]");
+        pull.title = "Add \u{202E}zip".to_owned();
+        assert_eq!(pull_item(&pull).title, "Add ⟨U+202E⟩zip");
     }
 
     #[test]
