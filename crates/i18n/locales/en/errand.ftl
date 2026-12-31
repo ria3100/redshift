@@ -25,7 +25,6 @@ errand-close = Close
 errand-choose = Choose Request
 errand-choice = { $bot }, { $time }
 errand-state-running = Working for { $time }
-errand-state-waits = Waiting for you
 errand-state-done = Done in { $time }
 errand-state-stopped = Stopped
 errand-state-failed = Failed

@@ -24,7 +24,7 @@ public enum ColorRole {
     public static let page = Color(nsColor: .textBackgroundColor)
     /// The knob of a switch: white in both themes, as the system's.
     public static let knob = Color(nsColor: .white)
-    /// Only a switch that is on and notification dots.
+    /// Only a switch that is on, a choice that was taken, and where a drop would land.
     public static let accent = Color(nsColor: .controlAccentColor)
     /// The keyboard focus ring.
     public static let focusRing = Color(nsColor: .keyboardFocusIndicatorColor)

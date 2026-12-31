@@ -1586,6 +1586,19 @@ pub(crate) fn run_meaning(result: &RunResult) -> StateMeaning {
     }
 }
 
+pub(crate) fn errand_meaning(state: errand::State, needs_user: bool) -> StateMeaning {
+    match state {
+        errand::State::Running if needs_user => StateMeaning::Waits,
+        errand::State::Running => StateMeaning::Working,
+        errand::State::Done => StateMeaning::Done,
+        errand::State::Failed => StateMeaning::Failed,
+        errand::State::Stopped
+        | errand::State::CutOff
+        | errand::State::Limited
+        | errand::State::TimedOut => StateMeaning::Other,
+    }
+}
+
 pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> Option<BotItem> {
     if let Some(own) = &session.project_bot {
         let look = Look {
@@ -1696,6 +1709,25 @@ mod tests {
             RunResult::SkippedInUse,
         ] {
             assert_eq!(run_meaning(&result), StateMeaning::Other, "{result:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_errand_that_goes_on_waits_for_the_user() {
+        let running = errand::State::Running;
+        assert_eq!(errand_meaning(running, true), StateMeaning::Waits);
+        assert_eq!(errand_meaning(running, false), StateMeaning::Working);
+        for (state, expected) in [
+            (errand::State::Done, StateMeaning::Done),
+            (errand::State::Failed, StateMeaning::Failed),
+            (errand::State::Stopped, StateMeaning::Other),
+            (errand::State::CutOff, StateMeaning::Other),
+            (errand::State::Limited, StateMeaning::Other),
+            (errand::State::TimedOut, StateMeaning::Other),
+        ] {
+            for needs_user in [false, true] {
+                assert_eq!(errand_meaning(state, needs_user), expected, "{state:?}");
+            }
         }
     }
 

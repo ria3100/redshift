@@ -21,7 +21,6 @@ errand-close = 閉じる
 errand-choose = 依頼を選択
 errand-choice = { $bot }、{ $time }
 errand-state-running = 作業中 { $time }
-errand-state-waits = 確認待ち
 errand-state-done = 完了 · { $time }
 errand-state-stopped = 停止
 errand-state-failed = 失敗

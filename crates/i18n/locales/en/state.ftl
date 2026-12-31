@@ -21,3 +21,4 @@ state-reset = Until reset
 state-resume = Resume?
 state-limited = Usage limit
 state-skipped = Skipped
+state-timed-out = Out of time

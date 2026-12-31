@@ -1142,8 +1142,8 @@ contract! {
         session: Option<String>,
         errands: Vec<ErrandItem>,
         shown: Option<String>,
-        /// It waits for the user, who answers in the chat.
-        needs_user: bool,
+        /// What its state means. If it waits for the user, the answer is given in the chat.
+        meaning: Option<StateMeaning>,
         /// In the agent's words.
         request: String,
         /// `None` until it is known.

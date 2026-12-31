@@ -1191,7 +1191,10 @@ impl State {
                 last.map(snapshot::errand).collect()
             }),
             shown: shown.map(|errand| errand.id.clone()),
-            needs_user: talk.is_some_and(|talk| talk.exchange.needs_user()),
+            meaning: shown.map(|errand| {
+                let needs_user = talk.is_some_and(|talk| talk.exchange.needs_user());
+                snapshot::errand_meaning(errand.state, needs_user)
+            }),
             request: talk.map_or_else(String::new, |talk| snapshot::shown(&talk.request)),
             given: talk.and_then(|talk| {
                 let given = talk.given.as_ref()?;

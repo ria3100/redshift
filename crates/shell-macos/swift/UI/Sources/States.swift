@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// How the state of a session and of a schedule's run shows: a small dot and a short word, both in
-// the color of what the state means.
+// How the state of a session, of a schedule's run and of an errand shows: a small dot and a short
+// word, both in the color of what the state means.
 
 import DesignSystem
 import SwiftUI
@@ -62,6 +62,21 @@ extension ScheduleRun {
         case .skipped: StateText(L10n.stateSkipped, full: L10n.schedulesResultSkipped(count: Int(times)))
         case .skippedWaiting: StateText(L10n.stateSkipped, full: L10n.schedulesSkippedWaiting(count: Int(times)))
         case .skippedInUse: StateText(L10n.stateSkipped, full: L10n.schedulesSkippedInUse(count: Int(times)))
+        }
+    }
+}
+
+extension ErrandItem {
+    /// In the panel, where one that waits for the user says so.
+    func stateText(_ meaning: StateMeaning) -> StateText {
+        switch state {
+        case .running: StateText(meaning == .waits ? L10n.stateWaiting : L10n.stateWorking)
+        case .done: StateText(L10n.stateDone)
+        case .stopped: StateText(L10n.stateStopped)
+        case .failed: StateText(L10n.stateFailed)
+        case .limited: StateText(L10n.stateLimited)
+        case .timedOut: StateText(L10n.stateTimedOut)
+        case .cutOff: StateText(L10n.stateCutOff, full: L10n.errandStateCutOff)
         }
     }
 }

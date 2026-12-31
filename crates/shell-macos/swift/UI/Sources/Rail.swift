@@ -69,7 +69,7 @@ struct Rail: View {
         .overlay(alignment: .topTrailing) {
             if item.notice != nil {
                 Circle()
-                    .fill(ColorRole.accent)
+                    .fill(StatusColor.waiting.mark)
                     .frame(width: markSize, height: markSize)
                     .padding(markInset)
                     .allowsHitTesting(false)

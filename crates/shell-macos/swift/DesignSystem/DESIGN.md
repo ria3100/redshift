@@ -98,7 +98,7 @@ Each role is a system semantic color, so it follows the theme, the accent color 
 | `window` | window background | the window's frame; the layer under reading glass |
 | `page` | text background | content surfaces; the title of a primary button |
 | `knob` | white | the knob of a switch, in both themes as the system's |
-| `accent` | control accent | notification dots |
+| `accent` | control accent | a choice that was taken, where a drop would land |
 | `focusRing` | keyboard focus indicator | the focus ring |
 | `danger` / `warning` / `success` | system red / orange / green | errors and deleting / needs a look / done |
 

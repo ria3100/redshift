@@ -23,7 +23,7 @@ extension ErrandItem {
     }
 
     func line(at now: Date) -> String {
-        if isWorker { return L10n.delegationRow(worker: name, state: status(at: now, needsUser: false)) }
+        if isWorker { return L10n.delegationRow(worker: name, state: status(at: now)) }
         return switch state {
         case .running: L10n.errandRunning(bot: name, time: time(at: now))
         case .done: L10n.errandDone(bot: name, time: time(at: now))
@@ -35,9 +35,9 @@ extension ErrandItem {
         }
     }
 
-    fileprivate func status(at now: Date, needsUser: Bool) -> String {
+    fileprivate func status(at now: Date) -> String {
         switch state {
-        case .running: needsUser ? L10n.errandStateWaits : L10n.errandStateRunning(time: time(at: now))
+        case .running: L10n.errandStateRunning(time: time(at: now))
         case .done: L10n.errandStateDone(time: time(at: now))
         case .stopped: L10n.errandStateStopped
         case .failed: L10n.errandStateFailed
@@ -141,7 +141,7 @@ struct ErrandsScreen: View {
             topBar.needsHost()
             VStack(spacing: 0) {
                 if let errand = model.shown, let session = model.snapshot.session {
-                    status(of: errand)
+                    if let meaning = model.snapshot.meaning { status(of: errand, meaning: meaning) }
                     Divider()
                     talk(on: errand, in: session)
                 }
@@ -187,7 +187,7 @@ struct ErrandsScreen: View {
             ForEach(model.snapshot.errands.reversed(), id: \.id) { errand in
                 Toggle(isOn: Binding(get: { errand.id == shown.id }, set: { _ in show(errand) })) {
                     Label(L10n.errandChoice(bot: errand.name, time: shortTime(errand.began)), systemImage: errand.symbol)
-                    Text(errand.status(at: .now, needsUser: false))
+                    Text(errand.status(at: .now))
                 }
             }
         } label: {
@@ -205,22 +205,19 @@ struct ErrandsScreen: View {
         if let session = model.snapshot.session { rust.send(.showErrand(session: session, errand: errand.id)) }
     }
 
-    private func status(of errand: ErrandItem) -> some View {
-        let needsUser = model.snapshot.needsUser
+    private func status(of errand: ErrandItem, meaning: StateMeaning) -> some View {
+        let text = errand.stateText(meaning)
         return HStack(spacing: Spacing.standard) {
-            Group {
-                switch errand.state {
-                case .running where !needsUser: ProgressView().controlSize(.mini)
-                case .running: Image(systemName: "exclamationmark.shield").foregroundStyle(ColorRole.warning)
-                case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(ColorRole.success)
-                case .stopped, .cutOff: Image(systemName: "stop.circle").foregroundStyle(ColorRole.secondaryText)
-                case .failed: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(ColorRole.danger)
-                case .limited, .timedOut: Image(systemName: "clock.badge.exclamationmark").foregroundStyle(ColorRole.warning)
+            StateDot(meaning: meaning, text: text).frame(width: Sizing.icon)
+            HStack(spacing: Spacing.small) {
+                StateWord(meaning: meaning, text: text)
+                if meaning == .working || meaning == .done {
+                    Text(verbatim: "·").accessibilityHidden(true)
+                    ErrandText(errand: errand) { errand.time(at: $0) }
                 }
             }
-            .frame(width: Sizing.icon)
-            .accessibilityHidden(true)
-            ErrandText(errand: errand) { errand.status(at: $0, needsUser: needsUser) }
+            .foregroundStyle(ColorRole.secondaryText)
+            .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
         }
         .textRole(.body)

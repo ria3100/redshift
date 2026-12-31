@@ -48,7 +48,7 @@
 - **The rail** (`Rail.swift`) is a column of symbols at the left, under the top bar, on the glass without a background or a
   line. Sessions and Schedules choose what is beside it, the chosen one with the selected fill and the filled symbol;
   Settings, at the bottom, opens the settings window and is never chosen. An item is one entry in `places` or `others`.
-- An accent dot says that there is something to look at: on Schedules while something keeps one from running, on Sessions
+- A dot in the blue of what waits for the user (`StatusColor.waiting`) says that there is something to look at: on Schedules while something keeps one from running, on Sessions
   while a session needs attention and the schedules are shown. The label and the tooltip say it too.
 - Selecting or beginning a session, also by ⌘J or ⌘N, goes back to Sessions, and so does every launch. Both are in the
   View menu; choosing one there shows a hidden sidebar.
@@ -159,7 +159,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   kinds in a popover (`Tokens.swift`). What was read from the cache is there below the total, marked as not part of it. In
   the list the number is a stop before the changes; Esc closes the popover first. VoiceOver says the exact number.
 - The row opens **the errand's panel** (`ErrandsScreen`), whose bar has the bot's name, a menu of all errands if there are more,
-  and a close button. Under it come the state, the request, the changes it was given in one row that opens, and the bot's
+  and a close button. Under it come the state (a dot and a word as in the sidebar, with the time it takes or took), the request, the changes it was given in one row that opens, and the bot's
   work with the same rows as the chat. That of a Worker has its title, a stop button while it works, and all that it was
   told, one after the other; the menu has each Worker once. The panel is only for reading: approvals show in the chat. It closes with a session that has none.
 - What a bot **remembered** is a row of its own, never folded into the others: "Remembered", the note in full, the topic

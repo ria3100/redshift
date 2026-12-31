@@ -1344,7 +1344,7 @@ nonisolated public struct ErrandsSnapshot: Codable, Hashable, Sendable {
     public var session: String?
     public var errands: [ErrandItem]
     public var shown: String?
-    public var needsUser: Bool
+    public var meaning: StateMeaning?
     public var request: String
     public var given: GivenItem?
     public var keep: UInt32
@@ -1352,11 +1352,11 @@ nonisolated public struct ErrandsSnapshot: Codable, Hashable, Sendable {
     public var rows: [ChatRow]
     public var keepEnd: UInt32
 
-    public init(session: String?, errands: [ErrandItem], shown: String?, needsUser: Bool, request: String, given: GivenItem?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32) {
+    public init(session: String?, errands: [ErrandItem], shown: String?, meaning: StateMeaning?, request: String, given: GivenItem?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32) {
         self.session = session
         self.errands = errands
         self.shown = shown
-        self.needsUser = needsUser
+        self.meaning = meaning
         self.request = request
         self.given = given
         self.keep = keep
