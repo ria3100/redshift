@@ -7,11 +7,11 @@
 
 redshift_shape::contract! {
     structs {
-    /// `id` is the name of its folder, `symbol` an SF Symbol.
+    /// `id` is the name of its folder.
     struct BotItem {
         id: String,
         name: String,
-        symbol: String,
+        symbol: BotSymbol,
     }
 
     /// A bot that the user can point at in a message.
@@ -146,6 +146,8 @@ redshift_shape::contract! {
 
     struct SidebarSnapshot {
         bots: Vec<BotEntry>,
+        /// Where a project keeps its own, in its folder.
+        bots_folder: String,
         /// The project new sessions go to.
         project: Option<String>,
         bot_sheet: Option<BotSheet>,
@@ -1070,6 +1072,21 @@ redshift_shape::contract! {
         Missing,
     }
 
+    enum BotSymbol {
+        Sparkles,
+        Glasses,
+        Beacon,
+        Hammer,
+        Ladybug,
+        Checklist,
+        Document,
+        Shield,
+        Wand,
+        Magnifier,
+        Box,
+        Brush,
+    }
+
     enum BotSheetPurpose {
         /// The user has to agree to the files before they are used.
         Agree,
@@ -1457,7 +1474,7 @@ redshift_shape::contract! {
         /// A bot is one of the user's own without `project`.
         EditBot { project: Option<String>, bot: String },
         /// Makes a bot without `bot`. With it, `mark` is that of the content that was changed.
-        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: String },
+        SaveBot { draft: String, project: Option<String>, bot: Option<String>, mark: Option<String>, name: String, body: String, symbol: BotSymbol },
         DeleteBot { project: Option<String>, bot: String },
         RevealBot { project: Option<String>, bot: String },
         ShowMemory { project: Option<String>, bot: String },
@@ -1751,6 +1768,25 @@ impl From<AgentMode> for redshift_core::workspace::Mode {
             AgentMode::AcceptEdits => Self::AcceptEdits,
             AgentMode::Auto => Self::Auto,
             AgentMode::Full => Self::Full,
+        }
+    }
+}
+
+impl From<BotSymbol> for redshift_core::workspace::Symbol {
+    fn from(symbol: BotSymbol) -> Self {
+        match symbol {
+            BotSymbol::Sparkles => Self::Sparkles,
+            BotSymbol::Glasses => Self::Glasses,
+            BotSymbol::Beacon => Self::Beacon,
+            BotSymbol::Hammer => Self::Hammer,
+            BotSymbol::Ladybug => Self::Ladybug,
+            BotSymbol::Checklist => Self::Checklist,
+            BotSymbol::Document => Self::Document,
+            BotSymbol::Shield => Self::Shield,
+            BotSymbol::Wand => Self::Wand,
+            BotSymbol::Magnifier => Self::Magnifier,
+            BotSymbol::Box => Self::Box,
+            BotSymbol::Brush => Self::Brush,
         }
     }
 }

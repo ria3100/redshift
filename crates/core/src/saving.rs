@@ -119,7 +119,7 @@ impl Change {
 }
 
 /// Writes a new file and renames it, so a crash keeps the old contents.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         make_folders(folder)?;
     }

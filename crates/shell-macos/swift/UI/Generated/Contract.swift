@@ -9,9 +9,9 @@ import Foundation
 nonisolated public struct BotItem: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
-    public var symbol: String
+    public var symbol: BotSymbol
 
-    public init(id: String, name: String, symbol: String) {
+    public init(id: String, name: String, symbol: BotSymbol) {
         self.id = id
         self.name = name
         self.symbol = symbol
@@ -208,6 +208,7 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
 
 nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var bots: [BotEntry]
+    public var botsFolder: String
     public var project: String?
     public var botSheet: BotSheet?
     public var botSaved: BotSaved?
@@ -219,8 +220,9 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var attention: [String]
     public var selected: String?
 
-    public init(bots: [BotEntry], project: String?, botSheet: BotSheet?, botSaved: BotSaved?, place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, projects: [ProjectItem], attention: [String], selected: String?) {
+    public init(bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, projects: [ProjectItem], attention: [String], selected: String?) {
         self.bots = bots
+        self.botsFolder = botsFolder
         self.project = project
         self.botSheet = botSheet
         self.botSaved = botSaved
@@ -1603,6 +1605,87 @@ nonisolated public enum SharingState: Codable, Hashable, Sendable {
             try container.encode("kept", forKey: .type)
         case .missing:
             try container.encode("missing", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum BotSymbol: Codable, Hashable, Sendable {
+    case sparkles
+    case glasses
+    case beacon
+    case hammer
+    case ladybug
+    case checklist
+    case document
+    case shield
+    case wand
+    case magnifier
+    case box
+    case brush
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "sparkles":
+            self = .sparkles
+        case "glasses":
+            self = .glasses
+        case "beacon":
+            self = .beacon
+        case "hammer":
+            self = .hammer
+        case "ladybug":
+            self = .ladybug
+        case "checklist":
+            self = .checklist
+        case "document":
+            self = .document
+        case "shield":
+            self = .shield
+        case "wand":
+            self = .wand
+        case "magnifier":
+            self = .magnifier
+        case "box":
+            self = .box
+        case "brush":
+            self = .brush
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .sparkles:
+            try container.encode("sparkles", forKey: .type)
+        case .glasses:
+            try container.encode("glasses", forKey: .type)
+        case .beacon:
+            try container.encode("beacon", forKey: .type)
+        case .hammer:
+            try container.encode("hammer", forKey: .type)
+        case .ladybug:
+            try container.encode("ladybug", forKey: .type)
+        case .checklist:
+            try container.encode("checklist", forKey: .type)
+        case .document:
+            try container.encode("document", forKey: .type)
+        case .shield:
+            try container.encode("shield", forKey: .type)
+        case .wand:
+            try container.encode("wand", forKey: .type)
+        case .magnifier:
+            try container.encode("magnifier", forKey: .type)
+        case .box:
+            try container.encode("box", forKey: .type)
+        case .brush:
+            try container.encode("brush", forKey: .type)
         }
     }
 }
@@ -4058,7 +4141,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case agreeToBot(sheet: String)
     case closeBotSheet(sheet: String)
     case editBot(project: String?, bot: String)
-    case saveBot(draft: String, project: String?, bot: String?, mark: String?, name: String, body: String, symbol: String)
+    case saveBot(draft: String, project: String?, bot: String?, mark: String?, name: String, body: String, symbol: BotSymbol)
     case deleteBot(project: String?, bot: String)
     case revealBot(project: String?, bot: String)
     case showMemory(project: String?, bot: String)
@@ -4229,7 +4312,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case "editBot":
             self = .editBot(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "saveBot":
-            self = .saveBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), body: try container.decode(String.self, forKey: .body), symbol: try container.decode(String.self, forKey: .symbol))
+            self = .saveBot(draft: try container.decode(String.self, forKey: .draft), project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decodeIfPresent(String.self, forKey: .bot), mark: try container.decodeIfPresent(String.self, forKey: .mark), name: try container.decode(String.self, forKey: .name), body: try container.decode(String.self, forKey: .body), symbol: try container.decode(BotSymbol.self, forKey: .symbol))
         case "deleteBot":
             self = .deleteBot(project: try container.decodeIfPresent(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "revealBot":

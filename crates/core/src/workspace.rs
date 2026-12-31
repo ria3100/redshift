@@ -59,18 +59,30 @@ pub struct KnownBot {
     pub look: Option<Look>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Look {
-    /// An SF Symbol.
-    pub symbol: String,
+    pub symbol: Symbol,
 }
 
-impl Default for Look {
-    fn default() -> Self {
-        Self {
-            symbol: "sparkles".to_owned(),
-        }
-    }
+/// What stands for a bot. Each screen draws it in its own way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Symbol {
+    Glasses,
+    Beacon,
+    Hammer,
+    Ladybug,
+    Checklist,
+    Document,
+    Shield,
+    Wand,
+    Magnifier,
+    Box,
+    Brush,
+    /// Also one that this version does not know.
+    #[default]
+    #[serde(other)]
+    Sparkles,
 }
 
 /// Where a session works.
@@ -150,8 +162,7 @@ pub struct Bot {
     pub id: String,
     pub name: String,
     pub instructions: String,
-    /// An SF Symbol.
-    pub symbol: String,
+    pub symbol: Symbol,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<Skill>,
 }
@@ -1159,9 +1170,18 @@ mod tests {
             id: id.into(),
             name: "Reviewer".into(),
             instructions: instructions.into(),
-            symbol: "hammer".into(),
+            symbol: Symbol::Hammer,
             skills: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_symbol_that_is_not_known_is_the_first_one() {
+        let look = |json: &str| serde_json::from_str::<Look>(json).unwrap();
+        assert_eq!(look(r#"{"symbol":"glasses"}"#).symbol, Symbol::Glasses);
+        assert_eq!(look(r#"{"symbol":"other"}"#), Look::default());
+        let saved = serde_json::to_string(&Look::default()).unwrap();
+        assert_eq!(saved, r#"{"symbol":"sparkles"}"#);
     }
 
     #[test]

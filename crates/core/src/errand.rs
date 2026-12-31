@@ -872,8 +872,8 @@ mod tests {
 
     #[test]
     fn errands_from_before_there_were_workers_are_read() {
-        let own = r#"{"type":"errand","id":"e","helper":{"bot":{"type":"own","folder":"review"},"name":"Review","look":{"symbol":"eye"}},"state":"done","began":5,"seconds":7,"remembered":1,"isOwed":true}"#;
-        let project = r#"{"type":"errand","id":"e","helper":{"bot":{"type":"project","folder":"lint"},"name":"Review","look":{"symbol":"eye"}},"state":"timedOut","began":5,"seconds":7,"remembered":1,"isOwed":false}"#;
+        let own = r#"{"type":"errand","id":"e","helper":{"bot":{"type":"own","folder":"review"},"name":"Review","look":{"symbol":"glasses"}},"state":"done","began":5,"seconds":7,"remembered":1,"isOwed":true}"#;
+        let project = r#"{"type":"errand","id":"e","helper":{"bot":{"type":"project","folder":"lint"},"name":"Review","look":{"symbol":"glasses"}},"state":"timedOut","began":5,"seconds":7,"remembered":1,"isOwed":false}"#;
         for (json, folder, state) in [
             (own, BotRef::Own("review".into()), State::Done),
             (project, BotRef::Project("lint".into()), State::TimedOut),
@@ -899,9 +899,9 @@ mod tests {
 
     #[test]
     fn a_look_with_a_color_is_read() {
-        let helper = r#"{"bot":{"type":"own","folder":"review"},"name":"Review","look":{"symbol":"eye","tint":"blue"}}"#;
+        let helper = r#"{"bot":{"type":"own","folder":"review"},"name":"Review","look":{"symbol":"glasses","tint":"blue"}}"#;
         let helper: Helper = serde_json::from_str(helper).unwrap();
-        assert_eq!(helper.look.symbol, "eye");
+        assert_eq!(helper.look.symbol, crate::workspace::Symbol::Glasses);
         let saved = serde_json::to_string(&helper).unwrap();
         assert!(!saved.contains("tint"), "{saved}");
     }

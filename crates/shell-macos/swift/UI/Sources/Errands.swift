@@ -12,7 +12,7 @@ import SwiftUI
 let workerSymbol = "person.crop.circle"
 
 extension ErrandItem {
-    fileprivate var symbol: String { bot?.symbol ?? workerSymbol }
+    fileprivate var symbol: String { bot?.symbol.name ?? workerSymbol }
 
     /// A bot is stopped with the agent that waits for it.
     var canStop: Bool { isWorker && state == .running }

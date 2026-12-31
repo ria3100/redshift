@@ -71,7 +71,7 @@ use redshift_core::text::visible;
 use redshift_core::timeline::{AppEnd, Attachment, Item, Notice};
 use redshift_core::watch::Turn;
 use redshift_core::workspace::{
-    Activity, AtWork, Comment, Look, Mode, Outcome, Place, Project, Reuse, Session, Worker,
+    Activity, AtWork, Comment, Look, Mode, Outcome, Place, Project, Reuse, Session, Symbol, Worker,
     Workspace, Worktree, message_with, title_of,
 };
 use redshift_git::{Destination, Known};
@@ -495,33 +495,30 @@ fn watch_pull() {
 
 /// The bots of a new installation.
 fn first_bots() -> Vec<(Soul, Look)> {
-    let bot = |name: String, symbol: &str, instructions: &str| {
+    let bot = |name: String, symbol: Symbol, instructions: &str| {
         let soul = Soul {
             name: Some(name),
             body: instructions.to_owned(),
         };
-        let look = Look {
-            symbol: symbol.to_owned(),
-        };
-        (soul, look)
+        (soul, Look { symbol })
     };
     vec![
         bot(
             tr!("bots-reviewer"),
-            "eyeglasses",
+            Symbol::Glasses,
             "You review code changes. Look for bugs, missing tests and unclear code in the \
              uncommitted changes or the branch you are asked about. Report problems in order of \
              severity with file and line. Do not change files unless asked.",
         ),
         bot(
             tr!("bots-on-call"),
-            "light.beacon.max",
+            Symbol::Beacon,
             "You investigate failures. Reproduce the problem, find its cause from logs, tests and \
              recent commits, and explain it before proposing the smallest fix.",
         ),
         bot(
             tr!("bots-cleanup"),
-            "sparkles",
+            Symbol::Sparkles,
             "You tidy code without changing what it does: dead code, duplication, unclear names, \
              outdated comments. Work in small steps and run the tests after each.",
         ),

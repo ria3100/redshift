@@ -56,7 +56,9 @@ pub(super) fn mention(BotMention { at, bot }: BotMention) -> Mention {
 
 fn helper(PointedBot { bot, of_project }: PointedBot) -> Helper {
     Helper {
-        look: Look { symbol: bot.symbol },
+        look: Look {
+            symbol: bot.symbol.into(),
+        },
         name: bot.name,
         bot: if of_project {
             BotRef::Project(bot.id)

@@ -8,11 +8,6 @@ import SwiftUI
 private let editorWidth: CGFloat = 420
 private let agreeTextHeight: CGFloat = 260
 private let fileListHeight: CGFloat = 112
-private let projectFolder = ".agents/bots"
-private let symbols = [
-    "sparkles", "eyeglasses", "light.beacon.max", "hammer", "ladybug", "checklist",
-    "doc.text", "shield", "wand.and.stars", "magnifyingglass", "shippingbox", "paintbrush",
-]
 
 extension BotSheet: Identifiable {}
 
@@ -25,7 +20,7 @@ struct BotDraft: Identifiable {
     var project: String?
     var name = ""
     var instructions = ""
-    var symbol = symbols[0]
+    var symbol = BotSymbol.sparkles
 
     init() {}
 
@@ -59,8 +54,8 @@ struct BotEditor: View {
             }
             part(L10n.botsEditorSymbol) {
                 HStack(spacing: Spacing.small) {
-                    ForEach(symbols, id: \.self) { symbol in
-                        IconButton(symbol, symbol: symbol, isOn: draft.symbol == symbol, size: .toolbar) { draft.symbol = symbol }
+                    ForEach(BotSymbol.all, id: \.self) { symbol in
+                        IconButton(symbol.name, symbol: symbol.name, isOn: draft.symbol == symbol, size: .toolbar) { draft.symbol = symbol }
                     }
                 }
             }
@@ -101,7 +96,7 @@ struct BotEditor: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             if draft.project != nil {
-                Text(L10n.botsScopeNote(folder: projectFolder, project: project.name))
+                Text(L10n.botsScopeNote(folder: model.snapshot.botsFolder, project: project.name))
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -146,7 +141,7 @@ struct BotAgreement: View {
             : isAgain ? L10n.botsAgreeAgainMessage : L10n.botsAgreeMessage(project: project)
         VStack(alignment: .leading, spacing: Spacing.large) {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
-                Image(systemName: sheet.bot.symbol)
+                Image(systemName: sheet.bot.symbol.name)
                     .foregroundStyle(ColorRole.secondaryText)
                     .accessibilityHidden(true)
                 Text(isAgain ? L10n.botsAgreeAgainTitle(name: sheet.bot.name) : L10n.botsAgreeTitle(name: sheet.bot.name))

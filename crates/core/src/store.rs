@@ -30,10 +30,14 @@ use crate::workspace::Workspace;
 
 /// Raised when older data can no longer be read as it is.
 const VERSION: u32 = 1;
+/// The same for the workspace.
+pub(crate) const WORKSPACE_VERSION: u32 = 2;
 /// The same for conversations.
-const CONVERSATION_VERSION: u32 = 2;
+pub(crate) const CONVERSATION_VERSION: u32 = 3;
+/// The same for what is being written.
+pub(crate) const DRAFT_VERSION: u32 = 2;
 
-const WORKSPACE_FILE: &str = "workspace.json";
+pub(crate) const WORKSPACE_FILE: &str = "workspace.json";
 const AGENTS_FILE: &str = "agents.json";
 const OPERATIONS_FILE: &str = "operations.json";
 const SETTINGS_FILE: &str = "settings.json";
@@ -41,13 +45,13 @@ const OFFERS_FILE: &str = "offers.json";
 const SCHEDULES_FILE: &str = "schedules.json";
 const REST_FILE: &str = "host.rest";
 const KEEPER_FILE: &str = "host.keeper";
-const SESSIONS_DIR: &str = "sessions";
+pub(crate) const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
-const ERRANDS: &str = "errands";
+pub(crate) const ERRANDS: &str = "errands";
 
 /// The extension of the file with what is being written in a session.
-const DRAFT: &str = "draft";
+pub(crate) const DRAFT: &str = "draft";
 
 /// Bytes of a session's tool results after which no more are kept.
 const MAX_DETAILS: u64 = 64_000_000;
@@ -81,9 +85,9 @@ struct DetailLine<T> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Versioned<T> {
-    version: u32,
-    data: T,
+pub(crate) struct Versioned<T> {
+    pub(crate) version: u32,
+    pub(crate) data: T,
 }
 
 /// A file that can be waited for.
@@ -245,11 +249,13 @@ impl Store {
     /// `None` when nothing was saved. A file that cannot be read is renamed, so that saving does
     /// not overwrite it.
     pub fn load_workspace(&self) -> io::Result<Option<Workspace>> {
-        self.read(&self.root.join(WORKSPACE_FILE))
+        let path = self.root.join(WORKSPACE_FILE);
+        or_aside(&path, self.read_as(WORKSPACE_VERSION, &path)?)
     }
 
     pub fn save_workspace(&self, workspace: &Workspace) -> io::Result<()> {
-        self.write(self.root.join(WORKSPACE_FILE), workspace)
+        let path = self.root.join(WORKSPACE_FILE);
+        self.write_as(WORKSPACE_VERSION, path, workspace)
     }
 
     /// The agent processes that ran when this was last saved.
@@ -340,12 +346,7 @@ impl Store {
     pub fn load_rewind(&self, session: &str) -> io::Result<Option<Rewind>> {
         let path = self.session_file(session, "rewind")?;
         self.conversation(&path)?
-            .map(|data| {
-                let mut rewind = data?;
-                let saved = serde_json::from_value(rewind["items"].take()).map_err(text)?;
-                rewind["items"] = serde_json::to_value(items(saved)).map_err(text)?;
-                serde_json::from_value(rewind).map_err(text)
-            })
+            .map(|data| rewind_of(data?))
             .transpose()
             .map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))
     }
@@ -370,7 +371,8 @@ impl Store {
 
     /// What is being written in the session.
     pub fn load_drafts(&self, session: &str) -> io::Result<Option<Drafts>> {
-        self.read(&self.session_file(session, DRAFT)?)
+        let path = self.session_file(session, DRAFT)?;
+        or_aside(&path, self.read_as(DRAFT_VERSION, &path)?)
     }
 
     /// What was sent goes from it only once it is in the conversation or the queue.
@@ -379,7 +381,7 @@ impl Store {
         let change = if drafts.is_empty() {
             removal(path)
         } else {
-            writing(VERSION, path, drafts)?
+            writing(DRAFT_VERSION, path, drafts)?
         };
         self.make_after(&[Saved::Items(session), Saved::Workspace], change)
     }
@@ -447,16 +449,7 @@ impl Store {
 
     pub fn load_errand(&self, session: &str, id: &str) -> io::Result<Option<Record>> {
         let path = self.file_of(Whose::Errand { session, id }, "json")?;
-        let read = self.conversation(&path)?.map(|data| {
-            let saved: SavedErrand<String, Given, Vec<Value>, Talk> =
-                serde_json::from_value(data?).map_err(text)?;
-            Ok(Record {
-                request: saved.request,
-                given: saved.given,
-                items: items(saved.items),
-                talk: saved.talk,
-            })
-        });
+        let read = self.conversation(&path)?.map(|data| record_of(data?));
         or_aside(&path, read)
     }
 
@@ -578,6 +571,23 @@ fn writing<T: Serialize>(version: u32, path: PathBuf, data: &T) -> io::Result<Ch
     Ok(Change::Write { path, bytes })
 }
 
+pub(crate) fn rewind_of(mut saved: Value) -> Result<Rewind, String> {
+    let read = serde_json::from_value(saved["items"].take()).map_err(text)?;
+    saved["items"] = serde_json::to_value(items(read)).map_err(text)?;
+    serde_json::from_value(saved).map_err(text)
+}
+
+pub(crate) fn record_of(saved: Value) -> Result<Record, String> {
+    let saved: SavedErrand<String, Given, Vec<Value>, Talk> =
+        serde_json::from_value(saved).map_err(text)?;
+    Ok(Record {
+        request: saved.request,
+        given: saved.given,
+        items: items(saved.items),
+        talk: saved.talk,
+    })
+}
+
 /// Each by itself, so that one that cannot be read does not take the others with it.
 fn items(saved: Vec<Value>) -> Vec<Item> {
     let read = |item: Value| {
@@ -620,7 +630,7 @@ mod tests {
     use crate::rewind::{Halfway, Talk};
     use crate::settings::{Choice, Notifications};
     use crate::timeline::Reason;
-    use crate::workspace::Mode;
+    use crate::workspace::{Mode, Symbol};
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
@@ -753,7 +763,7 @@ mod tests {
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 
-    const SAVED: &str = r#"{"version":1,"data":{
+    const SAVED: &str = r#"{"version":2,"data":{
         "projects":[{"id":"p","name":"shop","path":"/tmp/shop","expanded":true,"setup":"",
             "archive_expanded":false}],
         "sessions":[{"id":"s","project":"p","title":"Work","bot":null,"model":"haiku","effort":null,
@@ -783,7 +793,7 @@ mod tests {
         let json = SAVED
             .replace(
                 r#""own_bots":[]"#,
-                r#""own_bots":[{"folder":"review","look":{"symbol":"eyeglasses","tint":"green"}}]"#,
+                r#""own_bots":[{"folder":"review","look":{"symbol":"glasses","tint":"green"}}]"#,
             )
             .replace(
                 r#""setup":"","#,
@@ -795,12 +805,12 @@ mod tests {
             );
         std::fs::write(store.root.join(WORKSPACE_FILE), json).unwrap();
         let workspace = store.load_workspace().unwrap().unwrap();
-        assert_eq!(workspace.own_bots[0].look.symbol, "eyeglasses");
+        assert_eq!(workspace.own_bots[0].look.symbol, Symbol::Glasses);
         let known = &workspace.projects[0].bots["lint"];
         assert_eq!(known.agreed.as_deref(), Some("m"));
-        assert_eq!(known.look.as_ref().unwrap().symbol, "hammer");
+        assert_eq!(known.look.as_ref().unwrap().symbol, Symbol::Hammer);
         let bot = workspace.sessions[0].project_bot.as_ref().unwrap();
-        assert_eq!((&*bot.name, &*bot.symbol), ("Lint", "hammer"));
+        assert_eq!((&*bot.name, bot.symbol), ("Lint", Symbol::Hammer));
         store.save_workspace(&workspace).unwrap();
         assert_eq!(store.load_workspace().unwrap(), Some(workspace));
         std::fs::remove_dir_all(&store.root).unwrap();
@@ -823,7 +833,7 @@ mod tests {
         assert!(saved.contains(r#""conversation":null"#), "{saved}");
         assert_eq!(store.load_workspace().unwrap(), Some(workspace));
 
-        let undo = r#"{"version":2,"data":{"stage":"done","at":0,"items":[],"moment":null,
+        let undo = r#"{"version":3,"data":{"stage":"done","at":0,"items":[],"moment":null,
             "talk":{"conversation":null,"started":false},"files":false,"kept":null}}"#;
         let path = store.root.join(SESSIONS_DIR).join("s.rewind");
         std::fs::write(&path, undo).unwrap();
@@ -953,7 +963,7 @@ mod tests {
         put(
             &store,
             "a.json",
-            &format!(r#"{{"version":2,"data":{ITEMS}}}"#),
+            &format!(r#"{{"version":3,"data":{ITEMS}}}"#),
         );
         let items = store.load_items("a").unwrap().unwrap();
         assert_items(&items);
@@ -961,7 +971,7 @@ mod tests {
         assert_eq!(store.load_items("a").unwrap(), Some(items));
 
         let undo = format!(
-            r#"{{"version":2,"data":{{"stage":"done","at":4,"items":{ITEMS},
+            r#"{{"version":3,"data":{{"stage":"done","at":4,"items":{ITEMS},
                 "talk":{{"conversation":"c","started":true}},"moment":null,"files":false,"kept":null}}}}"#
         );
         put(&store, "a.rewind", &undo);
@@ -975,9 +985,9 @@ mod tests {
 
     #[test]
     fn a_conversation_that_was_cut_off_or_is_of_another_version_is_set_aside() {
-        let cut = r#"{"version":2,"data":[{"type":"user","te"#;
+        let cut = r#"{"version":3,"data":[{"type":"user","te"#;
         let first = r#"{"version":1,"data":[{"type":"user","text":"hi"},{"type":"watch","text":"CI failed"}]}"#;
-        for text in [cut, first, r#"{"version":3,"data":[]}"#] {
+        for text in [cut, first, r#"{"version":4,"data":[]}"#] {
             let store = store();
             let path = put(&store, "a.json", text);
             assert!(store.load_items("a").is_err(), "{text}");
@@ -1019,7 +1029,7 @@ mod tests {
             id: "a",
         };
         let path = store.made_for(of, "json").unwrap();
-        let saved = r#"{"version":2,"data":{"request":"look","given":{"scope":{"type":"unknown"},"files":[]},"items":[{"type":"assistant","text":"fine"}]}}"#;
+        let saved = r#"{"version":3,"data":{"request":"look","given":{"scope":{"type":"unknown"},"files":[]},"items":[{"type":"assistant","text":"fine"}]}}"#;
         std::fs::write(&path, saved).unwrap();
         let record = store.load_errand("s", "a").unwrap().unwrap();
         assert_eq!((&*record.request, record.items.len()), ("look", 1));

@@ -747,7 +747,7 @@ private struct Conversation: View {
         if model.list.rows.isEmpty, snapshot.workingSince == nil {
             EmptyState(
                 session.bot.map { L10n.chatEmptyBotTitle(bot: $0.name, project: session.project) } ?? L10n.chatEmptyTitle(project: session.project),
-                symbol: session.bot?.symbol ?? "sparkle"
+                symbol: session.bot?.symbol.name ?? "sparkle"
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -1859,7 +1859,7 @@ private struct Completion: Identifiable {
         case .command: "command"
         case .file: "doc"
         case .folder: "folder"
-        case let .bot(bot): bot.bot.symbol
+        case let .bot(bot): bot.bot.symbol.name
         }
     }
 }

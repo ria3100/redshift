@@ -26,11 +26,12 @@ use redshift_core::timeline::{
 };
 use redshift_core::watch::{Ended, Remark, Subject, Wait, Watch};
 use redshift_core::workspace::{
-    Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Workspace, monogram,
+    Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Symbol, Workspace,
+    monogram,
 };
 use redshift_git::{Change, FileDiff, LineKind};
 
-use crate::bots::Found as FoundBot;
+use crate::bots::{FOLDER, Found as FoundBot};
 use crate::changes::Changes;
 use crate::checks::{Outcome, one_line};
 use crate::controller::Live;
@@ -47,16 +48,17 @@ use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
 use redshift_protocol::contract::{
     AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem, BotMention,
-    ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem, CommentItem,
-    Completing, CompletionItem, CompletionKind, CompletionList, DefaultModel, DelegationChoice,
-    EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem, GithubTrouble, GivenFile,
-    GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem, LineSide, ModelItem,
-    NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem, PublishItem,
-    PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem, RedoState,
-    RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace, SessionProgress,
-    SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage, SidebarPlace,
-    SidebarSnapshot, StateMeaning, Step, StepItem, TokenCounts, TroubleKind, Unfinished, WatchItem,
-    WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel, WorktreeNote,
+    BotSymbol, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState, ChoiceItem,
+    CommentItem, Completing, CompletionItem, CompletionKind, CompletionList, DefaultModel,
+    DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange, FileItem,
+    GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption, LineChange, LineItem,
+    LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem, ProgramState, ProjectItem,
+    PublishItem, PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile, RedoItem,
+    RedoState, RemarkItem, RunResult, RunState, SessionHeader, SessionItem, SessionPlace,
+    SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep, ShellStage,
+    SidebarPlace, SidebarSnapshot, StateMeaning, Step, StepItem, TokenCounts, TroubleKind,
+    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
+    WorktreeNote,
 };
 
 /// Lines shown of the start and the end of a long output, and of a long change. A few more are
@@ -86,34 +88,6 @@ pub(crate) fn sidebar(
 ) -> SidebarSnapshot {
     let selected = screen.selected.as_deref();
     let project = workspace.current_project(selected);
-    let found = bots.of(project);
-    // The project's bot takes the place of the user's own with the same name.
-    let is_hidden = |own: &FoundBot| {
-        let name = own.bot.as_ref().map(|bot| &bot.name);
-        name.is_ok_and(|name| {
-            found
-                .iter()
-                .filter_map(|other| other.bot.as_ref().ok())
-                .any(|other| same_name(&other.name, name))
-        })
-    };
-    let place = |bot: &FoundBot| {
-        let mut known = workspace.own_bots.iter();
-        known
-            .position(|known| known.folder == bot.folder)
-            .unwrap_or(usize::MAX)
-    };
-    let mut own: Vec<&FoundBot> = bots.own.iter().filter(|bot| !is_hidden(bot)).collect();
-    own.sort_by_key(|bot| place(bot));
-    let own = own
-        .into_iter()
-        .map(|bot| bot_entry(None, &own_look(workspace, &bot.folder), bot));
-    let of_project = project.into_iter().flat_map(|project| {
-        found.iter().map(|bot| {
-            let look = look_of(project, &bot.folder);
-            bot_entry(Some(project.id.clone()), &look, bot)
-        })
-    });
     let session_item = |session: &Session| {
         let live = lives.get(&session.id);
         let activity = live.map_or_default(Live::activity);
@@ -169,7 +143,8 @@ pub(crate) fn sidebar(
         }
     };
     SidebarSnapshot {
-        bots: of_project.chain(own).collect(),
+        bots: bot_entries(workspace, project, bots),
+        bots_folder: FOLDER.to_owned(),
         project: project.map(|project| project.id.clone()),
         bot_sheet: screen.bot_sheet.as_ref().map(Sheet::item),
         bot_saved: screen.bot_saved.clone(),
@@ -1651,14 +1626,45 @@ pub(crate) fn shell_meaning(stage: &ShellStage) -> StateMeaning {
 
 pub(crate) fn bot_of(workspace: &Workspace, bots: &Bots, session: &Session) -> Option<BotItem> {
     if let Some(own) = &session.project_bot {
-        let look = Look {
-            symbol: own.symbol.clone(),
-        };
+        let look = Look { symbol: own.symbol };
         return Some(bot(&own.id, &own.name, &look));
     }
     let folder = session.bot.as_deref()?;
     let name = &bots.own(folder)?.bot.as_ref().ok()?.name;
     Some(bot(folder, name, &own_look(workspace, folder)))
+}
+
+/// Those that sessions of the project can begin with.
+fn bot_entries(workspace: &Workspace, project: Option<&Project>, bots: &Bots) -> Vec<BotEntry> {
+    let found = bots.of(project);
+    // The project's bot takes the place of the user's own with the same name.
+    let is_hidden = |own: &FoundBot| {
+        let name = own.bot.as_ref().map(|bot| &bot.name);
+        name.is_ok_and(|name| {
+            found
+                .iter()
+                .filter_map(|other| other.bot.as_ref().ok())
+                .any(|other| same_name(&other.name, name))
+        })
+    };
+    let place = |bot: &FoundBot| {
+        let mut known = workspace.own_bots.iter();
+        known
+            .position(|known| known.folder == bot.folder)
+            .unwrap_or(usize::MAX)
+    };
+    let mut own: Vec<&FoundBot> = bots.own.iter().filter(|bot| !is_hidden(bot)).collect();
+    own.sort_by_key(|bot| place(bot));
+    let own = own
+        .into_iter()
+        .map(|bot| bot_entry(None, &own_look(workspace, &bot.folder), bot));
+    let of_project = project.into_iter().flat_map(|project| {
+        found.iter().map(|bot| {
+            let look = look_of(project, &bot.folder);
+            bot_entry(Some(project.id.clone()), &look, bot)
+        })
+    });
+    of_project.chain(own).collect()
 }
 
 fn bot_entry(project: Option<String>, look: &Look, found: &FoundBot) -> BotEntry {
@@ -1682,7 +1688,24 @@ pub(crate) fn bot(folder: &str, name: &str, look: &Look) -> BotItem {
     BotItem {
         id: folder.to_owned(),
         name: name.to_owned(),
-        symbol: look.symbol.clone(),
+        symbol: bot_symbol(look.symbol),
+    }
+}
+
+fn bot_symbol(symbol: Symbol) -> BotSymbol {
+    match symbol {
+        Symbol::Sparkles => BotSymbol::Sparkles,
+        Symbol::Glasses => BotSymbol::Glasses,
+        Symbol::Beacon => BotSymbol::Beacon,
+        Symbol::Hammer => BotSymbol::Hammer,
+        Symbol::Ladybug => BotSymbol::Ladybug,
+        Symbol::Checklist => BotSymbol::Checklist,
+        Symbol::Document => BotSymbol::Document,
+        Symbol::Shield => BotSymbol::Shield,
+        Symbol::Wand => BotSymbol::Wand,
+        Symbol::Magnifier => BotSymbol::Magnifier,
+        Symbol::Box => BotSymbol::Box,
+        Symbol::Brush => BotSymbol::Brush,
     }
 }
 

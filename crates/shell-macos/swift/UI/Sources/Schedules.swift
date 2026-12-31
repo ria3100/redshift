@@ -86,7 +86,7 @@ private struct ScheduleRow: View {
             Button(action: edit) {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.standard) {
-                        Image(systemName: item.bot.symbol)
+                        Image(systemName: item.bot.symbol.name)
                             .foregroundStyle(ColorRole.secondaryTextOnGlass)
                             .materialInk()
                             .frame(width: Sizing.icon)
@@ -335,7 +335,7 @@ struct ScheduleEditor: View {
                             Text(verbatim: "–").tag(Choices.Bot?.none)
                         }
                         ForEach(project?.bots ?? [], id: \.choice) { bot in
-                            Label { Text(verbatim: bot.bot.name) } icon: { Image(systemName: bot.bot.symbol) }
+                            Label { Text(verbatim: bot.bot.name) } icon: { Image(systemName: bot.bot.symbol.name) }
                                 .tag(Choices.Bot?.some(bot.choice))
                         }
                     }

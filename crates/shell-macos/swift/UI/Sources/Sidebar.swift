@@ -243,7 +243,7 @@ private struct BotCell: View {
         let isUsable = entry.problem == nil
         Button(action: action) {
             VStack(spacing: Spacing.small) {
-                Image(systemName: isUsable ? bot.symbol : "exclamationmark.triangle")
+                Image(systemName: isUsable ? bot.symbol.name : "exclamationmark.triangle")
                     .font(.system(size: botSymbolSize, weight: .medium))
                     .foregroundStyle(ColorRole.secondaryTextOnGlass)
                     .materialInk()

@@ -8,6 +8,8 @@
 //! Settings without a mode are from before new sessions began with what is settled there. They get
 //! it once from the sessions, which had it from one another.
 
+pub mod symbols;
+
 use serde::{Deserialize, Deserializer};
 
 use crate::settings::{Choice, Settings};

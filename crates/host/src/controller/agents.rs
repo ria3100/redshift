@@ -507,7 +507,7 @@ mod tests {
             id: "x".into(),
             name: "x".into(),
             instructions: String::new(),
-            symbol: "hammer".into(),
+            symbol: redshift_core::workspace::Symbol::Hammer,
             skills: Vec::new(),
         };
         on(|state| {

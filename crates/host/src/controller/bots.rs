@@ -144,7 +144,7 @@ pub(super) fn copy_of(folder: &str, read: &Read, look: &Look) -> Bot {
         id: folder.to_owned(),
         name: read.name.clone(),
         instructions: read.text().to_owned(),
-        symbol: look.symbol.clone(),
+        symbol: look.symbol,
         skills: read.skills.clone(),
     }
 }
@@ -444,7 +444,9 @@ impl State {
                     project,
                     bot.zip(mark),
                     Draft { name, body },
-                    Look { symbol },
+                    Look {
+                        symbol: symbol.into(),
+                    },
                 );
             }
             Action::ShowMemory { project, bot } => self.show_memory(at, project.as_deref(), &bot),
@@ -902,7 +904,7 @@ mod tests {
 
     fn look() -> Look {
         Look {
-            symbol: "hammer".into(),
+            symbol: redshift_core::workspace::Symbol::Hammer,
         }
     }
 

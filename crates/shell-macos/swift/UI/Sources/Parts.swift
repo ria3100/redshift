@@ -110,7 +110,7 @@ struct AgentChip: View {
     var body: some View {
         let secondary = onGlass ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.secondaryText)
         HStack(spacing: Spacing.small) {
-            Image(systemName: bot?.symbol ?? "sparkle")
+            Image(systemName: bot?.symbol.name ?? "sparkle")
                 .foregroundStyle(secondary)
                 .materialInk(if: onGlass)
                 .accessibilityHidden(true)
@@ -208,6 +208,31 @@ func age(since then: Double, now: Date) -> String {
     case ..<60: return L10n.timeMinutes(count: minutes)
     case ..<1440: return L10n.timeHours(count: minutes / 60)
     default: return L10n.timeDays(count: minutes / 1440)
+    }
+}
+
+extension BotSymbol {
+    static let all: [Self] = [
+        .sparkles, .glasses, .beacon, .hammer, .ladybug, .checklist,
+        .document, .shield, .wand, .magnifier, .box, .brush,
+    ]
+
+    /// In SF Symbols.
+    var name: String {
+        switch self {
+        case .sparkles: "sparkles"
+        case .glasses: "eyeglasses"
+        case .beacon: "light.beacon.max"
+        case .hammer: "hammer"
+        case .ladybug: "ladybug"
+        case .checklist: "checklist"
+        case .document: "doc.text"
+        case .shield: "shield"
+        case .wand: "wand.and.stars"
+        case .magnifier: "magnifyingglass"
+        case .box: "shippingbox"
+        case .brush: "paintbrush"
+        }
     }
 }
 
