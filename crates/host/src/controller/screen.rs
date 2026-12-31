@@ -364,7 +364,9 @@ mod tests {
     use super::*;
     use crate::changes::Loaded;
     use crate::contract::Action;
-    use crate::contract::{AgentMode, ScheduleDraft, ScheduleTrigger};
+    use crate::contract::{
+        AgentMode, OperationDraft, OperationKind, ScheduleDraft, ScheduleTrigger,
+    };
     use crate::contract::{ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus};
 
     const ONE: ScreenId = ScreenId::WINDOW;
@@ -992,6 +994,43 @@ mod tests {
         save(&mut app, other, "two");
         assert_eq!(app.chat(other).commands, None);
         assert_eq!(app.state.workspace.projects[0].setup, "two");
+    }
+
+    #[test]
+    fn commands_are_saved_once_each_with_a_name_has_one() {
+        let mut app = App::new();
+        let project = app.state.workspace.projects[0].id.clone();
+        app.state.perform(ONE, Action::EditCommands { project });
+        let sheet = app.chat(ONE).commands.unwrap().id;
+        let draft = |name: &str, command: &str| OperationDraft {
+            id: name.into(),
+            name: name.into(),
+            command: command.into(),
+            kind: OperationKind::Ends,
+        };
+        let save = |app: &mut App, command: &str| {
+            let action = Action::SaveCommands {
+                sheet: sheet.clone(),
+                setup: "make".into(),
+                cleanup: String::new(),
+                operations: vec![draft("Dev", "run"), draft("Test", command), draft("", " ")],
+            };
+            app.state.perform(ONE, action);
+        };
+        for command in ["", " \n"] {
+            save(&mut app, command);
+            let shown = app.chat(ONE).commands.unwrap();
+            assert_eq!(shown.id, sheet, "what is typed stays with the sheet");
+            assert!(shown.problem.unwrap().contains("Test"));
+            let project = &app.state.workspace.projects[0];
+            assert!(project.operations.is_empty() && project.setup.is_empty());
+        }
+        save(&mut app, "make test");
+        assert_eq!(app.chat(ONE).commands, None);
+        let project = &app.state.workspace.projects[0];
+        let names: Vec<_> = project.operations.iter().map(|it| &*it.name).collect();
+        assert_eq!(names, ["Dev", "Test"]);
+        assert_eq!(project.setup, "make");
     }
 
     #[test]

@@ -74,5 +74,5 @@ operation-edit-cleanup = Cleanup
 operation-edit-cleanup-help = Runs in a worktree right before it is deleted. Archiving a session does not run it.
 operation-edit-cleanup-placeholder = docker compose down --volumes
 operation-unclear-item = { $name } (process group { $group })
-operation-edit-missing = Enter a command, or remove this one.
+operation-edit-missing = No command is entered for { $names }. Enter one, or remove it from the list.
 operation-edit-changed = The commands were changed on another screen meanwhile. Close them and open them again to see them as they are now.

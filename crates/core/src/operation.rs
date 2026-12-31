@@ -39,11 +39,22 @@ pub struct Operation {
     pub kind: Kind,
 }
 
-/// The operations as the user left them in the editor: without blank ones, and each with a name.
-pub fn tidy(operations: Vec<Operation>) -> Vec<Operation> {
-    operations
+/// The operations as the user left them in the editor: without blank ones, and each with a name. Fails
+/// with the names of those that have no command.
+pub fn tidy(operations: Vec<Operation>) -> Result<Vec<Operation>, Vec<String>> {
+    let (complete, others): (Vec<_>, Vec<_>) = operations
         .into_iter()
-        .filter(|operation| !operation.command.trim().is_empty())
+        .partition(|operation| !operation.command.trim().is_empty());
+    let mut unfinished: Vec<String> = others
+        .into_iter()
+        .map(|operation| operation.name.trim().to_owned())
+        .collect();
+    unfinished.retain(|name| !name.is_empty());
+    if !unfinished.is_empty() {
+        return Err(unfinished);
+    }
+    let complete = complete
+        .into_iter()
         .map(|operation| {
             let command = operation.command.trim();
             let name = match operation.name.trim() {
@@ -56,7 +67,8 @@ pub fn tidy(operations: Vec<Operation>) -> Vec<Operation> {
                 ..operation
             }
         })
-        .collect()
+        .collect();
+    Ok(complete)
 }
 
 /// How the shell of a command ended.
@@ -309,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn blank_operations_are_left_out() {
+    fn blank_operations_are_left_out_and_named_ones_need_a_command() {
         let operation = |name: &str, command: &str| Operation {
             id: "i".into(),
             name: name.into(),
@@ -317,11 +329,19 @@ mod tests {
             kind: Kind::Ends,
         };
         let tidied = tidy(vec![
-            operation("Test", "  "),
+            operation(" ", "\n "),
             operation(" ", " make\nx "),
             operation(" Dev ", "npm run dev"),
-        ]);
+        ])
+        .unwrap();
         let found: Vec<_> = tidied.iter().map(|o| (&*o.name, &*o.command)).collect();
         assert_eq!(found, [("make", "make\nx"), ("Dev", "npm run dev")]);
+        let named = tidy(vec![
+            operation(" Test ", ""),
+            operation("", ""),
+            operation("Dev", "npm run dev"),
+            operation("Lint", " \n"),
+        ]);
+        assert_eq!(named, Err(vec!["Test".to_owned(), "Lint".to_owned()]));
     }
 }

@@ -78,8 +78,8 @@ pub(super) struct Sheet {
     project: String,
     /// As they were when it was opened.
     shown: Commands,
-    /// They were not saved, as others were meanwhile.
-    is_outdated: bool,
+    /// Why they were not saved.
+    problem: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -242,7 +242,7 @@ impl State {
                         id: new_id(),
                         project,
                         shown,
-                        is_outdated: false,
+                        problem: None,
                     });
                 }
             }
@@ -258,17 +258,19 @@ impl State {
                 let Some(mut open) = self.take_command_sheet(at, &sheet) else {
                     return;
                 };
-                if let Some(project) = self.workspace.project_mut(&open.project) {
-                    if Commands::of(project) != open.shown {
-                        if let Some(screen) = self.screens.get_mut(at) {
-                            open.is_outdated = true;
-                            screen.command_sheet = Some(open);
-                        }
-                        return;
-                    }
-                    setup.trim().clone_into(&mut project.setup);
-                    cleanup.trim().clone_into(&mut project.cleanup);
-                    project.operations = tidy(operations.into_iter().map(operation).collect());
+                let Some(project) = self.workspace.project_mut(&open.project) else {
+                    return;
+                };
+                let saved = if Commands::of(project) == open.shown {
+                    save_commands(project, &setup, &cleanup, operations)
+                } else {
+                    Err(tr!("operation-edit-changed"))
+                };
+                if let Err(problem) = saved
+                    && let Some(screen) = self.screens.get_mut(at)
+                {
+                    open.problem = Some(problem);
+                    screen.command_sheet = Some(open);
                 }
             }
             // The others are done before they get here.
@@ -720,7 +722,7 @@ impl State {
             setup: sheet.shown.setup.clone(),
             cleanup: sheet.shown.cleanup.clone(),
             operations: sheet.shown.operations.iter().map(draft).collect(),
-            problem: (sheet.is_outdated).then(|| tr!("operation-edit-changed")),
+            problem: sheet.problem.clone(),
         })
     }
 
@@ -816,6 +818,23 @@ impl State {
             can_close: self.can_close(entry),
         }
     }
+}
+
+/// Changes nothing if it fails, and says why.
+fn save_commands(
+    project: &mut Project,
+    setup: &str,
+    cleanup: &str,
+    operations: Vec<OperationDraft>,
+) -> Result<(), String> {
+    let operations = operations.into_iter().map(operation).collect();
+    project.operations = tidy(operations).map_err(|names| {
+        let names: Vec<_> = names.iter().map(|name| visible(name)).collect();
+        tr!("operation-edit-missing", names = names.join(", "))
+    })?;
+    setup.trim().clone_into(&mut project.setup);
+    cleanup.trim().clone_into(&mut project.cleanup);
+    Ok(())
 }
 
 impl Entry {

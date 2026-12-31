@@ -126,14 +126,6 @@ struct RunControls: View {
 
 extension CommandSheet: Identifiable {}
 
-private extension OperationDraft {
-    /// It has a name only. One without either is left out.
-    var lacksCommand: Bool {
-        let isBlank = { (text: String) in text.allSatisfy(\.isWhitespace) }
-        return isBlank(command) && !isBlank(name)
-    }
-}
-
 /// All commands of a project.
 struct CommandEditor: View {
     let sheet: CommandSheet
@@ -141,8 +133,6 @@ struct CommandEditor: View {
     @State private var setup: String
     @State private var cleanup: String
     @State private var operations: [OperationDraft]
-    /// The user tried to save an operation that has no command.
-    @State private var showsMissing = false
 
     init(sheet: CommandSheet, send: @escaping (Action) -> Void) {
         self.sheet = sheet
@@ -183,10 +173,7 @@ struct CommandEditor: View {
                     .buttonStyle(.normal)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.botsEditorSave) {
-                    showsMissing = operations.contains(where: \.lacksCommand)
-                    if !showsMissing {
-                        send(.saveCommands(sheet: sheet.id, setup: setup, cleanup: cleanup, operations: operations))
-                    }
+                    send(.saveCommands(sheet: sheet.id, setup: setup, cleanup: cleanup, operations: operations))
                 }
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
@@ -231,10 +218,7 @@ struct CommandEditor: View {
                     IconButton(L10n.operationEditRemove, symbol: "trash") { operations.removeAll { $0.id == id } }
                 }
             }
-            InputField(
-                L10n.operationEditCommand, text: operation.command, placeholder: L10n.operationEditCommandPlaceholder,
-                error: showsMissing && operation.wrappedValue.lacksCommand ? L10n.operationEditMissing : nil
-            )
+            InputField(L10n.operationEditCommand, text: operation.command, placeholder: L10n.operationEditCommandPlaceholder)
         }
         .padding(Spacing.medium)
         .surface(.card, in: RoundedRectangle.rounded(Radius.panel))

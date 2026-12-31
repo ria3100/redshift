@@ -74,5 +74,5 @@ operation-edit-cleanup = 後片付け
 operation-edit-cleanup-help = worktree を削除する直前に実行します。セッションの片付けでは実行しません。
 operation-edit-cleanup-placeholder = docker compose down --volumes
 operation-unclear-item = { $name }（プロセスグループ { $group }）
-operation-edit-missing = コマンドを入力するか、この項目を取り除いてください
+operation-edit-missing = { $names } のコマンドが入力されていません。入力するか、一覧から取り除いてください。
 operation-edit-changed = コマンドは、開いている間に別の画面で変更されました。閉じて開き直すと、今の内容を確認できます。
