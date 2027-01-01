@@ -56,6 +56,12 @@ pub enum Entry {
         is: Unusable,
         bytes: usize,
     },
+    /// So many processes were to end and did not.
+    Unended {
+        processes: usize,
+        /// They were to be killed.
+        is_forced: bool,
+    },
     /// How the app has its host.
     Host {
         is: &'static str,
@@ -100,6 +106,7 @@ impl Entry {
             Self::CouldNot { .. } => "could-not",
             Self::Refused { .. } => "refused",
             Self::Message { .. } => "message",
+            Self::Unended { .. } => "unended",
             Self::Host { .. } => "host",
             Self::OtherHost { .. } => "other-host",
             Self::AgentEnded { .. } => "agent-ended",
@@ -140,6 +147,12 @@ impl fmt::Display for Entry {
                 why.map_or(Ok(()), |why| write!(out, " why={}", Joined(why)))
             }
             Self::Message { is, bytes } => write!(out, " {is} bytes={bytes}"),
+            Self::Unended {
+                processes,
+                is_forced,
+            } => {
+                write!(out, " processes={processes} forced={is_forced}")
+            }
             Self::Host { is } => write!(out, " is={}", Joined(is)),
             Self::OtherHost { version } => write!(out, " version={version}"),
             Self::AgentEnded {
@@ -436,6 +449,13 @@ mod tests {
                     bytes: 70,
                 },
                 "message is=unreadable at=3 bytes=70",
+            ),
+            (
+                Entry::Unended {
+                    processes: 3,
+                    is_forced: false,
+                },
+                "unended processes=3 forced=false",
             ),
             (Entry::Host { is: "connected" }, "host is=connected"),
             (

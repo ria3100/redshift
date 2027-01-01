@@ -148,7 +148,7 @@ impl Endings {
         let left = all.clone();
         drop(all);
         let mut untold = left.len();
-        log::could_not_for("end agents in time", format_args!("{untold} are left"));
+        tell_unended(untold, false);
         let (told, hears) = channel();
         for process in left {
             let told = told.clone();
@@ -168,13 +168,21 @@ impl Endings {
         while untold > 0 {
             let rest = last.saturating_sub(began.elapsed());
             if hears.recv_timeout(rest).is_err() {
-                log::could_not_for("kill agents", format_args!("{untold} are left"));
+                tell_unended(untold, true);
                 break;
             }
             untold -= 1;
         }
         false
     }
+}
+
+fn tell_unended(processes: usize, is_forced: bool) {
+    let entry = log::Entry::Unended {
+        processes,
+        is_forced,
+    };
+    log::tell(entry.clone(), entry);
 }
 
 impl Drop for Ending {
