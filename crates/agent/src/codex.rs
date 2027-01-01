@@ -50,9 +50,8 @@ const NO_TOOLS: &[&str] = &[
     "web_search=\"disabled\"",
 ];
 
-/// What it gets as a bot is made here, but in a mode in which it runs commands without asking it
-/// could still change the bot's own files where these are in the same folder.
-const WORKS_AS_BOT: bool = false;
+/// In these it edits files, or runs commands that can, without asking.
+const NEEDS_BOT_APART: &[Mode] = &[Mode::AcceptEdits, Mode::Auto];
 
 pub(crate) struct Codex;
 
@@ -78,9 +77,10 @@ impl Agent for Codex {
             images: true,
             modes: &Mode::ALL,
             accepts: Accepts::Sandboxed,
-            instructions: WORKS_AS_BOT,
-            auto_needs_bot_apart: true,
-            tools: WORKS_AS_BOT,
+            instructions: true,
+            needs_bot_apart: NEEDS_BOT_APART,
+            tools: true,
+            workers: true,
             tool_patience: None,
         }
     }
@@ -149,13 +149,18 @@ impl Agent for Codex {
         }
     }
 
+    /// With the app's tools and, where workers may edit in its place, the hook for that.
     fn launch(&self, launch: &Launch, host: &Host) -> Start {
         let talk = Talk::new(launch, host);
-        if WORKS_AS_BOT {
-            equipped(talk.with_tools(), launch, host)
-        } else {
-            start(talk)
+        let relays = talk.server().is_some();
+        let mut start = start(talk);
+        start.relays = relays;
+        if launch.delegation() != Delegation::Off {
+            let hook = settings(&[&hook::setting(host)]);
+            start.arguments.splice(0..0, hook);
+            start.gate = Some(hook::gate());
         }
+        start
     }
 
     /// It goes to the provider in the user's settings, as the session does, so these stay and what
@@ -205,19 +210,6 @@ fn start(connection: Talk) -> Start {
         relays: false,
         gate: None,
     }
-}
-
-/// With the app's tools and, where workers may edit in its place, the hook for that.
-fn equipped(talk: Talk, launch: &Launch, host: &Host) -> Start {
-    let relays = talk.server().is_some();
-    let mut start = start(talk);
-    start.relays = relays;
-    if launch.delegation() != Delegation::Off {
-        let hook = settings(&[&hook::setting(host)]);
-        start.arguments.splice(0..0, hook);
-        start.gate = Some(hook::gate());
-    }
-    start
 }
 
 fn settings(all: &[&str]) -> Vec<String> {

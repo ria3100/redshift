@@ -704,10 +704,17 @@ redshift_shape::contract! {
         /// It has no commit, so there are no worktrees.
         needs_folder: bool,
         bots: Vec<ScheduleBot>,
-        /// The agents that would not work in the automatic mode in its worktrees.
-        refuses_auto: Vec<String>,
+        /// What cannot be chosen for its worktrees, since the files of bots are there.
+        refused_modes: Vec<RefusedMode>,
         /// The same for its folder.
-        refuses_auto_in_folder: Vec<String>,
+        refused_modes_in_folder: Vec<RefusedMode>,
+    }
+
+    struct RefusedMode {
+        agent: String,
+        mode: AgentMode,
+        /// Also if the schedule has no bot.
+        without_bot: bool,
     }
 
     struct ScheduleBot {

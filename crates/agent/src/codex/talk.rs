@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::count::Count;
 use super::item::{Item, Shown, command};
-use super::{OLDEST, OLDEST_NAME, hook, rules};
+use super::{NEEDS_BOT_APART, OLDEST, OLDEST_NAME, hook, rules};
 use crate::form::{Field, filled, form};
 use crate::health::{capitalized, numbers};
 use crate::mcp::{RELAY_TOKEN, Server, relay_arguments};
@@ -92,9 +92,9 @@ impl Conversation {
         self.server = Server::of(&self.launch, None);
     }
 
-    /// Codex would edit the bot's own files, or run commands that can, without asking.
+    /// The bot's own files are not safe there.
     fn cannot_work_in(&self, mode: Mode) -> bool {
-        matches!(mode, Mode::AcceptEdits | Mode::Auto) && self.places.has_locked_within()
+        NEEDS_BOT_APART.contains(&mode) && self.places.has_locked_within()
     }
 }
 
@@ -206,17 +206,10 @@ impl Talk {
             places: Places::new(host, launch.bot.as_ref(), SETTINGS),
             launch: launch.clone(),
             host: host.clone(),
-            server: None,
+            server: Server::of(launch, None),
             hooks: None,
             lacks_workers: false,
         })))
-    }
-
-    pub(super) fn with_tools(mut self) -> Self {
-        if let Purpose::Talk(talk) = &mut self.purpose {
-            talk.server = Server::of(&talk.launch, None);
-        }
-        self
     }
 
     pub(super) fn server(&self) -> Option<&Server> {
@@ -1159,7 +1152,8 @@ impl Connection for Talk {
         if let Purpose::Talk(talk) = &self.purpose
             && talk.cannot_work_in(talk.launch.mode)
         {
-            self.breaks(Trouble::AutoWithBot, &mut output);
+            let trouble = Trouble::ModeWithBot(talk.launch.mode);
+            self.breaks(trouble, &mut output);
             return output;
         }
         let version = env!("CARGO_PKG_VERSION");

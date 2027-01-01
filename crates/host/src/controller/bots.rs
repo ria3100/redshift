@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use redshift_agent::{Accepts, Agent, BotLaunch, Memo, meets};
+use redshift_agent::{Agent, BotLaunch, Memo, meets};
 use redshift_core::bot::{SKILLS, Soul, folder_name, with_skills};
 use redshift_core::id::new_id;
 use redshift_core::memory::{Note, brief};
@@ -133,19 +133,14 @@ pub(super) fn real(path: PathBuf) -> PathBuf {
     path.canonicalize().unwrap_or(path)
 }
 
-/// Whether the agent would not work by itself in `folder`, since the files of bots are there too.
-pub(super) fn refuses_auto(agent: &dyn Agent, folder: &Path) -> bool {
-    needs_bot_apart(agent, Mode::Auto) && meets(&real(profile::bots()), folder)
+/// Whether the agent would not work in `folder` in this mode, since the files of bots are there too.
+pub(super) fn refuses(agent: &dyn Agent, mode: Mode, folder: &Path) -> bool {
+    needs_bot_apart(agent, mode) && meets(&real(profile::bots()), folder)
 }
 
 /// Whether the agent could change the files of bots without asking if they are in its folder.
 fn needs_bot_apart(agent: &dyn Agent, mode: Mode) -> bool {
-    let abilities = agent.abilities();
-    match mode {
-        Mode::Auto => abilities.auto_needs_bot_apart,
-        Mode::AcceptEdits => abilities.accepts == Accepts::Sandboxed,
-        Mode::Ask | Mode::Full => false,
-    }
+    agent.abilities().needs_bot_apart.contains(&mode)
 }
 
 /// `mode`, or the next stricter one in which the agent leaves the files of bots in `folder` alone.

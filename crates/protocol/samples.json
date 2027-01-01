@@ -882,6 +882,9 @@
     {"type":"notShown"},
     {"type":"busy"}
   ],
+  "RefusedMode": [
+    {"agent":"a","mode":{"type":"ask"},"withoutBot":true}
+  ],
   "RemarkItem": [
     {"id":"a","author":"a","place":"a","text":"a"}
   ],
@@ -954,7 +957,7 @@
     {"type":"folder"}
   ],
   "ScheduleProject": [
-    {"id":"a","name":"a","problem":"a","needsFolder":true,"bots":[{"isOfProject":true,"isAgreed":true,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}}}],"refusesAuto":["a"],"refusesAutoInFolder":["a"]}
+    {"id":"a","name":"a","problem":"a","needsFolder":true,"bots":[{"isOfProject":true,"isAgreed":true,"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}}}],"refusedModes":[{"agent":"a","mode":{"type":"ask"},"withoutBot":true}],"refusedModesInFolder":[{"agent":"a","mode":{"type":"ask"},"withoutBot":true}]}
   ],
   "ScheduleRefused": [
     {"draft":"a","part":{"type":"instruction"},"problem":"a"}
@@ -963,7 +966,7 @@
     {"at":0.5,"due":0.5,"byHand":true,"session":"a","result":{"type":"running"},"meaning":{"type":"failed"},"skipped":[{"why":{"type":"running"},"times":7}]}
   ],
   "ScheduleSheet": [
-    {"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","place":{"type":"worktree"},"trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"waitsFor":null,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"project":"a","bot":{"folder":"a","isOfProject":true},"projects":[{"id":"a","name":"a","problem":null,"needsFolder":true,"bots":[],"refusesAuto":[],"refusesAutoInFolder":[]}],"agents":[{"id":"a","name":"a","problem":null,"botProblem":null,"models":[],"efforts":[],"modes":[],"model":null,"effort":null,"mode":{"type":"ask"}}],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":{"draft":"a","part":null,"problem":"a"}}
+    {"id":"a","item":{"id":"a","name":"a","bot":null,"project":"a","projectName":null,"instruction":"a","place":{"type":"worktree"},"trigger":{"minutes":7,"type":"every"},"agent":"a","agentName":"a","model":null,"effort":null,"mode":{"type":"ask"},"on":true,"isPast":true,"next":null,"isOwed":true,"waitsFor":null,"problem":null,"limitResetsAt":null,"canReview":true,"sessions":7,"canTidy":true,"checksWorktrees":true,"isBusy":true,"last":null},"project":"a","bot":{"folder":"a","isOfProject":true},"projects":[{"id":"a","name":"a","problem":null,"needsFolder":true,"bots":[],"refusedModes":[],"refusedModesInFolder":[]}],"agents":[{"id":"a","name":"a","problem":null,"botProblem":null,"models":[],"efforts":[],"modes":[],"model":null,"effort":null,"mode":{"type":"ask"}}],"defaultAgent":"a","leastApart":7,"mostApart":7,"refused":{"draft":"a","part":null,"problem":"a"}}
   ],
   "ScheduleTrigger": [
     {"minutes":7,"type":"every"},

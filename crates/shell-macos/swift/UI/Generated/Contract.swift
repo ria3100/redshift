@@ -1002,17 +1002,29 @@ nonisolated public struct ScheduleProject: Codable, Hashable, Sendable {
     public var problem: String?
     public var needsFolder: Bool
     public var bots: [ScheduleBot]
-    public var refusesAuto: [String]
-    public var refusesAutoInFolder: [String]
+    public var refusedModes: [RefusedMode]
+    public var refusedModesInFolder: [RefusedMode]
 
-    public init(id: String, name: String, problem: String?, needsFolder: Bool, bots: [ScheduleBot], refusesAuto: [String], refusesAutoInFolder: [String]) {
+    public init(id: String, name: String, problem: String?, needsFolder: Bool, bots: [ScheduleBot], refusedModes: [RefusedMode], refusedModesInFolder: [RefusedMode]) {
         self.id = id
         self.name = name
         self.problem = problem
         self.needsFolder = needsFolder
         self.bots = bots
-        self.refusesAuto = refusesAuto
-        self.refusesAutoInFolder = refusesAutoInFolder
+        self.refusedModes = refusedModes
+        self.refusedModesInFolder = refusedModesInFolder
+    }
+}
+
+nonisolated public struct RefusedMode: Codable, Hashable, Sendable {
+    public var agent: String
+    public var mode: AgentMode
+    public var withoutBot: Bool
+
+    public init(agent: String, mode: AgentMode, withoutBot: Bool) {
+        self.agent = agent
+        self.mode = mode
+        self.withoutBot = withoutBot
     }
 }
 

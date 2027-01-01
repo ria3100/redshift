@@ -720,7 +720,7 @@ fn a_bot_whose_files_are_in_the_folder_does_not_work_by_itself() {
         let mut acp = Acp::talk(&Antigravity, &bot(Mode::Auto), &host(folder));
         assert_eq!(
             acp.start().events,
-            [Event::Broken(Trouble::AutoWithBot)],
+            [Event::Broken(Trouble::ModeWithBot(Mode::Auto))],
             "{folder}"
         );
         let mut acp = opened(&bot(Mode::AcceptEdits), folder);

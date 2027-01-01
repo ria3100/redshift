@@ -112,8 +112,9 @@ impl Agent for ClaudeCode {
             modes: &Mode::ALL,
             accepts: Accepts::Edits,
             instructions: true,
-            auto_needs_bot_apart: false,
+            needs_bot_apart: &[],
             tools: true,
+            workers: true,
             tool_patience: None,
         }
     }

@@ -7,7 +7,7 @@
 //! focus.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use redshift_agent::Standing;
 use redshift_agent::meets;
@@ -31,7 +31,7 @@ use redshift_core::workspace::{
 use redshift_os::{after, on_main, time_offset, time_offset_in, time_zone};
 
 use super::agents::{Found as FoundAgent, can_be_bot};
-use super::bots::{copy_of, look_of, own_look, real, refuses_auto};
+use super::bots::{copy_of, look_of, own_look, real, refuses};
 use super::clearing::{count_there, make_room_soon};
 use super::looking::Group;
 use super::notices::Notice;
@@ -46,10 +46,10 @@ use crate::work::{self, spawn};
 use redshift_i18n as i18n;
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
-    BotChoice, BotItem, BotSheetPurpose, FolderHolder, HolderState, ModelItem, RunResult,
-    ScheduleAgent, ScheduleBot, ScheduleDraft, ScheduleEfforts, ScheduleHistory, ScheduleItem,
-    ScheduleList, SchedulePart, SchedulePlace, ScheduleProject, ScheduleRefused, ScheduleRun,
-    ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason, SkippedTimes,
+    BotChoice, BotItem, BotSheetPurpose, FolderHolder, HolderState, ModelItem, RefusedMode,
+    RunResult, ScheduleAgent, ScheduleBot, ScheduleDraft, ScheduleEfforts, ScheduleHistory,
+    ScheduleItem, ScheduleList, SchedulePart, SchedulePlace, ScheduleProject, ScheduleRefused,
+    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason, SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -80,7 +80,8 @@ enum Obstacle {
     UnknownAgent(String),
     /// The agent needs the user before it can be used.
     Agent(String),
-    AutoWithBot(AgentId),
+    /// The bot's files would not be safe from the agent in this mode.
+    ModeWithBot(AgentId, Mode),
     /// The kind of trigger is of a later version.
     UnknownTrigger,
     FullAccess,
@@ -101,7 +102,11 @@ impl Obstacle {
             Self::NotAgreed { again: true } => tr!("schedules-bot-changed"),
             Self::UnknownAgent(name) => tr!("schedules-unknown-agent", agent = name.clone()),
             Self::Agent(state) => state.clone(),
-            Self::AutoWithBot(agent) => auto_with_bot(agent),
+            Self::ModeWithBot(agent, mode) => tr!(
+                "schedules-mode-with-bot",
+                agent = agent_name(agent),
+                mode = snapshot::mode_name(*mode)
+            ),
             Self::UnknownTrigger => tr!("schedules-unknown-trigger"),
             Self::FullAccess => tr!("schedules-no-full"),
             Self::TooManyWorktrees => tr!("schedules-too-many", count = MOST_WORKTREES),
@@ -112,10 +117,6 @@ impl Obstacle {
 
 /// Why a draft is not saved, and where the user can change that.
 type Refusal = (Option<SchedulePart>, String);
-
-fn auto_with_bot(agent: &AgentId) -> String {
-    tr!("schedules-auto-with-bot", agent = agent_name(agent))
-}
 
 /// What was found where a schedule is to work.
 struct Examined {
@@ -649,12 +650,12 @@ impl State {
         if let Some(state) = barred.or_else(|| self.agent_problem(&plan.agent)) {
             return Some(Obstacle::Agent(state));
         }
-        match plan.mode {
-            Mode::Full => return Some(Obstacle::FullAccess),
-            Mode::Auto if auto_is_refused(&plan.agent, project, plan.place) => {
-                return Some(Obstacle::AutoWithBot(plan.agent.clone()));
-            }
-            Mode::Ask | Mode::AcceptEdits | Mode::Auto => {}
+        if plan.mode == Mode::Full {
+            return Some(Obstacle::FullAccess);
+        }
+        let folder = folder_of_runs(project, plan.place);
+        if is_refused(&plan.agent, plan.mode, plan.bot.is_some(), &folder) {
+            return Some(Obstacle::ModeWithBot(plan.agent.clone(), plan.mode));
         }
         (has_worktrees && examined.worktrees >= MOST_WORKTREES)
             .then_some(Obstacle::TooManyWorktrees)
@@ -1126,8 +1127,14 @@ impl State {
         if !known.abilities().modes.contains(&mode) {
             return refusal(SchedulePart::Mode, tr!("schedules-incomplete"));
         }
-        if mode == Mode::Auto && auto_is_refused(&agent, project, place) {
-            return refusal(SchedulePart::Mode, auto_with_bot(&agent));
+        if is_refused(
+            &agent,
+            mode,
+            draft.bot.is_some(),
+            &folder_of_runs(project, place),
+        ) {
+            let problem = Obstacle::ModeWithBot(agent, mode).text();
+            return refusal(SchedulePart::Mode, problem);
         }
         let plan = Plan {
             bot: draft.bot.as_ref().map(|bot| {
@@ -1461,13 +1468,6 @@ impl State {
             let item = snapshot::bot(&found.folder, &bot.name, &look);
             Some(schedule_bot(project, item))
         };
-        let refuses = |project: &Project, place| {
-            let agents = AgentId::KNOWN.into_iter();
-            agents
-                .filter(|agent| auto_is_refused(agent, project, place))
-                .map(String::from)
-                .collect()
-        };
         let of = |project: &Project| {
             let ground = self.scheduling.grounds.get(&project.id);
             let theirs = ground.into_iter().flat_map(|ground| &ground.bots);
@@ -1484,8 +1484,8 @@ impl State {
                     .map(Obstacle::text),
                 needs_folder: self.has_no_commit(&project.id),
                 bots: theirs.chain(own).collect(),
-                refuses_auto: refuses(project, RunPlace::Worktree),
-                refuses_auto_in_folder: refuses(project, RunPlace::Folder),
+                refused_modes: refused_modes(&folder_of_runs(project, RunPlace::Worktree)),
+                refused_modes_in_folder: refused_modes(&folder_of_runs(project, RunPlace::Folder)),
             }
         };
         self.workspace.projects.iter().map(of).collect()
@@ -1598,15 +1598,34 @@ fn mode_by_itself(mode: Mode, able: &[Mode]) -> Mode {
     }
 }
 
-/// Whether the agent would not work by itself, since the bot's files are where it works.
-fn auto_is_refused(agent: &AgentId, project: &Project, place: RunPlace) -> bool {
-    let folder = match place {
+/// What the folders are in that the runs work in, or the folder itself.
+fn folder_of_runs(project: &Project, place: RunPlace) -> PathBuf {
+    match place {
         RunPlace::Worktree => {
             real(profile::worktrees()).join(redshift_git::folder_name(&project.name))
         }
         RunPlace::Folder => real(project.path.clone()),
-    };
-    redshift_agent::agent(agent).is_some_and(|agent| refuses_auto(agent, &folder))
+    }
+}
+
+/// Whether a schedule cannot have this mode, since the files of bots are in `folder`. The automatic
+/// one is refused without a bot too.
+fn is_refused(agent: &AgentId, mode: Mode, has_bot: bool, folder: &Path) -> bool {
+    (has_bot || mode == Mode::Auto)
+        && redshift_agent::agent(agent).is_some_and(|agent| refuses(agent, mode, folder))
+}
+
+fn refused_modes(folder: &Path) -> Vec<RefusedMode> {
+    let all = AgentId::KNOWN
+        .into_iter()
+        .flat_map(|agent| Mode::ALL.map(|mode| (agent.clone(), mode)));
+    all.filter(|(agent, mode)| is_refused(agent, *mode, true, folder))
+        .map(|(agent, mode)| RefusedMode {
+            without_bot: is_refused(&agent, mode, false, folder),
+            agent: agent.into(),
+            mode: agent_mode(mode),
+        })
+        .collect()
 }
 
 /// The time that the user chose, or what is wrong with it. One that has passed can stay as it was
@@ -1664,13 +1683,12 @@ fn skipped_item(skipped: Skipped) -> SkippedTimes {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use std::process::Command;
 
     use redshift_agent::{Approval, Event};
     use redshift_core::timeline::ToolKind;
 
+    use super::super::agents::testing::NoBot;
     use super::super::attention::seen;
     use super::super::clearing::finish;
     use super::super::testing::{take, with_sessions};
@@ -1826,20 +1844,20 @@ mod tests {
         }
     }
 
-    /// The agent of new sessions cannot work as a bot.
-    fn with_codex() -> App {
-        let app = App::new();
+    /// The agent of new sessions, which cannot work as a bot here.
+    fn with_codex() -> (App, NoBot) {
+        let (app, no_bot) = (App::new(), NoBot::new(AgentId::Codex));
         on(|state| {
             state.agents.settings.agent = Some(AgentId::Codex);
             assert_eq!(state.agents.first(), AgentId::Codex);
             assert_eq!(state.agents.first_bot(), AgentId::ClaudeCode);
         });
-        app
+        (app, no_bot)
     }
 
     #[test]
     fn an_agent_that_cannot_be_a_bot_gets_no_schedule_with_one() {
-        let app = with_codex();
+        let (app, _no_bot) = with_codex();
         let mut draft = draft(&app);
         on(|state| {
             let agents = state.schedule_agents();
@@ -1878,7 +1896,7 @@ mod tests {
 
     #[test]
     fn without_a_bot_any_agent_can_be_chosen() {
-        let app = with_codex();
+        let (app, _no_bot) = with_codex();
         let mut draft = draft(&app);
         draft.bot = None;
         draft.agent = AgentId::Codex.into();
@@ -1910,7 +1928,7 @@ mod tests {
 
     #[test]
     fn a_new_schedule_begins_with_the_agent_of_new_sessions_unless_it_is_for_a_bot() {
-        let _app = with_codex();
+        let _both = with_codex();
         let first = |only: Option<OnlyBot>| {
             on(|state| {
                 state.screens.get_mut(AT).unwrap().schedule_sheet = None;
@@ -1923,6 +1941,60 @@ mod tests {
         assert_eq!(first(None), String::from(AgentId::Codex));
         let bot = Some((None, "checker".to_owned()));
         assert_eq!(first(bot), String::from(AgentId::ClaudeCode));
+    }
+
+    #[test]
+    fn a_mode_in_which_a_bot_could_change_its_files_is_refused_where_they_are() {
+        let app = App::new();
+        let bots = profile::bots();
+        on(|state| state.workspace.projects[0].path = bots.parent().unwrap().to_owned());
+        let of_folder = on(|state| state.schedule_projects().remove(0).refused_modes_in_folder);
+        let mut draft = draft(&app);
+        draft.place = SchedulePlace::Folder;
+        let bot = draft.bot.clone();
+        for (agent, mode, with_bot, without) in [
+            (AgentId::Codex, Mode::Ask, false, false),
+            (AgentId::Codex, Mode::AcceptEdits, true, false),
+            (AgentId::Codex, Mode::Auto, true, true),
+            (AgentId::Antigravity, Mode::AcceptEdits, false, false),
+            (AgentId::Antigravity, Mode::Auto, true, true),
+            (AgentId::ClaudeCode, Mode::Auto, false, false),
+        ] {
+            let name = agent_name(&agent);
+            let shown = of_folder
+                .iter()
+                .find(|it| it.agent == String::from(agent.clone()) && it.mode == agent_mode(mode));
+            assert_eq!(shown.is_some(), with_bot, "{name}, {mode:?}");
+            assert_eq!(shown.is_some_and(|it| it.without_bot), without);
+            for (bot, is_refused) in [(bot.clone(), with_bot), (None, without)] {
+                draft.bot = bot;
+                draft.agent = agent.clone().into();
+                draft.mode = agent_mode(mode);
+                let kept = on(|state| state.keep_schedule(&draft));
+                let refused = kept.err();
+                assert_eq!(refused.is_some(), is_refused, "{name}, {mode:?}");
+                let obstacle = Obstacle::ModeWithBot(agent.clone(), mode);
+                if let Some((part, problem)) = refused {
+                    assert_eq!(part, Some(SchedulePart::Mode));
+                    assert_eq!(problem, obstacle.text());
+                    assert!(problem.contains(&snapshot::mode_name(mode)));
+                }
+                let entry = app.edit(|entry| {
+                    entry.plan.bot = draft.bot.as_ref().map(|_| BotRef::Own("checker".into()));
+                    entry.plan.place = RunPlace::Folder;
+                    (entry.plan.agent, entry.plan.mode) = (agent.clone(), mode);
+                    entry.clone()
+                });
+                let found = Examined {
+                    has_folder: true,
+                    has_commit: true,
+                    bot: None,
+                    worktrees: 0,
+                };
+                let now = on(|state| state.obstacle(&entry, &found));
+                assert_eq!(now, is_refused.then_some(obstacle), "{name}, {mode:?}");
+            }
+        }
     }
 
     #[test]

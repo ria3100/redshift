@@ -149,6 +149,10 @@ impl Agents {
 }
 
 pub(crate) fn can_be_bot(id: &AgentId) -> bool {
+    #[cfg(test)]
+    if testing::NO_BOT.with_borrow(|no_bot| no_bot.as_ref() == Some(id)) {
+        return false;
+    }
     agent(id).is_some_and(|agent| agent.abilities().instructions)
 }
 
@@ -403,6 +407,33 @@ impl State {
 }
 
 #[cfg(test)]
+pub(super) mod testing {
+    use std::cell::RefCell;
+
+    use super::AgentId;
+
+    thread_local! {
+        pub(super) static NO_BOT: RefCell<Option<AgentId>> = const { RefCell::new(None) };
+    }
+
+    /// As long as it is there, the agent cannot work as a bot.
+    pub(in crate::controller) struct NoBot;
+
+    impl NoBot {
+        pub(in crate::controller) fn new(agent: AgentId) -> Self {
+            NO_BOT.set(Some(agent));
+            Self
+        }
+    }
+
+    impl Drop for NoBot {
+        fn drop(&mut self) {
+            NO_BOT.set(None);
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
@@ -414,6 +445,7 @@ mod tests {
     use super::super::question::answered;
     use super::super::testing::with_sessions;
     use super::super::{STATE, perform, shown};
+    use super::testing::NoBot;
     use super::*;
     use redshift_protocol::contract::{AcceptedWork, AgentMode, ProgramItem};
     use redshift_protocol::message::{Answer, ToScreen};
@@ -635,15 +667,20 @@ mod tests {
             let header = chat.session.unwrap();
             (header.accepts, header.delegation.is_some())
         };
-        assert_eq!(shown(AgentId::Codex), (AcceptedWork::Sandboxed, false));
+        assert_eq!(shown(AgentId::Codex), (AcceptedWork::Sandboxed, true));
         assert_eq!(shown(AgentId::ClaudeCode), (AcceptedWork::Edits, true));
         let folder = (AcceptedWork::EditsInFolder, true);
         assert_eq!(shown(AgentId::Antigravity), folder);
     }
 
     #[test]
+    fn every_known_agent_can_work_as_a_bot() {
+        assert!(AgentId::KNOWN.iter().all(can_be_bot));
+    }
+
+    #[test]
     fn a_bot_gets_only_an_agent_that_can_work_as_one() {
-        let _app = App::new();
+        let (_app, _no_bot) = (App::new(), NoBot::new(AgentId::Codex));
         let set = |session: &str, id: AgentId| {
             let (session, agent) = (session.to_owned(), String::from(id));
             perform(AT, Action::SetAgent { session, agent });
@@ -709,7 +746,7 @@ mod tests {
 
     #[test]
     fn a_bot_begins_with_the_first_agent_that_is_ready() {
-        let _app = App::new();
+        let (_app, _no_bot) = (App::new(), NoBot::new(AgentId::Codex));
         let first = || on(|state| state.agents.first_bot());
         settle(|settings| settings.agent = Some(AgentId::Antigravity));
         assert_eq!(first(), AgentId::Antigravity);
@@ -817,6 +854,7 @@ mod tests {
     #[test]
     fn an_agent_that_needs_setup_cannot_be_chosen_for_a_schedule_with_or_without_a_bot() {
         let (mut state, _data) = with_sessions();
+        let _no_bot = NoBot::new(AgentId::Codex);
         let signed_out = Found::There(Health {
             version: None,
             standing: Standing::SignedOut,

@@ -24,6 +24,7 @@ use crate::gate;
 use crate::places::resolve;
 use crate::process::{Process, Report, Spawn};
 use crate::relay::{self, Door};
+use crate::snapshot::mode_name;
 use redshift_protocol::message::PROTOCOL;
 
 /// What the user says at once.
@@ -121,7 +122,9 @@ pub(crate) fn explain(agent: &dyn Agent, trouble: &Trouble) -> String {
             agent = name,
             path = visible(path).into_owned()
         ),
-        Trouble::AutoWithBot => tr!("agent-auto-with-bot", agent = name),
+        Trouble::ModeWithBot(mode) => {
+            tr!("agent-mode-with-bot", agent = name, mode = mode_name(*mode))
+        }
     }
 }
 

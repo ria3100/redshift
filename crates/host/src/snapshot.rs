@@ -694,6 +694,16 @@ fn delegation(delegation: Delegation) -> DelegationChoice {
     }
 }
 
+/// As it is called where the user chooses it.
+pub(crate) fn mode_name(mode: Mode) -> String {
+    match mode {
+        Mode::Ask => tr!("mode-ask"),
+        Mode::AcceptEdits => tr!("mode-edits"),
+        Mode::Auto => tr!("mode-auto"),
+        Mode::Full => tr!("mode-full"),
+    }
+}
+
 pub(crate) fn agent_mode(mode: Mode) -> AgentMode {
     match mode {
         Mode::Ask => AgentMode::Ask,

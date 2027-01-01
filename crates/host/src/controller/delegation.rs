@@ -120,8 +120,7 @@ pub(super) fn delegation_of(agent: &dyn Agent, entry: &Session) -> Delegation {
 }
 
 pub(crate) fn can_have_workers(agent: &dyn Agent) -> bool {
-    let abilities = agent.abilities();
-    abilities.tools && abilities.instructions
+    agent.abilities().workers
 }
 
 impl State {

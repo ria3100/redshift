@@ -52,8 +52,9 @@ impl Agent for OpenCode {
             modes: &[Mode::Ask, Mode::AcceptEdits, Mode::Full],
             accepts: Accepts::Edits,
             instructions: false,
-            auto_needs_bot_apart: false,
+            needs_bot_apart: &[],
             tools: false,
+            workers: false,
             tool_patience: None,
         }
     }

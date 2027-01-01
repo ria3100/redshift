@@ -75,8 +75,9 @@ impl Agent for Antigravity {
             modes: &Mode::ALL,
             accepts: Accepts::EditsInFolder,
             instructions: true,
-            auto_needs_bot_apart: true,
+            needs_bot_apart: &[Mode::Auto],
             tools: true,
+            workers: true,
             tool_patience: Some(TOOL_PATIENCE),
         }
     }

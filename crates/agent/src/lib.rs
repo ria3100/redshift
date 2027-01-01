@@ -208,10 +208,13 @@ pub struct Abilities {
     pub accepts: Accepts,
     /// It takes the instructions of a bot.
     pub instructions: bool,
-    /// It refuses the automatic mode where the bot's files are in the same folder ([`meets`]).
-    pub auto_needs_bot_apart: bool,
+    /// The modes that it refuses where the bot's files are in the same folder ([`meets`]), since it
+    /// could change them there without asking.
+    pub needs_bot_apart: &'static [Mode],
     /// It can use the app's tools ([`Event::Called`]).
     pub tools: bool,
+    /// It can leave work to workers, and is kept from edits where only they make them.
+    pub workers: bool,
     /// How long a call of one may take before the agent gives up. `None` if that is long enough
     /// for anything.
     pub tool_patience: Option<Duration>,
@@ -436,8 +439,8 @@ pub enum Trouble {
     Refused(String),
     /// The bot changed this file of its own without asking.
     EditedBot(String),
-    /// In the automatic mode the bot could change its own files, as they are in the same folder.
-    AutoWithBot,
+    /// In this mode the bot could change its own files, as they are in the same folder.
+    ModeWithBot(Mode),
 }
 
 /// How full the conversation is. It holds until the next one or [`Event::Compacted`].

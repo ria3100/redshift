@@ -405,6 +405,14 @@ fn cut() -> Cut {
     }
 }
 
+/// The settings of a conversation that hold nothing but the server of the app's tools.
+fn only_server(talk: &Talk, params: &Value) -> Value {
+    let server = format!("mcp_servers.{}", talk.server().unwrap().name);
+    let its = &params["config"][&server];
+    assert!(its.is_object());
+    json!({ server: its })
+}
+
 #[test]
 fn a_conversation_that_starts_over_is_a_copy_up_to_a_turn() {
     let again = Launch {
@@ -420,6 +428,7 @@ fn a_conversation_that_starts_over_is_a_copy_up_to_a_turn() {
         "threadId": "old", "lastTurnId": "u7", "excludeTurns": true, "cwd": "/w",
         "model": "gpt-6.1-sol", "approvalPolicy": "on-request",
         "approvalsReviewer": "auto_review", "sandbox": "read-only",
+        "config": only_server(&talk, &request["params"]),
     });
     assert_eq!(request["params"], expected);
     assert_eq!(events, [Event::Using("gpt-6.1-sol".into())]);
@@ -1743,7 +1752,7 @@ fn as_bot(launch: Launch) -> Launch {
 }
 
 fn bot(mode: Mode) -> Talk {
-    Talk::new(&as_bot(launch(mode)), &host()).with_tools()
+    Talk::new(&as_bot(launch(mode)), &host())
 }
 
 fn method<'a>(all: &'a [Value], method: &str) -> Option<&'a Value> {
@@ -1779,7 +1788,7 @@ fn a_bot_is_told_what_it_is_after_the_users_own_instructions() {
         ..launch(Mode::Ask)
     };
     for (launch, opens) in [(resumed, "thread/resume"), (copied, "thread/fork")] {
-        let mut talk = Talk::new(&as_bot(launch), &host()).with_tools();
+        let mut talk = Talk::new(&as_bot(launch), &host());
         let (all, _) = open(&mut talk);
         let params = method(&all, opens).unwrap();
         let told = params["developerInstructions"].as_str().unwrap();
@@ -1791,9 +1800,10 @@ fn a_bot_is_told_what_it_is_after_the_users_own_instructions() {
     let (all, _) = open(&mut plain);
     assert_eq!(method(&all, "config/read"), None, "the user's hold as ever");
     let params = method(&all, "thread/start").unwrap();
-    for key in ["developerInstructions", "config", "ephemeral"] {
+    for key in ["developerInstructions", "ephemeral"] {
         assert!(params.get(key).is_none(), "{key}");
     }
+    assert_eq!(params["config"], only_server(&plain, params));
 }
 
 #[test]
@@ -1859,7 +1869,7 @@ fn what_nobody_goes_back_to_is_not_recorded() {
             role,
             ..as_bot(launch(Mode::Ask))
         };
-        let (all, _) = open(&mut Talk::new(&launch, &host()).with_tools());
+        let (all, _) = open(&mut Talk::new(&launch, &host()));
         let params = method(&all, "thread/start").unwrap();
         assert_eq!(params["ephemeral"] == true, is_left_out, "{role:?}");
     }
@@ -1940,11 +1950,11 @@ fn a_bot_whose_files_are_in_the_folder_is_asked_about_all() {
     let within = |mode: Mode| {
         let mut launch = as_bot(launch(mode));
         launch.bot.as_mut().unwrap().locked = vec!["/w/bots".into()];
-        Talk::new(&launch, &host()).with_tools()
+        Talk::new(&launch, &host())
     };
     for mode in [Mode::AcceptEdits, Mode::Auto] {
         let output = within(mode).start();
-        assert_eq!(output.events, [Event::Broken(Trouble::AutoWithBot)]);
+        assert_eq!(output.events, [Event::Broken(Trouble::ModeWithBot(mode))]);
         assert_eq!(output.send, [""; 0]);
         let mut talk = within(Mode::Ask);
         open(&mut talk);
@@ -1956,10 +1966,12 @@ fn a_bot_whose_files_are_in_the_folder_is_asked_about_all() {
 }
 
 #[test]
-fn it_is_no_bot_as_long_as_that_is_not_safe() {
+fn it_can_be_a_bot_and_gets_the_apps_tools() {
     let abilities = Codex.abilities();
-    assert!(!abilities.instructions && !abilities.tools);
-    assert!(!Codex.launch(&launch(Mode::Ask), &host()).relays);
+    assert!(abilities.instructions && abilities.tools && abilities.workers);
+    for launch in [launch(Mode::Ask), as_bot(launch(Mode::Ask))] {
+        assert!(Codex.launch(&launch, &host()).relays);
+    }
 }
 
 /// `HookMetadata` of the app's own hook.
@@ -1987,7 +1999,7 @@ fn delegating(delegation: Delegation) -> Launch {
 
 /// Opens it with these answers. Returns what the conversation is opened with, and what was told.
 fn begun_with(version: &str, hooks: &Value) -> (Talk, Value, Vec<Event>) {
-    let mut talk = Talk::new(&delegating(Delegation::Always), &host()).with_tools();
+    let mut talk = Talk::new(&delegating(Delegation::Always), &host());
     let mut all = sent(&talk.start());
     let mut events = Vec::new();
     loop {
@@ -2012,10 +2024,7 @@ fn begun_with(version: &str, hooks: &Value) -> (Talk, Value, Vec<Event>) {
 
 #[test]
 fn codex_asks_the_app_before_edits_where_workers_make_them() {
-    let start = |delegation| {
-        let launch = delegating(delegation);
-        equipped(Talk::new(&launch, &host()).with_tools(), &launch, &host())
-    };
+    let start = |delegation| Codex.launch(&delegating(delegation), &host());
     let plain = start(Delegation::Off);
     assert_eq!(
         (plain.arguments, plain.gate),
@@ -2117,7 +2126,7 @@ fn an_edit_that_the_hook_lets_through_is_asked_about_as_ever() {
         mode: Mode::Ask,
         ..delegating(Delegation::Auto)
     };
-    let mut talk = Talk::new(&launch, &host()).with_tools();
+    let mut talk = Talk::new(&launch, &host());
     let (all, _) = open(&mut talk);
     let params = method(&all, "thread/start").unwrap();
     assert!(params["config"].get("hooks.state").is_some());
@@ -2137,7 +2146,7 @@ fn an_edit_that_the_hook_lets_through_is_asked_about_as_ever() {
 #[test]
 fn a_session_without_workers_needs_no_hook() {
     let launch = delegating(Delegation::Off);
-    let (all, events) = open(&mut Talk::new(&launch, &host()).with_tools());
+    let (all, events) = open(&mut Talk::new(&launch, &host()));
     assert_eq!(method(&all, "hooks/list"), None);
     assert!(
         !events

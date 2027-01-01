@@ -776,7 +776,7 @@ impl Connection for Acp {
     fn start(&mut self) -> Output {
         let mut output = Output::default();
         if self.launch.mode == Mode::Auto && self.places.has_locked_within() {
-            self.breaks(Trouble::AutoWithBot, &mut output);
+            self.breaks(Trouble::ModeWithBot(Mode::Auto), &mut output);
             return output;
         }
         let params = json!({

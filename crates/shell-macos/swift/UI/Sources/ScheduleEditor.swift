@@ -322,7 +322,8 @@ struct ScheduleEditor: View {
                 if !efforts.contains(where: { $0.id == choices.effort }) { choices.effort = nil }
             }
             switch choices.mode {
-            case .auto where refusesAuto: Problem(L10n.schedulesAutoWithBot(agent: agent?.name ?? choices.agent))
+            case _ where isModeRefused:
+                Problem(L10n.schedulesModeWithBot(mode: choices.mode.title, agent: agent?.name ?? choices.agent))
             case .ask, .acceptEdits: Note(L10n.schedulesAskWarning)
             case .auto, .full: EmptyView()
             }
@@ -338,9 +339,11 @@ struct ScheduleEditor: View {
     private var models: [ModelItem] { agent?.models ?? [] }
     private var efforts: [EffortItem] { agent?.efforts.first { $0.model == choices.model }?.efforts ?? [] }
     private var modes: [AgentMode] { agent?.modes ?? [choices.mode] }
-    private var refusesAuto: Bool {
-        let refusing = choices.place == .folder ? project?.refusesAutoInFolder : project?.refusesAuto
-        return refusing?.contains(choices.agent) ?? false
+    private var isModeRefused: Bool {
+        let refused = choices.place == .folder ? project?.refusedModesInFolder : project?.refusedModes
+        return refused?.contains {
+            $0.agent == choices.agent && $0.mode == choices.mode && (choices.bot != nil || $0.withoutBot)
+        } ?? false
     }
 
     private var buttons: some View {

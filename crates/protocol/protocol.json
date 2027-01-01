@@ -1947,6 +1947,13 @@
       },
       "else": "busy"
     },
+    "RefusedMode": {
+      "fields": {
+        "agent": "text",
+        "mode": "AgentMode",
+        "withoutBot": "bool"
+      }
+    },
     "RemarkItem": {
       "fields": {
         "author": "text",
@@ -2133,8 +2140,8 @@
         "name": "text",
         "needsFolder": "bool",
         "problem": "text?",
-        "refusesAuto": "[text]",
-        "refusesAutoInFolder": "[text]"
+        "refusedModes": "[RefusedMode]",
+        "refusedModesInFolder": "[RefusedMode]"
       }
     },
     "ScheduleRefused": {
