@@ -8,7 +8,6 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Error, Result};
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{
     DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
@@ -16,6 +15,9 @@ use std::os::unix::fs::{
 use std::path::{Path, PathBuf};
 
 use crate::process::own_user;
+use crate::system::files::WITHOUT_LINKS;
+
+pub use crate::system::files::{first_name, free_start};
 
 const PRIVATE_FOLDER: u32 = 0o700;
 const PRIVATE_FILE: u32 = 0o600;
@@ -101,7 +103,7 @@ impl Opening for OpenOptions {
     }
 
     fn without_links(&mut self) -> &mut Self {
-        self.custom_flags(libc::O_NOFOLLOW_ANY)
+        self.custom_flags(WITHOUT_LINKS)
     }
 }
 
@@ -110,29 +112,8 @@ pub fn open_without_links(path: &Path) -> Result<File> {
     OpenOptions::new()
         .read(true)
         // A pipe would block.
-        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+        .custom_flags(WITHOUT_LINKS | libc::O_NONBLOCK)
         .open(path)
-}
-
-/// Makes a file at `path`, where nothing may be yet, that has what `file` has now and that only the
-/// user can read and write. Both share what is on the disk, so it takes no time and no room.
-///
-/// # Errors
-///
-/// It has to be on the same disk, and not every kind of disk can do that.
-pub fn clone_file(file: &File, path: &Path) -> Result<()> {
-    let to = CString::new(bytes_of(path)).map_err(Error::other)?;
-    // SAFETY: The descriptor is open for as long as `file`, and the path ends with a zero.
-    let result = unsafe { libc::fclonefileat(file.as_raw_fd(), libc::AT_FDCWD, to.as_ptr(), 0) };
-    if result == -1 {
-        return Err(Error::last_os_error());
-    }
-    // A file that is locked would have one that cannot be removed.
-    // SAFETY: The path ends with a zero.
-    if unsafe { libc::chflags(to.as_ptr(), 0) } == -1 {
-        return Err(Error::last_os_error());
-    }
-    make_private(path)
 }
 
 /// Replaces what the file says, wherever it was read or written before.
@@ -167,32 +148,6 @@ pub fn end_of(file: &File, most: u64) -> Result<Vec<u8>> {
 pub fn on_disk(file: &File) -> Result<u64> {
     // Of 512 bytes each, whatever the disk has.
     Ok(file.metadata()?.blocks() * 512)
-}
-
-/// Gives back what the disk has of the first `length` bytes, which read as zeros then. The rest stays
-/// where it is, also for others that write to the file meanwhile.
-///
-/// # Errors
-///
-/// Not every kind of disk can do that.
-pub fn free_start(file: &File, length: u64) -> Result<()> {
-    // Only whole blocks can go.
-    let length = length - length % file.metadata()?.blksize().max(1);
-    if length == 0 {
-        return Ok(());
-    }
-    let hole = libc::fpunchhole_t {
-        fp_flags: 0,
-        reserved: 0,
-        fp_offset: 0,
-        fp_length: i64::try_from(length).map_err(Error::other)?,
-    };
-    // SAFETY: The descriptor is open for as long as `file`, and the call only reads `hole`.
-    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &raw const hole) };
-    if result == -1 {
-        return Err(Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// Whether a file was not opened as there is a link in its path.
@@ -268,29 +223,6 @@ mod tests {
         assert!(is_below_file(
             &open_without_links(&file.join("x")).unwrap_err()
         ));
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn a_clone_is_the_users_alone_and_can_be_removed() {
-        let root = std::env::temp_dir().join(format!("redshift-clone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        make_folder(&root).unwrap();
-        let (one, other) = (root.join("one"), root.join("other"));
-        std::fs::write(&one, "a").unwrap();
-        set_mode(&one, 0o755).unwrap();
-        let flags = |flag: &str| {
-            let mut chflags = std::process::Command::new("/usr/bin/chflags");
-            assert!(chflags.arg(flag).arg(&one).status().unwrap().success());
-        };
-        let file = File::open(&one).unwrap();
-        flags("uchg");
-        clone_file(&file, &other).unwrap();
-        flags("nouchg");
-        assert_eq!(mode(&other), 0o600);
-        assert!(clone_file(&file, &other).is_err(), "something is there");
-        std::fs::write(&one, "b").unwrap();
-        assert_eq!(std::fs::read(&other).unwrap(), b"a");
         std::fs::remove_dir_all(root).unwrap();
     }
 

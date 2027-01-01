@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use redshift_os::group::{Signal, lead_session, tell};
 use redshift_os::local::UnixStream;
 use redshift_os::peer::{Token, has_argument, peer_user};
-use redshift_os::process::{info, own_user};
+use redshift_os::process::{Started, info, own_user};
 use redshift_os::sha256;
 
 use crate::arguments::HOST_ARGUMENT;
@@ -52,7 +52,7 @@ pub fn places(data: &Path) -> [PathBuf; 2] {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Peer {
     pid: i32,
-    started: u64,
+    started: Started,
     program: PathBuf,
 }
 

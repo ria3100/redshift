@@ -4,27 +4,15 @@
 
 //! The device between a shell and what stands for its terminal.
 
-use std::ffi::{CStr, OsStr};
 use std::fs::File;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, Result};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command};
-use std::time::Duration;
 
 use crate::group::lead_session;
-
-/// Asks for the path of the other side; it has room for 128 bytes (`sys/ttycom.h`).
-const TIOCPTYGNAME: libc::c_ulong = 0x4080_7453;
-
-/// The system's own mark to open a device again (`EREDRIVEOPEN` in its source). It gets out when
-/// several open `/dev/ptmx` at once.
-const OPEN_AGAIN: i32 = -6;
-/// How often a device is opened at most, and how long to wait in between.
-const MOST_TRIES: usize = 100;
-const PAUSE: Duration = Duration::from_millis(1);
+use crate::system::pty::{open, other_side};
 
 /// How many cells there are, and how many pixels they take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,23 +32,16 @@ impl Pty {
         let side = open()?;
         // SAFETY: It was opened right now, and nothing else has it.
         let side = unsafe { File::from_raw_fd(side) };
-        let mut path = [0_u8; 128];
-        // SAFETY: The descriptor is open, and the request writes at most 128 bytes.
+        // SAFETY: The descriptor is open.
         unsafe {
             done(libc::grantpt(side.as_raw_fd()))?;
             done(libc::unlockpt(side.as_raw_fd()))?;
-            done(libc::ioctl(
-                side.as_raw_fd(),
-                TIOCPTYGNAME,
-                path.as_mut_ptr(),
-            ))?;
         }
-        let path = CStr::from_bytes_until_nul(&path).map_err(Error::other)?;
         let other = File::options()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOCTTY)
-            .open(OsStr::from_bytes(path.to_bytes()))?;
+            .open(other_side(&side)?)?;
         let pty = Self(side);
         pty.resize(extent)?;
         lead_session(&mut command);
@@ -97,26 +78,7 @@ pub fn start_on(mut command: Command, side: OwnedFd) -> Result<Child> {
     command.spawn()
 }
 
-fn open() -> Result<libc::c_int> {
-    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK;
-    tried(|| {
-        // SAFETY: It has no preconditions.
-        let side = unsafe { libc::posix_openpt(flags) };
-        done(side).map(|()| side)
-    })
-}
-
-fn tried<T>(open: impl Fn() -> Result<T>) -> Result<T> {
-    for _ in 0..MOST_TRIES {
-        match open() {
-            Err(error) if error.raw_os_error() == Some(OPEN_AGAIN) => std::thread::sleep(PAUSE),
-            result => return result,
-        }
-    }
-    Err(ErrorKind::ResourceBusy.into())
-}
-
-fn done(result: libc::c_int) -> Result<()> {
+pub(crate) fn done(result: libc::c_int) -> Result<()> {
     if result < 0 {
         return Err(Error::last_os_error());
     }
@@ -125,9 +87,9 @@ fn done(result: libc::c_int) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
     use std::io::Read as _;
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
 
     use super::*;
 
@@ -142,23 +104,5 @@ mod tests {
         own.read_to_string(&mut text).unwrap();
         assert_eq!(text, "out\nerr\n", "and then it is closed");
         child.wait().unwrap();
-    }
-
-    #[test]
-    fn a_device_is_opened_again_but_not_for_ever() {
-        for (busy, opens) in [(0, true), (3, true), (usize::MAX, false)] {
-            let tries = Cell::new(0);
-            let opened = tried(|| {
-                tries.set(tries.get() + 1);
-                if tries.get() <= busy {
-                    return Err(Error::from_raw_os_error(OPEN_AGAIN));
-                }
-                Ok(())
-            });
-            assert_eq!(opened.is_ok(), opens, "{busy}");
-            assert!(tries.get() <= MOST_TRIES);
-        }
-        let refused = tried(|| Err::<(), _>(Error::from_raw_os_error(libc::ENXIO)));
-        assert_eq!(refused.unwrap_err().raw_os_error(), Some(libc::ENXIO));
     }
 }

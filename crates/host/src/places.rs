@@ -7,8 +7,7 @@
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
-use redshift_os::DATA_VOLUME;
-use redshift_os::files::is_same;
+use redshift_os::files::first_name;
 
 /// `path` with links and `..` followed and names in the case that the disk has. The end of it may be
 /// missing. `None` if it is not certain where a file with that path would be.
@@ -41,14 +40,6 @@ pub(crate) fn resolve(path: &Path) -> Option<PathBuf> {
         }
     }
     Some(real)
-}
-
-fn first_name(path: PathBuf) -> PathBuf {
-    let Ok(rest) = path.strip_prefix(DATA_VOLUME) else {
-        return path;
-    };
-    let first = Path::new("/").join(rest);
-    if is_same(&first, &path) { first } else { path }
 }
 
 #[cfg(test)]
@@ -90,7 +81,7 @@ mod tests {
         if root.join("work/A.TXT").exists() {
             assert_eq!(leads("work/A.TXT").as_deref(), Some("Work/a.txt"));
         }
-        let twin = Path::new(DATA_VOLUME).join(real.strip_prefix("/").unwrap());
+        let twin = Path::new("/System/Volumes/Data").join(real.strip_prefix("/").unwrap());
         if twin.exists() {
             assert_eq!(resolve(&twin.join("Work/new")), Some(real.join("Work/new")));
         }

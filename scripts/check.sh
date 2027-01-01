@@ -124,6 +124,10 @@ boundaries() {
             found=1
         fi
     done
+    if grep -rn 'target_os' crates --include='*.rs' --include=Cargo.toml | grep -v '^crates/os/'; then
+        echo "error: only crates/os may ask which system it is; say there what differs" >&2
+        found=1
+    fi
     if in_code 'redshift_host' crates/shell-macos/src | grep -v '^crates/shell-macos/src/main\.rs:'; then
         echo "error: only main.rs may use crates/host; a screen talks to it through crates/protocol" >&2
         found=1

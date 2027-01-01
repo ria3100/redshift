@@ -10,9 +10,8 @@ use std::io::{self, Error, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use redshift_os::files::{
-    Opening as _, clone_file, is_private_folder, make_folder, open_without_links,
-};
+use redshift_os::files::{Opening as _, is_private_folder, make_folder, open_without_links};
+use redshift_os::macos::clone_file;
 use redshift_protocol::message::Showing;
 
 /// Bytes of a file that are shown as text.

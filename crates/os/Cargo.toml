@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 libc.workspace = true
+serde.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-core-foundation = { workspace = true, default-features = false, features = ["std", "block2", "CFCGTypes", "CFData", "CFDictionary", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }

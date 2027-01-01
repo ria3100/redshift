@@ -22,7 +22,8 @@ use objc2_foundation::{
     NSRect, NSSize, NSString, NSUserDefaults, ns_string,
 };
 use redshift_i18n::tr;
-use redshift_os::{after, network};
+use redshift_os::after;
+use redshift_os::macos::{network, open_login_items};
 use redshift_protocol::contract::{Action, ReportSnapshot, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
 use redshift_protocol::place;
@@ -724,7 +725,7 @@ pub(crate) fn carry_out(from: HostId, what: ToScreen<Shown>) {
         }
         ToScreen::ComeForward => show_window(),
         ToScreen::OpenUrl { url } => front::open_url(&url),
-        ToScreen::OpenLoginItems => redshift_os::login_item::open_login_items(),
+        ToScreen::OpenLoginItems => open_login_items(),
         ToScreen::Reveal { path } => front::reveal(&path),
         ToScreen::ShowFile { path, title, how } => preview::show(path, title, how),
         ToScreen::Copy { text } => front::copy(&text),

@@ -9,13 +9,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The shell of a user who has not chosen one.
-const SHELL: &str = "/bin/zsh";
-/// Where programs are that the user installed for all, first the one of Homebrew.
-pub const INSTALLED: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+pub use crate::system::shell::INSTALLED;
+use crate::system::shell::SHELL;
+
 /// Lists the programs that are shells.
 const SHELLS: &str = "/etc/shells";
-const OF_MACOS: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+const OF_THE_SYSTEM: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
 /// The login shell with `command`: it reads what the user's profile says first.
 pub fn login_shell(command: &str) -> Command {
@@ -68,7 +67,10 @@ pub fn own_programs(home: &Path) -> PathBuf {
 
 /// The folders that programs are usually in.
 pub fn usual_folders(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let shared = INSTALLED.into_iter().chain(OF_MACOS).map(PathBuf::from);
+    let shared = INSTALLED
+        .into_iter()
+        .chain(OF_THE_SYSTEM)
+        .map(PathBuf::from);
     std::iter::once(own_programs(home)).chain(shared)
 }
 

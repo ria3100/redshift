@@ -627,6 +627,8 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
 
+    use redshift_os::process::Started;
+
     use super::*;
 
     /// For what comes in any case, however busy the Mac is.
@@ -638,6 +640,11 @@ mod tests {
             pid,
             identity: sleeping(pid),
         }
+    }
+
+    /// The start of a process that is none of those here.
+    fn of_another() -> Started {
+        serde_json::from_value(1.into()).unwrap()
     }
 
     /// Who `pid` is once it is `sleep`: between fork and exec it still is the shell.
@@ -747,7 +754,7 @@ mod tests {
         let pid = line.trim().parse().unwrap();
         let identity = sleeping(pid);
         let mut app = known(i32::try_from(std::process::id()).unwrap()).unwrap();
-        app.identity.started -= 1;
+        app.identity.started = of_another();
         LaunchedGroup {
             session: "s".into(),
             name: "Dev".into(),
@@ -785,10 +792,10 @@ mod tests {
         let mut left = kept.0.clone();
         drop(kept);
         assert_eq!(group_verdict(&left), Verdict::Unclear, "its app runs");
-        left.app.identity.started -= 1;
+        left.app.identity.started = of_another();
         let mut later = left.clone();
         for member in &mut later.members {
-            member.identity.started += 1;
+            member.identity.started = of_another();
         }
         assert_eq!(end_groups(vec![later]), [], "others have the IDs now");
         assert!(ids.iter().all(|id| exists(*id)), "and were left alone");
@@ -812,7 +819,7 @@ mod tests {
         let ids = others.each_ref().map(|other| other.id().cast_signed());
         let earlier = |pid| {
             let mut identity = sleeping(pid);
-            identity.started -= 1;
+            identity.started = of_another();
             Known { pid, identity }
         };
         // The job is still the one that was saved, while the shell and another job ended long ago.
@@ -842,7 +849,7 @@ mod tests {
         let mut other_program = has_app.clone();
         other_program.identity.program = Some("/bin/claude".into());
         let mut earlier = has_app.clone();
-        earlier.identity.started -= 1;
+        earlier.identity.started = of_another();
         let unclear = vec![has_app, other_program];
         let all = [unclear.clone(), vec![earlier]].concat();
         assert_eq!(end_all(all), unclear);

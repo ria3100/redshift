@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use redshift_os::process::Started;
 use serde::{Deserialize, Serialize};
 
 /// Takes over the processes whose parent has ended.
@@ -24,8 +25,7 @@ pub struct Launched {
 /// What stays the same while a process lives, and differs for the next one with its ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
-    /// Microseconds since 1970.
-    pub started: u64,
+    pub started: Started,
     /// `None` if its file was gone.
     pub program: Option<PathBuf>,
 }
@@ -103,7 +103,7 @@ pub enum Found {
     Nothing,
     Unreadable,
     Process {
-        started: u64,
+        started: Started,
         program: Option<PathBuf>,
         parent: u32,
     },
@@ -179,11 +179,23 @@ impl Known {
 mod tests {
     use super::*;
 
+    fn start(number: u64) -> Started {
+        serde_json::from_value(number.into()).unwrap()
+    }
+
+    #[test]
+    fn what_was_saved_with_a_number_is_read_and_saved_the_same() {
+        let text = r#"{"session":"s","pid":7,"started":1767225600123456,"program":"/bin/claude"}"#;
+        let saved: Launched = serde_json::from_str(text).unwrap();
+        assert_eq!(saved.identity.started, start(1_767_225_600_123_456));
+        assert_eq!(serde_json::to_string(&saved).unwrap(), text);
+    }
+
     fn group(app: Found, members: Vec<Found>, is_there: bool) -> Verdict {
         let known = |pid, started, program: &str| Known {
             pid,
             identity: Identity {
-                started,
+                started: start(started),
                 program: Some(program.into()),
             },
         };
@@ -239,7 +251,7 @@ mod tests {
         let known = Known {
             pid: 7,
             identity: Identity {
-                started: 1000,
+                started: start(1000),
                 program: None,
             },
         };
@@ -260,7 +272,7 @@ mod tests {
             session: "s".into(),
             pid: 7,
             identity: Identity {
-                started: 1000,
+                started: start(1000),
                 program: Some("/bin/claude".into()),
             },
         }
@@ -268,7 +280,7 @@ mod tests {
 
     fn found(started: u64, program: Option<&str>, parent: u32) -> Found {
         Found::Process {
-            started,
+            started: start(started),
             program: program.map(PathBuf::from),
             parent,
         }

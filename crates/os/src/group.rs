@@ -9,7 +9,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
 
-use crate::process::{MAX_CHILDREN, children, in_group, info, program};
+use crate::process::{MAX_CHILDREN, Started, children, in_group, info, program};
 
 /// Has `command` lead a group of its own.
 pub fn lead_group(command: &mut Command) -> &mut Command {
@@ -141,8 +141,7 @@ pub fn wait_for_end(pid: i32) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub pid: i32,
-    /// In microseconds since 1970.
-    pub started: u64,
+    pub started: Started,
     /// `None` if its file is gone.
     pub program: Option<PathBuf>,
 }

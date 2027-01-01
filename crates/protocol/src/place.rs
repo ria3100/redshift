@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use redshift_core::store::Store;
-use redshift_os::{APP_DATA, bundle_id};
+use redshift_os::{app_data, bundle_id};
 
 /// Ends the bundle ID of a test build.
 pub const TEST_BUNDLE_SUFFIX: &str = ".test";
@@ -45,7 +45,7 @@ pub fn other_folder() -> Option<PathBuf> {
 
 /// Holds all that is saved besides worktrees and bots.
 pub fn data() -> PathBuf {
-    other_folder().unwrap_or_else(|| home().join(APP_DATA).join("redshift"))
+    other_folder().unwrap_or_else(|| app_data(&home()).join("redshift"))
 }
 
 /// Holds what Redshift notes of itself.

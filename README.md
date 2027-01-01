@@ -68,7 +68,7 @@ In the modes that ask before commands and edits, both need your permission. Rule
 | `crates/agent` | The agents: what each can do, and its protocol (the `claude` CLI, the Agent Client Protocol for Antigravity, and the app-server of Codex) |
 | `crates/git` | Worktrees, differences, going back and pushing, with the `git` command |
 | `crates/vt` | A terminal without a screen, from [libghostty-vt](https://ghostty.org) |
-| `crates/os` | What the crates without a screen need of macOS: processes, private files, the login shell, images |
+| `crates/os` | What the crates without a screen need of the system: processes, private files, the login shell, images |
 | `crates/host` | What Redshift does: its state, the running agents and commands, and the UI strings |
 | `crates/host-only` | The host as a program without the app, which shows that it needs no screen |
 | `crates/screen` | What a screen decides by itself, whatever draws it |
