@@ -148,7 +148,7 @@ impl Endings {
         let left = all.clone();
         drop(all);
         let mut untold = left.len();
-        eprintln!("redshift: {untold} processes did not end in time");
+        log::could_not_for("end agents in time", format_args!("{untold} are left"));
         let (told, hears) = channel();
         for process in left {
             let told = told.clone();
@@ -160,7 +160,7 @@ impl Endings {
                 let _ = told.send(());
             });
             if let Err(error) = kills {
-                eprintln!("redshift: could not start a thread: {error}");
+                log::could_not("start a thread", &error);
             }
         }
         drop(told);
@@ -168,7 +168,7 @@ impl Endings {
         while untold > 0 {
             let rest = last.saturating_sub(began.elapsed());
             if hears.recv_timeout(rest).is_err() {
-                eprintln!("redshift: {untold} of them could not be killed");
+                log::could_not_for("kill agents", format_args!("{untold} are left"));
                 return;
             }
             untold -= 1;
