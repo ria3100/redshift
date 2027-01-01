@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Shells that the user types into. Each has a thread that starts it once a screen shows it, carries
-//! what comes and goes, and in the end ends all that was started there.
+//! what comes and goes, and in the end ends all that was started there. Another one looks for that.
 
 use std::fs::File;
 use std::io::Result;
@@ -25,6 +25,7 @@ use redshift_vt::{CellSize, Colors, Rgb, Scheme, Size};
 use crate::display::Fit;
 use crate::leftovers::{self, KeptGroup};
 use crate::line::{Carrier, Flow, Line};
+use crate::lookout::{Lookout, Seen};
 use crate::operation::give_port;
 use redshift_protocol::reach;
 
@@ -107,6 +108,15 @@ fn in_terminal(command: Command, size: Size, cell: CellSize) -> Result<(Box<dyn 
     Ok((Box::new(pty), child))
 }
 
+/// Finds what was started in the shell with this ID and returns what runs there, unless that is being
+/// ended.
+type Look = Box<dyn Fn(&mut Pack, i32, bool) -> Vec<(i32, String)> + Send>;
+
+fn look(pack: &mut Pack, shell: i32, ends: bool) -> Vec<(i32, String)> {
+    gather(pack, shell);
+    if ends { Vec::new() } else { programs(shell) }
+}
+
 /// Closes it on a thread of its own: macOS may not return from that while something that used the
 /// terminal does not end.
 fn let_go(device: Box<dyn Device>) {
@@ -178,7 +188,15 @@ impl Shell {
         let (shell, carrier) = Self::with_carrier()?;
         let (theirs, session) = (shell.clone(), session.to_owned());
         crate::work::spawn(move || {
-            theirs.supervise(&session, command, START, carrier, &(Arc::new(report) as _));
+            let look = Box::new(look);
+            theirs.supervise(
+                &session,
+                command,
+                START,
+                look,
+                carrier,
+                &(Arc::new(report) as _),
+            );
         });
         Ok(shell)
     }
@@ -286,6 +304,7 @@ impl Shell {
         session: &str,
         command: Command,
         start: Start,
+        look: Look,
         mut carrier: Carrier,
         report: &Report,
     ) {
@@ -299,7 +318,7 @@ impl Shell {
                     state.pid = Some(child.id().cast_signed());
                     drop(state);
                     self.report(report);
-                    self.follow(session, child, device, &mut carrier, report);
+                    self.follow(session, child, device, look, &mut carrier, report);
                 }
                 Err(error) => self.state().problem = Some(error.to_string()),
             }
@@ -313,12 +332,28 @@ impl Shell {
         carrier.stay();
     }
 
+    /// `runs` are the groups that were seen, and their names.
+    fn has_seen(&self, runs: Vec<(i32, String)>, report: &Report) {
+        let mut state = self.state();
+        let runs = if state.phase == Phase::Runs {
+            recognized(&state.ran, runs)
+        } else {
+            Vec::new()
+        };
+        if runs != state.ran {
+            state.ran = runs;
+            drop(state);
+            self.report(report);
+        }
+    }
+
     /// Until all that was started there has ended.
     fn follow(
         &self,
         session: &str,
         mut child: Child,
         device: Box<dyn Device>,
+        look: Look,
         carrier: &mut Carrier,
         report: &Report,
     ) {
@@ -326,8 +361,12 @@ impl Shell {
         let began = Instant::now();
         let shell = child.id().cast_signed();
         let mut kept = KeptGroup::in_terminal(session, shell);
-        let mut pack = Pack::of(shell);
-        let mut looked: Option<Instant> = None;
+        let line = self.line().clone();
+        let mut lookout = Lookout::new(
+            shell,
+            move |pack: &mut Pack, ends| look(pack, shell, ends),
+            move || line.wake(),
+        );
         let mut stop: Option<(Instant, Ending)> = None;
         let mut has_exit = false;
         loop {
@@ -342,6 +381,7 @@ impl Shell {
             // The process is not waited for until its group is empty: nobody else gets its ID.
             if !has_exit && let Some(exit) = exit_of(shell) {
                 has_exit = true;
+                lookout.leader_ended();
                 let failed = exit != Exit::Code(0) && !closes && stop.is_none();
                 self.state().failure = (failed && began.elapsed() < SOON).then_some(exit);
             }
@@ -350,49 +390,40 @@ impl Shell {
                 self.set_phase(Phase::Ends);
                 self.report(report);
             }
+            let seen = lookout.seen();
+            let left = seen.as_ref().map(|seen| Left::of(seen, shell));
             if let Some((since, order)) = &mut stop {
-                let left = if !gather(&mut pack, shell) && has_exit {
-                    Left::Nothing
-                } else if pack.members.iter().all(|member| member.pid == shell) {
-                    Left::Shell
-                } else {
-                    Left::More
-                };
-                match order.next(since.elapsed(), left, device.is_some()) {
-                    End::HangUp => pack.tell(Signal::HangUp),
-                    End::KillOthers => {
-                        // Else it would go on with the next command.
-                        tell(shell, Signal::Hold);
-                        pack.tell_others(shell, Signal::Kill);
-                    }
-                    End::KillAll => pack.tell(Signal::Kill),
-                    End::LetGo => device.take().into_iter().for_each(let_go),
-                    End::Wait => {}
-                    End::Ended => break,
-                    End::GiveUp => {
-                        stop = None;
-                        self.set_phase(Phase::Stuck);
-                        self.report(report);
+                if left.is_some() || lookout.is_late() {
+                    let left = left.unwrap_or(Left::More);
+                    match order.next(since.elapsed(), left, device.is_some()) {
+                        End::HangUp => lookout.tell(Signal::HangUp),
+                        End::KillOthers => {
+                            // Else it would go on with the next command.
+                            tell(shell, Signal::Hold);
+                            lookout.tell_others(Signal::Kill);
+                        }
+                        End::KillAll => lookout.tell(Signal::Kill),
+                        End::LetGo => device.take().into_iter().for_each(let_go),
+                        End::Wait => {}
+                        End::Ended => break,
+                        End::GiveUp => {
+                            stop = None;
+                            self.set_phase(Phase::Stuck);
+                            self.report(report);
+                        }
                     }
                 }
-            } else if looked.is_none_or(|at| at.elapsed() >= LOOK) {
-                looked = Some(Instant::now());
-                let runs = gather(&mut pack, shell);
+            } else if let Some(seen) = seen {
                 if let Some(kept) = &mut kept {
-                    kept.update(&pack.members);
+                    kept.update(&seen.members);
                 }
-                if has_exit && !runs {
+                if left == Some(Left::Nothing) {
                     break;
                 }
-                let runs = self.look();
-                let mut state = self.state();
-                let runs = recognized(&state.ran, runs);
-                if runs != state.ran {
-                    state.ran = runs;
-                    drop(state);
-                    self.report(report);
-                }
+                self.has_seen(seen.more, report);
             }
+            let pause = if stop.is_some() { LAST_LOOK } else { LOOK };
+            lookout.go_on(pause, stop.is_some());
         }
         if let Some(device) = device {
             carry(carrier, &*device);
@@ -408,6 +439,18 @@ enum Left {
     Nothing,
     Shell,
     More,
+}
+
+impl Left {
+    fn of<T>(seen: &Seen<T>, shell: i32) -> Self {
+        if seen.is_over() {
+            Self::Nothing
+        } else if seen.members.iter().all(|member| member.pid == shell) {
+            Self::Shell
+        } else {
+            Self::More
+        }
+    }
 }
 
 /// What to do next to end a shell.
@@ -485,16 +528,15 @@ fn carry(carrier: &mut Carrier, device: &dyn Device) -> Flow {
     carrier.carry(&mut device.side(), |size, cell| device.resize(size, cell))
 }
 
-/// Finds what was started in the shell. Returns whether anything of it runs. What made a session of
-/// its own and let go of the shell is on its own.
-fn gather(pack: &mut Pack, shell: i32) -> bool {
+/// Finds what was started in the shell. What made a session of its own and let go of the shell is on
+/// its own.
+fn gather(pack: &mut Pack, shell: i32) {
     pack.include(in_session(shell));
     pack.gather();
     pack.members.retain(|member| {
         let has_parent = info(member.pid).is_some_and(|info| info.parent != 1);
         has_parent || session(member.pid) == Some(shell)
     });
-    !pack.members.is_empty()
 }
 
 /// A process that the shell or a program in it started, or the shell.
@@ -606,6 +648,9 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::controller::screen::ScreenId;
+    use crate::display::Told;
+    use crate::line::News;
+    use crate::lookout::tests::Gate;
     use redshift_protocol::message::{Input, Typed};
 
     const PATIENCE: Duration = Duration::from_secs(15);
@@ -755,11 +800,11 @@ pub(crate) mod tests {
     }
 
     fn tried(program: &[&str], start: Start) -> Tried {
-        in_turn(program, start, None)
+        in_turn(program, start, Box::new(look), None)
     }
 
     /// Without the user's settings, and without a main thread to report to.
-    fn in_turn(program: &[&str], start: Start, turn: Option<File>) -> Tried {
+    fn in_turn(program: &[&str], start: Start, look: Look, turn: Option<File>) -> Tried {
         let folder = std::env::temp_dir().join(format!("redshift-shell-{}", new_id()));
         std::fs::create_dir_all(&folder).unwrap();
         let mut command = Command::new(program[0]);
@@ -769,7 +814,7 @@ pub(crate) mod tests {
         let theirs = shell.clone();
         std::thread::spawn(move || {
             let report: Report = Arc::new(|| {});
-            theirs.supervise("s", command, start, carrier, &report);
+            theirs.supervise("s", command, start, look, carrier, &report);
         });
         Tried {
             shell,
@@ -791,7 +836,12 @@ pub(crate) mod tests {
         );
         let turn = File::create(std::env::temp_dir().join("redshift-terminal.lock")).unwrap();
         turn.lock().unwrap();
-        let tried = in_turn(&["/bin/zsh", "-f", "-i"], in_terminal, Some(turn));
+        let tried = in_turn(
+            &["/bin/zsh", "-f", "-i"],
+            in_terminal,
+            Box::new(look),
+            Some(turn),
+        );
         tried.fit(80);
         tried
     }
@@ -983,6 +1033,55 @@ pub(crate) mod tests {
         assert_eq!(next(seconds(5), Left::Shell), End::KillAll, "it is alone");
         assert_eq!(next(seconds(7), Left::Shell), End::LetGo);
         assert_eq!(next(seconds(7), Left::Nothing), End::Ended, "that helped");
+    }
+
+    /// One where looks can be held up.
+    fn with_gate() -> (Tried, Gate) {
+        let gate = Gate::default();
+        let theirs = gate.clone();
+        let look = move |pack: &mut Pack, shell, ends| {
+            theirs.pass();
+            look(pack, shell, ends)
+        };
+        let tried = in_turn(&["/bin/sh"], without_terminal, Box::new(look), None);
+        tried.fit(80);
+        (tried, gate)
+    }
+
+    #[test]
+    fn a_look_that_does_not_return_holds_up_neither_the_user_nor_quitting() {
+        let (tried, gate) = with_gate();
+        let (tell, shown) = std::sync::mpsc::channel();
+        let tell = move |news| {
+            if let News::Shows(_, Told::Bytes(bytes)) = news {
+                let _ = tell.send(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        };
+        (tried.shell.line()).watch(ScreenId::WINDOW, Box::new(tell));
+        tried.line("trap 'echo > heard' HUP; echo $$ > shell");
+        tried.told("shell");
+        gate.set(true);
+        let count = gate.count();
+        until("a look", || gate.count() > count);
+        let mut all = String::new();
+        for number in 0..5 {
+            tried.line(&format!("echo it-is-{number}"));
+            while !all.contains(&format!("it-is-{number}")) {
+                all += &shown.recv_timeout(PATIENCE).expect("what was written");
+            }
+        }
+        assert_eq!(gate.count(), count + 1, "none began meanwhile");
+        // It only hears of signals between commands.
+        tried.line("until test -e heard; do /bin/sleep 0.1; done");
+
+        tried.shell.close();
+        tried.told("heard");
+        assert!(!tried.shell.wait(), "nobody saw it end");
+        assert_eq!(tried.shell.state().phase, Phase::Stuck);
+        until("its end", || exit_of(tried.pid("shell")).is_some());
+        assert_eq!(tried.shell.state().phase, Phase::Stuck, "nobody saw it");
+        gate.set(false);
+        tried.is(Phase::Over);
     }
 
     #[test]
