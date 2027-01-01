@@ -173,7 +173,7 @@ struct ErrandsScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar.needsHost()
+            topBar.needsHost(rust.connection)
             VStack(spacing: 0) {
                 if let errand = model.shown, let session = model.snapshot.session {
                     if let meaning = model.snapshot.meaning { status(of: errand, meaning: meaning) }
@@ -182,7 +182,7 @@ struct ErrandsScreen: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .needsHost()
+            .needsHost(rust.connection)
             .panel()
             .padding([.trailing, .bottom], Spacing.standard)
         }
@@ -355,7 +355,7 @@ private struct GivenChanges: View {
 public func redshiftUIErrandsView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(ErrandsSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: ErrandsModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(rust: rust, model: ErrandsModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(ErrandsSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true

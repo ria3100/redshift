@@ -12,11 +12,9 @@ enum Silence: UInt8 {
     case endless
 }
 
-/// Whether the host is there, which does everything that the user asks for.
+/// Whether the host of a view is there, which does everything that the user asks for.
 @Observable
 final class Connection {
-    static let shared = Connection()
-
     private(set) var isOpen = true
     /// It has been gone for a while.
     private(set) var isMissing = false
@@ -34,25 +32,29 @@ final class Connection {
 
 extension View {
     /// Without the host, this is only what was so the last time.
-    func needsHost() -> some View { modifier(NeedsHost()) }
+    func needsHost(_ connection: Connection) -> some View { modifier(NeedsHost(connection: connection)) }
 }
 
 private struct NeedsHost: ViewModifier {
+    let connection: Connection
+
     func body(content: Content) -> some View {
-        let isMissing = Connection.shared.isMissing
+        let isMissing = connection.isMissing
         content.disabled(isMissing).opacity(isMissing ? Sizing.disabledOpacity : 1)
     }
 }
 
+/// Says in the chat `host` is why the last thing that the user did does not come about.
 @_cdecl("redshift_ui_show_not_done")
-public func redshiftUIShowNotDone(_ json: UnsafePointer<UInt8>?, _ len: Int) {
+public func redshiftUIShowNotDone(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {
     let words = decode(String?.self, json, len) ?? nil
-    Connection.shared.notDone = words
+    connection(of: host)?.notDone = words
     if let words { AccessibilityNotification.Announcement(words).post() }
 }
 
+/// What is so of the connection with the host of the view `host` is.
 @_cdecl("redshift_ui_show_connection")
-public func redshiftUIShowConnection(_ isOpen: Bool, _ isMissing: Bool, _ silence: UInt8) {
+public func redshiftUIShowConnection(_ host: UnsafeMutableRawPointer?, _ isOpen: Bool, _ isMissing: Bool, _ silence: UInt8) {
     guard let silence = Silence(rawValue: silence) else { return }
-    Connection.shared.show(isOpen: isOpen, isMissing: isMissing, silence: silence)
+    connection(of: host)?.show(isOpen: isOpen, isMissing: isMissing, silence: silence)
 }

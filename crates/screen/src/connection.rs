@@ -297,8 +297,6 @@ struct Open {
     unanswered: Option<u32>,
     /// The look after which the user said that they wait for the answer.
     waited_since: Option<u32>,
-    /// Actions that the host was sent.
-    acted: u32,
 }
 
 /// A host that was asked to end.
@@ -417,14 +415,6 @@ impl Connection {
     /// Whether there is one, and the host takes what the user does.
     pub fn is_welcome(&self) -> bool {
         self.open.as_ref().is_some_and(|open| open.is_welcome)
-    }
-
-    /// The number of the next action on the connection. Without one it goes nowhere.
-    pub fn next_action(&mut self) -> u32 {
-        self.open.as_mut().map_or(0, |open| {
-            open.acted += 1;
-            open.acted
-        })
     }
 
     /// Whether the host was asked something and has not answered.
@@ -553,7 +543,6 @@ impl Connection {
             // It greets first.
             unanswered: Some(0),
             waited_since: None,
-            acted: 0,
         });
         self.wait(Timer::Look, LOOK, does);
     }

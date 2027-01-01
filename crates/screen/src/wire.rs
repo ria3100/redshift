@@ -22,6 +22,7 @@ use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 use crate::about_host::{Facts, Question};
 use crate::app::{Alarm, Look};
 use crate::connection::{Event, OwnHost, Unreached, Who};
+use crate::hosts::HostId;
 use crate::machine;
 
 mod machines;
@@ -36,7 +37,10 @@ pub enum Post {
         what: Heard<ToScreen<Shown>>,
     },
     Time(Alarm),
-    Looks(Look),
+    Looks {
+        at: HostId,
+        look: Look,
+    },
     Noted {
         system: Version,
         past: Past,
@@ -72,6 +76,7 @@ pub enum Order {
     },
     /// Answered with [`Post::Looks`].
     LookSoon {
+        at: HostId,
         look: Look,
         after: Duration,
     },
@@ -156,7 +161,11 @@ impl Wire {
                 }
             }
             Order::Wait { alarm, after: wait } => self.post_after(wait, Post::Time(alarm)),
-            Order::LookSoon { look, after: wait } => self.post_after(wait, Post::Looks(look)),
+            Order::LookSoon {
+                at,
+                look,
+                after: wait,
+            } => self.post_after(wait, Post::Looks { at, look }),
             Order::Note(entry) | Order::Machine(machine::Order::Note(entry)) => {
                 log::tell(entry.clone(), &entry);
             }

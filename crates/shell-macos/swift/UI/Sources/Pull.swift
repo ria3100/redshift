@@ -135,10 +135,10 @@ struct PullScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar.needsHost()
+            topBar.needsHost(rust.connection)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .needsHost()
+                .needsHost(rust.connection)
                 .panel()
                 .padding([.trailing, .bottom], Spacing.standard)
         }
@@ -173,7 +173,7 @@ struct PullScreen: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Spacing.section) {
                     if let trouble = model.snapshot.trouble { old(trouble) }
-                    PullPageView(page: page, session: session, model: model) { rust.send($0) }
+                    PullPageView(page: page, session: session, model: model, connection: rust.connection) { rust.send($0) }
                         .readingSizes(onlyCode: true)
                 }
                 .padding(Spacing.large)
@@ -232,6 +232,7 @@ private struct PullPageView: View {
     let page: PullPage
     let session: String
     let model: PullModel
+    let connection: Connection
     let send: (Action) -> Void
 
     private static let passedChecks = "passed checks"
@@ -576,7 +577,7 @@ private struct PullPageView: View {
 
     private func editor(at place: ReplyPlace) -> some View {
         let isBlank = model.reply(at: place).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let canPost = !isBlank && !page.isBusy && Connection.shared.isOpen
+        let canPost = !isBlank && !page.isBusy && connection.isOpen
         let post = {
             guard canPost else { return }
             send(.postToPull(session: session, number: page.number, to: place.to, text: model.reply(at: place)))
@@ -885,7 +886,7 @@ extension PostState {
 public func redshiftUIPullView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(PullSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: PullModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(rust: rust, model: PullModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(PullSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true

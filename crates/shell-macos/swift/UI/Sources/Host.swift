@@ -18,7 +18,7 @@ import SwiftUI
 ///   fill the space Rust gives them (and long lists) do not.
 /// - When Rust releases it, Rust is told, so the screen's pending requests are denied.
 final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotReceiver {
-    let viewID: UInt64
+    let rust: RustBridge
     let model: Model
     private let content: (Model) -> Content
     private let apply: (Model, UnsafePointer<UInt8>?, Int) -> Bool
@@ -34,14 +34,14 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
     private lazy var height = heightAnchor.constraint(equalToConstant: 0)
 
     init(
-        viewID: UInt64,
+        rust: RustBridge,
         model: Model,
         rebuildsOnAppearance: Bool,
         measures: Bool = true,
         apply: @escaping (Model, UnsafePointer<UInt8>?, Int) -> Bool,
         content: @escaping (Model) -> Content
     ) {
-        self.viewID = viewID
+        self.rust = rust
         self.model = model
         self.content = content
         self.apply = apply
@@ -57,7 +57,7 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
     required init?(coder: NSCoder) { nil }
 
     isolated deinit {
-        redshift_ui_view_closed(viewID)
+        redshift_ui_view_closed(rust.view)
     }
 
     func receive(_ json: UnsafePointer<UInt8>?, _ len: Int) -> Bool {
@@ -136,15 +136,15 @@ func model<Model: AnyObject>(_ type: Model.Type, of host: UnsafeMutableRawPointe
     return (object as? any ModelHolder)?.anyModel as? Model
 }
 
-/// The view that is `host`, for what is sent to Rust.
-func viewID(of host: UnsafeMutableRawPointer?) -> UInt64? {
+/// That of the view that is `host`.
+func connection(of host: UnsafeMutableRawPointer?) -> Connection? {
     guard let host else { return nil }
-    return (Unmanaged<AnyObject>.fromOpaque(host).takeUnretainedValue() as? any ModelHolder)?.viewID
+    return (Unmanaged<AnyObject>.fromOpaque(host).takeUnretainedValue() as? any ModelHolder)?.rust.connection
 }
 
 protocol ModelHolder: AnyObject {
     var anyModel: AnyObject { get }
-    var viewID: UInt64 { get }
+    var rust: RustBridge { get }
 }
 
 extension SwiftScreenHost: ModelHolder {

@@ -158,7 +158,7 @@ struct TerminalScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Rest(view: model.rest).accessibilityHidden(true) }
         }
-        .needsHost()
+        .needsHost(rust.connection)
         .panel()
         .padding(.leading, model.snapshot.sidebar ? 0 : Spacing.standard)
         .padding([.trailing, .bottom], Spacing.standard)
@@ -486,7 +486,7 @@ private struct RunHeader: View {
 public func redshiftUITerminalView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(TerminalSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: TerminalModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(rust: rust, model: TerminalModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(TerminalSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true

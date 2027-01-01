@@ -9,6 +9,8 @@ import RedshiftUIBridge
 /// from anywhere, including while Rust is updating it.
 struct RustBridge {
     let view: UInt64
+    /// With the host that the view is of.
+    let connection = Connection()
 
     func send(_ action: Action) {
         guard let json = try? JSONEncoder().encode(action) else { return }

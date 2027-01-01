@@ -17,6 +17,7 @@ use redshift_protocol::message::FromScreen;
 use redshift_screen::app::{App, Effect, Event};
 use redshift_screen::connection::{self, OwnHost, User};
 use redshift_screen::drafts::is_about;
+use redshift_screen::hosts::HostId;
 use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::menus::{Command, Item, List, Row};
 use redshift_screen::wire::{Post, Wire};
@@ -72,7 +73,7 @@ fn arrive(post: Post) {
                 own: own_host(),
                 user: user(),
             },
-            Post::Looks(look) => Event::Looks(look),
+            Post::Looks { at, look } => Event::Looks { at, look },
             Post::Noted { system, past } => Event::Noted { system, past },
             Post::Machine(event) => Event::Machine(event),
         });
@@ -136,7 +137,7 @@ fn do_one(effect: Effect) {
             }
         }
         Effect::Later(event) => after(0.0, move || tell(*event)),
-        Effect::ShowState(state) => views::show_connection(state),
+        Effect::ShowState(host, state) => views::show_connection(&host, state),
         Effect::AskAboutHost(question) => {
             let facts = WIRE.with_borrow(|wire| wire.facts(&question));
             let answer = front::ask_about_host(mtm, &question, facts);
@@ -148,7 +149,7 @@ fn do_one(effect: Effect) {
         }
         Effect::EndAskingAboutSilence => front::end_asking_about_silence(),
         Effect::ShowShared(on) => menu::set_shared(mtm, on),
-        Effect::ShowNotDone(words) => crate::swift_ui::show_not_done(words.as_deref()),
+        Effect::ShowNotDone(host, words) => views::show_not_done(&host, words.as_deref()),
         Effect::ShowPutAway(shown) => {
             menu::set_undo(mtm, shown.as_ref().map(|shown| shown.has_keys));
             crate::swift_ui::show_put_away(shown.as_ref());
@@ -156,13 +157,13 @@ fn do_one(effect: Effect) {
         Effect::LoseShells => shells::lost(),
         Effect::WatchShells => shells::watch_again(),
         Effect::WatchForOlder => front::watch_for_older(),
-        Effect::ShowDrafts => show_drafts(),
-        Effect::ShowGuard => show_guard(),
+        Effect::ShowDrafts(host) => show_drafts(host),
+        Effect::ShowGuard(host) => show_guard(host),
         Effect::ShowPicture { path, data } => crate::swift_ui::show_picture(path, data),
-        Effect::Pass(message) => app::carry_out(*message),
-        Effect::AskForHost { id, question } => {
+        Effect::Pass { from, message } => app::carry_out(from, *message),
+        Effect::AskForHost { on, id, question } => {
             let answer = front::answer_to(mtm, &question);
-            tell(Event::AnswersQuestion { id, answer });
+            tell(Event::AnswersQuestion { on, id, answer });
         }
         Effect::AskToLeave(about, dialog) => {
             let answer = front::ask(mtm, &dialog);
@@ -194,21 +195,22 @@ fn do_one(effect: Effect) {
 }
 
 /// Has the fields show what waits for that.
-pub(crate) fn show_drafts() {
-    let waiting = with(App::waiting_drafts);
+pub(crate) fn show_drafts(on: HostId) {
+    let waiting = with(|app| app.waiting_drafts(&on));
     let shown = waiting.into_iter().filter_map(|(key, writing, goes_on)| {
         // The user has already changed it.
-        let is_changed = is_queued(|action| is_about(action, &key));
-        let is_shown = !is_changed && views::show_draft(&key.0, writing.clone(), goes_on);
+        let is_changed = is_queued(&on, |action| is_about(action, &key));
+        let is_shown = !is_changed && views::show_draft(&on, &key.0, writing.clone(), goes_on);
         is_shown.then_some((key, writing))
     });
-    tell(Event::DraftsShown(shown.collect()));
+    let shown = shown.collect();
+    tell(Event::DraftsShown { on, shown });
 }
 
-fn show_guard() {
-    if let Some(state) = with(|app| app.guard_to_show(Instant::now()))
-        && views::show_guard(&state)
+fn show_guard(on: HostId) {
+    if let Some(state) = with(|app| app.guard_to_show(&on, Instant::now()))
+        && views::show_guard(&on, &state)
     {
-        tell(Event::GuardShown(state));
+        tell(Event::GuardShown { on, state });
     }
 }

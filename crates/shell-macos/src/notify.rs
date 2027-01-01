@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Notifications of macOS, one per session: a new one takes the place of the last. macOS asks the
+//! Notifications of macOS, one per session: a new one takes the place of the last. Here they have
+//! the names of [`HostId::join`], as two hosts can give theirs the same ID. macOS asks the
 //! user for permission at the first one; without it they are dropped.
 
 use std::cell::{OnceCell, RefCell};
@@ -22,6 +23,7 @@ use objc2_user_notifications::{
 };
 use redshift_os::on_main;
 use redshift_protocol::message::Notification;
+use redshift_screen::hosts::HostId;
 
 use crate::views;
 
@@ -30,7 +32,7 @@ const SETTINGS: &str = "x-apple.systempreferences:com.apple.Notifications-Settin
 thread_local! {
     /// The center holds its delegate weakly.
     static DELEGATE: OnceCell<Retained<Delegate>> = const { OnceCell::new() };
-    /// The IDs of those that were not withdrawn.
+    /// The names of those that were not withdrawn.
     static WANTED: RefCell<HashSet<String>> = RefCell::default();
 }
 
@@ -55,8 +57,9 @@ pub(crate) fn start() {
     center.removeAllDeliveredNotifications();
 }
 
-pub(crate) fn post(notification: Notification) {
-    WANTED.with_borrow_mut(|wanted| wanted.insert(notification.id.clone()));
+pub(crate) fn post(from: &HostId, notification: Notification) {
+    let name = from.join(&notification.id);
+    WANTED.with_borrow_mut(|wanted| wanted.insert(name.clone()));
     let Some(center) = center() else {
         if crate::debug::reads_actions() {
             let Notification {
@@ -71,15 +74,15 @@ pub(crate) fn post(notification: Notification) {
         }
         return;
     };
-    let content = std::cell::Cell::new(Some(notification));
+    let content = std::cell::Cell::new(Some((name, notification)));
     let answered = RcBlock::new(move |granted: Bool, _: *mut NSError| {
         if granted.as_bool()
-            && let Some(notification) = content.take()
+            && let Some((name, notification)) = content.take()
         {
             on_main(move || {
                 // The user may have taken their time to answer.
-                if WANTED.with_borrow(|wanted| wanted.contains(&notification.id)) {
-                    show(&notification);
+                if WANTED.with_borrow(|wanted| wanted.contains(&name)) {
+                    show(&name, &notification);
                 }
             });
         }
@@ -90,7 +93,7 @@ pub(crate) fn post(notification: Notification) {
     );
 }
 
-fn show(notification: &Notification) {
+fn show(name: &str, notification: &Notification) {
     let Some(center) = center() else {
         return;
     };
@@ -102,7 +105,7 @@ fn show(notification: &Notification) {
         content.setSound(Some(&UNNotificationSound::defaultSound()));
     }
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
-        &NSString::from_str(&notification.id),
+        &NSString::from_str(name),
         &content,
         None,
     );
@@ -136,23 +139,33 @@ pub(crate) fn open_settings() {
     }
 }
 
-pub(crate) fn withdraw_others(standing: &[String]) {
-    let mut old = WANTED.with_borrow(Clone::clone);
-    old.retain(|id| !standing.contains(id));
-    if !old.is_empty() {
-        withdraw(&old.into_iter().collect::<Vec<_>>());
-    }
+/// Those that the host `of` has, except for what is `standing`.
+pub(crate) fn withdraw_others(of: &HostId, standing: &[String]) {
+    let is_old = |name: &&String| {
+        HostId::split(name)
+            .is_some_and(|(host, id)| host == *of && !standing.iter().any(|other| other == id))
+    };
+    let old: Vec<_> = WANTED.with_borrow(|wanted| wanted.iter().filter(is_old).cloned().collect());
+    withdraw_named(&old);
 }
 
-pub(crate) fn withdraw(old: &[String]) {
-    WANTED.with_borrow_mut(|wanted| wanted.retain(|id| !old.contains(id)));
+pub(crate) fn withdraw(of: &HostId, old: &[String]) {
+    let old: Vec<_> = old.iter().map(|id| of.join(id)).collect();
+    withdraw_named(&old);
+}
+
+fn withdraw_named(old: &[String]) {
+    if old.is_empty() {
+        return;
+    }
+    WANTED.with_borrow_mut(|wanted| wanted.retain(|name| !old.contains(name)));
     let Some(center) = center() else {
         if crate::debug::reads_actions() {
             eprintln!("redshift: notifications withdrawn: {}", old.len());
         }
         return;
     };
-    let ids: Vec<_> = old.iter().map(|id| NSString::from_str(id)).collect();
+    let ids: Vec<_> = old.iter().map(|name| NSString::from_str(name)).collect();
     let ids = NSArray::from_retained_slice(&ids);
     center.removePendingNotificationRequestsWithIdentifiers(&ids);
     center.removeDeliveredNotificationsWithIdentifiers(&ids);
@@ -188,8 +201,8 @@ define_class!(
             response: &UNNotificationResponse,
             done: &DynBlock<dyn Fn()>,
         ) {
-            let id = response.notification().request().identifier().to_string();
-            on_main(move || crate::app::open_notified(id));
+            let name = response.notification().request().identifier().to_string();
+            on_main(move || crate::app::open_notified(&name));
             done.call(());
         }
     }

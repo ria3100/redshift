@@ -25,6 +25,7 @@ use crate::swift_ui::{
 };
 use crate::{app, cocoa, front, keys, run};
 use redshift_screen::app::App;
+use redshift_screen::hosts::HostId;
 use redshift_screen::log;
 use redshift_screen::paste;
 use redshift_screen::pointer::{Pointer, Turn};
@@ -751,7 +752,7 @@ pub extern "C" fn redshift_shell_quote(id: u64) {
         if let Some((shell, text)) = chosen.flatten() {
             // Not within a call of Swift.
             after(0.0, move || {
-                app::perform(Action::QuoteShell { shell, text });
+                app::perform(&HostId::Own, Action::QuoteShell { shell, text });
             });
         }
     });

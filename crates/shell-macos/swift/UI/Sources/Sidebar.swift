@@ -506,10 +506,10 @@ extension BotEntry: Identifiable {
 public func redshiftUISidebarView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(SidebarSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: SidebarModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(rust: rust, model: SidebarModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(SidebarSnapshot.self, json, len) else { return false }
         model.snapshot = snapshot
         return true
-    }, content: { SidebarScreen(model: $0, rust: rust).needsHost().accessibilityPreview(debugAccessibility) })
+    }, content: { SidebarScreen(model: $0, rust: rust).needsHost(rust.connection).accessibilityPreview(debugAccessibility) })
     return Unmanaged.passRetained(host as NSView).toOpaque()
 }

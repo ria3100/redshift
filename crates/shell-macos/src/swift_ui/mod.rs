@@ -30,6 +30,8 @@ use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
 use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
 use redshift_protocol::message::Part;
 use redshift_screen::address;
+use redshift_screen::connection::State;
+use redshift_screen::hosts::HostId;
 use redshift_screen::log;
 use redshift_screen::put_away::Shown;
 
@@ -43,7 +45,12 @@ enum Queued {
     Call(Box<dyn FnOnce()>),
 }
 
-type Handler = Rc<dyn Fn(Action)>;
+/// Takes the actions of a view, which are about this host.
+#[derive(Clone)]
+struct Handler {
+    host: HostId,
+    run: Rc<dyn Fn(Action)>,
+}
 
 thread_local! {
     static NEXT_ID: Cell<u64> = const { Cell::new(1) };
@@ -53,9 +60,13 @@ thread_local! {
 }
 
 /// Registers a new view and the handler for its actions.
-fn register_view(handler: impl Fn(Action) + 'static) -> ViewId {
+fn register_view(host: HostId, run: impl Fn(Action) + 'static) -> ViewId {
     let id = ViewId(NEXT_ID.replace(NEXT_ID.get() + 1));
-    HANDLERS.with_borrow_mut(|handlers| handlers.insert(id, Rc::new(handler)));
+    let handler = Handler {
+        host,
+        run: Rc::new(run),
+    };
+    HANDLERS.with_borrow_mut(|handlers| handlers.insert(id, handler));
     id
 }
 
@@ -126,7 +137,7 @@ fn handle(item: Queued) {
         Queued::Action(view, action) => {
             let handler = HANDLERS.with_borrow(|handlers| handlers.get(&view).cloned());
             if let Some(handler) = handler {
-                handler(*action);
+                (handler.run)(*action);
             }
         }
         Queued::Closed(view) => {
@@ -164,11 +175,14 @@ pub(crate) fn defer_to_swift(call: impl FnOnce() + 'static) {
     enqueue(Queued::Call(Box::new(call)));
 }
 
-/// Whether an action from Swift like this was not run yet.
-pub(crate) fn is_queued(is_wanted: impl Fn(&Action) -> bool) -> bool {
+/// Whether an action from Swift like this, about `host`, was not run yet.
+pub(crate) fn is_queued(host: &HostId, is_wanted: impl Fn(&Action) -> bool) -> bool {
+    let is_of_host = |view: &ViewId| {
+        HANDLERS.with_borrow(|all| all.get(view).is_some_and(|handler| handler.host == *host))
+    };
     QUEUE.with_borrow(|queue| {
         let mut queue = queue.iter();
-        queue.any(|item| matches!(item, Queued::Action(_, action) if is_wanted(action)))
+        queue.any(|item| matches!(item, Queued::Action(view, action) if is_of_host(view) && is_wanted(action)))
     })
 }
 
@@ -219,11 +233,16 @@ mod ffi {
             is_cut: bool,
         );
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
-        pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
+        pub(super) fn redshift_ui_show_connection(
+            host: *mut c_void,
+            is_open: bool,
+            is_missing: bool,
+            silence: u8,
+        );
         pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_machines(json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_put_away(json: *const u8, len: usize, has_keys: bool);
-        pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
+        pub(super) fn redshift_ui_show_not_done(host: *mut c_void, json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_picture(
             path: *const u8,
             path_len: usize,
@@ -274,12 +293,14 @@ pub(crate) fn update(view: &NSView, json: &str) -> bool {
     unsafe { ffi::redshift_ui_update(pointer(view), json.as_ptr(), json.len()) }
 }
 
-/// What the screens show of the connection with the host. As [`update`], this and the next two are only
+/// What `view` shows of the connection with its host. As [`update`], this and the next two are only
 /// for what [`defer_to_swift`] runs.
-pub(crate) fn show_connection(state: redshift_screen::connection::State) {
+pub(crate) fn show_connection(view: &NSView, state: State) {
     let silence = state.silence as u8;
-    // SAFETY: Takes values and is called on the main thread, where the queue runs.
-    unsafe { ffi::redshift_ui_show_connection(state.is_open, state.is_missing, silence) };
+    // SAFETY: `view` is a host view that Swift made.
+    unsafe {
+        ffi::redshift_ui_show_connection(pointer(view), state.is_open, state.is_missing, silence);
+    };
 }
 
 /// Has all views draw these icons of projects. Returns whether they could be read.
@@ -288,11 +309,11 @@ pub(crate) fn show_icons(json: &str) -> bool {
     unsafe { ffi::redshift_ui_show_icons(json.as_ptr(), json.len()) }
 }
 
-/// Why the last thing that the user did does not come about.
-pub(crate) fn show_not_done(words: Option<&str>) {
+/// Has the chat say why the last thing that the user did does not come about.
+pub(crate) fn show_not_done(chat: &NSView, words: Option<&str>) {
     let json = serde_json::json!(words).to_string();
-    // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
-    unsafe { ffi::redshift_ui_show_not_done(json.as_ptr(), json.len()) };
+    // SAFETY: `chat` is the host view that Swift made, and `json` outlives the call.
+    unsafe { ffi::redshift_ui_show_not_done(pointer(chat), json.as_ptr(), json.len()) };
 }
 
 pub(crate) fn show_put_away(shown: Option<&Shown>) {
@@ -462,8 +483,13 @@ impl Drop for SwiftView {
 type Constructor = unsafe extern "C" fn(u64, *const u8, usize) -> *mut std::ffi::c_void;
 
 impl SwiftView {
-    /// Shows the snapshot `json` of `part` first; its actions go to `handler`.
-    pub(crate) fn new(part: Part, json: &str, handler: impl Fn(Action) + 'static) -> Option<Self> {
+    /// Shows the snapshot `json` that `host` has for `part` first; its actions go to `handler`.
+    pub(crate) fn new(
+        host: HostId,
+        part: Part,
+        json: &str,
+        handler: impl Fn(Action) + 'static,
+    ) -> Option<Self> {
         let constructor: Constructor = match part {
             Part::Sidebar => ffi::redshift_ui_sidebar_view,
             Part::Chat => ffi::redshift_ui_chat_view,
@@ -474,7 +500,7 @@ impl SwiftView {
             Part::Settings => ffi::redshift_ui_settings_view,
             Part::Icons | Part::Unknown => return None,
         };
-        Self::make(constructor, json, handler)
+        Self::make(host, constructor, json, handler)
     }
 
     /// The report of a problem, which the app makes itself.
@@ -483,15 +509,16 @@ impl SwiftView {
         handler: impl Fn(Action) + 'static,
     ) -> Option<Self> {
         let json = serde_json::to_string(report).ok()?;
-        Self::make(ffi::redshift_ui_report_view, &json, handler)
+        Self::make(HostId::Own, ffi::redshift_ui_report_view, &json, handler)
     }
 
     fn make(
+        host: HostId,
         constructor: Constructor,
         json: &str,
         handler: impl Fn(Action) + 'static,
     ) -> Option<Self> {
-        let id = register_view(handler);
+        let id = register_view(host, handler);
         // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or
         // null.
         let view = unsafe {
@@ -797,7 +824,7 @@ mod tests {
     fn actions_wait_for_borrows_to_end() {
         let state = Rc::new(RefCell::new(0));
         let shared = state.clone();
-        let view = register_view(move |_| *shared.borrow_mut() += 1);
+        let view = register_view(HostId::Own, move |_| *shared.borrow_mut() += 1);
         {
             let _borrow = state.borrow_mut();
             queue_from_swift(view, &Action::AddProject);
@@ -809,6 +836,17 @@ mod tests {
         queue_from_swift(view, &Action::AddProject);
         drain();
         assert_eq!(*state.borrow(), 1, "a closed view asks for nothing");
+    }
+
+    #[test]
+    fn what_waits_for_one_host_does_not_for_another() {
+        let other = HostId::Machine("m".into());
+        let view = register_view(other.clone(), |_| {});
+        queue_from_swift(view, &Action::AddProject);
+        assert!(is_queued(&other, |action| *action == Action::AddProject));
+        assert!(!is_queued(&HostId::Own, |_| true));
+        drain();
+        assert!(!is_queued(&other, |_| true));
     }
 
     /// Work queued before an action that opens a nested run loop runs inside it, even when
@@ -824,7 +862,7 @@ mod tests {
         }
         let log = Rc::new(RefCell::new(Vec::new()));
         let seen = log.clone();
-        let id = register_view(move |action| match action {
+        let id = register_view(HostId::Own, move |action| match action {
             Action::AddProject => {
                 seen.borrow_mut().push("open");
                 run(0.2);
@@ -841,12 +879,12 @@ mod tests {
 
     #[test]
     fn a_panicking_action_is_contained() {
-        let view = register_view(|action| {
+        let view = register_view(HostId::Own, |action| {
             assert!(action != Action::AddProject, "deliberate test panic");
         });
         let after = Rc::new(Cell::new(false));
         let flag = after.clone();
-        let next = register_view(move |_| flag.set(true));
+        let next = register_view(HostId::Own, move |_| flag.set(true));
         queue_from_swift(view, &Action::AddProject);
         queue_from_swift(next, &Action::NextWaiting);
         drain();

@@ -21,6 +21,7 @@ mod contrast;
 pub mod dialog;
 pub mod drafts;
 pub mod guard;
+pub mod hosts;
 pub mod leaving;
 pub mod machine;
 pub mod menus;

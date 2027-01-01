@@ -67,7 +67,7 @@ struct ReportScreen: View {
 public func redshiftUIReportView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(ReportSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: ReportModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(rust: rust, model: ReportModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(ReportSnapshot.self, json, len) else { return false }
         model.snapshot = snapshot
         return true

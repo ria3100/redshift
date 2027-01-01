@@ -26,8 +26,9 @@ use redshift_os::{after, network};
 use redshift_protocol::contract::{Action, ReportSnapshot, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
 use redshift_protocol::place;
-use redshift_screen::app::Event;
+use redshift_screen::app::{App, Event};
 use redshift_screen::connection;
+use redshift_screen::hosts::HostId;
 use redshift_screen::leaving::{self, How, Reply};
 use redshift_screen::log;
 use redshift_screen::machine::{self, Wake};
@@ -629,6 +630,12 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
     if command.shows_window() {
         show_window();
     }
+    let front = run::with(App::front);
+    let perform_all = || {
+        for action in run::chosen(&command) {
+            perform(&front, action);
+        }
+    };
     match command {
         Command::OpenLicenses => open_licenses(),
         Command::OpenHelp => front::open_url(HELP),
@@ -640,26 +647,26 @@ fn choose(mtm: MainThreadMarker, item: Option<&AnyObject>) {
             // It was not asked for if that quits already.
             ENDS_ALL.set(false);
         }
-        Command::FindInChat => views::find(Finding::Begin),
-        Command::FindNext => views::find(Finding::Next),
-        Command::FindPrevious => views::find(Finding::Previous),
-        Command::GoToWaiting => views::show_waiting(),
+        Command::FindInChat => views::find(&front, Finding::Begin),
+        Command::FindNext => views::find(&front, Finding::Next),
+        Command::FindPrevious => views::find(&front, Finding::Previous),
+        Command::GoToWaiting => views::show_waiting(&front),
         Command::OnQuestion(_, OnQuestion::Previous | OnQuestion::Next) => {
-            run::chosen(&command).into_iter().for_each(perform);
-            views::show_question();
+            perform_all();
+            views::show_question(&front);
         }
-        Command::ChooseEffort => views::choose_effort(),
+        Command::ChooseEffort => views::choose_effort(&front),
         Command::GoToMessage => crate::swift_ui::go_to_message(),
         Command::ToggleSidebar => toggle_sidebar(),
         Command::ToggleChanges => toggle(SidePanel::Changes),
         Command::TogglePull => toggle(SidePanel::Pull),
         Command::ToggleTerminal => set_terminal_shown(!is_terminal_shown()),
-        command => run::chosen(&command).into_iter().for_each(perform),
+        _ => perform_all(),
     }
 }
 
-/// Runs an action from the window, its menus or the settings.
-pub(crate) fn perform(action: Action) {
+/// Runs an action from the window, its menus or the settings, which is about `on`.
+pub(crate) fn perform(on: &HostId, action: Action) {
     match action {
         Action::RestartHost => {
             let (own, user) = (run::own_host(), run::user());
@@ -670,7 +677,10 @@ pub(crate) fn perform(action: Action) {
         Action::DepartNow => run::tell(Event::WantsNow {
             own: run::own_host(),
         }),
-        action => run::tell(Event::Did(action)),
+        action => run::tell(Event::Did {
+            on: on.clone(),
+            action,
+        }),
     }
 }
 
@@ -688,8 +698,8 @@ pub(crate) fn tell_window() {
     }
 }
 
-/// Does what the host has for the window, the only screen.
-pub(crate) fn carry_out(what: ToScreen<Shown>) {
+/// Does what the host `from` has for the window, its only screen.
+pub(crate) fn carry_out(from: HostId, what: ToScreen<Shown>) {
     match what {
         ToScreen::Show { number, snapshots } => {
             let mut is_read = true;
@@ -699,13 +709,14 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
                 if part == Part::Chat {
                     chat = Some(snapshot.body.get().to_owned());
                 }
-                is_read &= views::show(snapshot);
+                is_read &= views::show(&from, snapshot);
                 open_what_came(part);
             }
             // The snapshots may have ended what kept a draft from showing. That comes first, as it may
             // have the answer to a question that the chat is without now.
-            run::show_drafts();
+            run::show_drafts(from.clone());
             run::tell(Event::Showed {
+                on: from,
                 number,
                 is_read,
                 chat,
@@ -738,9 +749,9 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
             }
         }
         ToScreen::ShowSettings => show_settings(),
-        ToScreen::Notify { notification } => crate::notify::post(notification),
-        ToScreen::Withdraw { ids: old } => crate::notify::withdraw(&old),
-        ToScreen::Standing { ids } => crate::notify::withdraw_others(&ids),
+        ToScreen::Notify { notification } => crate::notify::post(&from, notification),
+        ToScreen::Withdraw { ids: old } => crate::notify::withdraw(&from, &old),
+        ToScreen::Standing { ids } => crate::notify::withdraw_others(&from, &ids),
         ToScreen::CallUser => front::call_user(),
         ToScreen::Done => {
             let is_busy = run::user().is_busy;
@@ -816,7 +827,7 @@ fn open_what_came(part: Part) {
             show_settings();
         }
     } else if DELEGATE.with_borrow(Option::is_some)
-        && let Some(views) = views::make(perform)
+        && let Some(views) = views::make(&HostId::Own, perform)
         && let Some(delegate) = DELEGATE.take()
     {
         open_window(&delegate, views);
@@ -1232,13 +1243,15 @@ fn tell_sight() {
     }
 }
 
-/// A notification was clicked.
-pub(crate) fn open_notified(id: String) {
+/// The notification of this name was clicked.
+pub(crate) fn open_notified(name: &str) {
     if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm).activate();
     }
     show_window();
-    run::send(FromScreen::OpenNotified { id });
+    if let Some((HostId::Own, id)) = HostId::split(name) {
+        run::send(FromScreen::OpenNotified { id: id.into() });
+    }
 }
 
 fn is_sidebar_shown() -> Option<bool> {

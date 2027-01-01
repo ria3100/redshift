@@ -11,9 +11,10 @@ use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSn
 use redshift_protocol::message::{Answer, Menus, Question, Refusal, Shown, ToScreen};
 
 use crate::about_host;
-use crate::connection::{self, OwnHost, Quits, State, Trouble, User, Who};
+use crate::connection::{self, Connection, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
+use crate::hosts::HostId;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
 use crate::log::{Past, Version};
 use crate::machine::{self, Machines};
@@ -50,9 +51,15 @@ pub enum Event {
         user: User,
     },
     /// The same of [`Effect::LookSoon`].
-    Looks(Look),
-    /// The user did something in the window, its menus or the settings.
-    Did(Action),
+    Looks {
+        at: HostId,
+        look: Look,
+    },
+    /// The user did something in the window, its menus or the settings that is about this host.
+    Did {
+        on: HostId,
+        action: Action,
+    },
     /// The user does not want to wait any longer for the work.
     WantsNow {
         own: OwnHost,
@@ -60,6 +67,7 @@ pub enum Event {
     /// The window shows a [`ToScreen::Show`], after the drafts that waited for it
     /// ([`Effect::ShowDrafts`]). `chat` is that of the chat, if it was in it.
     Showed {
+        on: HostId,
         number: u64,
         is_read: bool,
         chat: Option<String>,
@@ -76,15 +84,23 @@ pub enum Event {
     /// The file of a [`ToScreen::ShowFile`] is not there any more, or is now something else.
     CouldNotShowFile,
     /// The fields that could show what waited for that. Answers [`Effect::ShowDrafts`].
-    DraftsShown(Vec<(Key, Writing)>),
+    DraftsShown {
+        on: HostId,
+        shown: Vec<(Key, Writing)>,
+    },
     /// Answers [`Effect::ShowGuard`], if the chat could show it.
-    GuardShown(GuardState),
+    GuardShown {
+        on: HostId,
+        state: GuardState,
+    },
     /// A dialog for the host is about to open.
     OpensQuestion {
+        on: HostId,
         id: String,
         question: Question,
     },
     AnswersQuestion {
+        on: HostId,
         id: String,
         answer: Answer,
     },
@@ -111,7 +127,8 @@ pub enum Effect {
     Wire(Order),
     /// Is told to the app in a turn of its own.
     Later(Box<Event>),
-    ShowState(State),
+    /// What is so of the connection with this host.
+    ShowState(HostId, State),
     /// Answered with [`Event::SaidOfHost`].
     AskAboutHost(about_host::Question),
     /// The host answered, so that [`about_host::Question::Silence`] is moot.
@@ -119,7 +136,7 @@ pub enum Effect {
     /// Whether the host goes on without the window.
     ShowShared(bool),
     /// Why the last thing that the user did does not come about, until they do something else.
-    ShowNotDone(Option<String>),
+    ShowNotDone(HostId, Option<String>),
     /// What can be undone of what the user put away.
     ShowPutAway(Option<put_away::Shown>),
     LoseShells,
@@ -127,18 +144,22 @@ pub enum Effect {
     /// Another app without a host may have the same data.
     WatchForOlder,
     /// Those of [`App::waiting_drafts`].
-    ShowDrafts,
+    ShowDrafts(HostId),
     /// That of [`App::guard_to_show`].
-    ShowGuard,
+    ShowGuard(HostId),
     /// A small one of the image at `path`, as a PNG or JPEG.
     ShowPicture {
         path: String,
         data: Vec<u8>,
     },
     /// What the host has for the rest of the window.
-    Pass(Box<ToScreen<Shown>>),
+    Pass {
+        from: HostId,
+        message: Box<ToScreen<Shown>>,
+    },
     /// Answered with [`Event::AnswersQuestion`].
     AskForHost {
+        on: HostId,
         id: String,
         question: Question,
     },
@@ -174,6 +195,8 @@ impl From<Order> for Effect {
 }
 
 pub struct App {
+    /// With the host of this Mac.
+    connection: Connection,
     own: Screen,
     machines: Machines,
     /// What the settings show of them.
@@ -219,7 +242,8 @@ impl App {
     pub fn new(language: impl Into<String>, is_far: bool) -> Self {
         let language = language.into();
         Self {
-            own: Screen::new(language.clone(), is_far),
+            connection: Connection::new(language.clone()),
+            own: Screen::new(HostId::Own, is_far),
             machines: Machines::new(language.clone()),
             shown_machines: None,
             shown_put_away: None,
@@ -256,27 +280,12 @@ impl App {
                 };
                 self.leave(time, now, does);
             }
-            Event::Looks(look) => self.own.look(look, now, does),
-            Event::Did(Action::CancelDeparture) => self.leave(leaving::Event::Stays, now, does),
-            Event::Did(Action::IncludeLog { on }) => {
-                if let Some(report) = &mut self.report {
-                    report.include_log(on);
-                    does.push(Effect::ShowReport(report.snapshot()));
+            Event::Looks { at, look } => {
+                if let Some(screen) = self.screen(&at) {
+                    screen.look(look, now, does);
                 }
             }
-            Event::Did(Action::CopyReport { opens }) => {
-                if let Some(report) = &self.report {
-                    does.push(Effect::Copy(report.text()));
-                    if opens {
-                        does.extend([Effect::OpenPage(report::PAGE), Effect::CloseReport]);
-                    }
-                }
-            }
-            Event::Did(Action::CloseReport) => does.push(Effect::CloseReport),
-            Event::Did(action) => match about_machines(&action) {
-                Some(event) => self.tell_machines(event, now, does),
-                None => self.own.act(action, now, does),
-            },
+            Event::Did { on, action } => self.did(&on, action, now, does),
             Event::Reports => does.push(Order::LookBack(report::LOOKS_BACK).into()),
             Event::Noted { system, past } => {
                 let report = self.make_report(&system, &past);
@@ -288,12 +297,15 @@ impl App {
                 self.leave(leaving::Event::WantsNow { own, work }, now, does);
             }
             Event::Showed {
+                on,
                 number,
                 is_read,
                 chat,
-            } => self
-                .own
-                .showed((number, is_read), chat.as_deref(), now, does),
+            } => {
+                if let Some(screen) = self.screen(&on) {
+                    screen.showed((number, is_read), chat.as_deref(), now, does);
+                }
+            }
             Event::Pressed(key) => self.own.pressed(key),
             Event::WindowOpened => self.own.look_at_guard(now, does),
             Event::SeesImage { session, path } => self.own.sees_image(session, path, does),
@@ -301,16 +313,29 @@ impl App {
                 let not_done = NotDone::Refused(Refusal::NoFile);
                 self.own.show_not_done(not_done, does);
             }
-            Event::DraftsShown(shown) => self.own.drafts_shown(&shown, now, does),
-            Event::GuardShown(state) => self.own.guard_shown(state),
-            Event::OpensQuestion { id, question } => {
-                does.push(match self.own.refuse_question(&id, self.quits()) {
-                    Some(unasked) => Order::Send(unasked).into(),
-                    None => Effect::AskForHost { id, question },
-                });
+            Event::DraftsShown { on, shown } => {
+                if let Some(screen) = self.screen(&on) {
+                    screen.drafts_shown(&shown, now, does);
+                }
             }
-            Event::AnswersQuestion { id, answer } => {
-                does.push(Order::Send(self.own.answer_question(id, answer)).into());
+            Event::GuardShown { on, state } => {
+                if let Some(screen) = self.screen(&on) {
+                    screen.guard_shown(state);
+                }
+            }
+            Event::OpensQuestion { on, id, question } => {
+                let quits = self.quits();
+                if let Some(screen) = self.screen(&on) {
+                    does.push(match screen.refuse_question(&id, quits) {
+                        Some(unasked) => Order::Send(unasked).into(),
+                        None => Effect::AskForHost { on, id, question },
+                    });
+                }
+            }
+            Event::AnswersQuestion { on, id, answer } => {
+                if let Some(screen) = self.screen(&on) {
+                    does.push(Order::Send(screen.answer_question(id, answer)).into());
+                }
             }
             Event::OpensTrouble(trouble) => {
                 if self.quits() == Quits::Ends {
@@ -329,6 +354,34 @@ impl App {
         effects
     }
 
+    fn did(&mut self, on: &HostId, action: Action, now: Instant, does: &mut Vec<Effect>) {
+        match action {
+            Action::CancelDeparture => self.leave(leaving::Event::Stays, now, does),
+            Action::IncludeLog { on } => {
+                if let Some(report) = &mut self.report {
+                    report.include_log(on);
+                    does.push(Effect::ShowReport(report.snapshot()));
+                }
+            }
+            Action::CopyReport { opens } => {
+                if let Some(report) = &self.report {
+                    does.push(Effect::Copy(report.text()));
+                    if opens {
+                        does.extend([Effect::OpenPage(report::PAGE), Effect::CloseReport]);
+                    }
+                }
+            }
+            Action::CloseReport => does.push(Effect::CloseReport),
+            action => {
+                if let Some(event) = about_machines(&action) {
+                    self.tell_machines(event, now, does);
+                } else if let Some(screen) = self.screen(on) {
+                    screen.act(action, now, does);
+                }
+            }
+        }
+    }
+
     fn show_put_away(&mut self, does: &mut Vec<Effect>) {
         let now = self.own.put_away();
         if now != self.shown_put_away {
@@ -338,7 +391,7 @@ impl App {
     }
 
     fn make_report(&self, system: &Version, past: &Past) -> Report {
-        let connection = self.own.connection();
+        let connection = &self.connection;
         let host = connection.version().map(|version| report::Host {
             version,
             is_silent: connection.is_silent(),
@@ -384,14 +437,89 @@ impl App {
     }
 
     fn connect(&mut self, event: connection::Event, now: Instant, does: &mut Vec<Effect>) {
-        if let Some(event) = self.own.connect(event, self.quits(), now, does) {
+        let done = self.connection.on(event, self.quits(), now);
+        self.own.set_welcome(self.connection.is_welcome());
+        if let Some(event) = self.connected(done, now, does) {
             self.leave(event, now, does);
         }
         // Of the apps with the same data, its host gives only one the window.
         if self.own.has_window() {
-            let own = self.own.host().map(Into::into);
+            let own = self.connection.host().map(Into::into);
             self.tell_machines(machine::Event::Begins { own }, now, does);
         }
+    }
+
+    /// Does that about the connection. Returns what it is for the app as a whole, which comes after
+    /// all of it.
+    fn connected(
+        &mut self,
+        done: Vec<connection::Effect>,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) -> Option<leaving::Event> {
+        let mut leaves = None;
+        for effect in done {
+            let done = match effect {
+                connection::Effect::Open { number } => Order::Open { number }.into(),
+                connection::Effect::Launch => Order::Launch.into(),
+                connection::Effect::Send(message) => Order::Send(message).into(),
+                connection::Effect::Close => Order::Close.into(),
+                connection::Effect::End(who) => Order::End(who).into(),
+                connection::Effect::Kill(who) => Order::Kill(who).into(),
+                connection::Effect::Wait { alarm, after } => Order::Wait {
+                    alarm: Alarm::Connection(alarm),
+                    after,
+                }
+                .into(),
+                connection::Effect::Show(state) => Effect::ShowState(HostId::Own, state),
+                connection::Effect::Ask(trouble) => {
+                    Effect::Later(Box::new(Event::OpensTrouble(trouble)))
+                }
+                connection::Effect::AskAboutSilence { is_shared } => {
+                    Effect::AskAboutHost(about_host::Question::Silence { is_shared })
+                }
+                connection::Effect::EndAskingAboutSilence => Effect::EndAskingAboutSilence,
+                connection::Effect::Unsent => {
+                    self.own.show_not_done(NotDone::TooLarge, does);
+                    continue;
+                }
+                connection::Effect::LoseShells => Effect::LoseShells,
+                connection::Effect::WatchShells => Effect::WatchShells,
+                connection::Effect::Note(note) => Order::Note(note).into(),
+                connection::Effect::Greeted => {
+                    self.own.greeted(now, does);
+                    leaves = Some(leaving::Event::Welcomed);
+                    Effect::WatchForOlder
+                }
+                connection::Effect::StopWithHost => {
+                    leaves = Some(leaving::Event::Stopped);
+                    continue;
+                }
+                connection::Effect::QuitOnceGone => {
+                    leaves = Some(leaving::Event::OnlyWaits);
+                    continue;
+                }
+                connection::Effect::QuitWithoutHost => {
+                    leaves = Some(leaving::Event::Leaves);
+                    continue;
+                }
+                connection::Effect::Pass(message) => {
+                    leaves = self.own.hear(*message, does);
+                    continue;
+                }
+            };
+            does.push(done);
+        }
+        leaves
+    }
+
+    /// `None` if there is none of that host, as after it was removed.
+    fn screen(&mut self, of: &HostId) -> Option<&mut Screen> {
+        (*of == HostId::Own).then_some(&mut self.own)
+    }
+
+    fn screen_of(&self, host: &HostId) -> Option<&Screen> {
+        (*host == HostId::Own).then_some(&self.own)
     }
 
     fn tell_machines(&mut self, event: machine::Event, now: Instant, does: &mut Vec<Effect>) {
@@ -470,12 +598,17 @@ impl App {
 
     /// Whether there is a connection.
     pub fn is_open(&self) -> bool {
-        self.own.connection().is_open()
+        self.connection.is_open()
     }
 
     /// Whether there is one, and the host takes what the user does.
     pub fn is_welcome(&self) -> bool {
-        self.own.connection().is_welcome()
+        self.connection.is_welcome()
+    }
+
+    /// The host whose session the window shows.
+    pub fn front(&self) -> HostId {
+        HostId::Own
     }
 
     /// What the menus depend on, as the host told of it last.
@@ -484,13 +617,14 @@ impl App {
     }
 
     /// What fields are to show, and whether the user goes on after it.
-    pub fn waiting_drafts(&self) -> Vec<(Key, Writing, bool)> {
-        self.own.drafts().waiting()
+    pub fn waiting_drafts(&self, of: &HostId) -> Vec<(Key, Writing, bool)> {
+        let screen = self.screen_of(of);
+        screen.map_or_else(Vec::new, |screen| screen.drafts().waiting())
     }
 
-    /// What the chat is to show, if it shows something else.
-    pub fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
-        self.own.guard_to_show(now)
+    /// What the chat of that host is to show, if it shows something else.
+    pub fn guard_to_show(&self, of: &HostId, now: Instant) -> Option<GuardState> {
+        self.screen_of(of)?.guard_to_show(now)
     }
 
     /// What the item of `command` is to be like in a menu that opens now, while the user works in a
@@ -624,7 +758,7 @@ mod tests {
         }
 
         fn write(&mut self, text: &str) -> Vec<String> {
-            self.on(Event::Did(Action::Write {
+            self.on(did(Action::Write {
                 session: "a".into(),
                 writing: message(text),
             }))
@@ -650,6 +784,16 @@ mod tests {
         }
     }
 
+    fn did(action: Action) -> Event {
+        let on = HostId::Own;
+        Event::Did { on, action }
+    }
+
+    fn drafts_shown(shown: Vec<(Key, Writing)>) -> Event {
+        let on = HostId::Own;
+        Event::DraftsShown { on, shown }
+    }
+
     fn message(text: &str) -> Writing {
         Writing::Message {
             text: text.into(),
@@ -658,7 +802,7 @@ mod tests {
     }
 
     fn says(text: &str) -> Event {
-        Event::Did(Action::Send {
+        did(Action::Send {
             session: "a".into(),
             text: text.into(),
             mentions: Vec::new(),
@@ -694,7 +838,11 @@ mod tests {
                 },
                 Effect::AskForHost { id, .. } => format!("ask {id}"),
                 Effect::AskToLeave(about, _) => format!("ask {about:?}"),
-                Effect::Pass(_) => "pass".into(),
+                Effect::Pass { .. } => "pass".into(),
+                Effect::ShowDrafts(_) => "ShowDrafts".into(),
+                Effect::ShowGuard(_) => "ShowGuard".into(),
+                Effect::ShowState(_, state) => format!("ShowState({state:?})"),
+                Effect::ShowNotDone(_, words) => format!("ShowNotDone({words:?})"),
                 Effect::ShowPutAway(shown) => match shown {
                     Some(shown) => format!("undo {} {}", shown.notice.id, shown.has_keys),
                     None => "no undo".into(),
@@ -722,7 +870,7 @@ mod tests {
         let shown = only(&app.on(Event::Machine(loaded), now)).unwrap();
         assert!(shown.can_add && shown.adding.is_none());
         let adds = || {
-            Event::Did(Action::AddMachine {
+            did(Action::AddMachine {
                 address: "mac".into(),
             })
         };
@@ -735,7 +883,7 @@ mod tests {
             panic!("{effects:?}");
         };
         assert_eq!(only(rest).unwrap().adding.unwrap().address, "mac");
-        let gives_up = || Event::Did(Action::StopAddingMachine);
+        let gives_up = || did(Action::StopAddingMachine);
         assert_eq!(app.on(gives_up(), now).len(), 2);
         // Nothing is another.
         assert_eq!(app.on(gives_up(), now).len(), 0);
@@ -766,7 +914,7 @@ mod tests {
         };
         let mut trial = Trial::connected();
         let composes = |on| {
-            Event::Did(Action::Compose {
+            did(Action::Compose {
                 session: "a".into(),
                 place: ComposePlace::Message,
                 on,
@@ -790,7 +938,7 @@ mod tests {
         trial.hear(1, menus("4"));
         let chosen = trial.app.chosen(&Command::UndoPutAway);
         assert_eq!(chosen, [Action::UndoPutAway { id: "4".into() }]);
-        let does = undoes(trial.on(Event::Did(chosen[0].clone())));
+        let does = undoes(trial.on(did(chosen[0].clone())));
         assert_eq!(does, ["undo 4 false"]);
         let what = Heard::Closed;
         let lost = Event::Connection(connection::Event::Heard { number: 1, what });
@@ -829,11 +977,38 @@ mod tests {
     }
 
     #[test]
+    fn what_is_about_another_host_does_not_reach_this_one() {
+        let mut trial = Trial::connected();
+        trial.write("a");
+        let on = || HostId::Machine("m".into());
+        let action = Action::Stop {
+            session: "a".into(),
+        };
+        let events = [
+            Event::Did { on: on(), action },
+            Event::Looks {
+                at: on(),
+                look: Look::Drafts,
+            },
+            Event::AnswersQuestion {
+                on: on(),
+                id: "q".into(),
+                answer: Answer::Cancelled,
+            },
+        ];
+        for event in events {
+            assert_eq!(trial.on(event), [""; 0]);
+        }
+        assert_eq!(trial.app.waiting_drafts(&on()), []);
+        assert_eq!(trial.app.guard_to_show(&on(), trial.now), None);
+    }
+
+    #[test]
     fn what_the_user_wrote_goes_before_what_they_do() {
         let mut trial = Trial::connected();
         assert_eq!(trial.write("hel"), ["ShowGuard", "look Drafts"]);
         assert_eq!(trial.write("hello"), ["ShowGuard"], "one look is enough");
-        let does = trial.on(Event::Did(Action::Stop {
+        let does = trial.on(did(Action::Stop {
             session: "a".into(),
         }));
         assert_eq!(does, ["write hello", "act"]);
@@ -847,9 +1022,14 @@ mod tests {
         let mut trial = Trial::connected();
         trial.write("a");
         trial.now += Duration::from_secs(1);
-        let looks = |trial: &mut Trial| trial.on(Event::Looks(Look::Drafts));
+        let looks = |trial: &mut Trial| {
+            trial.on(Event::Looks {
+                at: HostId::Own,
+                look: Look::Drafts,
+            })
+        };
         assert_eq!(looks(&mut trial), ["write a", "ShowDrafts"]);
-        assert_eq!(trial.on(Event::DraftsShown(Vec::new())), [""; 0]);
+        assert_eq!(trial.on(drafts_shown(Vec::new())), [""; 0]);
         let does = trial.write("ab");
         assert!(does.contains(&"look Drafts".into()), "{does:?}");
         trial.now += Duration::from_secs(1);
@@ -937,17 +1117,17 @@ mod tests {
         let attach = |length| {
             let session = "a".into();
             let data = "a".repeat(length);
-            Event::Did(Action::AttachImage { session, data })
+            did(Action::AttachImage { session, data })
         };
         assert_eq!(trial.on(attach(100)), ["act"]);
         assert_eq!(trial.on(attach(FROM_SCREEN)), ["picture"]);
     }
 
     #[test]
-    fn actions_are_numbered_on_each_connection() {
+    fn no_two_actions_have_the_same_number() {
         let mut trial = Trial::connected();
         let next = |trial: &mut Trial| {
-            let does = trial.app.on(Event::Did(Action::NextWaiting), trial.now);
+            let does = trial.app.on(did(Action::NextWaiting), trial.now);
             does.iter().find_map(|effect| match effect {
                 Effect::Wire(Order::Send(FromScreen::Act { number, .. })) => Some(*number),
                 _ => None,
@@ -956,7 +1136,7 @@ mod tests {
         assert_eq!([next(&mut trial), next(&mut trial)], [Some(1), Some(2)]);
         trial.lose();
         trial.come_in();
-        assert_eq!(next(&mut trial), Some(1));
+        assert_eq!(next(&mut trial), Some(3));
     }
 
     #[test]
@@ -970,7 +1150,7 @@ mod tests {
             "ShowNotDone(Some("
         ));
         assert!(!shows(&trial.write("hello"), "ShowNotDone"));
-        let act = || Event::Did(Action::NextWaiting);
+        let act = || did(Action::NextWaiting);
         assert!(shows(&trial.on(act()), "ShowNotDone(None)"));
         assert!(!shows(&trial.on(act()), "ShowNotDone"));
         let (number, what) = (1, Heard::Unsent);
@@ -990,6 +1170,7 @@ mod tests {
             question: question(),
         };
         let opens = || Event::OpensQuestion {
+            on: HostId::Own,
             id: "q".into(),
             question: question(),
         };
@@ -997,6 +1178,7 @@ mod tests {
         assert_eq!(trial.hear(1, asks()), [""; 0]);
         assert_eq!(trial.on(opens()), ["ask q"]);
         let answers = Event::AnswersQuestion {
+            on: HostId::Own,
             id: "q".into(),
             answer: Answer::Cancelled,
         };
@@ -1036,6 +1218,7 @@ mod tests {
     fn the_host_hears_that_the_window_shows_it_after_the_chat_took_it_in() {
         let mut trial = Trial::connected();
         let showed = |is_read, chat: Option<&str>| Event::Showed {
+            on: HostId::Own,
             number: 7,
             is_read,
             chat: chat.map(Into::into),
@@ -1057,10 +1240,16 @@ mod tests {
     #[test]
     fn the_chat_is_told_of_approvals_only_when_that_changed() {
         let mut trial = Trial::connected();
-        let state = trial.app.guard_to_show(trial.now).expect("the first");
-        trial.on(Event::GuardShown(state));
-        assert_eq!(trial.app.guard_to_show(trial.now), None);
-        trial.on(Event::Did(Action::Compose {
+        let state = trial
+            .app
+            .guard_to_show(&HostId::Own, trial.now)
+            .expect("the first");
+        trial.on(Event::GuardShown {
+            on: HostId::Own,
+            state,
+        });
+        assert_eq!(trial.app.guard_to_show(&HostId::Own, trial.now), None);
+        trial.on(did(Action::Compose {
             session: "a".into(),
             place: ComposePlace::Message,
             on: true,
@@ -1079,13 +1268,13 @@ mod tests {
             goes_on: false,
         };
         assert_eq!(trial.hear(1, draft), ["ShowDrafts"]);
-        let waiting = trial.app.waiting_drafts();
+        let waiting = trial.app.waiting_drafts(&HostId::Own);
         let key = ("a".to_owned(), Field::Message);
         assert_eq!(waiting, [(key.clone(), message("theirs"), false)]);
-        trial.on(Event::DraftsShown(vec![(key, message("theirs"))]));
-        assert_eq!(trial.app.waiting_drafts(), []);
+        trial.on(drafts_shown(vec![(key, message("theirs"))]));
+        assert_eq!(trial.app.waiting_drafts(&HostId::Own), []);
         assert_eq!(
-            trial.on(Event::Did(Action::Stop {
+            trial.on(did(Action::Stop {
                 session: "a".into()
             })),
             ["act"]
@@ -1106,14 +1295,14 @@ mod tests {
             let mut trial = Trial::connected();
             trial.write("one");
             trial.on(says("one"));
-            assert_eq!(trial.app.waiting_drafts(), [], "it left");
+            assert_eq!(trial.app.waiting_drafts(&HostId::Own), [], "it left");
             let does = trial.hear(1, ToScreen::Refused { number: 1, why });
             assert!(does.contains(&"ShowDrafts".to_owned()), "{why:?}: {does:?}");
             let key = ("a".to_owned(), Field::Message);
             let back = [(key.clone(), message("one"), true)];
-            assert_eq!(trial.app.waiting_drafts(), back);
-            trial.on(Event::DraftsShown(vec![(key, message("one"))]));
-            assert_eq!(trial.app.waiting_drafts(), []);
+            assert_eq!(trial.app.waiting_drafts(&HostId::Own), back);
+            trial.on(drafts_shown(vec![(key, message("one"))]));
+            assert_eq!(trial.app.waiting_drafts(&HostId::Own), []);
         }
     }
 
@@ -1130,18 +1319,21 @@ mod tests {
         };
         trial.hear(1, refused);
         for _ in 0..3 {
-            let does = trial.on(Event::Looks(Look::Drafts));
+            let does = trial.on(Event::Looks {
+                at: HostId::Own,
+                look: Look::Drafts,
+            });
             assert!(does.contains(&"ShowDrafts".to_owned()), "{does:?}");
-            let does = trial.on(Event::DraftsShown(Vec::new()));
+            let does = trial.on(drafts_shown(Vec::new()));
             assert_eq!(does, ["look Drafts"], "it is tried again");
         }
         trial.write("two\u{65e5}\u{672c}");
         let key = ("a".to_owned(), Field::Message);
         let all = message("one\n\ntwo\u{65e5}\u{672c}");
         let back = [(key.clone(), all.clone(), true)];
-        assert_eq!(trial.app.waiting_drafts(), back);
-        trial.on(Event::DraftsShown(vec![(key, all)]));
-        assert_eq!(trial.app.waiting_drafts(), []);
+        assert_eq!(trial.app.waiting_drafts(&HostId::Own), back);
+        trial.on(drafts_shown(vec![(key, all)]));
+        assert_eq!(trial.app.waiting_drafts(&HostId::Own), []);
     }
 
     #[test]
@@ -1155,7 +1347,7 @@ mod tests {
         assert!(shows("ShowNotDone(Some(") && shows("ShowDrafts"));
         let key = ("a".to_owned(), Field::Message);
         let back = [(key, message(&text), true)];
-        let is_back = trial.app.waiting_drafts() == back;
+        let is_back = trial.app.waiting_drafts(&HostId::Own) == back;
         assert!(is_back, "it is too long to print");
     }
 
@@ -1242,11 +1434,12 @@ mod tests {
         let mut trial = Trial::connected();
         let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"quotes":[],"attachments":[]}"#;
         trial.on(Event::Showed {
+            on: HostId::Own,
             number: 1,
             is_read: true,
             chat: Some(chat.into()),
         });
-        trial.on(Event::Did(Action::SeeApproval {
+        trial.on(did(Action::SeeApproval {
             session: "a".into(),
             errand: None,
             approval: "1".into(),
@@ -1280,11 +1473,12 @@ mod tests {
             r#"{{"session":{{"id":"a"}},"approvals":[{{"id":"1"}}],"inquiries":[{question}],{more}}}"#
         );
         trial.on(Event::Showed {
+            on: HostId::Own,
             number: 1,
             is_read: true,
             chat: Some(chat),
         });
-        trial.on(Event::Did(Action::SeeApproval {
+        trial.on(did(Action::SeeApproval {
             session: "a".into(),
             errand: None,
             approval: "1".into(),
@@ -1298,14 +1492,14 @@ mod tests {
 
     fn pick(trial: &mut Trial) {
         let session = "a".into();
-        trial.on(Event::Did(Action::PickChoice { session, number: 2 }));
+        trial.on(did(Action::PickChoice { session, number: 2 }));
     }
 
     /// What the host is told to do when the user presses Return in the message field.
     fn done_by_return(trial: &mut Trial) -> Vec<Action> {
-        let guard = trial.app.guard_to_show(trial.now);
+        let guard = trial.app.guard_to_show(&HostId::Own, trial.now);
         let (session, of) = ("a".into(), None);
-        let event = Event::Did(Action::SubmitAnswers { session, of });
+        let event = did(Action::SubmitAnswers { session, of });
         let effects = trial.app.on(event, trial.now).into_iter();
         let done: Vec<_> = effects
             .filter_map(|effect| match effect {
@@ -1354,7 +1548,7 @@ mod tests {
         assert_eq!(done_by_return(&mut trial), [], "a text");
         trial.write("");
         let compose = |on| {
-            Event::Did(Action::Compose {
+            did(Action::Compose {
                 session: "a".into(),
                 place: ComposePlace::Message,
                 on,
@@ -1396,7 +1590,7 @@ mod tests {
     #[test]
     fn the_user_can_stop_waiting_for_the_work() {
         let mut trial = Trial::connected();
-        let does = trial.on(Event::Did(Action::CancelDeparture));
+        let does = trial.on(did(Action::CancelDeparture));
         assert!(does.contains(&"Depart { wish: None }".into()), "{does:?}");
         assert!(does.contains(&"ForgetUpdate".into()), "{does:?}");
     }
@@ -1431,7 +1625,7 @@ mod tests {
             "{whole}"
         );
         let copied = |trial: &mut Trial, opens| {
-            let copies = Event::Did(Action::CopyReport { opens });
+            let copies = did(Action::CopyReport { opens });
             let mut done = trial.app.on(copies, trial.now).into_iter();
             let Some(Effect::Copy(text)) = done.next() else {
                 panic!("nothing is copied")
@@ -1439,7 +1633,7 @@ mod tests {
             (text, done.map(|one| format!("{one:?}")).collect::<Vec<_>>())
         };
         assert_eq!(copied(&mut trial, false), (whole, vec![]));
-        let leaves_out = Event::Did(Action::IncludeLog { on: false });
+        let leaves_out = did(Action::IncludeLog { on: false });
         let done = trial.app.on(leaves_out, trial.now);
         let [Effect::ShowReport(shown)] = &done[..] else {
             panic!("{done:?}")
@@ -1471,7 +1665,7 @@ mod tests {
             Action::CopyReport { opens: true },
             Action::CloseReport,
         ] {
-            let done = trial.app.on(Event::Did(action), trial.now);
+            let done = trial.app.on(did(action), trial.now);
             assert!(
                 !done.iter().any(|one| matches!(one, Effect::Wire(_))),
                 "{done:?}"

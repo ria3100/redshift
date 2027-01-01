@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One screen, that of this Mac's host: its connection, and what the user writes and is asked there.
+//! What the user writes and is asked at one host.
 
 use std::time::Instant;
 
@@ -11,12 +11,12 @@ use redshift_protocol::contract::{Action, ApprovalKey, ComposePlace, Field, Guar
 use redshift_protocol::envelope::FROM_SCREEN;
 use redshift_protocol::message::{Answer, FromScreen, Menus, Revision, Shown, ToScreen};
 
-use crate::about_host::Question;
-use crate::app::{Alarm, Effect, Event, Look};
+use crate::app::{Effect, Event, Look};
 use crate::asking::Asking;
-use crate::connection::{self, Connection, Quits};
+use crate::connection::Quits;
 use crate::drafts::{Came, Drafts, Key, PAUSE};
 use crate::guard::{self, Guard};
+use crate::hosts::HostId;
 use crate::leaving;
 use crate::not_done::NotDone;
 use crate::pictures::{self, Pictures};
@@ -29,9 +29,12 @@ const ACTION_ROOM: usize = 4096;
 
 #[expect(clippy::struct_excessive_bools, reason = "each is another fact")]
 pub(crate) struct Screen {
+    host: HostId,
     /// Files of the host are not files here.
     is_far: bool,
-    connection: Connection,
+    is_welcome: bool,
+    /// The number of the last action.
+    acted: u32,
     drafts: Drafts,
     guard: Guard,
     questions: Questions,
@@ -73,10 +76,12 @@ fn changes_text(action: &Action) -> bool {
 }
 
 impl Screen {
-    pub(crate) fn new(language: impl Into<String>, is_far: bool) -> Self {
+    pub(crate) fn new(host: HostId, is_far: bool) -> Self {
         Self {
+            host,
             is_far,
-            connection: Connection::new(language),
+            is_welcome: false,
+            acted: 0,
             drafts: Drafts::default(),
             guard: Guard::default(),
             questions: Questions::default(),
@@ -90,10 +95,6 @@ impl Screen {
             awaits_drafts: false,
             awaits_guard: false,
         }
-    }
-
-    pub(crate) fn connection(&self) -> &Connection {
-        &self.connection
     }
 
     pub(crate) fn guard(&self) -> &Guard {
@@ -116,11 +117,6 @@ impl Screen {
         self.has_window
     }
 
-    /// By which its host is known.
-    pub(crate) fn host(&self) -> Option<&str> {
-        self.connection.host()
-    }
-
     pub(crate) fn menus(&self) -> &Menus {
         &self.menus
     }
@@ -132,7 +128,7 @@ impl Screen {
     /// Nothing can be undone without the host.
     pub(crate) fn put_away(&self) -> Option<put_away::Shown> {
         let shown = self.put_away.shown();
-        shown.filter(|_| self.connection.is_welcome())
+        shown.filter(|_| self.is_welcome)
     }
 
     pub(crate) fn guard_to_show(&self, now: Instant) -> Option<GuardState> {
@@ -152,75 +148,35 @@ impl Screen {
         self.shown_guard.as_ref()
     }
 
-    /// What it does about the connection. Returns what that is for the app as a whole, which comes
-    /// after all of it.
-    pub(crate) fn connect(
-        &mut self,
-        event: connection::Event,
-        quits: Quits,
-        now: Instant,
-        does: &mut Vec<Effect>,
-    ) -> Option<leaving::Event> {
-        let mut leaves = None;
-        for effect in self.connection.on(event, quits, now) {
-            let done = match effect {
-                connection::Effect::Open { number } => Order::Open { number }.into(),
-                connection::Effect::Launch => Order::Launch.into(),
-                connection::Effect::Send(message) => Order::Send(message).into(),
-                connection::Effect::Close => Order::Close.into(),
-                connection::Effect::End(who) => Order::End(who).into(),
-                connection::Effect::Kill(who) => Order::Kill(who).into(),
-                connection::Effect::Wait { alarm, after } => Order::Wait {
-                    alarm: Alarm::Connection(alarm),
-                    after,
-                }
-                .into(),
-                connection::Effect::Show(state) => Effect::ShowState(state),
-                connection::Effect::Ask(trouble) => {
-                    Effect::Later(Box::new(Event::OpensTrouble(trouble)))
-                }
-                connection::Effect::AskAboutSilence { is_shared } => {
-                    Effect::AskAboutHost(Question::Silence { is_shared })
-                }
-                connection::Effect::EndAskingAboutSilence => Effect::EndAskingAboutSilence,
-                connection::Effect::Unsent => {
-                    self.show_not_done(NotDone::TooLarge, does);
-                    continue;
-                }
-                connection::Effect::LoseShells => Effect::LoseShells,
-                connection::Effect::WatchShells => Effect::WatchShells,
-                connection::Effect::Note(note) => Order::Note(note).into(),
-                connection::Effect::Greeted => {
-                    let again = self.drafts.again(now, || self.connection.next_action());
-                    does.extend(again.into_iter().map(|message| Order::Send(message).into()));
-                    self.look_at_drafts_soon(does);
-                    does.extend(self.pictures.again().map(Effect::from));
-                    leaves = Some(leaving::Event::Welcomed);
-                    Effect::WatchForOlder
-                }
-                connection::Effect::StopWithHost => {
-                    leaves = Some(leaving::Event::Stopped);
-                    continue;
-                }
-                connection::Effect::QuitOnceGone => {
-                    leaves = Some(leaving::Event::OnlyWaits);
-                    continue;
-                }
-                connection::Effect::QuitWithoutHost => {
-                    leaves = Some(leaving::Event::Leaves);
-                    continue;
-                }
-                connection::Effect::Pass(message) => {
-                    leaves = self.hear(*message, does);
-                    continue;
-                }
-            };
-            does.push(done);
-        }
-        leaves
+    /// What the user does is numbered, for the host to say what it does not do.
+    fn next_action(&mut self) -> u32 {
+        self.acted = self.acted.wrapping_add(1);
+        self.acted
     }
 
-    fn hear(&mut self, message: ToScreen<Shown>, does: &mut Vec<Effect>) -> Option<leaving::Event> {
+    /// Whether the host takes what the user does.
+    pub(crate) fn set_welcome(&mut self, is_welcome: bool) {
+        self.is_welcome = is_welcome;
+    }
+
+    /// The host let the app in, and hears again what it did not say to have.
+    pub(crate) fn greeted(&mut self, now: Instant, does: &mut Vec<Effect>) {
+        let acted = &mut self.acted;
+        let again = self.drafts.again(now, || {
+            *acted = acted.wrapping_add(1);
+            *acted
+        });
+        does.extend(again.into_iter().map(|message| Order::Send(message).into()));
+        self.look_at_drafts_soon(does);
+        does.extend(self.pictures.again().map(Effect::from));
+    }
+
+    /// Returns what that is for the app as a whole.
+    pub(crate) fn hear(
+        &mut self,
+        message: ToScreen<Shown>,
+        does: &mut Vec<Effect>,
+    ) -> Option<leaving::Event> {
         match message {
             ToScreen::Kept { revision: id } => self.drafts.kept(&id),
             ToScreen::Draft {
@@ -236,12 +192,16 @@ impl Screen {
                     goes_on,
                 };
                 self.drafts.came(&session, came, heard.as_deref());
-                does.push(Effect::ShowDrafts);
+                does.push(Effect::ShowDrafts(self.host.clone()));
             }
             ToScreen::Ask { id, question } => {
                 if self.asking.came(&id) {
                     // What the host sends still arrives while the dialog is open.
-                    let opens = Event::OpensQuestion { id, question };
+                    let opens = Event::OpensQuestion {
+                        on: self.host.clone(),
+                        id,
+                        question,
+                    };
                     does.push(Effect::Later(Box::new(opens)));
                 }
             }
@@ -271,20 +231,23 @@ impl Screen {
             // Only a command gets a report. After the last the connection ends, and the host soon
             // after.
             ToScreen::Pong | ToScreen::Ping | ToScreen::Report { .. } | ToScreen::Ended => {}
-            message => does.push(Effect::Pass(Box::new(message))),
+            message => does.push(Effect::Pass {
+                from: self.host.clone(),
+                message: Box::new(message),
+            }),
         }
         None
     }
 
     pub(crate) fn sees_image(&mut self, session: String, path: String, does: &mut Vec<Effect>) {
-        let can_ask = self.connection.is_welcome();
+        let can_ask = self.is_welcome;
         does.extend(self.pictures.want(session, path, can_ask).map(Effect::from));
     }
 
     pub(crate) fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {
         if let Some(words) = what.words() {
             self.shows_not_done = true;
-            does.push(Effect::ShowNotDone(Some(words)));
+            does.push(Effect::ShowNotDone(self.host.clone(), Some(words)));
         }
     }
 
@@ -298,7 +261,7 @@ impl Screen {
 
     /// Tells the host what the user wrote by now, or `all` of it.
     fn tell(&mut self, all: bool, now: Instant, does: &mut Vec<Effect>) {
-        if self.connection.is_welcome() {
+        if self.is_welcome {
             does.extend(
                 self.drafts
                     .news(now, all)
@@ -339,7 +302,7 @@ impl Screen {
             Action::Complete { .. } => {}
             _ => {
                 if std::mem::take(&mut self.shows_not_done) {
-                    does.push(Effect::ShowNotDone(None));
+                    does.push(Effect::ShowNotDone(self.host.clone(), None));
                 }
                 // It may be about that.
                 self.tell(true, now, does);
@@ -347,7 +310,7 @@ impl Screen {
         }
         match action {
             Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
-                let number = self.connection.next_action();
+                let number = self.next_action();
                 does.push(
                     Order::SendPicture {
                         number,
@@ -358,7 +321,7 @@ impl Screen {
                 );
             }
             action => {
-                let number = self.connection.next_action();
+                let number = self.next_action();
                 let sent = self.send_writing(number, &action, now, does);
                 if sent.is_some() && is_too_large(&action) {
                     self.show_not_done(NotDone::TooLarge, does);
@@ -366,7 +329,7 @@ impl Screen {
                     return;
                 }
                 // Without a connection it is given back with the next one.
-                if sent.is_none() || self.connection.is_welcome() {
+                if sent.is_none() || self.is_welcome {
                     let act = FromScreen::Act {
                         number,
                         action: Box::new(action),
@@ -431,7 +394,7 @@ impl Screen {
     /// What the action sent goes back into its field.
     fn put_back(&mut self, number: u32, does: &mut Vec<Effect>) {
         if self.drafts.refused(number) {
-            does.push(Effect::ShowDrafts);
+            does.push(Effect::ShowDrafts(self.host.clone()));
             self.look_at_drafts_soon(does);
         }
     }
@@ -479,6 +442,7 @@ impl Screen {
         if self.drafts.has_more() && !std::mem::replace(&mut self.awaits_drafts, true) {
             does.push(
                 Order::LookSoon {
+                    at: self.host.clone(),
                     look: Look::Drafts,
                     after: PAUSE,
                 }
@@ -489,12 +453,13 @@ impl Screen {
 
     /// Has the chat show what is so now, and looks again when that changes.
     pub(crate) fn look_at_guard(&mut self, now: Instant, does: &mut Vec<Effect>) {
-        does.push(Effect::ShowGuard);
+        does.push(Effect::ShowGuard(self.host.clone()));
         if let Some(next) = self.guard.next_change(now)
             && !std::mem::replace(&mut self.awaits_guard, true)
         {
             does.push(
                 Order::LookSoon {
+                    at: self.host.clone(),
                     look: Look::Guard,
                     after: next.duration_since(now),
                 }
@@ -508,7 +473,7 @@ impl Screen {
             Look::Drafts => {
                 self.awaits_drafts = false;
                 self.tell(false, now, does);
-                does.push(Effect::ShowDrafts);
+                does.push(Effect::ShowDrafts(self.host.clone()));
             }
             Look::Guard => {
                 self.awaits_guard = false;

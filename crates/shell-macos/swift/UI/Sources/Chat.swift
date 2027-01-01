@@ -91,7 +91,7 @@ final class ChatModel {
         rust.send(.focusQuestion(session: session, at: spot, on: isOn))
         if isOn {
             answering = spot
-        } else if answering == spot, !Connection.shared.isMissing {
+        } else if answering == spot, !rust.connection.isMissing {
             // Without a host the field is off, but the user has not left it.
             answering = nil
         }
@@ -128,7 +128,7 @@ final class ChatModel {
 
     /// Takes a choice of the question that the keys are about. Returns whether the event is for that.
     fileprivate func pick(_ event: NSEvent) -> Bool {
-        guard let session = snapshot.session?.id, !snapshot.inquiries.isEmpty, Connection.shared.isOpen, let number = ChoiceShortcut.number(event) else { return false }
+        guard let session = snapshot.session?.id, !snapshot.inquiries.isEmpty, rust.connection.isOpen, let number = ChoiceShortcut.number(event) else { return false }
         // Held down, it would go on to the next question.
         if !event.isARepeat {
             picked = Int(number)
@@ -333,7 +333,7 @@ struct ChatScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topBar.needsHost()
+            topBar.needsHost(rust.connection)
             VStack(spacing: 0) {
                 if let departure = model.snapshot.departure {
                     DepartureNote(departure: departure) { rust.send($0) }
@@ -350,8 +350,8 @@ struct ChatScreen: View {
                             }
                             .animation(.fade, value: model.finder.isOpen)
                             .overlay(alignment: .bottomLeading) { undoNote }
-                            .onChange(of: Connection.shared.isOpen) { _, isOpen in if isOpen { model.finder.look() } }
-                            .needsHost()
+                            .onChange(of: rust.connection.isOpen) { _, isOpen in if isOpen { model.finder.look() } }
+                            .needsHost(rust.connection)
                         // Takes what it needs first, and is lower where that is more than there is.
                         Composer(model: model, session: session, rust: rust)
                             .layoutPriority(1)
@@ -369,10 +369,10 @@ struct ChatScreen: View {
                         }
                     }
                 } else {
-                    empty.overlay(alignment: .bottomLeading) { undoNote }.needsHost()
-                    if Connection.shared.notDone != nil || model.snapshot.unsaved != nil {
+                    empty.overlay(alignment: .bottomLeading) { undoNote }.needsHost(rust.connection)
+                    if rust.connection.notDone != nil || model.snapshot.unsaved != nil {
                         VStack(spacing: Spacing.standard) {
-                            NotDoneNote()
+                            NotDoneNote(connection: rust.connection)
                             if let unsaved = model.snapshot.unsaved { UnsavedNote(text: unsaved) }
                         }
                         .padding(.horizontal, Spacing.section)
@@ -708,7 +708,7 @@ struct GrowingScroll<Content: View, Restart: Equatable>: View {
                     }
                 }
                 .onChange(of: restart) { list.wish = nil; state.follows = true; toEnd() }
-                .onChange(of: Connection.shared.isOpen) { _, isOpen in
+                .onChange(of: rust.connection.isOpen) { _, isOpen in
                     guard isOpen else { return }
                     list.askAgain()
                     check()
@@ -1450,8 +1450,10 @@ struct NoteLine<Actions: View>: View {
 }
 
 private struct NotDoneNote: View {
+    let connection: Connection
+
     var body: some View {
-        if let text = Connection.shared.notDone {
+        if let text = connection.notDone {
             NoteLine(symbol: "exclamationmark.circle", text: text) {}
         }
     }
@@ -1501,24 +1503,24 @@ private struct Composer: View {
     var body: some View {
         let snapshot = model.snapshot
         VStack(spacing: Spacing.standard) {
-            if Connection.shared.isMissing {
+            if rust.connection.isMissing {
                 NoteLine(symbol: "bolt.horizontal", text: L10n.hostReconnecting) {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
                 }
-            } else if Connection.shared.silence != .none {
+            } else if rust.connection.silence != .none {
                 NoteLine(symbol: "hourglass", text: L10n.hostSilent) {
-                    if Connection.shared.silence == .endless {
+                    if rust.connection.silence == .endless {
                         Button(L10n.hostSilentRestartAsk) { rust.send(.restartHost) }
                     } else {
                         ProgressView().controlSize(.small).accessibilityHidden(true)
                     }
                 }
             }
-            NotDoneNote()
+            NotDoneNote(connection: rust.connection)
             if let unsaved = snapshot.unsaved {
                 UnsavedNote(text: unsaved)
             }
-            VStack(spacing: Spacing.standard) { notes }.needsHost()
+            VStack(spacing: Spacing.standard) { notes }.needsHost(rust.connection)
             VStack(alignment: .leading, spacing: Spacing.medium) {
                 if let redo = snapshot.redo {
                     RedoPanel(redo: redo, session: session.id, stops: session.stops) { rust.send($0) }
@@ -1541,7 +1543,7 @@ private struct Composer: View {
                         if snapshot.workingSince != nil, snapshot.redo == nil, !isBlank { sendMenu }
                         sendButton
                     }
-                    bar.needsHost()
+                    bar.needsHost(rust.connection)
                 }
             }
             .padding(Spacing.medium)
@@ -1666,7 +1668,7 @@ private struct Composer: View {
 
     /// What is written stays, before what comes.
     private func editLastQueued() -> Bool {
-        guard model.completions.items.isEmpty, model.snapshot.redo == nil, Connection.shared.isOpen, let last = model.snapshot.queue.last else { return false }
+        guard model.completions.items.isEmpty, model.snapshot.redo == nil, rust.connection.isOpen, let last = model.snapshot.queue.last else { return false }
         rust.send(.editQueued(session: session.id, id: last.id))
         return true
     }
@@ -1749,7 +1751,7 @@ private struct Composer: View {
     }
 
     private var canSend: Bool {
-        Connection.shared.isOpen && !isBlank && model.snapshot.takesMessage
+        rust.connection.isOpen && !isBlank && model.snapshot.takesMessage
     }
 
     /// Stops a working agent, unless there is text to send it.
@@ -1770,8 +1772,8 @@ private struct Composer: View {
                 .background(ColorRole.text, in: RoundedRectangle.rounded(Radius.row))
         }
         .buttonStyle(.bare(radius: Radius.row, ring: .around))
-        .disabled(!Connection.shared.isOpen || isStopping || !stops && !canSend)
-        .opacity(!Connection.shared.isOpen || isStopping || !stops && !canSend ? Sizing.disabledOpacity : 1)
+        .disabled(!rust.connection.isOpen || isStopping || !stops && !canSend)
+        .opacity(!rust.connection.isOpen || isStopping || !stops && !canSend ? Sizing.disabledOpacity : 1)
         .help(stops ? Shortcut.stop.after(label) : label)
         .accessibilityLabel(label)
     }
@@ -2081,7 +2083,7 @@ extension AgentMode {
 public func redshiftUIChatView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(ChatSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: ChatModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(rust: rust, model: ChatModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(ChatSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true

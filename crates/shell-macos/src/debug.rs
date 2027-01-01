@@ -42,6 +42,7 @@ use redshift_protocol::arguments::AS_FAR;
 use redshift_protocol::contract::{Action, Departure, Writing};
 use redshift_protocol::message::Wish;
 use redshift_screen::app::{App, Event};
+use redshift_screen::hosts::HostId;
 use redshift_screen::{leaving, machine};
 
 use crate::run;
@@ -93,7 +94,7 @@ pub(crate) fn start() {
                     continue;
                 }
                 "show-waiting" => {
-                    on_main(crate::views::show_waiting);
+                    on_main(|| crate::views::show_waiting(&HostId::Own));
                     continue;
                 }
                 "message" => {
@@ -114,7 +115,7 @@ pub(crate) fn start() {
                         "find next" => Finding::Next,
                         _ => Finding::Previous,
                     };
-                    on_main(move || crate::views::find(step));
+                    on_main(move || crate::views::find(&HostId::Own, step));
                     continue;
                 }
                 "report" => {
@@ -159,7 +160,7 @@ pub(crate) fn start() {
             }
             match serde_json::from_str::<Action>(&line) {
                 Ok(Action::Write { session, writing }) => on_main(move || write(session, writing)),
-                Ok(action) => on_main(move || crate::app::perform(action)),
+                Ok(action) => on_main(move || crate::app::perform(&HostId::Own, action)),
                 Err(error) => eprintln!("redshift: unreadable action: {error}"),
             }
         }
@@ -230,10 +231,10 @@ fn find_scrolled(view: &NSView, areas: &mut Vec<serde_json::Value>) {
 
 fn write(session: String, writing: Writing) {
     defer_to_swift(move || {
-        if !crate::views::show_draft(&session, writing.clone(), false) {
+        if !crate::views::show_draft(&HostId::Own, &session, writing.clone(), false) {
             eprintln!("redshift: the screen could not show that");
         }
-        crate::app::perform(Action::Write { session, writing });
+        crate::app::perform(&HostId::Own, Action::Write { session, writing });
     });
 }
 
