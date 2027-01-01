@@ -379,13 +379,10 @@
         },
         "saveComment": {
           "first": "u32",
-          "id": "text?",
           "last": "u32",
-          "line": "u32",
           "mentions": "[BotMention]",
-          "path": "text",
+          "place": "CommentPlace",
           "session": "text",
-          "side": "LineSide",
           "text": "text"
         },
         "saveMemory": {
@@ -3509,11 +3506,8 @@
     "WrittenComment": {
       "fields": {
         "first": "u32",
-        "id": "text?",
         "last": "u32",
         "mentions": "[BotMention]",
-        "path": "text",
-        "side": "LineSide",
         "text": "text"
       }
     }

@@ -147,10 +147,6 @@ pub enum Unreached {
 }
 
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "each goes straight to where it is taken apart, and what is heard is the usual one"
-)]
 pub enum Event {
     /// The app opens, or the user wants to try again.
     Connects,

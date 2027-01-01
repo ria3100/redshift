@@ -158,10 +158,7 @@ final class ChangesModel {
         let place = draft.place
         if draft.text.isEmpty { return nil }
         if let saved = saved(place), saved.text == draft.text, saved.mentions == draft.mentions { return nil }
-        return WrittenComment(
-            id: place.id, path: place.path, side: place.side, first: draft.first, last: draft.last,
-            text: draft.text, mentions: draft.mentions
-        )
+        return WrittenComment(first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions)
     }
 
     /// The comment that one written at `place` changes, if it is still there.
@@ -346,7 +343,7 @@ final class ChangesModel {
         guard let draft, !draft.isBlank, rust.connection.isOpen, let session = snapshot.session else { return }
         let place = draft.place
         rust.send(.saveComment(
-            session: session, id: place.id, path: place.path, side: place.side, line: place.line,
+            session: session, place: place,
             first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions
         ))
         change { forget(place, in: session) }

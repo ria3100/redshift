@@ -179,28 +179,19 @@ fn paragraphs(
 
 /// What an action took out of its field. One to start over with stays there.
 fn taken(action: &Action) -> Option<Writing> {
-    let (_, field) = action.sends()?;
     match action.clone() {
         Action::Send { text, mentions, .. } | Action::Queue { text, mentions, .. } => {
             Some(Writing::Message { text, mentions })
         }
         Action::SaveComment {
-            id,
-            path,
-            side,
+            place,
             first,
             last,
             text,
             mentions,
             ..
         } => {
-            let Field::Comment { place } = field else {
-                return None;
-            };
             let comment = WrittenComment {
-                id,
-                path,
-                side,
                 first,
                 last,
                 text,
@@ -721,10 +712,7 @@ mod tests {
         let mut drafts = Drafts::default();
         let comment = Action::SaveComment {
             session: "a".into(),
-            id: None,
-            path: "a.txt".into(),
-            side: LineSide::New,
-            line: 2,
+            place: begun(2),
             first: 1,
             last: 2,
             text: "why".into(),
@@ -742,9 +730,6 @@ mod tests {
         let marked = |text: &str, at| Writing::Comment {
             place: begun(1),
             comment: Some(WrittenComment {
-                id: None,
-                path: "a.txt".into(),
-                side: LineSide::New,
                 first: 1,
                 last: 2,
                 text: text.into(),

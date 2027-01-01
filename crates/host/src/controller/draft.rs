@@ -208,11 +208,8 @@ fn remark((first, last): (u32, u32), text: String, mentions: Vec<BotMention>) ->
     }
 }
 
-fn written_comment(place: &CommentPlace, remark: &Remark) -> WrittenComment {
+fn written_comment(remark: &Remark) -> WrittenComment {
     WrittenComment {
-        id: place.id.clone(),
-        path: place.path.clone(),
-        side: place.side,
         first: remark.first,
         last: remark.last,
         text: remark.text.clone(),
@@ -288,7 +285,7 @@ fn writing(drafts: &Drafts, field: &Field) -> Option<Writing> {
             let remark = written.remark.value().as_ref();
             Writing::Comment {
                 place: place.clone(),
-                comment: remark.map(|remark| written_comment(place, remark)),
+                comment: remark.map(written_comment),
             }
         }
         Field::Answers { errand, inquiry } => {
@@ -693,9 +690,7 @@ impl State {
 
     fn add_comment(&mut self, at: ScreenId, session: &str, action: Action) {
         let Action::SaveComment {
-            id,
-            path,
-            side,
+            place,
             first,
             last,
             text,
@@ -705,6 +700,7 @@ impl State {
         else {
             return;
         };
+        let CommentPlace { id, path, side, .. } = place;
         let side = self::side(side);
         let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
             screen.changes.excerpt(&path, side, first, last)
@@ -1489,9 +1485,6 @@ mod tests {
 
     fn comment(text: &str) -> WrittenComment {
         WrittenComment {
-            id: None,
-            path: "f".into(),
-            side: LineSide::New,
             first: 1,
             last: 2,
             text: text.into(),
@@ -1519,10 +1512,7 @@ mod tests {
         assert_eq!(told(AT).0, [("wh".into(), None), ("other".into(), None)]);
         let save = |text: &str| Action::SaveComment {
             session: "a".into(),
-            id: None,
-            path: "f".into(),
-            side: LineSide::New,
-            line: 1,
+            place: begun(1),
             first: 1,
             last: 2,
             text: text.into(),
@@ -1545,10 +1535,7 @@ mod tests {
     fn saves(text: &str, mentions: Vec<BotMention>) -> Action {
         Action::SaveComment {
             session: "a".into(),
-            id: None,
-            path: "f".into(),
-            side: LineSide::New,
-            line: 1,
+            place: begun(1),
             first: 1,
             last: 2,
             text: text.into(),

@@ -963,11 +963,8 @@ redshift_shape::contract! {
         line: u32,
     }
 
-    /// A comment that the user is writing; `id` is the one it changes.
+    /// What the user is writing of a comment. Its `CommentPlace` goes with it.
     struct WrittenComment {
-        id: Option<String>,
-        path: String,
-        side: LineSide,
         first: u32,
         last: u32,
         text: String,
@@ -2411,8 +2408,8 @@ redshift_shape::contract! {
         Write { session: String, writing: Writing },
         ToggleChanges,
         ShowChanges { scope: ChangesScope },
-        /// A new comment without `id`. It was begun at `line`, as in its `CommentPlace`.
-        SaveComment { session: String, id: Option<String>, path: String, side: LineSide, line: u32, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
+        /// A new comment if `place` has no `id`.
+        SaveComment { session: String, place: CommentPlace, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
         NextWaiting,
@@ -2538,20 +2535,8 @@ impl Action {
         let (session, field) = match self {
             Self::Send { session, .. } | Self::Queue { session, .. } => (session, Field::Message),
             Self::Redo { session, redo, .. } => (session, Field::Again { redo: redo.clone() }),
-            Self::SaveComment {
-                session,
-                id,
-                path,
-                side,
-                line,
-                ..
-            } => {
-                let place = CommentPlace {
-                    id: id.clone(),
-                    path: path.clone(),
-                    side: *side,
-                    line: *line,
-                };
+            Self::SaveComment { session, place, .. } => {
+                let place = place.clone();
                 (session, Field::Comment { place })
             }
             _ => return None,
