@@ -76,7 +76,10 @@ struct Shared {
     programs: Programs,
     /// Once it has ended.
     left: Option<Left>,
+    /// It is not wanted any more.
     stopped: bool,
+    /// The one that ends it was there before its end, and ends what it leaves.
+    is_told: bool,
 }
 
 /// How many processes are being ended.
@@ -129,17 +132,81 @@ fn settle_within(limit: Duration) {
     }
 }
 
-/// Tells it to end, so it can end what it started, and kills it if it does not. What it leaves is
-/// ended after it.
-fn end_child(child: &Child, kept: Option<Arc<Kept>>) -> Option<JoinHandle<()>> {
-    let agent = i32::try_from(child.id()).ok().and_then(Member::find);
-    let brood = agent.map(Brood::of);
-    tell_child(child, Signal::End);
-    brood.and_then(|brood| {
-        Ending::begin(move || {
-            let _kept = kept;
+/// How a process is ended.
+#[derive(Clone, Copy)]
+enum How {
+    /// It is told to end, so it can end what it started, and killed if it does not. What it leaves
+    /// is ended after it.
+    Asked,
+    /// It and all that it started are told at once, and those that do not listen are killed.
+    Forced,
+}
+
+/// Ends the process `pid` on a thread of its own, as the system may keep who looks at a process or
+/// signals it waiting. `input` closes once it was told. If it ended by itself before, `thread`, which
+/// runs it, is waited for.
+fn end_child(
+    shared: &Arc<Mutex<Shared>>,
+    pid: u32,
+    how: How,
+    input: Option<Sender<String>>,
+    thread: Option<JoinHandle<()>>,
+    find: impl FnOnce(i32) -> Option<Member> + Send + 'static,
+) -> Option<JoinHandle<()>> {
+    let theirs = shared.clone();
+    let ends = Ending::begin(move || {
+        let found = find(pid.cast_signed());
+        let is_ended = found.is_some_and(|agent| end_now(&theirs, agent, how, input));
+        if !is_ended && let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    });
+    if ends.is_none()
+        && let Some(child) = &lock(shared).child
+    {
+        tell_child(child, Signal::End);
+    }
+    ends
+}
+
+/// Returns `false` if it ended by itself before.
+fn end_now(shared: &Mutex<Shared>, agent: Member, how: How, input: Option<Sender<String>>) -> bool {
+    // What it started is found before it is told: it may end at once.
+    match how {
+        How::Asked => {
+            let brood = Brood::of(agent);
+            let Some(_claimed) = claim(shared, |child| tell_child(child, Signal::End)) else {
+                return false;
+            };
+            drop(input);
             brood.outlast();
-        })
+        }
+        How::Forced => {
+            let mut packs = [(Pack::found(None, vec![agent]), Signal::End)];
+            packs[0].0.gather();
+            let Some(_claimed) = claim(shared, |_| ()) else {
+                return false;
+            };
+            drop(input);
+            crate::leftovers::end_packs(&mut packs);
+        }
+    }
+    true
+}
+
+/// Keeps a process on record until what it ran is ended too.
+struct Claimed {
+    _kept: Option<Arc<Kept>>,
+}
+
+/// Runs `tell`, unless the process was waited for: then what was found with its ID may be another
+/// one.
+fn claim(shared: &Mutex<Shared>, tell: impl FnOnce(&Child)) -> Option<Claimed> {
+    let mut shared = lock(shared);
+    tell(shared.child.as_ref()?);
+    shared.is_told = true;
+    Some(Claimed {
+        _kept: shared.kept.clone(),
     })
 }
 
@@ -166,8 +233,9 @@ pub(crate) struct Process {
     /// To its relay.
     relay: Option<Sender<String>>,
     shared: Arc<Mutex<Shared>>,
+    programs: Programs,
     thread: Option<JoinHandle<()>>,
-    /// It was told to end.
+    /// The thread that ends it may have the lock from then on, for as long as the system likes.
     is_ending: bool,
 }
 
@@ -177,7 +245,11 @@ impl Process {
         mut spawn: Spawn,
         report: impl Fn(Report) + Clone + Send + 'static,
     ) -> std::io::Result<Self> {
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let programs = Programs::default();
+        let shared = Arc::new(Mutex::new(Shared {
+            programs: programs.clone(),
+            ..Shared::default()
+        }));
         let theirs = shared.clone();
         let thread = std::thread::Builder::new()
             .name("agent-process".into())
@@ -191,6 +263,7 @@ impl Process {
             waiting: Vec::new(),
             relay: None,
             shared,
+            programs,
             thread: Some(thread),
             is_ending: false,
         })
@@ -199,43 +272,39 @@ impl Process {
     /// Lets the process end, and then what it leaves, as dropping it does. The thread ends when both
     /// are gone. One that did not begin yet never does.
     pub(crate) fn end(mut self) -> Option<JoinHandle<()>> {
-        self.let_go().or_else(|| self.thread.take())
-    }
-
-    fn let_go(&mut self) -> Option<JoinHandle<()>> {
-        let mut shared = lock(&self.shared);
-        shared.stopped = true;
-        let child = shared.child.as_ref().filter(|_| !self.is_ending)?;
-        self.is_ending = true;
-        end_child(child, shared.kept.clone())
+        self.let_go(How::Asked, Member::find)
     }
 
     /// Stops the process and all that it started, and kills those that do not listen. The thread ends
     /// when none is left. One that did not begin yet never does.
     pub(crate) fn force_end(mut self) -> Option<JoinHandle<()>> {
-        let ends = self.end_all();
-        self.is_ending = ends.is_some();
-        ends.or_else(|| self.thread.take())
+        self.let_go(How::Forced, Member::find)
     }
 
-    fn end_all(&self) -> Option<JoinHandle<()>> {
-        let shared = lock(&self.shared);
-        let pid = shared.child.as_ref().map(Child::id)?;
-        let kept = shared.kept.clone();
-        drop(shared);
-        let agent = Member::find(i32::try_from(pid).ok()?)?;
-        let mut packs = [(Pack::found(None, vec![agent]), Signal::End)];
-        // While it is there to tell what it started.
-        packs[0].0.gather();
-        Ending::begin(move || {
-            let _kept = kept;
-            crate::leftovers::end_packs(&mut packs);
-        })
+    /// `find` tells what the process is, and may take long.
+    fn let_go(
+        &mut self,
+        how: How,
+        find: impl FnOnce(i32) -> Option<Member> + Send + 'static,
+    ) -> Option<JoinHandle<()>> {
+        if std::mem::replace(&mut self.is_ending, true) {
+            return None;
+        }
+        let pid = {
+            let mut shared = lock(&self.shared);
+            shared.stopped = true;
+            shared.child.as_ref().map(Child::id)
+        };
+        let (input, thread) = (self.lines.take(), self.thread.take());
+        match pid {
+            Some(pid) => end_child(&self.shared, pid, how, input, thread, find),
+            None => thread,
+        }
     }
 
     /// What it runs is known while it works, to be ended if the process ends by itself.
     pub(crate) fn set_working(&self, works: bool) {
-        lock(&self.shared).programs.set_working(works);
+        self.programs.set_working(works);
     }
 
     pub(crate) fn started(&mut self, stdin: ChildStdin) {
@@ -290,7 +359,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         // Also if it never began, or ended before that was heard.
         self.set_working(false);
-        self.let_go();
+        self.let_go(How::Asked, Member::find);
     }
 }
 
@@ -301,7 +370,7 @@ fn lock(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
 /// Runs the process to its end and returns how it ended.
 fn run(
     spawn: &mut Spawn,
-    shared: &Mutex<Shared>,
+    shared: &Arc<Mutex<Shared>>,
     report: &(impl Fn(Report) + Clone + Send + 'static),
 ) -> Report {
     crate::leftovers::wait();
@@ -340,15 +409,17 @@ fn run(
         guard.admit(agent);
     }
     let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-    {
+    // Not under the lock, which the main thread takes.
+    let found = Member::find(agent.cast_signed());
+    let is_unwanted = {
         let mut shared = lock(shared);
-        if shared.stopped {
-            end_child(&child, kept.clone());
-        }
-        let agent = Member::find(agent.cast_signed());
-        shared.programs.begin(agent);
+        shared.programs.begin(found);
         shared.child = Some(child);
         shared.kept.clone_from(&kept);
+        shared.stopped
+    };
+    if is_unwanted {
+        end_child(shared, agent, How::Asked, None, None, Member::find);
     }
     let door = spawn.door.take();
     let attended = door.map(|door| door.attend(agent, report.clone()));
@@ -401,7 +472,7 @@ fn wait(shared: &Mutex<Shared>, pid: u32) -> Option<ExitStatus> {
     wait_for_end(pid.cast_signed());
     let mut shared = lock(shared);
     let (kept, programs) = (shared.kept.take(), shared.programs.end());
-    if !shared.stopped && !programs.is_empty() {
+    if !shared.is_told && !programs.is_empty() {
         shared.left = Some(Left {
             programs,
             _kept: kept,
@@ -451,11 +522,11 @@ pub(crate) mod testing {
 
     impl Process {
         pub(crate) fn is_working(&self) -> bool {
-            self.programs().works()
+            self.programs.works()
         }
 
         pub(crate) fn programs(&self) -> Programs {
-            lock(&self.shared).programs.clone()
+            self.programs.clone()
         }
     }
 
@@ -466,6 +537,7 @@ pub(crate) mod testing {
             waiting: Vec::new(),
             relay: None,
             shared: Arc::new(Mutex::new(Shared::default())),
+            programs: Programs::default(),
             thread: None,
             is_ending: false,
         }
@@ -482,16 +554,13 @@ pub(crate) mod testing {
         let mut line = String::new();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         output.read_line(&mut line).unwrap();
+        let programs = Programs::default();
+        programs.begin(Member::find(pid.cast_signed()));
         let shared = Arc::new(Mutex::new(Shared {
             child: Some(child),
-            kept: None,
-            programs: Programs::default(),
-            left: None,
-            stopped: false,
+            programs: programs.clone(),
+            ..Shared::default()
         }));
-        lock(&shared)
-            .programs
-            .begin(Member::find(pid.cast_signed()));
         let theirs = shared.clone();
         // As `run` does.
         let thread = std::thread::spawn(move || {
@@ -504,6 +573,7 @@ pub(crate) mod testing {
             waiting: Vec::new(),
             relay: None,
             shared,
+            programs,
             thread: Some(thread),
             is_ending: false,
         };
@@ -538,6 +608,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::mpsc::TryRecvError;
 
     use redshift_core::id::new_id;
     use redshift_os::group::exists;
@@ -546,6 +617,7 @@ mod tests {
     use super::testing::{ids, process, until_gone};
     use super::*;
     use crate::leftovers::GRACE;
+    use crate::lookout::tests::Gate;
     use crate::sudden::testing::is_watched;
 
     #[test]
@@ -574,6 +646,73 @@ mod tests {
         settle();
         assert!(began.elapsed().as_secs() < 15);
         until_gone(all, "one that is let go");
+    }
+
+    /// Fails instead of hanging if `what` waits.
+    fn is_soon_done(what: impl FnOnce() + Send + 'static) -> bool {
+        let thread = std::thread::spawn(what);
+        let began = Instant::now();
+        while !thread.is_finished() && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        thread.is_finished()
+    }
+
+    #[test]
+    fn who_lets_one_go_waits_neither_for_a_look_nor_for_a_signal() {
+        for how in [How::Asked, How::Forced] {
+            let (mut process, child) = process("/bin/sleep 60 & echo $!; wait");
+            let all = ids(&process, child);
+            let shared = process.shared.clone();
+            let (lines, input) = channel();
+            process.lines = Some(lines);
+            let gate = Gate::default();
+            gate.set(true);
+            let looks = gate.clone();
+            let ending = process.let_go(how, move |pid| {
+                looks.pass();
+                Member::find(pid)
+            });
+            // The signal is sent under this lock.
+            let signals = lock(&shared);
+            assert!(is_soon_done(move || drop(process)));
+            assert_eq!(all.map(exists), [true; 2], "it is looked at first");
+            drop(signals);
+            assert!(!ending.as_ref().unwrap().is_finished());
+            // It would end too when its input does.
+            assert_eq!(input.try_recv(), Err(TryRecvError::Empty));
+            gate.set(false);
+            ending.unwrap().join().unwrap();
+            assert_eq!(input.try_recv(), Err(TryRecvError::Disconnected));
+            until_gone(all, "one that was looked at late");
+        }
+    }
+
+    #[test]
+    fn another_process_that_got_its_id_meanwhile_is_not_told() {
+        for how in [How::Asked, How::Forced] {
+            let (mut process, child) = process("/bin/sleep 60 & echo $!; wait");
+            let [agent, _] = ids(&process, child);
+            lock(&process.shared).programs.look();
+            let mut other = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+            let found = Member::find(other.id().cast_signed());
+            let gate = Gate::default();
+            gate.set(true);
+            let looks = gate.clone();
+            let ending = process.let_go(how, move |_| {
+                looks.pass();
+                found
+            });
+            redshift_os::group::tell(agent, Signal::Kill);
+            until_gone([agent; 2], "one that ended by itself");
+            gate.set(false);
+            ending.unwrap().join().unwrap();
+            // The thread that ran it has ended what it left, and was waited for.
+            until_gone([child; 2], "what it left");
+            assert!(other.try_wait().unwrap().is_none());
+            other.kill().unwrap();
+            other.wait().unwrap();
+        }
     }
 
     #[test]
@@ -714,9 +853,8 @@ mod tests {
         // It is most likely waited for by then.
         std::thread::sleep(std::time::Duration::from_millis(300));
         lock(&process.shared).stopped = true;
-        let shared = lock(&process.shared);
-        end_child(shared.child.as_ref().unwrap(), None);
-        drop(shared);
+        let pid = lock(&process.shared).child.as_ref().unwrap().id();
+        end_child(&process.shared, pid, How::Asked, None, None, Member::find);
         assert!(has_ended(&process));
     }
 
@@ -835,6 +973,7 @@ mod tests {
             waiting: Vec::new(),
             relay: None,
             shared: shared.clone(),
+            programs: Programs::default(),
             thread: Some(std::thread::spawn(|| {})),
             is_ending: false,
         };
