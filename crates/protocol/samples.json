@@ -30,6 +30,7 @@
     {"forward":true,"type":"pickBeside"},
     {"type":"leavePicked"},
     {"what":{"type":"markUnread"},"type":"doToPicked"},
+    {"session":"a","type":"showPull"},
     {"project":"a","bot":"a","type":"useProjectBot"},
     {"sheet":"a","file":7,"type":"showBotFile"},
     {"sheet":"a","type":"agreeToBot"},

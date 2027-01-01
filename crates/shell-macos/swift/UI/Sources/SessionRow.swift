@@ -41,6 +41,9 @@ struct SessionMenu: View {
             .disabled(!session.hasFolder)
         Button(L10n.sidebarReveal) { rust.send(.revealSession(session: session.id)) }
             .disabled(!session.canReveal)
+        if let pull = session.pull {
+            Button(L10n.sidebarShowPull(number: Int(pull.number))) { rust.send(.showPull(session: session.id)) }
+        }
         Divider()
         Button(L10n.sidebarDeleteSession, role: .destructive) { rust.send(.deleteSession(session: session.id)) }
             .disabled(!session.canDelete)
@@ -94,6 +97,8 @@ enum RowPress {
     case open, pick
     /// All from the last one that was picked.
     case extend
+    /// On the number of its pull request.
+    case pull
 
     /// By the modifiers of the click. VoiceOver presses with keys of its own.
     fileprivate static var current: Self {
@@ -101,6 +106,8 @@ enum RowPress {
         if event.modifierFlags.contains(.shift) { return .extend }
         return event.modifierFlags.contains(.command) ? .pick : .open
     }
+
+    fileprivate var onPull: Self { self == .open ? .pull : self }
 }
 
 /// A session in two lines: its title, then its branch and how it is.
@@ -115,53 +122,67 @@ struct SessionRow: View {
     let action: (RowPress) -> Void
 
     var body: some View {
-        Button { action(.current) } label: {
-            HStack(alignment: .top, spacing: Spacing.standard) {
-                if let project { ProjectIcon(machine: project.icon?.machine, id: project.icon?.id, monogram: project.monogram) }
-                VStack(alignment: .leading, spacing: Spacing.tight) {
-                    Text(title)
-                        .textRole(.listRow, weight: session.needsUser ? .semibold : .regular)
-                        .foregroundStyle(session.title.isEmpty ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.text))
-                        .materialInk()
-                        .lineLimit(1)
-                    HStack(spacing: Spacing.standard) {
-                        HStack(spacing: Spacing.small) {
-                            if let machine { MachineMark(machine: machine) }
-                            branch
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if let operation = session.operation { OperationStateMark(mark: operation) }
-                        if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
-                        if let pull = session.pull { PullNumber(pull: pull) }
-                        state
-                    }
-                    .textRole(.caption)
-                    // As high as one with a branch.
-                    .frame(minHeight: secondLineHeight)
+        Button { action(.current) } label: { lines }
+            .buttonStyle(.row(selected: isSelected))
+            .overlay {
+                if isPicked {
+                    RoundedRectangle.rounded(Radius.row).strokeBorder(ColorRole.accent, lineWidth: pickedEdge).allowsHitTesting(false)
                 }
             }
-            .padding(.horizontal, rowLeading)
-            .padding(.vertical, Spacing.standard - Spacing.tight)
+            .onKeyPress(.return, phases: .down) { press in
+                switch press.modifiers.intersection([.command, .control, .option, .shift]) {
+                case .command: action(.pick)
+                case .shift: action(.extend)
+                default: return .ignored
+                }
+                return .handled
+            }
+            .help(tooltip)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint(Text(verbatim: details.joined(separator: ", ")))
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(named: isPicked ? L10n.sidebarPickNot : L10n.sidebarPick) { action(.pick) }
+            .overlayPreferenceValue(PullPlace.self) { place in
+                if let place, let pull = session.pull { button(pull, at: place) }
+            }
+    }
+
+    private func button(_ pull: PullMark, at place: SwiftUI.Anchor<CGRect>) -> some View {
+        GeometryReader { row in
+            let bounds = row[place].insetBy(dx: -Spacing.tight, dy: -Spacing.tight)
+            PullButton(pull: pull) { action(RowPress.current.onPull) }
+            .frame(width: bounds.width, height: bounds.height)
+            .offset(x: bounds.minX, y: bounds.minY)
         }
-        .buttonStyle(.row(selected: isSelected))
-        .overlay {
-            if isPicked {
-                RoundedRectangle.rounded(Radius.row).strokeBorder(ColorRole.accent, lineWidth: pickedEdge).allowsHitTesting(false)
+    }
+
+    private var lines: some View {
+        HStack(alignment: .top, spacing: Spacing.standard) {
+            if let project { ProjectIcon(machine: project.icon?.machine, id: project.icon?.id, monogram: project.monogram) }
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(title)
+                    .textRole(.listRow, weight: session.needsUser ? .semibold : .regular)
+                    .foregroundStyle(session.title.isEmpty ? AnyShapeStyle(ColorRole.secondaryTextOnGlass) : AnyShapeStyle(ColorRole.text))
+                    .materialInk()
+                    .lineLimit(1)
+                HStack(spacing: Spacing.standard) {
+                    HStack(spacing: Spacing.small) {
+                        if let machine { MachineMark(machine: machine) }
+                        branch
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let operation = session.operation { OperationStateMark(mark: operation) }
+                    if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
+                    if let pull = session.pull { PullNumber(pull: pull).anchorPreference(key: PullPlace.self, value: .bounds) { $0 } }
+                    state
+                }
+                .textRole(.caption)
+                // As high as one with a branch.
+                .frame(minHeight: secondLineHeight)
             }
         }
-        .onKeyPress(.return, phases: .down) { press in
-            switch press.modifiers.intersection([.command, .control, .option, .shift]) {
-            case .command: action(.pick)
-            case .shift: action(.extend)
-            default: return .ignored
-            }
-            return .handled
-        }
-        .help(tooltip)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(Text(verbatim: details.joined(separator: ", ")))
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction(named: isPicked ? L10n.sidebarPickNot : L10n.sidebarPick) { action(.pick) }
+        .padding(.horizontal, rowLeading)
+        .padding(.vertical, Spacing.standard - Spacing.tight)
     }
 
     private var title: String { session.title.isEmpty ? L10n.sidebarUntitled : session.title }
@@ -255,6 +276,30 @@ private func shortAge(_ seconds: Double) -> String {
     }
 }
 
+/// Where the number of the pull request is in a row.
+private struct PullPlace: PreferenceKey {
+    static let defaultValue: SwiftUI.Anchor<CGRect>? = nil
+
+    static func reduce(value: inout SwiftUI.Anchor<CGRect>?, nextValue: () -> SwiftUI.Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+
+/// Lies over the number, as a button in the label of another gets no clicks.
+private struct PullButton: View {
+    let pull: PullMark
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            RoundedRectangle.rounded(Radius.button).fill(hovered ? AnyShapeStyle(Fill.hover) : AnyShapeStyle(.clear)).contentShape(Rectangle())
+        }
+        .buttonStyle(.bare(ring: .around))
+        .onHover { hovered = $0 }
+        .help([L10n.sidebarShowPull(number: Int(pull.number)), pull.title, pull.look.label].compactMap(\.self).joined(separator: "\n"))
+        .accessibilityLabel(L10n.sidebarShowPull(number: Int(pull.number)))
+    }
+}
+
 /// The pull request of the branch, as it was the last time that GitHub was asked.
 private struct PullNumber: View {
     let pull: PullMark
@@ -268,13 +313,16 @@ private struct PullNumber: View {
                 .materialInk()
         }
         .fixedSize()
-        .help([pull.title, look.label].compactMap(\.self).joined(separator: "\n"))
         .accessibilityElement()
         .accessibilityLabel([L10n.sidebarPull(number: Int(pull.number)), look.label].compactMap(\.self).joined(separator: ", "))
     }
 
-    private var look: (symbol: String, color: StatusColor?, label: String?) {
-        switch pull.state {
+    private var look: (symbol: String, color: StatusColor?, label: String?) { pull.look }
+}
+
+extension PullMark {
+    fileprivate var look: (symbol: String, color: StatusColor?, label: String?) {
+        switch state {
         case .open: ("arrow.triangle.pull", nil, nil)
         case .draft: ("arrow.triangle.pull", nil, L10n.publishDraft)
         case .merged: ("arrow.triangle.merge", .done, L10n.publishMerged)

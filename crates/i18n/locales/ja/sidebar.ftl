@@ -29,6 +29,7 @@ sidebar-machine-at = { $name }（{ $address }）
 sidebar-copy-at = { $machine }: { $name }、{ $path }
 sidebar-this-mac = この Mac
 sidebar-pull = PR #{ $number }
+sidebar-show-pull = PR #{ $number } を表示
 
 # Several sessions that the user picked, to do something to all of them.
 sidebar-pick = 選択に追加

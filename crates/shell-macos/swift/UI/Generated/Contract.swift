@@ -6354,6 +6354,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case pickBeside(forward: Bool)
     case leavePicked
     case doToPicked(what: OnSessions)
+    case showPull(session: String)
     case useProjectBot(project: String, bot: String)
     case showBotFile(sheet: String, file: UInt32)
     case agreeToBot(sheet: String)
@@ -6579,6 +6580,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .leavePicked
         case "doToPicked":
             self = .doToPicked(what: try container.decode(OnSessions.self, forKey: .what))
+        case "showPull":
+            self = .showPull(session: try container.decode(String.self, forKey: .session))
         case "useProjectBot":
             self = .useProjectBot(project: try container.decode(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "showBotFile":
@@ -7003,6 +7006,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .doToPicked(what):
             try container.encode("doToPicked", forKey: .type)
             try container.encode(what, forKey: .what)
+        case let .showPull(session):
+            try container.encode("showPull", forKey: .type)
+            try container.encode(session, forKey: .session)
         case let .useProjectBot(project, bot):
             try container.encode("useProjectBot", forKey: .type)
             try container.encode(project, forKey: .project)

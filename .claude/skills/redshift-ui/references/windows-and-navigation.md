@@ -166,6 +166,8 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   folder has the branch of that folder; one in a worktree has a folder with a branch in its corner as the symbol (`WorktreeSymbol`).
   Without Git the place stays empty, and the row as high. What is asked for, whether it works in a worktree or in the project's folder, the bot and the agent (Claude Code is not named)
   are in the tooltip and read by VoiceOver. The title is semibold while the session calls the user (`needs_user`).
+  The number of the pull request is a button of its own, for the keyboard and VoiceOver too: it goes to the session and opens the panel with
+  its pull request (`PullButton`), as does an item of the context menu. With ⌘ or ⇧ it picks the row, as anywhere on it.
   A title that does not fit ends in "…", a branch has it in the middle; state, times and marks always show, and the tooltip has the whole of each name. No text
   in a row has a fixed size that it could outgrow: one row that is too wide moves the whole sidebar out of view.
   It is the start of the first message until the agent that names the branch gives a better one; a session without a

@@ -29,6 +29,7 @@ sidebar-machine-at = { $name } ({ $address })
 sidebar-copy-at = { $machine }: { $name }, { $path }
 sidebar-this-mac = This Mac
 sidebar-pull = Pull request #{ $number }
+sidebar-show-pull = Show Pull Request #{ $number }
 
 # Several sessions that the user picked, to do something to all of them.
 sidebar-pick = Add to Selection

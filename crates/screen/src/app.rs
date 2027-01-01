@@ -8,8 +8,8 @@
 use std::time::Instant;
 
 use redshift_protocol::contract::{
-    Action, GuardState, IconsSnapshot, MachinesSnapshot, OnSessions, ReportSnapshot, SidebarPlace,
-    Writing,
+    Action, GuardState, IconsSnapshot, MachinesSnapshot, OnSessions, ReportSnapshot, SidePanel,
+    SidebarPlace, Writing,
 };
 use redshift_protocol::layout::Layout;
 use redshift_protocol::message::{
@@ -519,6 +519,9 @@ impl App {
                 let Some(on) = self.host_for(on, &action) else {
                     return;
                 };
+                if let Action::ShowPull { session } = action {
+                    return self.show_pull(&on, session, now, does);
+                }
                 if let Action::DoToPicked { what } = action {
                     return self.do_to_picked(&what, now, does);
                 }
@@ -551,6 +554,18 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn show_pull(&mut self, on: &HostId, session: String, now: Instant, does: &mut Vec<Effect>) {
+        self.did(on, Action::SelectSession { session }, now, does);
+        // Else the user reads why they stay where they are.
+        if self.screen_of(on).is_some_and(Screen::is_welcome) {
+            let panel = SidePanel::Pull;
+            does.push(Effect::Pass {
+                from: on.clone(),
+                message: Box::new(ToScreen::ShowPanel { panel }),
+            });
         }
     }
 
@@ -2184,6 +2199,33 @@ mod tests {
         trial.app.on(Event::Window { to: To::All, says }, trial.now);
         assert_eq!(count(&trial), None, "the user does not see it any more");
         assert_eq!(trial.app.sidebar.around().picks, Picks::Unavailable);
+    }
+
+    #[test]
+    fn a_pull_request_is_shown_with_its_session() {
+        let mut trial = Trial::connected();
+        let session = "a".to_owned();
+        let does = trial.app.on(did(Action::ShowPull { session }), trial.now);
+        let place = |is: fn(&Effect) -> bool| does.iter().position(is);
+        let goes = place(|effect| {
+            matches!(effect, Effect::Wire(Order::Send(FromScreen::Act { action, .. }))
+                if matches!(**action, Action::SelectSession { .. }))
+        });
+        let shows = place(|effect| {
+            let Effect::Pass { message, .. } = effect else {
+                return false;
+            };
+            matches!(&**message, ToScreen::ShowPanel { panel } if *panel == SidePanel::Pull)
+        });
+        assert!(goes.is_some() && goes < shows, "{does:?}");
+        trial.lose();
+        let session = "b".to_owned();
+        let does = trial.app.on(did(Action::ShowPull { session }), trial.now);
+        let passes = |effect: &Effect| matches!(effect, Effect::Pass { .. });
+        assert!(
+            !does.iter().any(passes),
+            "nothing is beside another session"
+        );
     }
 
     #[test]

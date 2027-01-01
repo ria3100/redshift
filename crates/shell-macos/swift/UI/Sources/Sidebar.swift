@@ -245,6 +245,7 @@ private struct SidebarList: View {
                 case .open: rust.send(.selectSession(session: item.id))
                 case .pick: rust.send(.pickSession(session: item.id, extends: false))
                 case .extend: rust.send(.pickSession(session: item.id, extends: true))
+                case .pull: rust.send(.showPull(session: item.id))
                 }
             }
             .contextMenu {

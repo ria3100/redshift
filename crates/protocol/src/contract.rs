@@ -2402,6 +2402,8 @@ redshift_shape::contract! {
         PickBeside { forward: bool },
         LeavePicked,
         DoToPicked { what: OnSessions },
+        /// Goes to the session, with its pull request beside it. The app does this.
+        ShowPull { session: String },
         /// Starts a session with the project's bot, or shows it first if the user has not agreed
         /// to it.
         UseProjectBot { project: String, bot: String },
