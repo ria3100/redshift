@@ -42,6 +42,7 @@ mod checks;
 mod context;
 mod controller;
 mod display;
+mod error_log;
 mod exchange;
 mod github;
 mod input;

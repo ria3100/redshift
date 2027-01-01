@@ -7,6 +7,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Error, Result};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::{
     DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
@@ -103,6 +104,47 @@ pub fn rewrite(file: &File, text: &[u8]) -> Result<()> {
     file.write_all_at(text, 0)
 }
 
+/// The last bytes of a file, at most `most`.
+pub fn end_of(file: &File, most: u64) -> Result<Vec<u8>> {
+    let length = file.metadata()?.len();
+    let start = length.saturating_sub(most);
+    let mut end = vec![0; usize::try_from(length - start).map_err(Error::other)?];
+    file.read_exact_at(&mut end, start)?;
+    Ok(end)
+}
+
+/// The bytes that a file takes on the disk, which are fewer than its length if a part was given back.
+pub fn on_disk(file: &File) -> Result<u64> {
+    // Of 512 bytes each, whatever the disk has.
+    Ok(file.metadata()?.blocks() * 512)
+}
+
+/// Gives back what the disk has of the first `length` bytes, which read as zeros then. The rest stays
+/// where it is, also for others that write to the file meanwhile.
+///
+/// # Errors
+///
+/// Not every kind of disk can do that.
+pub fn free_start(file: &File, length: u64) -> Result<()> {
+    // Only whole blocks can go.
+    let length = length - length % file.metadata()?.blksize().max(1);
+    if length == 0 {
+        return Ok(());
+    }
+    let hole = libc::fpunchhole_t {
+        fp_flags: 0,
+        reserved: 0,
+        fp_offset: 0,
+        fp_length: i64::try_from(length).map_err(Error::other)?,
+    };
+    // SAFETY: The descriptor is open for as long as `file`, and the call only reads `hole`.
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &raw const hole) };
+    if result == -1 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Whether a file was not opened as there is a link in its path.
 pub fn is_link(error: &Error) -> bool {
     error.raw_os_error() == Some(libc::ELOOP)
@@ -177,6 +219,26 @@ mod tests {
             &open_without_links(&file.join("x")).unwrap_err()
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_start_of_a_file_can_go_without_the_rest() {
+        let name = format!("redshift-start-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let written = vec![b'x'; 1 << 20];
+        std::fs::write(&path, &written).unwrap();
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.sync_all().unwrap();
+        let before = path.metadata().unwrap().blocks();
+        free_start(&file, 100).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), written, "less than a block");
+        free_start(&file, (1 << 19) + 100).unwrap();
+        file.sync_all().unwrap();
+        let read = std::fs::read(&path).unwrap();
+        assert!(read[..1 << 19].iter().all(|byte| *byte == 0));
+        assert_eq!(read[1 << 19..], written[1 << 19..]);
+        assert!(path.metadata().unwrap().blocks() <= before / 2 + 8);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

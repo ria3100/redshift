@@ -28,9 +28,10 @@ use redshift_os::on_main;
 
 use crate::agent::{explain, host};
 use crate::check::{Asked, Until, hear_out};
+use crate::error_log::ErrorLog;
 use crate::login_path::login_path;
 use crate::operation::shell;
-use crate::process::{command_of, error_tail, find_program};
+use crate::process::{command_of, find_program};
 use crate::rewind::from_git;
 
 pub(crate) mod latest;
@@ -456,14 +457,15 @@ fn set_up(
         return Ok(());
     }
     let failed = |reason: String| tr!("agent-setup-failed", reason = reason);
-    let log = std::fs::File::create(&preparation.log).map_err(|error| failed(error.to_string()))?;
-    let output = log.try_clone().map_err(|error| failed(error.to_string()))?;
+    let log = ErrorLog::create(&preparation.log);
+    let log = log.map_err(|error| failed(error.to_string()))?;
+    let output = || log.output().map_err(|error| failed(error.to_string()));
     let (project, port) = (&preparation.project, preparation.port);
     let mut command = shell(&preparation.setup, folder, project, port);
-    command.stdout(output).stderr(log);
+    command.stdout(output()?).stderr(output()?);
     match wait(&mut command, running, None, |_| {}) {
         Ok(true) => Ok(()),
-        Ok(false) => Err(failed(error_tail(&preparation.log))),
+        Ok(false) => Err(failed(log.finish())),
         Err(error) => Err(failed(error.to_string())),
     }
 }

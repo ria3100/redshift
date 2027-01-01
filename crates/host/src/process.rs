@@ -6,7 +6,7 @@
 //! reading its output run on a thread of its own; lines are handed over on the main thread.
 
 use std::io::{BufRead as _, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -19,6 +19,7 @@ use redshift_os::on_main;
 use redshift_os::shell::{INSTALLED, own_programs};
 use redshift_os::wait::Output;
 
+use crate::error_log::ErrorLog;
 use crate::gate::Guard;
 use crate::leftovers::{Brood, Kept};
 use crate::login_path::login_path;
@@ -309,13 +310,14 @@ fn run(
     let Some(mut command) = command_of(&spawn.program) else {
         return Report::Missing;
     };
-    let stderr = std::fs::File::create(&spawn.log).map_or_else(|_| Stdio::null(), Stdio::from);
+    let log = ErrorLog::create(&spawn.log).ok();
+    let stderr = log.as_ref().and_then(|log| log.output().ok());
     command
         .args(&spawn.arguments)
         .current_dir(&spawn.folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(stderr);
+        .stderr(stderr.unwrap_or_else(Stdio::null));
     give_port(&mut command, spawn.port);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -357,7 +359,7 @@ fn run(
     }
     let status = wait(shared, agent);
     drop(kept);
-    let errors = error_tail(&spawn.log);
+    let errors = log.map_or_else(String::new, ErrorLog::finish);
     Report::Exited(if errors.is_empty() {
         status.map_or_else(String::new, |status| status.to_string())
     } else {
@@ -391,10 +393,6 @@ fn wait(shared: &Mutex<Shared>, pid: u32) -> Option<ExitStatus> {
     let child = shared.child.take();
     drop(shared);
     child?.wait().ok()
-}
-
-pub(crate) fn error_tail(log: &Path) -> String {
-    tail_of(&std::fs::read(log).unwrap_or_default())
 }
 
 /// The part of an error output that is shown.
@@ -521,6 +519,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use redshift_os::group::exists;
 
     use super::testing::{ids, process, until_gone};
