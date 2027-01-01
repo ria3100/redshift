@@ -117,8 +117,12 @@ private struct ScrollingInput: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         var parent: ScrollingInput
+        /// That of the window would undo what was written in another field.
+        private let undoManager = UndoManager()
 
         init(parent: ScrollingInput) { self.parent = parent }
+
+        func undoManager(for _: NSTextView) -> UndoManager? { undoManager }
 
         /// The view itself says nothing when a text is composed or an undo changes it.
         func textStorage(_ storage: NSTextStorage, didProcessEditing edited: NSTextStorageEditActions, range _: NSRange, changeInLength _: Int) {
