@@ -33,16 +33,19 @@ pub(crate) enum Lane {
     Shell,
     /// Everything else.
     Main,
+    /// Small pictures of files, which can wait.
+    Picture,
 }
 
 impl Lane {
-    const ALL: [Self; 3] = [Self::Pulse, Self::Shell, Self::Main];
+    const ALL: [Self; 4] = [Self::Pulse, Self::Shell, Self::Main, Self::Picture];
 
     fn number(self) -> u8 {
         match self {
             Self::Main => 0,
             Self::Pulse => 1,
             Self::Shell => 2,
+            Self::Picture => 3,
         }
     }
 
@@ -332,7 +335,7 @@ mod tests {
             // More than an envelope may have, before its end.
             piece(0, MORE, &full).repeat(5),
         ];
-        all.extend((3..=u8::MAX).map(|lane| piece(lane, 0, b"7")));
+        all.extend((4..=u8::MAX).map(|lane| piece(lane, 0, b"7")));
         all.extend((1..8).map(|bit| piece(0, 1 << bit, b"7")));
         all.push(piece(0, MORE | 1 << 7, b"7"));
         for bad in all {

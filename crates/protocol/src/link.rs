@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::io::{BufReader, ErrorKind, Result, Write};
 use std::net::Shutdown;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -64,6 +64,8 @@ pub enum Way {
     InOrder,
     /// In order, and after all that was sent beside it before.
     Last,
+    /// Takes turns with both. What of it was not sent when the link is dropped never is.
+    Picture,
 }
 
 impl Way {
@@ -72,6 +74,7 @@ impl Way {
             Self::First => Lane::Pulse,
             Self::Beside => Lane::Shell,
             Self::InOrder | Self::Last => Lane::Main,
+            Self::Picture => Lane::Picture,
         }
     }
 }
@@ -93,10 +96,19 @@ pub enum Heard<R> {
 
 type Make<S> = Box<dyn FnOnce() -> S + Send>;
 
-/// Sends values of `S`. The connection ends when it is dropped, after what was sent before.
+/// Sends values of `S`. The connection ends when it is dropped, after what was sent before except
+/// [`Way::Picture`].
 pub struct Link<S> {
     waiting: Arc<Sender<(Way, Make<S>)>>,
     sends: JoinHandle<()>,
+}
+
+/// Whose piece goes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Beside,
+    InOrder,
+    Picture,
 }
 
 /// What a link has yet to send.
@@ -106,13 +118,15 @@ struct Waiting<S> {
     beside: VecDeque<Make<S>>,
     /// With how much was put beside until then, if it goes after that.
     in_order: VecDeque<(Option<u64>, Make<S>)>,
+    pictures: VecDeque<Make<S>>,
     /// How much was ever put beside, and how much of it was sent.
     put_beside: u64,
     sent_beside: u64,
     /// Those of which some was sent.
     begun_beside: Option<Sealed>,
     begun_in_order: Option<Sealed>,
-    was_beside: bool,
+    begun_picture: Option<Sealed>,
+    last: Turn,
     /// The most bytes of an envelope.
     limit: usize,
     /// What opens the connection for large ones was sent.
@@ -126,11 +140,13 @@ impl<S: Serialize + Sent> Waiting<S> {
             first: VecDeque::new(),
             beside: VecDeque::new(),
             in_order: VecDeque::new(),
+            pictures: VecDeque::new(),
             put_beside: 0,
             sent_beside: 0,
             begun_beside: None,
             begun_in_order: None,
-            was_beside: false,
+            begun_picture: None,
+            last: Turn::Picture,
             limit,
             is_open: false,
         }
@@ -145,28 +161,61 @@ impl<S: Serialize + Sent> Waiting<S> {
             }
             Way::InOrder => self.in_order.push_back((None, make)),
             Way::Last => self.in_order.push_back((Some(self.put_beside), make)),
+            Way::Picture => self.pictures.push_back(make),
         }
     }
 
-    /// Something beside can go now. What opens the connection is in the other lane.
-    fn has_beside(&self) -> bool {
-        self.is_open && (self.begun_beside.is_some() || !self.beside.is_empty())
+    /// Something of it can go now. What opens the connection goes in order.
+    fn has(&self, turn: Turn) -> bool {
+        match turn {
+            Turn::Beside => {
+                self.is_open && (self.begun_beside.is_some() || !self.beside.is_empty())
+            }
+            Turn::InOrder => {
+                let is_due =
+                    |after: &Option<u64>| after.is_none_or(|count| count <= self.sent_beside);
+                let next = self.in_order.front();
+                self.begun_in_order.is_some() || next.is_some_and(|(after, _)| is_due(after))
+            }
+            Turn::Picture => {
+                self.is_open && (self.begun_picture.is_some() || !self.pictures.is_empty())
+            }
+        }
     }
 
-    /// Something in order can go now.
-    fn has_in_order(&self) -> bool {
-        let is_due = |after: &Option<u64>| after.is_none_or(|count| count <= self.sent_beside);
-        let next = self.in_order.front();
-        self.begun_in_order.is_some() || next.is_some_and(|(after, _)| is_due(after))
+    /// The first after the last one that has something.
+    fn turn(&self) -> Option<Turn> {
+        let order = match self.last {
+            Turn::Picture => [Turn::Beside, Turn::InOrder, Turn::Picture],
+            Turn::Beside => [Turn::InOrder, Turn::Picture, Turn::Beside],
+            Turn::InOrder => [Turn::Picture, Turn::Beside, Turn::InOrder],
+        };
+        order.into_iter().find(|turn| self.has(*turn))
+    }
+
+    fn begun(&mut self, turn: Turn) -> &mut Option<Sealed> {
+        match turn {
+            Turn::Beside => &mut self.begun_beside,
+            Turn::InOrder => &mut self.begun_in_order,
+            Turn::Picture => &mut self.begun_picture,
+        }
     }
 
     /// Takes in what came meanwhile, and waits for something if there is nothing to send. Returns
     /// whether there is.
     fn wait(&mut self) -> bool {
-        while let Ok(next) = self.from.try_recv() {
-            self.put(next);
+        loop {
+            match self.from.try_recv() {
+                Ok(next) => self.put(next),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.pictures.clear();
+                    self.begun_picture = None;
+                    break;
+                }
+            }
         }
-        if self.first.is_empty() && !self.has_beside() && !self.has_in_order() {
+        if self.first.is_empty() && self.turn().is_none() {
             let Ok(next) = self.from.recv() else {
                 return false;
             };
@@ -184,18 +233,16 @@ impl<S: Serialize + Sent> Waiting<S> {
                 Ok(true)
             });
         }
-        let is_beside = self.has_beside() && !(self.was_beside && self.has_in_order());
-        self.was_beside = is_beside;
-        let begun = if is_beside {
-            self.begun_beside.take()
-        } else {
-            self.begun_in_order.take()
+        let Some(turn) = self.turn() else {
+            return Ok(true);
         };
+        self.last = turn;
+        let begun = self.begun(turn).take();
         let sealed = begun.or_else(|| {
-            let (way, make) = if is_beside {
-                (Way::Beside, self.beside.pop_front()?)
-            } else {
-                (Way::InOrder, self.in_order.pop_front()?.1)
+            let (way, make) = match turn {
+                Turn::Beside => (Way::Beside, self.beside.pop_front()?),
+                Turn::InOrder => (Way::InOrder, self.in_order.pop_front()?.1),
+                Turn::Picture => (Way::Picture, self.pictures.pop_front()?),
             };
             self.seal(way, make)
         });
@@ -204,15 +251,10 @@ impl<S: Serialize + Sent> Waiting<S> {
         if let Some(mut sealed) = sealed {
             is_done = sealed.send_piece(to)?;
             if !is_done {
-                let begun = if is_beside {
-                    &mut self.begun_beside
-                } else {
-                    &mut self.begun_in_order
-                };
-                *begun = Some(sealed);
+                *self.begun(turn) = Some(sealed);
             }
         }
-        if is_beside && is_done {
+        if turn == Turn::Beside && is_done {
             self.sent_beside += 1;
         }
         Ok(is_sealed)
@@ -388,6 +430,7 @@ mod tests {
                 Some(b'!') => Way::First,
                 Some(b'|') => Way::Beside,
                 Some(b'.') => Way::Last,
+                Some(b'#') => Way::Picture,
                 _ => Way::InOrder,
             }
         }
@@ -407,12 +450,12 @@ mod tests {
             });
             to.send((text.way(), make)).unwrap();
         }
-        drop(to);
         let mut waiting = Waiting::new(from, 1 << 20);
         let mut reader = Reader::new(1 << 20);
         reader.take_large();
         let mut order = Vec::new();
-        while waiting.wait() {
+        assert!(waiting.wait());
+        while !waiting.first.is_empty() || waiting.turn().is_some() {
             let mut piece = Vec::new();
             assert!(waiting.send_piece(&mut piece).unwrap());
             order.push(match reader.next(&mut &piece[..], Said::read).unwrap() {
@@ -436,6 +479,83 @@ mod tests {
             "!", "op", "Shell", "Main", "Shell", "Main", "|a", "1a", "|b", "2",
         ];
         assert_eq!(order(&all), expected);
+    }
+
+    #[test]
+    fn a_picture_takes_its_turn_and_a_lane_without_anything_is_left_out() {
+        let all = ["open".into(), large("#a", 3), large("1", 3), "#b".into()];
+        let all = [&all[..], &[large("|", 3), "!".into()]].concat();
+        let expected = [
+            "!", "op", "Picture", "Shell", "Main", "Picture", "Shell", "Main", "#a", "|x", "1x",
+            "#b",
+        ];
+        assert_eq!(order(&all), expected);
+        let all = ["open".into(), large("#a", 3), "1".into()];
+        assert_eq!(order(&all), ["op", "Picture", "1", "Picture", "#a"]);
+        let all = ["#a", "1", "open"].map(Said::from);
+        assert_eq!(order(&all), ["1", "op", "#a"], "it waits for that");
+    }
+
+    /// Of a picture, before something else is sent.
+    const BEFORE: usize = 3;
+    /// Of a picture, that can come before what was sent later: what the socket holds, the one that is
+    /// on its way, and the turns of the others.
+    const AFTER: usize = 6;
+    const LONG: usize = 200;
+
+    /// A link that sends a long picture of which a few pieces came, and the other end to read by hand.
+    fn in_a_picture() -> (Link<Said>, BufReader<UnixStream>, Reader) {
+        let (one, other) = UnixStream::pair().unwrap();
+        let (here, _heard) = link(&one, (LONG * PIECE, LIMITS.1));
+        here.send("open".into());
+        here.send(large("#", LONG));
+        let (mut from, mut reader) = (BufReader::new(other), Reader::new(LONG * PIECE));
+        reader.take_large();
+        assert_eq!(
+            reader.next(&mut from, Said::read).unwrap(),
+            Opened::Whole("open".into())
+        );
+        for _ in 0..BEFORE {
+            let opened = reader.next(&mut from, Said::read).unwrap();
+            assert_eq!(opened, Opened::Part(Lane::Picture));
+        }
+        (here, from, reader)
+    }
+
+    #[test]
+    fn a_picture_on_its_way_holds_up_nothing_else() {
+        let (here, mut from, mut reader) = in_a_picture();
+        let others = ["|line", "draft", ".bye", "!are you there"].map(Said::from);
+        for other in others.clone() {
+            here.send(other);
+        }
+        let mut came = Vec::new();
+        let mut pieces = 0;
+        while came.len() < others.len() {
+            match reader.next(&mut from, Said::read).unwrap() {
+                Opened::Whole(said) => came.push(said),
+                opened => {
+                    assert_eq!(opened, Opened::Part(Lane::Picture));
+                    pieces += 1;
+                }
+            }
+        }
+        assert!(others.iter().all(|other| came.contains(other)), "{came:?}");
+        assert!(pieces <= AFTER, "{pieces} came before");
+    }
+
+    #[test]
+    fn a_link_that_is_dropped_sends_the_rest_but_no_picture() {
+        let (here, mut from, mut reader) = in_a_picture();
+        here.send("#later".into());
+        here.send("bye".into());
+        drop(here);
+        let mut opened = Vec::new();
+        while let Ok(next) = reader.next(&mut from, Said::read) {
+            opened.push(next);
+        }
+        assert_eq!(opened.last(), Some(&Opened::Whole("bye".into())));
+        assert!(opened.len() <= AFTER, "{} came", opened.len());
     }
 
     #[test]

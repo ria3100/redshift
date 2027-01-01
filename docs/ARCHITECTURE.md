@@ -198,13 +198,14 @@ The list of other machines is the app's (`machines.json`, `protocol/src/machines
 
 ### Pieces and lanes
 
-An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece begins with four bytes: the number of its lane, its flags (the lowest bit: more of the envelope follows; no other has a meaning yet), and its length in two bytes, the higher first. A small envelope is one piece, which any version reads. There are three lanes, and only within one everything stays in order (`link::Way`):
+An envelope goes in pieces of at most 32 KB (`envelope.rs`), so that a large one does not hold up what is small on a slow connection. Each piece begins with four bytes: the number of its lane, its flags (the lowest bit: more of the envelope follows; no other has a meaning yet), and its length in two bytes, the higher first. A small envelope is one piece, which any version reads. There are four lanes, and only within one everything stays in order (`link::Way`). Of those after the first that have something, each sends a piece in turn:
 
 - `First`: `Ping` and `Pong`, before all else that waits.
-- `Beside`: for shells. While both have something, a piece of it and one of the rest take turns.
+- `Beside`: for shells.
 - `InOrder`: everything else. `Leave` and `Bye` are `Last`: they also wait for all that went beside before them, as the host lets go of the connection then.
+- `Picture`: small pictures, which hold up nothing else. Those that are left when a side ends the connection are not sent.
 
-A piece of the ordered lane counts as a sign of life of the host (`Heard::Part`); one of a shell does not, as shells do not go by the main thread. Nothing in pieces is sent or taken before `Hello` or `Welcome`. The connection ends if a piece is in an unknown lane, has an unknown flag or is too large, or if an envelope becomes larger than allowed, before all of it is there.
+A piece of the ordered lane counts as a sign of life of the host (`Heard::Part`); one of a shell or a picture does not, as those do not go by the main thread. Nothing in pieces is sent or taken before `Hello` or `Welcome`. The connection ends if a piece is in an unknown lane, has an unknown flag or is too large, or if an envelope becomes larger than allowed, before all of it is there.
 
 Sockets are waited for with `poll` (`wait.rs` of `crates/os`): a `recv` that waits by itself is sometimes not woken when the other side shuts down right after it sent something.
 
