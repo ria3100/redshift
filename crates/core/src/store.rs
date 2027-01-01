@@ -23,7 +23,7 @@ use crate::errand::{Given, Record, Talk};
 use crate::icon::Owners;
 use crate::id::is_valid_id;
 use crate::launched::{Keeper, Launched, LaunchedGroup, Login};
-use crate::machine::Machine;
+use crate::machine::{Identity, Machine};
 use crate::rewind::{Rewind, Stage};
 use crate::saving::{Change, Failing, Heard, Line, Pending, Told, remove_folder};
 use crate::schedule::Schedules;
@@ -52,6 +52,7 @@ const SCHEDULES_FILE: &str = "schedules.json";
 const REST_FILE: &str = "host.rest";
 const KEEPER_FILE: &str = "host.keeper";
 const MACHINES_FILE: &str = "machines.json";
+const IDENTITY_FILE: &str = "host.identity";
 pub(crate) const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
@@ -312,6 +313,14 @@ impl Store {
 
     pub fn remove_keeper(&self) -> io::Result<()> {
         self.remove(self.root.join(KEEPER_FILE))
+    }
+
+    pub fn load_identity(&self) -> io::Result<Option<Identity>> {
+        self.read(&self.root.join(IDENTITY_FILE))
+    }
+
+    pub fn save_identity(&self, identity: &Identity) -> io::Result<()> {
+        self.write(self.root.join(IDENTITY_FILE), identity)
     }
 
     pub fn load_machines(&self) -> io::Result<Vec<Machine>> {

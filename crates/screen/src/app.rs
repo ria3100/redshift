@@ -389,7 +389,8 @@ impl App {
         }
         // Of the apps with the same data, its host gives only one the window.
         if self.own.has_window() {
-            self.tell_machines(machine::Event::Begins, now, does);
+            let own = self.own.host().map(Into::into);
+            self.tell_machines(machine::Event::Begins { own }, now, does);
         }
     }
 
@@ -601,6 +602,7 @@ mod tests {
                 version: "1".into(),
                 working: 0,
                 machine: None,
+                host: None,
             };
             self.hear(number, welcome)
         }
@@ -1193,6 +1195,7 @@ mod tests {
             version: "2".into(),
             working: 1,
             machine: None,
+            host: None,
         };
         assert_eq!(trial.hear(number, welcome), ["Close", "later trouble"]);
         let asks = trial.app.on(Event::OpensTrouble(other_host()), trial.now);

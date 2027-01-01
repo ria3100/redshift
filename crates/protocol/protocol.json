@@ -3202,6 +3202,7 @@
         "toggleSidebar": {},
         "toggleTerminal": {},
         "welcome": {
+          "host": "text?",
           "machine": "text?",
           "speaks": "Speaks",
           "version": "text",

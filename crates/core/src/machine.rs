@@ -21,6 +21,16 @@ pub struct Machine {
     pub key_name: Option<String>,
 }
 
+/// By which an app knows a host again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    /// Random.
+    pub id: String,
+    /// A hash of it and of the Mac that it was made on. Only for that Mac.
+    pub made_on: String,
+}
+
 /// Without the user.
 fn address(destination: &str) -> &str {
     destination.rsplit('@').next().unwrap_or_default()

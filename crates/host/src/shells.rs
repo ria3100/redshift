@@ -147,6 +147,7 @@ mod tests {
             version: String::new(),
             working: 0,
             machine: None,
+            host: None,
         });
         let welcome = heard.recv_timeout(PATIENCE);
         assert!(matches!(

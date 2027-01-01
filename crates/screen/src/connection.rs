@@ -318,6 +318,7 @@ pub(crate) enum Said {
     Welcome {
         version: String,
         machine: Option<String>,
+        host: Option<String>,
     },
     /// The host is of another version.
     OtherVersion {
@@ -336,8 +337,13 @@ impl From<ToScreen<Shown>> for Said {
                 speaks,
                 version,
                 machine,
+                host,
                 ..
-            } if Speaks::own().understands(&speaks) => Self::Welcome { version, machine },
+            } if Speaks::own().understands(&speaks) => Self::Welcome {
+                version,
+                machine,
+                host,
+            },
             ToScreen::Welcome {
                 version, working, ..
             } => Self::OtherVersion { version, working },
@@ -364,6 +370,8 @@ pub struct Connection {
     ticket: Option<String>,
     /// Of the host that last let this app in.
     version: Option<Version>,
+    /// By which the host is known.
+    host: Option<String>,
     state: State,
     alarms: Alarms<Timer>,
 }
@@ -381,6 +389,7 @@ impl Connection {
             is_lost: false,
             ticket: None,
             version: None,
+            host: None,
             state: State::default(),
             alarms: Alarms::new(),
         }
@@ -388,6 +397,11 @@ impl Connection {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// By which the host is known, since it let this app in.
+    pub(crate) fn host(&self) -> Option<&str> {
+        self.host.as_deref()
     }
 
     /// That of the host, while it takes what the user does.
@@ -630,8 +644,9 @@ impl Connection {
                 does.extend(says.map(Effect::Send));
             }
             Said::Ticket(ticket) => self.ticket = Some(ticket),
-            Said::Welcome { version, .. } => {
+            Said::Welcome { version, host, .. } => {
                 self.version = Some(Version::of(&version));
+                self.host = host;
                 self.is_lost = false;
                 if let Some(open) = &mut self.open {
                     open.is_welcome = true;
@@ -1020,6 +1035,7 @@ mod tests {
             version: "1.2.3".into(),
             working: 2,
             machine: None,
+            host: None,
         }
     }
 

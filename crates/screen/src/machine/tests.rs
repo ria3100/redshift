@@ -25,8 +25,8 @@ impl Trial {
             alarms: Vec::new(),
             number: 0,
         };
-        assert_eq!(trial.on(Event::Begins), ["load"]);
-        assert_eq!(trial.on(Event::Begins), [""; 0]);
+        assert_eq!(trial.on(Event::Begins { own: None }), ["load"]);
+        assert_eq!(trial.on(Event::Begins { own: None }), [""; 0]);
         let machines = destinations.iter().map(|destination| Machine {
             id: (*destination).into(),
             key_name: Some(format!("key of {destination}")),
@@ -116,6 +116,10 @@ impl Trial {
     }
 
     fn comes_in_as(&mut self, machine: Option<&str>) -> Vec<String> {
+        self.comes_in_from(None, machine)
+    }
+
+    fn comes_in_from(&mut self, host: Option<&str>, machine: Option<&str>) -> Vec<String> {
         self.tried(Ok(()));
         let greets = self.hear(ToScreen::Greet { key: "k".into() });
         assert_eq!(greets.last().unwrap(), "hello");
@@ -124,6 +128,7 @@ impl Trial {
             version: "1".into(),
             working: 0,
             machine: machine.map(Into::into),
+            host: host.map(Into::into),
         })
     }
 
@@ -267,6 +272,19 @@ fn adding_can_be_given_up_at_any_time() {
 }
 
 #[test]
+fn the_host_of_this_machine_is_not_used_whatever_its_address() {
+    for (own, is_used) in [(Some("own"), false), (Some("other"), true), (None, true)] {
+        let (mut trial, _) = Trial::with(&["mac"]);
+        let own = own.map(Into::into);
+        assert_eq!(trial.on(Event::Begins { own }), [""; 0]);
+        trial.comes_in_from(Some("own"), None);
+        assert_eq!(trial.status() == Status::Connected, is_used);
+        let same = Why::Told(Standing::SameMachine);
+        assert_eq!(trial.why(), (!is_used).then_some(same));
+    }
+}
+
+#[test]
 fn one_address_is_listed_once() {
     let (mut trial, _) = Trial::with(&["mac"]);
     assert_eq!(trial.adds(), [""; 0]);
@@ -285,7 +303,7 @@ fn nothing_is_added_before_the_list_is_read() {
 fn a_list_that_cannot_be_read_is_told_of_and_not_replaced() {
     let mut machines = Machines::new("en");
     let now = Instant::now();
-    machines.on(Event::Begins, now);
+    machines.on(Event::Begins { own: None }, now);
     assert_eq!(machines.list(), List::Awaited);
     assert_eq!(machines.on(Event::Unreadable, now), []);
     assert_eq!(machines.list(), List::Unreadable);

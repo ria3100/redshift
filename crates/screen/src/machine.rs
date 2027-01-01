@@ -150,7 +150,10 @@ pub enum Wake {
 #[derive(Debug)]
 pub enum Event {
     /// No other app has the same data, so the machines can be connected to. It may come again.
-    Begins,
+    Begins {
+        /// By which the host of this machine is known.
+        own: Option<String>,
+    },
     Loaded(Vec<Machine>),
     /// The list is there, but cannot be read.
     Unreadable,
@@ -377,6 +380,8 @@ pub enum List {
 pub struct Machines {
     /// Of the user.
     language: String,
+    /// By which the host of this machine is known.
+    own: Option<String>,
     has_begun: bool,
     list: List,
     is_unsaved: bool,
@@ -407,6 +412,7 @@ impl Machines {
     pub fn new(language: impl Into<String>) -> Self {
         Self {
             language: language.into(),
+            own: None,
             has_begun: false,
             list: List::Awaited,
             is_unsaved: false,
@@ -446,7 +452,8 @@ impl Machines {
         let mut orders = Vec::new();
         let does = &mut orders;
         match event {
-            Event::Begins => {
+            Event::Begins { own } => {
+                self.own = own;
                 if !std::mem::replace(&mut self.has_begun, true) {
                     does.push(Order::Load);
                 }
@@ -978,6 +985,9 @@ impl Machines {
                     does.extend(says.map(|message| Order::Send { number, message }));
                 }
                 Said::Ticket(ticket) => line.ticket = Some(ticket),
+                Said::Welcome { host, .. } if host.is_some() && host == self.own => {
+                    self.refused(at, Why::Told(Standing::SameMachine), does);
+                }
                 Said::Welcome { machine, .. } => {
                     open.is_welcome = true;
                     (line.was_open, line.unclear, line.why) = (true, 0, None);

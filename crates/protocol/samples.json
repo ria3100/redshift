@@ -1343,7 +1343,7 @@
   ],
   "ToScreen": [
     {"key":"a","type":"greet"},
-    {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","working":7,"machine":"a","type":"welcome"},
+    {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","working":7,"machine":"a","host":"a","type":"welcome"},
     {"ticket":"a","type":"ticket"},
     {"app":7,"type":"taken"},
     {"type":"comeForward"},

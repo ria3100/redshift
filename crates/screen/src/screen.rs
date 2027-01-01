@@ -116,6 +116,11 @@ impl Screen {
         self.has_window
     }
 
+    /// By which its host is known.
+    pub(crate) fn host(&self) -> Option<&str> {
+        self.connection.host()
+    }
+
     pub(crate) fn menus(&self) -> &Menus {
         &self.menus
     }

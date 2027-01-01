@@ -20,7 +20,7 @@ use redshift_os::{after, computer, run_main_loop, soon};
 use crate::admit::{self, Door, Lock, Role};
 use crate::controller::screen::ScreenId;
 use crate::controller::{self, attention, question};
-use crate::{sharing, shells};
+use crate::{identity, sharing, shells};
 use redshift_core::log::{self, Who};
 use redshift_core::writing;
 use redshift_protocol::arguments::KEPT_ARGUMENT;
@@ -546,6 +546,7 @@ fn welcome(guest: u64, theirs: &Speaks, language: &str) {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             working: controller::work().agents,
             machine: (is_understood && is_far).then(computer::name).flatten(),
+            host: is_understood.then(identity::own).flatten(),
         },
     );
     let at = match role_of(guest) {

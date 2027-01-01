@@ -696,6 +696,9 @@ redshift_shape::contract! {
                 working: usize,
                 /// What the user calls the machine, for an app on another one.
                 machine: Option<String>,
+                /// Random, and other on each machine: an app finds out with it that two addresses are of one
+                /// host. Nobody is shown it.
+                host: Option<String>,
             },
             /// With this the app gets its screen back if the connection breaks off, once and for a while. It
             /// is a secret of the two.
@@ -1227,13 +1230,14 @@ mod tests {
             version: "1.2.3".into(),
             working: 2,
             machine: None,
+            host: None,
         };
         let greet = ToScreen::Greet { key: "k".into() };
         let to_screen = [
             (greet, r#"{"type":"greet","key":"k"}"#),
             (
                 welcome,
-                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2,"machine":null}"#,
+                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2,"machine":null,"host":null}"#,
             ),
             (ToScreen::Ended, r#"{"type":"ended"}"#),
         ];
