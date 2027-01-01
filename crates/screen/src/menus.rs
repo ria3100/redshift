@@ -876,7 +876,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 69] {
+    fn all() -> [Command; 70] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -922,6 +922,7 @@ mod tests {
             Command::Take(Step::CreatePull),
             Command::Take(Step::FixChecks),
             Command::Take(Step::ResolveConflicts),
+            Command::Take(Step::UpdateBranch),
             Command::OpenPull,
             Command::WatchPull,
             Command::ResumeWatch,

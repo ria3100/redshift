@@ -67,6 +67,21 @@ pull-commits =
         [one] { $count } commit
        *[other] { $count } commits
     }
+pull-merge = Merge…
+pull-method = How to merge
+pull-method-merge = Merge Commit
+pull-method-squash = Squash
+pull-method-rebase = Rebase
+pull-merge-browser = Merge in Browser
+pull-end-draft = Mark as Ready
+pull-end-draft-help = Tells reviewers on GitHub that it can be reviewed
+pull-work-looking = Checking the pull request…
+pull-work-merging = Merging…
+pull-work-ending-draft = Marking as ready…
+pull-work-changed = The pull request changed, so nothing was done. Check it again.
+pull-work-unclear = The result is unknown. Check it on GitHub.
+pull-not-merged = It wasn’t merged
+pull-still-draft = It is still a draft
 pull-others = Other open pull requests of this branch
 pull-into = Into { $base } · { $repository }
 pull-choose = Show This One

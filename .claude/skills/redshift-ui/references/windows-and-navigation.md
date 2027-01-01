@@ -338,17 +338,16 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   green check mark (passed), merged, closed, in the colors of `StatusColor`. Its title
   and state are the tooltip. Then one button that goes as far as it can at once: Commit, Push & Create PR; Commit &
   Push while a pull request is open or on the default branch; Commit when a push would not go through; then Push & Create PR,
-  Push, Resolve Conflicts, Fix Checks or Create Pull Request. The number of commits stands in Push, that of files in the
+  Push, Resolve Conflicts, Fix Checks, Update Branch or Create Pull Request. The number of commits stands in Push, that of files in the
   tooltip. In a narrow bar (`roomyBar`) it is a symbol, with its name in the tooltip. The menu beside it always has Commit,
   Push and Create Pull Request, each alone, with the reason under one that cannot be taken; also what solves conflicts and
   checks, if there are any. With nothing to do there is neither. What the menu has is in the Session menu too, without keys,
   since it makes work public. The host sends the button, the menu and the reasons (`StepItem`).
 - **The pull request's panel** (`Pull.swift`) shares the column at the right with the changes and the errands. In the View
   menu it has no key. Its bar has Open in Browser and a cross. Below, as in T3 Code: title, author and branches; whether it
-  can be merged, with a dot and a word, and under it what GitHub waits for; Resolve Conflicts if there are any; reviewers;
+  can be merged, with a dot and a word, and under it what GitHub waits for; Resolve Conflicts or Update Branch if that is needed; what merges it; reviewers;
   description; checks, the worst first, with those that passed folded into one line; commits, folded; then threads and
-  comments in one list, the latest first. What is resolved, outdated or hidden is one line that opens. It is only to read:
-  a check or a comment opens in the browser with the button at its end. When GitHub does not answer, what was read before
+  comments in one list, the latest first. What is resolved, outdated or hidden is one line that opens. A check or a comment opens in the browser with the button at its end. When GitHub does not answer, what was read before
   stays under a line that says so.
 - A push to the default branch, with or without a commit, is asked about every time, with the branch and the remote. Return
   is Cancel.
@@ -356,10 +355,15 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   branch stand before the reviewers, each with a button that makes it the branch's own, off with the reason in its tooltip
   during a watch. A failed check that ran in GitHub Actions has a button that shows the end of its log under it, in a card
   with a height of its own that begins at its end; one at a time.
+  Merge… is the panel's primary button and is there only while it can be merged. Beside it a menu has the methods that the
+  repository allows, or the only one stands as text. The dialog comes every time: what is merged and how, then a line for each
+  thing to know before. Return is Cancel. A draft has Mark as Ready instead, without a question; with a queue there is Merge
+  in Browser. Under the buttons a line says what is being done, and then, with an orange triangle, if nothing was done or the
+  result is not known.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
 - While the agent works, a commit, a push with it and a pull request put what they ask into the queue, and are off while
-  that is there. Fix Checks and Resolve Conflicts are off. If there is nothing left to do once the agent is done, or another
+  that is there. Fix Checks, Resolve Conflicts and Update Branch are off. If there is nothing left to do once the agent is done, or another
   branch is checked out, a line in the conversation says that it was left out. What they ask appears as the user's message. A push that fails shows an
   alert with the end of Git's own words.
 - **Watch** (`Watch.swift`): an eye after those steps while there is a pull request to watch; filled while it is watched,

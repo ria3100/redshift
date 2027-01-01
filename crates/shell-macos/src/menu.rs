@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`], which have
 /// theirs with them.
-fn commands() -> [(Sel, Command); 68] {
+fn commands() -> [(Sel, Command); 69] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -74,6 +74,7 @@ fn commands() -> [(Sel, Command); 68] {
             sel!(resolveConflicts:),
             Command::Take(Step::ResolveConflicts),
         ),
+        (sel!(updateBranch:), Command::Take(Step::UpdateBranch)),
         (sel!(openPullRequest:), Command::OpenPull),
         (sel!(watchPullRequest:), Command::WatchPull),
         (sel!(resumeWatch:), Command::ResumeWatch),
@@ -482,6 +483,7 @@ fn session_entries() -> Entry {
             item(tr!("publish-create"), sel!(createPullRequest:)),
             item(tr!("publish-fix"), sel!(fixChecks:)),
             item(tr!("publish-conflicts"), sel!(resolveConflicts:)),
+            item(tr!("publish-update"), sel!(updateBranch:)),
             item(tr!("publish-open"), sel!(openPullRequest:)),
             item(tr!("watch-menu"), sel!(watchPullRequest:)),
             item(tr!("watch-decline-menu"), sel!(declineWatch:)),

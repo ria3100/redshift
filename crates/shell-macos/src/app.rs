@@ -426,6 +426,11 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(updateBranch:))]
+        fn update_branch(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(openPullRequest:))]
         fn open_pull_request(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);

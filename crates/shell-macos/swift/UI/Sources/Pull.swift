@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The panel with the pull request of a session, only to read. Its texts are by others: no HTML of
+// The panel with the pull request of a session. Its texts are by others: no HTML of
 // them runs and no picture of them is loaded.
 
 import DesignSystem
@@ -16,11 +16,13 @@ final class PullModel {
     private(set) var snapshot: PullSnapshot
     /// What the user opened: IDs of comments, or a group.
     private(set) var opened: Set<String> = []
+    /// How to merge, if the user chose another way than the first.
+    var method: MergeMethod?
 
     init(_ snapshot: PullSnapshot) { self.snapshot = snapshot }
 
     func apply(_ new: PullSnapshot) {
-        if new.session != snapshot.session || new.number != snapshot.number { opened = [] }
+        if new.session != snapshot.session || new.number != snapshot.number { (opened, method) = ([], nil) }
         snapshot = new
     }
 
@@ -230,7 +232,74 @@ private struct PullPageView: View {
                     .disabled(resolve.obstacle != nil)
                     .help(resolve.obstacle?.reason ?? (resolve.step == .updateBranch ? L10n.publishUpdateHelp : L10n.publishConflictsHelp))
             }
+            if let merging = page.merging { merge(merging) }
+            if page.canEndDraft {
+                Button(L10n.pullEndDraft) { send(.endDraft(session: session, number: page.number)) }
+                    .buttonStyle(.normal)
+                    .disabled(isBusy)
+                    .help(L10n.pullEndDraftHelp)
+            }
+            if page.standing == .ready, page.notes.contains(.queue), !page.notes.contains(.noPermission) {
+                Button(L10n.pullMergeBrowser) { send(.openPull(session: session)) }.buttonStyle(.normal)
+            }
+            if let work = page.work { progress(work) }
         }
+        .onChange(of: page.work?.title) { _, title in
+            if let title { AccessibilityNotification.Announcement(title).post() }
+        }
+    }
+
+    private var isBusy: Bool { page.work?.isBusy ?? false }
+
+    private func merge(_ merging: PullMerging) -> some View {
+        let chosen = model.method.flatMap { merging.methods.contains($0) ? $0 : nil } ?? merging.preferred
+        return HStack(spacing: Spacing.standard) {
+            Button(L10n.pullMerge) { send(.mergePull(session: session, number: page.number, method: chosen)) }
+                .buttonStyle(.primary)
+            if merging.methods.count > 1 {
+                Menu {
+                    Picker(L10n.pullMethod, selection: Binding(get: { chosen }, set: { model.method = $0 })) {
+                        ForEach(merging.methods, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    HStack(spacing: Spacing.small) {
+                        Text(chosen.title).textRole(.body).lineLimit(1)
+                        Image(systemName: "chevron.down").textRole(.caption).accessibilityHidden(true)
+                    }
+                }
+                .menuStyle(.bare(ring: .around))
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(L10n.pullMethod)
+                .accessibilityLabel(L10n.pullMethod)
+                .accessibilityValue(chosen.title)
+            } else {
+                note(chosen.title)
+            }
+        }
+        .disabled(isBusy)
+    }
+
+    private func progress(_ work: PullWork) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
+            Group {
+                if work.isBusy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ColorRole.warning)
+                }
+            }
+            .frame(width: Sizing.icon)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(work.title).textRole(.body)
+                if let said = work.said { note(said).textSelection(.enabled) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var checks: some View {
@@ -457,6 +526,44 @@ extension MergeNote {
         case .noPermission: L10n.pullNoPermission
         case .queue: L10n.pullQueue
         case .mergesItself: L10n.pullAuto
+        }
+    }
+}
+
+extension MergeMethod {
+    fileprivate var title: String {
+        switch self {
+        case .merge: L10n.pullMethodMerge
+        case .squash: L10n.pullMethodSquash
+        case .rebase: L10n.pullMethodRebase
+        }
+    }
+}
+
+extension PullWork {
+    fileprivate var isBusy: Bool {
+        switch self {
+        case .looking, .merging, .endingDraft: true
+        case .changed, .unclear, .notMerged, .stillDraft: false
+        }
+    }
+
+    fileprivate var title: String {
+        switch self {
+        case .looking: L10n.pullWorkLooking
+        case .merging: L10n.pullWorkMerging
+        case .endingDraft: L10n.pullWorkEndingDraft
+        case .changed: L10n.pullWorkChanged
+        case .unclear: L10n.pullWorkUnclear
+        case .notMerged: L10n.pullNotMerged
+        case .stillDraft: L10n.pullStillDraft
+        }
+    }
+
+    fileprivate var said: String? {
+        switch self {
+        case let .notMerged(trouble), let .stillDraft(trouble): trouble.said ?? trouble.title
+        default: nil
         }
     }
 }
