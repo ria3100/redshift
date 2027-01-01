@@ -290,9 +290,9 @@ mod ffi {
     }
 }
 
-/// Opens the design system's gallery when `REDSHIFT_DEBUG_DESIGN` is set (for development).
+/// Opens the design system's gallery in a debug build with `REDSHIFT_DEBUG_DESIGN`.
 pub(crate) fn show_debug_gallery() {
-    if std::env::var_os("REDSHIFT_DEBUG_DESIGN").is_some() {
+    if cfg!(debug_assertions) && std::env::var_os("REDSHIFT_DEBUG_DESIGN").is_some() {
         // SAFETY: Takes nothing and is called on the main thread, where the queue runs.
         defer_to_swift(|| unsafe { ffi::redshift_ui_show_gallery() });
     }

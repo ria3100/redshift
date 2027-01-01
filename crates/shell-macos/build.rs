@@ -76,25 +76,27 @@ fn xcrun() -> Command {
 
 /// Flags for the Swift UI modules: Swift 6 with main-actor isolation by default, as SwiftUI code.
 fn swift_ui_flags() -> Vec<String> {
-    let optimization = if std::env::var("PROFILE").as_deref() == Ok("release") {
-        "-O"
+    let kind: &[&str] = if std::env::var("PROFILE").as_deref() == Ok("release") {
+        &["-O"]
     } else {
-        "-Onone"
+        &["-Onone", "-D", "DEBUG"]
     };
-    [
+    let always = [
         "-parse-as-library",
         "-emit-library",
         "-static",
-        optimization,
         "-swift-version",
         "6",
         "-default-isolation",
         "MainActor",
         "-target",
         SWIFT_TARGET,
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    ];
+    [&always, kind]
+        .concat()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn swift_files(dir: &Path) -> Vec<PathBuf> {

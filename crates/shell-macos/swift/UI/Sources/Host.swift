@@ -112,8 +112,12 @@ final class SwiftScreenHost<Model: AnyObject, Content: View>: NSView, SnapshotRe
 }
 
 /// `REDSHIFT_DEBUG_ACCESSIBILITY` (`contrast`, `opaque`, `still`): screens look as with those
-/// accessibility settings on, for checking them without changing the system's.
-let debugAccessibility = AccessibilityPreview(ProcessInfo.processInfo.environment["REDSHIFT_DEBUG_ACCESSIBILITY"])
+/// accessibility settings on, for checking them without changing the system's. Only in a debug build.
+#if DEBUG
+    let debugAccessibility = AccessibilityPreview(ProcessInfo.processInfo.environment["REDSHIFT_DEBUG_ACCESSIBILITY"])
+#else
+    let debugAccessibility: AccessibilityPreview? = nil
+#endif
 
 /// A host that takes new snapshots from Rust.
 protocol SnapshotReceiver: AnyObject {

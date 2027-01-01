@@ -11,7 +11,7 @@ An Agentic Development Environment for macOS. Projects hold sessions, and each s
 
 Either way Redshift then updates itself. At its second launch it asks whether to look for updates by itself; Redshift > Check for Updates… does it at any time.
 
-Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI 2.1.325 or later, the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later, or the [Codex](https://learn.chatgpt.com/docs/auth) CLI 0.156.0 or later. With Codex there are no bots and no workers yet. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
+Requires macOS 26 on Apple Silicon and at least one agent, signed in: the [Claude Code](https://claude.com/claude-code) CLI 2.1.325 or later, the [Antigravity](https://antigravity.google/docs/getting-started?tab=cli) CLI 1.6.4 or later, or the [Codex](https://learn.chatgpt.com/docs/auth) CLI 0.156.0 or later. Redshift shows what is missing and the commands for it. Pull requests need the [GitHub CLI](https://cli.github.com), signed in.
 
 ## Build
 
@@ -30,6 +30,9 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - A sidebar with two tabs: Inbox has the sessions of all projects by what needs you, is done or is at work, and Projects has them by project; each with its branch, state and age
 - Bots at the bottom of the sidebar, your own and those in the project's `.agents/bots`: a folder each, with a `SOUL.md`, skills, and what the bot remembers on this Mac
 - Watching a pull request: the agent fixes failed checks, conflicts and what reviewers ask, and you push the fixes, or let Redshift push them
+- What bots remember, in files that you can read and change; `@` with a bot's name in a message has the agent ask it
+- Workers: when you turn that on, the agent of a session plans and checks, and leaves the changes to another agent in the same folder
+- Schedules: an agent or a bot begins a session at the times you choose, never with full access, while Redshift is open
 - What needs you across all projects in one list, with macOS notifications; sessions can be snoozed or archived
 - Several sessions working at once; a session that waits for approval or an answer is marked, and ⌘J goes to the next one; the choices of a question can be taken with ⌃1 to ⌃9 and sent with Return
 - Files (`@`) and commands (`/`) completed while typing; images and files attached by paste, drop or choice
@@ -43,15 +46,19 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - How much of the agent's allowance is used, and for Claude Code going on after a usage limit is reset, when you ask for it or always
 - Commands of a project, such as a server or its tests, run in each session's folder with one press (⌘R), with their output in tabs below the chat (⇧⌘D) and a port of its own for every session
 - A worktree and branch for each session, begun at the latest main branch of the remote, prepared by a command of the project and cleaned up by another before it is deleted, or work directly in the project's folder (⇧⌘N) for small things
+- The worktree of an archived session is deleted after 14 days if nothing in it would be lost, unless you turn that off
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message
 - The way to GitHub from the chat's top bar: commit, push, create a pull request, see its checks and conflicts, and have the agent fix them. A new session can begin with an open pull request, in a worktree of its own, or with an issue, whose text you see before the agent gets it
+- Terminals in the folder of a session, beside the output of its commands
+- The Mac stays awake while agents work, unless you turn that off
+- A log without names, paths or conversations, which stays on this Mac (Help > Show Logs in Finder) and which “Report a Problem…” shows for you to copy
 - From a terminal: `/Applications/Redshift.app/Contents/MacOS/redshift host status` says what is at work, and `host stop` stops it
 
 Sessions that work in the project's folder see each other's changes.
 
 ## From other machines
 
-Not finished yet: only debug builds can be connected to, and no app connects. Once “Allow connections from other machines” is on in the settings, Redshift on another Mac will reach this one over SSH, through Remote Login.
+Not finished, so a release has none of it: using the sessions of this Mac from Redshift on another one, over SSH. Only debug builds have the settings for it.
 
 **What this does not protect against.** Redshift lets in only connections that come through this Mac’s Remote Login from another machine, so an agent cannot simply connect to its own Mac and answer its own requests for permission. It cannot prevent this if the agent can already do as it likes on your account:
 

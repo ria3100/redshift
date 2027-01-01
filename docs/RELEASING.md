@@ -76,6 +76,10 @@ Without a certificate the signature is ad hoc, and different for every build. ma
 
 Release builds replace them (`--remap-path-prefix` in `scripts/bundle.sh`), and `scripts/release.sh` stops if one is left. A panic still names its place: `crates/…` in this repository, `/cargo/…` in a crate, `/rust/…` in the standard library. The names of functions stay in the executable for crash reports.
 
+## What only debug builds have
+
+A release has no variable `REDSHIFT_DEBUG_…` and no argument for trials, as some of them go around who may get in. `scripts/bundle.sh --release` stops if the name of one is left in the executable, so `scripts/release.sh` does too. What is not finished is kept out in the same way, with `cfg!(debug_assertions)`: OpenCode, connections from other machines and to them, and `redshift host start`.
+
 ## Licenses
 
 `licenses/` has the licenses of what is linked into the app; Redshift > Third-Party Licenses opens them. After a dependency or Rust changed, run `scripts/licenses.sh` and commit what it writes; `scripts/check.sh` and `scripts/bundle.sh` stop until then. It stops at a license that is not in `licenses/about.toml`: add one there only if it may go into an app under the MPL-2.0. Code that is not a Rust crate, such as Sparkle, has to be added to `scripts/licenses.py` by hand.

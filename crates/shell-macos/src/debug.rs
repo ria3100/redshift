@@ -61,11 +61,11 @@ pub(crate) fn is_far() -> bool {
 }
 
 /// Whether `REDSHIFT_DEBUG_ACCESSIBILITY` asks to look as with `setting` on (`opaque`, `contrast`),
-/// or `silenced`, when macOS lets no notifications through.
+/// or `silenced`, when macOS lets no notifications through. Only in a debug build.
 pub(crate) fn previews(setting: &str) -> bool {
     static LIST: LazyLock<String> =
         LazyLock::new(|| std::env::var("REDSHIFT_DEBUG_ACCESSIBILITY").unwrap_or_default());
-    LIST.split(',').any(|part| part.trim() == setting)
+    cfg!(debug_assertions) && LIST.split(',').any(|part| part.trim() == setting)
 }
 
 pub(crate) fn start() {
