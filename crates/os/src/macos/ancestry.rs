@@ -13,8 +13,10 @@ use crate::process::program;
 /// that runs as the user and holds the connection.
 pub const LOGIN_SERVERS: [&str; 2] = ["/usr/libexec/sshd-session", "/usr/sbin/sshd"];
 
-/// The size of a `kinfo_proc`, which begins with when the process started.
+/// The size of a `kinfo_proc`, which begins with when the process started, and where in it are the
+/// signals that the process ignores.
 const KINFO_SIZE: usize = 648;
+const KINFO_IGNORED: usize = 232;
 /// The size of a `socket_fdinfo` of `sys/proc_info.h`, and where in it is what is read here.
 const SOCKET_SIZE: usize = 792;
 const SOCKET_KIND: usize = 256;
@@ -65,7 +67,20 @@ pub fn ancestor(pid: i32) -> Option<Ancestor> {
     })
 }
 
+/// Whether a process does not hear that its terminal is gone. `false` if that is not known.
+pub fn ignores_hang_up(pid: i32) -> bool {
+    let ignored = kinfo(pid).and_then(|bytes| at(&bytes, KINFO_IGNORED));
+    // The first bit is that of the first signal.
+    ignored.is_some_and(|ignored| u32::from_ne_bytes(ignored) >> (libc::SIGHUP - 1) & 1 == 1)
+}
+
 fn started(pid: i32) -> Option<(i64, i32)> {
+    let bytes = kinfo(pid)?;
+    let seconds = i64::from_ne_bytes(at(&bytes, 0)?);
+    Some((seconds, i32::from_ne_bytes(at(&bytes, 8)?))).filter(|(seconds, _)| *seconds > 0)
+}
+
+fn kinfo(pid: i32) -> Option<[u8; KINFO_SIZE]> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
     let mut bytes = [0_u8; KINFO_SIZE];
     let mut size = bytes.len();
@@ -80,11 +95,7 @@ fn started(pid: i32) -> Option<(i64, i32)> {
             0,
         )
     };
-    if result != 0 || size != KINFO_SIZE {
-        return None;
-    }
-    let seconds = i64::from_ne_bytes(at(&bytes, 0)?);
-    Some((seconds, i32::from_ne_bytes(at(&bytes, 8)?))).filter(|(seconds, _)| *seconds > 0)
+    (result == 0 && size == KINFO_SIZE).then_some(bytes)
 }
 
 fn at<const N: usize>(bytes: &[u8], start: usize) -> Option<[u8; N]> {

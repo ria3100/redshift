@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use redshift_core::id::new_id;
 use redshift_core::operation::{Step, Stop};
-use redshift_os::group::{Exit, Pack, Signal, exit_of, tell};
+use redshift_os::group::{Exit, Member, Pack, Signal, exit_of, ignores_hang_up, tell};
 use redshift_os::on_main;
 use redshift_os::process::{children, in_group, in_session, info, program, session};
 use redshift_os::pty::{Extent, Pty};
@@ -33,8 +33,12 @@ use redshift_protocol::reach;
 const LOOK: Duration = Duration::from_secs(1);
 /// The same while it ends.
 const LAST_LOOK: Duration = Duration::from_millis(50);
-/// How long all else has to end after SIGKILL before the shell gets it too.
+/// How long all else has to end after SIGKILL before it is the shell's turn.
 const SHELL_LAST: Duration = Duration::from_millis(500);
+/// How long the shell has to end after SIGHUP once all else was killed.
+const SHELL_GRACE: Duration = Duration::from_secs(1);
+/// A process is not seen any more a moment before it has let go of the terminal.
+const SETTLED: Duration = Duration::from_millis(100);
 /// How long the end may take once the terminal is closed.
 const AFTER_CLOSING: Duration = Duration::from_secs(2);
 /// A shell that fails so soon did not get to its first prompt, as a rule.
@@ -397,14 +401,24 @@ impl Shell {
                 self.report(report);
             }
             let seen = lookout.seen();
-            let left = seen.as_ref().map(|seen| Left::of(seen, shell));
+            let left = seen.as_ref().map(|seen| match Left::of(seen, shell) {
+                // The shell may have started something since.
+                Left::Shell if lookout.has_to_tell() => Left::More,
+                left => left,
+            });
             if let Some((since, order)) = &mut stop {
                 if left.is_some() || lookout.is_late() {
                     let left = left.unwrap_or(Left::More);
-                    match order.next(since.elapsed(), left, device.is_some()) {
-                        End::HangUp => lookout.tell(Signal::HangUp),
+                    let hears = || !ignores_hang_up(shell);
+                    match order.next(since.elapsed(), left, device.is_some(), hears) {
+                        End::HangUpOthers => {
+                            tell(shell, Signal::Hold);
+                            lookout.tell_others(Signal::HangUp);
+                        }
+                        End::HangUpShell => {
+                            tell(shell, Signal::HangUp);
+                        }
                         End::KillOthers => {
-                            // Else it would go on with the next command.
                             tell(shell, Signal::Hold);
                             lookout.tell_others(Signal::Kill);
                         }
@@ -448,7 +462,7 @@ impl Shell {
 
 /// What still runs of a shell that is being ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Left {
+pub(crate) enum Left {
     Nothing,
     Shell,
     More,
@@ -458,7 +472,14 @@ impl Left {
     fn of<T>(seen: &Seen<T>, shell: i32) -> Self {
         if seen.is_over() {
             Self::Nothing
-        } else if seen.members.iter().all(|member| member.pid == shell) {
+        } else {
+            Self::among(&seen.members, shell)
+        }
+    }
+
+    /// Of a shell that is not known to have ended.
+    pub(crate) fn among(members: &[Member], shell: i32) -> Self {
+        if members.iter().all(|member| member.pid == shell) {
             Self::Shell
         } else {
             Self::More
@@ -468,9 +489,12 @@ impl Left {
 
 /// What to do next to end a shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    HangUp,
-    /// All but the shell.
+pub(crate) enum End {
+    /// Hold the shell, which would go on with its next command, and tell all but it.
+    HangUpOthers,
+    /// It goes on with that if it was held.
+    HangUpShell,
+    /// Hold the shell, and kill all but it.
     KillOthers,
     KillAll,
     /// Close the terminal.
@@ -480,39 +504,73 @@ enum End {
     GiveUp,
 }
 
-/// As the shell ends, macOS takes the terminal from all who use it, and waits for them. So the shell
-/// is killed last, and what waits for the terminal itself is freed by closing it.
+/// As the shell ends, macOS takes the terminal from all who use it, and waits for them. If one of
+/// them lets go of it at that moment, both can wait for each other for good. So the shell ends last,
+/// and what waits for the terminal itself is freed by closing it.
 #[derive(Default)]
-struct Ending {
+pub(crate) struct Ending {
     stop: Stop,
-    /// When the others were killed, until the shell is.
+    /// Since when nothing but the shell was seen.
+    alone: Option<Duration>,
+    /// When the shell was told that its terminal is gone, or zero if it does not hear that.
+    told: Option<Duration>,
+    /// When the others were killed.
     killed: Option<Duration>,
+    shell_killed: bool,
     closed: Option<Duration>,
 }
 
 impl Ending {
-    /// `elapsed` is the time since the first step.
-    fn next(&mut self, elapsed: Duration, left: Left, is_open: bool) -> End {
-        match self.stop.next(elapsed, left != Left::Nothing) {
-            Step::Ended => End::Ended,
-            Step::Terminate => End::HangUp,
-            Step::Kill => {
-                self.killed = Some(elapsed);
-                End::KillOthers
+    /// `elapsed` is the time since the first step, and `hears` whether the shell does not ignore
+    /// SIGHUP. One that does would only go on with its next command.
+    pub(crate) fn next(
+        &mut self,
+        elapsed: Duration,
+        left: Left,
+        is_open: bool,
+        hears: impl FnOnce() -> bool,
+    ) -> End {
+        let step = self.stop.next(elapsed, left != Left::Nothing);
+        self.alone = (left == Left::Shell).then(|| self.alone.unwrap_or(elapsed));
+        if step == Step::Kill {
+            self.killed = Some(elapsed);
+        }
+        match step {
+            Step::Ended => return End::Ended,
+            Step::Terminate if left == Left::More => return End::HangUpOthers,
+            Step::Kill if left == Left::More => {
+                // It is held again.
+                self.told = None;
+                return End::KillOthers;
             }
-            _ if (self.killed)
-                .take_if(|at| left == Left::Shell || elapsed >= *at + SHELL_LAST)
-                .is_some() =>
-            {
+            _ => {}
+        }
+        let has = |at: Option<Duration>, time| at.is_some_and(|at| elapsed >= at + time);
+        let is_its_turn =
+            step == Step::Terminate || has(self.alone, SETTLED) || has(self.killed, SHELL_LAST);
+        if self.told.is_none() && is_its_turn {
+            if hears() {
+                self.told = Some(elapsed);
+                return End::HangUpShell;
+            }
+            self.told = Some(Duration::ZERO);
+        }
+        if self.killed.is_some() && !self.shell_killed {
+            self.shell_killed = has(self.told, SHELL_GRACE);
+            return if self.shell_killed {
                 End::KillAll
-            }
-            Step::Wait => End::Wait,
+            } else {
+                End::Wait
+            };
+        }
+        match step {
             Step::GiveUp if is_open => {
                 self.closed = Some(elapsed);
                 End::LetGo
             }
             Step::GiveUp if self.closed.is_some_and(|at| elapsed < at + AFTER_CLOSING) => End::Wait,
             Step::GiveUp => End::GiveUp,
+            _ => End::Wait,
         }
     }
 }
@@ -1084,30 +1142,128 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_shell_is_killed_last_and_the_terminal_closed_before_giving_up() {
+    fn the_shell_ends_after_what_it_started() {
+        let tried = plain();
+        tried.fit(80);
+        tried.line("trap 'echo shell >> order; exit' HUP");
+        tried.line(
+            "/bin/sh -c 'trap \"/bin/sleep 0.3; echo job >> order; exit\" HUP; echo > ready; \
+             while :; do /bin/sleep 0.05; done' & wait",
+        );
+        tried.told("ready");
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert_eq!(tried.told("order"), "job\nshell");
+    }
+
+    #[test]
+    fn a_shell_hears_of_the_end_also_if_something_had_to_be_killed() {
+        let tried = plain();
+        tried.fit(80);
+        tried.line("trap 'echo shell > order; exit' HUP");
+        tried.line("nohup /bin/sleep 58 >/dev/null 2>&1 & echo $! > nohup; wait; echo > next");
+        let nohup = tried.pid("nohup");
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert_eq!(tried.told("order"), "shell");
+        assert!(!exists(nohup) && !tried.folder.join("next").exists());
+    }
+
+    #[test]
+    fn a_shell_does_not_get_to_its_next_command_when_the_one_before_is_ended() {
+        let tried = plain();
+        tried.fit(80);
+        tried.line("echo > ready; /bin/sleep 59; echo > next");
+        tried.told("ready");
+        tried.shell.close();
+        tried.is(Phase::Over);
+        assert!(!tried.folder.join("next").exists());
+    }
+
+    #[test]
+    fn the_shell_ends_last_and_the_terminal_is_closed_before_giving_up() {
         let seconds = Duration::from_secs;
         let mut ending = Ending::default();
-        let mut next = |elapsed, left, is_open| ending.next(elapsed, left, is_open);
-        assert_eq!(next(seconds(0), Left::More, true), End::HangUp);
+        let mut next = |elapsed, left, is_open| ending.next(elapsed, left, is_open, || true);
+        assert_eq!(next(seconds(0), Left::More, true), End::HangUpOthers);
         assert_eq!(next(seconds(1), Left::More, true), End::Wait);
         assert_eq!(next(seconds(5), Left::More, true), End::KillOthers);
         assert_eq!(next(seconds(5), Left::More, true), End::Wait);
-        assert_eq!(
-            next(seconds(5) + SHELL_LAST, Left::More, true),
-            End::KillAll
-        );
-        assert_eq!(next(seconds(6), Left::Shell, true), End::Wait);
+        let last = seconds(5) + SHELL_LAST;
+        assert_eq!(next(last, Left::More, true), End::HangUpShell);
+        assert_eq!(next(last, Left::More, true), End::Wait);
+        assert_eq!(next(last + SHELL_GRACE, Left::More, true), End::KillAll);
+        assert_eq!(next(last + SHELL_GRACE, Left::Shell, true), End::Wait);
         assert_eq!(next(seconds(7), Left::Shell, true), End::LetGo);
         assert_eq!(next(seconds(8), Left::Shell, false), End::Wait);
         assert_eq!(next(seconds(9), Left::Shell, false), End::GiveUp);
 
         let mut ending = Ending::default();
-        let mut next = |elapsed, left| ending.next(elapsed, left, true);
-        assert_eq!(next(seconds(0), Left::Shell), End::HangUp);
-        assert_eq!(next(seconds(5), Left::Shell), End::KillOthers);
-        assert_eq!(next(seconds(5), Left::Shell), End::KillAll, "it is alone");
+        let mut next = |elapsed, left| ending.next(elapsed, left, true, || true);
+        assert_eq!(next(seconds(0), Left::Shell), End::HangUpShell, "at once");
+        assert_eq!(next(seconds(4), Left::Shell), End::Wait);
+        assert_eq!(next(seconds(5), Left::Shell), End::KillAll, "it had time");
         assert_eq!(next(seconds(7), Left::Shell), End::LetGo);
         assert_eq!(next(seconds(7), Left::Nothing), End::Ended, "that helped");
+    }
+
+    #[test]
+    fn the_shell_is_told_once_the_others_have_let_go() {
+        let seconds = Duration::from_secs;
+        let mut ending = Ending::default();
+        let mut next = |elapsed, left| ending.next(elapsed, left, true, || true);
+        assert_eq!(next(seconds(0), Left::More), End::HangUpOthers);
+        assert_eq!(next(seconds(1), Left::Shell), End::Wait, "only just");
+        assert_eq!(next(seconds(2), Left::More), End::Wait, "another one");
+        assert_eq!(next(seconds(3), Left::Shell), End::Wait);
+        assert_eq!(next(seconds(3) + SETTLED, Left::Shell), End::HangUpShell);
+        // What it starts as it ends has time too.
+        assert_eq!(next(seconds(4), Left::More), End::Wait);
+        assert_eq!(next(seconds(5), Left::More), End::KillOthers);
+        assert_eq!(next(seconds(5), Left::Shell), End::Wait);
+        let again = seconds(5) + SETTLED;
+        assert_eq!(next(again, Left::Shell), End::HangUpShell, "it was held");
+        assert_eq!(next(again + SHELL_GRACE, Left::Shell), End::KillAll);
+    }
+
+    #[test]
+    fn a_shell_that_ignores_the_end_of_its_terminal_stays_held_until_it_is_killed() {
+        let seconds = Duration::from_secs;
+        let mut ending = Ending::default();
+        let mut next = |elapsed, left| ending.next(elapsed, left, true, || false);
+        assert_eq!(next(seconds(0), Left::More), End::HangUpOthers);
+        assert_eq!(next(seconds(1), Left::Shell), End::Wait);
+        assert_eq!(next(seconds(2), Left::Shell), End::Wait);
+        assert_eq!(next(seconds(5), Left::Shell), End::KillAll);
+    }
+
+    #[test]
+    fn no_shell_is_left_held() {
+        const LOOKS: u32 = 10;
+        for (seen, hears) in (0..1_u32 << LOOKS).flat_map(|seen| [(seen, true), (seen, false)]) {
+            let (mut ending, mut is_open, mut is_held) = (Ending::default(), true, false);
+            let mut was_killed = false;
+            for look in 0.. {
+                let left = if seen >> (look % LOOKS) & 1 == 0 {
+                    Left::Shell
+                } else {
+                    Left::More
+                };
+                // Some looks take long.
+                let elapsed = Duration::from_millis(170) * (look + look / 4 * 2);
+                match ending.next(elapsed, left, is_open, || hears) {
+                    End::HangUpOthers | End::KillOthers => is_held = true,
+                    End::HangUpShell => is_held = false,
+                    End::KillAll => (is_held, was_killed) = (false, true),
+                    End::LetGo => is_open = false,
+                    End::Wait => {}
+                    End::GiveUp => break,
+                    End::Ended => unreachable!("the shell is there"),
+                }
+                assert!(elapsed < Duration::from_secs(20), "{seen:b}");
+            }
+            assert!(was_killed && !is_held, "{seen:b}, {hears}");
+        }
     }
 
     /// One where looks can be held up.
@@ -1157,6 +1313,24 @@ pub(crate) mod tests {
         assert_eq!(tried.shell.state().phase, Phase::Stuck, "nobody saw it");
         gate.set(false);
         tried.is(Phase::Over);
+    }
+
+    #[test]
+    fn the_shell_ends_last_also_if_a_look_returned_late() {
+        let (tried, gate) = with_gate();
+        tried.line("trap 'echo shell >> order; exit' HUP");
+        tried.line("/bin/sh -c 'trap \"echo job >> order; exit\" HUP; echo > ready; while :; do /bin/sleep 0.05; done' & wait");
+        tried.told("ready");
+        // What is seen is from before it was closed.
+        gate.set(true);
+        let count = gate.count();
+        until("a look", || gate.count() > count);
+        tried.shell.close();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(tried.shell.state().phase, Phase::Ends);
+        gate.set(false);
+        tried.is(Phase::Over);
+        assert_eq!(tried.told("order"), "job\nshell");
     }
 
     #[test]

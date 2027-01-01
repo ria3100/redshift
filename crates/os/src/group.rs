@@ -9,6 +9,8 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
 
+pub use crate::system::ancestry::ignores_hang_up;
+
 use crate::process::{MAX_CHILDREN, Started, children, in_group, info, program};
 
 /// Has `command` lead a group of its own.
@@ -284,6 +286,17 @@ mod tests {
     /// Between `fork` and `exec` it still is the shell.
     fn until_it_sleeps(pid: i32) {
         until(|| program(pid).is_some_and(|program| program.ends_with("sleep")));
+    }
+
+    #[test]
+    fn who_ignores_the_end_of_its_terminal_is_told_from_who_hears_of_it() {
+        for (trap, ignores) in [("trap '' HUP", true), ("trap : HUP", false), (":", false)] {
+            let (mut child, pid) = run(&format!("{trap}; echo $$; while :; do :; done"));
+            assert_eq!(ignores_hang_up(pid), ignores, "{trap}");
+            assert!(tell(pid, Signal::Kill));
+            child.wait().unwrap();
+        }
+        assert!(!ignores_hang_up(i32::MAX));
     }
 
     #[test]

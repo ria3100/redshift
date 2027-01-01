@@ -17,10 +17,12 @@ use redshift_core::log;
 use redshift_core::operation::{Step, Stop};
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
-use redshift_os::group::{Member, Pack, Signal, below, exists, tell};
+use redshift_os::group::{Member, Pack, Signal, below, exists, ignores_hang_up, tell};
 use redshift_os::on_main;
 use redshift_os::process::{in_group, info, program};
 use redshift_protocol::marks::identity;
+
+use crate::shell::{End, Ending, Left};
 
 /// An agent first ends the commands it runs.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
@@ -368,13 +370,16 @@ pub(crate) fn end_packs(packs: &mut [(Pack, Signal)]) {
             Step::Wait => std::thread::sleep(POLL),
             Step::Ended => break,
             Step::GiveUp => {
-                let left = packs.iter().flat_map(|(pack, _)| &pack.members);
-                let left: Vec<i32> = left.map(|member| member.pid).collect();
-                log::could_not_for("kill processes", format_args!("{left:?} are still there"));
+                unkilled(packs.iter().flat_map(|(pack, _)| &pack.members));
                 break;
             }
         }
     }
+}
+
+fn unkilled<'a>(left: impl IntoIterator<Item = &'a Member>) {
+    let left: Vec<i32> = left.into_iter().map(|member| member.pid).collect();
+    log::could_not_for("kill processes", format_args!("{left:?} are still there"));
 }
 
 /// An agent and what it runs, as last seen while it was there: what it leaves cannot be told from
@@ -450,21 +455,76 @@ fn wait_while(limit: Duration, mut goes_on: impl FnMut() -> bool) -> bool {
     true
 }
 
+/// Ends shells that users typed into, each after all that it started ([`Ending`]). Not for the main
+/// thread.
+fn end_shells(shells: Vec<(i32, Pack)>) {
+    let began = Instant::now();
+    let mut shells: Vec<_> = (shells.into_iter())
+        .map(|(shell, pack)| (shell, pack, Ending::default()))
+        .collect();
+    loop {
+        shells.retain_mut(|(shell, pack, order)| {
+            let left = if pack.gather() {
+                Left::among(&pack.members, *shell)
+            } else {
+                Left::Nothing
+            };
+            let tell_shell = |signal| {
+                let own = pack.members.iter().find(|member| member.pid == *shell);
+                if own.is_some_and(Member::runs_still) {
+                    tell(*shell, signal);
+                }
+            };
+            // The terminal went with the app.
+            match order.next(began.elapsed(), left, false, || !ignores_hang_up(*shell)) {
+                End::HangUpOthers => {
+                    tell_shell(Signal::Hold);
+                    pack.tell_others(*shell, Signal::HangUp);
+                }
+                End::HangUpShell => tell_shell(Signal::HangUp),
+                End::KillOthers => {
+                    tell_shell(Signal::Hold);
+                    pack.tell_others(*shell, Signal::Kill);
+                }
+                End::KillAll => pack.tell(Signal::Kill),
+                End::LetGo | End::Wait => {}
+                End::Ended => return false,
+                End::GiveUp => {
+                    unkilled(&pack.members);
+                    return false;
+                }
+            }
+            true
+        });
+        if shells.is_empty() {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 /// Ends the operations and shells that are left and returns those that may still run.
 fn end_groups(mut groups: Vec<LaunchedGroup>) -> Vec<LaunchedGroup> {
-    let left = (groups.iter()).filter(|group| group_verdict(group) == Verdict::Left);
-    let signal = |group: &LaunchedGroup| {
-        if group.in_terminal {
-            Signal::HangUp
-        } else {
-            Signal::End
-        }
-    };
-    let (told, mut packs): (Vec<i32>, Vec<(Pack, Signal)>) = left
-        .map(|group| (group.group, (left_of(group), signal(group))))
-        .unzip();
+    let (shells, operations): (Vec<_>, Vec<_>) = (groups.iter())
+        .filter(|group| group_verdict(group) == Verdict::Left)
+        .partition(|group| group.in_terminal);
+    let told: Vec<i32> = (shells.iter().chain(&operations))
+        .map(|group| group.group)
+        .collect();
+    let shells = shells.into_iter().map(|one| (one.group, left_of(one)));
+    let shells: Vec<(i32, Pack)> = shells.collect();
+    let operations = operations
+        .into_iter()
+        .map(|one| (left_of(one), Signal::End));
+    let mut operations: Vec<(Pack, Signal)> = operations.collect();
     let began = Instant::now();
-    end_packs(&mut packs);
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("leftover-shells".into());
+        if let Err(error) = thread.spawn_scoped(scope, || end_shells(shells)) {
+            log::could_not("start a thread", &error);
+        }
+        end_packs(&mut operations);
+    });
     let rest = (GRACE + LAST_WAIT).saturating_sub(began.elapsed());
     let was_told = |group: &LaunchedGroup| told.contains(&group.group);
     wait_for(
@@ -769,10 +829,18 @@ mod tests {
     const SHELL: &str = r#"/usr/bin/perl -MPOSIX -e 'setsid; exec @ARGV' /bin/sh -c \
         'trap "" TERM; /bin/sleep 60 >/dev/null & echo $$ $!; exec >/dev/null; wait' &"#;
 
-    #[test]
-    fn a_shell_whose_app_is_gone_hears_that_its_terminal_is() {
+    /// Writes down when it and its job hear that the terminal is gone.
+    const TELLS: &str = r#"/usr/bin/perl -MPOSIX -e 'setsid; exec @ARGV' /bin/sh -c \
+        'trap "echo shell >> \"$ORDER\"; exit" HUP
+        (trap "/bin/sleep 0.3; echo job >> \"$ORDER\"; exit" HUP
+        : > "$ORDER"; while :; do /bin/sleep 0.05; done) >/dev/null &
+        until test -e "$ORDER"; do /bin/sleep 0.05; done; echo $$ $!; exec >/dev/null; wait' &"#;
+
+    /// The IDs of a shell and its job that `script` leaves and writes.
+    fn left_shell(script: &str, order: &Path) -> Vec<i32> {
         let mut starter = Command::new("/bin/sh")
-            .args(["-c", SHELL])
+            .args(["-c", script])
+            .env("ORDER", order)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -781,16 +849,37 @@ mod tests {
             .read_line(&mut line)
             .unwrap();
         starter.wait().unwrap();
-        let ids: Vec<i32> = line
-            .split(' ')
+        line.split(' ')
             .map(|id| id.trim().parse().unwrap())
-            .collect();
-        sleeping(ids[1]);
+            .collect()
+    }
+
+    /// As its app had these on record.
+    fn on_record(ids: &[i32]) -> LaunchedGroup {
         let mut kept = KeptGroup::in_terminal("s", ids[0]).unwrap();
         let members: Vec<Member> = ids.iter().filter_map(|id| Member::find(*id)).collect();
         kept.update(&members);
-        let mut left = kept.0.clone();
-        drop(kept);
+        kept.0.clone()
+    }
+
+    #[test]
+    fn a_shell_whose_app_is_gone_ends_after_what_it_started() {
+        let order = std::env::temp_dir().join(redshift_core::id::new_id());
+        let ids = left_shell(TELLS, &order);
+        let mut left = on_record(&ids);
+        left.app.identity.started = of_another();
+        assert_eq!(end_groups(vec![left]), []);
+        let said = std::fs::read_to_string(&order).unwrap();
+        std::fs::remove_file(&order).unwrap();
+        assert_eq!(said, "job\nshell\n");
+        assert!(!ids.iter().any(|id| exists(*id)));
+    }
+
+    #[test]
+    fn a_shell_whose_app_is_gone_hears_that_its_terminal_is() {
+        let ids = left_shell(SHELL, Path::new("/dev/null"));
+        sleeping(ids[1]);
+        let mut left = on_record(&ids);
         assert_eq!(group_verdict(&left), Verdict::Unclear, "its app runs");
         left.app.identity.started = of_another();
         let mut later = left.clone();

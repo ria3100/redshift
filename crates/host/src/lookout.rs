@@ -135,6 +135,11 @@ impl<T: Send + 'static> Lookout<T> {
         self.tells.push(signal);
     }
 
+    /// Whether the others have yet to be told something, as the last look began before that.
+    pub(crate) fn has_to_tell(&self) -> bool {
+        !self.tells.is_empty()
+    }
+
     /// Only what is seen by a look that begins after this can be over.
     pub(crate) fn leader_ended(&mut self) {
         self.has_exit = true;
