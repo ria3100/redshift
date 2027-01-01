@@ -22,6 +22,7 @@ sidebar-back-to-sessions = セッションの一覧に戻る
 sidebar-project-menu = { $project } の操作
 sidebar-bot-menu = 「{ $name }」の操作
 sidebar-new-session-where = 新しいセッションを始めるプロジェクト
+sidebar-in-worktree = worktree
 sidebar-pull = PR #{ $number }
 
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.

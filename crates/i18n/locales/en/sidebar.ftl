@@ -22,6 +22,7 @@ sidebar-back-to-sessions = Back to the sessions
 sidebar-project-menu = Actions for { $project }
 sidebar-bot-menu = Actions for “{ $name }”
 sidebar-new-session-where = New session in…
+sidebar-in-worktree = Worktree
 sidebar-pull = Pull request #{ $number }
 
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.

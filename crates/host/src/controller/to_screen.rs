@@ -40,7 +40,7 @@ mod tests {
     use super::*;
     use crate::controller::question::About;
     use crate::snapshot::sidebar::row;
-    use redshift_protocol::contract::{Action, ChangesScope, SidePanel};
+    use redshift_protocol::contract::{Action, ChangesScope, SessionPlace, SidePanel};
     use redshift_protocol::message::{Question, Sight};
 
     #[test]
@@ -139,9 +139,15 @@ mod tests {
                 if at == other && message.contains(&path)
         ));
 
+        let place = |state: &State| {
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            row(&state.sidebar(screen), "a").place.clone()
+        };
+        assert_eq!(place(&state), SessionPlace::Folder);
         // The project's folder is not the one that it will work in.
         state.workspace.session_mut("a").unwrap().place = Place::NewWorktree;
         assert!(!has_folder(&state));
+        assert_eq!(place(&state), SessionPlace::NewWorktree);
         state.perform(other, copy());
         assert!(state.for_screens.is_empty());
         let _ = std::fs::remove_dir_all(data);

@@ -155,6 +155,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var waitingFor: String?
     public var question: String?
     public var branch: String?
+    public var place: SessionPlace
     public var pull: PullMark?
     public var changedAt: Double
     public var snoozedUntil: Double?
@@ -169,7 +170,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
     public var hasFolder: Bool
     public var canReveal: Bool
 
-    public init(id: String, project: String, title: String, status: SessionStatus, meaning: StateMeaning?, needsUser: Bool, canMarkUnread: Bool, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, pull: PullMark?, changedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
+    public init(id: String, project: String, title: String, status: SessionStatus, meaning: StateMeaning?, needsUser: Bool, canMarkUnread: Bool, canArchive: Bool, canSnooze: Bool, waitingFor: String?, question: String?, branch: String?, place: SessionPlace, pull: PullMark?, changedAt: Double, snoozedUntil: Double?, agent: String?, bot: BotItem?, operation: OperationMark?, workers: UInt32, archived: Bool, canDelete: Bool, archiveStops: Bool, canRename: Bool, hasFolder: Bool, canReveal: Bool) {
         self.id = id
         self.project = project
         self.title = title
@@ -182,6 +183,7 @@ nonisolated public struct SessionItem: Codable, Hashable, Sendable {
         self.waitingFor = waitingFor
         self.question = question
         self.branch = branch
+        self.place = place
         self.pull = pull
         self.changedAt = changedAt
         self.snoozedUntil = snoozedUntil

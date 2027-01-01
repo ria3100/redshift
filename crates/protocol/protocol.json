@@ -2757,6 +2757,7 @@
         "meaning": "StateMeaning?",
         "needsUser": "bool",
         "operation": "OperationMark?",
+        "place": "SessionPlace",
         "project": "text",
         "pull": "PullMark?",
         "question": "text?",

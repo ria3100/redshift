@@ -13,7 +13,7 @@ use redshift_core::workspace::{Project, Session, Workspace, monogram};
 
 use super::{
     Branches, agent_name, asked_in, bot_entries, bot_of, branch_of, count, headline, meaning,
-    pull_mark, seconds, status_of, with_tilde,
+    place_of, pull_mark, seconds, status_of, with_tilde,
 };
 use crate::bots::FOLDER;
 use crate::controller::Live;
@@ -56,6 +56,7 @@ impl Source<'_> {
                 .as_deref()
                 .and_then(|branch| pull_mark(session, branch)),
             branch,
+            place: place_of(session),
             changed_at: seconds(session.changed_at()),
             snoozed_until: session.snoozed_until.map(seconds),
             agent: (session.agent != AgentId::ClaudeCode).then(|| agent_name(&session.agent)),

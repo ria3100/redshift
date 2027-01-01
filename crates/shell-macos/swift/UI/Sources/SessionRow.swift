@@ -94,7 +94,10 @@ struct SessionRow: View {
     private var branch: some View {
         if let branch = session.branch {
             HStack(spacing: Spacing.small) {
-                Image(systemName: "arrow.triangle.branch").accessibilityHidden(true)
+                Group {
+                    if session.place == .worktree { WorktreeSymbol() } else { Image(systemName: "arrow.triangle.branch") }
+                }
+                .accessibilityHidden(true)
                 Text(verbatim: branch).lineLimit(1).truncationMode(.middle)
             }
             .foregroundStyle(ColorRole.secondaryTextOnGlass)
@@ -134,7 +137,15 @@ struct SessionRow: View {
     /// What the row leaves out.
     private var details: [String] {
         let snooze = session.snoozedUntil.map { L10n.attentionSnoozedUntil(time: shortTime($0, in: .middleOfSentence)) }
-        return [session.waitingFor ?? session.question, project?.name, session.bot?.name, session.agent, snooze].compactMap(\.self)
+        return [session.waitingFor ?? session.question, place, project?.name, session.bot?.name, session.agent, snooze].compactMap(\.self)
+    }
+
+    private var place: String {
+        switch session.place {
+        case .worktree: L10n.sidebarInWorktree
+        case .newWorktree: L10n.placeWorktree
+        case .folder: L10n.placeFolder
+        }
     }
 
     /// Also all that may be cut short in the row.

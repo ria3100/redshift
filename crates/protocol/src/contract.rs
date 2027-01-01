@@ -116,6 +116,7 @@ redshift_shape::contract! {
         /// What the agent asks the user, while it waits.
         question: Option<String>,
         branch: Option<String>,
+        place: SessionPlace,
         /// That of the branch, as it was the last time that GitHub was asked.
         pull: Option<PullMark>,
         /// When it was archived, or else when something happened there last, in seconds since 1970.

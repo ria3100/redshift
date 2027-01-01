@@ -522,6 +522,14 @@ fn change(change: Change) -> FileChange {
     }
 }
 
+pub(crate) fn place_of(session: &Session) -> SessionPlace {
+    match session.place {
+        Place::Folder => SessionPlace::Folder,
+        Place::NewWorktree => SessionPlace::NewWorktree,
+        Place::Worktree(_) | Place::Cleared(_) => SessionPlace::Worktree,
+    }
+}
+
 pub(crate) fn branch_of(
     workspace: &Workspace,
     session: &Session,
@@ -792,11 +800,7 @@ pub(crate) fn setup(
             .filter(|agent| can_have_workers(*agent))
             .map(|_| delegation(session.delegation)),
         can_choose_delegation: live.is_none_or(Live::can_choose_delegation),
-        place: match session.place {
-            Place::Folder => SessionPlace::Folder,
-            Place::NewWorktree => SessionPlace::NewWorktree,
-            Place::Worktree(_) | Place::Cleared(_) => SessionPlace::Worktree,
-        },
+        place: place_of(session),
         can_choose_place: !session.has_begun()
             && !works
             && session.place.is_open()

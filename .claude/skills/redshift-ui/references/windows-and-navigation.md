@@ -126,7 +126,8 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   a corner radius of 4pt in both cases. VoiceOver skips it, as the name is beside it.
 - **Session rows** have two lines. The title (14pt) has the first for itself. In the second are the branch with its symbol, small and
   in the secondary color, then the marks of commands, workers and the pull request, and at the right end the state or the age. A session in the project's
-  folder has the branch of that folder; without Git the place stays empty, and the row as high. What is asked for, the bot and the agent (Claude Code is not named)
+  folder has the branch of that folder; one in a worktree has a folder with a branch in its corner as the symbol (`WorktreeSymbol`).
+  Without Git the place stays empty, and the row as high. What is asked for, whether it works in a worktree or in the project's folder, the bot and the agent (Claude Code is not named)
   are in the tooltip and read by VoiceOver. The title is semibold while the session calls the user (`needs_user`).
   A title that does not fit ends in "…", a branch has it in the middle; state, times and marks always show, and the tooltip has the whole of each name. No text
   in a row has a fixed size that it could outgrow: one row that is too wide moves the whole sidebar out of view.
