@@ -134,6 +134,8 @@ struct CommandEditor: View {
     @State private var setup: String
     @State private var cleanup: String
     @State private var operations: [OperationDraft]
+    @Environment(\.isAway) private var isAway
+    @Environment(\.sheetMachine) private var machine
 
     init(sheet: CommandSheet, send: @escaping (Action) -> Void) {
         self.sheet = sheet
@@ -149,7 +151,7 @@ struct CommandEditor: View {
                 Text(L10n.operationEditTitle(project: sheet.project))
                     .textRole(.heading, weight: .semibold)
                     .lineLimit(2)
-                note(L10n.operationEditMessage)
+                note(machine.map { L10n.operationEditMessageElsewhere(machine: $0) } ?? L10n.operationEditMessage)
             }
             .padding(.horizontal, Spacing.section)
             ScrollView {
@@ -178,6 +180,7 @@ struct CommandEditor: View {
                 }
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
+                .disabled(isAway)
             }
             .controlSize(.large)
             .padding(.horizontal, Spacing.section)

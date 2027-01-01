@@ -3344,6 +3344,9 @@ impl State {
         sidebar.schedules = self.schedule_list(screen);
         sidebar.schedule_sheet = self.schedule_sheet(screen);
         sidebar.schedule_history = self.schedule_history(screen);
+        if !screen.has_sheets_at_chat() {
+            sidebar.commands = self.commands_shown(screen);
+        }
         sidebar
     }
 
@@ -3413,7 +3416,9 @@ impl State {
                 chat.working_since = Some(snapshot::seconds(since));
             }
         }
-        chat.commands = self.commands_shown(screen);
+        if screen.has_sheets_at_chat() {
+            chat.commands = self.commands_shown(screen);
+        }
         chat.departure = self.departure_item(screen);
         let quotes = screen
             .selected

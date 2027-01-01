@@ -406,7 +406,9 @@ pub(crate) fn chat(
                 reason: visible(&retry.reason).into_owned(),
             }),
         panels: screen.panels(),
-        memory: screen.memory.as_ref().map(Remembered::item),
+        memory: (screen.memory.as_ref())
+            .filter(|_| screen.has_sheets_at_chat())
+            .map(Remembered::item),
         commands: None,
         redo: live.and_then(|live| Some(redo_item(live.redo.as_ref()?, live))),
         unfinished: session

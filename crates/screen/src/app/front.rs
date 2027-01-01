@@ -82,10 +82,7 @@ pub enum To {
 fn is_of_this_mac(action: &Action) -> bool {
     matches!(
         action,
-        Action::OpenSettings { .. }
-            | Action::ShowPlace { .. }
-            | Action::AddProject
-            | Action::EditSchedule { schedule: None }
+        Action::OpenSettings { .. } | Action::ShowPlace { .. } | Action::AddProject
     )
 }
 
@@ -98,19 +95,6 @@ pub(super) fn begins(action: &Action) -> bool {
             | Action::UseProjectBot { .. }
             | Action::AgreeToBot { .. }
             | Action::AddProject
-    )
-}
-
-/// It opens something that the window only shows of the host in front.
-fn needs_front(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::EditCommands { .. }
-            | Action::EditBot { .. }
-            | Action::ShowMemory { .. }
-            | Action::ShowSchedules { .. }
-            | Action::EditSchedule { .. }
-            | Action::ShowScheduleHistory { .. }
     )
 }
 
@@ -132,6 +116,8 @@ fn may_ask(message: &ToScreen<Shown>, is_front: bool) -> bool {
         | ToScreen::ShowPanel { .. }
         | ToScreen::ClosePanel { .. }
         | ToScreen::ToggleTerminal
+        // For a sheet that the user opens from its chat or the menu bar.
+        | ToScreen::ShowSidebar
         | ToScreen::ShowTerminal { shell: None } => is_front,
         _ => false,
     }
@@ -228,7 +214,7 @@ impl App {
             let notice = self.notices.iter().find(|(_, it)| it == id);
             return notice.map(|(host, _)| host.clone());
         }
-        (self.is_aim(on) || !needs_front(action)).then(|| on.clone())
+        Some(on.clone())
     }
 
     pub(super) fn tell_of_window(&self, to: &To, message: &FromScreen, does: &mut Vec<Effect>) {
@@ -439,6 +425,7 @@ impl App {
             self.front.begins.take_if(|(on, _)| on == host);
         }
         if self.sidebar.set_reached(host, is_reached) {
+            self.show_sidebar(does);
             does.push(Effect::ShowWaiting(self.sidebar.waiting()));
         }
     }
@@ -547,6 +534,11 @@ impl App {
                 self.sidebar.greeted_by(&machine, Clock::new(theirs, at));
                 self.greet(&host, now, does);
                 self.is_connected_again(&host, does);
+                for action in self.sidebar.closed(&host) {
+                    if let Some(screen) = self.screen(&host) {
+                        screen.act(action, now, does);
+                    }
+                }
                 return true;
             }
             Says::Unreadable => {

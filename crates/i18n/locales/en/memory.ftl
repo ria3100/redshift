@@ -4,6 +4,7 @@
 
 memory-title = Memory of “{ $name }”
 memory-message = The bot gets the notes at the start of each session, as background and not as instructions. They stay on this Mac, in { $path }.
+memory-message-elsewhere = The bot gets the notes at the start of each session, as background and not as instructions. They stay on { $machine }, in { $path }.
 memory-page = Page
 memory-notes = Notes
 memory-placeholder = Nothing yet. One note per line.

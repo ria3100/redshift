@@ -18,6 +18,7 @@ bots-editor-instructions-placeholder = What the bot is for, then how it works
 bots-editor-symbol = Symbol
 bots-editor-agent-none = Not Set
 bots-editor-agent-note = Only set on this Mac
+bots-editor-agent-note-elsewhere = Only set on { $machine }
 bots-no-model = The model “{ $model }” of { $agent } cannot be chosen. Choose another one.
 bots-symbol-sparkles = Sparkles
 bots-symbol-glasses = Glasses

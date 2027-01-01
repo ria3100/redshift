@@ -118,6 +118,7 @@ struct ScheduleEditor: View {
     /// The draft that is being saved.
     @State private var saving: String?
     @State private var refused: ScheduleRefused?
+    @Environment(\.isAway) private var isAway
 
     init(sheet: ScheduleSheet, latest: @escaping () -> ScheduleSheet, agreement: Binding<BotSheet?>, send: @escaping (Action) -> Void) {
         self.latest = latest
@@ -155,6 +156,7 @@ struct ScheduleEditor: View {
         }
         .padding(.vertical, Spacing.section)
         .frame(width: sheetWidth)
+        .onChange(of: isAway) { saving = nil }
         .onChange(of: sheet.refused) { _, refused in
             guard let refused, refused.draft == saving else { return }
             saving = nil
@@ -387,7 +389,7 @@ struct ScheduleEditor: View {
     private var buttons: some View {
         HStack(spacing: Spacing.standard) {
             if let item {
-                Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }.buttonStyle(.destructive)
+                Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }.buttonStyle(.destructive).disabled(isAway)
             }
             Spacer()
             Button(L10n.dialogCancel, action: cancel)
@@ -396,7 +398,7 @@ struct ScheduleEditor: View {
             Button(L10n.botsEditorSave, action: save)
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
-                .disabled(saving != nil)
+                .disabled(saving != nil || isAway)
         }
         .controlSize(.large)
         .padding(.horizontal, Spacing.section)

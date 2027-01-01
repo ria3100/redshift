@@ -18,6 +18,7 @@ bots-editor-instructions-placeholder = 何をする Bot か。続けて進め方
 bots-editor-symbol = シンボル
 bots-editor-agent-none = 指定しない
 bots-editor-agent-note = この Mac だけの設定
+bots-editor-agent-note-elsewhere = { $machine } だけの設定
 bots-no-model = { $agent } のモデル「{ $model }」は選べません。別のモデルを選んでください。
 bots-symbol-sparkles = きらめき
 bots-symbol-glasses = めがね

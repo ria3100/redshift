@@ -332,6 +332,44 @@ nonisolated public struct SidebarMachine: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct SidebarHost: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var isAway: Bool
+    public var project: String?
+    public var botsFolder: String
+    public var botSaved: BotSaved?
+    public var botAgents: [BotAgentItem]
+
+    public init(machine: String?, isAway: Bool, project: String?, botsFolder: String, botSaved: BotSaved?, botAgents: [BotAgentItem]) {
+        self.machine = machine
+        self.isAway = isAway
+        self.project = project
+        self.botsFolder = botsFolder
+        self.botSaved = botSaved
+        self.botAgents = botAgents
+    }
+}
+
+nonisolated public struct HostSheets: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var isAway: Bool
+    public var bot: BotSheet?
+    public var schedule: ScheduleSheet?
+    public var history: ScheduleHistory?
+    public var memory: MemorySheet?
+    public var commands: CommandSheet?
+
+    public init(machine: String?, isAway: Bool, bot: BotSheet?, schedule: ScheduleSheet?, history: ScheduleHistory?, memory: MemorySheet?, commands: CommandSheet?) {
+        self.machine = machine
+        self.isAway = isAway
+        self.bot = bot
+        self.schedule = schedule
+        self.history = history
+        self.memory = memory
+        self.commands = commands
+    }
+}
+
 nonisolated public struct InboxList: Codable, Hashable, Sendable {
     public var group: SidebarGroup
     public var list: SessionList
@@ -367,37 +405,27 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var inbox: [InboxList]
     public var botsExpanded: Bool
     public var bots: [ListedBot]
-    public var botsFolder: String
-    public var project: String?
-    public var botSheet: BotSheet?
-    public var botSaved: BotSaved?
-    public var botAgents: [BotAgentItem]
+    public var hosts: [SidebarHost]
+    public var sheets: HostSheets
     public var place: SidebarPlace
     public var scheduleTrouble: Bool
     public var schedules: ListedSchedules?
-    public var scheduleSheet: ScheduleSheet?
-    public var scheduleHistory: ScheduleHistory?
     public var projects: [ProjectItem]
     public var selectedMachine: String?
     public var selected: String?
 
-    public init(machines: [SidebarMachine], tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [ListedBot], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ListedSchedules?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selectedMachine: String?, selected: String?) {
+    public init(machines: [SidebarMachine], tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [ListedBot], hosts: [SidebarHost], sheets: HostSheets, place: SidebarPlace, scheduleTrouble: Bool, schedules: ListedSchedules?, projects: [ProjectItem], selectedMachine: String?, selected: String?) {
         self.machines = machines
         self.tab = tab
         self.othersWait = othersWait
         self.inbox = inbox
         self.botsExpanded = botsExpanded
         self.bots = bots
-        self.botsFolder = botsFolder
-        self.project = project
-        self.botSheet = botSheet
-        self.botSaved = botSaved
-        self.botAgents = botAgents
+        self.hosts = hosts
+        self.sheets = sheets
         self.place = place
         self.scheduleTrouble = scheduleTrouble
         self.schedules = schedules
-        self.scheduleSheet = scheduleSheet
-        self.scheduleHistory = scheduleHistory
         self.projects = projects
         self.selectedMachine = selectedMachine
         self.selected = selected

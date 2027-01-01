@@ -502,11 +502,15 @@ impl State {
                 let chosen = Chosen::new(symbol, agent);
                 self.save_bot(at, draft, project, bot.zip(mark), content, chosen);
             }
-            Action::ShowMemory { project, bot } => self.show_memory(at, project.as_deref(), &bot),
+            Action::ShowMemory { project, bot } => {
+                self.reveal_sheets(at);
+                self.show_memory(at, project.as_deref(), &bot);
+            }
             Action::ShowSessionMemory { session, errand } => {
                 if let Some(memory) = self.memory_in(&session, errand.as_deref())
                     && let Some(bot) = self.bot_in(&session, errand.as_deref())
                 {
+                    self.reveal_sheets(at);
                     show(at, memory, bot);
                 }
             }

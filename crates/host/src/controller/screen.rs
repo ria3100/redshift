@@ -212,6 +212,13 @@ impl Screen {
                 || self.schedule_history.is_some())
     }
 
+    /// The memory of a bot and the commands of a project show at the chat, which is there also while the
+    /// sidebar is hidden. The user can look at those of another machine without going to its chat, and
+    /// has to be rid of them without a connection, which the sidebar sees to.
+    pub(crate) fn has_sheets_at_chat(&self) -> bool {
+        self.is_front && !self.id.is_far()
+    }
+
     pub(crate) fn shows(&self, session: &str) -> bool {
         self.selected.as_deref() == Some(session)
     }
@@ -421,6 +428,7 @@ mod tests {
     use redshift_protocol::contract::{
         ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus,
     };
+    use redshift_protocol::message::ToScreen;
 
     const ONE: ScreenId = ScreenId::WINDOW;
 
@@ -447,6 +455,12 @@ mod tests {
 
         fn screen(&self, at: ScreenId) -> &Screen {
             self.state.screens.get(at).unwrap()
+        }
+
+        /// Wherever they show.
+        fn commands(&self, at: ScreenId) -> Option<redshift_protocol::contract::CommandSheet> {
+            let at_chat = self.chat(at).commands;
+            at_chat.or_else(|| self.state.sidebar(self.screen(at)).commands)
         }
 
         fn chat(&self, at: ScreenId) -> ChatSnapshot {
@@ -906,18 +920,37 @@ mod tests {
         let screen = app.state.screens.get_mut(app.other).unwrap();
         (screen.panel, screen.terminal_shown) = (Some(SidePanel::Changes), true);
         let chat = app.chat(app.other);
-        assert!(chat.commands.is_some());
+        assert!(app.commands(app.other).is_some());
         assert_eq!(chat.panels.beside, Some(SidePanel::Changes));
         assert!(chat.panels.terminal);
         let schedules = |at| app.state.sidebar(app.screen(at)).schedules.is_some();
         assert_eq!([schedules(ONE), schedules(app.other)], [false, true]);
         let chat = app.chat(ONE);
-        assert!(chat.commands.is_none());
+        assert_eq!(app.commands(ONE), None);
         assert_eq!(chat.panels.beside, None);
         assert!(!chat.panels.terminal);
         assert!(app.state.new_output(ONE).is_none());
         assert!(app.state.new_output(app.other).is_some());
         assert!(app.state.new_output(app.other).is_none(), "it has that");
+    }
+
+    #[test]
+    fn commands_show_in_the_sidebar_of_a_screen_that_looks_at_another_machine() {
+        let mut app = App::new();
+        let project = app.state.workspace.projects[0].id.clone();
+        for is_front in [true, false] {
+            let screen = app.state.screens.get_mut(ONE).unwrap();
+            (screen.is_front, screen.sidebar_shown) = (is_front, false);
+            app.state.for_screens.clear();
+            let project = project.clone();
+            app.state.perform(ONE, Action::EditCommands { project });
+            let in_sidebar = app.state.sidebar(app.screen(ONE)).commands.is_some();
+            let at_chat = app.chat(ONE).commands.is_some();
+            assert_eq!([at_chat, in_sidebar], [is_front, !is_front]);
+            let mut sent = app.state.for_screens.iter();
+            let reveals = sent.any(|(_, it)| matches!(it, ToScreen::ShowSidebar));
+            assert_eq!(reveals, !is_front);
+        }
     }
 
     #[test]
@@ -1277,7 +1310,7 @@ mod tests {
             app.state.perform(at, Action::EditCommands { project });
         };
         let save = |app: &mut App, at, setup: &str| {
-            let sheet = app.chat(at).commands.unwrap();
+            let sheet = app.commands(at).unwrap();
             let action = Action::SaveCommands {
                 sheet: sheet.id,
                 setup: setup.into(),
@@ -1290,17 +1323,17 @@ mod tests {
         edit(&mut app, ONE);
         edit(&mut app, other);
         save(&mut app, ONE, "one");
-        assert_eq!(app.chat(ONE).commands, None);
+        assert_eq!(app.commands(ONE), None);
         for _ in 0..2 {
             save(&mut app, other, "two");
-            let sheet = app.chat(other).commands.unwrap();
+            let sheet = app.commands(other).unwrap();
             assert!(sheet.problem.is_some());
             assert_eq!(sheet.setup, "", "as it was opened");
             assert_eq!(app.state.workspace.projects[0].setup, "one");
         }
         edit(&mut app, other);
         save(&mut app, other, "two");
-        assert_eq!(app.chat(other).commands, None);
+        assert_eq!(app.commands(other), None);
         assert_eq!(app.state.workspace.projects[0].setup, "two");
     }
 

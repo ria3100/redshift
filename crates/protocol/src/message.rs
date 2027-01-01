@@ -19,10 +19,10 @@ use serde_json::value::RawValue;
 
 use crate::contract::{
     Action, AgentMode, BotAgentItem, BotEntry, BotSaved, BotSheet, ChangesSnapshot, ChatSnapshot,
-    DelegationChoice, Departure, EffortItem, ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem,
-    PullSnapshot, PutAwayNotice, ScheduleHistory, ScheduleList, ScheduleSheet, SessionItem,
-    SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarGroup, SidebarPlace, Step,
-    TerminalSnapshot, Writing,
+    CommandSheet, DelegationChoice, Departure, EffortItem, ErrandsSnapshot, IconsSnapshot,
+    LimitOffer, MemorySheet, ModelItem, PullSnapshot, PutAwayNotice, ScheduleHistory, ScheduleList,
+    ScheduleSheet, SessionItem, SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarGroup,
+    SidebarPlace, Step, TerminalSnapshot, Writing,
 };
 use crate::envelope::HEADS;
 use crate::link::{Sent, Way};
@@ -171,6 +171,9 @@ redshift_shape::contract! {
             schedules: Option<ScheduleList>,
             schedule_sheet: Option<ScheduleSheet>,
             schedule_history: Option<ScheduleHistory>,
+            /// These two come with the chat instead, where that shows them.
+            memory: Option<MemorySheet>,
+            commands: Option<CommandSheet>,
             selected: Option<String>,
         }
 

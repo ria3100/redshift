@@ -17,7 +17,7 @@ use super::{
 };
 use crate::bots::FOLDER;
 use crate::controller::Live;
-use crate::controller::bots::{Bots, Sheet};
+use crate::controller::bots::{Bots, Remembered, Sheet};
 use crate::controller::screen::Screen;
 use redshift_protocol::contract::{SessionItem, SidebarPlace};
 use redshift_protocol::message::{Listed, ProjectEntry, SessionEntry, SidebarEntries};
@@ -137,6 +137,10 @@ impl Source<'_> {
             schedules: None,
             schedule_sheet: None,
             schedule_history: None,
+            memory: (screen.memory.as_ref())
+                .filter(|_| !screen.has_sheets_at_chat())
+                .map(Remembered::item),
+            commands: None,
             selected: screen.selected.clone(),
         }
     }

@@ -17,14 +17,22 @@ final class SidebarModel {
 
     init(_ snapshot: SidebarSnapshot) { self.snapshot = snapshot }
 
-    /// The project new sessions go to.
-    var project: ProjectCopy? { ownProjects.first { $0.id == snapshot.project } }
+    func host(_ machine: String?) -> SidebarHost? { snapshot.hosts.first { $0.machine == machine } }
 
-    /// Those of this Mac.
-    var ownProjects: [ProjectCopy] { snapshot.projects.map(\.main).filter { $0.machine == nil } }
+    func project(_ id: String?, on machine: String?) -> ProjectCopy? {
+        snapshot.projects.lazy.flatMap(\.copies).first { $0.machine == machine && $0.id == id }
+    }
+
+    /// Where something can be made now.
+    var openHosts: [SidebarHost] { snapshot.hosts.filter { !$0.isAway } }
+
+    /// Those with a project.
+    var projectHosts: [SidebarHost] {
+        openHosts.filter { host in snapshot.projects.contains { $0.copies.contains { $0.machine == host.machine } } }
+    }
 
     /// The bot that waits for the user to agree.
-    var agreement: BotSheet? { snapshot.botSheet.flatMap { $0.purpose == .edit ? nil : $0 } }
+    var agreement: BotSheet? { snapshot.sheets.bot.flatMap { $0.purpose == .edit ? nil : $0 } }
 }
 
 struct SidebarScreen: View {
@@ -37,7 +45,7 @@ struct SidebarScreen: View {
             ZStack(alignment: .top) {
                 sessions
                 if let list = model.snapshot.schedules {
-                    ScheduleRows(list: list, machines: model.snapshot.machines, hasProjects: !model.ownProjects.isEmpty, rust: rust)
+                    ScheduleRows(list: list, machines: model.snapshot.machines, hosts: model.projectHosts, rust: rust)
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -47,23 +55,36 @@ struct SidebarScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .ignoresSafeArea()
         .sheet(item: $model.editor) { draft in
-            BotEditor(draft: draft, model: model) { rust.send($0) }
+            BotEditor(draft: draft, model: model, send: rust.on(draft.machine).send)
+                .isOn(model.snapshot.machines.named(draft.machine), isAway: model.host(draft.machine)?.isAway ?? true)
         }
-        .sheet(item: model.snapshot.scheduleSheet == nil ? agreement : .constant(nil)) { sheet in
-            BotAgreement(sheet: sheet, project: model.ownProjects.first { $0.id == sheet.project }?.name ?? "") { rust.send($0) }
+        .sheet(item: sheets.schedule == nil ? agreement : .constant(nil)) { sheet in
+            BotAgreement(sheet: sheet, project: model.project(sheet.project, on: sheets.machine)?.name ?? "", send: send).isOn(machine, isAway: sheets.isAway)
         }
-        .sheet(item: schedule) { sheet in
-            ScheduleEditor(sheet: sheet, latest: { model.snapshot.scheduleSheet ?? sheet }, agreement: agreement) { rust.send($0) }
+        .sheet(item: sheet(\.schedule) { .closeSchedule(sheet: $0.id) }) { sheet in
+            ScheduleEditor(sheet: sheet, latest: { sheets.schedule ?? sheet }, agreement: agreement, send: send).isOn(machine, isAway: sheets.isAway)
         }
-        .sheet(item: history) { shown in
-            ScheduleHistoryView(latest: { model.snapshot.scheduleHistory ?? shown }) { rust.send($0) }
+        .sheet(item: sheet(\.history) { .closeSchedule(sheet: $0.id) }) { shown in
+            ScheduleHistoryView(latest: { sheets.history ?? shown }, send: send).isOn(machine, isAway: sheets.isAway)
         }
-        .onChange(of: model.snapshot.botSheet?.id) {
-            guard let sheet = model.snapshot.botSheet, sheet.purpose == .edit else { return }
-            model.editor = BotDraft(sheet)
-            rust.send(.closeBotSheet(sheet: sheet.id))
+        .sheet(item: sheet(\.memory) { .closeMemory(sheet: $0.id) }) { sheet in
+            MemoryEditor(sheet: sheet, send: send).isOn(machine, isAway: sheets.isAway)
+        }
+        .sheet(item: sheet(\.commands) { .closeCommands(sheet: $0.id) }) { sheet in
+            CommandEditor(sheet: sheet, send: send).isOn(machine, isAway: sheets.isAway)
+        }
+        .onChange(of: sheets.bot?.id) {
+            guard let sheet = sheets.bot, sheet.purpose == .edit else { return }
+            model.editor = BotDraft(sheet, of: sheets.machine)
+            send(.closeBotSheet(sheet: sheet.id))
         }
     }
+
+    private var sheets: HostSheets { model.snapshot.sheets }
+    private var machine: SidebarMachine? { model.snapshot.machines.named(sheets.machine) }
+
+    /// To the host that the sheets are of.
+    private func send(_ action: Action) { rust.on(sheets.machine).send(action) }
 
     /// Stays while something else is shown, to keep where it was scrolled to.
     private var sessions: some View {
@@ -83,21 +104,14 @@ struct SidebarScreen: View {
     private var agreement: Binding<BotSheet?> {
         let sheet = model.agreement
         return Binding { sheet } set: { new in
-            if new == nil, let sheet { rust.send(.closeBotSheet(sheet: sheet.id)) }
+            if new == nil, let sheet { send(.closeBotSheet(sheet: sheet.id)) }
         }
     }
 
-    private var schedule: Binding<ScheduleSheet?> {
-        let sheet = model.snapshot.scheduleSheet
+    private func sheet<Sheet>(_ which: KeyPath<HostSheets, Sheet?>, close: @escaping (Sheet) -> Action) -> Binding<Sheet?> {
+        let sheet = sheets[keyPath: which]
         return Binding { sheet } set: { new in
-            if new == nil, let sheet { rust.send(.closeSchedule(sheet: sheet.id)) }
-        }
-    }
-
-    private var history: Binding<ScheduleHistory?> {
-        let shown = model.snapshot.scheduleHistory
-        return Binding { shown } set: { new in
-            if new == nil, let shown { rust.send(.closeSchedule(sheet: shown.id)) }
+            if new == nil, let sheet { send(close(sheet)) }
         }
     }
 
@@ -346,7 +360,7 @@ private struct SidebarList: View {
         FoldHeading(title: L10n.sidebarBots, label: L10n.botsTitle, count: snapshot.bots.count, isOpen: snapshot.botsExpanded) {
             rust.send(.setGroupExpanded(group: .bots, on: !snapshot.botsExpanded))
         } controls: { _ in
-            IconButton(L10n.botsAdd, symbol: "plus") { model.editor = BotDraft() }.materialInk()
+            AddOnHost(L10n.botsAdd, hosts: model.openHosts, machines: snapshot.machines) { model.editor = BotDraft(of: $0) }
         }
     }
 }
@@ -401,6 +415,35 @@ private struct ProjectMenu: View {
         Divider()
         Button(L10n.sidebarRemoveProject, role: .destructive) { rust.send(.removeProject(project: project.id)) }
             .disabled(project.checksWorktrees || !project.canRemove)
+    }
+}
+
+/// A plus for something that a machine keeps. It asks for the machine if there are several.
+struct AddOnHost: View {
+    let label: String
+    let hosts: [SidebarHost]
+    let machines: [SidebarMachine]
+    let add: (_ machine: String?) -> Void
+
+    init(_ label: String, hosts: [SidebarHost], machines: [SidebarMachine], add: @escaping (_ machine: String?) -> Void) {
+        self.label = label
+        self.hosts = hosts
+        self.machines = machines
+        self.add = add
+    }
+
+    var body: some View {
+        if hosts.count > 1 {
+            PlusMenu(label) {
+                Section(label) {
+                    ForEach(hosts, id: \.machine) { host in
+                        Button { add(host.machine) } label: { MachineLabel(machine: machines.named(host.machine)) }
+                    }
+                }
+            }
+        } else {
+            IconButton(label, symbol: "plus") { add(hosts.first?.machine) }.disabled(hosts.isEmpty).materialInk()
+        }
     }
 }
 

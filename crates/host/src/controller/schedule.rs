@@ -254,6 +254,13 @@ impl State {
         }
     }
 
+    /// For the sheets that do not show at the chat.
+    pub(super) fn reveal_sheets(&mut self, at: ScreenId) {
+        if (self.screens.get(at)).is_some_and(|screen| !screen.has_sheets_at_chat()) {
+            self.reveal_sidebar(at);
+        }
+    }
+
     pub(super) fn perform_schedule(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::ShowPlace { place } => {

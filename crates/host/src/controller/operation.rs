@@ -247,6 +247,7 @@ impl State {
                 }
             }
             Action::EditCommands { project } => {
+                self.reveal_sheets(at);
                 if let Some(shown) = self.workspace.project(&project).map(Commands::of)
                     && let Some(screen) = self.screens.get_mut(at)
                 {

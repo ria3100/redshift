@@ -12,8 +12,9 @@ use redshift_core::sidebar::{Fold, Heading, Layout, Tab};
 use redshift_core::text::visible;
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
-    Action, InboxList, ListedBot, ListedIcon, ListedSchedule, ListedSchedules, ListedSession,
-    ProjectCopy, ProjectItem, SessionList, SidebarMachine, SidebarPlace, SidebarSnapshot,
+    Action, HostSheets, InboxList, ListedBot, ListedIcon, ListedSchedule, ListedSchedules,
+    ListedSession, ProjectCopy, ProjectItem, SessionList, SidebarHost, SidebarMachine,
+    SidebarPlace, SidebarSnapshot,
 };
 use redshift_protocol::machines::Machine;
 use redshift_protocol::message::{
@@ -29,6 +30,12 @@ pub(crate) struct Sidebar {
     own: Lists,
     /// In the order in which the user added them.
     others: Vec<Lists>,
+    /// Whose sheets show. Others wait until it has none.
+    sheets_of: HostId,
+    /// The schedules that show are only those of a bot of this other machine.
+    one_bot_of: Option<HostId>,
+    /// The host that was last told to list only those.
+    lists_one_bot: Option<HostId>,
 }
 
 /// What there is of one host.
@@ -55,6 +62,8 @@ struct Lists {
     onward: Option<Vec<Target>>,
     /// The host takes what the user does.
     is_reached: bool,
+    /// What closes the sheets that the user was done with while there was no connection.
+    closed: Vec<Action>,
 }
 
 /// A session with its host, as two hosts can call theirs the same.
@@ -143,6 +152,7 @@ impl Lists {
             goes_to: None,
             onward: None,
             is_reached: false,
+            closed: Vec::new(),
         }
     }
 
@@ -190,11 +200,76 @@ impl Lists {
         })
     }
 
+    /// What it has open, but for what the user closed.
+    fn sheets(&self) -> HostSheets {
+        let entries = self.entries.as_ref();
+        let is_open = |id: &str| self.closed.iter().all(|action| closes(action) != Some(id));
+        HostSheets {
+            machine: self.machine().map(str::to_owned),
+            is_away: !self.is_reached,
+            bot: entries
+                .and_then(|it| it.bot_sheet.clone())
+                .filter(|it| is_open(&it.id)),
+            schedule: entries
+                .and_then(|it| it.schedule_sheet.clone())
+                .filter(|it| is_open(&it.id)),
+            history: entries
+                .and_then(|it| it.schedule_history.clone())
+                .filter(|it| is_open(&it.id)),
+            memory: entries
+                .and_then(|it| it.memory.clone())
+                .filter(|it| is_open(&it.id)),
+            commands: entries
+                .and_then(|it| it.commands.clone())
+                .filter(|it| is_open(&it.id)),
+        }
+    }
+
+    /// The host heard of those that it has no longer.
+    fn forget_closed(&mut self) {
+        let closed = std::mem::take(&mut self.closed);
+        let sheets = self.sheets();
+        let open = [
+            sheets.bot.map(|it| it.id),
+            sheets.schedule.map(|it| it.id),
+            sheets.history.map(|it| it.id),
+            sheets.memory.map(|it| it.id),
+            sheets.commands.map(|it| it.id),
+        ];
+        let is_open = |action: &Action| open.iter().any(|id| id.as_deref() == closes(action));
+        self.closed = closed.into_iter().filter(is_open).collect();
+    }
+
+    fn has_sheets(&self) -> bool {
+        let sheets = self.sheets();
+        sheets.bot.is_some()
+            || sheets.schedule.is_some()
+            || sheets.history.is_some()
+            || sheets.memory.is_some()
+            || sheets.commands.is_some()
+    }
+
+    fn one_bot(&self) -> Option<&str> {
+        let schedules = self.entries.as_ref()?.schedules.as_ref()?;
+        schedules.only_bot.as_deref()
+    }
+
     /// Another host may have greeted under the same address. It knows nothing of what was told before.
     fn greeted(&mut self, clock: Clock) {
         (self.clock, self.opened, self.place) = (clock, None, None);
         (self.is_new, self.goes_to, self.onward) = (true, None, None);
         self.is_reached = true;
+    }
+}
+
+/// The ID of the sheet that the action closes.
+fn closes(action: &Action) -> Option<&str> {
+    match action {
+        Action::CloseBotSheet { sheet }
+        | Action::CloseSchedule { sheet }
+        | Action::CloseMemory { sheet }
+        | Action::CloseCommands { sheet } => Some(sheet),
+        _ => None,
     }
 }
 
@@ -285,6 +360,9 @@ impl Default for Sidebar {
             layout: Layout::default(),
             own,
             others: Vec::new(),
+            sheets_of: HostId::Own,
+            one_bot_of: None,
+            lists_one_bot: None,
         }
     }
 }
@@ -347,6 +425,40 @@ impl Sidebar {
         })
     }
 
+    /// The user closes a sheet of a host that does not hear of it, which may still have it with the next
+    /// connection. Returns `false` if the action does something else.
+    pub(crate) fn closes_away(&mut self, host: &HostId, action: &Action) -> bool {
+        let lists = self.all_mut().find(|lists| lists.host == *host);
+        let Some(lists) =
+            lists.filter(|it| !it.is_own() && !it.is_reached && closes(action).is_some())
+        else {
+            return false;
+        };
+        lists.closed.push(action.clone());
+        self.choose_sheets();
+        true
+    }
+
+    /// What the host was not told of that.
+    pub(crate) fn closed(&self, host: &HostId) -> Vec<Action> {
+        let lists = self.all().find(|lists| lists.host == *host);
+        lists.map_or_else(Vec::new, |lists| lists.closed.clone())
+    }
+
+    fn choose_sheets(&mut self) {
+        let all = self.all().filter(|lists| lists.has_sheets());
+        let mut all: Vec<_> = all.map(|lists| lists.host.clone()).collect();
+        if !all.contains(&self.sheets_of) {
+            all.push(HostId::Own);
+            self.sheets_of = all.swap_remove(0);
+        }
+    }
+
+    /// The schedules show from now on, and only those of a bot of `host` if it is given.
+    pub(crate) fn shows_one_bot(&mut self, host: Option<&HostId>) {
+        self.one_bot_of = host.cloned();
+    }
+
     /// The session that the host has selected.
     pub(crate) fn selected_by(&self, host: &HostId) -> Option<&str> {
         self.all().find(|lists| lists.host == *host)?.selected()
@@ -392,6 +504,7 @@ impl Sidebar {
             self.layout.keep(gone.machine(), |_| false);
             changed.gone.push(gone.host);
         }
+        self.choose_sheets();
         changed.is_any |= was.iter().ne(self.others.iter().map(|it| &it.machine));
         changed
     }
@@ -412,6 +525,7 @@ impl Sidebar {
             SidebarPlace::Sessions
         };
         let opened = self.to_open();
+        let one_bot_of = self.one_bot_of.clone();
         let all = std::iter::once(&mut self.own).chain(&mut self.others);
         for (lists, opened) in all.zip(opened) {
             if !can_hear(&lists.host) {
@@ -424,7 +538,13 @@ impl Sidebar {
             let Some(entries) = lists.entries.as_ref().filter(|_| !lists.is_own()) else {
                 continue;
             };
-            if *lists.place.as_ref().unwrap_or(&entries.place) != place {
+            if one_bot_of.as_ref() == Some(&lists.host) {
+                self.lists_one_bot.clone_from(&one_bot_of);
+                continue;
+            }
+            let had_one_bot = self.lists_one_bot.take_if(|host| *host == lists.host);
+            let had_one_bot = had_one_bot.is_some();
+            if had_one_bot || *lists.place.as_ref().unwrap_or(&entries.place) != place {
                 let place = lists.place.insert(place.clone()).clone();
                 let action = Box::new(Action::ShowPlace { place });
                 let shows = FromScreen::Act {
@@ -555,7 +675,13 @@ impl Sidebar {
             return Came::default();
         };
         let is_new = std::mem::take(&mut lists.is_new);
+        let showed = lists
+            .entries
+            .take()
+            .is_some_and(|it| it.schedules.is_some());
+        let leaves_schedules = lists.is_own() && showed && entries.schedules.is_none();
         lists.entries = Some(entries);
+        lists.forget_closed();
         let selected = lists.selected().map(str::to_owned);
         if selected != was {
             lists.goes_to = None;
@@ -565,6 +691,10 @@ impl Sidebar {
         lists
             .picked
             .take_if(|picked| selected.as_ref() == Some(picked));
+        if leaves_schedules {
+            self.one_bot_of = None;
+        }
+        self.choose_sheets();
         let Some(selected) = selected else {
             let came = if goes_on {
                 self.go_on(host, after_it)
@@ -572,6 +702,9 @@ impl Sidebar {
                 Came::default()
             };
             return Came { left: was, ..came };
+        };
+        let Some(lists) = self.all_mut().nth(at) else {
+            return Came::default();
         };
         lists.onward = None;
         let is_begun = !is_new && lists.is_front && was.as_ref() != Some(&selected);
@@ -871,17 +1004,12 @@ impl Sidebar {
             inbox,
             bots_expanded: self.layout.is_open(Heading::Bots),
             bots: self.bots(),
-            bots_folder: own.bots_folder.clone(),
-            project: own.project.clone(),
-            bot_sheet: own.bot_sheet.clone(),
-            bot_saved: own.bot_saved.clone(),
-            bot_agents: own.bot_agents.clone(),
+            hosts: self.hosts(),
+            sheets: self.sheets(),
             place: own.place.clone(),
             schedule_trouble: (self.all().filter_map(|it| it.entries.as_ref()))
                 .any(|entries| entries.schedule_trouble),
             schedules: self.schedules(own),
-            schedule_sheet: own.schedule_sheet.clone(),
-            schedule_history: own.schedule_history.clone(),
             projects: projects.collect(),
             selected_machine: front.machine().map(str::to_owned),
             selected: front.shown().map(str::to_owned).or_else(|| {
@@ -911,11 +1039,36 @@ impl Sidebar {
         all.collect()
     }
 
+    fn hosts(&self) -> Vec<SidebarHost> {
+        let hosts = self.all().filter_map(|of| {
+            let entries = of.entries.as_ref()?;
+            Some(SidebarHost {
+                machine: of.machine().map(str::to_owned),
+                is_away: !of.is_reached,
+                project: entries.project.clone(),
+                bots_folder: entries.bots_folder.clone(),
+                bot_saved: entries.bot_saved.clone(),
+                bot_agents: entries.bot_agents.clone(),
+            })
+        });
+        hosts.collect()
+    }
+
+    fn sheets(&self) -> HostSheets {
+        let of = self.all().find(|lists| lists.host == self.sheets_of);
+        of.unwrap_or(&self.own).sheets()
+    }
+
     fn schedules(&self, own: &SidebarEntries) -> Option<ListedSchedules> {
         let shown = own.schedules.as_ref()?;
         let mut items = Vec::new();
+        let of_one = self.one_bot_of.as_ref();
+        let of_one = of_one.and_then(|host| self.all().find(|lists| lists.host == *host));
+        // Until its list came, all show.
+        let of_one = of_one.filter(|lists| lists.one_bot().is_some());
+        let only = of_one.or_else(|| shown.only_bot.is_some().then_some(&self.own));
         for of in self.all() {
-            if !of.is_own() && shown.only_bot.is_some() {
+            if only.is_some_and(|only| only.host != of.host) {
                 continue;
             }
             let lists = of.entries.iter().filter_map(|it| it.schedules.as_ref());
@@ -926,7 +1079,7 @@ impl Sidebar {
             }));
         }
         Some(ListedSchedules {
-            only_bot: shown.only_bot.clone(),
+            only_bot: only.and_then(Lists::one_bot).map(str::to_owned),
             items,
             is_lost: shown.is_lost,
         })
@@ -1067,6 +1220,8 @@ pub(crate) mod tests {
             schedules: None,
             schedule_sheet: None,
             schedule_history: None,
+            memory: None,
+            commands: None,
             selected: Some("late".into()),
         }
     }

@@ -74,6 +74,9 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   away from a session whose machine is not connected.
 - **A session that is begun on another machine** shows once its host has it; until then the chat stays as it is. If the user goes
   elsewhere meanwhile, they stay there. The menu for removing a project lists those of all machines, with the name of the machine.
+- **A sheet of another machine** has the name of the machine above its title, whatever is in front. Without a connection it says so there,
+  nothing can be saved, and what was typed stays; it can be closed. The plus of bots and of schedules asks for the machine if there are
+  several (`AddOnHost`). New Schedule in the menu bar is for this Mac.
 - **The same repository on several machines** is one heading in Projects, with the name and the icon of the copy on this Mac. The heading
   has no mark then, but each row of another machine has. Its tooltip lists where the copies are. Its plus asks for the machine
   (`PlusMenu`), and “…” has the menu of each copy under the name of its machine. “Show the same repository as one project” in the

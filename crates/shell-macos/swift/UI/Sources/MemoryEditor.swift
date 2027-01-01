@@ -15,6 +15,8 @@ struct MemoryEditor: View {
     let send: (Action) -> Void
     @State private var texts: [String: String] = [:]
     @State private var shown: String?
+    @Environment(\.isAway) private var isAway
+    @Environment(\.sheetMachine) private var machine
 
     var body: some View {
         let page = sheet.pages.first { $0.file == shown } ?? sheet.pages[0]
@@ -24,7 +26,7 @@ struct MemoryEditor: View {
             Text(L10n.memoryTitle(name: sheet.bot.name))
                 .textRole(.heading, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(L10n.memoryMessage(path: sheet.path))
+            Text(machine.map { L10n.memoryMessageElsewhere(machine: $0, path: sheet.path) } ?? L10n.memoryMessage(path: sheet.path))
                 .textRole(.body)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -67,6 +69,7 @@ struct MemoryEditor: View {
                 }
                 .buttonStyle(.primary)
                 .keyboardShortcut(.defaultAction)
+                .disabled(isAway)
             }
             .controlSize(.large)
         }

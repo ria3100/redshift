@@ -14,6 +14,7 @@ struct ScheduleHistoryView: View {
     let latest: () -> ScheduleHistory
     let send: (Action) -> Void
     @State private var height: CGFloat = 0
+    @Environment(\.isAway) private var isAway
 
     private var history: ScheduleHistory { latest() }
     private var item: ScheduleItem { history.item }
@@ -76,7 +77,7 @@ struct ScheduleHistoryView: View {
             if item.checksWorktrees { ChecksWorktrees() }
             Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(item.checksWorktrees)
+                .disabled(item.checksWorktrees || isAway)
         }
     }
 
@@ -84,10 +85,10 @@ struct ScheduleHistoryView: View {
         HStack(spacing: Spacing.standard) {
             Button(L10n.schedulesHistoryEdit) { send(.editSchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(!item.canEdit)
+                .disabled(!item.canEdit || isAway)
             Button(L10n.schedulesRunNow) { send(.runSchedule(schedule: item.id)) }
                 .buttonStyle(.normal)
-                .disabled(item.isBusy || item.waitsFor != nil || !item.canEdit)
+                .disabled(item.isBusy || item.waitsFor != nil || !item.canEdit || isAway)
             Spacer()
             Button(L10n.schedulesHistoryClose, action: close)
                 .buttonStyle(.primary)

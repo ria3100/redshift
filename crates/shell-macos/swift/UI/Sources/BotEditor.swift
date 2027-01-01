@@ -16,6 +16,8 @@ struct BotDraft: Identifiable {
     let id = UUID()
     /// The one that is changed, with the mark of its content.
     var bot: (folder: String, mark: String)?
+    /// The machine that keeps it; `nil` is this Mac.
+    let machine: String?
     /// Whose bot it is; `nil` for one that every project has.
     var project: String?
     var name = ""
@@ -24,9 +26,10 @@ struct BotDraft: Identifiable {
     /// What it works with; `nil` leaves that to where it is asked.
     var agent: BotAgent?
 
-    init() {}
+    init(of machine: String?) { self.machine = machine }
 
-    init(_ sheet: BotSheet) {
+    init(_ sheet: BotSheet, of machine: String?) {
+        self.machine = machine
         bot = (sheet.bot.id, sheet.mark)
         project = sheet.project
         name = sheet.bot.name
@@ -51,6 +54,8 @@ struct BotEditor: View {
     @State private var isSaving = false
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isAway) private var isAway
+    @Environment(\.sheetMachine) private var machine
 
     init(draft: BotDraft, model: SidebarModel, send: @escaping (Action) -> Void) {
         _draft = State(initialValue: draft)
@@ -66,7 +71,7 @@ struct BotEditor: View {
             part(L10n.botsEditorName) {
                 InputField(L10n.botsEditorName, text: $draft.name)
             }
-            if draft.bot == nil, let project = model.project { scope(project) }
+            if draft.bot == nil, let project = model.project(host?.project, on: draft.machine) { scope(project) }
             part(L10n.botsEditorInstructions) {
                 TextArea(L10n.botsEditorInstructions, text: $draft.instructions, placeholder: L10n.botsEditorInstructionsPlaceholder)
             }
@@ -92,20 +97,23 @@ struct BotEditor: View {
                 Button(L10n.botsEditorSave, action: save)
                     .buttonStyle(.primary)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(isSaving || draft.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(isSaving || isAway || draft.name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .controlSize(.large)
         }
         .padding(Spacing.section)
         .frame(width: editorWidth)
         .asksToDiscard(isPresented: $asksToDiscard) { dismiss() }
-        .onChange(of: model.snapshot.botSaved) { _, saved in
+        .onChange(of: isAway) { isSaving = false }
+        .onChange(of: host?.botSaved) { _, saved in
             guard let saved, saved.draft == draft.id.uuidString else { return }
             isSaving = false
             problem = saved.problem
             if saved.problem == nil { dismiss() }
         }
     }
+
+    private var host: SidebarHost? { model.host(draft.machine) }
 
     private func scope(_ project: ProjectCopy) -> some View {
         part(L10n.botsScope) {
@@ -116,7 +124,7 @@ struct BotEditor: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             if draft.project != nil {
-                Text(L10n.botsScopeNote(folder: model.snapshot.botsFolder, project: project.name))
+                Text(L10n.botsScopeNote(folder: host?.botsFolder ?? "", project: project.name))
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -131,7 +139,7 @@ struct BotEditor: View {
                     Picker(L10n.agentTitle, selection: agentID) {
                         Text(L10n.botsEditorAgentNone).tag(String?.none)
                         if let chosen = draft.agent, agent == nil { Text(verbatim: chosen.agent).tag(String?.some(chosen.agent)) }
-                        ForEach(model.snapshot.botAgents, id: \.id) { agent in
+                        ForEach(host?.botAgents ?? [], id: \.id) { agent in
                             // As a button, the second text stands below the first.
                             Button {} label: {
                                 Text(verbatim: agent.name)
@@ -157,14 +165,14 @@ struct BotEditor: View {
                 }
             }
             if draft.project != nil {
-                Text(L10n.botsEditorAgentNote)
+                Text(machine.map { L10n.botsEditorAgentNoteElsewhere(machine: $0) } ?? L10n.botsEditorAgentNote)
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
             }
         }
     }
 
-    private var agent: BotAgentItem? { model.snapshot.botAgents.first { $0.id == draft.agent?.agent } }
+    private var agent: BotAgentItem? { host?.botAgents.first { $0.id == draft.agent?.agent } }
     private var models: [ModelItem] { agent?.models ?? [] }
 
     /// Another agent has other models.
@@ -210,6 +218,7 @@ struct BotAgreement: View {
     let sheet: BotSheet
     let project: String
     let send: (Action) -> Void
+    @Environment(\.isAway) private var isAway
     @State private var textHeight: CGFloat = 0
     @State private var listHeight: CGFloat = 0
 
@@ -250,6 +259,7 @@ struct BotAgreement: View {
                 // No key: agreeing by a stray Return would skip the reading.
                 Button(isForSchedule ? L10n.schedulesAgreeButton : isToAsk ? L10n.errandAgreeButton : L10n.botsAgreeButton) { send(.agreeToBot(sheet: sheet.id)) }
                     .buttonStyle(.primary)
+                    .disabled(isAway)
             }
             .controlSize(.large)
         }

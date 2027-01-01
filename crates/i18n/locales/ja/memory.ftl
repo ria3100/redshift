@@ -4,6 +4,7 @@
 
 memory-title = 「{ $name }」の記憶
 memory-message = メモは各セッションの開始時に、指示ではなく参考として Bot に渡されます。保存先はこの Mac の { $path } だけです。
+memory-message-elsewhere = メモは各セッションの開始時に、指示ではなく参考として Bot に渡されます。保存先は { $machine } の { $path } だけです。
 memory-page = ページ
 memory-notes = メモ
 memory-placeholder = まだ何もありません。1 行に 1 件。

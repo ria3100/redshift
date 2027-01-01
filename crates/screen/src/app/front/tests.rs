@@ -3,12 +3,15 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use redshift_protocol::contract::{
-    ApprovalKey, Decision, IconsSnapshot, PutAwayKind, PutAwayNotice, ShellItem, ShellStage,
-    SidebarSnapshot, StateMeaning, Writing,
+    ApprovalKey, BotItem, BotSymbol, Decision, IconsSnapshot, MemorySheet, PutAwayKind,
+    PutAwayNotice, ScheduleList, ShellItem, ShellStage, SidebarPlace, SidebarSnapshot,
+    StateMeaning, Writing,
 };
 use redshift_protocol::link::Heard;
 use redshift_protocol::machines::Machine;
-use redshift_protocol::message::{Answer, Menus, ProjectOption, Refusal, Selected, Sight, Speaks};
+use redshift_protocol::message::{
+    Answer, Menus, ProjectOption, Refusal, Selected, SidebarEntries, Sight, Speaks,
+};
 
 use super::*;
 use crate::app::Event;
@@ -1328,4 +1331,141 @@ fn an_image_that_is_not_wanted_any_more_while_its_machine_is_away_does_not_go_ag
     trial.act("m", Action::StopBringing { session, id });
     trial.connect_again("m");
     assert_eq!(trial.images(), []);
+}
+
+fn with_sheets(change: impl FnOnce(&mut SidebarEntries)) -> ToScreen<Shown> {
+    let mut entries = entries();
+    change(&mut entries);
+    let json = serde_json::to_string(&entries).unwrap();
+    show(vec![shown(Part::Sidebar, &json)])
+}
+
+fn memory(id: &str) -> MemorySheet {
+    MemorySheet {
+        id: id.into(),
+        bot: BotItem {
+            id: "b".into(),
+            name: "b".into(),
+            symbol: BotSymbol::Glasses,
+        },
+        path: String::new(),
+        pages: Vec::new(),
+        problem: None,
+    }
+}
+
+impl Trial {
+    /// Whose sheets show, the ID of that with the memory, and whether the machine is away.
+    fn sheets(&self) -> (Option<&str>, Option<&str>, bool) {
+        let sheets = &self.lists.as_ref().unwrap().sheets;
+        let memory = sheets.memory.as_ref().map(|it| &*it.id);
+        (sheets.machine.as_deref(), memory, sheets.is_away)
+    }
+}
+
+#[test]
+fn a_sheet_of_a_machine_shows_whatever_is_in_front() {
+    let mut trial = Trial::new();
+    let edits = Action::EditCommands {
+        project: "x".into(),
+    };
+    trial.act("m", edits.clone());
+    assert_eq!(trial.told(), [format!("m: {edits:?}")]);
+    assert_eq!(trial.sheets(), (None, None, false));
+    trial.hear("m", with_sheets(|it| it.memory = Some(memory("1"))));
+    assert_eq!(trial.sheets(), (Some("m"), Some("1"), false));
+    assert_eq!(trial.window, "own");
+    for machine in [OWN, "n"] {
+        trial.hear(machine, with_sheets(|it| it.memory = Some(memory("1"))));
+        assert_eq!(trial.sheets().0, Some("m"), "what is open stays");
+    }
+    trial.hear("m", with_sheets(|_| {}));
+    assert_eq!(trial.sheets(), (None, Some("1"), false), "now the others");
+    trial.hear(OWN, with_sheets(|_| {}));
+    assert_eq!(trial.sheets(), (Some("n"), Some("1"), false));
+}
+
+#[test]
+fn a_sheet_can_be_closed_without_its_machine() {
+    let mut trial = Trial::new();
+    let has_memory = || with_sheets(|it| it.memory = Some(memory("1")));
+    let closes = || Action::CloseMemory { sheet: "1".into() };
+    trial.hear("m", has_memory());
+    trial.lose("m");
+    assert_eq!(trial.sheets(), (Some("m"), Some("1"), true));
+    trial.connect_again("m");
+    assert_eq!(trial.sheets(), (Some("m"), Some("1"), false));
+    trial.lose("m");
+    trial.act("m", closes());
+    assert_eq!(trial.sheets(), (None, None, false));
+    assert_eq!(trial.says, [], "it is done");
+    trial.told();
+    trial.connect_again("m");
+    let told = trial.told();
+    assert!(told.contains(&format!("m: {:?}", closes())), "{told:?}");
+    trial.hear("m", has_memory());
+    assert_eq!(trial.sheets().1, None, "it did not hear of that yet");
+    trial.hear("m", with_sheets(|it| it.memory = Some(memory("2"))));
+    assert_eq!(trial.sheets().1, Some("2"));
+    trial.told();
+    trial.lose("m");
+    trial.connect_again("m");
+    let told = trial.told();
+    assert!(!told.contains(&format!("m: {:?}", closes())), "{told:?}");
+}
+
+#[test]
+fn the_schedules_of_one_bot_can_be_of_another_machine() {
+    let mut trial = Trial::new();
+    let list = |only_bot: Option<&str>| {
+        let only_bot = only_bot.map(str::to_owned);
+        with_sheets(|it| {
+            it.place = SidebarPlace::Schedules;
+            it.schedules = Some(ScheduleList {
+                only_bot,
+                items: Vec::new(),
+                is_lost: false,
+            });
+        })
+    };
+    let only = |trial: &Trial| {
+        let lists = trial.lists.as_ref().unwrap();
+        lists.schedules.as_ref().map(|it| it.only_bot.clone())
+    };
+    let of_bot = Action::ShowSchedules {
+        project: None,
+        bot: Some("b".into()),
+    };
+    let shows = |on: &str| {
+        let place = SidebarPlace::Schedules;
+        format!("{on}: {:?}", Action::ShowPlace { place })
+    };
+    trial.act("m", of_bot.clone());
+    assert_eq!(trial.told(), [shows(OWN), format!("m: {of_bot:?}")]);
+    trial.hear(OWN, list(None));
+    assert_eq!(only(&trial), Some(None), "that of the bot is to come");
+    assert_eq!(trial.told(), [shows("n")]);
+    trial.hear("m", list(Some("B")));
+    assert_eq!(only(&trial), Some(Some("B".into())));
+
+    let place = SidebarPlace::Schedules;
+    trial.act(OWN, Action::ShowPlace { place });
+    trial.hear(OWN, list(None));
+    assert_eq!(only(&trial), Some(None));
+    assert!(trial.told().contains(&shows("m")), "it lists all again");
+    trial.lose("m");
+    trial.act("m", of_bot);
+    assert_eq!(trial.told(), [""; 0]);
+}
+
+#[test]
+fn a_new_schedule_is_of_this_mac_unless_another_was_chosen() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.told();
+    let edits = Action::EditSchedule { schedule: None };
+    trial.choose(&Command::NewSchedule);
+    trial.act("m", edits.clone());
+    let told = [format!(": {edits:?}"), format!("m: {edits:?}")];
+    assert_eq!(trial.told(), told);
 }

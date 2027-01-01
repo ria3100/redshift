@@ -229,6 +229,32 @@ redshift_shape::contract! {
         label: String,
     }
 
+    /// What is made on a machine begins with this.
+    struct SidebarHost {
+        machine: Option<String>,
+        /// There is no connection with it.
+        is_away: bool,
+        /// The project new sessions go to.
+        project: Option<String>,
+        /// Where a project keeps its own bots, in its folder.
+        bots_folder: String,
+        bot_saved: Option<BotSaved>,
+        /// For the editor of a bot.
+        bot_agents: Vec<BotAgentItem>,
+    }
+
+    /// What is open over the window for the user to read or change. All of it is of one host.
+    struct HostSheets {
+        machine: Option<String>,
+        /// There is no connection with it, so nothing can be saved.
+        is_away: bool,
+        bot: Option<BotSheet>,
+        schedule: Option<ScheduleSheet>,
+        history: Option<ScheduleHistory>,
+        memory: Option<MemorySheet>,
+        commands: Option<CommandSheet>,
+    }
+
     struct InboxList {
         group: SidebarGroup,
         list: SessionList,
@@ -256,22 +282,15 @@ redshift_shape::contract! {
         inbox: Vec<InboxList>,
         bots_expanded: bool,
         bots: Vec<ListedBot>,
-        /// Where a project keeps its own, in its folder.
-        bots_folder: String,
-        /// The project new sessions go to.
-        project: Option<String>,
-        bot_sheet: Option<BotSheet>,
-        bot_saved: Option<BotSaved>,
-        /// For the editor of a bot.
-        bot_agents: Vec<BotAgentItem>,
+        /// Where a bot or a schedule can be made, this Mac first.
+        hosts: Vec<SidebarHost>,
+        sheets: HostSheets,
         /// The schedules take the place of all else there.
         place: SidebarPlace,
         /// Something keeps a schedule from running.
         schedule_trouble: bool,
         /// While they are shown.
         schedules: Option<ListedSchedules>,
-        schedule_sheet: Option<ScheduleSheet>,
-        schedule_history: Option<ScheduleHistory>,
         /// The one where the user said something last comes first.
         projects: Vec<ProjectItem>,
         /// The machine that `selected` is on, if it is not this one.

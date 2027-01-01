@@ -15,7 +15,8 @@ extension ListedSchedule: Identifiable {
 struct ScheduleRows: View {
     let list: ListedSchedules
     let machines: [SidebarMachine]
-    let hasProjects: Bool
+    /// Those that a schedule can be added to.
+    let hosts: [SidebarHost]
     let rust: RustBridge
 
     var body: some View {
@@ -25,7 +26,7 @@ struct ScheduleRows: View {
                     SidebarHeading(L10n.sidebarSchedules).accessibilityLabel(L10n.schedulesTitle)
                     HelpButton(Help(label: L10n.schedulesHelpLabel, text: L10n.schedulesHelp)).materialInk()
                     Spacer()
-                    IconButton(L10n.schedulesAdd, symbol: "plus", action: add).disabled(!hasProjects).materialInk()
+                    AddOnHost(L10n.schedulesAdd, hosts: hosts, machines: machines, add: add(on:))
                 }
                 .padding(.trailing, Spacing.small)
                 if let bot = list.onlyBot { filter(bot) }
@@ -45,7 +46,7 @@ struct ScheduleRows: View {
         .focusSection()
     }
 
-    private func add() { rust.send(.editSchedule(schedule: nil)) }
+    private func add(on machine: String?) { rust.on(machine).send(.editSchedule(schedule: nil)) }
 
     private func filter(_ bot: String) -> some View {
         HStack(spacing: Spacing.standard) {
@@ -65,9 +66,9 @@ struct ScheduleRows: View {
 
     private var empty: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
-            SidebarNote(hasProjects ? L10n.schedulesEmptyMessage : L10n.sidebarNoProjects)
-            if hasProjects {
-                Button(action: add) { Label(L10n.schedulesAdd, systemImage: "plus").materialInk() }
+            SidebarNote(!hosts.isEmpty ? L10n.schedulesEmptyMessage : L10n.sidebarNoProjects)
+            if let host = hosts.first {
+                Button { add(on: host.machine) } label: { Label(L10n.schedulesAdd, systemImage: "plus").materialInk() }
                     .buttonStyle(.normal)
                     .padding(.leading, rowLeading)
             }

@@ -58,6 +58,7 @@ operation-quote-running-empty = 「{ $name }」は実行中です。出力はま
 operation-edit = コマンドを編集…
 operation-edit-title = { $project } のコマンド
 operation-edit-message = セッションのフォルダで、ターミナルと同じ設定を使って実行します。設定はこの Mac にだけ保存します。$REDSHIFT_PROJECT はプロジェクトのフォルダ、$REDSHIFT_PORT はセッションごとのポート番号です。続く 9 個の番号も使えます。
+operation-edit-message-elsewhere = セッションのフォルダで、ターミナルと同じ設定を使って実行します。設定は { $machine } にだけ保存します。$REDSHIFT_PROJECT はプロジェクトのフォルダ、$REDSHIFT_PORT はセッションごとのポート番号です。続く 9 個の番号も使えます。
 operation-edit-list = 実行ボタン
 operation-edit-list-help = 先頭のコマンドは、1 回押すだけで実行できます。
 operation-edit-name = 名前

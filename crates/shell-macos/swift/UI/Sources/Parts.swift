@@ -271,7 +271,41 @@ struct ChecksWorktrees: View {
     }
 }
 
+extension EnvironmentValues {
+    /// There is no connection with the host that a sheet is of.
+    @Entry var isAway = false
+    /// The name of that host; `nil` is this Mac.
+    @Entry var sheetMachine: String?
+}
+
+/// Says above a sheet which other machine it is of.
+private struct OnMachine: ViewModifier {
+    let machine: SidebarMachine?
+    let isAway: Bool
+
+    func body(content: Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let machine {
+                HStack(spacing: Spacing.standard) {
+                    Label(machine.label, systemImage: machineSymbol).lineLimit(1)
+                    if isAway { Text(L10n.sidebarSheetAway).fixedSize().foregroundStyle(ColorRole.danger) }
+                }
+                .textRole(.caption)
+                .foregroundStyle(ColorRole.secondaryText)
+                .padding([.horizontal, .top], Spacing.section)
+                .padding(.bottom, -Spacing.standard)
+            }
+            content
+        }
+        .environment(\.isAway, machine != nil && isAway)
+        .environment(\.sheetMachine, machine?.label)
+    }
+}
+
 extension View {
+    /// For a sheet of that machine; `nil` is this Mac.
+    func isOn(_ machine: SidebarMachine?, isAway: Bool) -> some View { modifier(OnMachine(machine: machine, isAway: isAway)) }
+
     /// Asks whether what the user entered is to go. Return and Esc keep it.
     func asksToDiscard(isPresented: Binding<Bool>, discard: @escaping () -> Void) -> some View {
         alert(L10n.dialogDiscardTitle, isPresented: isPresented) {

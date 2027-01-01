@@ -1548,6 +1548,17 @@
         "working": {}
       }
     },
+    "HostSheets": {
+      "fields": {
+        "bot": "BotSheet?",
+        "commands": "CommandSheet?",
+        "history": "ScheduleHistory?",
+        "isAway": "bool",
+        "machine": "text?",
+        "memory": "MemorySheet?",
+        "schedule": "ScheduleSheet?"
+      }
+    },
     "HunkItem": {
       "fields": {
         "context": "text",
@@ -3063,6 +3074,8 @@
         "botSheet": "BotSheet?",
         "bots": "[BotEntry]",
         "botsFolder": "text",
+        "commands": "CommandSheet?",
+        "memory": "MemorySheet?",
         "place": "SidebarPlace",
         "project": "text?",
         "projects": "[ProjectEntry]",
@@ -3085,6 +3098,16 @@
         "working": {}
       }
     },
+    "SidebarHost": {
+      "fields": {
+        "botAgents": "[BotAgentItem]",
+        "botSaved": "BotSaved?",
+        "botsFolder": "text",
+        "isAway": "bool",
+        "machine": "text?",
+        "project": "text?"
+      }
+    },
     "SidebarMachine": {
       "fields": {
         "id": "text",
@@ -3100,24 +3123,19 @@
     },
     "SidebarSnapshot": {
       "fields": {
-        "botAgents": "[BotAgentItem]",
-        "botSaved": "BotSaved?",
-        "botSheet": "BotSheet?",
         "bots": "[ListedBot]",
         "botsExpanded": "bool",
-        "botsFolder": "text",
+        "hosts": "[SidebarHost]",
         "inbox": "[InboxList]",
         "machines": "[SidebarMachine]",
         "othersWait": "bool",
         "place": "SidebarPlace",
-        "project": "text?",
         "projects": "[ProjectItem]",
-        "scheduleHistory": "ScheduleHistory?",
-        "scheduleSheet": "ScheduleSheet?",
         "scheduleTrouble": "bool",
         "schedules": "ListedSchedules?",
         "selected": "text?",
         "selectedMachine": "text?",
+        "sheets": "HostSheets",
         "tab": "SidebarTab"
       }
     },

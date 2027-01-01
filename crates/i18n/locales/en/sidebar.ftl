@@ -64,3 +64,4 @@ sidebar-now = now
 sidebar-minutes = { $count }m
 sidebar-hours = { $count }h
 sidebar-days = { $count }d
+sidebar-sheet-away = Not connected, so nothing can be saved

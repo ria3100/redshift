@@ -64,3 +64,4 @@ sidebar-now = now
 sidebar-minutes = { $count }m
 sidebar-hours = { $count }h
 sidebar-days = { $count }d
+sidebar-sheet-away = つながっていないため保存できません

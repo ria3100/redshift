@@ -490,6 +490,7 @@ impl App {
                     return;
                 };
                 self.awaits_begin(&on, &action);
+                self.looks_at_schedules(&on, &action, now, does);
                 match action {
                     Action::SelectSession { session } if self.changes_front(&on) => {
                         self.go(&on, session, now, does);
@@ -506,6 +507,30 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// The host of this Mac says whether the schedules are in the sidebar, also for those of a bot of
+    /// another machine.
+    fn looks_at_schedules(
+        &mut self,
+        on: &HostId,
+        action: &Action,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) {
+        match action {
+            Action::ShowSchedules { .. } if *on != HostId::Own => {
+                if self.screen_of(on).is_some_and(Screen::is_welcome) {
+                    self.sidebar.shows_one_bot(Some(on));
+                    let place = SidebarPlace::Schedules;
+                    self.own.act(Action::ShowPlace { place }, now, does);
+                }
+            }
+            Action::ShowSchedules { .. } | Action::ShowPlace { .. } => {
+                self.sidebar.shows_one_bot(None);
+            }
+            _ => {}
         }
     }
 
@@ -527,6 +552,10 @@ impl App {
                     place: SidebarPlace::Sessions,
                 },
             ));
+        }
+        if self.sidebar.closes_away(&on, &action) {
+            self.show_sidebar(does);
+            return None;
         }
         let (on, action) = match action {
             Action::NextWaiting => select(self.sidebar.next_waiting()?),
@@ -893,6 +922,7 @@ impl App {
                 Some(screen) => (host.clone(), screen),
                 None => return Item::default(),
             },
+            Command::NewSchedule => (HostId::Own, &self.own),
             _ => (self.front(), self.in_window()),
         };
         let seen = Seen {
@@ -955,6 +985,7 @@ impl App {
         self.answering = answering;
         let front = match command {
             Command::RemoveProject(host, _) => host.clone(),
+            Command::NewSchedule => HostId::Own,
             _ => self.front(),
         };
         let all = actions.into_iter().map(|action| (front.clone(), action));

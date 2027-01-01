@@ -58,6 +58,7 @@ operation-quote-running-empty = “{ $name }” is still running. It has no outp
 operation-edit = Edit Commands…
 operation-edit-title = Commands of { $project }
 operation-edit-message = They run in the session’s folder with the same settings as your terminal, and are kept on this Mac only. $REDSHIFT_PROJECT is the project’s folder. $REDSHIFT_PORT is a port of the session’s own; it and the nine after it are for the session.
+operation-edit-message-elsewhere = They run in the session’s folder with the same settings as your terminal, and are kept on { $machine } only. $REDSHIFT_PROJECT is the project’s folder. $REDSHIFT_PORT is a port of the session’s own; it and the nine after it are for the session.
 operation-edit-list = Run Button
 operation-edit-list-help = The first one runs with one press.
 operation-edit-name = Name
