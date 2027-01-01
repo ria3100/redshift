@@ -724,6 +724,8 @@ pub(crate) struct View {
     is_asking: bool,
     /// What GitHub is asked now may be from before something was written there.
     is_outdated: bool,
+    /// So may be what was read, as nothing was heard since.
+    pub(crate) is_old: bool,
     failures: u32,
     /// Looks in a row at which GitHub was still finding out.
     checking: u32,
@@ -750,6 +752,7 @@ impl View {
             next: Some(now),
             is_asking: false,
             is_outdated: false,
+            is_old: false,
             failures: 0,
             checking: 0,
             seen: None,
@@ -792,6 +795,7 @@ impl View {
     /// Something was written to GitHub.
     fn look_anew(&mut self, now: Instant) {
         self.is_outdated = self.is_asking;
+        self.is_old = true;
         self.next = (!self.is_asking).then_some(now);
     }
 
@@ -818,6 +822,7 @@ impl View {
                     self.content = Some(Rc::new(content));
                 }
                 self.trouble = None;
+                self.is_old = false;
                 self.failures = 0;
                 if let Standing::Ended(_) = standing {
                     return;

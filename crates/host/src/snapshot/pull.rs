@@ -24,12 +24,18 @@ use crate::pull::{Comment, Content, News, Opinion, Summary, Thread, Words, secon
 
 /// All that the panel depends on. It is cheap to compare, as what is the same is the same `Rc`.
 #[derive(Clone, Default, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each can be so without the others"
+)]
 pub(crate) struct PullShown {
     pub(crate) session: Option<String>,
     pub(crate) pull: Option<PullRef>,
     pub(crate) loading: bool,
     pub(crate) rests: bool,
     pub(crate) content: Option<Rc<Content>>,
+    /// Something was written to GitHub since the content was read.
+    pub(crate) is_old: bool,
     pub(crate) trouble: Option<Trouble>,
     /// What can be done about the branch.
     pub(crate) solves: Vec<StepItem>,
@@ -53,7 +59,11 @@ impl PullShown {
 
     fn page(&self, content: &Content) -> PullPage {
         let summary = &content.summary;
-        let (standing, meaning, hurdles) = standing(summary.merging.standing());
+        let (standing, meaning, hurdles) = standing(if self.is_old {
+            Standing::Checking
+        } else {
+            summary.merging.standing()
+        });
         let mut talks: Vec<(&str, PullTalk)> = (content.threads.items.iter().map(thread))
             .chain(content.comments.items.iter().map(remark))
             .collect();
@@ -75,8 +85,8 @@ impl PullShown {
                 MergeStanding::Behind => self.solve(Step::UpdateBranch),
                 _ => None,
             },
-            merging: merging(summary),
-            can_end_draft: summary.merging.can_end_draft(),
+            merging: merging(summary).filter(|_| !self.is_old),
+            can_end_draft: !self.is_old && summary.merging.can_end_draft(),
             work: self.write.as_ref().map(work),
             notes: match standing {
                 MergeStanding::Merged | MergeStanding::Closed => Vec::new(),

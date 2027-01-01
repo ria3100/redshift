@@ -161,6 +161,7 @@ impl State {
                 loading: has_nothing && !rests && (pull.is_some() || live.publish.is_awaited()),
                 rests,
                 content,
+                is_old: view.is_some_and(|view| view.is_old),
                 trouble: trouble.cloned(),
                 solves: steps,
                 news: view.and_then(View::news),

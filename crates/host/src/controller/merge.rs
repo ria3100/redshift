@@ -53,7 +53,8 @@ impl State {
     }
 
     fn known_of(&self, session: &str, pull: &PullRef) -> Option<&Content> {
-        self.pull_views.get(session, pull)?.content.as_deref()
+        let view = self.pull_views.get(session, pull)?;
+        view.content.as_deref().filter(|_| !view.is_old)
     }
 
     pub(super) fn can_merge(&self, session: &str, number: u32, method: Method) -> bool {
@@ -299,7 +300,7 @@ fn message(deal: &Deal, is_working: bool) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use redshift_protocol::contract::{Action, PullPage, PullWork};
+    use redshift_protocol::contract::{Action, MergeStanding, PullPage, PullWork};
     use redshift_protocol::message::{Refusal, ToScreen};
     use serde_json::{Value, json};
 
@@ -478,7 +479,15 @@ mod tests {
         assert_eq!(app.refusal(MergeMethod::Squash), Some(Refusal::Busy));
         app.state.merge_ended(AT, &deal, Ending::Done);
         assert!(!app.state.work().goes_on());
-        assert_eq!(app.page().work, None);
+        let page = app.page();
+        assert_eq!((page.work, page.merging), (None, None));
+        assert_eq!(page.standing, MergeStanding::Checking, "until GitHub tells");
+        assert_eq!(app.refusal(MergeMethod::Squash), Some(Refusal::Busy));
+        let mut merged = plain();
+        merged["state"] = json!("MERGED");
+        let pull = app.pull();
+        app.state.pull_looked("a", &pull, looked(&merged));
+        assert_eq!(app.page().standing, MergeStanding::Merged);
     }
 
     #[test]

@@ -689,6 +689,10 @@ fn a_look_from_before_a_write_does_not_count() {
     view.look_anew(now);
     assert_eq!(view.begin(now), None);
     view.heard(&pull, looked(&plain()), now);
-    assert!(view.content.is_none());
+    assert!(view.content.is_none() && view.is_old);
     assert!(view.begin(now).is_some());
+    view.heard(&pull, failed(NO_NETWORK), now);
+    assert!(view.is_old, "it is not known yet");
+    view.heard(&pull, looked(&plain()), now);
+    assert!(!view.is_old);
 }
