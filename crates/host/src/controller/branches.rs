@@ -181,6 +181,7 @@ mod tests {
     use std::path::PathBuf;
 
     use redshift_git::RemoteBranch;
+    use redshift_protocol::contract::WorktreeNote;
 
     use super::super::testing::with_sessions;
     use super::super::{From, Message};
@@ -241,6 +242,29 @@ mod tests {
         BranchStart::Local {
             branch: branch.into(),
         }
+    }
+
+    #[test]
+    fn what_a_session_is_shown_with_hides_nothing() {
+        let (mut state, project, data) = state();
+        let hidden = |text: &str| format!("{text}\u{202E}");
+        state.branches.insert(project.clone(), hidden("work"));
+        state.latest_mains.insert(project, hidden("origin/main"));
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.model = Some(hidden("large"));
+        state.lives.get_mut("a").unwrap().note = Some(hidden("It begins at work"));
+        let screen = state.screens.get(AT).unwrap();
+        let header = state.chat(screen).session.unwrap();
+        assert_eq!(header.branch.unwrap(), "work⟨U+202E⟩");
+        assert_eq!(header.latest_main.unwrap(), "origin/main⟨U+202E⟩");
+        assert_eq!(header.model_name, "large⟨U+202E⟩");
+        let text = "It begins at work⟨U+202E⟩".into();
+        assert_eq!(header.worktree_note, Some(WorktreeNote::Told { text }));
+        let sidebar = state.sidebar(screen);
+        let mut items = sidebar.projects[0].sessions.iter();
+        let item = items.find(|item| item.id == "a").unwrap();
+        assert_eq!(item.branch.as_deref(), Some("work⟨U+202E⟩"));
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

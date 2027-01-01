@@ -3213,7 +3213,7 @@ impl State {
             if session.can_choose_place {
                 let project = self.workspace.project(&session.project_id);
                 let main = project.and_then(|project| self.latest_mains.get(&project.path));
-                session.latest_main = main.cloned();
+                session.latest_main = main.map(|main| snapshot::shown(main));
                 session.starts_at = self.start_name(&session.id);
                 chat.branches = self.branch_list(screen, &session.id);
             }

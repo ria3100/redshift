@@ -541,7 +541,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use redshift_core::watch::Heard;
+    use redshift_core::watch::{FailedCheck, Heard};
 
     use super::super::testing::with_sessions;
     use super::*;
@@ -555,6 +555,10 @@ mod tests {
             conflicts: Some(true),
             ..Seen::default()
         };
+        look_at(state, seen);
+    }
+
+    fn look_at(state: &mut State, seen: Seen) {
         let looked = Looked {
             result: Ok(Look {
                 seen,
@@ -580,6 +584,49 @@ mod tests {
         let screen = state.screens.get(ScreenId::WINDOW).unwrap();
         let selected = state.menus(screen).selected.unwrap();
         (selected.can_resume_watch, selected.can_retry_watch)
+    }
+
+    #[test]
+    fn what_a_watch_shows_from_github_hides_nothing() {
+        let (mut state, data) = with_sessions();
+        let watch = Watch::new(12, ("github.com", "o/r"), "work", "work");
+        state.workspace.session_mut("a").unwrap().begin_watch(watch);
+        let seen = |run: &str| Seen {
+            head: "c1".into(),
+            failed: vec![FailedCheck {
+                name: "test\u{202E}".into(),
+                url: String::new(),
+                run: run.into(),
+            }],
+            remarks: vec![Remark {
+                id: "r".into(),
+                written: String::new(),
+                author: "alice\u{202E}".into(),
+                place: None,
+                url: String::new(),
+                text: "Rename it".into(),
+                trusted: false,
+            }],
+            ..Seen::default()
+        };
+        // The agent has two tries.
+        for run in ["1", "2"] {
+            look_at(&mut state, seen(run));
+            let turn = state.lives["a"].watch_turn.clone().unwrap();
+            state.end_turn("a", None, Some(Outcome::Done));
+            let left = Left {
+                local: local(),
+                target: None,
+            };
+            let stirs = state.stirs("a");
+            state.judge("a", &turn, true, stirs, Some(left));
+        }
+        look_at(&mut state, seen("3"));
+        let chat = state.chat(state.screens.get(ScreenId::WINDOW).unwrap());
+        let watch = chat.session.unwrap().watch.unwrap();
+        assert_eq!(watch.given_up, ["test⟨U+202E⟩"]);
+        assert_eq!(watch.others[0].author, "alice⟨U+202E⟩");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

@@ -51,17 +51,17 @@ use crate::publish::{self, Publish};
 use crate::rewind::saved_name;
 use redshift_protocol::contract::{
     AcceptedWork, AgentMode, AppReason, ApprovalItem, Asker, AttachmentItem, BotEntry, BotItem,
-    BotMention, BotSymbol, ChangeCounts, ChangesSnapshot, ChatRow, ChatSnapshot, ChecksState,
-    ChoiceItem, CommentItem, Completing, CompletionItem, CompletionKind, CompletionList,
-    DefaultModel, DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure, FileChange,
-    FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption, LineChange,
-    LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem, ProgramState,
-    ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueueState, QueuedItem, RedoFile,
-    RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState, SessionHeader, SessionItem,
-    SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot, SetupKind, SetupStep,
-    ShellStage, SidebarPlace, SidebarSnapshot, StateMeaning, StepItem, TokenCounts, TroubleKind,
-    Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult, WorkStatus, WorkerModel,
-    WorktreeNote,
+    BotMention, BotSymbol, ChangeCounts, ChangesSnapshot, ChangesState, ChatRow, ChatSnapshot,
+    ChecksState, ChoiceItem, CommentItem, Completing, CompletionItem, CompletionKind,
+    CompletionList, DefaultModel, DelegationChoice, EffortItem, ErrandItem, ErrandState, Failure,
+    FileChange, FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption,
+    LineChange, LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem,
+    ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueueState,
+    QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState,
+    SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
+    SetupKind, SetupStep, ShellStage, SidebarPlace, SidebarSnapshot, StateMeaning, StepItem,
+    TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult,
+    WorkStatus, WorkerModel, WorktreeNote,
 };
 use redshift_protocol::message::{AgentOption, Setup};
 
@@ -585,8 +585,8 @@ fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
             Commits::Stay { known: false, .. } => Some(tr!("rewind-commits-unknown")),
         }),
         problem: match plan {
-            Some(Err(problem)) => Some(problem.clone()),
-            _ => redo.problem.clone(),
+            Some(Err(problem)) => Some(shown(problem)),
+            _ => redo.problem.as_deref().map(shown),
         },
     }
 }
@@ -602,8 +602,10 @@ fn change(change: Change) -> FileChange {
 
 fn branch_of(workspace: &Workspace, session: &Session, branches: &Branches) -> Option<String> {
     match &session.place {
-        Place::Cleared(cleared) => Some(cleared.branch.clone()),
-        _ => branches.get(workspace.folder_of(session)?).cloned(),
+        Place::Cleared(cleared) => Some(shown(&cleared.branch)),
+        _ => branches
+            .get(workspace.folder_of(session)?)
+            .map(|branch| shown(branch)),
     }
 }
 
@@ -617,12 +619,15 @@ pub(crate) fn changes(
     ChangesSnapshot {
         session: changes.session.clone(),
         scope: changes.scope.clone(),
-        base: loaded.base.clone(),
+        base: loaded.base.as_deref().map(shown),
         last_turn: session
             .and_then(|session| lives.get(session))
             .and_then(|live| live.exchange.timeline.last_changes())
             .map(count),
-        state: loaded.state.clone(),
+        state: match &loaded.state {
+            ChangesState::Failed { text } => ChangesState::Failed { text: shown(text) },
+            state => state.clone(),
+        },
         files: loaded.files.iter().map(file_item).collect(),
         comments: session
             .and_then(|session| workspace.session(session))
@@ -645,7 +650,7 @@ fn file_item(file: &FileDiff) -> FileItem {
             .hunks
             .iter()
             .map(|hunk| HunkItem {
-                context: hunk.context.clone(),
+                context: shown(&hunk.context),
                 lines: hunk
                     .lines
                     .iter()
@@ -851,8 +856,8 @@ fn model_name(session: &Session, agents: &Agents, live: Option<&Live>) -> String
     let offers = agents.offers_of(&session.agent);
     let using = live.and_then(|live| live.using.as_deref());
     match (&session.model, using) {
-        (Some(id), _) => offers.name_of(id).to_owned(),
-        (None, Some(id)) => tr!("model-default-named", model = offers.name_of(id)),
+        (Some(id), _) => shown(offers.name_of(id)),
+        (None, Some(id)) => tr!("model-default-named", model = shown(offers.name_of(id))),
         (None, None) => tr!("model-default"),
     }
 }
@@ -875,8 +880,8 @@ fn worktree_note(session: &Session, live: Option<&Live>) -> Option<WorktreeNote>
             at: seconds(cleared.at),
         });
     }
-    if let Some(note) = live.and_then(|live| live.note.clone()) {
-        return Some(WorktreeNote::Told { text: note });
+    if let Some(note) = live.and_then(|live| live.note.as_deref()) {
+        return Some(WorktreeNote::Told { text: shown(note) });
     }
     let text = match session.hindered.as_ref()?.why {
         Hindrance::CleanupFailed => tr!("clearing-cleanup-failed"),
@@ -911,7 +916,7 @@ fn watch_item(session: &Session, live: Option<&Live>, view: Option<&View>) -> Op
     let given_up: Vec<String> = watch
         .given_up()
         .map(|subject| match subject {
-            Subject::Check(name) => name.clone(),
+            Subject::Check(name) => shown(name),
             Subject::Conflict => tr!("publish-has-conflicts"),
             Subject::Comment(_) => tr!("watch-comment"),
         })
@@ -942,7 +947,7 @@ fn remark_item(remark: &Remark) -> RemarkItem {
     let line = visible(first_line(&remark.text));
     RemarkItem {
         id: remark.id.clone(),
-        author: remark.author.clone(),
+        author: shown(&remark.author),
         place: remark.place.clone(),
         text: line.chars().take(REMARK_LENGTH).collect(),
     }
@@ -988,7 +993,7 @@ fn watch_state(
         Some(Wait::Busy) => tr!("watch-wait-busy"),
         Some(Wait::Queue) => tr!("watch-wait-queue"),
         Some(Wait::Draft) => tr!("watch-wait-draft"),
-        Some(Wait::OtherBranch) => tr!("watch-wait-branch", branch = watch.branch.clone()),
+        Some(Wait::OtherBranch) => tr!("watch-wait-branch", branch = shown(&watch.branch)),
         Some(Wait::Unpushed) => tr!("watch-wait-unpushed"),
         Some(Wait::Checks) => tr!("publish-checks-pending"),
         None | Some(Wait::Paused) if is_stuck => tr!("watch-state-stuck"),
@@ -1271,7 +1276,7 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
             } else {
                 Failure::Error
             },
-            text: text.clone(),
+            text: shown(text),
             resets_at: resets_at.map(seconds),
             remedy: agent.filter(|_| *needs_setup).map(|agent| Remedy::SetUp {
                 agent: agent.clone().into(),
@@ -1280,7 +1285,7 @@ fn notice_row(id: u32, notice: &Notice, agent: Option<&AgentId>) -> ChatRow {
         Notice::Unprepared { text } => ChatRow::Failed {
             id,
             failure: Failure::Unprepared,
-            text: text.clone(),
+            text: shown(text),
             resets_at: None,
             remedy: None,
         },
@@ -1602,8 +1607,8 @@ fn ranked_files(
                 agent.mention(file),
                 if is_folder { "" } else { " " }
             ),
-            title: name.to_owned(),
-            detail: parent.to_owned(),
+            title: shown(name),
+            detail: shown(parent),
             kind: if is_folder {
                 CompletionKind::Folder
             } else {
@@ -2016,6 +2021,65 @@ mod tests {
         let mut pull = publish::tests::pull("[]");
         pull.title = "Add \u{202E}zip".to_owned();
         assert_eq!(pull_item(&pull).title, "Add ⟨U+202E⟩zip");
+    }
+
+    #[test]
+    fn why_a_turn_failed_hides_nothing() {
+        let text = || "no \u{202E}access".to_owned();
+        for notice in [
+            Notice::failed(text()),
+            Notice::Unprepared { text: text() },
+            Notice::Failed {
+                text: text(),
+                needs_setup: false,
+                at_limit: true,
+                resets_at: None,
+            },
+        ] {
+            match notice_row(0, &notice, None) {
+                ChatRow::Failed { text, .. } => assert_eq!(text, "no ⟨U+202E⟩access"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn what_git_says_of_changes_hides_nothing() {
+        let hidden = |text: &str| format!("{text}\u{202E}");
+        let mut of = Changes::default();
+        of.loaded.base = Some(hidden("main"));
+        of.loaded.state = ChangesState::Failed { text: hidden("no") };
+        of.loaded.files = vec![FileDiff {
+            path: "a.rs".into(),
+            old_path: None,
+            change: Change::Modified,
+            added: 0,
+            removed: 0,
+            binary: false,
+            cut: false,
+            hunks: vec![redshift_git::Hunk {
+                context: hidden("fn a()"),
+                lines: Vec::new(),
+            }],
+        }];
+        let shown = changes(&Workspace::default(), &HashMap::new(), &of);
+        assert_eq!(shown.base.unwrap(), "main⟨U+202E⟩");
+        let text = "no⟨U+202E⟩".into();
+        assert_eq!(shown.state, ChangesState::Failed { text });
+        assert_eq!(shown.files[0].hunks[0].context, "fn a()⟨U+202E⟩");
+    }
+
+    #[test]
+    fn a_file_is_offered_by_a_name_that_hides_nothing_and_inserted_as_it_is() {
+        let agent = redshift_agent::agent(&AgentId::ClaudeCode).unwrap();
+        let files = ["a\u{202E}/b\u{202E}.rs".to_owned()];
+        let of = Completing::File { text: "b".into() };
+        let item = completion(agent, of, &files, &[], &[])
+            .unwrap()
+            .items
+            .remove(0);
+        assert_eq!((&*item.title, &*item.detail), ("b⟨U+202E⟩.rs", "a⟨U+202E⟩"));
+        assert!(item.insert.contains(&files[0]), "{}", item.insert);
     }
 
     #[test]

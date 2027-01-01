@@ -676,6 +676,21 @@ mod tests {
     }
 
     #[test]
+    fn why_files_cannot_be_taken_back_hides_nothing() {
+        let (mut state, data) = with_sessions();
+        prepare(&mut state, Purpose::Undo);
+        let problem = |state: &State| {
+            let chat = state.chat(state.screens.get(ScreenId::WINDOW).unwrap());
+            chat.redo.unwrap().problem.unwrap()
+        };
+        redo_of(&mut state).problem = Some("put\u{202E}".into());
+        assert_eq!(problem(&state), "put⟨U+202E⟩");
+        redo_of(&mut state).plan = Some(Err("looked\u{202E}".into()));
+        assert_eq!(problem(&state), "looked⟨U+202E⟩");
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn a_message_is_taken_unless_nothing_could_become_of_it() {
         let (mut state, data) = with_sessions();
         assert_eq!(shown(&state), (true, None));

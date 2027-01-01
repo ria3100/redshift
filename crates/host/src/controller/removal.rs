@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use redshift_core::id::new_id;
 use redshift_core::operation::Outcome;
 use redshift_core::output::Output;
+use redshift_core::text::visible;
 use redshift_core::workspace::{Activity, Session, Worktree};
 use redshift_git::Left;
 use redshift_os::{after, on_main};
@@ -371,7 +372,7 @@ pub(super) fn losses(intro: String, left: Option<&Left>) -> String {
         if let Some(branch) = &left.branch {
             parts.push(tr!(
                 "dialog-delete-worktree-commits",
-                branch = branch.clone()
+                branch = visible(branch).into_owned()
             ));
         }
         if left.loose > 0 {
@@ -862,6 +863,16 @@ mod tests {
     use redshift_protocol::message::Answer;
 
     const AT: ScreenId = ScreenId::WINDOW;
+
+    #[test]
+    fn the_branch_that_is_lost_hides_nothing() {
+        let left = Left {
+            branch: Some("work\u{202E}".into()),
+            ..Left::default()
+        };
+        let text = losses(String::new(), Some(&left));
+        assert!(text.contains("work⟨U+202E⟩"), "{text}");
+    }
 
     /// A state in which the session "a" is being deleted and `command` cleans up; with its removal
     /// and that run.

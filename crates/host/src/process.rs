@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use redshift_agent::Program;
 use redshift_core::log;
 use redshift_core::operation::LONGEST_STOP;
+use redshift_core::text::plain_output;
 use redshift_os::group::{Member, Pack, Signal, tell_child, wait_for_end};
 use redshift_os::local::UnixStream;
 use redshift_os::on_main;
@@ -556,10 +557,12 @@ fn wait(process: &Arc<Mutex<Shared>>, pid: u32) -> Option<ExitStatus> {
     child?.wait().ok()
 }
 
-/// The part of an error output that is shown.
+/// The part of an error output that is shown, as a terminal would leave it.
 pub(crate) fn tail_of(bytes: &[u8]) -> String {
     let tail = &bytes[bytes.len().saturating_sub(ERROR_TAIL)..];
-    String::from_utf8_lossy(tail).trim().to_owned()
+    plain_output(&String::from_utf8_lossy(tail))
+        .trim()
+        .to_owned()
 }
 
 /// An agent's program with the environment it gets. `None` if it is not installed.
@@ -691,6 +694,12 @@ mod tests {
     use crate::leftovers::GRACE;
     use crate::lookout::tests::Gate;
     use crate::sudden::testing::is_watched;
+
+    #[test]
+    fn the_end_of_an_output_is_as_a_terminal_leaves_it() {
+        let output = b"\x1B[31mno access\x1B[0m\r\n10%\r100%\n";
+        assert_eq!(tail_of(output), "no access\n100%");
+    }
 
     #[test]
     fn a_process_that_does_not_listen_is_ended_with_what_it_started() {

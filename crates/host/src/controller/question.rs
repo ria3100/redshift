@@ -236,8 +236,8 @@ impl State {
     fn question_about(&self, about: &About) -> Option<Question> {
         Some(match about {
             About::Notice { title, message, .. } => Question::Notice {
-                title: title.clone(),
-                message: message.clone(),
+                title: visible(title).into_owned(),
+                message: visible(message).into_owned(),
             },
             About::AddProject => question_of_new_project(),
             About::NoFolder { .. } | About::MovedProject { .. } | About::UseFolder { .. } => {
@@ -1210,6 +1210,15 @@ mod tests {
         answered(AT, &notice.0, Answer::Cancelled);
         answered(AT, &asked().0, Answer::Confirmed);
         assert!(is_removing("c") && !is_removing("a"));
+    }
+
+    #[test]
+    fn what_the_user_is_told_hides_nothing() {
+        let _app = App::new();
+        let words = || ("t\u{202E}".into(), "remote: m\u{202E}".into());
+        on(|state| state.tell_user(Some(AT), words));
+        let (title, message) = ("t⟨U+202E⟩".into(), "remote: m⟨U+202E⟩".into());
+        assert_eq!(asked().1, Question::Notice { title, message });
     }
 
     #[test]

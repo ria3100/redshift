@@ -2408,7 +2408,7 @@ fn a_stop_holds_for_the_subagents_of_the_turn() {
 #[test]
 fn a_turn_that_the_reviewer_ends_has_failed() {
     let too_many = || {
-        let text = "Rejected too many requests\u{202E}";
+        let text = "Rejected too many requests";
         over(
             "u1",
             "interrupted",
@@ -2416,7 +2416,7 @@ fn a_turn_that_the_reviewer_ends_has_failed() {
         )
     };
     let mut talk = working(Mode::Auto);
-    let why = TurnEnd::Failed("Rejected too many requests⟨U+202E⟩".into());
+    let why = TurnEnd::Failed("Rejected too many requests".into());
     assert_eq!(hear(&mut talk, &too_many()).events, ended(why, Some("u1")));
 
     let mut talk = working(Mode::Auto);

@@ -17,7 +17,6 @@ use std::time::Duration;
 use redshift_core::delegation::{Delegation, UNAVAILABLE};
 use redshift_core::detail::{Detail, Excerpt};
 use redshift_core::rewind::Cut;
-use redshift_core::text::visible;
 use redshift_core::timeline::{NoWorkers, ToolKind};
 use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
@@ -716,7 +715,7 @@ impl Talk {
                 let text = if texts.is_empty() {
                     status.unwrap_or("no status").to_owned()
                 } else {
-                    visible(&texts.join("\n")).into_owned()
+                    texts.join("\n")
                 };
                 if error["codexErrorInfo"] == "usageLimitExceeded" {
                     self.limited = Some(text);

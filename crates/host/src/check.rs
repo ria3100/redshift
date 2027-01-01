@@ -293,6 +293,7 @@ fn running() -> std::sync::MutexGuard<'static, Vec<i32>> {
 #[cfg(test)]
 mod tests {
     use redshift_agent::{Answer, Image, Reply};
+    use redshift_core::id::new_id;
     use redshift_core::workspace::Mode;
 
     use super::*;
@@ -365,6 +366,22 @@ mod tests {
         (said.collect(), began.elapsed())
     }
 
+    /// Hears a script that says `hello` between `before` and `after`, and is ended soon. It gets more
+    /// time only if it was ended before it said that, which a busy Mac can cause.
+    fn hear_first_word(before: &str, after: &str) -> (Vec<String>, Duration) {
+        let mark = std::env::temp_dir().join(format!("redshift-check-{}", new_id()));
+        let script = format!("{before}\necho hello; : > '{}'\n{after}", mark.display());
+        let mut limit = Duration::from_millis(200);
+        while limit < LIMIT / 2 {
+            let heard = hear(&script, limit);
+            if std::fs::remove_file(&mark).is_ok() {
+                return heard;
+            }
+            limit *= 2;
+        }
+        panic!("it never said anything");
+    }
+
     #[test]
     fn a_late_answer_is_heard_and_then_the_input_ends() {
         // `cat` ends with the input, and says what else came through it.
@@ -385,11 +402,10 @@ mod tests {
 
     #[test]
     fn one_that_does_not_answer_is_ended() {
-        let (said, took) = hear("echo hello; exec sleep 60", Duration::from_millis(200));
+        let (said, took) = hear_first_word("", "exec sleep 60");
         assert_eq!(said, ["hello"], "what it did say is kept");
         assert!(took < LIMIT);
-        let stubborn = "trap '' TERM; echo hello; while :; do sleep 1; done";
-        let (said, took) = hear(stubborn, Duration::from_millis(200));
+        let (said, took) = hear_first_word("trap '' TERM", "while :; do sleep 1; done");
         assert_eq!(said, ["hello"]);
         assert!(took < LIMIT, "also if it does not listen");
     }
