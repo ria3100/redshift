@@ -29,6 +29,12 @@ mod login;
 use login::Login;
 
 const SSH: &str = "/usr/bin/ssh";
+/// Has a debug build run another program for it, for trials.
+const OTHER_SSH: Option<&str> = if cfg!(debug_assertions) {
+    Some("REDSHIFT_DEBUG_SSH")
+} else {
+    None
+};
 /// What `ssh` ends with for a failure of its own.
 const OWN_FAILURE: i32 = 255;
 /// For all until the other machine has said its line: the connection, its login shell and the host.
@@ -192,7 +198,9 @@ pub struct Ssh {
 impl Default for Ssh {
     fn default() -> Self {
         Self {
-            program: SSH.into(),
+            program: OTHER_SSH
+                .and_then(std::env::var_os)
+                .map_or_else(|| SSH.into(), Into::into),
             keys: KnownHosts::own(),
             patience: PATIENCE,
             login: Login::of_user,
@@ -535,6 +543,16 @@ impl Running {
     }
 
     /// Waits for its end, and returns what it complained of.
+    /// Gives it time to end by itself, as it does once it has passed on all that it was given.
+    pub fn wait(&mut self, patience: Duration) {
+        let start = Instant::now();
+        while matches!(has_ended(&mut self.child, &self.stop), Ok(None))
+            && start.elapsed() < patience
+        {
+            sleep(POLL);
+        }
+    }
+
     fn end(&mut self, until: Instant) -> Result<(ExitStatus, String)> {
         let status = loop {
             if let Some(status) = has_ended(&mut self.child, &self.stop)? {

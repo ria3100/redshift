@@ -22,6 +22,7 @@ use crate::draft::Drafts;
 use crate::errand::{Given, Record, Talk};
 use crate::id::is_valid_id;
 use crate::launched::{Keeper, Launched, LaunchedGroup, Login};
+use crate::machine::Machine;
 use crate::rewind::{Rewind, Stage};
 use crate::saving::{Change, Failing, Heard, Line, Pending, Told, remove_folder};
 use crate::schedule::Schedules;
@@ -48,6 +49,7 @@ const OFFERS_FILE: &str = "offers.json";
 const SCHEDULES_FILE: &str = "schedules.json";
 const REST_FILE: &str = "host.rest";
 const KEEPER_FILE: &str = "host.keeper";
+const MACHINES_FILE: &str = "machines.json";
 pub(crate) const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
@@ -303,6 +305,15 @@ impl Store {
 
     pub fn remove_keeper(&self) -> io::Result<()> {
         self.remove(self.root.join(KEEPER_FILE))
+    }
+
+    pub fn load_machines(&self) -> io::Result<Vec<Machine>> {
+        let machines = self.read(&self.root.join(MACHINES_FILE))?;
+        Ok(machines.unwrap_or_default())
+    }
+
+    pub fn save_machines(&self, machines: &[Machine]) -> io::Result<()> {
+        self.write(self.root.join(MACHINES_FILE), &machines)
     }
 
     pub fn load_settings(&self) -> io::Result<Option<Settings>> {
@@ -652,6 +663,20 @@ mod tests {
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
+    }
+
+    #[test]
+    fn other_machines_are_kept_where_only_the_user_can_read_them() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let store = store();
+        assert_eq!(store.load_machines().unwrap(), []);
+        let mut machines = vec![Machine::new("me@mac.example"), Machine::new("mini")];
+        assert_eq!(machines[0].name, "mac.example");
+        machines[0].key_name = Some("[mac.example]:2222".into());
+        store.save_machines(&machines).unwrap();
+        assert_eq!(store.load_machines().unwrap(), machines);
+        let about = std::fs::metadata(store.root.join(MACHINES_FILE)).unwrap();
+        assert_eq!(about.permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

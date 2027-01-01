@@ -74,8 +74,14 @@ fn arrive(post: Post) {
             },
             Post::Looks(look) => Event::Looks(look),
             Post::Noted { system, lines } => Event::Noted { system, lines },
+            Post::Machine(event) => Event::Machine(event),
         });
     });
+}
+
+/// The app is about to end.
+pub(crate) fn finish() {
+    WIRE.with_borrow_mut(Wire::finish);
 }
 
 /// Without a connection it is dropped.

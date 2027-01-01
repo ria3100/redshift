@@ -1,0 +1,878 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The other machines: which there are, how one is added, and how the app comes to the host of each
+//! and stays with it. As the rest here it opens nothing and reads no clock.
+
+use std::time::{Duration, Instant};
+
+use redshift_core::log::Entry as Note;
+use redshift_protocol::link::Heard;
+use redshift_protocol::machines::Machine;
+use redshift_protocol::message::{FromScreen, Shown, ToScreen};
+use redshift_protocol::opening::Standing;
+
+use crate::alarms::{self, Alarms};
+use crate::connection::{Said, ends_silence, introduction};
+
+/// After a connection that had lasted.
+const FIRST_PAUSE: Duration = Duration::from_millis(250);
+/// After the first failure. Each pause is twice the one before.
+const PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(300);
+/// A connection that lasted as long makes up for the failures before.
+const STEADY: Duration = Duration::from_secs(30);
+/// Failures that may each have shown the user a dialog of what keeps their keys.
+const MOST_UNCLEAR: u32 = 5;
+/// From an attempt until another is made because the user comes back to the app.
+const RECENT: Duration = Duration::from_secs(30);
+
+/// Between two looks whether the host has answered.
+const LOOK: Duration = Duration::from_secs(1);
+/// From an answer until the host is asked again.
+const REST: Duration = Duration::from_secs(4);
+/// Looks without an answer until that shows, and until the connection is given up.
+const LATE: u32 = 4;
+const SILENT: u32 = 15;
+
+/// Why there is no connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Why {
+    /// It is not an address.
+    NoDestination,
+    /// It is in the list already.
+    Listed,
+    UnknownKey,
+    ChangedKey,
+    RevokedKey,
+    NoSuchName,
+    /// It is off, asleep, or in another network.
+    NoAnswer,
+    /// Remote Login is off there.
+    NotListening,
+    /// It does not take the user's keys.
+    NotLetIn,
+    /// The last that `ssh` said, with what would not show written out.
+    Other(String),
+    NoRedshift,
+    /// What runs there did not answer as Redshift does.
+    NoLine,
+    Told(Standing),
+    OtherVersion,
+    Late,
+    /// A file of keys cannot be used.
+    Keys,
+    /// Something failed on this machine.
+    Here,
+    /// The connection ended, or the host did not answer any more.
+    Lost,
+}
+
+/// What follows a failure by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Again,
+    /// As [`Self::Again`], but not for ever.
+    Unclear,
+    /// Somebody has to do something first.
+    Nothing,
+}
+
+impl Why {
+    fn next(&self) -> Next {
+        match self {
+            Self::NoSuchName
+            | Self::NoAnswer
+            | Self::NotListening
+            | Self::Told(Standing::Silent | Standing::Starting | Standing::Absent)
+            | Self::Lost => Next::Again,
+            // `ssh` may have waited for the user to let it use a key.
+            Self::Other(_) | Self::Late | Self::Here => Next::Unclear,
+            _ => Next::Nothing,
+        }
+    }
+
+    /// `ssh` was let in, so it is the machine whose key is known.
+    fn is_from_there(&self) -> bool {
+        matches!(
+            self,
+            Self::NoRedshift | Self::NoLine | Self::Told(_) | Self::OtherVersion
+        )
+    }
+
+    /// The machine can be used once somebody did something about it.
+    fn can_be_mended(&self) -> bool {
+        !matches!(
+            self,
+            Self::NoDestination
+                | Self::Listed
+                | Self::UnknownKey
+                | Self::ChangedKey
+                | Self::RevokedKey
+                | Self::Keys
+                | Self::Told(Standing::FromHost | Standing::SameMachine | Standing::NotRemote)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Timer {
+    Retry,
+    Look,
+    Ask,
+}
+
+/// For which machine, too.
+pub type Alarm = alarms::Alarm<(u64, Timer)>;
+
+/// Why it may be worth to try again before the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wake {
+    /// The user came back to the app.
+    Returned,
+    /// This machine was asleep, or its network is another.
+    Changed,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// No other app has the same data, so the machines can be connected to. It may come again.
+    Begins,
+    Loaded(Vec<Machine>),
+    /// The list could be saved, or not.
+    Saved(bool),
+    /// The user wants to add one. It takes the place of one that is being added.
+    Adds {
+        destination: String,
+    },
+    /// The user compared the key that was shown, which is this one.
+    Agrees {
+        fingerprint: String,
+    },
+    StopsAdding,
+    Removes {
+        id: String,
+    },
+    /// The user does not want to wait for the next attempt.
+    Connects {
+        id: String,
+    },
+    Wakes(Wake),
+    /// Answers [`Order::Connect`]. What the host says comes after it.
+    Tried {
+        number: u64,
+        key_name: Option<String>,
+        result: Result<(), Why>,
+    },
+    /// Answers [`Order::Look`] with the fingerprint.
+    Looked {
+        number: u64,
+        result: Result<String, Why>,
+    },
+    /// Answers [`Order::Remember`].
+    Remembered {
+        number: u64,
+        is_done: bool,
+    },
+    Heard {
+        number: u64,
+        what: Heard<ToScreen<Shown>>,
+    },
+    Time(Alarm),
+}
+
+/// What only [`Wire`](crate::wire::Wire) can do. All that is answered is so later.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Order {
+    /// Answered with [`Event::Loaded`], if the list can be read.
+    Load,
+    /// Answered with [`Event::Saved`].
+    Save(Vec<Machine>),
+    Connect {
+        number: u64,
+        destination: String,
+    },
+    /// Looks which key a machine has that is not known.
+    Look {
+        number: u64,
+        destination: String,
+    },
+    /// Keeps the key that was looked at under this number.
+    Remember {
+        number: u64,
+    },
+    /// The key of the machine that is called this in files of keys.
+    Forget {
+        key_name: String,
+    },
+    Send {
+        number: u64,
+        message: FromScreen,
+    },
+    /// Ends what goes on under this number, whatever it is.
+    Close {
+        number: u64,
+    },
+    Wait {
+        alarm: Alarm,
+        after: Duration,
+    },
+    Note(Note),
+}
+
+/// How it stands with a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Connecting,
+    /// There was a connection, or an attempt that failed.
+    Reconnecting,
+    Connected,
+    /// There is a connection, but the host has not answered for a while.
+    Late,
+    /// Nothing happens until the user wants it.
+    Stopped,
+}
+
+/// A machine as the user sees it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Seen<'a> {
+    pub machine: &'a Machine,
+    pub status: Status,
+    /// Of the last failure, until there is a connection.
+    pub why: Option<&'a Why>,
+}
+
+/// How far the machine is that is being added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Connecting,
+    /// The user is to compare this fingerprint.
+    Asks {
+        fingerprint: String,
+    },
+    Failed(Why),
+}
+
+struct Open {
+    since: Instant,
+    is_welcome: bool,
+    /// Looks since the host was asked, unless it has answered.
+    unanswered: Option<u32>,
+}
+
+enum Phase {
+    Tries,
+    Open(Open),
+    Waits,
+    Stopped,
+}
+
+/// The way to one machine.
+struct Line {
+    /// Of the last attempt and its connection. What comes from those before is not for anybody.
+    number: u64,
+    phase: Phase,
+    tried: Instant,
+    /// Failures since there was a steady connection.
+    failures: u32,
+    /// Those of them that are [`Next::Unclear`], since there was any connection.
+    unclear: u32,
+    was_open: bool,
+    why: Option<Why>,
+    /// For the screen that the host keeps for a while if the connection breaks off.
+    ticket: Option<String>,
+}
+
+struct Entry {
+    /// Tells its waits from those of others.
+    slot: u64,
+    machine: Machine,
+    line: Line,
+}
+
+struct Added {
+    entry: Entry,
+    step: Step,
+    /// The user compared its key.
+    is_agreed: bool,
+}
+
+pub struct Machines {
+    /// Of the user.
+    language: String,
+    has_begun: bool,
+    /// Without the list from the disk nothing may be saved.
+    is_loaded: bool,
+    is_unsaved: bool,
+    listed: Vec<Entry>,
+    added: Option<Added>,
+    last_number: u64,
+    last_slot: u64,
+    alarms: Alarms<(u64, Timer)>,
+}
+
+fn pause(failures: u32) -> Duration {
+    let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
+    PAUSE.saturating_mul(doubled).min(LONGEST_PAUSE)
+}
+
+impl Machines {
+    pub fn new(language: impl Into<String>) -> Self {
+        Self {
+            language: language.into(),
+            has_begun: false,
+            is_loaded: false,
+            is_unsaved: false,
+            listed: Vec::new(),
+            added: None,
+            last_number: 0,
+            last_slot: 0,
+            alarms: Alarms::new(),
+        }
+    }
+
+    pub fn seen(&self) -> impl Iterator<Item = Seen<'_>> {
+        self.listed.iter().map(|entry| Seen {
+            machine: &entry.machine,
+            status: entry.line.status(),
+            why: entry.line.why.as_ref(),
+        })
+    }
+
+    pub fn adding(&self) -> Option<(&Machine, &Step)> {
+        let added = self.added.as_ref()?;
+        Some((&added.entry.machine, &added.step))
+    }
+
+    /// Whether the last change of the list is not on the disk.
+    pub fn is_unsaved(&self) -> bool {
+        self.is_unsaved
+    }
+
+    /// What is to be done, in this order.
+    pub fn on(&mut self, event: Event, now: Instant) -> Vec<Order> {
+        let mut orders = Vec::new();
+        let does = &mut orders;
+        match event {
+            Event::Begins => {
+                if !std::mem::replace(&mut self.has_begun, true) {
+                    does.push(Order::Load);
+                }
+            }
+            Event::Loaded(machines) => self.loaded(machines, now, does),
+            Event::Saved(is_saved) => self.is_unsaved = !is_saved,
+            Event::Adds { destination } => self.add(destination.trim(), now, does),
+            Event::Agrees { fingerprint } => self.agree(&fingerprint, does),
+            Event::StopsAdding => self.stop_adding(does),
+            Event::Removes { id } => self.remove(&id, does),
+            Event::Connects { id } => self.connect_now(&id, now, does),
+            Event::Wakes(wake) => self.wake(wake, now, does),
+            Event::Tried {
+                number,
+                key_name,
+                result,
+            } => self.tried(number, key_name, result, now, does),
+            Event::Looked { number, result } => self.looked(number, result),
+            Event::Remembered { number, is_done } => self.remembered(number, is_done, now, does),
+            Event::Heard { number, what } => self.heard(number, what, now, does),
+            Event::Time(alarm) => {
+                if self.alarms.ends(alarm) {
+                    self.time(alarm.timer, now, does);
+                }
+            }
+        }
+        orders
+    }
+
+    fn entry(&mut self, machine: Machine, now: Instant) -> Entry {
+        self.last_slot += 1;
+        Entry {
+            slot: self.last_slot,
+            machine,
+            line: Line {
+                number: 0,
+                phase: Phase::Stopped,
+                tried: now,
+                failures: 0,
+                unclear: 0,
+                was_open: false,
+                why: None,
+                ticket: None,
+            },
+        }
+    }
+
+    fn next_number(&mut self) -> u64 {
+        self.last_number += 1;
+        self.last_number
+    }
+
+    fn loaded(&mut self, machines: Vec<Machine>, now: Instant, does: &mut Vec<Order>) {
+        self.is_loaded = true;
+        for machine in machines {
+            let entry = self.entry(machine, now);
+            self.listed.push(entry);
+            self.try_to_open(self.listed.len() - 1, now, does);
+        }
+    }
+
+    fn save(&self, does: &mut Vec<Order>) {
+        let machines = self.listed.iter().map(|entry| entry.machine.clone());
+        does.push(Order::Save(machines.collect()));
+    }
+
+    /// Forgets the key of a machine, unless another in the list is the same one.
+    fn forget(&self, key_name: Option<String>, does: &mut Vec<Order>) {
+        let is_used = self
+            .listed
+            .iter()
+            .any(|entry| entry.machine.key_name == key_name);
+        if let Some(key_name) = key_name
+            && !is_used
+        {
+            does.push(Order::Forget { key_name });
+        }
+    }
+
+    fn wait(&mut self, slot: u64, timer: Timer, after: Duration, does: &mut Vec<Order>) {
+        let alarm = self.alarms.begin((slot, timer));
+        does.push(Order::Wait { alarm, after });
+    }
+
+    fn drop_waits(&mut self, slot: u64) {
+        for timer in [Timer::Retry, Timer::Look, Timer::Ask] {
+            self.alarms.drop_wait((slot, timer));
+        }
+    }
+
+    fn add(&mut self, destination: &str, now: Instant, does: &mut Vec<Order>) {
+        if !self.is_loaded {
+            return;
+        }
+        self.stop_adding(does);
+        let is_listed = self
+            .listed
+            .iter()
+            .any(|entry| entry.machine.destination == destination);
+        let entry = self.entry(Machine::new(destination), now);
+        let step = if is_listed {
+            Step::Failed(Why::Listed)
+        } else {
+            Step::Connecting
+        };
+        self.added = Some(Added {
+            entry,
+            step,
+            is_agreed: false,
+        });
+        if !is_listed {
+            self.try_to_add(now, does);
+        }
+    }
+
+    fn try_to_add(&mut self, now: Instant, does: &mut Vec<Order>) {
+        let number = self.next_number();
+        if let Some(added) = &mut self.added {
+            added.entry.line.begin(number, now);
+            does.push(Order::Connect {
+                number,
+                destination: added.entry.machine.destination.clone(),
+            });
+        }
+    }
+
+    fn agree(&mut self, seen: &str, does: &mut Vec<Order>) {
+        if let Some(added) = &mut self.added
+            && matches!(&added.step, Step::Asks { fingerprint } if fingerprint == seen)
+        {
+            added.step = Step::Connecting;
+            added.is_agreed = true;
+            does.push(Order::Remember {
+                number: added.entry.line.number,
+            });
+        }
+    }
+
+    fn stop_adding(&mut self, does: &mut Vec<Order>) {
+        let Some(added) = self.added.take() else {
+            return;
+        };
+        if !matches!(added.step, Step::Failed(_)) {
+            does.push(Order::Close {
+                number: added.entry.line.number,
+            });
+            if added.is_agreed {
+                self.forget(added.entry.machine.key_name, does);
+            }
+        }
+    }
+
+    /// `None` if it is of something that was given up.
+    fn adds(&mut self, number: u64) -> Option<&mut Added> {
+        let added = self.added.as_mut()?;
+        (added.entry.line.number == number && added.step == Step::Connecting).then_some(added)
+    }
+
+    fn looked(&mut self, number: u64, result: Result<String, Why>) {
+        if let Some(added) = self.adds(number) {
+            added.step = match result {
+                Ok(fingerprint) => Step::Asks { fingerprint },
+                Err(why) => Step::Failed(why),
+            };
+        }
+    }
+
+    fn remembered(&mut self, number: u64, is_done: bool, now: Instant, does: &mut Vec<Order>) {
+        let Some(added) = self.adds(number) else {
+            return;
+        };
+        if is_done {
+            self.try_to_add(now, does);
+        } else {
+            added.step = Step::Failed(Why::Keys);
+        }
+    }
+
+    fn tried(
+        &mut self,
+        number: u64,
+        key_name: Option<String>,
+        result: Result<(), Why>,
+        now: Instant,
+        does: &mut Vec<Order>,
+    ) {
+        if self.adds(number).is_some() {
+            return self.tried_to_add(key_name, result, now, does);
+        }
+        let Some(at) = self.find(number) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                let before = self.listed[at].machine.key_name.clone();
+                if key_name.is_some() && before != key_name {
+                    self.listed[at].machine.key_name = key_name;
+                    self.save(does);
+                    self.forget(before, does);
+                }
+                self.opened(at, now, does);
+            }
+            Err(why) => self.failed(at, why, does),
+        }
+    }
+
+    fn tried_to_add(
+        &mut self,
+        key_name: Option<String>,
+        result: Result<(), Why>,
+        now: Instant,
+        does: &mut Vec<Order>,
+    ) {
+        let Some(mut added) = self.added.take() else {
+            return;
+        };
+        if key_name.is_some() {
+            added.entry.machine.key_name = key_name;
+        }
+        if let Err(why) = &result {
+            if *why == Why::UnknownKey && !added.is_agreed {
+                let number = self.next_number();
+                added.entry.line.number = number;
+                does.push(Order::Look {
+                    number,
+                    destination: added.entry.machine.destination.clone(),
+                });
+                self.added = Some(added);
+                return;
+            }
+            let is_known = added.is_agreed || why.is_from_there();
+            if !is_known || !why.can_be_mended() {
+                if added.is_agreed {
+                    self.forget(added.entry.machine.key_name.clone(), does);
+                }
+                added.step = Step::Failed(why.clone());
+                self.added = Some(added);
+                return;
+            }
+        }
+        self.listed.push(added.entry);
+        self.save(does);
+        let at = self.listed.len() - 1;
+        match result {
+            Ok(()) => self.opened(at, now, does),
+            Err(why) => self.failed(at, why, does),
+        }
+    }
+
+    fn remove(&mut self, id: &str, does: &mut Vec<Order>) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        let entry = self.listed.remove(at);
+        self.drop_waits(entry.slot);
+        if matches!(entry.line.phase, Phase::Tries | Phase::Open(_)) {
+            does.push(Order::Close {
+                number: entry.line.number,
+            });
+        }
+        self.save(does);
+        self.forget(entry.machine.key_name, does);
+    }
+
+    fn position(&self, id: &str) -> Option<usize> {
+        self.listed.iter().position(|entry| entry.machine.id == id)
+    }
+
+    fn find(&self, number: u64) -> Option<usize> {
+        let mut entries = self.listed.iter();
+        entries.position(|entry| {
+            entry.line.number == number && matches!(entry.line.phase, Phase::Tries | Phase::Open(_))
+        })
+    }
+
+    fn connect_now(&mut self, id: &str, now: Instant, does: &mut Vec<Order>) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        let line = &mut self.listed[at].line;
+        match line.status() {
+            Status::Connected => return,
+            Status::Late => does.push(Order::Close {
+                number: line.number,
+            }),
+            _ if matches!(line.phase, Phase::Tries) => return,
+            _ => {}
+        }
+        (line.failures, line.unclear) = (0, 0);
+        self.try_to_open(at, now, does);
+    }
+
+    fn try_to_open(&mut self, at: usize, now: Instant, does: &mut Vec<Order>) {
+        let number = self.next_number();
+        let entry = &mut self.listed[at];
+        entry.line.begin(number, now);
+        does.push(Order::Connect {
+            number,
+            destination: entry.machine.destination.clone(),
+        });
+        let slot = entry.slot;
+        self.drop_waits(slot);
+    }
+
+    fn opened(&mut self, at: usize, now: Instant, does: &mut Vec<Order>) {
+        let entry = &mut self.listed[at];
+        entry.line.phase = Phase::Open(Open {
+            since: now,
+            is_welcome: false,
+            // It greets first.
+            unanswered: Some(0),
+        });
+        let slot = entry.slot;
+        self.wait(slot, Timer::Look, LOOK, does);
+    }
+
+    fn failed(&mut self, at: usize, why: Why, does: &mut Vec<Order>) {
+        let line = &mut self.listed[at].line;
+        let next = why.next();
+        line.why = Some(why);
+        line.failures += 1;
+        line.unclear += u32::from(next == Next::Unclear);
+        if next == Next::Nothing || line.unclear >= MOST_UNCLEAR {
+            line.phase = Phase::Stopped;
+        } else {
+            let after = pause(line.failures);
+            self.retry(at, after, does);
+        }
+    }
+
+    fn retry(&mut self, at: usize, after: Duration, does: &mut Vec<Order>) {
+        let entry = &mut self.listed[at];
+        entry.line.phase = Phase::Waits;
+        let slot = entry.slot;
+        self.wait(slot, Timer::Retry, after, does);
+    }
+
+    /// Closes the connection, if there is one.
+    fn close(&mut self, at: usize, does: &mut Vec<Order>) -> Option<Open> {
+        let entry = &mut self.listed[at];
+        let Phase::Open(open) = std::mem::replace(&mut entry.line.phase, Phase::Stopped) else {
+            return None;
+        };
+        does.push(Order::Close {
+            number: entry.line.number,
+        });
+        let slot = entry.slot;
+        self.drop_waits(slot);
+        Some(open)
+    }
+
+    fn lost(&mut self, at: usize, now: Instant, does: &mut Vec<Order>) {
+        let Some(open) = self.close(at, does) else {
+            return;
+        };
+        does.push(Order::Note(Note::CouldNot {
+            what: "keep the connection with another machine",
+            fault: None,
+        }));
+        let line = &mut self.listed[at].line;
+        line.why = Some(Why::Lost);
+        if now.duration_since(open.since) >= STEADY {
+            line.failures = 0;
+        }
+        let after = if line.failures == 0 {
+            FIRST_PAUSE
+        } else {
+            pause(line.failures + 1)
+        };
+        line.failures += 1;
+        self.retry(at, after, does);
+    }
+
+    /// Nothing that the app could do by itself would change that.
+    fn refused(&mut self, at: usize, why: Why, does: &mut Vec<Order>) {
+        if self.close(at, does).is_some() {
+            self.listed[at].line.why = Some(why);
+        }
+    }
+
+    fn heard(
+        &mut self,
+        number: u64,
+        what: Heard<ToScreen<Shown>>,
+        now: Instant,
+        does: &mut Vec<Order>,
+    ) {
+        let Some(at) = self.find(number) else {
+            return;
+        };
+        let line = &mut self.listed[at].line;
+        let Phase::Open(open) = &mut line.phase else {
+            return;
+        };
+        if ends_silence(&what) {
+            open.unanswered = None;
+        }
+        match what {
+            Heard::Message(message) => match message.into() {
+                Said::Greeting { key } => {
+                    let says = introduction(line.ticket.as_deref(), &self.language, key);
+                    does.extend(says.map(|message| Order::Send { number, message }));
+                }
+                Said::Ticket(ticket) => line.ticket = Some(ticket),
+                Said::Welcome { .. } => {
+                    open.is_welcome = true;
+                    (line.was_open, line.unclear, line.why) = (true, 0, None);
+                }
+                Said::OtherVersion { .. } => self.refused(at, Why::OtherVersion, does),
+                Said::Rest(message) => {
+                    if matches!(*message, ToScreen::Stopped) {
+                        self.refused(at, Why::Told(Standing::Stopped), does);
+                    }
+                }
+            },
+            // Any version can read what comes before that.
+            Heard::Unreadable if !open.is_welcome => self.refused(at, Why::OtherVersion, does),
+            Heard::Unreadable | Heard::Unsent | Heard::Part => {}
+            Heard::Closed => self.lost(at, now, does),
+        }
+    }
+
+    fn wake(&mut self, wake: Wake, now: Instant, does: &mut Vec<Order>) {
+        for at in 0..self.listed.len() {
+            let Entry { slot, line, .. } = &mut self.listed[at];
+            let slot = *slot;
+            match (&mut line.phase, wake) {
+                (Phase::Waits, Wake::Changed) => {
+                    line.failures = 0;
+                    self.try_to_open(at, now, does);
+                }
+                (Phase::Waits, Wake::Returned) if now.duration_since(line.tried) >= RECENT => {
+                    self.try_to_open(at, now, does);
+                }
+                // The connection may have ended without a word.
+                (Phase::Open(open), Wake::Changed) if open.unanswered.is_none() => {
+                    self.ask(at, slot, does);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn ask(&mut self, at: usize, slot: u64, does: &mut Vec<Order>) {
+        let line = &mut self.listed[at].line;
+        if let Phase::Open(open) = &mut line.phase {
+            open.unanswered = Some(0);
+            does.push(Order::Send {
+                number: line.number,
+                message: FromScreen::Ping,
+            });
+            self.alarms.drop_wait((slot, Timer::Ask));
+            self.wait(slot, Timer::Look, LOOK, does);
+        }
+    }
+
+    fn time(&mut self, (slot, timer): (u64, Timer), now: Instant, does: &mut Vec<Order>) {
+        let Some(at) = self.listed.iter().position(|entry| entry.slot == slot) else {
+            return;
+        };
+        match timer {
+            Timer::Retry => self.try_to_open(at, now, does),
+            Timer::Ask => self.ask(at, slot, does),
+            Timer::Look => {
+                let Phase::Open(open) = &mut self.listed[at].line.phase else {
+                    return;
+                };
+                let Some(unanswered) = &mut open.unanswered else {
+                    return self.wait(slot, Timer::Ask, REST, does);
+                };
+                *unanswered += 1;
+                if *unanswered >= SILENT {
+                    self.lost(at, now, does);
+                } else {
+                    self.wait(slot, Timer::Look, LOOK, does);
+                }
+            }
+        }
+    }
+
+    /// For a check without a window.
+    pub fn debug(&self) -> String {
+        let listed: Vec<_> = self.seen().collect();
+        let adding = self.adding();
+        serde_json::json!({
+            "listed": listed.iter().map(|seen| serde_json::json!({
+                "machine": seen.machine,
+                "status": format!("{:?}", seen.status),
+                "why": seen.why.map(|why| format!("{why:?}")),
+            })).collect::<Vec<_>>(),
+            "adding": adding.map(|(machine, step)| serde_json::json!({
+                "destination": machine.destination,
+                "step": format!("{step:?}"),
+            })),
+            "isUnsaved": self.is_unsaved(),
+        })
+        .to_string()
+    }
+}
+
+impl Line {
+    fn begin(&mut self, number: u64, now: Instant) {
+        self.number = number;
+        self.phase = Phase::Tries;
+        self.tried = now;
+    }
+
+    fn status(&self) -> Status {
+        match &self.phase {
+            Phase::Stopped => Status::Stopped,
+            Phase::Open(open) if open.unanswered >= Some(LATE) => Status::Late,
+            Phase::Open(open) if open.is_welcome => Status::Connected,
+            _ if self.was_open || self.why.is_some() => Status::Reconnecting,
+            _ => Status::Connecting,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

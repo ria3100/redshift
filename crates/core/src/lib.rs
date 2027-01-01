@@ -24,6 +24,7 @@ pub mod launched;
 pub mod limit;
 pub mod log;
 pub mod lost;
+pub mod machine;
 pub mod memory;
 pub mod operation;
 pub mod output;

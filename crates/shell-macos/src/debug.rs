@@ -10,6 +10,10 @@
 //! `find next`, `find previous` and `report` (a problem) are those of the menu, `scrolled` prints how
 //! far everything is that scrolls, `quit` quits, and `quit when done` does that once the work is done.
 //!
+//! For other machines: `machines` prints how it stands with them, `machines add <destination>` begins
+//! to add one, `machines agree <fingerprint>` takes the key if it is this one, `machines cancel` gives
+//! that up, and `machines remove <id>` and `machines connect <id>` are about one in the list.
+//!
 //! For the text fields of the window, without real keys: `fields` prints them and which one has the
 //! keyboard, `focus <number>` gives it to one, `type <text>` types there (`\n` begins a line),
 //! `erase` empties it, and `compose <text>` leaves that as an input method does before the user
@@ -28,7 +32,7 @@ use redshift_protocol::arguments::AS_FAR;
 use redshift_protocol::contract::{Action, Departure, Writing};
 use redshift_protocol::message::Wish;
 use redshift_screen::app::{App, Event};
-use redshift_screen::leaving;
+use redshift_screen::{leaving, machine};
 
 use crate::run;
 use crate::swift_ui::{Finding, defer_to_swift};
@@ -109,6 +113,14 @@ pub(crate) fn start() {
                 }
                 _ => {}
             }
+            if let Some(about) = line.strip_prefix("machines") {
+                let event = about_machines(about.trim());
+                on_main(move || match event {
+                    Some(event) => run::tell(Event::Machine(event)),
+                    None => eprintln!("machines {}", run::with(App::debug_machines)),
+                });
+                continue;
+            }
             if is_for_fields(&line) {
                 on_main(move || defer_to_swift(move || use_fields(&line)));
                 continue;
@@ -120,6 +132,19 @@ pub(crate) fn start() {
             }
         }
     });
+}
+
+fn about_machines(line: &str) -> Option<machine::Event> {
+    let (what, with) = line.split_once(' ').unwrap_or((line, ""));
+    let with = with.to_owned();
+    Some(match what {
+        "add" => machine::Event::Adds { destination: with },
+        "agree" => machine::Event::Agrees { fingerprint: with },
+        "cancel" => machine::Event::StopsAdding,
+        "remove" => machine::Event::Removes { id: with },
+        "connect" => machine::Event::Connects { id: with },
+        _ => return None,
+    })
 }
 
 fn print_scrolled() {

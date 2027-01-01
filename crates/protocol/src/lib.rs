@@ -9,6 +9,7 @@ pub mod contract;
 pub mod envelope;
 pub mod known_hosts;
 pub mod link;
+pub mod machines;
 pub mod marks;
 pub mod message;
 pub mod opening;

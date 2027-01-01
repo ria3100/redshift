@@ -309,8 +309,8 @@ struct Ending {
     is_killed: bool,
 }
 
-/// What a message is for the connection. No other place here looks into one.
-enum Said {
+/// What a message is for the connection.
+pub(crate) enum Said {
     Greeting {
         key: String,
     },
@@ -622,15 +622,8 @@ impl Connection {
     fn told(&mut self, said: Said, quits: Quits, does: &mut Vec<Effect>) {
         match said {
             Said::Greeting { key } => {
-                if let Some(ticket) = self.ticket.clone() {
-                    does.push(Effect::Send(FromScreen::Return { ticket }));
-                }
-                does.push(Effect::Send(FromScreen::Hello {
-                    speaks: Speaks::own(),
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    language: self.language.clone(),
-                    key,
-                }));
+                let says = introduction(self.ticket.as_deref(), &self.language, key);
+                does.extend(says.map(Effect::Send));
             }
             Said::Ticket(ticket) => self.ticket = Some(ticket),
             Said::Welcome { version } => {
@@ -859,8 +852,26 @@ impl Connection {
     }
 }
 
+/// What a host is told once it has greeted. `ticket` is for the screen that it may have kept.
+pub(crate) fn introduction(
+    ticket: Option<&str>,
+    language: &str,
+    key: String,
+) -> impl Iterator<Item = FromScreen> {
+    let returns = ticket.map(|ticket| FromScreen::Return {
+        ticket: ticket.to_owned(),
+    });
+    let hello = FromScreen::Hello {
+        speaks: Speaks::own(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        language: language.to_owned(),
+        key,
+    };
+    returns.into_iter().chain([hello])
+}
+
 /// Whether the main thread of the host said something, or nobody is left to wait for.
-fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
+pub(crate) fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
     match what {
         // Shells have threads of their own, and what is unreadable may have been of one. `Unsent` is
         // of this side.

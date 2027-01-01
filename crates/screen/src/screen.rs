@@ -25,6 +25,7 @@ use crate::wire::Order;
 /// Bytes of an action besides an image.
 const ACTION_ROOM: usize = 4096;
 
+#[expect(clippy::struct_excessive_bools, reason = "each is another fact")]
 pub(crate) struct Screen {
     connection: Connection,
     drafts: Drafts,
@@ -35,6 +36,7 @@ pub(crate) struct Screen {
     asking: Asking,
     /// As the host told of them last.
     menus: Menus,
+    has_window: bool,
     /// The user reads why something was not done.
     shows_not_done: bool,
     /// There is a wait for each already.
@@ -57,6 +59,7 @@ impl Screen {
             shown_guard: None,
             asking: Asking::default(),
             menus: Menus::default(),
+            has_window: false,
             shows_not_done: false,
             awaits_drafts: false,
             awaits_guard: false,
@@ -80,6 +83,11 @@ impl Screen {
             questions: &self.questions,
             drafts: &self.drafts,
         }
+    }
+
+    /// Whether the host ever gave this app the window: it only welcomes one that comes second.
+    pub(crate) fn has_window(&self) -> bool {
+        self.has_window
     }
 
     pub(crate) fn menus(&self) -> &Menus {
@@ -198,6 +206,7 @@ impl Screen {
             ToScreen::Menus { menus } => {
                 does.push(Effect::ShowShared(menus.is_shared));
                 self.menus = *menus;
+                self.has_window = true;
             }
             ToScreen::Refused { number, why } => {
                 let (what, reason) = ("an action by the host", Some(why.word()));

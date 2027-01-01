@@ -16,6 +16,7 @@ use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
 use crate::log::Version;
+use crate::machine::{self, Machines};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::quitting;
 use crate::report::{self, Report};
@@ -38,6 +39,7 @@ pub enum Look {
 #[derive(Debug)]
 pub enum Event {
     Connection(connection::Event),
+    Machine(machine::Event),
     Leaving(leaving::Event),
     /// A wait is over.
     Time {
@@ -152,6 +154,7 @@ impl From<Order> for Effect {
 
 pub struct App {
     own: Screen,
+    machines: Machines,
     leaving: Leaving,
     answering: Answering,
     /// The last one. What the user chose for it stays for the next.
@@ -165,6 +168,7 @@ impl App {
         let language = language.into();
         Self {
             own: Screen::new(language.clone()),
+            machines: Machines::new(language.clone()),
             leaving: Leaving::new(is_far),
             answering: Answering::default(),
             report: None,
@@ -179,6 +183,7 @@ impl App {
         let does = &mut effects;
         match event {
             Event::Connection(event) => self.connect(event, now, does),
+            Event::Machine(event) => self.tell_machines(event, now, does),
             Event::Leaving(event) => self.leave(event, now, does),
             Event::Time {
                 alarm: Alarm::Connection(alarm),
@@ -310,6 +315,15 @@ impl App {
         if let Some(event) = self.own.connect(event, self.quits(), now, does) {
             self.leave(event, now, does);
         }
+        // Of the apps with the same data, its host gives only one the window.
+        if self.own.has_window() {
+            self.tell_machines(machine::Event::Begins, now, does);
+        }
+    }
+
+    fn tell_machines(&mut self, event: machine::Event, now: Instant, does: &mut Vec<Effect>) {
+        let orders = self.machines.on(event, now);
+        does.extend(orders.into_iter().map(|order| Order::Machine(order).into()));
     }
 
     fn heard_of_host(
@@ -428,6 +442,11 @@ impl App {
     /// What the screen has of what the user writes, for a check without the window.
     pub fn debug_drafts(&self) -> String {
         self.own.drafts().debug()
+    }
+
+    /// How it stands with the other machines, for the same.
+    pub fn debug_machines(&self) -> String {
+        self.machines.debug()
     }
 
     /// What the chat was given of the approvals, for the same.
@@ -595,6 +614,37 @@ mod tests {
     fn position(does: &[String], what: &str) -> usize {
         let found = does.iter().position(|done| done == what);
         found.unwrap_or_else(|| panic!("no {what} in {does:?}"))
+    }
+
+    #[test]
+    fn only_the_app_that_has_the_window_has_other_machines() {
+        let adds = || {
+            let destination = "mac".into();
+            Event::Machine(machine::Event::Adds { destination })
+        };
+        let mut trial = Trial::connected();
+        // Welcome, but another app was there first.
+        let does = trial.hear(1, ToScreen::Taken { app: 7 });
+        assert!(
+            !does.iter().any(|done| done.contains("Machine")),
+            "{does:?}"
+        );
+        assert_eq!(trial.on(adds()), [""; 0]);
+
+        let mut trial = Trial::connected();
+        assert_eq!(trial.on(adds()), [""; 0]);
+        let menus = || ToScreen::Menus {
+            menus: Box::default(),
+        };
+        let loads = |does: &[String]| does.iter().filter(|done| *done == "Machine(Load)").count();
+        assert_eq!(loads(&trial.hear(1, menus())), 1);
+        // Not before the list is there, as it would be replaced.
+        assert_eq!(trial.on(adds()), [""; 0]);
+        trial.on(Event::Machine(machine::Event::Loaded(Vec::new())));
+        assert_eq!(trial.on(adds()).len(), 1);
+        trial.lose();
+        trial.come_in();
+        assert_eq!(loads(&trial.hear(2, menus())), 0);
     }
 
     #[test]
@@ -1103,7 +1153,7 @@ mod tests {
                 },
             )
         };
-        assert_eq!(tell(&mut trial, 1), ["ShowShared(false)"]);
+        assert_eq!(tell(&mut trial, 1)[0], "ShowShared(false)");
         assert!(matches!(trial.quit().0, Reply::Ask(_)));
         tell(&mut trial, 0);
         assert!(matches!(trial.quit().0, Reply::Later));

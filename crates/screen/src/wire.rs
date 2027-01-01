@@ -22,6 +22,11 @@ use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 use crate::about_host::{Facts, Question};
 use crate::app::{Alarm, Look};
 use crate::connection::{Event, OwnHost, Unreached, Who};
+use crate::machine;
+
+mod machines;
+
+use machines::Machines;
 
 /// What comes later, on the main thread.
 #[derive(Debug)]
@@ -36,6 +41,7 @@ pub enum Post {
         system: Version,
         lines: Vec<String>,
     },
+    Machine(machine::Event),
 }
 
 /// What [`App`](crate::app::App) wants of it.
@@ -73,6 +79,8 @@ pub enum Order {
     Note(Entry),
     /// Answered with [`Post::Noted`]: the version of macOS, and what the log has of so long.
     LookBack(Duration),
+    /// About another machine than that of the connection. Answered with [`Post::Machine`].
+    Machine(machine::Order),
 }
 
 pub struct Wire {
@@ -83,6 +91,7 @@ pub struct Wire {
     other: Option<Peer>,
     /// The host that this app started last.
     child: Option<Child>,
+    machines: Machines,
     post: fn(Post),
 }
 
@@ -93,6 +102,7 @@ impl Wire {
             host: None,
             other: None,
             child: None,
+            machines: Machines::new(post),
             post,
         }
     }
@@ -147,10 +157,21 @@ impl Wire {
             }
             Order::Wait { alarm, after: wait } => self.post_after(wait, Post::Time(alarm)),
             Order::LookSoon { look, after: wait } => self.post_after(wait, Post::Looks(look)),
-            Order::Note(entry) => log::tell(entry.clone(), &entry),
+            Order::Note(entry) | Order::Machine(machine::Order::Note(entry)) => {
+                log::tell(entry.clone(), &entry);
+            }
+            Order::Machine(machine::Order::Wait { alarm, after: wait }) => {
+                self.post_after(wait, Post::Machine(machine::Event::Time(alarm)));
+            }
+            Order::Machine(order) => self.machines.carry_out(order),
             Order::LookBack(time) => self.look_back(time),
         }
         None
+    }
+
+    /// The app quits. This waits a moment, for other machines to hear of it.
+    pub fn finish(&mut self) {
+        self.machines.finish();
     }
 
     /// Without a connection it is dropped.

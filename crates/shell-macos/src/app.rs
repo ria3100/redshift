@@ -159,6 +159,7 @@ define_class!(
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
+            run::finish();
             log::finish(log::Entry::Ended);
         }
     }

@@ -136,8 +136,8 @@ boundaries() {
         found=1
     fi
     if in_code '(Instant|SystemTime)::now|redshift_os::|redshift_protocol::(marks|reach)|Link(<|::)|thread_local!|std::(fs|process|thread)' \
-        crates/screen/src | grep -v '^crates/screen/src/\(lib\|wire\)\.rs:'; then
-        echo "error: these do something or read the clock; in crates/screen only wire.rs may" >&2
+        crates/screen/src | grep -v '^crates/screen/src/\(lib\|wire\|wire/machines\)\.rs:'; then
+        echo "error: these do something or read the clock; in crates/screen only wire.rs and wire/machines.rs may" >&2
         found=1
     fi
     if in_code 'UnixListener' crates/protocol/src | grep .; then

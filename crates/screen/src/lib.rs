@@ -22,6 +22,7 @@ pub mod dialog;
 pub mod drafts;
 pub mod guard;
 pub mod leaving;
+pub mod machine;
 pub mod menus;
 mod not_done;
 pub mod paste;
