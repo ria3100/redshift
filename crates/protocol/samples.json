@@ -118,6 +118,8 @@
     {"session":"a","comment":"a","type":"openPullComment"},
     {"session":"a","page":"a","type":"toggleCheckLog"},
     {"session":"a","repository":"a","number":7,"type":"choosePull"},
+    {"session":"a","number":7,"method":{"type":"merge"},"type":"mergePull"},
+    {"session":"a","number":7,"type":"endDraft"},
     {"type":"togglePull"},
     {"session":"a","on":true,"type":"setWatch"},
     {"session":"a","type":"resumeWatch"},
@@ -709,6 +711,11 @@
     {"type":"lacksApproval"},
     {"count":7,"type":"unresolved"}
   ],
+  "MergeMethod": [
+    {"type":"merge"},
+    {"type":"squash"},
+    {"type":"rebase"}
+  ],
   "MergeNote": [
     {"type":"noPermission"},
     {"type":"queue"},
@@ -835,6 +842,9 @@
     {"text":"a","cut":true,"type":"read"},
     {"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null},"type":"failed"}
   ],
+  "PullMerging": [
+    {"methods":[{"type":"merge"}],"preferred":{"type":"merge"}}
+  ],
   "PullNews": [
     {"count":7,"type":"commits"},
     {"type":"unclear"}
@@ -843,10 +853,10 @@
     {"reviewer":"a","approved":true}
   ],
   "PullPage": [
-    {"number":7,"title":"a","state":{"type":"draft"},"author":"a","head":"a","base":"a","standing":{"type":"merged"},"meaning":{"type":"failed"},"hurdles":[{"names":"a","type":"failed"}],"notes":[{"type":"noPermission"}],"resolve":{"step":{"type":"commit"},"obstacle":null},"opinions":[{"reviewer":"a","approved":true}],"moreOpinions":true,"news":{"count":7,"type":"commits"},"others":[{"number":7,"title":"a","base":"a","repository":"a"}],"canChoose":true,"description":{"text":"a","cut":true,"hadHidden":true},"checks":[{"name":"a","state":{"type":"none"},"meaning":{"type":"failed"},"required":true,"page":null,"hasLog":true,"log":null}],"moreChecks":true,"unreadFailures":7,"commits":[{"id":"a","title":"a","author":"a","written":null}],"moreCommits":true,"talks":[{"id":"a","place":null,"folded":null,"comments":[],"more":true}],"moreTalks":true}
+    {"number":7,"title":"a","state":{"type":"draft"},"author":"a","head":"a","base":"a","standing":{"type":"merged"},"meaning":{"type":"failed"},"hurdles":[{"names":"a","type":"failed"}],"notes":[{"type":"noPermission"}],"resolve":{"step":{"type":"commit"},"obstacle":null},"merging":{"methods":[],"preferred":{"type":"merge"}},"canEndDraft":true,"work":{"type":"looking"},"opinions":[{"reviewer":"a","approved":true}],"moreOpinions":true,"news":{"count":7,"type":"commits"},"others":[{"number":7,"title":"a","base":"a","repository":"a"}],"canChoose":true,"description":{"text":"a","cut":true,"hadHidden":true},"checks":[{"name":"a","state":{"type":"none"},"meaning":{"type":"failed"},"required":true,"page":null,"hasLog":true,"log":null}],"moreChecks":true,"unreadFailures":7,"commits":[{"id":"a","title":"a","author":"a","written":null}],"moreCommits":true,"talks":[{"id":"a","place":null,"folded":null,"comments":[],"more":true}],"moreTalks":true}
   ],
   "PullSnapshot": [
-    {"session":"a","number":7,"loading":true,"rests":true,"page":{"number":7,"title":"a","state":{"type":"draft"},"author":"a","head":"a","base":"a","standing":{"type":"merged"},"meaning":{"type":"failed"},"hurdles":[],"notes":[],"resolve":null,"opinions":[],"moreOpinions":true,"news":null,"others":[],"canChoose":true,"description":{"text":"a","cut":true,"hadHidden":true},"checks":[],"moreChecks":true,"unreadFailures":7,"commits":[],"moreCommits":true,"talks":[],"moreTalks":true},"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null}}
+    {"session":"a","number":7,"loading":true,"rests":true,"page":{"number":7,"title":"a","state":{"type":"draft"},"author":"a","head":"a","base":"a","standing":{"type":"merged"},"meaning":{"type":"failed"},"hurdles":[],"notes":[],"resolve":null,"merging":null,"canEndDraft":true,"work":null,"opinions":[],"moreOpinions":true,"news":null,"others":[],"canChoose":true,"description":{"text":"a","cut":true,"hadHidden":true},"checks":[],"moreChecks":true,"unreadFailures":7,"commits":[],"moreCommits":true,"talks":[],"moreTalks":true},"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null}}
   ],
   "PullState": [
     {"type":"draft"},
@@ -859,6 +869,15 @@
   ],
   "PullWords": [
     {"text":"a","cut":true,"hadHidden":true}
+  ],
+  "PullWork": [
+    {"type":"looking"},
+    {"type":"merging"},
+    {"type":"endingDraft"},
+    {"type":"changed"},
+    {"type":"unclear"},
+    {"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null},"type":"notMerged"},
+    {"trouble":{"kind":{"type":"missing"},"steps":[],"page":"a","said":null},"type":"stillDraft"}
   ],
   "Question": [
     {"title":"a","message":"a","type":"notice"},
@@ -1150,7 +1169,8 @@
     {"type":"pushAndCreatePull"},
     {"type":"createPull"},
     {"type":"fixChecks"},
-    {"type":"resolveConflicts"}
+    {"type":"resolveConflicts"},
+    {"type":"updateBranch"}
   ],
   "StepItem": [
     {"step":{"type":"commit"},"obstacle":{"type":"noChanges"}}

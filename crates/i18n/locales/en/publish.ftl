@@ -45,6 +45,8 @@ publish-fix = Fix Checks
 publish-fix-help = Ask the agent to fix the checks that failed and commit. You push the fix.
 publish-conflicts = Resolve Conflicts
 publish-conflicts-help = Ask the agent to merge the base branch, resolve the conflicts and commit. You push the result.
+publish-update = Update Branch
+publish-update-help = Ask the agent to merge the base branch and commit. You push the result.
 publish-open = Open Pull Request
 publish-more = More ways to publish
 publish-draft = Draft
@@ -69,3 +71,4 @@ publish-ask-fix =
 
     { $checks }
 publish-ask-conflicts = Pull request #{ $number } has conflicts with { $base }. Merge the latest { $base }, resolve the conflicts and commit. Do not push; the user does that.
+publish-ask-update = Pull request #{ $number } is behind { $base }. Merge the latest { $base } and commit. Do not push; the user does that.

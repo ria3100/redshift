@@ -26,6 +26,8 @@ pub(crate) const GUIDE: Guide = Guide {
 };
 
 const LIMIT: Duration = Duration::from_secs(20);
+/// GitHub can take long for a merge, and what came of it is not known if `gh` is ended.
+const WRITE_LIMIT: Duration = Duration::from_mins(1);
 /// Bytes of what `gh` says about an error that are kept.
 const MOST_ERROR: u64 = 64 * 1024;
 const POLL: Duration = Duration::from_millis(50);
@@ -106,10 +108,17 @@ impl Output {
 /// Runs `gh` in `folder`. An answer of more than `most` bytes is an error.
 pub(crate) fn gh(folder: &Path, args: &[&str], most: u64) -> Result<Output, Trouble> {
     let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
-    Ok(run(&gh, folder, args, most)?)
+    Ok(run(&gh, folder, args, most, LIMIT)?)
 }
 
-fn run(gh: &Path, folder: &Path, args: &[&str], most: u64) -> io::Result<Output> {
+/// The same for what changes something on GitHub. Only what the user does on a screen comes here.
+pub(crate) fn write(args: &[&str]) -> Result<Output, Trouble> {
+    let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
+    let folder = std::env::temp_dir();
+    Ok(run(&gh, &folder, args, MOST_ERROR, WRITE_LIMIT)?)
+}
+
+fn run(gh: &Path, folder: &Path, args: &[&str], most: u64, limit: Duration) -> io::Result<Output> {
     let mut command = Command::new(gh);
     command
         .args(args)
@@ -130,7 +139,7 @@ fn run(gh: &Path, folder: &Path, args: &[&str], most: u64) -> io::Result<Output>
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if began.elapsed() > LIMIT {
+        if began.elapsed() > limit {
             child.kill()?;
             child.wait()?;
             return Err(io::Error::from(io::ErrorKind::TimedOut));
@@ -268,10 +277,10 @@ pub(crate) mod tests {
         let program = folder.join("gh");
         std::fs::write(&program, "#!/bin/sh\necho \"$1\"; echo why >&2; exit 4\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let ran = run(&program, &folder, &["word"], 100).unwrap();
+        let ran = run(&program, &folder, &["word"], 100, LIMIT).unwrap();
         assert_eq!((ran.code, &*ran.stdout), (Some(4), &b"word\n"[..]));
         assert_eq!(ran.stderr, "why\n");
-        let error = run(&program, &folder, &["word"], 2).unwrap_err();
+        let error = run(&program, &folder, &["word"], 2, LIMIT).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         std::fs::remove_dir_all(folder).unwrap();
     }

@@ -26,6 +26,7 @@ mod looking;
 pub(crate) mod lost;
 mod mention;
 pub mod menus;
+mod merge;
 mod moved;
 mod notices;
 pub(crate) mod operation;
@@ -1155,6 +1156,12 @@ impl State {
                 repository,
                 number,
             } => self.choose_pull(&session, &repository, number),
+            Action::MergePull {
+                session,
+                number,
+                method,
+            } => self.begin_merge(at, session, number, merge::method_of(method)),
+            Action::EndDraft { session, number } => self.begin_end_draft(session, number),
             Action::ListBranches { session, query } => self.list_branches(at, &session, query),
             Action::SetStart { session, start } => self.set_start(at, &session, &start),
             Action::DeleteComment { session, id } => {
@@ -1605,6 +1612,18 @@ impl State {
         };
         let text = tr!(
             "publish-ask-conflicts",
+            number = pull.number.to_string(),
+            base = pull.base.clone()
+        );
+        self.ask(session, &text);
+    }
+
+    fn ask_to_update(&mut self, session: &str) {
+        let Some(pull) = self.pull_of(session) else {
+            return;
+        };
+        let text = tr!(
+            "publish-ask-update",
             number = pull.number.to_string(),
             base = pull.base.clone()
         );

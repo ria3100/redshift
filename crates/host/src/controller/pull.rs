@@ -10,7 +10,7 @@ use std::time::Instant;
 use redshift_core::pull::PullRef;
 use redshift_core::workspace::Session;
 use redshift_os::{after, on_main};
-use redshift_protocol::contract::{Action, SidePanel, Step};
+use redshift_protocol::contract::{Action, SidePanel};
 use redshift_protocol::message::ToScreen;
 
 use super::screen::{Screen, ScreenId};
@@ -57,7 +57,7 @@ impl State {
         }
     }
 
-    fn pull_looked(&mut self, session: &str, pull: &PullRef, looked: Looked) {
+    pub(super) fn pull_looked(&mut self, session: &str, pull: &PullRef, looked: Looked) {
         if self.workspace.session(session).is_none() {
             self.pull_views.forget(session);
         }
@@ -162,10 +162,13 @@ impl State {
                 rests,
                 content,
                 trouble: trouble.cloned(),
-                resolve: (steps.into_iter()).find(|item| item.step == Step::ResolveConflicts),
+                solves: steps,
                 news: view.and_then(View::news),
                 log: view.and_then(View::log).cloned(),
                 is_watched: self.watches_pull(&session.id),
+                write: (pull.as_ref())
+                    .and_then(|pull| self.pull_views.write(&session.id, pull))
+                    .cloned(),
                 pull,
             })
         };
@@ -218,13 +221,13 @@ fn comments(content: &Content) -> impl Iterator<Item = &Comment> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use redshift_git::Publication;
     use redshift_protocol::contract::{
         ChecksState, FoldReason, MergeStanding, PullLog, PullNews, PullSnapshot, StateMeaning,
-        TroubleKind,
+        Step, TroubleKind,
     };
     use redshift_protocol::message::Snapshot;
     use serde_json::{Value, json};
@@ -238,7 +241,7 @@ mod tests {
     const AT: ScreenId = ScreenId::WINDOW;
 
     /// The panel is open on session "a", whose pull request GitHub told this of.
-    fn showing(content: &Value) -> (State, PathBuf) {
+    pub(in crate::controller) fn showing(content: &Value) -> (State, PathBuf) {
         let (mut state, data) = with_sessions();
         let live = state.lives.get_mut("a").unwrap();
         live.publish.pull = Some(pull(""));
@@ -253,14 +256,14 @@ mod tests {
         (state, data)
     }
 
-    fn looked(content: &Value) -> Looked {
+    pub(in crate::controller) fn looked(content: &Value) -> Looked {
         Looked {
             result: Ok(read(content)),
             is_limited: false,
         }
     }
 
-    fn snapshot(state: &State) -> PullSnapshot {
+    pub(in crate::controller) fn snapshot(state: &State) -> PullSnapshot {
         let shown = |screen: &Screen| state.pull_shown(screen).snapshot();
         state.made_for(AT, shown).unwrap()
     }
@@ -324,7 +327,7 @@ mod tests {
         assert_eq!(page.talks[1].comments[0].author, "");
         let written = page.talks[1].comments[0].written;
         assert_eq!(written, Some(1_798_934_400.0));
-        assert_eq!(page.meaning, StateMeaning::Done);
+        assert_eq!(page.meaning, StateMeaning::Waits, "a required check failed");
         let _ = std::fs::remove_dir_all(data);
     }
 
@@ -434,6 +437,19 @@ mod tests {
         state.pull_looked("a", &pull, looked(&again));
         state.pull_looked("a", &pull, looked(&content));
         assert!(logs(&state).iter().all(|(_, log)| log.is_none()));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn a_branch_that_is_behind_can_be_given_to_the_agent() {
+        let mut content = plain();
+        content["mergeStateStatus"] = json!("BEHIND");
+        let (mut state, data) = showing(&content);
+        assert_eq!(snapshot(&state).page.unwrap().resolve, None);
+        let publish = &mut state.lives.get_mut("a").unwrap().publish;
+        publish.pull.as_mut().unwrap().is_behind = true;
+        let resolve = snapshot(&state).page.unwrap().resolve;
+        assert_eq!(resolve.unwrap().step, Step::UpdateBranch);
         let _ = std::fs::remove_dir_all(data);
     }
 

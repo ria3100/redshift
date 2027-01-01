@@ -10,6 +10,7 @@ use redshift_protocol::contract::Action;
 use redshift_protocol::message::{Refusal, Revision, ToScreen};
 
 use super::draft::{give_back, send};
+use super::merge::method_of;
 use super::{ScreenId, State, perform, with};
 
 /// Does what the user did on a screen, or tells the screen why not. With `sent` it leaves its field,
@@ -81,6 +82,16 @@ impl State {
             Action::BeginUndo { session } => self
                 .without_session(session)
                 .or_else(|| busy_unless(!self.is_rewinding(session) && !self.is_removing(session))),
+            Action::MergePull {
+                session,
+                number,
+                method,
+            } => self
+                .without_session(session)
+                .or_else(|| busy_unless(self.can_merge(session, *number, method_of(*method)))),
+            Action::EndDraft { session, number } => self
+                .without_session(session)
+                .or_else(|| busy_unless(self.can_end_draft(session, *number))),
             _ => None,
         }
     }

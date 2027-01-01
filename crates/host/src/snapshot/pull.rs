@@ -7,18 +7,19 @@
 use std::cmp::Reverse;
 use std::rc::Rc;
 
-use redshift_core::pull::{Hurdle, PullRef, Standing};
+use redshift_core::pull::{Hurdle, Method, PullRef, Standing};
 use redshift_core::watch::Ended;
 use redshift_protocol::contract::{
-    ChecksState, FoldReason, MergeHurdle, MergeNote, MergeStanding, OtherPull, PullCheck,
-    PullComment, PullCommit, PullLog, PullNews, PullOpinion, PullPage, PullSnapshot, PullState,
-    PullTalk, PullWords, StateMeaning, StepItem,
+    ChecksState, FoldReason, MergeHurdle, MergeMethod, MergeNote, MergeStanding, OtherPull,
+    PullCheck, PullComment, PullCommit, PullLog, PullMerging, PullNews, PullOpinion, PullPage,
+    PullSnapshot, PullState, PullTalk, PullWords, PullWork, StateMeaning, Step, StepItem,
 };
 
 use super::{checks_state, pull_meaning, trouble_item};
 use crate::checks::Check;
 use crate::github::Trouble;
 use crate::pull::log::{Log, job_of};
+use crate::pull::merge::{Deed, Stage, Write};
 use crate::pull::{Comment, Content, News, Opinion, Summary, Thread, Words, seconds_of};
 
 /// All that the panel depends on. It is cheap to compare, as what is the same is the same `Rc`.
@@ -30,10 +31,12 @@ pub(crate) struct PullShown {
     pub(crate) rests: bool,
     pub(crate) content: Option<Rc<Content>>,
     pub(crate) trouble: Option<Trouble>,
-    pub(crate) resolve: Option<StepItem>,
+    /// What can be done about the branch.
+    pub(crate) solves: Vec<StepItem>,
     pub(crate) news: Option<News>,
     pub(crate) log: Option<(String, Log)>,
     pub(crate) is_watched: bool,
+    pub(crate) write: Option<Write>,
 }
 
 impl PullShown {
@@ -67,10 +70,14 @@ impl PullShown {
             author: summary.author.clone(),
             head: summary.head.clone(),
             base: summary.base.clone(),
-            resolve: self
-                .resolve
-                .clone()
-                .filter(|_| matches!(standing, MergeStanding::Conflicts)),
+            resolve: match standing {
+                MergeStanding::Conflicts => self.solve(Step::ResolveConflicts),
+                MergeStanding::Behind => self.solve(Step::UpdateBranch),
+                _ => None,
+            },
+            merging: merging(summary),
+            can_end_draft: summary.merging.can_end_draft(),
+            work: self.write.as_ref().map(work),
             notes: match standing {
                 MergeStanding::Merged | MergeStanding::Closed => Vec::new(),
                 _ => notes(summary),
@@ -120,6 +127,11 @@ impl PullShown {
         }
     }
 
+    fn solve(&self, step: Step) -> Option<StepItem> {
+        let mut all = self.solves.iter();
+        all.find(|item| item.step == step).cloned()
+    }
+
     fn check(&self, check: &Check) -> PullCheck {
         let state = checks_state(Some(check.outcome));
         let log = self.log.as_ref().filter(|(page, _)| *page == check.url);
@@ -165,6 +177,35 @@ fn standing(standing: Standing) -> (MergeStanding, StateMeaning, Vec<MergeHurdle
     (standing, meaning, Vec::new())
 }
 
+fn merging(summary: &Summary) -> Option<PullMerging> {
+    let item = |method: Method| match method {
+        Method::Merge => MergeMethod::Merge,
+        Method::Squash => MergeMethod::Squash,
+        Method::Rebase => MergeMethod::Rebase,
+    };
+    let preferred = summary.methods.preferred?;
+    summary.merging.can_merge().then(|| PullMerging {
+        methods: summary.methods.allowed.iter().copied().map(item).collect(),
+        preferred: item(preferred),
+    })
+}
+
+fn work(write: &Write) -> PullWork {
+    match (&write.stage, write.deed) {
+        (Stage::Looking, _) => PullWork::Looking,
+        (Stage::Writing, Deed::Merge) => PullWork::Merging,
+        (Stage::Writing, Deed::EndDraft) => PullWork::EndingDraft,
+        (Stage::Changed, _) => PullWork::Changed,
+        (Stage::Unclear, _) => PullWork::Unclear,
+        (Stage::Failed(trouble), Deed::Merge) => PullWork::NotMerged {
+            trouble: trouble_item(trouble),
+        },
+        (Stage::Failed(trouble), Deed::EndDraft) => PullWork::StillDraft {
+            trouble: trouble_item(trouble),
+        },
+    }
+}
+
 fn hurdle(hurdle: Hurdle) -> MergeHurdle {
     let all = |names: Vec<String>| names.join(", ");
     match hurdle {
@@ -181,7 +222,7 @@ fn hurdle(hurdle: Hurdle) -> MergeHurdle {
 fn notes(summary: &Summary) -> Vec<MergeNote> {
     let notes = [
         (
-            summary.merging.can_write == Some(false),
+            summary.merging.rights.can_write == Some(false),
             MergeNote::NoPermission,
         ),
         (summary.merging.has_queue, MergeNote::Queue),

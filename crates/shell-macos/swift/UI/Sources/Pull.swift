@@ -225,10 +225,10 @@ private struct PullPageView: View {
             }
             .padding(.leading, Sizing.icon + Spacing.standard)
             if let resolve = page.resolve {
-                Button(L10n.publishConflicts) { send(.takeStep(session: session, step: resolve.step)) }
+                Button(resolve.step.title) { send(.takeStep(session: session, step: resolve.step)) }
                     .buttonStyle(.normal)
                     .disabled(resolve.obstacle != nil)
-                    .help(resolve.obstacle?.reason ?? L10n.publishConflictsHelp)
+                    .help(resolve.obstacle?.reason ?? (resolve.step == .updateBranch ? L10n.publishUpdateHelp : L10n.publishConflictsHelp))
             }
         }
     }

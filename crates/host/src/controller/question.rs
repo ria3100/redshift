@@ -16,6 +16,7 @@ use redshift_core::text::visible;
 use redshift_core::workspace::{Mode, Place};
 use redshift_os::{after, time_offset};
 
+use super::merge::{self, Deal};
 use super::removal::{Going, Tidied};
 use super::screen::{Screen, ScreenId};
 use super::{State, attention, moved, now, removal, settle, with};
@@ -111,6 +112,7 @@ pub(super) enum About {
         step: Step,
         branch: String,
     },
+    Merge(Box<Deal>),
 }
 
 impl About {
@@ -279,6 +281,7 @@ impl State {
                 step,
                 branch,
             } => self.question_of_main(session, *step, branch)?,
+            About::Merge(deal) => self.question_of_merge(deal)?,
             About::RemoveProject { project, going } => self.question_of_project(project, going)?,
             About::DeleteSession { session, kept } => {
                 let entry = self.workspace.session(session)?;
@@ -519,6 +522,7 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         (About::PushToMain { session, step, .. }, Answer::Confirmed) => {
             with(|state| state.go_step(at, &session, step));
         }
+        (About::Merge(deal), Answer::Confirmed) => merge::begin(at, *deal),
         (About::Snooze { session }, Answer::Time { seconds: until }) => {
             with(|state| state.snooze(&session, until));
         }

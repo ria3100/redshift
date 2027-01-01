@@ -354,8 +354,14 @@ redshift_shape::contract! {
         /// What GitHub is known to wait for.
         hurdles: Vec<MergeHurdle>,
         notes: Vec<MergeNote>,
-        /// What the agent can do about conflicts.
+        /// What the agent can do about conflicts, or about a branch that is behind.
         resolve: Option<StepItem>,
+        /// If the user can merge it now.
+        merging: Option<PullMerging>,
+        /// It is a draft, and the user can say that it is ready.
+        can_end_draft: bool,
+        /// What the user has GitHub do about it, or what came of it.
+        work: Option<PullWork>,
         opinions: Vec<PullOpinion>,
         more_opinions: bool,
         /// The commits since the user looked last.
@@ -375,6 +381,12 @@ redshift_shape::contract! {
         more_commits: bool,
         talks: Vec<PullTalk>,
         more_talks: bool,
+    }
+
+    /// The methods that can be chosen, and the one to begin with.
+    struct PullMerging {
+        methods: Vec<MergeMethod>,
+        preferred: MergeMethod,
     }
 
     /// What each reviewer said last.
@@ -1524,6 +1536,22 @@ redshift_shape::contract! {
     /// What GitHub says about merging.
     enum MergeStanding { Merged, Closed, Draft, Ready, Blocked, Behind, Conflicts, Checking, Unclear }
 
+    #[derive(Copy, Eq)]
+    enum MergeMethod { Merge, Squash, Rebase }
+
+    enum PullWork {
+        /// The user is asked after that.
+        Looking,
+        Merging,
+        EndingDraft,
+        /// Nothing was done, as the pull request changed.
+        Changed,
+        /// It is not known whether GitHub did it.
+        Unclear,
+        NotMerged { trouble: GithubTrouble },
+        StillDraft { trouble: GithubTrouble },
+    }
+
     enum MergeHurdle {
         Failed { names: String },
         /// Checks that were cancelled or wait for a person.
@@ -1574,6 +1602,8 @@ redshift_shape::contract! {
         CreatePull,
         FixChecks,
         ResolveConflicts,
+        /// Brings what is new in the base branch into this one.
+        UpdateBranch,
     }
 
     /// Why a step cannot be taken now.
@@ -2023,6 +2053,10 @@ redshift_shape::contract! {
         ToggleCheckLog { session: String, page: String },
         /// Shows another pull request of the same branch from now on.
         ChoosePull { session: String, repository: String, number: u32 },
+        /// Asks the user first, every time.
+        MergePull { session: String, number: u32, method: MergeMethod },
+        /// Says on GitHub that it is no draft any more.
+        EndDraft { session: String, number: u32 },
         TogglePull,
         /// Begins or ends watching the session's pull request.
         SetWatch { session: String, on: bool },

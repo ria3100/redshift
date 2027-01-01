@@ -145,6 +145,10 @@
         "editSchedule": {
           "schedule": "text?"
         },
+        "endDraft": {
+          "number": "u32",
+          "session": "text"
+        },
         "endSnooze": {
           "session": "text"
         },
@@ -180,6 +184,11 @@
           "session": "text"
         },
         "markUnread": {
+          "session": "text"
+        },
+        "mergePull": {
+          "method": "MergeMethod",
+          "number": "u32",
           "session": "text"
         },
         "newSession": {
@@ -1568,6 +1577,13 @@
         }
       }
     },
+    "MergeMethod": {
+      "oneOf": {
+        "merge": {},
+        "rebase": {},
+        "squash": {}
+      }
+    },
     "MergeNote": {
       "oneOf": {
         "mergesItself": {},
@@ -1837,6 +1853,12 @@
         "reading": {}
       }
     },
+    "PullMerging": {
+      "fields": {
+        "methods": "[MergeMethod]",
+        "preferred": "MergeMethod"
+      }
+    },
     "PullNews": {
       "oneOf": {
         "commits": {
@@ -1856,12 +1878,14 @@
         "author": "text",
         "base": "text",
         "canChoose": "bool",
+        "canEndDraft": "bool",
         "checks": "[PullCheck]",
         "commits": "[PullCommit]",
         "description": "PullWords",
         "head": "text",
         "hurdles": "[MergeHurdle]",
         "meaning": "StateMeaning",
+        "merging": "PullMerging?",
         "moreChecks": "bool",
         "moreCommits": "bool",
         "moreOpinions": "bool",
@@ -1876,7 +1900,8 @@
         "state": "PullState",
         "talks": "[PullTalk]",
         "title": "text",
-        "unreadFailures": "u32"
+        "unreadFailures": "u32",
+        "work": "PullWork?"
       }
     },
     "PullSnapshot": {
@@ -1911,6 +1936,21 @@
         "cut": "bool",
         "hadHidden": "bool",
         "text": "text"
+      }
+    },
+    "PullWork": {
+      "oneOf": {
+        "changed": {},
+        "endingDraft": {},
+        "looking": {},
+        "merging": {},
+        "notMerged": {
+          "trouble": "GithubTrouble"
+        },
+        "stillDraft": {
+          "trouble": "GithubTrouble"
+        },
+        "unclear": {}
       }
     },
     "Question": {
@@ -2659,7 +2699,8 @@
         "fixChecks": {},
         "push": {},
         "pushAndCreatePull": {},
-        "resolveConflicts": {}
+        "resolveConflicts": {},
+        "updateBranch": {}
       }
     },
     "StepItem": {

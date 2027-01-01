@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What is in a pull request, as GitHub tells it, and when to ask again. It only reads.
+//! What is in a pull request, as GitHub tells it, and when to ask again.
 //!
 //! Others wrote nearly all of these texts. They are made visible and cut to a size here, once, so
 //! that whatever takes them from here has the same.
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use redshift_core::address::is_page;
-use redshift_core::pull::{Facts, Hurdle, PullRef, Standing, Verdict};
+use redshift_core::pull::{Facts, Hurdle, Method, Methods, PullRef, Rights, Standing, Verdict};
 use redshift_core::text::{visible, without_comments, without_tags, without_unused_names};
 use redshift_core::watch::Ended;
 use serde_json::Value;
@@ -23,8 +23,10 @@ use crate::github::{Output, Trouble};
 use crate::watch::{RESERVE, invalid, is_cut, nodes, text};
 
 pub(crate) mod log;
+pub(crate) mod merge;
 
 use self::log::{Excerpt, Log};
+use self::merge::{Deed, Stage, Write};
 
 /// Between two looks at one pull request.
 const INTERVAL: Duration = Duration::from_secs(30);
@@ -51,17 +53,24 @@ pub(crate) type Ask<'a> = &'a mut dyn FnMut(&[&str]) -> Result<Output, Trouble>;
 pub(crate) fn summary_fields(number: u32) -> String {
     format!(
         "number title url state isDraft isCrossRepository headRefName headRefOid baseRefName
-        mergeStateStatus reviewDecision isMergeQueueEnabled
+        mergeStateStatus reviewDecision isMergeQueueEnabled viewerDidAuthor
         author {{ login }} headRepositoryOwner {{ login }}
-        autoMergeRequest {{ enabledAt }} baseRepository {{ viewerPermission }}
+        autoMergeRequest {{ enabledAt }}
+        baseRepository {{
+          nameWithOwner viewerPermission viewerDefaultMergeMethod deleteBranchOnMerge
+          mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed
+        }}
+        closingIssuesReferences(first: 20) {{ nodes {{ number repository {{ nameWithOwner }} }} }}
         baseRef {{
-          refUpdateRule {{ requiredStatusCheckContexts requiresConversationResolution }}
-          rules(first: 100) {{ nodes {{ parameters {{
+          refUpdateRule {{
+            requiredStatusCheckContexts requiresConversationResolution requiresLinearHistory
+          }}
+          rules(first: 100) {{ nodes {{ type parameters {{
             ... on RequiredStatusChecksParameters {{ requiredStatusChecks {{ context }} }}
-            ... on PullRequestParameters {{ requiredReviewThreadResolution }}
+            ... on PullRequestParameters {{ requiredReviewThreadResolution allowedMergeMethods }}
           }} }} }}
         }}
-        lastCommit: commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{
+        lastCommit: commits(last: 1) {{ totalCount nodes {{ commit {{ oid statusCheckRollup {{
           contexts(first: 100) {{
             totalCount
             checkRunCountsByState {{ state count }} statusContextCountsByState {{ state count }}
@@ -80,7 +89,7 @@ pub(crate) fn summary_fields(number: u32) -> String {
           }}
         }} }} }} }}
         opinions: latestOpinionatedReviews(last: 50) {{ nodes {{ state author {{ login }} }} }}
-        resolutions: reviewThreads(last: 100) {{ nodes {{ isResolved }} }}"
+        resolutions: reviewThreads(last: 100) {{ totalCount nodes {{ isResolved }} }}"
     )
 }
 
@@ -147,6 +156,16 @@ pub(crate) struct Summary {
     pub(crate) unread_failures: u64,
     /// What each reviewer said last.
     pub(crate) opinions: Listed<(String, Opinion)>,
+    pub(crate) methods: Methods,
+    /// If GitHub told.
+    pub(crate) commit_count: Option<u64>,
+    /// Threads that are not resolved, among those that were read.
+    pub(crate) unresolved: usize,
+    pub(crate) more_threads: bool,
+    /// Issues that the merge closes, as in `#12` or `owner/name#12`.
+    pub(crate) closes: Vec<String>,
+    /// GitHub deletes the branch after the merge.
+    pub(crate) deletes_head: bool,
 }
 
 /// A text that somebody else wrote, in Markdown.
@@ -273,13 +292,14 @@ fn gaps(answer: &Value) -> BTreeSet<&str> {
 }
 
 /// Fields that say nothing about merging.
-const APART: [&str; 10] = [
+const APART: [&str; 11] = [
     "title",
     "url",
     "body",
     "author",
     "headRepositoryOwner",
     "headRef",
+    "closingIssuesReferences",
     "commits",
     "reviewThreads",
     "reviews",
@@ -339,7 +359,10 @@ impl Summary {
             },
             is_partial: gaps.iter().any(|gap| !APART.contains(gap)),
             has_queue: pull["isMergeQueueEnabled"] == true,
-            can_write: permission.map(|it| matches!(it, "ADMIN" | "MAINTAIN" | "WRITE")),
+            rights: Rights {
+                can_write: permission.map(|it| matches!(it, "ADMIN" | "MAINTAIN" | "WRITE")),
+                is_author: pull["viewerDidAuthor"] == true,
+            },
             hurdles: hurdles(pull, contexts, &checks, &opinions.items),
         };
         let branch = label(&pull["headRefName"]);
@@ -360,8 +383,62 @@ impl Summary {
             unread_failures: unread_failures(contexts),
             checks,
             opinions,
+            methods: methods(pull),
+            commit_count: pull["lastCommit"]["totalCount"].as_u64(),
+            unresolved: nodes(&pull["resolutions"])
+                .filter(|thread| thread["isResolved"] == false)
+                .count(),
+            more_threads: is_cut(&pull["resolutions"]),
+            closes: closes(pull),
+            // It leaves those of forks.
+            deletes_head: pull["baseRepository"]["deleteBranchOnMerge"] == true
+                && pull["isCrossRepository"] == false,
         })
     }
+}
+
+fn methods(pull: &Value) -> Methods {
+    let method = |name: &Value| match text(name) {
+        "MERGE" => Some(Method::Merge),
+        "SQUASH" => Some(Method::Squash),
+        "REBASE" => Some(Method::Rebase),
+        _ => None,
+    };
+    let repository = &pull["baseRepository"];
+    let in_repository = [
+        ("mergeCommitAllowed", Method::Merge),
+        ("squashMergeAllowed", Method::Squash),
+        ("rebaseMergeAllowed", Method::Rebase),
+    ];
+    let in_repository = in_repository.iter();
+    let in_repository: Vec<_> = in_repository
+        .filter(|(name, _)| repository[name] == true)
+        .map(|(_, method)| *method)
+        .collect();
+    let rules = || nodes(&pull["baseRef"]["rules"]);
+    let of_rules: Vec<Vec<_>> = rules()
+        .filter_map(|rule| rule["parameters"]["allowedMergeMethods"].as_array())
+        .map(|names| names.iter().filter_map(method).collect())
+        .collect();
+    let linear = pull["baseRef"]["refUpdateRule"]["requiresLinearHistory"] == true
+        || rules().any(|rule| rule["type"] == "REQUIRED_LINEAR_HISTORY");
+    let preferred = method(&repository["viewerDefaultMergeMethod"]);
+    Methods::new(&in_repository, &of_rules, linear, preferred)
+}
+
+fn closes(pull: &Value) -> Vec<String> {
+    let here = &pull["baseRepository"]["nameWithOwner"];
+    nodes(&pull["closingIssuesReferences"])
+        .filter_map(|issue| {
+            let number = issue["number"].as_u64()?;
+            let repository = &issue["repository"]["nameWithOwner"];
+            Some(if repository == here {
+                format!("#{number}")
+            } else {
+                format!("{}#{number}", label(repository))
+            })
+        })
+        .collect()
 }
 
 fn rank(outcome: Outcome) -> u8 {
@@ -645,6 +722,8 @@ pub(crate) struct View {
     /// `None` while GitHub is asked, and once the pull request has ended.
     next: Option<Instant>,
     is_asking: bool,
+    /// What GitHub is asked now may be from before something was written there.
+    is_outdated: bool,
     failures: u32,
     /// Looks in a row at which GitHub was still finding out.
     checking: u32,
@@ -670,6 +749,7 @@ impl View {
             trouble: None,
             next: Some(now),
             is_asking: false,
+            is_outdated: false,
             failures: 0,
             checking: 0,
             seen: None,
@@ -709,12 +789,22 @@ impl View {
         Some(self.pull.clone())
     }
 
+    /// Something was written to GitHub.
+    fn look_anew(&mut self, now: Instant) {
+        self.is_outdated = self.is_asking;
+        self.next = (!self.is_asking).then_some(now);
+    }
+
     /// Ignores the answer about another pull request, which was shown when it was asked for.
     fn heard(&mut self, pull: &PullRef, looked: Looked, now: Instant) {
         if *pull != self.pull {
             return;
         }
         self.is_asking = false;
+        if std::mem::take(&mut self.is_outdated) {
+            self.next = Some(now);
+            return;
+        }
         let mut wait = match looked.result {
             Ok(content) => {
                 let standing = content.summary.merging.standing();
@@ -763,19 +853,21 @@ impl View {
 /// What is looked at, by session. The limit of GitHub is one for all of a host.
 #[derive(Default)]
 pub(crate) struct Views {
-    views: HashMap<String, View>,
+    by_session: HashMap<String, View>,
     /// The hosts that are left alone, until then.
     rests: HashMap<String, Instant>,
+    /// What the user has GitHub change, or what came of it, by session.
+    writes: HashMap<String, Write>,
 }
 
 impl Views {
     /// What was read of this pull request.
     pub(crate) fn get(&self, session: &str, pull: &PullRef) -> Option<&View> {
-        self.views.get(session).filter(|view| view.is_of(pull))
+        self.by_session.get(session).filter(|view| view.is_of(pull))
     }
 
     pub(crate) fn content(&self, session: &str) -> Option<&Content> {
-        self.views.get(session)?.content.as_deref()
+        self.by_session.get(session)?.content.as_deref()
     }
 
     pub(crate) fn rests(&self, host: &str, now: Instant) -> bool {
@@ -786,10 +878,10 @@ impl Views {
     pub(crate) fn begin(&mut self, session: &str, pull: &PullRef, now: Instant) -> bool {
         if self.get(session, pull).is_none() {
             let view = View::new(pull.clone(), now);
-            self.views.insert(session.to_owned(), view);
+            self.by_session.insert(session.to_owned(), view);
         }
         let rests = self.rests(&pull.host, now);
-        let view = self.views.get_mut(session).filter(|_| !rests);
+        let view = self.by_session.get_mut(session).filter(|_| !rests);
         view.is_some_and(|view| view.begin(now).is_some())
     }
 
@@ -797,34 +889,87 @@ impl Views {
         if looked.is_limited {
             self.rests.insert(pull.host.clone(), now + LIMIT_PAUSE);
         }
-        if let Some(view) = self.views.get_mut(session) {
+        if let Some(view) = self.by_session.get_mut(session) {
             view.heard(pull, looked, now);
+        }
+        let Some(content) = self.content(session) else {
+            return;
+        };
+        let merging = &content.summary.merging;
+        let (has_ended, is_draft) = (merging.ended.is_some(), merging.is_draft);
+        self.writes.retain(|owner, write| {
+            let is_settled = has_ended || (write.deed == Deed::EndDraft && !is_draft);
+            owner != session || write.is_busy() || !is_settled
+        });
+    }
+
+    /// Nobody else changes the same pull request at the same time.
+    pub(crate) fn begin_write(&mut self, session: &str, write: Write) -> bool {
+        let is_busy =
+            self.is_busy(&write.pull) || self.writes.get(session).is_some_and(Write::is_busy);
+        if !is_busy {
+            self.writes.insert(session.to_owned(), write);
+        }
+        !is_busy
+    }
+
+    pub(crate) fn is_busy(&self, pull: &PullRef) -> bool {
+        let mut all = self.writes.values();
+        all.any(|write| write.is_busy() && write.pull.is_same(pull))
+    }
+
+    /// Without a `stage` there is nothing to say about it.
+    pub(crate) fn end_write(&mut self, session: &str, stage: Option<Stage>) {
+        match (stage, self.writes.get_mut(session)) {
+            (Some(stage), Some(write)) => write.stage = stage,
+            _ => {
+                self.writes.remove(session);
+            }
+        }
+    }
+
+    pub(crate) fn write(&self, session: &str, pull: &PullRef) -> Option<&Write> {
+        let write = self.writes.get(session);
+        write.filter(|write| write.pull.is_same(pull))
+    }
+
+    /// It is not known what GitHub would have made of it if the app ended now.
+    pub(crate) fn is_writing(&self) -> bool {
+        let mut all = self.writes.values();
+        all.any(|write| write.stage == Stage::Writing)
+    }
+
+    pub(crate) fn look_anew(&mut self, session: &str, now: Instant) {
+        if let Some(view) = self.by_session.get_mut(session) {
+            view.look_anew(now);
         }
     }
 
     pub(crate) fn hurry(&mut self, session: &str, now: Instant) {
-        if let Some(view) = self.views.get_mut(session) {
+        if let Some(view) = self.by_session.get_mut(session) {
             view.hurry(now);
         }
     }
 
     pub(crate) fn forget(&mut self, session: &str) {
-        self.views.remove(session);
+        self.by_session.remove(session);
     }
 
     /// The user looked at all that there is, and looks at something else now.
     pub(crate) fn saw(&mut self, session: &str) {
-        if let Some(view) = self.views.get_mut(session)
+        if let Some(view) = self.by_session.get_mut(session)
             && let Some(content) = &view.content
         {
             view.seen = Some(content.summary.commit.clone());
         }
+        self.writes
+            .retain(|owner, write| owner != session || write.is_busy());
     }
 
     /// Opens the log of the check with this address in place of any other, or closes it. Returns
     /// what to read, which is told with `heard_log`.
     pub(crate) fn toggle_log(&mut self, session: &str, page: &str) -> Option<(PullRef, String)> {
-        let view = self.views.get_mut(session)?;
+        let view = self.by_session.get_mut(session)?;
         if view.log.take_if(|(open, _)| open == page).is_some() {
             return None;
         }
@@ -837,7 +982,10 @@ impl Views {
 
     /// Ignores a log that was closed meanwhile.
     pub(crate) fn heard_log(&mut self, session: &str, page: &str, read: Result<Excerpt, Trouble>) {
-        let log = self.views.get_mut(session).and_then(|it| it.log.as_mut());
+        let log = self
+            .by_session
+            .get_mut(session)
+            .and_then(|it| it.log.as_mut());
         if let Some((_, log)) = log.filter(|(open, _)| open == page) {
             *log = match read {
                 Ok(excerpt) => Log::Read(Rc::new(excerpt)),

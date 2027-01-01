@@ -496,6 +496,9 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
     public var hurdles: [MergeHurdle]
     public var notes: [MergeNote]
     public var resolve: StepItem?
+    public var merging: PullMerging?
+    public var canEndDraft: Bool
+    public var work: PullWork?
     public var opinions: [PullOpinion]
     public var moreOpinions: Bool
     public var news: PullNews?
@@ -510,7 +513,7 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
     public var talks: [PullTalk]
     public var moreTalks: Bool
 
-    public init(number: UInt32, title: String, state: PullState, author: String, head: String, base: String, standing: MergeStanding, meaning: StateMeaning, hurdles: [MergeHurdle], notes: [MergeNote], resolve: StepItem?, opinions: [PullOpinion], moreOpinions: Bool, news: PullNews?, others: [OtherPull], canChoose: Bool, description: PullWords, checks: [PullCheck], moreChecks: Bool, unreadFailures: UInt32, commits: [PullCommit], moreCommits: Bool, talks: [PullTalk], moreTalks: Bool) {
+    public init(number: UInt32, title: String, state: PullState, author: String, head: String, base: String, standing: MergeStanding, meaning: StateMeaning, hurdles: [MergeHurdle], notes: [MergeNote], resolve: StepItem?, merging: PullMerging?, canEndDraft: Bool, work: PullWork?, opinions: [PullOpinion], moreOpinions: Bool, news: PullNews?, others: [OtherPull], canChoose: Bool, description: PullWords, checks: [PullCheck], moreChecks: Bool, unreadFailures: UInt32, commits: [PullCommit], moreCommits: Bool, talks: [PullTalk], moreTalks: Bool) {
         self.number = number
         self.title = title
         self.state = state
@@ -522,6 +525,9 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
         self.hurdles = hurdles
         self.notes = notes
         self.resolve = resolve
+        self.merging = merging
+        self.canEndDraft = canEndDraft
+        self.work = work
         self.opinions = opinions
         self.moreOpinions = moreOpinions
         self.news = news
@@ -535,6 +541,16 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
         self.moreCommits = moreCommits
         self.talks = talks
         self.moreTalks = moreTalks
+    }
+}
+
+nonisolated public struct PullMerging: Codable, Hashable, Sendable {
+    public var methods: [MergeMethod]
+    public var preferred: MergeMethod
+
+    public init(methods: [MergeMethod], preferred: MergeMethod) {
+        self.methods = methods
+        self.preferred = preferred
     }
 }
 
@@ -3238,6 +3254,100 @@ nonisolated public enum MergeStanding: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum MergeMethod: Codable, Hashable, Sendable {
+    case merge
+    case squash
+    case rebase
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "merge":
+            self = .merge
+        case "squash":
+            self = .squash
+        case "rebase":
+            self = .rebase
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .merge:
+            try container.encode("merge", forKey: .type)
+        case .squash:
+            try container.encode("squash", forKey: .type)
+        case .rebase:
+            try container.encode("rebase", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum PullWork: Codable, Hashable, Sendable {
+    case looking
+    case merging
+    case endingDraft
+    case changed
+    case unclear
+    case notMerged(trouble: GithubTrouble)
+    case stillDraft(trouble: GithubTrouble)
+
+    private enum CodingKeys: String, CodingKey {
+        case type, trouble
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "looking":
+            self = .looking
+        case "merging":
+            self = .merging
+        case "endingDraft":
+            self = .endingDraft
+        case "changed":
+            self = .changed
+        case "unclear":
+            self = .unclear
+        case "notMerged":
+            self = .notMerged(trouble: try container.decode(GithubTrouble.self, forKey: .trouble))
+        case "stillDraft":
+            self = .stillDraft(trouble: try container.decode(GithubTrouble.self, forKey: .trouble))
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .looking:
+            try container.encode("looking", forKey: .type)
+        case .merging:
+            try container.encode("merging", forKey: .type)
+        case .endingDraft:
+            try container.encode("endingDraft", forKey: .type)
+        case .changed:
+            try container.encode("changed", forKey: .type)
+        case .unclear:
+            try container.encode("unclear", forKey: .type)
+        case let .notMerged(trouble):
+            try container.encode("notMerged", forKey: .type)
+            try container.encode(trouble, forKey: .trouble)
+        case let .stillDraft(trouble):
+            try container.encode("stillDraft", forKey: .type)
+            try container.encode(trouble, forKey: .trouble)
+        }
+    }
+}
+
 nonisolated public enum MergeHurdle: Codable, Hashable, Sendable {
     case failed(names: String)
     case held(names: String)
@@ -3498,6 +3608,7 @@ nonisolated public enum Step: Codable, Hashable, Sendable {
     case createPull
     case fixChecks
     case resolveConflicts
+    case updateBranch
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -3522,6 +3633,8 @@ nonisolated public enum Step: Codable, Hashable, Sendable {
             self = .fixChecks
         case "resolveConflicts":
             self = .resolveConflicts
+        case "updateBranch":
+            self = .updateBranch
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -3546,6 +3659,8 @@ nonisolated public enum Step: Codable, Hashable, Sendable {
             try container.encode("fixChecks", forKey: .type)
         case .resolveConflicts:
             try container.encode("resolveConflicts", forKey: .type)
+        case .updateBranch:
+            try container.encode("updateBranch", forKey: .type)
         }
     }
 }
@@ -5213,6 +5328,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case openPullComment(session: String, comment: String)
     case toggleCheckLog(session: String, page: String)
     case choosePull(session: String, repository: String, number: UInt32)
+    case mergePull(session: String, number: UInt32, method: MergeMethod)
+    case endDraft(session: String, number: UInt32)
     case togglePull
     case setWatch(session: String, on: Bool)
     case resumeWatch(session: String)
@@ -5261,7 +5378,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5493,6 +5610,10 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .toggleCheckLog(session: try container.decode(String.self, forKey: .session), page: try container.decode(String.self, forKey: .page))
         case "choosePull":
             self = .choosePull(session: try container.decode(String.self, forKey: .session), repository: try container.decode(String.self, forKey: .repository), number: try container.decode(UInt32.self, forKey: .number))
+        case "mergePull":
+            self = .mergePull(session: try container.decode(String.self, forKey: .session), number: try container.decode(UInt32.self, forKey: .number), method: try container.decode(MergeMethod.self, forKey: .method))
+        case "endDraft":
+            self = .endDraft(session: try container.decode(String.self, forKey: .session), number: try container.decode(UInt32.self, forKey: .number))
         case "togglePull":
             self = .togglePull
         case "setWatch":
@@ -6033,6 +6154,15 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode("choosePull", forKey: .type)
             try container.encode(session, forKey: .session)
             try container.encode(repository, forKey: .repository)
+            try container.encode(number, forKey: .number)
+        case let .mergePull(session, number, method):
+            try container.encode("mergePull", forKey: .type)
+            try container.encode(session, forKey: .session)
+            try container.encode(number, forKey: .number)
+            try container.encode(method, forKey: .method)
+        case let .endDraft(session, number):
+            try container.encode("endDraft", forKey: .type)
+            try container.encode(session, forKey: .session)
             try container.encode(number, forKey: .number)
         case .togglePull:
             try container.encode("togglePull", forKey: .type)

@@ -20,7 +20,7 @@ use crate::checks::{self, Check, Outcome};
 use crate::github::{Output, Trouble, gh, is_github, owner};
 use redshift_protocol::contract::{Step, StepObstacle};
 
-const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,baseRefName,headRefName,headRefOid,\
+const PULL_FIELDS: &str = "number,title,url,state,isDraft,mergeable,mergeStateStatus,baseRefName,headRefName,headRefOid,\
     statusCheckRollup";
 /// Answers that have to fail to come before that is shown: the network is often gone for a moment.
 const FAILURES: u32 = 2;
@@ -45,6 +45,8 @@ pub(crate) struct Pull {
     /// The last commit of that branch on GitHub.
     pub(crate) commit: String,
     pub(crate) conflicts: bool,
+    /// It has to have the latest commit of its base before it can be merged.
+    pub(crate) is_behind: bool,
     /// The worst of its checks; `None` without checks.
     pub(crate) checks: Option<Outcome>,
     pub(crate) failed: Vec<Check>,
@@ -256,6 +258,8 @@ impl Publish {
             Step::ResolveConflicts
         } else if open.is_some_and(|pull| pull.checks == Some(Outcome::Failed)) {
             Step::FixChecks
+        } else if open.is_some_and(|pull| pull.is_behind) {
+            Step::UpdateBranch
         } else if creates {
             Step::CreatePull
         } else {
@@ -285,6 +289,7 @@ impl Publish {
         let solves = [
             (Step::ResolveConflicts, conflicts),
             (Step::FixChecks, failed),
+            (Step::UpdateBranch, open.is_some_and(|pull| pull.is_behind)),
         ];
         let solves = solves.into_iter().filter(|(_, makes_sense)| *makes_sense);
         steps
@@ -542,6 +547,7 @@ fn parse(value: &Value) -> Option<Pull> {
         head: text("headRefName")?,
         commit: text("headRefOid")?,
         conflicts: value["mergeable"] == "CONFLICTING",
+        is_behind: value["mergeStateStatus"] == "BEHIND",
         checks: checks.iter().map(|check| check.outcome).max(),
         failed: checks
             .into_iter()
@@ -654,6 +660,12 @@ pub(crate) mod tests {
         assert_eq!(next(1, 1, Some(pull(FAILED))), Some(Step::CommitAndPush));
         assert_eq!(next(0, 1, Some(pull(FAILED))), Some(Step::Push));
         assert_eq!(next(0, 0, Some(pull(FAILED))), Some(Step::ResolveConflicts));
+        let behind = Pull {
+            is_behind: true,
+            ..sound()
+        };
+        assert_eq!(next(0, 0, Some(behind.clone())), Some(Step::UpdateBranch));
+        assert_eq!(next(0, 1, Some(behind)), Some(Step::Push));
 
         let with = |uncommitted, change: &dyn Fn(&mut Publication)| {
             let mut publish = on_the_way(uncommitted, 1, None);

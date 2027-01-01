@@ -33,6 +33,8 @@ publish-fix = チェックを修正
 publish-fix-help = 失敗したチェックの修正とコミットをエージェントに依頼（プッシュは含まない）
 publish-conflicts = 競合を解消
 publish-conflicts-help = ベースブランチの取り込み、競合の解消、コミットをエージェントに依頼（プッシュは含まない）
+publish-update = ベースを取り込む
+publish-update-help = ベースブランチの取り込みとコミットをエージェントに依頼（プッシュは含まない）
 publish-open = PR を開く
 publish-more = そのほかの操作
 publish-draft = 下書き
@@ -57,3 +59,4 @@ publish-ask-fix =
 
     { $checks }
 publish-ask-conflicts = PR #{ $number } が { $base } と競合しています。最新の { $base } を取り込んで競合を解消し、コミットしてください。プッシュはユーザーが行うので、しないでください。
+publish-ask-update = PR #{ $number } に { $base } の最新の変更が入っていません。最新の { $base } を取り込んで、コミットしてください。プッシュはユーザーが行うので、しないでください。

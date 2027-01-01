@@ -154,6 +154,7 @@ impl State {
             || self.clearing.is_some()
             || self.scheduling.is_beginning()
             || self.saving.is_awaited()
+            || self.pull_views.is_writing()
             || self.lives.values().any(Live::has_other_work)
     }
 

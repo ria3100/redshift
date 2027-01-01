@@ -30,6 +30,13 @@ impl PullRef {
             self.host, self.repository, self.number
         )
     }
+
+    /// Whatever the branches are called here.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.number == other.number
+            && self.repository == other.repository
+            && self.host == other.host
+    }
 }
 
 /// One for each branch, the last found at the end.
@@ -87,6 +94,16 @@ pub enum Hurdle {
     Unresolved(u32),
 }
 
+impl Hurdle {
+    /// A required check has not passed.
+    fn is_check(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed(_) | Self::Held(_) | Self::Running(_) | Self::Missing(_)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facts {
     pub ended: Option<Ended>,
@@ -97,9 +114,17 @@ pub struct Facts {
     pub is_partial: bool,
     /// The base branch takes changes from a queue only.
     pub has_queue: bool,
-    /// Whether the user may write to the repository, if GitHub told.
-    pub can_write: Option<bool>,
+    pub rights: Rights,
     pub hurdles: Vec<Hurdle>,
+}
+
+/// What the user is to the repository and the pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rights {
+    /// Whether they may write to the repository, if GitHub told.
+    pub can_write: Option<bool>,
+    /// They made the pull request.
+    pub is_author: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,11 +151,75 @@ impl Facts {
         }
         match self.verdict {
             Verdict::Allowed | Verdict::Unknown if self.is_partial => Standing::Unclear,
-            Verdict::Allowed => Standing::Ready,
+            Verdict::Allowed => {
+                let checks = self.hurdles.iter().filter(|hurdle| hurdle.is_check());
+                let checks: Vec<_> = checks.cloned().collect();
+                // GitHub may let some people merge in spite of them.
+                if checks.is_empty() {
+                    Standing::Ready
+                } else {
+                    Standing::Blocked(checks)
+                }
+            }
             Verdict::Blocked => Standing::Blocked(self.hurdles.clone()),
             Verdict::Behind => Standing::Behind,
             Verdict::Conflicts => Standing::Conflicts,
             Verdict::Unknown => Standing::Checking,
+        }
+    }
+
+    /// Whether the user can merge it from here. A queue can only be used on GitHub.
+    pub fn can_merge(&self) -> bool {
+        self.standing() == Standing::Ready && !self.has_queue && self.rights.can_write == Some(true)
+    }
+
+    /// Whether the user can say that it is no draft any more.
+    pub fn can_end_draft(&self) -> bool {
+        self.standing() == Standing::Draft
+            && (self.rights.is_author || self.rights.can_write == Some(true))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Method {
+    /// With a commit that joins the branches.
+    Merge,
+    /// As one commit.
+    Squash,
+    Rebase,
+}
+
+impl Method {
+    pub const ALL: [Self; 3] = [Self::Merge, Self::Squash, Self::Rebase];
+}
+
+/// How a pull request may be merged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Methods {
+    pub allowed: Vec<Method>,
+    /// Chosen at first.
+    pub preferred: Option<Method>,
+}
+
+impl Methods {
+    /// Those that the repository and each rule of the branch allow. A `linear` history has no
+    /// commits that join branches.
+    pub fn new(
+        repository: &[Method],
+        rules: &[Vec<Method>],
+        linear: bool,
+        preferred: Option<Method>,
+    ) -> Self {
+        let mut allowed = Method::ALL.to_vec();
+        allowed.retain(|method| {
+            repository.contains(method)
+                && rules.iter().all(|rule| rule.contains(method))
+                && !(linear && *method == Method::Merge)
+        });
+        let preferred = preferred.filter(|method| allowed.contains(method));
+        Self {
+            preferred: preferred.or_else(|| allowed.first().copied()),
+            allowed,
         }
     }
 }
@@ -171,7 +260,10 @@ mod tests {
             verdict,
             is_partial: false,
             has_queue: false,
-            can_write: Some(true),
+            rights: Rights {
+                can_write: Some(true),
+                is_author: false,
+            },
             hurdles: vec![Hurdle::LacksApproval],
         }
     }
@@ -201,6 +293,117 @@ mod tests {
             assert_eq!(facts.standing(), Standing::Draft);
             facts.ended = Some(Ended::Merged);
             assert_eq!(facts.standing(), Standing::Ended(Ended::Merged));
+        }
+    }
+
+    #[test]
+    fn only_what_github_allows_can_be_merged() {
+        let ready = facts(Verdict::Allowed);
+        assert!(ready.can_merge());
+        for verdict in [
+            Verdict::Blocked,
+            Verdict::Behind,
+            Verdict::Conflicts,
+            Verdict::Unknown,
+        ] {
+            assert!(!facts(verdict).can_merge(), "{verdict:?}");
+        }
+        let changes: [fn(&mut Facts); 7] = [
+            |it| it.is_draft = true,
+            |it| it.ended = Some(Ended::Merged),
+            |it| it.ended = Some(Ended::Closed),
+            |it| it.is_partial = true,
+            |it| it.has_queue = true,
+            |it| it.rights.can_write = Some(false),
+            |it| it.rights.can_write = None,
+        ];
+        for (at, change) in changes.iter().enumerate() {
+            let mut facts = ready.clone();
+            change(&mut facts);
+            assert!(!facts.can_merge(), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_required_check_that_has_not_passed_is_in_the_way_whatever_github_says() {
+        let names = || vec!["test".to_owned()];
+        for hurdle in [
+            Hurdle::Failed(names()),
+            Hurdle::Held(names()),
+            Hurdle::Running(names()),
+            Hurdle::Missing(names()),
+        ] {
+            let mut facts = facts(Verdict::Allowed);
+            facts.hurdles.push(hurdle.clone());
+            assert!(!facts.can_merge(), "{hurdle:?}");
+            assert_eq!(facts.standing(), Standing::Blocked(vec![hurdle]));
+        }
+    }
+
+    #[test]
+    fn its_author_and_who_can_write_may_end_a_draft() {
+        for (can_write, is_author, may) in [
+            (Some(true), false, true),
+            (Some(false), true, true),
+            (None, true, true),
+            (Some(false), false, false),
+            (None, false, false),
+        ] {
+            let mut facts = facts(Verdict::Blocked);
+            facts.rights = Rights {
+                can_write,
+                is_author,
+            };
+            assert!(!facts.can_end_draft(), "it is none");
+            facts.is_draft = true;
+            assert_eq!(facts.can_end_draft(), may);
+            facts.ended = Some(Ended::Closed);
+            assert!(!facts.can_end_draft());
+        }
+    }
+
+    #[test]
+    fn a_method_has_to_be_allowed_everywhere() {
+        use Method::{Merge, Rebase, Squash};
+        let all = Method::ALL;
+        for (repository, rules, linear, preferred, allowed, first) in [
+            (
+                &all[..],
+                vec![],
+                false,
+                Some(Squash),
+                &all[..],
+                Some(Squash),
+            ),
+            (
+                &all,
+                vec![],
+                true,
+                Some(Merge),
+                &[Squash, Rebase],
+                Some(Squash),
+            ),
+            (
+                &all,
+                vec![vec![Merge, Rebase], vec![Rebase]],
+                false,
+                None,
+                &[Rebase],
+                Some(Rebase),
+            ),
+            (&[Merge], vec![vec![Squash]], false, Some(Merge), &[], None),
+            (
+                &[Rebase, Merge],
+                vec![],
+                false,
+                Some(Squash),
+                &[Merge, Rebase],
+                Some(Merge),
+            ),
+        ] {
+            let methods = Methods::new(repository, &rules, linear, preferred);
+            assert_eq!(methods.allowed, allowed);
+            assert_eq!(methods.preferred, first);
         }
     }
 }

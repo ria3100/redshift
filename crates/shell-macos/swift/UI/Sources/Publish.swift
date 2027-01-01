@@ -29,7 +29,7 @@ struct PublishControls: View {
                 Menu {
                     ForEach(publish.steps, id: \.step) { item in
                         Button { take(item) } label: {
-                            Text(title(item.step))
+                            Text(item.step.title)
                             if let obstacle = item.obstacle { Text(obstacle.reason) }
                         }
                         .disabled(item.obstacle != nil)
@@ -49,7 +49,7 @@ struct PublishControls: View {
     }
 
     private func main(_ next: StepItem) -> some View {
-        let label = next.step == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : title(next.step)
+        let label = next.step == .push ? L10n.publishPushCount(count: Int(publish.unpushed)) : next.step.title
         let about = next.obstacle.map(\.reason) ?? help(next.step)
         return Button { take(next) } label: {
             if hasRoom {
@@ -70,21 +70,8 @@ struct PublishControls: View {
         case .commit: "checkmark.circle"
         case .commitAndPush, .push: "icloud.and.arrow.up"
         case .commitAndCreatePull, .pushAndCreatePull, .createPull: "arrow.triangle.pull"
-        case .resolveConflicts: "arrow.triangle.merge"
+        case .resolveConflicts, .updateBranch: "arrow.triangle.merge"
         case .fixChecks: "wrench.adjustable"
-        }
-    }
-
-    private func title(_ step: Step) -> String {
-        switch step {
-        case .commit: L10n.publishCommit
-        case .commitAndPush: L10n.publishCommitPush
-        case .commitAndCreatePull: L10n.publishCommitCreate
-        case .push: L10n.publishPush
-        case .pushAndCreatePull: L10n.publishPushCreate
-        case .resolveConflicts: L10n.publishConflicts
-        case .fixChecks: L10n.publishFix
-        case .createPull: L10n.publishCreate
         }
     }
 
@@ -95,6 +82,7 @@ struct PublishControls: View {
         case .commitAndCreatePull: L10n.publishCreateHelp
         case .push: L10n.publishPushHelp(count: Int(publish.unpushed))
         case .resolveConflicts: L10n.publishConflictsHelp
+        case .updateBranch: L10n.publishUpdateHelp
         case .fixChecks: L10n.publishFixHelp
         case .pushAndCreatePull, .createPull: L10n.publishPushCreateHelp
         }
@@ -213,5 +201,21 @@ private struct TroubleButton: View {
             .textRole(.caption)
             .foregroundStyle(ColorRole.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension Step {
+    var title: String {
+        switch self {
+        case .commit: L10n.publishCommit
+        case .commitAndPush: L10n.publishCommitPush
+        case .commitAndCreatePull: L10n.publishCommitCreate
+        case .push: L10n.publishPush
+        case .pushAndCreatePull: L10n.publishPushCreate
+        case .resolveConflicts: L10n.publishConflicts
+        case .updateBranch: L10n.publishUpdate
+        case .fixChecks: L10n.publishFix
+        case .createPull: L10n.publishCreate
+        }
     }
 }

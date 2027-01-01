@@ -107,7 +107,7 @@ impl State {
             Step::CommitAndPush => Goal::CommitAndPush,
             Step::CommitAndCreatePull => Goal::CommitAndCreatePull,
             Step::PushAndCreatePull | Step::CreatePull => Goal::CreatePull,
-            Step::Push | Step::FixChecks | Step::ResolveConflicts => {
+            Step::Push | Step::FixChecks | Step::ResolveConflicts | Step::UpdateBranch => {
                 return Some(StepObstacle::Working);
             }
         };
@@ -203,6 +203,7 @@ impl State {
             Step::PushAndCreatePull | Step::CreatePull => self.ask_for_pull(session, false),
             Step::FixChecks => self.ask_to_fix(session),
             Step::ResolveConflicts => self.ask_to_resolve(session),
+            Step::UpdateBranch => self.ask_to_update(session),
         }
     }
 }
@@ -313,8 +314,9 @@ mod tests {
         let (mut state, data) = with_changes();
         let live = state.lives.get_mut("a").unwrap();
         live.publish.pull = Some(pull(FAILED));
+        live.publish.pull.as_mut().unwrap().is_behind = true;
         live.working_since = Some(1);
-        for step in [Step::FixChecks, Step::ResolveConflicts] {
+        for step in [Step::FixChecks, Step::ResolveConflicts, Step::UpdateBranch] {
             let wanted = item(step, Some(StepObstacle::Working));
             assert!(offered(&state).1.contains(&wanted));
             state.take_step(ScreenId::WINDOW, "a", step);

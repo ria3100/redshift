@@ -53,9 +53,13 @@ pub(crate) fn plain() -> Value {
         "headRef": {"associatedPullRequests": list(&[])},
         "mergeStateStatus": "CLEAN", "reviewDecision": null, "isMergeQueueEnabled": false,
         "author": {"login": "alice"}, "headRepositoryOwner": {"login": "o"},
-        "autoMergeRequest": null, "baseRepository": {"viewerPermission": "WRITE"},
+        "autoMergeRequest": null, "viewerDidAuthor": false,
+        "baseRepository": {"nameWithOwner": "o/r", "viewerPermission": "WRITE",
+            "viewerDefaultMergeMethod": "SQUASH", "deleteBranchOnMerge": false,
+            "mergeCommitAllowed": true, "squashMergeAllowed": true, "rebaseMergeAllowed": true},
+        "closingIssuesReferences": {"nodes": []},
         "baseRef": {"refUpdateRule": null, "rules": {"nodes": []}},
-        "lastCommit": {"nodes": [{"commit": {"oid": "c2", "statusCheckRollup": null}}]},
+        "lastCommit": {"totalCount": 2, "nodes": [{"commit": {"oid": "c2", "statusCheckRollup": null}}]},
         "opinions": {"nodes": []}, "resolutions": {"nodes": []},
         "commits": list(&[
             json!({"commit": {"oid": "c1", "messageHeadline": "One", "committedDate": "t1",
@@ -204,7 +208,10 @@ fn the_state_of_the_merge_is_what_github_says() {
     for (permission, can_write) in [("READ", false), ("TRIAGE", false), ("ADMIN", true)] {
         let mut pull = plain();
         pull["baseRepository"]["viewerPermission"] = json!(permission);
-        assert_eq!(read(&pull).summary.merging.can_write, Some(can_write));
+        assert_eq!(
+            read(&pull).summary.merging.rights.can_write,
+            Some(can_write)
+        );
     }
 }
 
@@ -593,7 +600,8 @@ fn real_pulls_can_be_read() {
         println!(
             "{repository}#{number}: {took:?}, {:?}, checks {} (cut {}, unread failures {}), \
              commits {} (cut {}), threads {} (cut {}), comments {} (cut {}), texts {} KB, \
-             texts cut {}, others {}",
+             texts cut {}, others {}, {:?}, {:?} commits, unresolved {} (cut {}), closes {:?}, \
+             deletes {}, {:?}",
             summary.merging.standing(),
             summary.checks.items.len(),
             summary.checks.is_cut,
@@ -607,6 +615,13 @@ fn real_pulls_can_be_read() {
             (texts + content.description.text.len()) / 1024,
             comments().filter(|c| c.words.is_cut).count(),
             content.others.len(),
+            summary.methods,
+            summary.commit_count,
+            summary.unresolved,
+            summary.more_threads,
+            summary.closes,
+            summary.deletes_head,
+            summary.merging,
         );
         let mut checks = summary.checks.items.iter();
         if let Some(job) = checks.find_map(|check| super::log::job_of(check, &pull)) {
@@ -620,4 +635,60 @@ fn real_pulls_can_be_read() {
             println!("  log of {job}: {:?}, {log:?}", began.elapsed());
         }
     }
+}
+
+#[test]
+fn the_ways_to_merge_are_those_that_all_rules_allow() {
+    let methods = |change: &dyn Fn(&mut Value)| {
+        let mut pull = plain();
+        change(&mut pull);
+        let methods = read(&pull).summary.methods;
+        (methods.allowed, methods.preferred)
+    };
+    let (merge, squash, rebase) = (Method::Merge, Method::Squash, Method::Rebase);
+    assert_eq!(
+        methods(&|_| {}),
+        (vec![merge, squash, rebase], Some(squash))
+    );
+    let rule = |it: &mut Value, rule: Value| it["baseRef"]["rules"] = list(&[rule]);
+    let linear = (vec![squash, rebase], Some(squash));
+    let of_new_rule = methods(&|it| rule(it, json!({"type": "REQUIRED_LINEAR_HISTORY"})));
+    assert_eq!(of_new_rule, linear);
+    let of_old_rule =
+        methods(&|it| it["baseRef"]["refUpdateRule"] = json!({"requiresLinearHistory": true}));
+    assert_eq!(of_old_rule, linear);
+    let allowed = json!({"parameters": {"allowedMergeMethods": ["REBASE", "MERGE"]}});
+    let both = methods(&|it| {
+        rule(it, allowed.clone());
+        it["baseRepository"]["mergeCommitAllowed"] = json!(false);
+    });
+    assert_eq!(both, (vec![rebase], Some(rebase)));
+}
+
+#[test]
+fn what_else_a_merge_does_is_told() {
+    let mut pull = plain();
+    pull["baseRepository"]["deleteBranchOnMerge"] = json!(true);
+    let issue = |number: u32, repository: &str| json!({"number": number, "repository": {"nameWithOwner": repository}});
+    pull["closingIssuesReferences"] = list(&[issue(7, "o/r"), issue(8, "o/other")]);
+    let summary = read(&pull).summary;
+    assert!(summary.deletes_head);
+    assert_eq!(summary.closes, ["#7", "o/other#8"]);
+    pull["isCrossRepository"] = json!(true);
+    assert!(
+        !read(&pull).summary.deletes_head,
+        "GitHub leaves forks alone"
+    );
+}
+
+#[test]
+fn a_look_from_before_a_write_does_not_count() {
+    let now = Instant::now();
+    let mut view = View::new(pull_ref(1), now);
+    let pull = view.begin(now).unwrap();
+    view.look_anew(now);
+    assert_eq!(view.begin(now), None);
+    view.heard(&pull, looked(&plain()), now);
+    assert!(view.content.is_none());
+    assert!(view.begin(now).is_some());
 }
