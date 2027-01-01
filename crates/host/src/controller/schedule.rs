@@ -1557,7 +1557,7 @@ impl State {
     }
 
     pub(super) fn schedule_agents(&self) -> Vec<ScheduleAgent> {
-        let known = AgentId::KNOWN.into_iter();
+        let known = AgentId::known();
         known
             .filter_map(|id| {
                 let agent = redshift_agent::agent(&id)?;
@@ -1662,9 +1662,7 @@ fn is_refused(agent: &AgentId, mode: Mode, has_bot: bool, folder: &Path) -> bool
 }
 
 fn refused_modes(folder: &Path) -> Vec<RefusedMode> {
-    let all = AgentId::KNOWN
-        .into_iter()
-        .flat_map(|agent| Mode::ALL.map(|mode| (agent.clone(), mode)));
+    let all = AgentId::known().flat_map(|agent| Mode::ALL.map(|mode| (agent.clone(), mode)));
     all.filter(|(agent, mode)| is_refused(agent, *mode, true, folder))
         .map(|(agent, mode)| RefusedMode {
             without_bot: is_refused(&agent, mode, false, folder),

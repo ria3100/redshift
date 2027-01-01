@@ -12,6 +12,7 @@ use crate::id::new_id;
 const CLAUDE_CODE: &str = "claudeCode";
 const ANTIGRAVITY: &str = "antigravity";
 const CODEX: &str = "codex";
+const OPEN_CODE: &str = "openCode";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
@@ -20,6 +21,8 @@ pub enum AgentId {
     ClaudeCode,
     Antigravity,
     Codex,
+    /// Only in [`Self::known`] where it is tried out.
+    OpenCode,
     /// One that this version does not know, as it was saved. Its sessions can be read but not go on.
     Unknown(String),
 }
@@ -115,6 +118,7 @@ impl From<String> for AgentId {
             CLAUDE_CODE => Self::ClaudeCode,
             ANTIGRAVITY => Self::Antigravity,
             CODEX => Self::Codex,
+            OPEN_CODE if tries_open_code() => Self::OpenCode,
             _ => Self::Unknown(name),
         }
     }
@@ -126,14 +130,25 @@ impl From<AgentId> for String {
             AgentId::ClaudeCode => CLAUDE_CODE.to_owned(),
             AgentId::Antigravity => ANTIGRAVITY.to_owned(),
             AgentId::Codex => CODEX.to_owned(),
+            AgentId::OpenCode => OPEN_CODE.to_owned(),
             AgentId::Unknown(name) => name,
         }
     }
 }
 
+/// OpenCode was not tried for real yet, so only a debug build with `REDSHIFT_DEBUG_OPENCODE` has it.
+fn tries_open_code() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("REDSHIFT_DEBUG_OPENCODE").is_some()
+}
+
 impl AgentId {
-    /// Those that this version works with, the first being the one to begin with.
     pub const KNOWN: [Self; 3] = [Self::ClaudeCode, Self::Antigravity, Self::Codex];
+
+    /// Those that this version works with, the first being the one to begin with.
+    pub fn known() -> impl Iterator<Item = Self> {
+        let tried = tries_open_code().then_some(Self::OpenCode);
+        Self::KNOWN.into_iter().chain(tried)
+    }
 
     pub fn is_known(&self) -> bool {
         !matches!(self, Self::Unknown(_))
@@ -143,7 +158,7 @@ impl AgentId {
     pub fn new_conversation(&self) -> Option<String> {
         match self {
             Self::ClaudeCode => Some(new_id()),
-            Self::Antigravity | Self::Codex | Self::Unknown(_) => None,
+            Self::Antigravity | Self::Codex | Self::OpenCode | Self::Unknown(_) => None,
         }
     }
 }
@@ -181,6 +196,8 @@ mod tests {
         let names = AgentId::KNOWN.map(String::from);
         assert_eq!(names, ["claudeCode", "antigravity", "codex"]);
         assert_eq!(names.map(AgentId::from), AgentId::KNOWN);
+        let untried = AgentId::from(String::from(AgentId::OpenCode));
+        assert_eq!(untried, AgentId::Unknown("openCode".into()));
     }
 
     #[test]

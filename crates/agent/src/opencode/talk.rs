@@ -42,6 +42,9 @@ use crate::{
 const NOT_FOUND: u64 = 404;
 /// For each step until a conversation is open, and for the models of a server that just started.
 const STEP_LIMIT: Duration = Duration::from_secs(60);
+/// How long the models are waited for that a server does not have when it starts. Without a sign-in
+/// there are none.
+const MODELS_LIMIT: Duration = Duration::from_secs(5);
 /// How long a turn is waited for that the report of a subagent should begin, and how long the
 /// allowance when a turn ended at its limit.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -1621,10 +1624,9 @@ impl Connection for Talk {
 
     fn awaits(&self) -> Option<(u64, Duration)> {
         if self.stage == Stage::Opening {
-            let step = self.sent.keys().next().copied();
+            let step = self.sent.keys().next().map(|step| (*step, STEP_LIMIT));
             let is_waiting = matches!(self.purpose, Purpose::Look { is_waiting: true });
-            let step = step.or(is_waiting.then_some(MODELS));
-            return step.map(|step| (step, STEP_LIMIT));
+            return step.or(is_waiting.then_some((MODELS, MODELS_LIMIT)));
         }
         let mut sent = self.sent.iter();
         let allowance = sent.find(|(_, sent)| matches!(sent, Sent::Allowance));

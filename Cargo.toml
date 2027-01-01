@@ -25,6 +25,8 @@ serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
 similar = "2.7"
+# Without its features it speaks neither TLS nor through a proxy by itself, which 127.0.0.1 does not need.
+ureq = { version = "3", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 # Without its features it reads no fonts and no pictures within an SVG.
 resvg = { version = "0.51", default-features = false }

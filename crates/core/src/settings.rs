@@ -122,7 +122,7 @@ impl Settings {
     pub fn first_agent(&self, can_be_used: impl Fn(&AgentId) -> bool) -> AgentId {
         let chosen = self.agent.clone().filter(AgentId::is_known);
         chosen
-            .or_else(|| AgentId::KNOWN.into_iter().find(can_be_used))
+            .or_else(|| AgentId::known().find(can_be_used))
             .unwrap_or_default()
     }
 

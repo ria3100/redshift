@@ -9,7 +9,7 @@
 
 use std::io::{BufRead as _, BufReader, Read, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,8 @@ use redshift_core::usage::Usage;
 use redshift_os::group::{Signal, lead_group, tell_group};
 use redshift_os::on_main;
 
-use crate::process::{command_of, find_program};
+use crate::carrier::{Carrier, Said};
+use crate::process::{command_of, find_program, writer};
 use crate::work::spawn;
 
 /// A program that takes longer for one answer is ended.
@@ -157,7 +158,8 @@ pub(crate) fn answer<'a>(
 }
 
 /// Runs a program to its end and lets the connection talk to it, without a word from the user. Its
-/// input is closed once no answer is awaited, which is to end it. Returns what was heard, also if it
+/// input is closed once no answer is awaited, or came in the time the connection has for it, which is
+/// to end it. Returns what was heard, also if it
 /// had to be ended; `None` if it did not run.
 pub(crate) fn hear_out<'a>(
     mut command: Command,
@@ -169,9 +171,10 @@ pub(crate) fn hear_out<'a>(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    let carrier = Carrier::new(start.server, &mut command);
     let (mut child, group) = begin(&mut command)?;
     let pipes = child.stdin.take().zip(child.stdout.take());
-    let heard = pipes.map(|(stdin, stdout)| converse(start.connection, stdin, stdout));
+    let heard = pipes.map(|(stdin, stdout)| converse(start.connection, carrier, stdin, stdout));
     wait(&mut child, group, until.into());
     Some(heard?.all())
 }
@@ -259,29 +262,57 @@ fn read(mut pipe: impl Read + Send + 'static) -> Heard<Vec<u8>> {
 /// Reads while the program runs: an answer may not fit in a pipe's buffer.
 fn converse(
     mut connection: Box<dyn Connection>,
+    carrier: Carrier,
     stdin: ChildStdin,
     stdout: ChildStdout,
 ) -> Heard<Vec<Event>> {
     Heard::new(move |kept: &Mutex<Vec<Event>>| {
-        let mut stdin = Some(stdin);
-        let mut pass = |connection: &dyn Connection, output: Output| {
-            if let Some(stdin) = &mut stdin {
-                for message in &output.send {
+        let (send, said) = channel();
+        spawn(move || {
+            let lines = BufReader::new(stdout).lines().map_while(Result::ok);
+            carrier.carry(stdin, lines, move |said| {
+                let _ = send.send(said);
+            });
+        });
+        let mut input = None;
+        let mut due: Option<(u64, Instant)> = None;
+        let mut given_up = None;
+        let mut untold = Vec::new();
+        let mut output = connection.start();
+        loop {
+            kept.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(output.events);
+            untold.extend(output.send);
+            if let Some(input) = &input {
+                for message in untold.drain(..) {
                     // One that does not read it has ended, which shows in its output.
-                    let _ = writeln!(stdin, "{message}");
+                    let _ = Sender::send(input, message);
                 }
             }
-            let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.extend(output.events);
-            if connection.awaits().is_none() {
-                stdin = None;
+            let awaits = connection.awaits();
+            if awaits.is_none() {
+                input = None;
             }
-        };
-        let first = connection.start();
-        pass(&*connection, first);
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let output = connection.handle(&line);
-            pass(&*connection, output);
+            if due.map(|(awaited, _)| awaited) != awaits.map(|(awaited, _)| awaited) {
+                due = awaits.map(|(awaited, limit)| (awaited, Instant::now() + limit));
+            }
+            let next = match due.filter(|(awaited, _)| given_up != Some(*awaited)) {
+                Some((_, at)) => said.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => said.recv().map_err(RecvTimeoutError::from),
+            };
+            output = match next {
+                Ok(Said::Ready(mut to)) => {
+                    input = Some(writer(move |message| to.say(message)));
+                    Output::default()
+                }
+                Ok(Said::Line(line)) => connection.handle(&line),
+                Ok(Said::Lost(_)) | Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    given_up = due.map(|(awaited, _)| awaited);
+                    given_up.map_or_else(Output::default, |awaited| connection.give_up(awaited))
+                }
+            };
         }
     })
 }
@@ -292,7 +323,8 @@ fn running() -> std::sync::MutexGuard<'static, Vec<i32>> {
 
 #[cfg(test)]
 mod tests {
-    use redshift_agent::{Answer, Image, Reply};
+    use redshift_agent::{Answer, Image, Reply, Standing};
+    use redshift_core::agent::AgentId;
     use redshift_core::id::new_id;
     use redshift_core::workspace::Mode;
 
@@ -356,6 +388,7 @@ mod tests {
             connection: Box::new(Curious::default()),
             relays: false,
             gate: None,
+            server: None,
         };
         let began = Instant::now();
         let events = hear_out(Command::new("/bin/sh"), start, limit).expect("it runs");
@@ -408,6 +441,58 @@ mod tests {
         let (said, took) = hear_first_word("trap '' TERM", "while :; do sleep 1; done");
         assert_eq!(said, ["hello"]);
         assert!(took < LIMIT, "also if it does not listen");
+    }
+
+    /// OpenCode, in whose place a script runs that has `server`.
+    struct Served {
+        server: String,
+    }
+
+    impl Ask for Served {
+        fn run(&mut self, _: &[&str], _: &str) -> Option<Answered> {
+            Some(Answered {
+                success: true,
+                said: "opencode v2.7.0".into(),
+                complained: String::new(),
+            })
+        }
+
+        fn talk(&mut self, start: Start) -> Option<Vec<Event>> {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("echo '{}'; exec /bin/cat", self.server)]);
+            hear_out(command, start, LIMIT)
+        }
+    }
+
+    #[test]
+    fn a_server_without_models_is_signed_out_soon_and_late_models_are_heard() {
+        use crate::carrier::testing::{EVENTS, reply, serve};
+        let open_code = redshift_agent::agent(&AgentId::OpenCode).unwrap();
+        for (is_late, standing) in [(false, Standing::SignedOut), (true, Standing::Usable)] {
+            let is_there = Arc::new(Mutex::new(false));
+            let server = serve(move |asked, mut stream| match &*asked.what {
+                "get /api/event" => {
+                    stream.write_all(EVENTS.as_bytes()).unwrap();
+                    std::thread::sleep(Duration::from_secs(1));
+                    if is_late {
+                        *is_there.lock().unwrap() = true;
+                        let event = "data: {\"type\":\"model.updated\",\"data\":{}}\n\n";
+                        write!(stream, "{:x}\r\n{event}\r\n", event.len()).unwrap();
+                    }
+                    std::thread::sleep(LIMIT);
+                }
+                "get /api/info" => reply(stream, 200, r#"{"version":"2.7.0"}"#),
+                "get /api/model" if *is_there.lock().unwrap() => {
+                    let model = r#"{"id":"a","providerID":"b","name":"A","enabled":true}"#;
+                    reply(stream, 200, &format!(r#"{{"data":[{model}]}}"#));
+                }
+                _ => reply(stream, 200, r#"{"data":[]}"#),
+            });
+            let began = Instant::now();
+            let health = open_code.health(&mut Served { server });
+            assert_eq!(health.standing, standing);
+            assert!(began.elapsed() < LIMIT / 2, "{:?}", began.elapsed());
+        }
     }
 
     #[test]

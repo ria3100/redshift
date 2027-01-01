@@ -197,6 +197,7 @@ impl Agent for ClaudeCode {
             connection: Box::new(claude),
             relays: false,
             gate: None,
+            server: None,
         }
     }
 
@@ -222,6 +223,7 @@ impl Agent for ClaudeCode {
             connection: Box::new(Claude::default()),
             relays: false,
             gate: None,
+            server: None,
         })
     }
 
@@ -231,6 +233,7 @@ impl Agent for ClaudeCode {
             connection: Box::new(Claude::default()),
             relays: false,
             gate: None,
+            server: None,
         })
     }
 

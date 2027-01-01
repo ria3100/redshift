@@ -151,6 +151,7 @@ impl Running {
             connection,
             relays,
             gate,
+            server,
         } = agent.launch(&launch, &host);
         let door = relays
             .then(|| Door::open(host.socket, &host.token))
@@ -168,6 +169,7 @@ impl Running {
             after,
             door,
             guard: gate.as_ref().map(gate::Attended::guard),
+            server,
         };
         let mut running = Self {
             serial,
@@ -191,8 +193,8 @@ impl Running {
 
     pub(crate) fn hear(&mut self, report: Report) -> Heard {
         match report {
-            Report::Started(stdin) => {
-                self.process.started(stdin);
+            Report::Started(input) => {
+                self.process.started(input);
                 Heard::Events(Vec::new())
             }
             Report::Line(line) => {

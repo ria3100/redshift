@@ -14,7 +14,6 @@ mod codex;
 mod form;
 mod health;
 mod mcp;
-#[cfg_attr(not(test), expect(dead_code, reason = "it cannot be chosen yet"))]
 mod opencode;
 mod patch;
 mod places;
@@ -42,6 +41,7 @@ pub fn agent(id: &AgentId) -> Option<&'static dyn Agent> {
         AgentId::ClaudeCode => Some(&claude::ClaudeCode),
         AgentId::Antigravity => Some(&antigravity::Antigravity),
         AgentId::Codex => Some(&codex::Codex),
+        AgentId::OpenCode => Some(&opencode::OpenCode),
         AgentId::Unknown(_) => None,
     }
 }
@@ -153,6 +153,20 @@ pub struct Start {
     /// [`Connection::relayed`].
     pub relays: bool,
     pub gate: Option<Gate>,
+    /// Set if the process is one. Otherwise each message is a line of its input or output.
+    pub server: Option<Server>,
+}
+
+/// A process that tells the address of its HTTP server on this Mac in a line `{"url": …}`, and ends
+/// with its input. What its messages look like is said in `opencode/http.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Server {
+    /// Whom it lets in.
+    pub user: &'static str,
+    /// The environment variable that it takes the password from.
+    pub password: &'static str,
+    /// The path of its events.
+    pub events: &'static str,
 }
 
 /// What an agent needs that asks a program before each edit whether it can. The app answers that,

@@ -210,6 +210,7 @@ fn start(connection: Talk) -> Start {
         connection: Box::new(connection),
         relays: false,
         gate: None,
+        server: None,
     }
 }
 

@@ -5,15 +5,15 @@
 //! Agent processes and their I/O. Starting one (which asks the login shell for its PATH) and
 //! reading its output run on a thread of its own; lines are handed over on the main thread.
 
-use std::io::{BufRead as _, BufReader, Write};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use redshift_agent::Program;
+use redshift_agent::{Program, Server};
 use redshift_core::log;
 use redshift_core::operation::LONGEST_STOP;
 use redshift_core::text::plain_output;
@@ -23,6 +23,7 @@ use redshift_os::on_main;
 use redshift_os::shell::{INSTALLED, own_programs};
 use redshift_os::wait::Output;
 
+use crate::carrier::{Carrier, Input, Said};
 use crate::error_log::ErrorLog;
 use crate::gate::Guard;
 use crate::leftovers::{Brood, Kept, LONGEST_END};
@@ -39,7 +40,7 @@ const LAST_SIGNAL: Duration = Duration::from_secs(1);
 
 /// What a process reports, on the main thread.
 pub(crate) enum Report {
-    Started(ChildStdin),
+    Started(Input),
     Line(String),
     /// The agent's way to the app's tools is there.
     Relay(UnixStream),
@@ -69,6 +70,7 @@ pub(crate) struct Spawn {
     pub(crate) door: Option<Door>,
     /// Hears which process may ask about edits.
     pub(crate) guard: Option<Guard>,
+    pub(crate) server: Option<Server>,
 }
 
 #[derive(Default)]
@@ -83,6 +85,8 @@ struct Shared {
     stopped: bool,
     /// The one that ends it was there before its end, and ends what it leaves.
     is_told: bool,
+    /// Why it does not say anything any more, although it runs.
+    lost: Option<String>,
 }
 
 /// The processes that are being ended.
@@ -380,14 +384,14 @@ impl Process {
         self.programs.set_working(works);
     }
 
-    pub(crate) fn started(&mut self, stdin: ChildStdin) {
-        self.lines = Some(writer(stdin));
+    pub(crate) fn started(&mut self, mut input: Input) {
+        self.lines = Some(writer(move |line| input.say(line)));
         let waiting = std::mem::take(&mut self.waiting);
         self.write(waiting);
     }
 
-    pub(crate) fn relays(&mut self, stream: UnixStream) {
-        self.relay = Some(writer(stream));
+    pub(crate) fn relays(&mut self, mut stream: UnixStream) {
+        self.relay = Some(writer(move |line| writeln!(stream, "{line}")));
     }
 
     pub(crate) fn write_to_relay(&mut self, lines: Vec<String>) {
@@ -410,14 +414,16 @@ impl Process {
     }
 }
 
-/// Writes lines on a thread of its own until the other end is gone, which is reported on its own.
-fn writer(mut to: impl Write + Send + 'static) -> Sender<String> {
+/// Says lines on a thread of its own until the other end is gone, which is reported on its own.
+pub(crate) fn writer(
+    mut say: impl FnMut(&str) -> std::io::Result<()> + Send + 'static,
+) -> Sender<String> {
     let (lines, received) = channel::<String>();
     let writer = std::thread::Builder::new()
         .name("agent-input".into())
         .spawn(move || {
             for line in received {
-                if writeln!(to, "{line}").and_then(|()| to.flush()).is_err() {
+                if say(&line).is_err() {
                     break;
                 }
             }
@@ -471,6 +477,7 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(stderr.unwrap_or_else(Stdio::null));
     give_port(&mut command, spawn.port);
+    let carrier = Carrier::new(spawn.server, &mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Report::Unstarted(error.to_string()),
@@ -501,16 +508,25 @@ fn run(
         attended.inspect_err(failed).ok()
     });
     if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
-        let send = report.clone();
-        on_main(move || send(Report::Started(stdin)));
-        for (index, line) in lines_of(stdout, agent).enumerate() {
-            let Ok(line) = line else { break };
+        let lines = lines_of(stdout, agent).map_while(Result::ok).enumerate();
+        let lines = lines.map(|(index, line)| {
             if let Some(kept) = kept.as_ref().filter(|_| index == 0) {
                 kept.update();
             }
-            let send = report.clone();
-            on_main(move || send(Report::Line(line)));
-        }
+            line
+        });
+        let (report, shared) = (report.clone(), shared.clone());
+        carrier.carry(stdin, lines, move |said| {
+            let report = report.clone();
+            match said {
+                Said::Ready(input) => on_main(move || report(Report::Started(input))),
+                Said::Line(line) => on_main(move || report(Report::Line(line))),
+                Said::Lost(reason) => {
+                    lock(&shared).lost = Some(reason);
+                    end_child(&shared, agent, How::Asked, None, None, Member::find);
+                }
+            }
+        });
     }
     let status = wait(shared, agent);
     log::note(log::Entry::AgentEnded {
@@ -522,8 +538,10 @@ fn run(
     });
     drop(kept);
     let errors = errors.map_or_else(String::new, ErrorLog::finish);
+    let lost = lock(shared).lost.take();
     Report::Exited(if errors.is_empty() {
-        status.map_or_else(String::new, |status| status.to_string())
+        lost.or_else(|| status.map(|status| status.to_string()))
+            .unwrap_or_default()
     } else {
         errors
     })
@@ -901,6 +919,7 @@ mod tests {
             after: None,
             door: None,
             guard: None,
+            server: None,
         };
         Process::spawn(spawn, |_| {}).unwrap()
     }
@@ -966,6 +985,30 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_says_nothing_any_more_is_ended() {
+        use crate::carrier::testing::{reply, serve};
+        let first = serve(|_, stream| reply(stream, 401, "{}"));
+        let spawn = Spawn {
+            session: "server".into(),
+            program: SHELL,
+            arguments: vec!["-c".into(), format!("echo '{first}'; exec /bin/sleep 300")],
+            folder: std::env::temp_dir(),
+            port: None,
+            log: "/dev/null".into(),
+            after: None,
+            door: None,
+            guard: None,
+            server: Some(Server {
+                user: "me",
+                password: "A_PASSWORD",
+                events: "/events",
+            }),
+        };
+        let process = Process::spawn(spawn, |_| {}).unwrap();
+        assert!(has_ended(&process));
+    }
+
+    #[test]
     fn one_that_closed_its_output_can_still_be_ended() {
         let process = as_agent("exec >&- 2>&-; exec /bin/sleep 300");
         while lock(&process.shared).child.is_none() {
@@ -999,6 +1042,7 @@ mod tests {
             after,
             door: None,
             guard: None,
+            server: None,
         };
         Process::spawn(spawn, |_| {}).unwrap()
     }

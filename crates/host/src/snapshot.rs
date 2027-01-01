@@ -119,7 +119,7 @@ fn notifications(settings: &Notifications) -> NotificationSettings {
 }
 
 fn default_models(agents: &Agents) -> Vec<DefaultModel> {
-    let known = AgentId::KNOWN.into_iter();
+    let known = AgentId::known();
     known
         .filter_map(|id| {
             let agent = redshift_agent::agent(&id)?;
@@ -163,7 +163,7 @@ fn effort_name(effort: &Effort) -> String {
 }
 
 fn worker_models(agents: &Agents) -> Vec<WorkerModel> {
-    let known = AgentId::KNOWN.into_iter();
+    let known = AgentId::known();
     known
         .filter_map(|id| {
             let agent = redshift_agent::agent(&id).filter(|agent| can_have_workers(*agent))?;
@@ -194,8 +194,8 @@ pub(crate) fn models(agent: Option<&dyn Agent>, offers: Option<&Offers>) -> Vec<
 /// steps show by themselves only if all need some, or for the agent in `guides`. With `for_bot`, they
 /// are to work as one.
 fn agent_items(agents: &Agents, guides: Option<&AgentId>, for_bot: bool) -> Vec<ProgramItem> {
-    let all_need_setup = AgentId::KNOWN.iter().all(|id| agents.needs_setup(id));
-    let known = AgentId::KNOWN.into_iter();
+    let all_need_setup = AgentId::known().all(|id| agents.needs_setup(&id));
+    let known = AgentId::known();
     known
         .filter_map(|id| {
             let agent = redshift_agent::agent(&id)?;

@@ -109,7 +109,7 @@ impl Agents {
                 is_missing: matches!(found, Some(Found::Missing)),
             })
         };
-        AgentId::KNOWN.into_iter().filter_map(one).collect()
+        AgentId::known().filter_map(one).collect()
     }
 
     pub(crate) fn is_checked(&self, agent: &AgentId) -> bool {
@@ -132,7 +132,7 @@ impl Agents {
         if can_be_bot(&first) {
             return first;
         }
-        let able = || AgentId::KNOWN.into_iter().filter(can_be_bot);
+        let able = || AgentId::known().filter(can_be_bot);
         let ready = able().find(|agent| !self.needs_setup(agent));
         ready.or_else(|| able().next()).unwrap_or(first)
     }
@@ -400,7 +400,7 @@ impl State {
 
     /// What can be chosen for a bot.
     pub(super) fn bot_agents(&self) -> Vec<BotAgentItem> {
-        let known = AgentId::KNOWN.into_iter();
+        let known = AgentId::known();
         known
             .filter_map(|id| {
                 let agent = agent(&id)?;
@@ -442,14 +442,14 @@ impl State {
     }
 
     pub(super) fn check_agents(&mut self) {
-        for agent in AgentId::KNOWN {
+        for agent in AgentId::known() {
             self.check_agent(&agent);
         }
     }
 
     /// Looks again at those that the user may have set up meanwhile.
     pub(super) fn check_agents_to_set_up(&mut self) {
-        for agent in AgentId::KNOWN {
+        for agent in AgentId::known() {
             if self.agents.needs_setup(&agent) {
                 self.check_agent(&agent);
             }

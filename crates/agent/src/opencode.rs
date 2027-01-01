@@ -19,7 +19,7 @@ use self::talk::Talk;
 use crate::health::{offered, tried, version};
 use crate::{
     Abilities, Accepts, Agent, Ask, Denial, Event, Guide, Health, Host, Launch, Model, Offers,
-    Program, Standing, Start, Trouble,
+    Program, Server, Standing, Start, Trouble,
 };
 
 /// What is said here follows the source of this one. Much of it is experimental there, and earlier
@@ -32,6 +32,12 @@ const SETTINGS: (&str, &str) = (
     r#"{"compaction":{"background":false}}"#,
 );
 
+const SERVER: Server = Server {
+    user: "opencode",
+    password: "OPENCODE_PASSWORD",
+    events: "/api/event",
+};
+
 pub(crate) struct OpenCode;
 
 impl Agent for OpenCode {
@@ -43,7 +49,7 @@ impl Agent for OpenCode {
         Program {
             name: "opencode",
             folders: &[".opencode/bin"],
-            unset: &[],
+            unset: &["OPENCODE_SERVER_PASSWORD"],
             set: &[SETTINGS],
         }
     }
@@ -145,6 +151,7 @@ fn start(connection: Talk) -> Start {
         relays: connection.has_tools(),
         connection: Box::new(connection),
         gate: None,
+        server: Some(SERVER),
     }
 }
 

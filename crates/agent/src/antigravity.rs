@@ -183,6 +183,7 @@ fn start(connection: Acp) -> Start {
         connection: Box::new(connection),
         relays: true,
         gate: None,
+        server: None,
     }
 }
 
