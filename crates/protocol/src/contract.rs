@@ -370,6 +370,8 @@ redshift_shape::contract! {
 
     /// Nearly all texts are by others.
     struct PullPage {
+        /// Sets it apart from those of other repositories.
+        key: String,
         number: u32,
         title: String,
         state: PullState,
@@ -1758,7 +1760,7 @@ redshift_shape::contract! {
     enum MergeMethod { Merge, Squash, Rebase }
 
     /// Where the user says something about a pull request.
-    #[derive(Eq)]
+    #[derive(Eq, Hash)]
     enum PostTo {
         /// A comment on the whole.
         Pull,
@@ -2095,6 +2097,8 @@ redshift_shape::contract! {
         Comment { comment: Option<WrittenComment> },
         /// One for each question, or none yet.
         Answers { errand: Option<String>, inquiry: String, answers: Vec<WrittenAnswer> },
+        /// What is to be said on GitHub. `pull` is the `key` of a `PullPage`.
+        Reply { pull: String, to: PostTo, text: String },
     }
 
     #[derive(Copy, Eq, Hash)]
@@ -2461,6 +2465,10 @@ pub enum Field {
         errand: Option<String>,
         inquiry: String,
     },
+    Reply {
+        pull: String,
+        to: PostTo,
+    },
 }
 
 impl Action {
@@ -2490,6 +2498,10 @@ impl Writing {
                 errand: errand.clone(),
                 inquiry: inquiry.clone(),
             },
+            Self::Reply { pull, to, .. } => Field::Reply {
+                pull: pull.clone(),
+                to: to.clone(),
+            },
         }
     }
 
@@ -2513,6 +2525,11 @@ impl Writing {
                 errand: errand.clone(),
                 inquiry: inquiry.clone(),
                 answers: Vec::new(),
+            },
+            Self::Reply { pull, to, .. } => Self::Reply {
+                pull: pull.clone(),
+                to: to.clone(),
+                text: String::new(),
             },
         }
     }

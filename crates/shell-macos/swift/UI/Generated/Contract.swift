@@ -523,6 +523,7 @@ nonisolated public struct PullSnapshot: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct PullPage: Codable, Hashable, Sendable {
+    public var key: String
     public var number: UInt32
     public var title: String
     public var state: PullState
@@ -554,7 +555,8 @@ nonisolated public struct PullPage: Codable, Hashable, Sendable {
     public var talks: [PullTalk]
     public var moreTalks: Bool
 
-    public init(number: UInt32, title: String, state: PullState, author: String, head: String, base: String, standing: MergeStanding, meaning: StateMeaning, hurdles: [MergeHurdle], notes: [MergeNote], resolve: StepItem?, merging: PullMerging?, canEndDraft: Bool, work: PullWork?, posting: PullPosting?, isBusy: Bool, cannotComment: PostObstacle?, opinions: [PullOpinion], moreOpinions: Bool, news: PullNews?, others: [OtherPull], canChoose: Bool, description: PullWords, checks: [PullCheck], moreChecks: Bool, unreadFailures: UInt32, commits: [PullCommit], moreCommits: Bool, talks: [PullTalk], moreTalks: Bool) {
+    public init(key: String, number: UInt32, title: String, state: PullState, author: String, head: String, base: String, standing: MergeStanding, meaning: StateMeaning, hurdles: [MergeHurdle], notes: [MergeNote], resolve: StepItem?, merging: PullMerging?, canEndDraft: Bool, work: PullWork?, posting: PullPosting?, isBusy: Bool, cannotComment: PostObstacle?, opinions: [PullOpinion], moreOpinions: Bool, news: PullNews?, others: [OtherPull], canChoose: Bool, description: PullWords, checks: [PullCheck], moreChecks: Bool, unreadFailures: UInt32, commits: [PullCommit], moreCommits: Bool, talks: [PullTalk], moreTalks: Bool) {
+        self.key = key
         self.number = number
         self.title = title
         self.state = state
@@ -5625,9 +5627,10 @@ nonisolated public enum Writing: Codable, Hashable, Sendable {
     case again(redo: String, text: String, mentions: [BotMention])
     case comment(comment: WrittenComment?)
     case answers(errand: String?, inquiry: String, answers: [WrittenAnswer])
+    case reply(pull: String, to: PostTo, text: String)
 
     private enum CodingKeys: String, CodingKey {
-        case type, answers, comment, errand, inquiry, mentions, redo, text
+        case type, answers, comment, errand, inquiry, mentions, pull, redo, text, to
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5641,6 +5644,8 @@ nonisolated public enum Writing: Codable, Hashable, Sendable {
             self = .comment(comment: try container.decodeIfPresent(WrittenComment.self, forKey: .comment))
         case "answers":
             self = .answers(errand: try container.decodeIfPresent(String.self, forKey: .errand), inquiry: try container.decode(String.self, forKey: .inquiry), answers: try container.decode([WrittenAnswer].self, forKey: .answers))
+        case "reply":
+            self = .reply(pull: try container.decode(String.self, forKey: .pull), to: try container.decode(PostTo.self, forKey: .to), text: try container.decode(String.self, forKey: .text))
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -5666,6 +5671,11 @@ nonisolated public enum Writing: Codable, Hashable, Sendable {
             try container.encodeIfPresent(errand, forKey: .errand)
             try container.encode(inquiry, forKey: .inquiry)
             try container.encode(answers, forKey: .answers)
+        case let .reply(pull, to, text):
+            try container.encode("reply", forKey: .type)
+            try container.encode(pull, forKey: .pull)
+            try container.encode(to, forKey: .to)
+            try container.encode(text, forKey: .text)
         }
     }
 }

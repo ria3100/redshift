@@ -102,8 +102,13 @@ impl Said {
             .retain(|about| !about.comments.is_empty() || !about.sent.is_empty());
     }
 
-    /// Takes in what GitHub has now: `find` returns the comment that a letter became.
-    pub fn look_for(&mut self, pull: &PullRef, find: impl Fn(&Letter) -> Option<String>) -> bool {
+    /// Takes in what GitHub has now: `find` returns the comment that a letter became. Returns the
+    /// letters that are there.
+    pub fn look_for(
+        &mut self,
+        pull: &PullRef,
+        find: impl Fn(&Letter) -> Option<String>,
+    ) -> Vec<Letter> {
         let sent = self.about(pull).into_iter().flat_map(|about| &about.sent);
         let found: Vec<_> = sent
             .filter_map(|sent| Some((sent.letter.clone(), find(&sent.letter)?)))
@@ -111,7 +116,7 @@ impl Said {
         for (letter, comment) in &found {
             self.arrived(pull, letter, comment);
         }
-        !found.is_empty()
+        found.into_iter().map(|(letter, _)| letter).collect()
     }
 
     pub fn has(&self, pull: &PullRef, comment: &str) -> bool {
@@ -182,10 +187,10 @@ mod tests {
         said.begin(&pull, &letter("Yes"));
         said.failed(&pull, &letter("Yes"));
         assert_eq!(waits(&said, &pull), 1);
-        assert!(!said.look_for(&pull, |_| None));
+        assert_eq!(said.look_for(&pull, |_| None), []);
         said.begin(&pull, &letter("No"));
         let find = |letter: &Letter| (letter.text == "Yes").then(|| "2".to_owned());
-        assert!(said.look_for(&pull, find));
+        assert_eq!(said.look_for(&pull, find), [letter("Yes")]);
         assert!(said.has(&pull, "2"));
         assert_eq!(waits(&said, &pull), 1, "the other one");
     }

@@ -80,6 +80,7 @@ impl PullShown {
             .collect();
         talks.sort_by_key(|(last, _)| Reverse(*last));
         PullPage {
+            key: self.pull.as_ref().map_or_default(PullRef::url),
             number: summary.number,
             title: summary.title.clone(),
             state: match standing {
@@ -236,13 +237,17 @@ fn work(write: &Write) -> Option<PullWork> {
     })
 }
 
+pub(crate) fn post_to(to: &ReplyTo) -> PostTo {
+    match to {
+        ReplyTo::Pull => PostTo::Pull,
+        ReplyTo::Thread(id) => PostTo::Talk { id: id.clone() },
+    }
+}
+
 fn posting(write: &Write) -> Option<PullPosting> {
     let to = match &write.deed {
         Deed::Merge | Deed::EndDraft => return None,
-        Deed::Post(letter) => match &letter.to {
-            ReplyTo::Pull => PostTo::Pull,
-            ReplyTo::Thread(id) => PostTo::Talk { id: id.clone() },
-        },
+        Deed::Post(letter) => post_to(&letter.to),
         Deed::Settle { thread, .. } => PostTo::Talk { id: thread.clone() },
     };
     let state = match (&write.stage, &write.deed) {

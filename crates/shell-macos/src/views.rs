@@ -75,6 +75,7 @@ pub(crate) fn set_notifications_blocked(on: bool) {
 pub(crate) fn show_draft(session: &str, writing: Writing, goes_on: bool) -> bool {
     let part = match writing {
         Writing::Comment { .. } => Part::Changes,
+        Writing::Reply { .. } => Part::Pull,
         _ => Part::Chat,
     };
     let view = VIEWS.with_borrow(|views| Some(views.get(&part)?.view.clone()));

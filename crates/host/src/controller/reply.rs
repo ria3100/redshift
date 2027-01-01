@@ -178,6 +178,9 @@ impl State {
         } else if posted.is_failure() {
             said.failed(pull, letter);
         }
+        if posted.is_written() {
+            self.end_replies(pull, std::slice::from_ref(letter));
+        }
         self.deed_ended(session, posted.stage);
         self.save_workspace();
     }
@@ -245,9 +248,9 @@ mod tests {
 
     use redshift_core::watch::{Remark, Seen};
     use redshift_protocol::contract::{
-        Action, PostObstacle, PostState, PullPage, PullPosting, TroubleKind,
+        Action, PostObstacle, PostState, PullPage, PullPosting, TroubleKind, Writing,
     };
-    use redshift_protocol::message::ToScreen;
+    use redshift_protocol::message::{Revision, ToScreen};
     use serde_json::{Value, json};
 
     use super::super::pull::tests::{looked, showing, snapshot};
@@ -678,5 +681,88 @@ mod tests {
         app.state.workspace.session_mut("b").unwrap().end_watch();
         app.state.save_workspace();
         assert!(app.state.workspace.said.is_empty());
+    }
+
+    /// What the user wrote for the thread "t" and has not sent.
+    fn draft(state: &State, session: &str) -> Option<String> {
+        let replies = &state.drafts.get(session)?.replies;
+        Some(replies.first()?.text.value().clone())
+    }
+
+    fn write_draft(app: &mut App, session: &str) {
+        let writing = Writing::Reply {
+            pull: app.page().key,
+            to: in_thread(),
+            text: TEXT.into(),
+        };
+        let revision = Revision::new(Vec::new());
+        app.state.write(AT, session, writing, &revision);
+    }
+
+    #[test]
+    fn what_is_written_goes_only_once_github_has_it() {
+        let text = || Some(TEXT.to_owned());
+        for (stage, is_there) in [
+            (None, true),
+            (Some(Stage::InReview), true),
+            (Some(Stage::Unclear), false),
+            (Some(Stage::Refused(Obstacle::Gone)), false),
+            (Some(Stage::Failed(Trouble::SignedOut)), false),
+        ] {
+            let mut app = App::new(&content());
+            write_draft(&mut app, "a");
+            let post = app.post(in_thread());
+            assert!(app.state.begins(&post));
+            assert_eq!(draft(&app.state, "a"), text(), "it is on its way");
+            let comment = is_there.then_some("2");
+            app.state.post_ended(&post, posted(comment, stage.clone()));
+            let left = if is_there {
+                Some(String::new())
+            } else {
+                text()
+            };
+            assert_eq!(draft(&app.state, "a"), left, "{stage:?}");
+            let saved = app
+                .state
+                .store
+                .load_drafts("a")
+                .unwrap()
+                .unwrap_or_default();
+            let saved = saved.replies.first().map(|it| it.text.value().clone());
+            if is_there {
+                assert_eq!(saved.unwrap_or_default(), "", "nor after a crash");
+            }
+        }
+
+        // It arrived late, and the watch of another session sees it first.
+        let mut app = App::watched();
+        for session in ["a", "b"] {
+            write_draft(&mut app, session);
+        }
+        let post = app.post(in_thread());
+        assert!(app.state.begins(&post));
+        app.state
+            .post_ended(&post, posted(None, Some(Stage::Unclear)));
+        assert!(!app.watch_finds(&[("2", TEXT)]));
+        for session in ["a", "b"] {
+            assert_eq!(draft(&app.state, session).as_deref(), Some(""));
+        }
+    }
+
+    #[test]
+    fn a_screen_gets_what_was_written_before() {
+        let mut app = App::new(&content());
+        write_draft(&mut app, "a");
+        let screen = app.state.screens.get_mut(AT).unwrap();
+        screen.copies.doubt();
+        take(&mut app.state, AT);
+        app.state.refresh_drafts(AT);
+        let key = app.page().key;
+        let has = take(&mut app.state, AT).into_iter().any(|what| {
+            matches!(what, ToScreen::Draft {
+                writing: Writing::Reply { pull, to, text }, ..
+            } if (&*pull, &to, &*text) == (&*key, &in_thread(), TEXT))
+        });
+        assert!(has);
     }
 }

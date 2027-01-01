@@ -80,7 +80,9 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 ### What the user is writing
 
-The host keeps it by session in `sessions/<id>.draft`: the message with its files, the message to start over with, a comment on the changes and answers to questions (`Drafts` in `crates/core/src/draft.rs`, `controller/draft.rs`). What is typed in the sheet of a bot, a memory, a schedule or commands is not kept.
+The host keeps it by session in `sessions/<id>.draft`: the message with its files, the message to start over with, a comment on the changes, answers to questions and, by pull request and thread, what is to be said on GitHub (`Drafts` in `crates/core/src/draft.rs`, `controller/draft.rs`). What is typed in the sheet of a bot, a memory, a schedule or commands is not kept.
+
+What is to be said on GitHub stays when the user sends it, unlike a message. It goes once GitHub is known to have it (`State::end_replies`): from the answer, or when the panel or the watch reads the comment later. That goes for all sessions with the same text for the same place, and what was written after it stays.
 
 - **Typing waits for nothing.** A screen types into its own copy. The app tells the host at most every 0.3 s and once after the last change (`Write`; every 2 s for a text over 64 KB), and always before another action, `Leave` or `Bye`. The host saves within a second and says `Kept`. After the connection broke off, the app says again what was not kept.
 - Each state of a field has a random name, its revision. A `Write` lists the ones that it comes from. If the field has another by then, somebody else changed it: changes at different places both go in, else the text that has the other in it stays, else both do, with an empty line between.

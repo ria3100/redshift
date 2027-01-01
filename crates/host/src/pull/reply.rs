@@ -119,6 +119,10 @@ impl Posted {
     pub(crate) fn is_failure(&self) -> bool {
         matches!(self.stage, Some(Stage::Failed(_) | Stage::Refused(_)))
     }
+
+    pub(crate) fn is_written(&self) -> bool {
+        matches!(self.stage, None | Some(Stage::InReview))
+    }
 }
 
 fn comments<'a>(content: &'a Content, to: &ReplyTo) -> impl Iterator<Item = &'a Comment> {

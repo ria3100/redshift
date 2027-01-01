@@ -12,15 +12,19 @@ use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, Waiting};
 use redshift_core::errand::{Errand, Said};
 use redshift_core::id::new_id;
 use redshift_core::log;
+use redshift_core::pull::PullRef;
 use redshift_core::recall::Recalled;
+use redshift_core::said::Letter;
 use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
 use redshift_core::workspace::{Comment, Session, Side};
 
 use super::mention::{Then, mention};
+use super::reply::place_of;
 use super::screen::ScreenId;
 use super::{SAVE_INTERVAL, State, When, discard, refresh_soon, report_error, with};
 use crate::snapshot;
+use crate::snapshot::pull::post_to;
 use redshift_os::after;
 use redshift_protocol::contract::{
     Action, BotMention, Field, LineSide, Writing, WrittenAnswer, WrittenComment,
@@ -227,6 +231,13 @@ fn fields(drafts: &Drafts) -> Vec<(Field, &str)> {
         };
         all.push((field, answers.filled.revision()));
     }
+    for reply in &drafts.replies {
+        let field = Field::Reply {
+            pull: reply.pull.clone(),
+            to: post_to(&reply.to),
+        };
+        all.push((field, reply.text.revision()));
+    }
     all
 }
 
@@ -259,6 +270,15 @@ fn writing(drafts: &Drafts, field: &Field) -> Option<Writing> {
                 answers: (answers?.filled.value().iter())
                     .map(written_answer)
                     .collect(),
+            }
+        }
+        Field::Reply { pull, to } => {
+            let mut all = drafts.replies.iter();
+            let reply = all.find(|other| other.pull == *pull && post_to(&other.to) == *to)?;
+            Writing::Reply {
+                pull: pull.clone(),
+                to: to.clone(),
+                text: reply.text.value().clone(),
             }
         }
     })
@@ -504,8 +524,30 @@ impl State {
                     drafts.write_answers(to, questions, (id, after), filled);
                 });
             }
+            Writing::Reply { pull, to, text } => {
+                let place = (pull, place_of(to));
+                self.change_drafts(session, |drafts| {
+                    drafts.write_reply(place, (id, after), text);
+                });
+            }
         }
         self.heard(at, session, field, &revision.id);
+    }
+
+    /// GitHub has these, whichever session they were written in.
+    pub(super) fn end_replies(&mut self, pull: &PullRef, letters: &[Letter]) {
+        if letters.is_empty() {
+            return;
+        }
+        let pull = pull.url();
+        for session in self.drafts.sessions() {
+            self.change_drafts(&session, |drafts| {
+                for letter in letters {
+                    drafts.end_reply(&pull, &letter.to, &letter.text);
+                }
+            });
+            self.save_drafts(&session);
+        }
     }
 
     /// Those that wait for an answer.
@@ -864,7 +906,9 @@ mod tests {
             match what {
                 ToScreen::Draft { writing, heard, .. } => {
                     let text = match writing {
-                        Writing::Message { text, .. } | Writing::Again { text, .. } => text,
+                        Writing::Message { text, .. }
+                        | Writing::Again { text, .. }
+                        | Writing::Reply { text, .. } => text,
                         Writing::Comment { comment } => {
                             comment.map_or_else(String::new, |comment| comment.text)
                         }

@@ -64,10 +64,13 @@ impl State {
         }
         self.pull_views.heard(session, pull, looked, Instant::now());
         let view = self.pull_views.get(session, pull);
-        if let Some(content) = view.and_then(|view| view.content.as_deref())
-            && (self.workspace.said).look_for(pull, |letter| found(letter, content))
-        {
-            self.save_workspace();
+        if let Some(content) = view.and_then(|view| view.content.as_deref()) {
+            let said = &mut self.workspace.said;
+            let arrived = said.look_for(pull, |letter| found(letter, content));
+            if !arrived.is_empty() {
+                self.end_replies(pull, &arrived);
+                self.save_workspace();
+            }
         }
     }
 

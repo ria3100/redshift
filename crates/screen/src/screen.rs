@@ -441,7 +441,7 @@ impl Screen {
                 let is_written = answers.iter().any(|answer| !answer.own.is_empty());
                 self.guard.answer(session, is_written, now);
             }
-            Writing::Again { .. } => {}
+            Writing::Again { .. } | Writing::Reply { .. } => {}
         }
     }
 

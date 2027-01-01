@@ -199,7 +199,9 @@ fn taken(action: &Action) -> Option<Writing> {
 
 fn length(writing: &Writing) -> usize {
     match writing {
-        Writing::Message { text, .. } | Writing::Again { text, .. } => text.len(),
+        Writing::Message { text, .. }
+        | Writing::Again { text, .. }
+        | Writing::Reply { text, .. } => text.len(),
         Writing::Comment { comment } => comment.as_ref().map_or(0, |comment| comment.text.len()),
         Writing::Answers { answers, .. } => answers.iter().map(|answer| answer.own.len()).sum(),
     }

@@ -18,15 +18,106 @@ final class PullModel {
     private(set) var opened: Set<String> = []
     /// How to merge, if the user chose another way than the first.
     var method: MergeMethod?
+    private var replies: [ReplyPlace: String] = [:]
+    /// Fields that the user opened or closed. Any other is open if something is written in it.
+    private var fields: [ReplyPlace: Bool] = [:]
+    /// The field that was opened just now.
+    @ObservationIgnored private(set) var begun: ReplyPlace?
+    @ObservationIgnored private var editors: [ReplyPlace: MessageEditor] = [:]
+    private let rust: RustBridge
 
-    init(_ snapshot: PullSnapshot) { self.snapshot = snapshot }
+    init(_ snapshot: PullSnapshot, rust: RustBridge) {
+        self.rust = rust
+        self.snapshot = snapshot
+    }
 
     func apply(_ new: PullSnapshot) {
-        if new.session != snapshot.session || new.number != snapshot.number { (opened, method) = ([], nil) }
+        if new.session != snapshot.session || new.number != snapshot.number {
+            // What is being composed belongs to the field that shows until now.
+            editors.values.forEach { $0.accept() }
+            (opened, method) = ([], nil)
+        }
         snapshot = new
     }
 
     func toggle(_ part: String) { opened.formSymmetricDifference([part]) }
+
+    func place(_ to: PostTo) -> ReplyPlace? {
+        guard let session = snapshot.session, let page = snapshot.page else { return nil }
+        return ReplyPlace(session: session, pull: page.key, to: to)
+    }
+
+    func reply(at place: ReplyPlace) -> String { replies[place] ?? "" }
+
+    func write(_ text: String, at place: ReplyPlace) {
+        guard text != reply(at: place) else { return }
+        // It stays open once it is empty.
+        fields[place] = true
+        replies[place] = text
+        rust.send(.write(session: place.session, writing: .reply(pull: place.pull, to: place.to, text: text)))
+    }
+
+    func isOpen(_ place: ReplyPlace) -> Bool { fields[place] ?? !reply(at: place).isEmpty }
+
+    func open(_ place: ReplyPlace) {
+        begun = place
+        fields[place] = true
+    }
+
+    /// What is written in it stays.
+    func close(_ place: ReplyPlace) {
+        editor(at: place).accept()
+        fields[place] = false
+    }
+
+    /// The field has the keyboard.
+    func began() { begun = nil }
+
+    func editor(at place: ReplyPlace) -> MessageEditor {
+        if let editor = editors[place] { return editor }
+        let editor = MessageEditor()
+        editors[place] = editor
+        return editor
+    }
+
+    /// Threads that something is written for and that are not among `talks`.
+    func lost(among talks: [PullTalk]) -> [ReplyPlace] {
+        guard let whole = place(.pull) else { return [] }
+        let there = Set(talks.map(\.id))
+        return replies.compactMap { place, text in
+            guard place.session == whole.session, place.pull == whole.pull, !text.isEmpty,
+                  case let .talk(id) = place.to, !there.contains(id) else { return nil }
+            return place
+        }
+        .sorted { $0.name < $1.name }
+    }
+
+    /// Shows what the host has in the place of what the user was writing. Returns whether that is
+    /// possible now.
+    func show(_ writing: Writing, in session: String, goesOn: Bool) -> Bool {
+        guard case let .reply(pull, to, text) = writing else { return false }
+        if snapshot.session == session, MessageEditor.isComposing { return false }
+        let place = ReplyPlace(session: session, pull: pull, to: to)
+        // It was sent, or emptied on another screen.
+        if text.isEmpty { fields[place] = nil }
+        replies[place] = text
+        editors[place]?.show(Draft(text: text), of: place.name, goesOn: goesOn)
+        return true
+    }
+}
+
+/// Where the user says something on GitHub.
+struct ReplyPlace: Hashable {
+    let session: String
+    let pull: String
+    let to: PostTo
+
+    var name: String {
+        switch to {
+        case .pull: "\(session) \(pull)"
+        case let .talk(id): "\(session) \(pull) \(id)"
+        }
+    }
 }
 
 struct PullScreen: View {
@@ -126,6 +217,8 @@ struct PullScreen: View {
     }
 }
 
+private enum WorkSign { case busy, done, warning }
+
 private struct PullPageView: View {
     let page: PullPage
     let session: String
@@ -174,7 +267,9 @@ private struct PullPageView: View {
         if !page.commits.isEmpty || page.moreCommits { commits }
         section(L10n.pullComments) {
             if page.talks.isEmpty, !page.moreTalks { note(L10n.pullNoComments) }
+            comment
         }
+        ForEach(model.lost(among: page.talks), id: \.self) { left(at: $0, .gone) }
         ForEach(page.talks, id: \.id) { talk($0) }
         if page.moreTalks { note(L10n.pullMore) }
     }
@@ -283,21 +378,23 @@ private struct PullPageView: View {
     }
 
     private func progress(_ work: PullWork) -> some View {
+        progress(title: work.title, said: work.said, work.isBusy ? .busy : work.isDone ? .done : .warning)
+    }
+
+    private func progress(title: String, said: String?, _ sign: WorkSign) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.standard) {
             Group {
-                if work.isBusy {
-                    ProgressView().controlSize(.small)
-                } else if work.isDone {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(ColorRole.success)
-                } else {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ColorRole.warning)
+                switch sign {
+                case .busy: ProgressView().controlSize(.small)
+                case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(ColorRole.success)
+                case .warning: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ColorRole.warning)
                 }
             }
             .frame(width: Sizing.icon)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(work.title).textRole(.body)
-                if let said = work.said { note(said).textSelection(.enabled) }
+                Text(title).textRole(.body)
+                if let said { note(said).textSelection(.enabled) }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -395,9 +492,125 @@ private struct PullPageView: View {
         }
     }
 
+    /// What the user says about the whole.
+    private var comment: some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            if let place = model.place(.pull) {
+                if let obstacle = page.cannotComment {
+                    HStack(spacing: Spacing.standard) {
+                        note(obstacle.title)
+                        Spacer(minLength: 0)
+                        if obstacle == .ended {
+                            Button(L10n.pullBrowser) { send(.openPull(session: session)) }.buttonStyle(.normal)
+                        }
+                    }
+                    left(at: place)
+                } else if model.isOpen(place) {
+                    editor(at: place)
+                } else {
+                    Button(model.reply(at: place).isEmpty ? L10n.pullComment : L10n.pullWriteOn) { model.open(place) }.buttonStyle(.normal)
+                }
+            }
+            posting(to: .pull)
+        }
+        .onChange(of: page.posting?.state.title) { _, title in
+            if let title { AccessibilityNotification.Announcement(title).post() }
+        }
+    }
+
+    /// What the user can do about a thread.
+    private func answer(_ talk: PullTalk, _ thread: PullThread) -> some View {
+        let to = PostTo.talk(id: talk.id)
+        return VStack(alignment: .leading, spacing: Spacing.standard) {
+            if let place = model.place(to) {
+                let isOpen = model.isOpen(place)
+                if let obstacle = thread.cannotReply {
+                    // That of the whole is said once.
+                    if obstacle != page.cannotComment { note(obstacle.title) }
+                    left(at: place)
+                } else if isOpen {
+                    editor(at: place)
+                }
+                posting(to: to)
+                HStack(spacing: Spacing.standard) {
+                    if thread.cannotReply == nil, !isOpen {
+                        Button(model.reply(at: place).isEmpty ? L10n.pullReply : L10n.pullWriteOn) { model.open(place) }.buttonStyle(.normal)
+                    }
+                    if thread.cannotSettle == nil {
+                        Button(thread.resolved ? L10n.pullUnresolve : L10n.pullResolve) {
+                            send(.settleTalk(session: session, number: page.number, talk: talk.id, resolved: !thread.resolved))
+                        }
+                        .buttonStyle(.normal)
+                        .disabled(page.isBusy)
+                    }
+                    Spacer(minLength: 0)
+                    if talk.canQuote { quote(talk.id) }
+                }
+            }
+        }
+    }
+
+    private func quote(_ talk: String) -> some View {
+        IconButton(L10n.pullQuote, symbol: "text.quote") { send(.quoteTalk(session: session, talk: talk)) }
+    }
+
+    private func editor(at place: ReplyPlace) -> some View {
+        let isBlank = model.reply(at: place).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canPost = !isBlank && !page.isBusy && Connection.shared.isOpen
+        let post = {
+            guard canPost else { return }
+            send(.postToPull(session: session, number: page.number, to: place.to, text: model.reply(at: place)))
+        }
+        return VStack(alignment: .leading, spacing: Spacing.standard) {
+            MessageInput(
+                text: Binding(get: { model.reply(at: place) }, set: { model.write($0, at: place) }),
+                label: place.to == .pull ? L10n.pullCommentField : L10n.pullReplyField,
+                focus: place.name,
+                takesFocus: model.begun == place,
+                editor: model.editor(at: place),
+                onSubmit: post,
+                onKey: { key in
+                    if case .cancel = key { model.close(place) } else { return false }
+                    return true
+                }
+            )
+            .onAppear { DispatchQueue.main.async { model.began() } }
+            HStack(spacing: Spacing.standard) {
+                Spacer(minLength: 0)
+                Button(L10n.pullWriteClose) { model.close(place) }.buttonStyle(.normal)
+                Button(L10n.pullPost, action: post).buttonStyle(.primary).disabled(!canPost)
+            }
+        }
+        .padding(Spacing.medium)
+        .surface(.field, in: RoundedRectangle.rounded(Radius.panel))
+    }
+
+    /// What the user wrote where nothing can be said any more.
+    @ViewBuilder
+    private func left(at place: ReplyPlace, _ obstacle: PostObstacle? = nil) -> some View {
+        let text = model.reply(at: place)
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.standard) {
+                note([L10n.pullLeft, obstacle?.title].compactMap(\.self).joined(separator: " · "))
+                Text(verbatim: text).textRole(.body).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Button(L10n.pullLeftDelete) { model.write("", at: place) }.buttonStyle(.normal)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func posting(to: PostTo) -> some View {
+        if let posting = page.posting, posting.to == to {
+            progress(title: posting.state.title, said: posting.state.said, posting.state.sign)
+        }
+    }
+
     @ViewBuilder
     private func talk(_ talk: PullTalk) -> some View {
-        if let reason = talk.folded {
+        // One that the user writes in stays in sight.
+        let isWritten = model.place(.talk(id: talk.id)).map { !model.reply(at: $0).isEmpty } ?? false
+        if let reason = talk.folded, !isWritten {
             let about = talk.place ?? name(talk.comments.first?.author ?? "")
             fold(about + " · " + reason.title, talk.id) { card(talk) }
         } else {
@@ -412,21 +625,24 @@ private struct PullPageView: View {
 
     private func card(_ talk: PullTalk) -> some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
-            ForEach(talk.comments, id: \.id) { comment($0) }
+            // What is no thread has one comment.
+            ForEach(talk.comments, id: \.id) { comment($0, quotes: talk.thread == nil && talk.canQuote ? talk.id : nil) }
             if talk.more { note(L10n.pullMore) }
+            if let thread = talk.thread { answer(talk, thread) }
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
     }
 
-    private func comment(_ comment: PullComment) -> some View {
+    private func comment(_ comment: PullComment, quotes talk: String?) -> some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             HStack(spacing: Spacing.standard) {
                 Text(verbatim: name(comment.author)).textRole(.body, weight: .semibold).lineLimit(1)
                 time(comment.written)
                 if comment.edited { note(L10n.pullEdited) }
                 Spacer(minLength: 0)
+                if let talk { quote(talk) }
                 if comment.hasPage {
                     IconButton(L10n.pullCommentOpen(author: name(comment.author)), symbol: "arrow.up.right.square") {
                         send(.openPullComment(session: session, comment: comment.id))
@@ -593,13 +809,55 @@ extension FoldReason {
     }
 }
 
+extension PostObstacle {
+    fileprivate var title: String {
+        switch self {
+        case .ended: L10n.pullEnded
+        case .gone: L10n.pullThreadGone
+        case .locked: L10n.pullLocked
+        case .noPermission: L10n.pullPostNoPermission
+        }
+    }
+}
+
+extension PostState {
+    fileprivate var sign: WorkSign {
+        switch self {
+        case .posting, .resolving, .reopening: .busy
+        case .inReview: .done
+        case .refused, .unclear, .notPosted, .notSettled: .warning
+        }
+    }
+
+    fileprivate var title: String {
+        switch self {
+        case .posting: L10n.pullPosting
+        case .resolving: L10n.pullResolving
+        case .reopening: L10n.pullReopening
+        case .refused: L10n.pullPostRefused
+        case .inReview: L10n.pullInReview
+        case .unclear: L10n.pullWorkUnclear
+        case .notPosted: L10n.pullNotPosted
+        case .notSettled: L10n.pullNotSettled
+        }
+    }
+
+    fileprivate var said: String? {
+        switch self {
+        case let .refused(why): why.title
+        case let .notPosted(trouble), let .notSettled(trouble): trouble.said ?? trouble.title
+        default: nil
+        }
+    }
+}
+
 /// Makes the panel with the pull request for view `view` from a JSON `PullSnapshot`; returns a +1
 /// retained NSView, or null if the snapshot cannot be read.
 @_cdecl("redshift_ui_pull_view")
 public func redshiftUIPullView(_ view: UInt64, _ json: UnsafePointer<UInt8>?, _ len: Int) -> UnsafeMutableRawPointer? {
     guard let snapshot = decode(PullSnapshot.self, json, len) else { return nil }
     let rust = RustBridge(view: view)
-    let host = SwiftScreenHost(viewID: view, model: PullModel(snapshot), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
+    let host = SwiftScreenHost(viewID: view, model: PullModel(snapshot, rust: rust), rebuildsOnAppearance: false, measures: false, apply: { model, json, len in
         guard let snapshot = decode(PullSnapshot.self, json, len) else { return false }
         model.apply(snapshot)
         return true

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::errand::{Mention, Said};
 use crate::id::new_id;
+use crate::pull::ReplyTo;
 use crate::queue::Queued;
 use crate::timeline::{Attachment, Item};
 use crate::workspace::Side;
@@ -243,6 +244,21 @@ fn merge_text(base: Option<&str>, theirs: &str, mine: &str) -> String {
     Said::merge(base.map(said).as_ref(), &said(theirs), &said(mine)).text
 }
 
+impl Merge for String {
+    fn merge(base: Option<&Self>, theirs: &Self, mine: &Self) -> Self {
+        merge_text(base.map(|base| &**base), theirs, mine)
+    }
+}
+
+/// What the user is going to say on GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    /// The address of the pull request.
+    pub pull: String,
+    pub to: ReplyTo,
+    pub text: Field<String>,
+}
+
 /// A comment on lines of a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Remark {
@@ -404,6 +420,7 @@ pub struct Drafts {
     pub again: Option<Again>,
     pub remark: Field<Option<Remark>>,
     pub answers: Vec<Answers>,
+    pub replies: Vec<Reply>,
     waiting: Vec<Waiting>,
     /// The IDs of what was sent last.
     sent: VecDeque<String>,
@@ -448,6 +465,7 @@ impl Drafts {
         for answers in std::mem::take(&mut self.answers) {
             self.let_go(answers);
         }
+        self.replies.retain(|reply| !reply.text.value().is_empty());
         self
     }
 
@@ -463,6 +481,7 @@ impl Drafts {
             || self.again.is_some()
             || !self.waiting.is_empty()
             || !self.answers.is_empty()
+            || (self.replies.iter()).any(|reply| !reply.text.value().trim().is_empty())
             || (self.remark.value().as_ref()).is_some_and(|remark| !remark.text.trim().is_empty())
     }
 
@@ -515,6 +534,35 @@ impl Drafts {
             None => remark,
         };
         self.remark.change(Some(value));
+    }
+
+    /// A screen wrote what is to be said at a place of a pull request.
+    pub fn write_reply(
+        &mut self,
+        (pull, to): (String, ReplyTo),
+        (revision, after): (&str, &[String]),
+        text: String,
+    ) {
+        let mut all = self.replies.iter();
+        let index = all.position(|reply| reply.pull == pull && reply.to == to);
+        let index = index.unwrap_or_else(|| {
+            self.replies.push(Reply {
+                pull,
+                to,
+                text: Field::default(),
+            });
+            self.replies.len() - 1
+        });
+        self.replies[index].text.write(revision, after, text);
+    }
+
+    /// GitHub has `text`, so it goes. What the user wrote after it stays.
+    pub fn end_reply(&mut self, pull: &str, to: &ReplyTo, text: &str) {
+        let mut all = self.replies.iter_mut();
+        if let Some(reply) = all.find(|reply| reply.pull == pull && reply.to == *to) {
+            let left = merge_text(Some(text), reply.text.value(), "");
+            reply.text.change(left.trim_start().to_owned());
+        }
     }
 
     /// A screen wrote in the message to start over with.
@@ -1021,5 +1069,36 @@ mod tests {
         drafts.end_answers(&inquiry());
         drafts.write_answers(inquiry(), None, ("2", &[]), vec![own("late")]);
         assert!(!drafts.has_any());
+    }
+
+    #[test]
+    fn a_reply_stays_until_github_has_it() {
+        let mut drafts = Drafts::default();
+        let to = || ReplyTo::Thread("t".to_owned());
+        let write = |drafts: &mut Drafts, to: ReplyTo, name: &str, after: &str, text: &str| {
+            let place = ("p".to_owned(), to);
+            drafts.write_reply(place, (name, &[after.to_owned()]), text.to_owned());
+        };
+        let text = |drafts: &Drafts, index: usize| drafts.replies[index].text.value().clone();
+        write(&mut drafts, to(), "1", "", "Yes");
+        write(&mut drafts, ReplyTo::Pull, "2", "", "Thanks");
+        write(&mut drafts, to(), "3", "1", "Yes, done");
+        assert_eq!(drafts.replies.len(), 2, "one for each place");
+        assert!(drafts.has_any() && !drafts.has_message());
+        let saved = serde_json::to_string(&drafts).unwrap();
+        let mut drafts: Drafts = serde_json::from_str(&saved).unwrap();
+        drafts = drafts.restored(&[], &[]);
+        assert_eq!(text(&drafts, 0), "Yes, done");
+
+        drafts.end_reply("q", &to(), "Yes, done");
+        drafts.end_reply("p", &to(), "Something else");
+        assert_eq!(text(&drafts, 0), "Yes, done", "that is not it");
+        write(&mut drafts, to(), "4", "3", "Yes, done\n\nAlso");
+        drafts.end_reply("p", &to(), "Yes, done");
+        assert_eq!(text(&drafts, 0), "Also", "written since");
+        drafts.end_reply("p", &to(), "Also");
+        assert_eq!(text(&drafts, 0), "");
+        assert_eq!(text(&drafts, 1), "Thanks");
+        assert_eq!(drafts.restored(&[], &[]).replies.len(), 1);
     }
 }

@@ -2099,6 +2099,7 @@
         "head": "text",
         "hurdles": "[MergeHurdle]",
         "isBusy": "bool",
+        "key": "text",
         "meaning": "StateMeaning",
         "merging": "PullMerging?",
         "moreChecks": "bool",
@@ -3343,6 +3344,11 @@
         "message": {
           "mentions": "[BotMention]",
           "text": "text"
+        },
+        "reply": {
+          "pull": "text",
+          "text": "text",
+          "to": "PostTo"
         }
       }
     },

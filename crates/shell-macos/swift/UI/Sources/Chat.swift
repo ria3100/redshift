@@ -109,7 +109,7 @@ final class ChatModel {
             if isShown, redo?.id == id { editor.show(draft, of: id, goesOn: goesOn) }
         case let .answers(errand, inquiry, written):
             owns[answersKey(session, errand, inquiry)] = written.map(\.own)
-        case .comment:
+        case .comment, .reply:
             return false
         }
         return true
@@ -2183,11 +2183,12 @@ public func redshiftUIChooseEffort(_ host: UnsafeMutableRawPointer?) {
 @_cdecl("redshift_ui_go_to_message")
 public func redshiftUIGoToMessage() { MessageEditor.focusChat() }
 
-/// Shows the writing of a JSON `Action.write` in the chat or the changes panel `host` is. Returns
+/// Shows the writing of a JSON `Action.write` in the chat or the panel that `host` is. Returns
 /// whether that is possible now. If the user `goesOn` there, the insertion point goes after what is new.
 @_cdecl("redshift_ui_show_draft")
 public func redshiftUIShowDraft(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int, _ goesOn: Bool) -> Bool {
     guard case let .write(session, writing) = decode(Action.self, json, len) else { return false }
     if let chat = model(ChatModel.self, of: host) { return chat.show(writing, in: session, goesOn: goesOn) }
+    if let pull = model(PullModel.self, of: host) { return pull.show(writing, in: session, goesOn: goesOn) }
     return model(ChangesModel.self, of: host)?.show(writing, in: session, goesOn: goesOn) ?? false
 }

@@ -240,8 +240,9 @@ impl State {
         self.watching.rounds.heard(session, looked.heard, now());
         // What the user said from here is for the others on GitHub.
         let said = &mut self.workspace.said;
-        said.look_for(&at, |letter| watch::found(letter, &own));
+        let arrived = said.look_for(&at, |letter| watch::found(letter, &own));
         seen.remarks.retain(|remark| !said.has(&at, &remark.id));
+        self.end_replies(&at, &arrived);
         self.view(session, &seen);
         if seen.ended.is_some() {
             self.settle_selected();

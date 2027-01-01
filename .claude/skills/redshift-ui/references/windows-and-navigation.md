@@ -370,6 +370,12 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   thing to know before. Return is Cancel. A draft has Mark as Ready instead, without a question; with a queue there is Merge
   in Browser. Under the buttons a line says what is being done, and then, with an orange triangle, if nothing was done or the
   result is not known. If it was done, a green mark and "Merged" stand there until GitHub was read again, without the buttons.
+  Write a Comment stands under the heading of the comments, Reply and Resolve (or Unresolve) at the end of each thread. The
+  first two open a field in their place, with Close and, as its primary button, Post on GitHub…, which shows the text once more in a dialog
+  every time. Escape closes it too. What was written stays, the button then says Continue Writing, and it goes only once GitHub has it.
+  A line under the field says how it went. Where nothing can be written a line says why instead, with Open in Browser for a pull request
+  that ended; what the user wrote there stays to be copied or deleted. A thread that the user writes in is never folded.
+  A button with a quotation mark adds a thread or a comment to the message as a quote: at the end of a thread, or in the line of the comment's author.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
 - While the agent works, a commit, a push with it and a pull request put what they ask into the queue, and are off while
