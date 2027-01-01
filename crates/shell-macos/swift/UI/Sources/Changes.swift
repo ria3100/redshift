@@ -188,7 +188,9 @@ final class ChangesModel {
 
     /// What VoiceOver says for a spot.
     func spoken(_ spot: DiffSpot) -> String {
-        guard case let .line(path, _, number) = spot else { return spot.path }
+        guard case let .line(path, _, number) = spot else {
+            return snapshot.files.first { $0.path == spot.path }?.name ?? ""
+        }
         let line = rows[path]?.lazy.compactMap { if case let .line(line) = $0 { line } else { nil } }.first { $0.spot(in: path) == spot }
         return [L10n.changesLine(line: Int(number)), line?.text].compactMap(\.self).joined(separator: ", ")
     }
@@ -418,7 +420,7 @@ struct ChangesScreen: View {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
                 ForEach(model.strayComments, id: \.id) { comment in
                     VStack(alignment: .leading, spacing: Spacing.small) {
-                        Text(comment.path).codeText().foregroundStyle(ColorRole.secondaryText)
+                        Text(comment.name).codeText().foregroundStyle(ColorRole.secondaryText)
                         CommentCard(comment: comment, model: model, rust: rust)
                     }
                     .padding(Spacing.standard)
@@ -565,7 +567,7 @@ private struct FileHeader: View {
                     .foregroundStyle(ColorRole.secondaryText)
                     .rotationEffect(.degrees(isFolded ? 0 : 90))
                     .accessibilityHidden(true)
-                Text(file.path)
+                Text(file.name)
                     .textRole(.body, weight: .medium)
                     .strikethrough(file.change == .deleted)
                     .lineLimit(1)
@@ -583,7 +585,7 @@ private struct FileHeader: View {
         .focusable(false)
         .focusRing(isCurrent, in: Rectangle(), .inside)
         .overlay(alignment: .bottom) { Rectangle().fill(Fill.border).frame(height: 1) }
-        .help(file.oldPath.map { "\($0) → \(file.path)" } ?? file.path)
+        .help(file.oldName.map { "\($0) → \(file.name)" } ?? file.name)
     }
 
     private var label: String? {

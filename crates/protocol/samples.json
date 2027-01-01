@@ -273,7 +273,7 @@
     {"id":7,"type":"turn"}
   ],
   "ChangesSnapshot": [
-    {"session":"a","scope":{"type":"uncommitted"},"base":"a","lastTurn":7,"state":{"type":"noSession"},"files":[{"path":"a","oldPath":null,"change":{"type":"added"},"added":7,"removed":7,"binary":true,"cut":true,"hunks":[]}],"comments":[{"id":"a","path":"a","side":{"type":"old"},"first":7,"last":7,"text":"a"}]}
+    {"session":"a","scope":{"type":"uncommitted"},"base":"a","lastTurn":7,"state":{"type":"noSession"},"files":[{"path":"a","name":"a","oldName":null,"change":{"type":"added"},"added":7,"removed":7,"binary":true,"cut":true,"hunks":[]}],"comments":[{"id":"a","path":"a","name":"a","side":{"type":"old"},"first":7,"last":7,"text":"a"}]}
   ],
   "ChangesState": [
     {"type":"noSession"},
@@ -324,7 +324,7 @@
     {"id":"a","project":"a","setup":"a","cleanup":"a","operations":[{"id":"a","name":"a","command":"a","kind":{"type":"stays"}}],"problem":"a"}
   ],
   "CommentItem": [
-    {"id":"a","path":"a","side":{"type":"old"},"first":7,"last":7,"text":"a"}
+    {"id":"a","path":"a","name":"a","side":{"type":"old"},"first":7,"last":7,"text":"a"}
   ],
   "Completing": [
     {"text":"a","type":"file"},
@@ -424,7 +424,7 @@
     {"type":"renamed"}
   ],
   "FileItem": [
-    {"path":"a","oldPath":"a","change":{"type":"added"},"added":7,"removed":7,"binary":true,"cut":true,"hunks":[{"context":"a","lines":[]}]}
+    {"path":"a","name":"a","oldName":"a","change":{"type":"added"},"added":7,"removed":7,"binary":true,"cut":true,"hunks":[{"context":"a","lines":[]}]}
   ],
   "FindItem": [
     {"text":"a","total":7,"at":{"number":7,"row":7,"nth":7}}

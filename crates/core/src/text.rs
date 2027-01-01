@@ -13,7 +13,17 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 /// `text` with every character that would not show, or would make others show elsewhere, written
 /// as its code. Nothing is left out, so what is read is what is there.
 pub fn visible(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(is_hidden) {
+    with_codes(text, is_hidden)
+}
+
+/// [`visible`] for what shows in one line, such as the name of a file: with line ends and tabs as
+/// their codes too.
+pub fn visible_in_one_line(name: &str) -> Cow<'_, str> {
+    with_codes(name, |c| matches!(c, '\n' | '\t') || is_hidden(c))
+}
+
+fn with_codes(text: &str, is_hidden: impl Fn(char) -> bool) -> Cow<'_, str> {
+    if !text.chars().any(&is_hidden) {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
@@ -222,6 +232,18 @@ mod tests {
         assert_eq!(
             visible("rm \u{202E}txt.a\u{200B}\r"),
             "rm ⟨U+202E⟩txt.a⟨U+200B⟩⟨U+000D⟩"
+        );
+    }
+
+    #[test]
+    fn a_name_is_in_one_line_with_all_that_is_in_it() {
+        assert!(matches!(
+            visible_in_one_line("src/日本 a.rs"),
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            visible_in_one_line("a\n\tb\u{202E}c"),
+            "a⟨U+000A⟩⟨U+0009⟩b⟨U+202E⟩c"
         );
     }
 

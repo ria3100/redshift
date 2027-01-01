@@ -309,6 +309,24 @@ mod tests {
     }
 
     #[test]
+    fn names_with_any_characters_are_read_as_they_are() {
+        let files = parse(concat!(
+            "diff --git \"a/a\\nb\" \"b/c\\t\\342\\200\\256d\"\n",
+            "similarity index 100%\n",
+            "rename from \"a\\nb\"\n",
+            "rename to \"c\\t\\342\\200\\256d\"\n",
+            "diff --git \"a/x\\377\" \"b/x\\377\"\n",
+            "new file mode 100644\n",
+        ));
+        let [renamed, not_utf8] = &files[..] else {
+            panic!("{files:?}");
+        };
+        assert_eq!(renamed.old_path.as_deref(), Some("a\nb"));
+        assert_eq!(renamed.path, "c\t\u{202E}d");
+        assert_eq!(not_utf8.path, "x\u{FFFD}");
+    }
+
+    #[test]
     fn long_files_are_cut_but_counted() {
         use std::fmt::Write as _;
         let mut patch = String::from("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,4000 @@\n");

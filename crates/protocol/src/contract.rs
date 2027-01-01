@@ -1325,8 +1325,12 @@ redshift_shape::contract! {
     }
 
     struct FileItem {
+        /// What the file is known by.
         path: String,
-        old_path: Option<String>,
+        /// The path as it is shown.
+        name: String,
+        /// Where a renamed file was, as it is shown.
+        old_name: Option<String>,
         change: FileChange,
         added: u32,
         removed: u32,
@@ -1339,6 +1343,8 @@ redshift_shape::contract! {
     struct CommentItem {
         id: String,
         path: String,
+        /// The path as it is shown.
+        name: String,
         side: LineSide,
         first: u32,
         last: u32,

@@ -22,7 +22,7 @@ use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::schedule::BotRef;
 use redshift_core::settings::{Choice, Notifications};
 use redshift_core::spent;
-use redshift_core::text::visible;
+use redshift_core::text::{visible, visible_in_one_line};
 use redshift_core::timeline::{
     AppEnd, Attachment, NoWorkers, NotAsked, Notice, Reason, Row, Tool, ToolKind, ToolStatus,
     WorkCounts,
@@ -641,7 +641,8 @@ pub(crate) fn changes(
 fn file_item(file: &FileDiff) -> FileItem {
     FileItem {
         path: file.path.clone(),
-        old_path: file.old_path.clone(),
+        name: visible_in_one_line(&file.path).into_owned(),
+        old_name: (file.old_path.as_deref()).map(|path| visible_in_one_line(path).into_owned()),
         change: change(file.change),
         added: count(file.added),
         removed: count(file.removed),
@@ -675,6 +676,7 @@ fn comment_item(comment: &Comment) -> CommentItem {
     CommentItem {
         id: comment.id.clone(),
         path: comment.path.clone(),
+        name: visible_in_one_line(&comment.path).into_owned(),
         side: match comment.side {
             Side::Old => LineSide::Old,
             Side::New => LineSide::New,
@@ -1889,6 +1891,42 @@ mod tests {
     use super::*;
     use redshift_core::detail::Patch;
     use redshift_core::timeline::{Item, Timeline};
+
+    #[test]
+    fn a_changed_file_shows_its_name_with_hidden_characters_and_is_known_by_its_path() {
+        for (path, name) in [
+            ("src/a b.rs", "src/a b.rs"),
+            ("a\u{202E}sr.txt", "a⟨U+202E⟩sr.txt"),
+            ("a.rs\nb\tc", "a.rs⟨U+000A⟩b⟨U+0009⟩c"),
+            ("not utf-8 \u{FFFD}", "not utf-8 \u{FFFD}"),
+        ] {
+            let file = file_item(&FileDiff {
+                path: path.to_owned(),
+                old_path: Some(path.to_owned()),
+                change: redshift_git::Change::Renamed,
+                added: 0,
+                removed: 0,
+                binary: false,
+                cut: false,
+                hunks: Vec::new(),
+            });
+            assert_eq!((&*file.path, &*file.name), (path, name));
+            assert_eq!(file.old_name.as_deref(), Some(name), "where it was");
+            let comment = Comment {
+                id: "c".into(),
+                path: path.to_owned(),
+                side: Side::New,
+                first: 1,
+                last: 1,
+                excerpt: String::new(),
+                text: "why?".into(),
+            };
+            let item = comment_item(&comment);
+            assert_eq!((&*item.path, &*item.name), (path, name));
+            let told = redshift_core::workspace::message_with("", &[comment]);
+            assert!(told.starts_with(path), "the agent gets the path");
+        }
+    }
 
     #[test]
     fn what_waits_for_the_user_means_the_same_whatever_the_state() {

@@ -406,7 +406,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   turn), the lines added and removed, and a close button.
 - Files one under another in one list. A header stays at the top while its file scrolls; a click folds it. Only this
   header has a line under it, to set it apart from the code that scrolls below. It has no background: rows are cut off
-  where it is (`.cutOff(under:)`), as a second translucent layer would be denser than the panel.
+  where it is (`.cutOff(under:)`), as a second translucent layer would be denser than the panel. Names, also in the
+  tooltip, over a comment and for VoiceOver, have hidden characters, line ends and tabs as codes (`⟨U+202E⟩`): draw `name`, never `path`.
 - Lines wrap; old and new numbers, a sign, and a fill of the success or danger color at 14%. The sign tells them apart
   without color.
 - **Comments**: a plus appears on the line under the pointer; ⇧-click on another line makes it a range. The field and

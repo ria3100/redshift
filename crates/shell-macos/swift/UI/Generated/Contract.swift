@@ -1926,7 +1926,8 @@ nonisolated public struct HunkItem: Codable, Hashable, Sendable {
 
 nonisolated public struct FileItem: Codable, Hashable, Sendable {
     public var path: String
-    public var oldPath: String?
+    public var name: String
+    public var oldName: String?
     public var change: FileChange
     public var added: UInt32
     public var removed: UInt32
@@ -1934,9 +1935,10 @@ nonisolated public struct FileItem: Codable, Hashable, Sendable {
     public var cut: Bool
     public var hunks: [HunkItem]
 
-    public init(path: String, oldPath: String?, change: FileChange, added: UInt32, removed: UInt32, binary: Bool, cut: Bool, hunks: [HunkItem]) {
+    public init(path: String, name: String, oldName: String?, change: FileChange, added: UInt32, removed: UInt32, binary: Bool, cut: Bool, hunks: [HunkItem]) {
         self.path = path
-        self.oldPath = oldPath
+        self.name = name
+        self.oldName = oldName
         self.change = change
         self.added = added
         self.removed = removed
@@ -1949,14 +1951,16 @@ nonisolated public struct FileItem: Codable, Hashable, Sendable {
 nonisolated public struct CommentItem: Codable, Hashable, Sendable {
     public var id: String
     public var path: String
+    public var name: String
     public var side: LineSide
     public var first: UInt32
     public var last: UInt32
     public var text: String
 
-    public init(id: String, path: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
+    public init(id: String, path: String, name: String, side: LineSide, first: UInt32, last: UInt32, text: String) {
         self.id = id
         self.path = path
+        self.name = name
         self.side = side
         self.first = first
         self.last = last

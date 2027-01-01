@@ -988,6 +988,7 @@
         "first": "u32",
         "id": "text",
         "last": "u32",
+        "name": "text",
         "path": "text",
         "side": "LineSide",
         "text": "text"
@@ -1187,7 +1188,8 @@
         "change": "FileChange",
         "cut": "bool",
         "hunks": "[HunkItem]",
-        "oldPath": "text?",
+        "name": "text",
+        "oldName": "text?",
         "path": "text",
         "removed": "u32"
       }
