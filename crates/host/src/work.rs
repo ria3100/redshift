@@ -182,16 +182,26 @@ impl Drop for Commands {
 /// A preparation under way. Dropping it stops what it runs.
 pub(crate) struct Preparing {
     pub(crate) serial: u64,
+    /// It has not begun, as the folder is not free.
+    pub(crate) waits: bool,
     _commands: Commands,
 }
 
-#[cfg(test)]
 impl Preparing {
-    /// One that runs nothing.
-    pub(crate) fn idle(serial: u64) -> Self {
+    pub(crate) fn waiting(serial: u64) -> Self {
         Self {
             serial,
+            waits: true,
             _commands: Commands(Arc::default()),
+        }
+    }
+
+    /// One that runs nothing.
+    #[cfg(test)]
+    pub(crate) fn idle(serial: u64) -> Self {
+        Self {
+            waits: false,
+            ..Self::waiting(serial)
         }
     }
 }
@@ -224,6 +234,7 @@ pub(crate) fn prepare(
     });
     Preparing {
         serial,
+        waits: false,
         _commands: Commands(running),
     }
 }

@@ -2989,7 +2989,10 @@
         "stopIsLate": {},
         "stopping": {},
         "subagents": {},
-        "workers": {}
+        "workers": {},
+        "written": {
+          "process": "u32?"
+        }
       }
     },
     "SessionStatus": {

@@ -1253,6 +1253,7 @@
   "SessionProgress": [
     {"type":"agent"},
     {"type":"preparing"},
+    {"process":7,"type":"written"},
     {"type":"rewinding"},
     {"type":"removing"},
     {"type":"stopping"},

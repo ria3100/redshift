@@ -20,13 +20,17 @@ use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session, message_with};
 use redshift_os::lock::SharedLock;
 
+use super::bots::real;
 use super::screen::ScreenId;
-use super::{State, now, refresh_soon, report_error, with, worktree_of};
+use super::{State, after, now, refresh_soon, report_error, with, worktree_of};
 use crate::leftovers;
 use crate::operation::Stopping;
 use crate::rewind::{self, Around, Files, Job, Outcome, Plan};
 use redshift_protocol::contract::Action;
 use redshift_protocol::message::RedoKind;
+
+/// Seconds between two looks whether a Git of an earlier host still writes.
+const WRITER_POLL: f64 = 0.5;
 
 /// What the user is about to do instead of sending a new message.
 pub(crate) struct Redo {
@@ -77,7 +81,89 @@ impl Redo {
     }
 }
 
+/// A Git that an earlier host began to take files back with, which goes on without that.
+pub(super) struct Writer {
+    /// Where it may write, by their real paths.
+    grounds: Vec<PathBuf>,
+    /// `None` if that cannot be told.
+    pub(super) process: Option<u32>,
+}
+
+/// Goes on with what waits for it once it has ended, however it did.
+pub(super) fn wait_for_writer() {
+    if with(|state| state.writer.is_some()) != Some(true) {
+        return;
+    }
+    after(WRITER_POLL, || {
+        if with(State::look_at_writer) == Some(true) {
+            refresh_soon();
+        }
+        wait_for_writer();
+    });
+}
+
 impl State {
+    /// Looks at launch whether a Git of an earlier one still writes: then a session is halfway.
+    pub(super) fn find_writer(&mut self) {
+        let sessions = self.workspace.sessions.iter();
+        let halfway = sessions.filter(|session| session.halfway.is_some());
+        let grounds = halfway.filter_map(|session| self.workspace.ground_of(session));
+        let grounds: Vec<PathBuf> = grounds.map(|ground| real(ground.to_path_buf())).collect();
+        if !grounds.is_empty() {
+            self.writer = Some(Writer {
+                grounds,
+                process: None,
+            });
+            self.look_at_writer();
+        }
+    }
+
+    /// Returns whether something is different now.
+    pub(super) fn look_at_writer(&mut self) -> bool {
+        let Some(writer) = &mut self.writer else {
+            return false;
+        };
+        if rewind::lock(&mut self.rewind_lock, self.store.root()).is_err() {
+            let process = rewind::writer(self.store.root());
+            return std::mem::replace(&mut writer.process, process) != process;
+        }
+        self.writer = None;
+        let (mut waiting, mut prepared) = (Vec::new(), Vec::new());
+        for (session, live) in &mut self.lives {
+            live.keep_problem = None;
+            if live.preparing.as_ref().is_some_and(|it| it.waits) {
+                waiting.push(session.clone());
+            }
+            if let Some(redo) = live.redo.as_mut().filter(|redo| !redo.runs) {
+                redo.problem = None;
+                prepared.push(session.clone());
+            }
+        }
+        for session in waiting {
+            self.prepare(&session);
+        }
+        // The files were looked at while they changed.
+        for session in prepared {
+            self.look_back(&session);
+        }
+        true
+    }
+
+    /// Whether files where the session works may still be written by what an earlier host began. This
+    /// is the one rule for it: until then nothing begins there that reads or changes files.
+    pub(super) fn is_written(&self, session: &str) -> bool {
+        let Some(writer) = &self.writer else {
+            return false;
+        };
+        let session = self.workspace.session(session);
+        let ground = session.and_then(|session| self.workspace.ground_of(session));
+        ground.is_some_and(|ground| {
+            let ground = real(ground.to_path_buf());
+            let mut grounds = writer.grounds.iter();
+            grounds.any(|written| overlap(written, &ground))
+        })
+    }
+
     /// Whether the last time the session started over can be undone.
     pub(super) fn can_undo(&self, session: &str) -> bool {
         let live = self.lives.get(session);
@@ -383,6 +469,7 @@ impl State {
         if !self.can_redo(session) {
             return;
         }
+        let is_written = self.is_written(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -396,6 +483,11 @@ impl State {
         };
         let undoes = matches!(redo.purpose, Purpose::Undo);
         if !undoes && !says {
+            return;
+        }
+        if is_written {
+            // Also without the files, which are saved as they are then.
+            redo.problem = Some(tr!("rewind-still-writes"));
             return;
         }
         let lock = if redo.files {
@@ -713,7 +805,8 @@ mod tests {
     use redshift_core::agent::AgentId;
     use redshift_core::queue::Queued;
     use redshift_core::rewind::Cut;
-    use redshift_core::workspace::Mode;
+    use redshift_core::workspace::{Mode, Worktree};
+    use redshift_protocol::contract::SessionProgress;
 
     use super::super::removal::Removal;
     use super::super::screen::ScreenId;
@@ -1027,6 +1120,126 @@ mod tests {
         let redo = redo_of(&mut state);
         assert!(redo.runs && redo.problem.is_none());
         assert!(state.store.root().join("rewind.lock").exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// "a" was left halfway by a host that was killed, and its Git goes on. The folder of "b" is the
+    /// same by a link, and "c" works elsewhere.
+    fn with_writer() -> (State, PathBuf, std::process::Child) {
+        let (mut state, data) = with_sessions();
+        let git = git_of_an_earlier_host(&state);
+        std::os::unix::fs::symlink(data.join("shop"), data.join("link")).unwrap();
+        for (session, name) in [("b", "link"), ("c", "other")] {
+            std::fs::create_dir_all(data.join(name)).unwrap();
+            let worktree = Worktree {
+                root: data.join(name),
+                folder: data.join(name),
+                branch: session.into(),
+                base: String::new(),
+                base_branch: None,
+            };
+            state.workspace.session_mut(session).unwrap().place = Place::Worktree(worktree);
+        }
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.stop_halfway(Halfway::Begun);
+        state.find_writer();
+        (state, data, git)
+    }
+
+    fn end(mut git: std::process::Child, kills: bool) {
+        if kills {
+            git.kill().unwrap();
+        }
+        drop(git.stdin.take());
+        git.wait().unwrap();
+    }
+
+    fn say(state: &mut State, session: &str) {
+        let said = Said::new("Go", Vec::new());
+        state.say_as_user(session, said, Default::default(), &[]);
+    }
+
+    fn waits(state: &State, session: &str) -> Option<bool> {
+        let preparing = state.lives[session].preparing.as_ref();
+        preparing.map(|preparing| preparing.waits)
+    }
+
+    #[test]
+    fn a_turn_waits_for_a_git_of_an_earlier_host_in_the_same_folder() {
+        for kills in [false, true] {
+            let (mut state, data, git) = with_writer();
+            say(&mut state, "b");
+            say(&mut state, "c");
+            assert_eq!(waits(&state, "b"), Some(true), "the folder is the same");
+            assert_eq!(waits(&state, "c"), Some(false), "another folder");
+            say(&mut state, "b");
+            state.select(ScreenId::WINDOW, "b");
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            let process = Some(git.id());
+            let progress = SessionProgress::Written { process };
+            assert_eq!(state.chat(screen).progress, progress);
+            assert!(!state.look_at_writer(), "it still writes");
+            assert_eq!(waits(&state, "b"), Some(true));
+
+            end(git, kills);
+            assert!(state.look_at_writer());
+            assert_eq!(waits(&state, "b"), Some(false), "it goes on by itself");
+            assert_eq!(state.lives["b"].waiting.len(), 2, "nothing is lost");
+            assert!(state.is_unfinished("a"), "the user decides about that one");
+            assert!(state.store.root().join("rewind.lock").exists());
+            std::fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_turn_that_waits_for_a_git_can_be_stopped() {
+        let (mut state, data, git) = with_writer();
+        say(&mut state, "b");
+        state.stop("b");
+        assert_eq!(waits(&state, "b"), None);
+        assert_eq!(state.lives["b"].unheard.len(), 1, "the next message has it");
+        end(git, false);
+        assert!(state.look_at_writer());
+        assert_eq!(waits(&state, "b"), None);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn nothing_else_begins_where_a_git_of_an_earlier_host_writes() {
+        let (mut state, data, git) = with_writer();
+        let can = |state: &State, session: &str| {
+            let rest = state.is_at_rest(session);
+            let run = state.cannot_run(session).is_none();
+            [state.can_delete(session), rest, run]
+        };
+        assert_eq!(can(&state, "a"), [false; 3]);
+        assert_eq!(can(&state, "b"), [false; 3]);
+        assert_eq!(can(&state, "c"), [true; 3]);
+
+        // Not even the conversation alone, as what the folder is then would be saved.
+        let live = state.lives.get_mut("b").unwrap();
+        live.exchange.timeline.push(Item::user("old"));
+        live.redo = Some(Redo::new(Purpose::Again { item: 0 }, None, false));
+        state.redo("b", Said::new("new", Vec::new()));
+        let redo = state.lives["b"].redo.as_ref().unwrap();
+        assert!(!redo.runs);
+        assert_eq!(redo.problem, Some(tr!("rewind-still-writes")));
+
+        end(git, false);
+        assert!(state.look_at_writer());
+        let redo = state.lives.get_mut("b").unwrap().redo.take().unwrap();
+        assert_eq!(redo.problem, None, "it can be tried again");
+        assert_eq!(can(&state, "b"), [true; 3]);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn nothing_waits_if_no_git_of_an_earlier_host_is_left() {
+        let (mut state, data, git) = with_writer();
+        end(git, true);
+        (state.writer, state.rewind_lock) = (None, None);
+        state.find_writer();
+        assert!(state.writer.is_none());
         std::fs::remove_dir_all(data).unwrap();
     }
 

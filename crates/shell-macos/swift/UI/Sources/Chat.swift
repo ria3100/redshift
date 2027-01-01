@@ -1276,6 +1276,8 @@ extension WorkingRow {
         switch progress {
         case .agent: L10n.chatWorking(time: time)
         case .preparing: L10n.chatPreparing(time: time)
+        case .written(let process?): L10n.chatWrittenBy(process: String(process), time: time)
+        case .written: L10n.chatWritten(time: time)
         case .rewinding: L10n.rewindRuns
         case .removing: L10n.removalRuns
         case .stopping, .stopIsLate: L10n.chatStopping

@@ -344,7 +344,8 @@ impl State {
             busy: input.busy
                 || others_work
                 || self.is_rewinding(session)
-                || self.is_removing(session),
+                || self.is_removing(session)
+                || self.is_written(session),
             leftover,
             halfway: self.workspace.is_halfway_at(session),
             limited: self.is_limited(session),

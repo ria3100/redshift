@@ -160,7 +160,7 @@ impl State {
 
     /// The one rule for it, which the menus go by too.
     pub(super) fn can_delete(&self, session: &str) -> bool {
-        !self.is_rewinding(session) && !self.is_removing(session)
+        !self.is_rewinding(session) && !self.is_removing(session) && !self.is_written(session)
     }
 
     pub(super) fn can_remove(&self, project: &str) -> bool {
@@ -198,6 +198,7 @@ impl State {
             && !self.operations.of(id).any(|entry| entry.run.is_active())
             && !self.shells.are_open(id)
             && !self.is_removing(id)
+            && !self.is_written(id)
     }
 
     pub(super) fn may_tidy(&self, session: &str) -> bool {

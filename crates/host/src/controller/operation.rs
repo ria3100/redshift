@@ -421,7 +421,7 @@ impl State {
         let is_moving = self
             .sharing_ground(ground)
             .any(|other| self.is_rewinding(&other.id) || self.workspace.is_halfway_at(&other.id));
-        is_moving.then(|| tr!("operation-not-rewinding"))
+        (is_moving || self.is_written(session)).then(|| tr!("operation-not-rewinding"))
     }
 
     /// The sessions that may change something in `ground`.

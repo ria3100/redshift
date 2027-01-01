@@ -41,6 +41,17 @@ impl SharedLock {
         }
     }
 
+    /// The process that has the lock of the file, if another one does. Not for a file that this
+    /// process has the lock of: it would lose that.
+    pub fn holder(path: &Path) -> Result<Option<u32>> {
+        let file = File::options().read(true).write(true).open(path)?;
+        let mut found = whole(libc::F_WRLCK);
+        // SAFETY: A plain system call, which writes only to `found`.
+        done(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut found) })?;
+        let is_held = found.l_type != libc::F_UNLCK;
+        Ok(is_held.then(|| u32::try_from(found.l_pid).ok()).flatten())
+    }
+
     /// Has the program have the lock too, until it ends. What it starts does not have it, nor does
     /// anything else that this process starts. The program does not start if it cannot have it.
     pub fn share<'a>(self: &Arc<Self>, command: &'a mut Command) -> &'a mut Command {
@@ -60,14 +71,19 @@ fn is_held(error: &Error) -> bool {
     error.kind() == ErrorKind::WouldBlock || error.raw_os_error() == Some(libc::EACCES)
 }
 
-fn lock(fd: RawFd, kind: libc::c_short) -> Result<()> {
-    let whole = libc::flock {
+/// Of all of a file.
+fn whole(kind: libc::c_short) -> libc::flock {
+    libc::flock {
         l_start: 0,
         l_len: 0,
         l_pid: 0,
         l_type: kind,
         l_whence: 0,
-    };
+    }
+}
+
+fn lock(fd: RawFd, kind: libc::c_short) -> Result<()> {
+    let whole = whole(kind);
     // SAFETY: A plain system call, which only reads `whole`.
     done(unsafe { libc::fcntl(fd, libc::F_SETLK, &raw const whole) })
 }
@@ -130,7 +146,10 @@ mod tests {
         drop(lock);
         let is_free = || SharedLock::try_take(&path).unwrap().is_some();
         assert!(!is_free(), "the program has it alone");
+        let holder = || SharedLock::holder(&path).unwrap();
+        assert_eq!(holder(), Some(with.id()));
         end(with);
+        assert_eq!(holder(), None);
         let helper = helper.parse().unwrap();
         assert!(crate::group::exists(helper));
         assert!(is_free(), "what the program left does not have it");

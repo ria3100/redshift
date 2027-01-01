@@ -350,6 +350,8 @@ struct State {
     store: Store,
     /// What writing files for starting over needs, once that was done.
     rewind_lock: Option<Arc<SharedLock>>,
+    /// What an earlier host began may write files still.
+    writer: Option<rewind::Writer>,
     workspace: Workspace,
     /// Sessions opened or worked in since launch.
     lives: HashMap<String, Live>,
@@ -474,6 +476,7 @@ pub fn load(carry_out: CarryOut) {
     let drafts = Drafting::load(&store, &mut workspace);
     let mut state = State::new(store, workspace, agents, bots, scheduling);
     state.drafts = drafts;
+    state.find_writer();
     state.find_cut_off();
     state.end_snoozes();
     state.open_selected();
@@ -488,6 +491,7 @@ pub fn load(carry_out: CarryOut) {
     state.note_origins();
     state.look_for_icons();
     STATE.set(Some(state));
+    rewind::wait_for_writer();
     watch_pull();
     watch::start();
     pull::start();
@@ -624,9 +628,8 @@ pub fn set_terminal_shown(at: ScreenId, shown: bool) {
 #[must_use]
 pub fn shut_down() -> bool {
     with(|state| state.screens.iter_mut().for_each(Screen::hold));
-    if leftovers::let_nothing_begin() {
-        with(State::take_unbegun_runs_back);
-    }
+    let all_wait = leftovers::let_nothing_begin();
+    with(|state| state.take_unbegun_runs_back(all_wait));
     // What is waited for below may be held up, and this process be killed then.
     with(State::begin_last_save);
     let runs: Vec<Run> = with(|state| {
@@ -796,6 +799,7 @@ impl State {
         Self {
             store,
             rewind_lock: None,
+            writer: None,
             screens: Screens::new(workspace.selected.clone()),
             workspace,
             lives: HashMap::new(),
@@ -2511,11 +2515,21 @@ impl State {
         }
     }
 
-    /// Gets the session's folder ready, then says what waits.
+    /// Gets the session's folder ready, then says what waits. Every turn begins here.
     fn prepare(&mut self, session: &str) {
-        let preparation = self.preparation(session);
         self.next_serial += 1;
         let serial = self.next_serial;
+        if self.is_written(session) {
+            if let Some(live) = self.lives.get_mut(session) {
+                live.begins = false;
+                live.preparing = Some(Preparing::waiting(serial));
+            }
+            if !self.is_work_noted(session) {
+                self.save_workspace();
+            }
+            return;
+        }
+        let preparation = self.preparation(session);
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -3412,6 +3426,11 @@ impl State {
             chat.stop = self.stop_item(&session.id);
             if let Some(redo) = &mut chat.redo {
                 redo.can_do = self.can_redo(&session.id);
+            }
+            let waits = live.and_then(|live| live.preparing.as_ref());
+            if waits.is_some_and(|preparing| preparing.waits) {
+                let process = self.writer.as_ref().and_then(|writer| writer.process);
+                chat.progress = SessionProgress::Written { process };
             }
             if let Some(since) = self.removing_since(&session.id) {
                 chat.progress = SessionProgress::Removing;

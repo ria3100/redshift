@@ -5744,6 +5744,7 @@ nonisolated public enum DepartureStage: Codable, Hashable, Sendable {
 nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case agent
     case preparing
+    case written(process: UInt32?)
     case rewinding
     case removing
     case stopping
@@ -5752,7 +5753,7 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
     case subagents
 
     private enum CodingKeys: String, CodingKey {
-        case type
+        case type, process
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5762,6 +5763,8 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             self = .agent
         case "preparing":
             self = .preparing
+        case "written":
+            self = .written(process: try container.decodeIfPresent(UInt32.self, forKey: .process))
         case "rewinding":
             self = .rewinding
         case "removing":
@@ -5786,6 +5789,9 @@ nonisolated public enum SessionProgress: Codable, Hashable, Sendable {
             try container.encode("agent", forKey: .type)
         case .preparing:
             try container.encode("preparing", forKey: .type)
+        case let .written(process):
+            try container.encode("written", forKey: .type)
+            try container.encodeIfPresent(process, forKey: .process)
         case .rewinding:
             try container.encode("rewinding", forKey: .type)
         case .removing:

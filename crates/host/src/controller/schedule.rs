@@ -851,11 +851,13 @@ impl State {
         self.forget(session);
     }
 
-    /// The host ends, and runs whose time had come still waited for what an earlier launch left. Their
+    /// The host ends, and runs whose time had come still waited for what an earlier launch left: with
+    /// `all_wait` any that did not begin, or else those whose folder was not free. Their
     /// time is to come again. One that the user began stays, so that they see that it was cut off.
-    pub(super) fn take_unbegun_runs_back(&mut self) {
+    pub(super) fn take_unbegun_runs_back(&mut self, all_wait: bool) {
         let is_unbegun = |live: &Live| {
-            live.preparing.is_some()
+            let preparing = live.preparing.as_ref();
+            preparing.is_some_and(|it| all_wait || it.waits)
                 && !live.begins
                 && live.waiting.iter().all(|message| message.from == From::App)
         };
@@ -1786,6 +1788,7 @@ mod tests {
     use crate::leftovers::testing::{is_alone, run_alone};
     use crate::operation::Run;
     use crate::process::testing::idle;
+    use crate::work::Preparing;
     use redshift_protocol::contract::{AgentMode, Departure};
     use redshift_protocol::message::Sight;
     use redshift_protocol::message::Wish;
@@ -2999,6 +3002,21 @@ mod tests {
         finish(|_| {});
         assert_eq!(runs.gone(), ["r0"], "the user began it");
         assert!(runs.begins());
+    }
+
+    #[test]
+    fn a_run_whose_folder_is_not_free_when_the_host_ends_is_owed_again() {
+        let _app = App::new();
+        let is_there = |preparing| {
+            on(|state| {
+                state.say_for_schedule("a", "Look".into());
+                state.lives.get_mut("a").unwrap().preparing = Some(preparing);
+                state.take_unbegun_runs_back(false);
+                state.workspace.session("a").is_some()
+            })
+        };
+        assert!(is_there(Preparing::idle(1)), "it is being prepared");
+        assert!(!is_there(Preparing::waiting(1)));
     }
 
     #[test]

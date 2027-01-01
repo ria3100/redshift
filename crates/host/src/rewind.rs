@@ -65,6 +65,11 @@ pub(crate) fn lock(
     Ok(has.insert(Arc::new(lock)).clone())
 }
 
+/// The process of the Git because of which [`lock`] failed, if there is one.
+pub(crate) fn writer(data: &Path) -> Option<u32> {
+    SharedLock::holder(&data.join(LOCK)).ok().flatten()
+}
+
 /// As if Git wrote files until this is dropped.
 #[cfg(test)]
 pub(crate) fn hold_up() -> RwLockReadGuard<'static, bool> {

@@ -93,7 +93,8 @@ impl State {
             return if is_pushing {
                 Some(StepObstacle::Pushing)
             } else {
-                self.is_closed(session).then_some(StepObstacle::Closed)
+                let is_closed = self.is_closed(session) || self.is_written(session);
+                is_closed.then_some(StepObstacle::Closed)
             };
         }
         if !self.can_hear(session) {
