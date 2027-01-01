@@ -890,6 +890,7 @@ nonisolated public struct ScheduleAgent: Codable, Hashable, Sendable {
     public var id: String
     public var name: String
     public var problem: String?
+    public var botProblem: String?
     public var models: [ModelItem]
     public var efforts: [ScheduleEfforts]
     public var modes: [AgentMode]
@@ -897,10 +898,11 @@ nonisolated public struct ScheduleAgent: Codable, Hashable, Sendable {
     public var effort: String?
     public var mode: AgentMode
 
-    public init(id: String, name: String, problem: String?, models: [ModelItem], efforts: [ScheduleEfforts], modes: [AgentMode], model: String?, effort: String?, mode: AgentMode) {
+    public init(id: String, name: String, problem: String?, botProblem: String?, models: [ModelItem], efforts: [ScheduleEfforts], modes: [AgentMode], model: String?, effort: String?, mode: AgentMode) {
         self.id = id
         self.name = name
         self.problem = problem
+        self.botProblem = botProblem
         self.models = models
         self.efforts = efforts
         self.modes = modes

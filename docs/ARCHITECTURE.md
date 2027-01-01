@@ -330,7 +330,7 @@ A build that is signed without a certificate is the same only as itself, so an a
 
 ## What bots remember
 
-- Only an agent with `Abilities::instructions` can work as a bot. No other can be chosen for a session with a bot or for a schedule; if the default agent is one, those begin with the first that can (`Agents::first_bot`).
+- Only an agent with `Abilities::instructions` can work as a bot. No other can be chosen for a session or a schedule with a bot; if the default agent is one, those begin with the first that can (`Agents::first_bot`). A schedule without a bot can have any agent. If it gets a bot later, its agent is not exchanged: the editor says why the two do not go together, and the host does not save it.
 - A bot's memory is on this Mac only: `MEMORY.md` with a line for each thing, and `memory/<topic>.md` for what takes more. That of the user's own bots is in their folder, that of a project's bots in `~/.redshift/bots/.projects/<project>-<hash of its path>/<bot>`, so all worktrees share it and no other project or bot does. No agreement is asked when it grows.
 - The agent writes it only through a tool, `remember`, which the app offers as an MCP server (`agent/mcp.rs`), with Claude Code over the connection it has anyway. Its name is another one at each start. The app decides from the session which memory is meant; the tool has no parameter for it. With Claude Code the call is not allowed beforehand, so the mode of the session decides whether the user is asked, and the approval shows all that would be kept.
 - `memory.rs` writes under a lock and adds to what the files say by then. The editor's text is merged with what was added since it was opened; any other change in between is an error, and nothing is written.

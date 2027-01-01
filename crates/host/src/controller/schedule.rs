@@ -645,7 +645,8 @@ impl State {
         if !plan.agent.is_known() {
             return Some(Obstacle::UnknownAgent(agent_name(&plan.agent)));
         }
-        if let Some(state) = self.agent_problem(&plan.agent) {
+        let barred = plan.bot.as_ref().and_then(|_| bot_problem(&plan.agent));
+        if let Some(state) = barred.or_else(|| self.agent_problem(&plan.agent)) {
             return Some(Obstacle::Agent(state));
         }
         match plan.mode {
@@ -703,19 +704,14 @@ impl State {
         }
     }
 
-    /// Why the agent cannot work as the bot of a schedule: it never can, or the user has to do
-    /// something first.
+    /// What the user has to do before the agent can be used.
     fn agent_problem(&self, id: &AgentId) -> Option<String> {
         let agent = agent_name(id);
-        let state = if can_be_bot(id) {
-            match self.agents.found(id).map(FoundAgent::standing)? {
-                None => tr!("agent-state-missing"),
-                Some(Standing::SignedOut) => tr!("agent-state-signed-out"),
-                Some(Standing::TooOld { needed }) => tr!("agent-state-too-old", needed = needed),
-                Some(Standing::Usable | Standing::Unclear) => return None,
-            }
-        } else {
-            tr!("agent-state-no-bots")
+        let state = match self.agents.found(id).map(FoundAgent::standing)? {
+            None => tr!("agent-state-missing"),
+            Some(Standing::SignedOut) => tr!("agent-state-signed-out"),
+            Some(Standing::TooOld { needed }) => tr!("agent-state-too-old", needed = needed),
+            Some(Standing::Usable | Standing::Unclear) => return None,
         };
         Some(tr!("agent-state-named", agent = agent, state = state))
     }
@@ -1121,7 +1117,7 @@ impl State {
         if mode == Mode::Full {
             return refusal(SchedulePart::Mode, Obstacle::FullAccess.text());
         }
-        if !can_be_bot(&agent) {
+        if draft.bot.is_some() && !can_be_bot(&agent) {
             return refusal(
                 SchedulePart::Agent,
                 tr!("agent-no-bots", agent = known.name()),
@@ -1362,7 +1358,11 @@ impl State {
             project: of_project.or_else(current),
             projects: self.schedule_projects(),
             agents: self.schedule_agents(),
-            default_agent: self.agents.first_bot().into(),
+            default_agent: if only.is_some() {
+                self.agents.first_bot().into()
+            } else {
+                self.agents.first().into()
+            },
             least_apart: LEAST_APART,
             most_apart: MOST_APART,
             refused: sheet.refused.clone(),
@@ -1512,6 +1512,7 @@ impl State {
                 Some(ScheduleAgent {
                     name: agent.name().to_owned(),
                     problem: self.agent_problem(&id),
+                    bot_problem: bot_problem(&id),
                     modes: agent
                         .abilities()
                         .modes
@@ -1536,7 +1537,7 @@ impl State {
                     id: id.into(),
                     model: defaults.model,
                     effort: defaults.effort,
-                    mode: agent_mode(defaults.mode.min(Mode::Auto)),
+                    mode: agent_mode(mode_by_itself(defaults.mode, agent.abilities().modes)),
                 })
             })
             .collect()
@@ -1578,6 +1579,22 @@ fn ground(folder: PathBuf) -> Ground {
         problem: (!has_folder).then(|| Obstacle::NoFolder(folder.clone())),
         has_commit: work::repository(&folder).is_some_and(|repository| repository.has_commit()),
         bots: bots::read_all(&Home::Project(folder)),
+    }
+}
+
+/// Why the agent cannot be that of a schedule with a bot.
+fn bot_problem(id: &AgentId) -> Option<String> {
+    let state = || tr!("agent-state-no-bots");
+    (!can_be_bot(id)).then(|| tr!("agent-state-named", agent = agent_name(id), state = state()))
+}
+
+/// What a schedule begins with instead of `mode`, as it never gets full access.
+fn mode_by_itself(mode: Mode, able: &[Mode]) -> Mode {
+    let mode = mode.min(Mode::Auto);
+    if able.contains(&mode) {
+        mode
+    } else {
+        Mode::Ask
     }
 }
 
@@ -1809,28 +1826,115 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_agent_that_cannot_be_a_bot_gets_no_schedule() {
+    /// The agent of new sessions cannot work as a bot.
+    fn with_codex() -> App {
         let app = App::new();
-        let mut draft = draft(&app);
         on(|state| {
             state.agents.settings.agent = Some(AgentId::Codex);
+            assert_eq!(state.agents.first(), AgentId::Codex);
             assert_eq!(state.agents.first_bot(), AgentId::ClaudeCode);
-            let agents = state.schedule_agents().into_iter();
-            let barred: Vec<_> = agents.filter(|it| it.problem.is_some()).collect();
+        });
+        app
+    }
+
+    #[test]
+    fn an_agent_that_cannot_be_a_bot_gets_no_schedule_with_one() {
+        let app = with_codex();
+        let mut draft = draft(&app);
+        on(|state| {
+            let agents = state.schedule_agents();
+            assert!(agents.iter().all(|it| it.problem.is_none()));
+            let barred: Vec<_> = agents
+                .iter()
+                .filter(|it| it.bot_problem.is_some())
+                .collect();
             let [codex] = &*barred else {
                 panic!("{barred:?}");
             };
             assert_eq!(codex.id, String::from(AgentId::Codex));
 
+            let before = state.scheduling.kept.get(&app.schedule).unwrap().clone();
             draft.agent = codex.id.clone();
-            draft.mode = AgentMode::Ask;
             let refused = tr!("agent-no-bots", agent = "Codex");
             let refused = (Some(SchedulePart::Agent), refused);
             assert_eq!(state.keep_schedule(&draft).unwrap_err(), refused);
+            assert_eq!(state.scheduling.kept.get(&app.schedule), Some(&before));
             draft.agent = AgentId::ClaudeCode.into();
             assert!(state.keep_schedule(&draft).is_ok());
         });
+        let entry = app.edit(|entry| {
+            entry.plan.agent = AgentId::Codex;
+            entry.clone()
+        });
+        let found = Examined {
+            has_folder: true,
+            has_commit: true,
+            bot: None,
+            worktrees: 0,
+        };
+        let obstacle = on(|state| state.obstacle(&entry, &found));
+        assert_eq!(obstacle, bot_problem(&AgentId::Codex).map(Obstacle::Agent));
+    }
+
+    #[test]
+    fn without_a_bot_any_agent_can_be_chosen() {
+        let app = with_codex();
+        let mut draft = draft(&app);
+        draft.bot = None;
+        draft.agent = AgentId::Codex.into();
+        on(|state| {
+            draft.mode = AgentMode::Full;
+            let (part, _) = state.keep_schedule(&draft).unwrap_err();
+            assert_eq!(part, Some(SchedulePart::Mode));
+            draft.mode = AgentMode::Auto;
+            assert!(state.keep_schedule(&draft).is_ok());
+
+            let entry = state.scheduling.kept.get(&app.schedule).unwrap().clone();
+            let found = Examined {
+                has_folder: true,
+                has_commit: true,
+                bot: None,
+                worktrees: 0,
+            };
+            assert_eq!(state.obstacle(&entry, &found), None);
+            let alone = Beginning::alone("Look".into());
+            let session = state.workspace.add_scheduled(&entry, alone, 1).unwrap();
+            let session = state.workspace.session(&session).unwrap();
+            assert_eq!(
+                (&session.agent, session.has_bot()),
+                (&AgentId::Codex, false)
+            );
+            assert_eq!(session.mode, Mode::Auto);
+        });
+    }
+
+    #[test]
+    fn a_new_schedule_begins_with_the_agent_of_new_sessions_unless_it_is_for_a_bot() {
+        let _app = with_codex();
+        let first = |only: Option<OnlyBot>| {
+            on(|state| {
+                state.screens.get_mut(AT).unwrap().schedule_sheet = None;
+                state.edit_schedule(AT, None);
+                state.screens.get_mut(AT).unwrap().only = only;
+                let screen = state.screens.get(AT).unwrap();
+                state.schedule_sheet(screen).unwrap().default_agent
+            })
+        };
+        assert_eq!(first(None), String::from(AgentId::Codex));
+        let bot = Some((None, "checker".to_owned()));
+        assert_eq!(first(bot), String::from(AgentId::ClaudeCode));
+    }
+
+    #[test]
+    fn no_schedule_begins_with_a_mode_that_its_agent_lacks() {
+        let without = [Mode::Ask, Mode::AcceptEdits, Mode::Full];
+        for (settled, able, expected) in [
+            (Mode::Full, &Mode::ALL[..], Mode::Auto),
+            (Mode::Full, &without[..], Mode::Ask),
+            (Mode::AcceptEdits, &without[..], Mode::AcceptEdits),
+        ] {
+            assert_eq!(mode_by_itself(settled, able), expected);
+        }
     }
 
     #[test]

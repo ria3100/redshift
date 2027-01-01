@@ -815,6 +815,24 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_needs_setup_cannot_be_chosen_for_a_schedule_with_or_without_a_bot() {
+        let (mut state, _data) = with_sessions();
+        let signed_out = Found::There(Health {
+            version: None,
+            standing: Standing::SignedOut,
+        });
+        let known = state.agents.known.entry(AgentId::Codex).or_default();
+        known.found = Some(signed_out);
+        let agents = state.schedule_agents().into_iter();
+        let barred: Vec<_> = agents.filter(|agent| agent.problem.is_some()).collect();
+        let [codex] = &*barred else {
+            panic!("{barred:?}");
+        };
+        assert_eq!(codex.id, String::from(AgentId::Codex));
+        assert!(codex.bot_problem.is_some() && codex.problem != codex.bot_problem);
+    }
+
+    #[test]
     fn steps_show_if_no_agent_can_be_used_or_the_user_asked_for_them() {
         let (mut state, data) = with_sessions();
         let [first, second, third] = AgentId::KNOWN;

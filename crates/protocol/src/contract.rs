@@ -630,8 +630,10 @@ redshift_shape::contract! {
     struct ScheduleAgent {
         id: String,
         name: String,
-        /// Why it cannot be chosen: it cannot work as a bot, or needs something first.
+        /// What it needs before it can be used.
         problem: Option<String>,
+        /// Why it cannot be chosen together with a bot.
+        bot_problem: Option<String>,
         models: Vec<ModelItem>,
         efforts: Vec<ScheduleEfforts>,
         modes: Vec<AgentMode>,

@@ -270,17 +270,17 @@ struct ScheduleEditor: View {
     private var means: some View {
         VStack(alignment: .leading, spacing: Spacing.standard) {
             FormSection(nil) {
-                SettingsRow(L10n.agentTitle, description: agent?.problem) {
+                SettingsRow(L10n.agentTitle, description: agent.flatMap { problem(of: $0) }) {
                     Picker(L10n.agentTitle, selection: $choices.agent) {
                         if agent == nil { Text(verbatim: item?.agentName ?? choices.agent).tag(choices.agent) }
                         ForEach(sheet.agents, id: \.id) { agent in
                             // As a button, the second text stands below the first.
                             Button {} label: {
                                 Text(verbatim: agent.name)
-                                if let problem = agent.problem { Text(verbatim: problem) }
+                                if let problem = problem(of: agent) { Text(verbatim: problem) }
                             }
                             .tag(agent.id)
-                            .selectionDisabled(agent.problem != nil)
+                            .selectionDisabled(problem(of: agent) != nil)
                         }
                     }
                     .fixedSize()
@@ -328,6 +328,11 @@ struct ScheduleEditor: View {
             }
             refusal(.agent, .mode)
         }
+    }
+
+    /// Why the agent cannot be chosen.
+    private func problem(of agent: ScheduleAgent) -> String? {
+        (choices.bot == nil ? nil : agent.botProblem) ?? agent.problem
     }
 
     private var models: [ModelItem] { agent?.models ?? [] }

@@ -1838,6 +1838,7 @@
     },
     "ScheduleAgent": {
       "fields": {
+        "botProblem": "text?",
         "effort": "text?",
         "efforts": "[ScheduleEfforts]",
         "id": "text",
