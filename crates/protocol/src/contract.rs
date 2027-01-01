@@ -202,6 +202,21 @@ redshift_shape::contract! {
     struct ListedSession {
         machine: Option<String>,
         item: SessionItem,
+        /// The user picked it, to do something to several at once.
+        is_picked: bool,
+    }
+
+    /// The sessions that the user picked and that show, and to how many of them each can be done.
+    #[derive(Copy, Eq)]
+    struct PickedSessions {
+        count: u32,
+        can_mark_unread: u32,
+        can_archive: u32,
+        can_unarchive: u32,
+        can_snooze: u32,
+        can_end_snooze: u32,
+        /// Commands run in some of them, which archiving stops.
+        archive_stops: bool,
     }
 
     struct ListedBot {
@@ -296,6 +311,7 @@ redshift_shape::contract! {
         /// The machine that `selected` is on, if it is not this one.
         selected_machine: Option<String>,
         selected: Option<String>,
+        picked: Option<PickedSessions>,
     }
 
     /// What the user can undo with one click or key, or what came of that.
@@ -307,6 +323,8 @@ redshift_shape::contract! {
         count: u32,
         /// Commands or terminals were ended, which do not come back. It has to be read before.
         stopped: bool,
+        /// So many more were to be put away with them, which was not possible just then.
+        kept: u32,
         /// It was undone, but this many had changed and were left alone. Nothing can be undone then.
         left: Option<u32>,
     }
@@ -1939,6 +1957,15 @@ redshift_shape::contract! {
 
     enum SnoozeUntil { Hour, Tomorrow, NextWeek, Choose }
 
+    /// What can be done to several sessions at once.
+    enum OnSessions {
+        MarkUnread {},
+        Archive {},
+        Unarchive {},
+        Snooze { until: SnoozeUntil },
+        EndSnooze {},
+    }
+
     enum PullState { Draft, Open, Merged, Closed }
 
     /// What GitHub says about merging.
@@ -2363,6 +2390,15 @@ redshift_shape::contract! {
         EndSnooze { session: String },
         /// Has the sessions of the `PutAwayNotice` as they were before.
         UndoPutAway { id: String },
+        /// To those that it can be done to, by the same rules as to one.
+        DoToSessions { sessions: Vec<String>, what: OnSessions },
+        /// Picks the session in the sidebar, or not any more. With `extends` all from the last one that
+        /// was picked. The app does this, and the next three.
+        PickSession { session: String, extends: bool },
+        /// Extends what is picked to the session below, or above.
+        PickBeside { forward: bool },
+        LeavePicked,
+        DoToPicked { what: OnSessions },
         /// Starts a session with the project's bot, or shows it first if the user has not agreed
         /// to it.
         UseProjectBot { project: String, bot: String },

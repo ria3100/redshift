@@ -27,6 +27,9 @@ struct UndoNote: View {
         HStack(spacing: Spacing.standard) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(notice.words).textRole(.body).foregroundStyle(ColorRole.text)
+                if let kept = notice.keptWords {
+                    Text(kept).textRole(.caption).foregroundStyle(ColorRole.text)
+                }
                 if notice.stopped {
                     Text(L10n.putAwayStopped).textRole(.caption).foregroundStyle(ColorRole.text)
                 }
@@ -95,10 +98,18 @@ private extension PutAwayNotice {
         }
     }
 
+    var keptWords: String? {
+        guard kept > 0 else { return nil }
+        return switch kind {
+        case .archived: L10n.putAwayKeptArchived(count: Int(kept))
+        case .snoozed: L10n.putAwayKeptSnoozed(count: Int(kept))
+        }
+    }
+
     /// For VoiceOver, which does not come across it by itself in time.
     func spoken(hasKeys: Bool) -> String {
         let undo = left == nil && hasKeys ? Shortcut.undo.after(L10n.putAwayUndo) : nil
-        return [words, stopped ? L10n.putAwayStopped : nil, undo].compactMap(\.self).joined(separator: ". ")
+        return [words, keptWords, stopped ? L10n.putAwayStopped : nil, undo].compactMap(\.self).joined(separator: ". ")
     }
 }
 

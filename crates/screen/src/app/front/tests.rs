@@ -245,6 +245,7 @@ impl Trial {
             kind: PutAwayKind::Archived,
             count: 1,
             stopped: false,
+            kept: 0,
             left: None,
         });
         let menus = Box::new(Menus {

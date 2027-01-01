@@ -186,6 +186,10 @@ private struct SidebarList: View {
             }
         }
         .animation(.slide, value: entries.count)
+        .onChange(of: snapshot.picked?.count) { _, count in
+            let words = count.map { L10n.sidebarPicked(count: Int($0)) } ?? L10n.sidebarPickedNone
+            AccessibilityNotification.Announcement(words).post()
+        }
     }
 
     private var entries: [Entry] {
@@ -233,10 +237,23 @@ private struct SidebarList: View {
         case let .session(session, project, isMarked):
             let (item, rust) = (session.item, rust.on(session.machine))
             let isSelected = session.machine == snapshot.selectedMachine && item.id == snapshot.selected
-            SessionRow(session: item, project: project, machine: isMarked ? machine(session.machine) : nil, isSelected: isSelected) {
-                rust.send(.selectSession(session: item.id))
+            SessionRow(
+                session: item, project: project, machine: isMarked ? machine(session.machine) : nil,
+                isSelected: snapshot.picked == nil ? isSelected : session.isPicked, isPicked: session.isPicked
+            ) { how in
+                switch how {
+                case .open: rust.send(.selectSession(session: item.id))
+                case .pick: rust.send(.pickSession(session: item.id, extends: false))
+                case .extend: rust.send(.pickSession(session: item.id, extends: true))
+                }
             }
-            .contextMenu { SessionMenu(session: item, rust: rust) }
+            .contextMenu {
+                if session.isPicked, let picked = snapshot.picked {
+                    PickedMenu(picked: picked, rust: self.rust)
+                } else {
+                    SessionMenu(session: item, rust: rust)
+                }
+            }
         case .addProject:
             SimpleRow(L10n.sidebarAddProjectRow, symbol: "plus") { rust.send(.addProject) }
                 .help(Shortcut.addProject.after(L10n.sidebarAddProject))

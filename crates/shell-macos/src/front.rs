@@ -19,19 +19,21 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSBundle, NSDefaultRunLoopMode, NSRunLoop, NSString, NSURL};
 use redshift_i18n::tr;
 use redshift_os::after;
+use redshift_protocol::contract::Action;
 use redshift_protocol::message::{Answer, Question};
 use redshift_protocol::place;
 use redshift_screen::about_host;
 use redshift_screen::app::Event;
 use redshift_screen::dialog::Dialog;
+use redshift_screen::hosts::HostId;
 use redshift_screen::log;
 use redshift_screen::put_away::{KeysAt, Pressed};
 
-use crate::app::main_window;
+use crate::app::{main_window, perform};
 use crate::cocoa::{
     ask_text, ask_time, choose, confirm, has_typed, is_composing, tell, watch_keys,
 };
-use crate::shortcuts::is_undo;
+use crate::shortcuts::{is_escape, is_undo};
 use crate::{run, shells};
 
 /// Seconds that another app has to end by itself.
@@ -89,10 +91,16 @@ pub(crate) fn end_asking_about_silence() {
 pub(crate) fn watch_typing(mtm: MainThreadMarker) {
     watch_keys(move |key| {
         LAST_KEY.set(Some(Instant::now()));
+        let at = keys_at(mtm, key);
         run::tell(Event::Pressed(Pressed {
             is_undo: is_undo(key),
-            at: keys_at(mtm, key),
+            at,
         }));
+        let takes_it = is_escape(key) && run::with(|app| app.takes_escape(at));
+        if takes_it {
+            perform(&HostId::Own, Action::LeavePicked);
+        }
+        takes_it
     });
 }
 

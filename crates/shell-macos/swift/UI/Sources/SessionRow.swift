@@ -7,6 +7,7 @@ import SwiftUI
 
 private let secondLineHeight: CGFloat = 14
 let machineSymbol = "display"
+private let pickedEdge: CGFloat = 1
 private let machineMarkSize: CGFloat = 10
 
 /// What can be done about a session; all of it is in the Session menu too.
@@ -50,6 +51,55 @@ struct SessionMenu: View {
     }
 }
 
+/// What can be done about the sessions that the user picked. Each item says to how many of them.
+struct PickedMenu: View {
+    let picked: PickedSessions
+    let rust: RustBridge
+
+    var body: some View {
+        item(L10n.sidebarPickedMarkUnread, picked.canMarkUnread, .markUnread)
+        if picked.canArchive == 0, picked.canUnarchive > 0 {
+            item(L10n.sidebarPickedUnarchive, picked.canUnarchive, .unarchive)
+        } else {
+            item(picked.archiveStops ? L10n.sidebarPickedArchiveStops : L10n.sidebarPickedArchive, picked.canArchive, .archive)
+        }
+        Menu(L10n.sidebarPickedSnooze(count: Int(picked.canSnooze))) {
+            snooze(L10n.attentionSnoozeHour, .hour)
+            snooze(L10n.attentionSnoozeTomorrow, .tomorrow)
+            snooze(L10n.attentionSnoozeWeek, .nextWeek)
+            snooze(L10n.attentionSnoozeChoose, .choose)
+        }
+        .disabled(picked.canSnooze == 0)
+        if picked.canEndSnooze > 0 {
+            item(L10n.sidebarPickedSnoozeEnd, picked.canEndSnooze, .endSnooze)
+        }
+        Divider()
+        Button(L10n.sidebarPickedLeave) { rust.send(.leavePicked) }
+    }
+
+    private func item(_ title: (Int) -> String, _ count: UInt32, _ what: OnSessions) -> some View {
+        Button(title(Int(count))) { rust.send(.doToPicked(what: what)) }.disabled(count == 0)
+    }
+
+    private func snooze(_ title: String, _ until: SnoozeUntil) -> some View {
+        Button(title) { rust.send(.doToPicked(what: .snooze(until: until))) }
+    }
+}
+
+/// What a press on a session is for.
+enum RowPress {
+    case open, pick
+    /// All from the last one that was picked.
+    case extend
+
+    /// By the modifiers of the click. VoiceOver presses with keys of its own.
+    fileprivate static var current: Self {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown else { return .open }
+        if event.modifierFlags.contains(.shift) { return .extend }
+        return event.modifierFlags.contains(.command) ? .pick : .open
+    }
+}
+
 /// A session in two lines: its title, then its branch and how it is.
 struct SessionRow: View {
     let session: SessionItem
@@ -58,10 +108,11 @@ struct SessionRow: View {
     /// Where it is, if that is not clear from what is above it.
     let machine: SidebarMachine?
     let isSelected: Bool
-    let action: () -> Void
+    let isPicked: Bool
+    let action: (RowPress) -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button { action(.current) } label: {
             HStack(alignment: .top, spacing: Spacing.standard) {
                 if let project { ProjectIcon(machine: project.icon?.machine, id: project.icon?.id, monogram: project.monogram) }
                 VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -90,10 +141,24 @@ struct SessionRow: View {
             .padding(.vertical, Spacing.standard - Spacing.tight)
         }
         .buttonStyle(.row(selected: isSelected))
+        .overlay {
+            if isPicked {
+                RoundedRectangle.rounded(Radius.row).strokeBorder(ColorRole.accent, lineWidth: pickedEdge).allowsHitTesting(false)
+            }
+        }
+        .onKeyPress(.return, phases: .down) { press in
+            switch press.modifiers.intersection([.command, .control, .option, .shift]) {
+            case .command: action(.pick)
+            case .shift: action(.extend)
+            default: return .ignored
+            }
+            return .handled
+        }
         .help(tooltip)
         .accessibilityElement(children: .combine)
         .accessibilityHint(Text(verbatim: details.joined(separator: ", ")))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: isPicked ? L10n.sidebarPickNot : L10n.sidebarPick) { action(.pick) }
     }
 
     private var title: String { session.title.isEmpty ? L10n.sidebarUntitled : session.title }

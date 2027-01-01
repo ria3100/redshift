@@ -1186,6 +1186,7 @@ impl State {
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
             | Action::EndSnooze { .. }
+            | Action::DoToSessions { .. }
             | Action::UndoPutAway { .. }) => self.put_away(at, action),
             Action::SetPlace { session, in_folder } => self.set_place(&session, in_folder),
             Action::ToggleCheckLog { session, page } => self.toggle_check_log(session, page),

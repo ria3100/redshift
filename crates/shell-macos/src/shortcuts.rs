@@ -35,6 +35,8 @@ const SYMBOLS: [(NSEventModifierFlags, char); 4] = [
 const RETURN: &str = "\r";
 /// What AppKit has for ↑.
 const UP: &str = "\u{f700}";
+const DOWN: &str = "\u{f701}";
+const ESCAPE: &str = "\u{1b}";
 /// What Enter on the number pad types.
 const ENTER: &str = "\u{3}";
 
@@ -140,7 +142,7 @@ const fn standard(standard: Standard, strokes: &'static [Stroke]) -> Shortcut {
 
 /// Not here on purpose: allowing and denying, as what is asked is to be read before, and the steps
 /// that make work public.
-static TABLE: [Shortcut; 46] = [
+static TABLE: [Shortcut; 48] = [
     command(Command::OpenSettings, &[on(",", COMMAND)]),
     command(Command::QuitAndStop, &[on("q", COMMAND_OPTION)]),
     command(Command::NewSession, &[on("n", COMMAND)]),
@@ -161,6 +163,8 @@ static TABLE: [Shortcut; 46] = [
     // What ⇧[ and ⇧] type: AppKit finds no item by the bracket and Shift.
     command(Command::PreviousSession, &[on("{", COMMAND)]),
     command(Command::NextSession, &[on("}", COMMAND)]),
+    command(Command::PickAbove, &[on(UP, COMMAND_OPTION)]),
+    command(Command::PickBelow, &[on(DOWN, COMMAND_OPTION)]),
     command(Command::SessionAt(1), &[on("1", COMMAND)]),
     command(Command::SessionAt(2), &[on("2", COMMAND)]),
     command(Command::SessionAt(3), &[on("3", COMMAND)]),
@@ -241,6 +245,7 @@ impl Stroke {
         match self.key {
             RETURN => text.push('↩'),
             UP => text.push('↑'),
+            DOWN => text.push('↓'),
             key => text.push_str(&key.to_uppercase()),
         }
         text
@@ -348,6 +353,13 @@ pub(crate) fn is_undo(event: &NSEvent) -> bool {
     let mut typed = typed.into_iter().flatten();
     let strokes = strokes(&Does::Standard(Standard::Undo));
     typed.any(|typed| strokes.iter().any(|it| it.is(&typed.to_string(), held)))
+}
+
+/// Whether the event is of Esc alone.
+pub(crate) fn is_escape(event: &NSEvent) -> bool {
+    let typed = event.charactersIgnoringModifiers();
+    typed.is_some_and(|typed| typed.to_string() == ESCAPE)
+        && of_shortcuts(event.modifierFlags()).is_empty()
 }
 
 /// Whether the event is of these keys.
@@ -515,6 +527,8 @@ mod tests {
             "." => Key::Period,
             "`" => Key::Backquote,
             RETURN => Key::Enter,
+            UP => Key::ArrowUp,
+            DOWN => Key::ArrowDown,
             _ => panic!("which key is {typed}?"),
         }
     }

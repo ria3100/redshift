@@ -146,6 +146,13 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
   tabs and beside the schedules. That commands and terminals were stopped and do not come
   back stands beside it in the text color, and is never cut off. While the sidebar is hidden, the note floats in the lower left of the chat, on
   reading glass over the composer. Once undone it goes, unless some had changed: then it says how many stayed.
+- **Several sessions** are picked with ⌘-click, and with ⇧-click all from the last one picked, in the order of the rows that show. The open
+  one is picked with the first. Picked rows are filled and have an edge in the accent color; the open one is not filled then unless it
+  is picked. ⌘↩ and ⇧↩ do the same on a row that has the keyboard, ⌥⌘↑ and ⌥⌘↓ from anywhere, and VoiceOver has an action on each row and says
+  how many are picked. The context menu of a picked row, and the same items of the Session menu, are for all of them (`PickedMenu`): each says to how
+  many it can be done, and the others are left out and told of in the note. One Undo brings all back. The menu of a row that is not picked is for
+  that one, and the others stay picked. Esc leaves them, as do a click on a row, going to another session, the other tab, the schedules,
+  hiding the sidebar, and what was done to them.
 - **Project headers** have the full path as the tooltip, and count the inactive sessions too while folded.
   A small spinner before the plus, "Checking worktrees", stands there while the question about removing the project takes
   longer than usual; Remove Project… and the project in File > Remove Project are off meanwhile. A schedule whose sessions are to be deleted shows the same after its

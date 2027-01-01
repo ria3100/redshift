@@ -29,6 +29,7 @@ pub mod machine;
 pub mod menus;
 mod not_done;
 pub mod paste;
+mod picking;
 mod pictures;
 pub mod pointer;
 pub mod put_away;

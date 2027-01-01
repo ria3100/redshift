@@ -23,6 +23,8 @@ pub(super) struct Undoable {
     id: String,
     kind: PutAwayKind,
     sessions: Vec<One>,
+    /// How many could not be put away with the last of them.
+    kept: usize,
     /// How many came back and how many did not, once that is to be told.
     told: Option<(usize, usize)>,
     ends: Instant,
@@ -51,10 +53,19 @@ impl State {
             id: new_id(),
             kind,
             sessions,
+            kept: 0,
             told: None,
             ends: now + STAYS,
         });
         await_end(at);
+    }
+
+    /// So many were to be put away with what was just offered to undo, and are still there.
+    pub(super) fn count_kept(&mut self, at: ScreenId, kept: usize) {
+        let undoable = self.screens.get_mut(at).and_then(|it| it.put_away.as_mut());
+        if let Some(undoable) = undoable {
+            undoable.kept = kept;
+        }
     }
 
     /// All of them at once, but for those that changed meanwhile.
@@ -96,6 +107,7 @@ impl State {
                 id: new_id(),
                 kind: undoable.kind,
                 sessions: Vec::new(),
+                kept: 0,
                 told: Some((undone, all - undone)),
                 ends: now + STAYS,
             });
@@ -130,6 +142,7 @@ impl State {
             kind: undoable.kind,
             count: count(shown),
             stopped: current.iter().any(|one| one.stops),
+            kept: count(undoable.kept),
             left: undoable.told.map(|_| count(left)),
         })
     }
@@ -154,7 +167,8 @@ mod tests {
     use redshift_core::store::Saved;
     use redshift_core::workspace::{Outcome, Session};
     use redshift_os::time_offset;
-    use redshift_protocol::contract::{Action, SnoozeUntil};
+    use redshift_protocol::contract::{Action, OnSessions, SnoozeUntil};
+    use redshift_protocol::message::Refusal;
 
     use super::*;
     use crate::controller::now;
@@ -313,6 +327,66 @@ mod tests {
         assert!(notice(&state).is_some(), "that of the first is over");
         state.end_undo(AT, begun + STAYS * 2);
         assert!(notice(&state).is_none());
+        clean(data);
+    }
+
+    fn do_to(state: &mut State, sessions: &[&str], what: OnSessions) {
+        let sessions = sessions.iter().map(|&id| id.to_owned()).collect();
+        state.perform(AT, Action::DoToSessions { sessions, what });
+    }
+
+    #[test]
+    fn several_are_put_away_and_come_back_at_once() {
+        let (mut state, data) = with_sessions();
+        // It was never begun.
+        state.workspace.session_mut("b").unwrap().title.clear();
+        let before = lists(&state, AT);
+        do_to(&mut state, &["a", "b", "c", "gone"], OnSessions::Archive {});
+        assert_eq!(state.screens.selected(AT), None, "nor is another shown");
+        let shown = notice(&state).unwrap();
+        assert_eq!((shown.count, shown.kept), (2, 2), "the rest went on");
+        assert!(!session(&state, "b").archived);
+        undo(&mut state);
+        assert_eq!(state.screens.selected(AT), Some("a"));
+        assert_eq!(lists(&state, AT), before);
+
+        let until = SnoozeUntil::Hour;
+        do_to(&mut state, &["b", "c"], OnSessions::Snooze { until });
+        let shown = notice(&state).unwrap();
+        let told = (shown.kind, shown.count, shown.kept);
+        assert_eq!(told, (PutAwayKind::Snoozed, 1, 1));
+        do_to(&mut state, &["a", "c"], OnSessions::EndSnooze {});
+        assert_eq!(session(&state, "c").snoozed_until, None);
+        clean(data);
+    }
+
+    #[test]
+    fn only_those_put_away_are_brought_back() {
+        let (mut state, data) = with_sessions();
+        let until = Some(now() + 900);
+        state.workspace.session_mut("b").unwrap().snoozed_until = until;
+        archive(&mut state, "c");
+        do_to(&mut state, &["b", "c"], OnSessions::Unarchive {});
+        assert!(!session(&state, "c").archived);
+        assert_eq!(session(&state, "b").snoozed_until, until);
+        // What is archived already is not told of as left.
+        archive(&mut state, "c");
+        do_to(&mut state, &["b", "c"], OnSessions::Archive {});
+        assert_eq!(notice(&state).unwrap().kept, 0);
+        clean(data);
+    }
+
+    #[test]
+    fn what_can_be_done_to_none_is_refused() {
+        let (mut state, data) = with_sessions();
+        state.workspace.session_mut("b").unwrap().title.clear();
+        let refusal = |state: &State, session: &str| {
+            let (sessions, what) = (vec![session.to_owned()], OnSessions::Archive {});
+            state.refusal(AT, &Action::DoToSessions { sessions, what })
+        };
+        assert_eq!(refusal(&state, "a"), None);
+        assert_eq!(refusal(&state, "b"), Some(Refusal::Busy));
+        assert_eq!(refusal(&state, "gone"), Some(Refusal::Gone));
         clean(data);
     }
 

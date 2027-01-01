@@ -381,6 +381,21 @@ define_class!(
             choose(self.mtm(), item);
         }
 
+        #[unsafe(method(pickAbove:))]
+        fn pick_above(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(pickBelow:))]
+        fn pick_below(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
+        #[unsafe(method(leavePicked:))]
+        fn leave_picked(&self, item: Option<&AnyObject>) {
+            choose(self.mtm(), item);
+        }
+
         #[unsafe(method(previousSession:))]
         fn previous_session(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);

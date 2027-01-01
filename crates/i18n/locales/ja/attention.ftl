@@ -6,7 +6,11 @@ attention-title = 対応待ち
 attention-mark-unread = 未読に戻す
 attention-archive = セッションを片付ける
 attention-archive-stops = 片付けてコマンドを停止
-attention-archive-title = ターミナルで「{ $names }」が動いています。セッションを片付けますか？
+attention-archive-title =
+    { $sessions ->
+        [1] ターミナルで「{ $names }」が動いています。セッションを片付けますか？
+       *[other] ターミナルで「{ $names }」が動いています。{ $sessions } 件のセッションを片付けますか？
+    }
 attention-archive-message =
     { $count ->
         [1] 片付けると、このプログラムは終了します。
@@ -48,6 +52,8 @@ put-away-snoozed =
        *[other] { $count } 件をスヌーズしました
     }
 put-away-stopped = 停止したコマンドと閉じたターミナルは戻りません
+put-away-kept-archived = { $count } 件は今は片付けられないため、そのままです
+put-away-kept-snoozed = { $count } 件は今はスヌーズできないため、そのままです
 put-away-undo = 元に戻す
 put-away-undone = { $count } 件を戻しました。{ $left } 件は変わっていたため、そのままです
 put-away-undo-archive = 片付けを元に戻す

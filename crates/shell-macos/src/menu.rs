@@ -29,7 +29,7 @@ thread_local! {
 
 /// What the items are for, by the action that each sends. Without those of a [`List`] and those of
 /// [`Entry::Command`], which have theirs with them.
-fn commands() -> [(Sel, Command); 73] {
+fn commands() -> [(Sel, Command); 76] {
     [
         (sel!(openSettings:), Command::OpenSettings),
         (sel!(quitAndStop:), Command::QuitAndStop),
@@ -66,6 +66,9 @@ fn commands() -> [(Sel, Command); 73] {
         (sel!(renewConversation:), Command::RenewConversation),
         (sel!(undoStartingOver:), Command::UndoStartingOver),
         (sel!(undoPutAway:), Command::UndoPutAway),
+        (sel!(pickAbove:), Command::PickAbove),
+        (sel!(pickBelow:), Command::PickBelow),
+        (sel!(leavePicked:), Command::LeavePicked),
         (sel!(attachFiles:), Command::AttachFiles),
         (sel!(chooseEffort:), Command::ChooseEffort),
         (sel!(commitChanges:), Command::Take(Step::Commit)),
@@ -519,6 +522,9 @@ fn session_entries() -> Entry {
             item(tr!("menu-previous-session"), sel!(previousSession:)),
             item(tr!("menu-next-session"), sel!(nextSession:)),
             Entry::Menu(tr!("menu-select-session"), numbered_entries()),
+            item(tr!("sidebar-pick-above"), sel!(pickAbove:)),
+            item(tr!("sidebar-pick-below"), sel!(pickBelow:)),
+            item(tr!("sidebar-picked-leave"), sel!(leavePicked:)),
             Entry::Line,
             item(tr!("approval-allow"), sel!(allowApproval:)),
             item(tr!("approval-deny"), sel!(denyApproval:)),

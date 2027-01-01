@@ -30,6 +30,27 @@ sidebar-copy-at = { $machine }: { $name }, { $path }
 sidebar-this-mac = This Mac
 sidebar-pull = Pull request #{ $number }
 
+# Several sessions that the user picked, to do something to all of them.
+sidebar-pick = Add to Selection
+sidebar-pick-not = Remove from Selection
+sidebar-pick-above = Also Select Session Above
+sidebar-pick-below = Also Select Session Below
+sidebar-picked-leave = Deselect Sessions
+sidebar-picked =
+    { $count ->
+        [one] 1 session selected
+       *[other] { $count } sessions selected
+    }
+sidebar-picked-none = No sessions selected
+sidebar-picked-mark-unread = Mark as Unread ({ $count })
+sidebar-picked-archive = Archive ({ $count })
+sidebar-picked-archive-stops = Archive and Stop Commands ({ $count })
+sidebar-picked-unarchive = Unarchive ({ $count })
+sidebar-picked-snooze = Snooze ({ $count })
+# `time` is one of the times of Snooze, such as “For 1 Hour”.
+sidebar-picked-snooze-until = { $time } ({ $count })
+sidebar-picked-snooze-end = End Snooze ({ $count })
+
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.
 
 sidebar-inbox = Inbox

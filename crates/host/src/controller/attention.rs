@@ -19,7 +19,7 @@ use super::question::About;
 use super::screen::{Screen, ScreenId};
 use super::{State, now, refresh_soon, with};
 use crate::snapshot::activity_of;
-use redshift_protocol::contract::{Action, PutAwayKind, SnoozeUntil};
+use redshift_protocol::contract::{Action, OnSessions, PutAwayKind, SnoozeUntil};
 use redshift_protocol::message::{Listed, Question, Sight, ToScreen};
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
@@ -58,28 +58,16 @@ pub fn go_on_to(at: ScreenId, session: Option<&str>) {
 impl State {
     pub(super) fn put_away(&mut self, at: ScreenId, action: Action) {
         match action {
+            Action::DoToSessions { sessions, what } => self.do_to(at, sessions, what),
             Action::SetArchived { session, on } => {
-                let activity = activity_of(&self.lives, &session);
-                let Some(entry) = self.workspace.session_mut(&session) else {
-                    return;
-                };
-                if !on {
-                    entry.bring_back();
-                } else if entry.can_be_archived(activity) {
-                    if self.shells.programs(&session).is_empty() {
-                        self.archive(at, &session);
-                    } else {
-                        self.ask_user(at, About::Archive { session });
-                    }
+                if on {
+                    self.do_to(at, vec![session], OnSessions::Archive {});
+                } else if let Some(session) = self.workspace.session_mut(&session) {
+                    session.bring_back();
                 }
             }
             Action::MarkUnread { session } => {
-                let activity = activity_of(&self.lives, &session);
-                if let Some(session) = self.workspace.session_mut(&session)
-                    && session.can_be_marked_unread(activity)
-                {
-                    session.mark_unread();
-                }
+                self.do_to(at, vec![session], OnSessions::MarkUnread {});
             }
             Action::KeepSession { session, pull } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
@@ -87,21 +75,96 @@ impl State {
                 }
             }
             Action::Snooze { session, until } => {
+                self.do_to(at, vec![session], OnSessions::Snooze { until });
+            }
+            Action::EndSnooze { session } => {
+                self.do_to(at, vec![session], OnSessions::EndSnooze {});
+            }
+            Action::UndoPutAway { id } => self.undo_put_away(at, &id, Instant::now()),
+            _ => {}
+        }
+    }
+
+    fn do_to(&mut self, at: ScreenId, sessions: Vec<String>, what: OnSessions) {
+        match what {
+            OnSessions::MarkUnread {} => {
+                for session in &sessions {
+                    if self.can(session, &what)
+                        && let Some(session) = self.workspace.session_mut(session)
+                    {
+                        session.mark_unread();
+                    }
+                }
+            }
+            OnSessions::Archive {} => {
+                if self.programs_to_end(&sessions).is_empty() {
+                    self.archive_all(at, &sessions);
+                } else {
+                    self.ask_user(at, About::Archive { sessions });
+                }
+            }
+            OnSessions::Unarchive {} => {
+                for session in &sessions {
+                    let session = self.workspace.session_mut(session);
+                    if let Some(session) = session.filter(|it| it.archived) {
+                        session.bring_back();
+                    }
+                }
+            }
+            OnSessions::Snooze { until } => {
                 let until = match until {
                     SnoozeUntil::Hour => Snooze::Hour,
                     SnoozeUntil::Tomorrow => Snooze::Tomorrow,
                     SnoozeUntil::NextWeek => Snooze::NextWeek,
-                    SnoozeUntil::Choose => return self.ask_user(at, About::Snooze { session }),
+                    SnoozeUntil::Choose => return self.ask_user(at, About::Snooze { sessions }),
                 };
-                self.snooze(at, &session, until.until(now(), time_offset));
+                self.snooze_all(at, &sessions, until.until(now(), time_offset));
             }
-            Action::EndSnooze { session } => {
-                if let Some(session) = self.workspace.session_mut(&session) {
-                    session.snoozed_until = None;
+            OnSessions::EndSnooze {} => {
+                for session in &sessions {
+                    if let Some(session) = self.workspace.session_mut(session) {
+                        session.snoozed_until = None;
+                    }
                 }
             }
-            Action::UndoPutAway { id } => self.undo_put_away(at, &id, Instant::now()),
-            _ => {}
+        }
+    }
+
+    /// Whether this can be done to the session now.
+    pub(super) fn can(&self, session: &str, what: &OnSessions) -> bool {
+        let Some(entry) = self.workspace.session(session) else {
+            return false;
+        };
+        let activity = activity_of(&self.lives, session);
+        match what {
+            OnSessions::MarkUnread {} => entry.can_be_marked_unread(activity),
+            OnSessions::Archive {} => entry.can_be_archived(activity),
+            OnSessions::Unarchive {} => entry.archived,
+            OnSessions::Snooze { .. } => entry.can_be_snoozed(activity),
+            OnSessions::EndSnooze {} => entry.snoozed_until.is_some(),
+        }
+    }
+
+    /// What runs in the terminals of those that can be archived.
+    fn programs_to_end(&self, sessions: &[String]) -> Vec<String> {
+        let archive = OnSessions::Archive {};
+        let goes = sessions.iter().filter(|it| self.can(it, &archive));
+        goes.flat_map(|it| self.shells.programs(it)).collect()
+    }
+
+    /// Those that can be. The user agreed to what that ends.
+    pub(super) fn archive_all(&mut self, at: ScreenId, sessions: &[String]) {
+        let (mut done, mut kept) = (0, 0);
+        for session in sessions {
+            if self.can(session, &OnSessions::Archive {}) {
+                self.archive(at, session);
+                done += 1;
+            } else if !self.can(session, &OnSessions::Unarchive {}) {
+                kept += 1;
+            }
+        }
+        if done > 0 {
+            self.count_kept(at, kept);
         }
     }
 
@@ -125,22 +188,16 @@ impl State {
         self.offer_undo(at, PutAwayKind::Archived, one, Instant::now());
     }
 
-    /// The user agreed to what that ends.
-    pub(super) fn archive_if_possible(&mut self, at: ScreenId, session: &str) {
-        let activity = activity_of(&self.lives, session);
-        let entry = self.workspace.session(session);
-        if entry.is_some_and(|entry| entry.can_be_archived(activity)) {
-            self.archive(at, session);
-        }
-    }
-
-    /// `None` if nothing runs in the terminal, or the session cannot be archived now.
-    pub(super) fn question_of_archive(&self, session: &str) -> Option<Question> {
-        let activity = activity_of(&self.lives, session);
-        let entry = self.workspace.session(session)?;
-        let programs = self.shells.programs(session);
-        (entry.can_be_archived(activity) && !programs.is_empty()).then(|| Question::Confirm {
-            title: tr!("attention-archive-title", names = programs.join(", ")),
+    /// `None` if nothing runs in the terminals of those that can be archived now.
+    pub(super) fn question_of_archive(&self, sessions: &[String]) -> Option<Question> {
+        let goes = sessions.iter();
+        let goes = goes
+            .filter(|it| self.can(it, &OnSessions::Archive {}))
+            .count();
+        let programs = self.programs_to_end(sessions);
+        let names = programs.join(", ");
+        (!programs.is_empty()).then(|| Question::Confirm {
+            title: tr!("attention-archive-title", names = names, sessions = goes),
             message: tr!("attention-archive-message", count = programs.len()),
             button: tr!("attention-archive-button"),
         })
@@ -151,17 +208,31 @@ impl State {
         !self.active_runs(session).is_empty()
     }
 
+    /// The time does not matter.
     pub(super) fn can_snooze(&self, session: &str) -> bool {
-        let activity = activity_of(&self.lives, session);
-        let session = self.workspace.session(session);
-        session.is_some_and(|session| session.can_be_snoozed(activity))
+        let until = SnoozeUntil::Hour;
+        self.can(session, &OnSessions::Snooze { until })
     }
 
-    pub(super) fn snooze(&mut self, at: ScreenId, session: &str, until: i64) {
-        let activity = activity_of(&self.lives, session);
-        if let Some(session) = self.workspace.session_mut(session)
-            && session.can_be_snoozed(activity)
-        {
+    /// Those that can be.
+    pub(super) fn snooze_all(&mut self, at: ScreenId, sessions: &[String], until: i64) {
+        let (mut done, mut kept) = (0, 0);
+        for session in sessions {
+            if self.can_snooze(session) {
+                self.snooze(at, session, until);
+                done += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        if done > 0 {
+            self.count_kept(at, kept);
+        }
+        self.await_snooze();
+    }
+
+    fn snooze(&mut self, at: ScreenId, session: &str, until: i64) {
+        if let Some(session) = self.workspace.session_mut(session) {
             let one = One {
                 put_away: PutAway::snoozes(session, until),
                 was_selected: false,
@@ -170,7 +241,6 @@ impl State {
             session.snoozed_until = Some(until);
             self.offer_undo(at, PutAwayKind::Snoozed, one, Instant::now());
         }
-        self.await_snooze();
     }
 
     /// Ends the snoozes that are over, and waits for the next.

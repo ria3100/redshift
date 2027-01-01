@@ -6,7 +6,11 @@ attention-title = Needs Attention
 attention-mark-unread = Mark as Unread
 attention-archive = Archive Session
 attention-archive-stops = Archive and Stop Commands
-attention-archive-title = Archive the session with “{ $names }” running in the terminal?
+attention-archive-title =
+    { $sessions ->
+        [one] Archive the session with “{ $names }” running in the terminal?
+       *[other] Archive { $sessions } sessions? “{ $names }” is running in the terminal.
+    }
 attention-archive-message =
     { $count ->
         [one] This program will be ended.
@@ -48,6 +52,16 @@ put-away-snoozed =
        *[other] Snoozed { $count }
     }
 put-away-stopped = Stopped commands and closed terminals do not come back
+put-away-kept-archived =
+    { $count ->
+        [one] 1 could not be archived now
+       *[other] { $count } could not be archived now
+    }
+put-away-kept-snoozed =
+    { $count ->
+        [one] 1 could not be snoozed now
+       *[other] { $count } could not be snoozed now
+    }
 put-away-undo = Undo
 put-away-undone = Brought back { $count }. Left { $left } that had changed.
 put-away-undo-archive = Undo Archive

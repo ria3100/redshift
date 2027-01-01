@@ -30,6 +30,23 @@ sidebar-copy-at = { $machine }: { $name }、{ $path }
 sidebar-this-mac = この Mac
 sidebar-pull = PR #{ $number }
 
+# Several sessions that the user picked, to do something to all of them.
+sidebar-pick = 選択に追加
+sidebar-pick-not = 選択から外す
+sidebar-pick-above = 上のセッションも選択
+sidebar-pick-below = 下のセッションも選択
+sidebar-picked-leave = セッションの選択を解除
+sidebar-picked = { $count } 件のセッションを選択中
+sidebar-picked-none = 選択を解除しました
+sidebar-picked-mark-unread = 未読に戻す（{ $count }）
+sidebar-picked-archive = 片付ける（{ $count }）
+sidebar-picked-archive-stops = 片付けてコマンドを停止（{ $count }）
+sidebar-picked-unarchive = 片付け済みから戻す（{ $count }）
+sidebar-picked-snooze = スヌーズ（{ $count }）
+# `time` is one of the times of Snooze, such as “For 1 Hour”.
+sidebar-picked-snooze-until = { $time }（{ $count }）
+sidebar-picked-snooze-end = スヌーズを解除（{ $count }）
+
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.
 
 sidebar-inbox = Inbox

@@ -13,8 +13,8 @@ use redshift_core::text::visible;
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
     Action, HostSheets, InboxList, ListedBot, ListedIcon, ListedSchedule, ListedSchedules,
-    ListedSession, ProjectCopy, ProjectItem, SessionList, SidebarHost, SidebarMachine,
-    SidebarPlace, SidebarSnapshot,
+    ListedSession, OnSessions, PickedSessions, ProjectCopy, ProjectItem, SessionList, SidebarHost,
+    SidebarMachine, SidebarPlace, SidebarSnapshot,
 };
 use redshift_protocol::machines::Machine;
 use redshift_protocol::message::{
@@ -23,7 +23,8 @@ use redshift_protocol::message::{
 
 use crate::clock::Clock;
 use crate::hosts::HostId;
-use crate::menus::{Around, NUMBERED};
+use crate::menus::{Around, NUMBERED, Picks};
+use crate::picking::{Picking, can, sum_up};
 
 pub(crate) struct Sidebar {
     layout: Layout,
@@ -36,6 +37,9 @@ pub(crate) struct Sidebar {
     one_bot_of: Option<HostId>,
     /// The host that was last told to list only those.
     lists_one_bot: Option<HostId>,
+    picking: Picking,
+    /// The window does not show it.
+    is_hidden: bool,
 }
 
 /// What there is of one host.
@@ -120,7 +124,7 @@ struct Section<'a> {
 }
 
 /// A session and its host, as [`Target`].
-type At<'a> = (&'a HostId, &'a str);
+pub(crate) type At<'a> = (&'a HostId, &'a str);
 
 fn machine(host: &HostId) -> Option<&str> {
     match host {
@@ -363,6 +367,8 @@ impl Default for Sidebar {
             sheets_of: HostId::Own,
             one_bot_of: None,
             lists_one_bot: None,
+            picking: Picking::default(),
+            is_hidden: false,
         }
     }
 }
@@ -800,6 +806,87 @@ impl Sidebar {
         next.first().map(Row::target)
     }
 
+    /// Does what the user wants of which sessions are picked. Returns `false` if that is about something
+    /// else.
+    pub(crate) fn pick(&mut self, on: &HostId, action: &Action) -> bool {
+        let rows = targets(&self.listed(None));
+        let open = self.front().user_at().map(|(host, session)| Target {
+            host: host.clone(),
+            session: session.to_owned(),
+        });
+        let open = open.filter(|open| rows.contains(open));
+        match action {
+            Action::PickSession { session, extends } => {
+                let (host, session) = (on.clone(), session.clone());
+                let target = Target { host, session };
+                if *extends {
+                    self.picking.extend(target, &rows, open);
+                } else {
+                    self.picking.toggle(target, open);
+                }
+            }
+            Action::PickBeside { forward } => {
+                if self.can_pick() {
+                    self.picking.step(*forward, &rows, open);
+                }
+            }
+            Action::LeavePicked => self.picking = Picking::default(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Returns whether any were.
+    pub(crate) fn leave_picked(&mut self) -> bool {
+        !std::mem::take(&mut self.picking).is_empty()
+    }
+
+    /// Returns whether that leaves what was picked.
+    pub(crate) fn set_hidden(&mut self, is_hidden: bool) -> bool {
+        self.is_hidden = is_hidden;
+        is_hidden && self.leave_picked()
+    }
+
+    /// Of those that are picked, only the ones that the user sees count.
+    fn picked_rows(&self) -> Vec<Row<'_>> {
+        let mut rows = self.listed(None);
+        rows.retain(|row| self.picking.has((&row.of.host, row.id())));
+        rows
+    }
+
+    /// `None` without any.
+    pub(crate) fn picked(&self) -> Option<PickedSessions> {
+        if self.picking.is_empty() {
+            return None;
+        }
+        let rows = self.picked_rows();
+        let reached = rows.iter().filter(|row| row.of.is_reached);
+        let items: Vec<_> = reached.map(|row| &row.entry.item).collect();
+        (!rows.is_empty()).then(|| sum_up(rows.len(), &items))
+    }
+
+    /// The picked sessions of each host that is asked to do this, in their order. A host is not asked
+    /// if it can do it to none. It is sent also those that it cannot be done to, to tell of them.
+    pub(crate) fn picked_for(&self, what: &OnSessions) -> Vec<(HostId, Vec<String>)> {
+        let mut rows = self.picked_rows();
+        rows.retain(|row| row.of.is_reached);
+        let of_host = |host: &HostId| {
+            let rows = rows.iter().filter(|row| row.of.host == *host);
+            let rows: Vec<_> = rows.collect();
+            let is_any = rows.iter().any(|row| can(&row.entry.item, what));
+            let sessions = rows.iter().map(|row| row.id().to_owned()).collect();
+            is_any.then(|| (host.clone(), sessions))
+        };
+        self.all().filter_map(|of| of_host(&of.host)).collect()
+    }
+
+    /// The user sees sessions there.
+    fn can_pick(&self) -> bool {
+        let entries = self.own.entries.as_ref();
+        let shows_sessions = entries.is_some_and(|it| it.place == SidebarPlace::Sessions);
+        !self.is_hidden && shows_sessions && !self.listed(None).is_empty()
+    }
+
     /// How many there are of those.
     pub(crate) fn waiting(&self) -> u32 {
         let reached = self.all().filter(|lists| lists.is_reached);
@@ -820,6 +907,11 @@ impl Sidebar {
             others_wait: self.waiting() > 0,
             has_beside: self.beside(true).is_some(),
             numbered,
+            picks: match self.picked() {
+                Some(picked) => Picks::Sessions(picked),
+                None if self.can_pick() => Picks::Nothing,
+                None => Picks::Unavailable,
+            },
         }
     }
 
@@ -993,6 +1085,16 @@ impl Sidebar {
             let key = all.key();
             all.item(self.fold(key), by_name.get(&key))
         });
+        let mut projects: Vec<ProjectItem> = projects.collect();
+        if !self.picking.is_empty() {
+            let of_inbox = inbox.iter_mut().map(|group| &mut group.list);
+            let of_projects = (projects.iter_mut())
+                .flat_map(|it| [&mut it.sessions, &mut it.inactive, &mut it.archived]);
+            for row in of_inbox.chain(of_projects).flat_map(|list| &mut list.rows) {
+                let host = (row.machine.clone()).map_or(HostId::Own, HostId::Machine);
+                row.is_picked = self.picking.has((&host, &row.item.id));
+            }
+        }
         let mut others = self.all().flat_map(Lists::rows);
         let front = self.front();
         Some(SidebarSnapshot {
@@ -1010,12 +1112,13 @@ impl Sidebar {
             schedule_trouble: (self.all().filter_map(|it| it.entries.as_ref()))
                 .any(|entries| entries.schedule_trouble),
             schedules: self.schedules(own),
-            projects: projects.collect(),
+            projects,
             selected_machine: front.machine().map(str::to_owned),
             selected: front.shown().map(str::to_owned).or_else(|| {
                 let onward = front.onward.as_ref()?;
                 Some(onward.first()?.session.clone())
             }),
+            picked: self.picked(),
         })
     }
 
@@ -1117,6 +1220,7 @@ fn list(section: &Section<'_>, expanded: bool, unsent: u32) -> SessionList {
             .map(|row| ListedSession {
                 machine: row.of.machine().map(str::to_owned),
                 item: row.entry.item.clone(),
+                is_picked: false,
             })
             .collect(),
     }

@@ -282,14 +282,17 @@ fn held(key: &NSEvent) -> NSEventModifierFlags {
 }
 
 /// Calls `pressed` with each key that is pressed in the app from now on, before anything takes it:
-/// also those that an input method gets.
-pub(crate) fn watch_keys(pressed: impl Fn(&NSEvent) + 'static) {
+/// also those that an input method gets. If it returns `true`, nothing else gets the key.
+pub(crate) fn watch_keys(pressed: impl Fn(&NSEvent) -> bool + 'static) {
     let press = RcBlock::new(move |event: NonNull<NSEvent>| {
         // SAFETY: AppKit passes a valid event.
-        pressed(unsafe { event.as_ref() });
-        event.as_ptr()
+        if pressed(unsafe { event.as_ref() }) {
+            std::ptr::null_mut()
+        } else {
+            event.as_ptr()
+        }
     });
-    // SAFETY: The block returns the event that it was given.
+    // SAFETY: The block returns the event that it was given, or null.
     let monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &press)
     };
@@ -308,6 +311,7 @@ pub(crate) fn keep_tab_order(mtm: MainThreadMarker) {
             window.layoutIfNeeded();
             window.recalculateKeyViewLoop();
         }
+        false
     });
 }
 

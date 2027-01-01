@@ -89,6 +89,13 @@ impl State {
             Action::Snooze { session, .. } => self
                 .without_session(session)
                 .or_else(|| busy_unless(self.can_snooze(session))),
+            Action::DoToSessions { sessions, what } => {
+                let is_gone = |session: &String| self.workspace.session(session).is_none();
+                if sessions.iter().all(is_gone) {
+                    return Some(Refusal::Gone);
+                }
+                busy_unless(sessions.iter().any(|session| self.can(session, what)))
+            }
             Action::BeginUndo { session } => self
                 .without_session(session)
                 .or_else(|| busy_unless(!self.is_rewinding(session) && !self.is_removing(session))),

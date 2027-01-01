@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
-    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, PickKind, PutAwayKind,
-    PutAwayNotice, QuestionSpot, SessionPlace, SidebarPlace, SidebarTab, SnoozeUntil, Step,
+    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, OnSessions, PickKind,
+    PickedSessions, PutAwayKind, PutAwayNotice, QuestionSpot, SessionPlace, SidebarPlace,
+    SidebarTab, SnoozeUntil, Step,
 };
 use redshift_protocol::message::{
     ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, SelectedBot, Setup,
@@ -71,6 +72,9 @@ pub enum Command {
     ChooseEffort,
     UndoStartingOver,
     UndoPutAway,
+    PickAbove,
+    PickBelow,
+    LeavePicked,
     Take(Step),
     OpenPull,
     WatchPull,
@@ -484,6 +488,46 @@ pub struct Around {
     pub has_beside: bool,
     /// Whether the session of each number, from 1 on, can be opened.
     pub numbered: [bool; NUMBERED as usize],
+    pub picks: Picks,
+}
+
+/// What is picked in the sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Picks {
+    /// It shows no sessions that could be.
+    #[default]
+    Unavailable,
+    Nothing,
+    Sessions(PickedSessions),
+}
+
+impl Picks {
+    pub fn sessions(self) -> Option<PickedSessions> {
+        match self {
+            Self::Sessions(picked) => Some(picked),
+            Self::Unavailable | Self::Nothing => None,
+        }
+    }
+}
+
+impl Around {
+    /// What a command does to the picked sessions, or about which are picked.
+    pub fn does(&self, command: &Command) -> Option<Action> {
+        let what = match command {
+            Command::PickAbove => return Some(Action::PickBeside { forward: false }),
+            Command::PickBelow => return Some(Action::PickBeside { forward: true }),
+            Command::LeavePicked => return Some(Action::LeavePicked),
+            Command::MarkUnread => OnSessions::MarkUnread {},
+            Command::Archive if self.picks.sessions()?.can_archive > 0 => OnSessions::Archive {},
+            Command::Archive => OnSessions::Unarchive {},
+            Command::Snooze(until) => OnSessions::Snooze {
+                until: until.clone(),
+            },
+            Command::EndSnooze => OnSessions::EndSnooze {},
+            _ => return None,
+        };
+        self.picks.sessions().map(|_| Action::DoToPicked { what })
+    }
 }
 
 /// The approval that the menu answers which is open: the one that waited the longest when it opened.
@@ -538,7 +582,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::PreviousSession
         | Command::NextSession
         | Command::SessionAt(_)
-        | Command::UndoPutAway => return Item::default(),
+        | Command::UndoPutAway
+        | Command::PickAbove
+        | Command::PickBelow
+        | Command::LeavePicked => return Item::default(),
         Command::Allow | Command::Deny => seen.answering.target.is_some(),
         Command::GoToWaiting => seen.guard.has_waiting(),
         Command::FindInChat | Command::FindNext | Command::FindPrevious => {
@@ -585,13 +632,9 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
             return Item::enabled(selected.is_watched).marked(selected.pushes_itself);
         }
         Command::Rename => selected.can_rename,
-        Command::MarkUnread => selected.can_mark_unread,
-        Command::Archive => {
-            return Item::enabled(selected.is_archived || selected.can_archive)
-                .titled(archive_title(selected));
+        Command::MarkUnread | Command::Archive | Command::Snooze(_) | Command::EndSnooze => {
+            return put_away_item(command, selected);
         }
-        Command::Snooze(_) => selected.can_snooze,
-        Command::EndSnooze => selected.is_snoozed,
         Command::EditBot | Command::ShowMemory => selected.bot.is_some(),
         Command::CopyFolder => selected.has_folder,
         Command::Reveal => selected.can_reveal,
@@ -607,6 +650,22 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
     Item::enabled(is_enabled)
 }
 
+/// Of a command that can also be for all picked sessions.
+fn put_away_item(command: &Command, selected: &Selected) -> Item {
+    match command {
+        Command::MarkUnread => {
+            Item::enabled(selected.can_mark_unread).titled(tr!("attention-mark-unread"))
+        }
+        Command::Archive => Item::enabled(selected.is_archived || selected.can_archive)
+            .titled(archive_title(selected)),
+        Command::Snooze(until) => Item::enabled(selected.can_snooze).titled(snooze_title(until)),
+        Command::EndSnooze => {
+            Item::enabled(selected.is_snoozed).titled(tr!("attention-snooze-end"))
+        }
+        _ => Item::default(),
+    }
+}
+
 /// Of a command that can be about another machine than the one in front.
 fn item_of_any_host(command: &Command, seen: Seen<'_>) -> Option<Item> {
     let around = seen.around;
@@ -618,9 +677,56 @@ fn item_of_any_host(command: &Command, seen: Seen<'_>) -> Option<Item> {
             place.and_then(|place| around.numbered.get(place)) == Some(&true)
         }
         Command::UndoPutAway => return Some(undo_item(seen.put_away)),
-        _ => return None,
+        command => return item_of_picked(command, around),
     };
     Some(Item::enabled(is_enabled))
+}
+
+/// Of a command that is about the picked sessions, if there are any.
+fn item_of_picked(command: &Command, around: Around) -> Option<Item> {
+    match command {
+        Command::PickAbove | Command::PickBelow => {
+            return Some(Item::enabled(around.picks != Picks::Unavailable));
+        }
+        Command::LeavePicked => return Some(Item::enabled(around.picks.sessions().is_some())),
+        _ => {}
+    }
+    let picked = around.picks.sessions()?;
+    let (count, title) = match command {
+        Command::MarkUnread => {
+            let count = picked.can_mark_unread;
+            (count, tr!("sidebar-picked-mark-unread", count = count))
+        }
+        Command::Archive => match (picked.can_archive, picked.can_unarchive) {
+            (0, count) if count > 0 => (count, tr!("sidebar-picked-unarchive", count = count)),
+            (count, _) if picked.archive_stops => {
+                (count, tr!("sidebar-picked-archive-stops", count = count))
+            }
+            (count, _) => (count, tr!("sidebar-picked-archive", count = count)),
+        },
+        Command::Snooze(until) => {
+            let (count, time) = (picked.can_snooze, snooze_title(until));
+            let title = tr!("sidebar-picked-snooze-until", time = time, count = count);
+            (count, title)
+        }
+        Command::EndSnooze => {
+            let count = picked.can_end_snooze;
+            (count, tr!("sidebar-picked-snooze-end", count = count))
+        }
+        // Not to another one than the user has before them.
+        Command::Delete => return Some(Item::default()),
+        _ => return None,
+    };
+    Some(Item::enabled(count > 0).titled(title))
+}
+
+fn snooze_title(until: &SnoozeUntil) -> String {
+    match until {
+        SnoozeUntil::Hour => tr!("attention-snooze-hour"),
+        SnoozeUntil::Tomorrow => tr!("attention-snooze-tomorrow"),
+        SnoozeUntil::NextWeek => tr!("attention-snooze-week"),
+        SnoozeUntil::Choose => tr!("attention-snooze-choose"),
+    }
 }
 
 fn shown_in_sidebar(seen: Seen<'_>) -> Command {
@@ -874,16 +980,9 @@ impl Command {
                 on: !selected.pushes_itself,
             },
             Self::Rename => Action::AskToRename { session },
-            Self::MarkUnread => Action::MarkUnread { session },
-            Self::Archive => Action::SetArchived {
-                session,
-                on: !selected.is_archived,
-            },
-            Self::Snooze(until) => Action::Snooze {
-                session,
-                until: until.clone(),
-            },
-            Self::EndSnooze => Action::EndSnooze { session },
+            Self::MarkUnread | Self::Archive | Self::Snooze(_) | Self::EndSnooze => {
+                return self.on_attention(selected);
+            }
             Self::EditBot | Self::ShowMemory => return self.on_bot(selected),
             Self::CopyFolder => Action::CopyFolder { session },
             Self::Reveal => Action::RevealSession { session },
@@ -922,6 +1021,9 @@ impl Command {
             | Self::GoToMessage
             | Self::NextWaiting
             | Self::UndoPutAway
+            | Self::PickAbove
+            | Self::PickBelow
+            | Self::LeavePicked
             | Self::PreviousSession
             | Self::NextSession
             | Self::SessionAt(_)
@@ -930,6 +1032,24 @@ impl Command {
             | Self::GoToWaiting
             | Self::OnQuestion(..)
             | Self::ChooseEffort => return Vec::new(),
+        };
+        vec![action]
+    }
+
+    fn on_attention(&self, selected: &Selected) -> Vec<Action> {
+        let session = selected.session.clone();
+        let action = match self {
+            Self::MarkUnread => Action::MarkUnread { session },
+            Self::Archive => Action::SetArchived {
+                session,
+                on: !selected.is_archived,
+            },
+            Self::Snooze(until) => Action::Snooze {
+                session,
+                until: until.clone(),
+            },
+            Self::EndSnooze => Action::EndSnooze { session },
+            _ => return Vec::new(),
         };
         vec![action]
     }
@@ -998,7 +1118,7 @@ mod tests {
     use crate::drafts::Drafts;
     use crate::questions::{Inquiry, Questions};
 
-    fn all() -> [Command; 83] {
+    fn all() -> [Command; 86] {
         [
             Command::OpenLicenses,
             Command::OpenHelp,
@@ -1050,6 +1170,9 @@ mod tests {
             Command::ChooseEffort,
             Command::UndoStartingOver,
             Command::UndoPutAway,
+            Command::PickAbove,
+            Command::PickBelow,
+            Command::LeavePicked,
             Command::Take(Step::Commit),
             Command::Take(Step::Push),
             Command::Take(Step::CreatePull),
@@ -1265,6 +1388,7 @@ mod tests {
             kind,
             count: 1,
             stopped: false,
+            kept: 0,
             left,
         }
     }
@@ -1560,7 +1684,13 @@ mod tests {
             Command::StopErrand,
             Command::ResumeQueue,
             Command::ResumeAfterLimit,
+            Command::MarkUnread,
             Command::Archive,
+            Command::Snooze(SnoozeUntil::Hour),
+            Command::Snooze(SnoozeUntil::Tomorrow),
+            Command::Snooze(SnoozeUntil::NextWeek),
+            Command::Snooze(SnoozeUntil::Choose),
+            Command::EndSnooze,
             Command::RunFirstOperation,
             Command::LeaveRedo,
         ];
@@ -1807,6 +1937,9 @@ mod tests {
             Command::GoToWaiting,
             Command::ChooseEffort,
             Command::UndoPutAway,
+            Command::PickAbove,
+            Command::PickBelow,
+            Command::LeavePicked,
         ];
         assert_eq!(silent, expected);
     }

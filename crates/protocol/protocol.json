@@ -152,6 +152,13 @@
           "session": "text"
         },
         "departNow": {},
+        "doToPicked": {
+          "what": "OnSessions"
+        },
+        "doToSessions": {
+          "sessions": "[text]",
+          "what": "OnSessions"
+        },
         "editBot": {
           "bot": "text",
           "project": "text?"
@@ -203,6 +210,7 @@
         "keepUnfinished": {
           "session": "text"
         },
+        "leavePicked": {},
         "listBranches": {
           "query": "text?",
           "session": "text"
@@ -256,8 +264,15 @@
           "row": "u32",
           "session": "text"
         },
+        "pickBeside": {
+          "forward": "bool"
+        },
         "pickChoice": {
           "number": "u32",
+          "session": "text"
+        },
+        "pickSession": {
+          "extends": "bool",
           "session": "text"
         },
         "pickStart": {
@@ -1752,6 +1767,7 @@
     },
     "ListedSession": {
       "fields": {
+        "isPicked": "bool",
         "item": "SessionItem",
         "machine": "text?"
       }
@@ -1964,6 +1980,17 @@
         "sound": "bool"
       }
     },
+    "OnSessions": {
+      "oneOf": {
+        "archive": {},
+        "endSnooze": {},
+        "markUnread": {},
+        "snooze": {
+          "until": "SnoozeUntil"
+        },
+        "unarchive": {}
+      }
+    },
     "OperationDraft": {
       "fields": {
         "command": "text",
@@ -2062,6 +2089,17 @@
           "number": "u32"
         },
         "nothing": {}
+      }
+    },
+    "PickedSessions": {
+      "fields": {
+        "archiveStops": "bool",
+        "canArchive": "u32",
+        "canEndSnooze": "u32",
+        "canMarkUnread": "u32",
+        "canSnooze": "u32",
+        "canUnarchive": "u32",
+        "count": "u32"
       }
     },
     "PointedBot": {
@@ -2385,6 +2423,7 @@
       "fields": {
         "count": "u32",
         "id": "text",
+        "kept": "u32",
         "kind": "PutAwayKind",
         "left": "u32?",
         "stopped": "bool"
@@ -3184,6 +3223,7 @@
         "inbox": "[InboxList]",
         "machines": "[SidebarMachine]",
         "othersWait": "bool",
+        "picked": "PickedSessions?",
         "place": "SidebarPlace",
         "projects": "[ProjectItem]",
         "scheduleTrouble": "bool",

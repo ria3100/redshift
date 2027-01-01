@@ -8,7 +8,8 @@
 use std::time::Instant;
 
 use redshift_protocol::contract::{
-    Action, GuardState, IconsSnapshot, MachinesSnapshot, ReportSnapshot, SidebarPlace, Writing,
+    Action, GuardState, IconsSnapshot, MachinesSnapshot, OnSessions, ReportSnapshot, SidebarPlace,
+    Writing,
 };
 use redshift_protocol::layout::Layout;
 use redshift_protocol::message::{
@@ -25,7 +26,7 @@ use crate::log::{Past, Version};
 use crate::machine::{self, Machines};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::not_done::NotDone;
-use crate::put_away::{self, Pressed};
+use crate::put_away::{self, KeysAt, Pressed};
 use crate::quitting;
 use crate::report::{self, Report};
 use crate::screen::{Screen, changes_text};
@@ -255,6 +256,27 @@ pub struct App {
     language: String,
 }
 
+/// The user goes on to something else, so that what is picked is not what they look at any more.
+fn leaves_picked(action: &Action) -> bool {
+    front::begins(action)
+        || matches!(
+            action,
+            Action::SelectSession { .. }
+                | Action::SelectBeside { .. }
+                | Action::NextWaiting
+                | Action::ArrangeSidebar { .. }
+                | Action::ShowPlace { .. }
+                | Action::ShowSchedules { .. }
+        )
+}
+
+fn is_about_picking(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::PickSession { .. } | Action::PickBeside { .. } | Action::LeavePicked
+    )
+}
+
 fn select(target: Target) -> (HostId, Action) {
     let session = target.session;
     (target.host, Action::SelectSession { session })
@@ -330,7 +352,10 @@ impl App {
                 look: Look::Switch(turn),
                 ..
             } => self.stop_showing(turn, does),
-            Event::Window { to, says } => self.tell_of_window(&to, &says, does),
+            Event::Window { to, says } => {
+                self.look_at_window(&says, does);
+                self.tell_of_window(&to, &says, does);
+            }
             Event::Ends => {
                 for other in &mut self.others {
                     other.tell_all(now, does);
@@ -414,6 +439,14 @@ impl App {
         effects
     }
 
+    fn look_at_window(&mut self, says: &FromScreen, does: &mut Vec<Effect>) {
+        if let FromScreen::SidebarShown { is_shown } = says
+            && self.sidebar.set_hidden(!is_shown)
+        {
+            self.show_sidebar(does);
+        }
+    }
+
     fn time(
         &mut self,
         alarm: Alarm,
@@ -486,6 +519,17 @@ impl App {
                 let Some(on) = self.host_for(on, &action) else {
                     return;
                 };
+                if let Action::DoToPicked { what } = action {
+                    return self.do_to_picked(&what, now, does);
+                }
+                if self.sidebar.pick(&on, &action)
+                    || leaves_picked(&action) && self.sidebar.leave_picked()
+                {
+                    self.show_sidebar(does);
+                }
+                if is_about_picking(&action) {
+                    return;
+                }
                 let Some((on, action)) = self.in_sidebar(on, action, does) else {
                     return;
                 };
@@ -507,6 +551,18 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    fn do_to_picked(&mut self, what: &OnSessions, now: Instant, does: &mut Vec<Effect>) {
+        for (host, sessions) in self.sidebar.picked_for(what) {
+            let what = what.clone();
+            if let Some(screen) = self.screen(&host) {
+                screen.act(Action::DoToSessions { sessions, what }, now, does);
+            }
+        }
+        if self.sidebar.leave_picked() {
+            self.show_sidebar(does);
         }
     }
 
@@ -915,6 +971,11 @@ impl App {
         self.screen_of(of)?.guard_to_show(now)
     }
 
+    /// Whether Esc leaves the sessions that are picked in the sidebar, before anything else takes it.
+    pub fn takes_escape(&self, at: KeysAt) -> bool {
+        at == KeysAt::Window && self.sidebar.picked().is_some()
+    }
+
     /// What the item of `command` is to be like in a menu that opens now, while the user works in a
     /// shell or not.
     pub fn menu_item(&mut self, command: &Command, is_in_shell: bool, now: Instant) -> Item {
@@ -970,6 +1031,9 @@ impl App {
 
     /// What the user did by choosing `command`, and for which host. It is told as [`Event::Did`].
     pub fn chosen(&mut self, command: &Command) -> Vec<(HostId, Action)> {
+        if let Some(picks) = self.sidebar.around().does(command) {
+            return vec![(HostId::Own, picks)];
+        }
         match command {
             Command::SessionAt(number) => {
                 let target = self.sidebar.at(*number);
@@ -1025,6 +1089,7 @@ mod tests {
     use redshift_protocol::message::{Bytes, Showing, Speaks};
 
     use super::*;
+    use crate::menus::Picks;
     use crate::put_away::KeysAt;
 
     struct Trial {
@@ -1260,6 +1325,7 @@ mod tests {
                 kind: PutAwayKind::Archived,
                 count: 1,
                 stopped: false,
+                kept: 0,
                 left: None,
             };
             let put_away = (!id.is_empty()).then_some(notice);
@@ -2057,6 +2123,59 @@ mod tests {
             })
         };
         does.iter().filter_map(brief).collect()
+    }
+
+    #[test]
+    fn what_is_picked_is_left_once_the_user_goes_on() {
+        let mut trial = Trial::connected();
+        let mut entries = crate::sidebar::tests::entries();
+        entries.selected = Some("urgent".into());
+        for entry in &mut entries.sessions {
+            entry.item.can_archive = entry.item.id != "works";
+        }
+        trial.app.sidebar.came(entries);
+        trial.app.sidebar.set_reached(&HostId::Own, true);
+        let pick = |session: &str, extends| Action::PickSession {
+            session: session.into(),
+            extends,
+        };
+        let count = |trial: &Trial| trial.app.sidebar.picked().map(|it| it.count);
+        let act = |trial: &mut Trial, action| about_lists(&trial.app.on(did(action), trial.now));
+        assert_eq!(act(&mut trial, pick("works", false)), ["lists"]);
+        assert_eq!(count(&trial), Some(2), "with the open one");
+        assert!(trial.app.takes_escape(KeysAt::Window));
+        assert!(!trial.app.takes_escape(KeysAt::Shell));
+        let item = trial.app.menu_item(&Command::Archive, false, trial.now);
+        assert_eq!(item.title, Some("Archive (1)".into()));
+        assert!(item.is_enabled);
+        let delete = trial.app.menu_item(&Command::Delete, false, trial.now);
+        assert!(!delete.is_enabled);
+
+        let [(host, archive)] = &trial.app.chosen(&Command::Archive)[..] else {
+            panic!("it is one action");
+        };
+        let on = host.clone();
+        let action = archive.clone();
+        let does = trial.app.on(Event::Did { on, action }, trial.now);
+        let sent = r#"DoToSessions { sessions: ["urgent", "works"], what: Archive }"#;
+        assert_eq!(about_lists(&does), [sent, "lists"]);
+        assert_eq!(count(&trial), None);
+        assert!(trial.app.chosen(&Command::Archive).is_empty(), "no session");
+
+        act(&mut trial, pick("works", true));
+        assert!(count(&trial) > Some(1));
+        act(&mut trial, Action::LeavePicked);
+        assert_eq!(count(&trial), None);
+        act(&mut trial, Action::PickBeside { forward: true });
+        assert_eq!(count(&trial), Some(2));
+        let session = "done".into();
+        act(&mut trial, Action::SelectSession { session });
+        assert_eq!(count(&trial), None);
+        act(&mut trial, pick("works", false));
+        let says = FromScreen::SidebarShown { is_shown: false };
+        trial.app.on(Event::Window { to: To::All, says }, trial.now);
+        assert_eq!(count(&trial), None, "the user does not see it any more");
+        assert_eq!(trial.app.sidebar.around().picks, Picks::Unavailable);
     }
 
     #[test]

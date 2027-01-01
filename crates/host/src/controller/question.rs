@@ -60,7 +60,7 @@ pub(super) enum About {
         session: String,
     },
     Snooze {
-        session: String,
+        sessions: Vec<String>,
     },
     Rename {
         session: String,
@@ -102,9 +102,9 @@ pub(super) enum About {
     CloseShell {
         shell: String,
     },
-    /// A session in whose shells programs run.
+    /// Programs run in the shells of some of them.
     Archive {
-        session: String,
+        sessions: Vec<String>,
     },
     DeleteBot {
         project: Option<String>,
@@ -279,15 +279,7 @@ impl State {
                 self.workspace.session(session)?;
                 Question::Files
             }
-            About::Snooze { session } => {
-                let suggested = Snooze::Tomorrow.until(now(), time_offset);
-                self.can_snooze(session).then(|| Question::Time {
-                    title: tr!("attention-choose-title"),
-                    button: tr!("attention-choose-button"),
-                    first: now() + attention::SOONEST,
-                    suggested,
-                })?
-            }
+            About::Snooze { sessions } => self.question_of_time(sessions)?,
             About::Rename { session } => {
                 let entry = self.workspace.session(session)?;
                 if !entry.can_be_renamed() || self.is_removing(session) {
@@ -363,8 +355,18 @@ impl State {
             }
             About::CloseRun { run } => self.question_of_run(run)?,
             About::CloseShell { shell } => self.question_of_shell(shell)?,
-            About::Archive { session } => self.question_of_archive(session)?,
+            About::Archive { sessions } => self.question_of_archive(sessions)?,
             About::DeleteBot { project, bot } => self.question_of_bot(project.as_deref(), bot)?,
+        })
+    }
+
+    fn question_of_time(&self, sessions: &[String]) -> Option<Question> {
+        let can = sessions.iter().any(|session| self.can_snooze(session));
+        can.then(|| Question::Time {
+            title: tr!("attention-choose-title"),
+            button: tr!("attention-choose-button"),
+            first: now() + attention::SOONEST,
+            suggested: Snooze::Tomorrow.until(now(), time_offset),
         })
     }
 
@@ -514,9 +516,9 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         }
         return;
     }
-    if let About::Archive { session } = &about {
+    if let About::Archive { sessions } = &about {
         if answer == Answer::Confirmed {
-            with(|state| state.archive_if_possible(at, session));
+            with(|state| state.archive_all(at, sessions));
         }
         return;
     }
@@ -575,8 +577,8 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
         (About::ForeignPull { session, pull, .. }, Answer::Confirmed) => {
             with(|state| state.begin_with_pull(&session, pull));
         }
-        (About::Snooze { session }, Answer::Time { seconds: until }) => {
-            with(|state| state.snooze(at, &session, until));
+        (About::Snooze { sessions }, Answer::Time { seconds: until }) => {
+            with(|state| state.snooze_all(at, &sessions, until));
         }
         (About::Rename { session }, Answer::Text { text: name }) => {
             // An automatic name that the user left as it was is not theirs.
