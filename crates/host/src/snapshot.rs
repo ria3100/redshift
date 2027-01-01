@@ -1389,6 +1389,10 @@ fn summary(tools: &[&Tool]) -> String {
     if counts.others > 0 {
         parts.push(tr!("chat-work-others", count = counts.others));
     }
+    if parts.is_empty() {
+        // Only edits that wait, were denied or failed.
+        return tr!("changes-none");
+    }
     parts.join(" · ")
 }
 
@@ -2097,6 +2101,21 @@ mod tests {
         ] {
             assert!(found.contains(&kind), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn edits_that_changed_nothing_are_summed_up_as_such() {
+        let edit = |id: &str, status| Tool {
+            id: id.into(),
+            kind: ToolKind::Edit,
+            name: "Edit".into(),
+            detail: id.into(),
+            status,
+        };
+        let waits = edit("a", ToolStatus::Running);
+        let (failed, done) = (edit("b", ToolStatus::Failed), edit("c", ToolStatus::Done));
+        assert_eq!(summary(&[&waits, &failed]), "No changes");
+        assert_eq!(summary(&[&waits, &failed, &done]), "1 file changed");
     }
 
     #[test]

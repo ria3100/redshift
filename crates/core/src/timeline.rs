@@ -723,7 +723,8 @@ pub fn errands(items: &[Item]) -> impl DoubleEndedIterator<Item = &Errand> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkCounts {
     pub commands: usize,
-    /// Different files, however often each was edited.
+    /// Different files, however often each was edited. An edit that waits, was denied or failed
+    /// changed none.
     pub files_changed: usize,
     pub files_read: usize,
     pub searches: usize,
@@ -732,10 +733,10 @@ pub struct WorkCounts {
 
 impl WorkCounts {
     pub fn of(tools: &[&Tool]) -> Self {
-        let files = |kind: ToolKind| {
+        let files = |counts: fn(&Tool) -> bool| {
             let mut files: Vec<&str> = tools
                 .iter()
-                .filter(|tool| tool.kind == kind)
+                .filter(|tool| counts(tool))
                 .map(|tool| tool.detail.as_str())
                 .collect();
             files.sort_unstable();
@@ -745,8 +746,10 @@ impl WorkCounts {
         let count = |kind: ToolKind| tools.iter().filter(|tool| tool.kind == kind).count();
         Self {
             commands: count(ToolKind::Command),
-            files_changed: files(ToolKind::Edit),
-            files_read: files(ToolKind::Read),
+            files_changed: files(|tool| {
+                tool.kind == ToolKind::Edit && tool.status == ToolStatus::Done
+            }),
+            files_read: files(|tool| tool.kind == ToolKind::Read),
             searches: count(ToolKind::Search),
             others: count(ToolKind::Other),
         }
@@ -1038,21 +1041,30 @@ mod tests {
 
     #[test]
     fn counts_files_once() {
-        let items = [
+        let mut timeline = Timeline::default();
+        for item in [
             tool("a", ToolKind::Edit, "x"),
             tool("b", ToolKind::Edit, "x"),
             tool("c", ToolKind::Command, "ls"),
             tool("d", ToolKind::Command, "ls"),
-        ];
-        let tools: Vec<&Tool> = items
-            .iter()
-            .filter_map(|item| match item {
+            tool("e", ToolKind::Edit, "y"),
+        ] {
+            timeline.push(item);
+        }
+        let counts = |timeline: &Timeline| {
+            let tools = timeline.items().iter().filter_map(|item| match item {
                 Item::Tool(tool) => Some(tool),
                 _ => None,
-            })
-            .collect();
-        let counts = WorkCounts::of(&tools);
-        assert_eq!((counts.commands, counts.files_changed), (2, 1));
+            });
+            let counts = WorkCounts::of(&tools.collect::<Vec<_>>());
+            (counts.commands, counts.files_changed)
+        };
+        assert_eq!(counts(&timeline), (2, 0), "nothing is done yet");
+        timeline.finish_tool("a", false);
+        timeline.finish_tool("b", false);
+        assert_eq!(counts(&timeline), (2, 1));
+        timeline.finish_tool("e", true);
+        assert_eq!(counts(&timeline), (2, 1), "denied or failed");
     }
 
     #[test]
