@@ -1784,6 +1784,9 @@ redshift_shape::contract! {
         Changed,
         /// It is not known whether GitHub did it.
         Unclear,
+        /// GitHub did it, and is asked what there is now.
+        Merged,
+        DraftEnded,
         NotMerged { trouble: GithubTrouble },
         StillDraft { trouble: GithubTrouble },
     }

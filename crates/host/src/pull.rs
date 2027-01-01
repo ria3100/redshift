@@ -967,11 +967,17 @@ impl Views {
         if let Some(view) = self.by_session.get_mut(session) {
             view.heard(pull, looked, now);
         }
-        let view = self.by_session.get(session);
-        let Some(content) = view.and_then(|view| view.content.as_deref()) else {
+        let Some(view) = self.by_session.get(session) else {
             return;
         };
-        let is_settled = |write: &mut Write| !write.is_busy() && write.is_settled(content);
+        let Some(content) = view.content.as_deref() else {
+            return;
+        };
+        let is_fresh = !view.is_old;
+        let is_settled = |write: &mut Write| {
+            let is_told = write.stage == Stage::Done && is_fresh;
+            !write.is_busy() && (is_told || write.is_settled(content))
+        };
         let settled = self.writes.get_mut(session).is_some_and(is_settled);
         if settled {
             self.writes.remove(session);

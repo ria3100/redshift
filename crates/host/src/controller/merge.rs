@@ -227,11 +227,11 @@ impl State {
                     .end_write(session, is_changed.then_some(Stage::Changed));
                 return self.pull_looked(session, pull, *looked);
             }
-            Ending::Done => None,
-            Ending::Failed(trouble) => Some(Stage::Failed(trouble)),
-            Ending::Unclear => Some(Stage::Unclear),
+            Ending::Done => Stage::Done,
+            Ending::Failed(trouble) => Stage::Failed(trouble),
+            Ending::Unclear => Stage::Unclear,
         };
-        self.deed_ended(session, stage);
+        self.deed_ended(session, Some(stage));
         self.read_publish(session);
     }
 
@@ -322,6 +322,14 @@ mod tests {
     use crate::pull::tests::{check, list, plain, with_checks};
 
     const AT: ScreenId = ScreenId::WINDOW;
+
+    /// GitHub was asked and did not answer.
+    fn unheard() -> Looked {
+        Looked {
+            result: Err(Trouble::NoAnswer("offline".to_owned())),
+            is_limited: false,
+        }
+    }
 
     struct App {
         state: State,
@@ -490,14 +498,41 @@ mod tests {
         app.state.merge_ended(AT, &deal, Ending::Done);
         assert!(!app.state.work().goes_on());
         let page = app.page();
-        assert_eq!((page.work, page.merging), (None, None));
+        assert_eq!((page.work, page.merging), (Some(PullWork::Merged), None));
         assert_eq!(page.standing, MergeStanding::Checking, "until GitHub tells");
+        let pull = app.pull();
+        app.state.pull_looked("a", &pull, unheard());
+        let page = app.page();
+        assert_eq!((page.work, page.merging), (Some(PullWork::Merged), None));
+        assert_eq!(page.standing, MergeStanding::Checking);
+        assert!(snapshot(&app.state).trouble.is_some());
         assert_eq!(app.refusal(MergeMethod::Squash), Some(Refusal::Busy));
         let mut merged = plain();
         merged["state"] = json!("MERGED");
-        let pull = app.pull();
         app.state.pull_looked("a", &pull, looked(&merged));
-        assert_eq!(app.page().standing, MergeStanding::Merged);
+        let page = app.page();
+        assert_eq!((page.standing, page.work), (MergeStanding::Merged, None));
+    }
+
+    #[test]
+    fn a_draft_that_was_ended_says_so_until_github_is_heard() {
+        let mut draft = plain();
+        draft["isDraft"] = json!(true);
+        let mut app = App::new(&draft);
+        let pull = app.pull();
+        assert!(app.page().can_end_draft);
+        assert!(
+            app.state
+                .begin_write("a", &pull, Deed::EndDraft, Stage::Writing)
+        );
+        app.state.write_ended("a", &pull, Ending::Done);
+        app.state.pull_looked("a", &pull, unheard());
+        let page = app.page();
+        assert_eq!(page.work, Some(PullWork::DraftEnded));
+        assert!(!page.can_end_draft && page.merging.is_none());
+        app.state.pull_looked("a", &pull, looked(&plain()));
+        let page = app.page();
+        assert!(page.work.is_none() && page.merging.is_some());
     }
 
     #[test]

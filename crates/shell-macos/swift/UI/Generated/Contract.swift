@@ -3805,6 +3805,8 @@ nonisolated public enum PullWork: Codable, Hashable, Sendable {
     case endingDraft
     case changed
     case unclear
+    case merged
+    case draftEnded
     case notMerged(trouble: GithubTrouble)
     case stillDraft(trouble: GithubTrouble)
 
@@ -3825,6 +3827,10 @@ nonisolated public enum PullWork: Codable, Hashable, Sendable {
             self = .changed
         case "unclear":
             self = .unclear
+        case "merged":
+            self = .merged
+        case "draftEnded":
+            self = .draftEnded
         case "notMerged":
             self = .notMerged(trouble: try container.decode(GithubTrouble.self, forKey: .trouble))
         case "stillDraft":
@@ -3847,6 +3853,10 @@ nonisolated public enum PullWork: Codable, Hashable, Sendable {
             try container.encode("changed", forKey: .type)
         case .unclear:
             try container.encode("unclear", forKey: .type)
+        case .merged:
+            try container.encode("merged", forKey: .type)
+        case .draftEnded:
+            try container.encode("draftEnded", forKey: .type)
         case let .notMerged(trouble):
             try container.encode("notMerged", forKey: .type)
             try container.encode(trouble, forKey: .trouble)

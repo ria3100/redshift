@@ -287,6 +287,8 @@ private struct PullPageView: View {
             Group {
                 if work.isBusy {
                     ProgressView().controlSize(.small)
+                } else if work.isDone {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(ColorRole.success)
                 } else {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ColorRole.warning)
                 }
@@ -544,9 +546,11 @@ extension PullWork {
     fileprivate var isBusy: Bool {
         switch self {
         case .looking, .merging, .endingDraft: true
-        case .changed, .unclear, .notMerged, .stillDraft: false
+        case .changed, .unclear, .merged, .draftEnded, .notMerged, .stillDraft: false
         }
     }
+
+    fileprivate var isDone: Bool { self == .merged || self == .draftEnded }
 
     fileprivate var title: String {
         switch self {
@@ -555,6 +559,8 @@ extension PullWork {
         case .endingDraft: L10n.pullWorkEndingDraft
         case .changed: L10n.pullWorkChanged
         case .unclear: L10n.pullWorkUnclear
+        case .merged: L10n.pullWorkMerged
+        case .draftEnded: L10n.pullWorkDraftEnded
         case .notMerged: L10n.pullNotMerged
         case .stillDraft: L10n.pullStillDraft
         }

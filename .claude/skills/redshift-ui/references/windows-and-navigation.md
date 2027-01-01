@@ -368,7 +368,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   repository allows, or the only one stands as text. The dialog comes every time: what is merged and how, then a line for each
   thing to know before. Return is Cancel. A draft has Mark as Ready instead, without a question; with a queue there is Merge
   in Browser. Under the buttons a line says what is being done, and then, with an orange triangle, if nothing was done or the
-  result is not known.
+  result is not known. If it was done, a green mark and "Merged" stand there until GitHub was read again, without the buttons.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.
 - While the agent works, a commit, a push with it and a pull request put what they ask into the queue, and are off while

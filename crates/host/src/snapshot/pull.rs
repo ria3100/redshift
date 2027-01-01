@@ -225,6 +225,8 @@ fn work(write: &Write) -> Option<PullWork> {
         (Stage::Writing, Deed::EndDraft) => PullWork::EndingDraft,
         (Stage::Changed, _) => PullWork::Changed,
         (Stage::Unclear, _) => PullWork::Unclear,
+        (Stage::Done, Deed::Merge) => PullWork::Merged,
+        (Stage::Done, Deed::EndDraft) => PullWork::DraftEnded,
         (Stage::Failed(trouble), Deed::Merge) => PullWork::NotMerged {
             trouble: trouble_item(trouble),
         },

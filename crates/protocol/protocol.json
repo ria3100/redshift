@@ -2169,8 +2169,10 @@
     "PullWork": {
       "oneOf": {
         "changed": {},
+        "draftEnded": {},
         "endingDraft": {},
         "looking": {},
+        "merged": {},
         "merging": {},
         "notMerged": {
           "trouble": "GithubTrouble"

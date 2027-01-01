@@ -33,6 +33,8 @@ pub(crate) enum Stage {
     Changed,
     /// GitHub may have done it or not.
     Unclear,
+    /// GitHub did it, and was not heard since.
+    Done,
     Failed(Trouble),
     /// Nothing was written.
     Refused(Obstacle),
