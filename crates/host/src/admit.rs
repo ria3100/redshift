@@ -106,6 +106,11 @@ impl Lock {
         }
     }
 
+    /// Lets another process have it before this one is gone, whoever has the file open too.
+    pub(crate) fn release(&self) -> Result<()> {
+        self.file.unlock()
+    }
+
     /// Replaces what the file says.
     pub(crate) fn write(&self, text: &[u8]) -> Result<()> {
         rewrite(&self.file, text)

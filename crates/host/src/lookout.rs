@@ -6,12 +6,44 @@
 //! that for as long as some other process takes to start, and who asks has more to do.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use redshift_os::group::{Member, Pack, Signal, tell};
 
 /// After this, what can be done without a look is done.
 const LATE: Duration = Duration::from_millis(500);
+
+/// When each look began that has not returned.
+static UNDERWAY: Underway = Underway(Mutex::new(Vec::new()));
+
+struct Underway(Mutex<Vec<Instant>>);
+
+impl Underway {
+    fn all(&self) -> MutexGuard<'_, Vec<Instant>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn make<T>(&self, look: impl FnOnce() -> T) -> T {
+        let began = Instant::now();
+        self.all().push(began);
+        let seen = look();
+        let mut all = self.all();
+        if let Some(at) = all.iter().position(|other| *other == began) {
+            all.swap_remove(at);
+        }
+        seen
+    }
+
+    fn hangs(&self) -> bool {
+        self.all().iter().any(|began| began.elapsed() >= LATE)
+    }
+}
+
+/// Whether macOS does not return from a look, also at what nobody waits for any more.
+pub(crate) fn hangs() -> bool {
+    UNDERWAY.hangs()
+}
 
 struct Order {
     /// For those that were seen, before the look.
@@ -67,10 +99,12 @@ impl<T: Send + 'static> Lookout<T> {
         crate::work::spawn(move || {
             let mut pack = Pack::of(leader);
             for order in todo {
-                for signal in order.tells {
-                    pack.tell_others(leader, signal);
-                }
-                let more = look(&mut pack, order.ends);
+                let more = UNDERWAY.make(|| {
+                    for signal in order.tells {
+                        pack.tell_others(leader, signal);
+                    }
+                    look(&mut pack, order.ends)
+                });
                 let members = pack.members.clone();
                 if tell.send(Found { members, more }).is_err() {
                     return;
@@ -188,6 +222,26 @@ pub(crate) mod tests {
         let child = lead_group(command.args(["-c", script])).spawn().unwrap();
         let pid = child.id().cast_signed();
         (child, pid)
+    }
+
+    #[test]
+    fn only_a_look_that_takes_long_hangs() {
+        let underway = Underway(Mutex::new(Vec::new()));
+        let gate = Gate::default();
+        gate.set(true);
+        std::thread::scope(|scope| {
+            let look = scope.spawn(|| underway.make(|| gate.pass()));
+            until("the look", || gate.count() == 1);
+            assert!(underway.make(|| underway.all().len() == 2));
+            assert_eq!(underway.all().len(), 1);
+            let began = underway.all()[0];
+            assert!(!underway.hangs() || began.elapsed() >= LATE);
+            until("it to be late", || underway.hangs());
+            assert!(began.elapsed() >= LATE);
+            gate.set(false);
+            look.join().unwrap();
+        });
+        assert!(!underway.hangs());
     }
 
     #[test]

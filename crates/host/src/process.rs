@@ -136,14 +136,14 @@ impl Endings {
     }
 
     /// Waits until all have ended, and kills those that have not within `limit`. As a signal may not
-    /// return either, that is waited for no longer than `last`.
-    fn settle(&self, limit: Duration, last: Duration) {
+    /// return either, that is waited for no longer than `last`. Returns whether all had ended.
+    fn settle(&self, limit: Duration, last: Duration) -> bool {
         let (all, waited) = self
             .fewer
             .wait_timeout_while(self.all(), limit, |all| !all.is_empty())
             .unwrap_or_else(PoisonError::into_inner);
         if !waited.timed_out() {
-            return;
+            return true;
         }
         let left = all.clone();
         drop(all);
@@ -169,10 +169,11 @@ impl Endings {
             let rest = last.saturating_sub(began.elapsed());
             if hears.recv_timeout(rest).is_err() {
                 log::could_not_for("kill agents", format_args!("{untold} are left"));
-                return;
+                break;
             }
             untold -= 1;
         }
+        false
     }
 }
 
@@ -189,9 +190,10 @@ impl Drop for Ending {
 }
 
 /// Waits for the processes that are being ended, but not for good: the system may keep who looks at
-/// one waiting. What cannot be killed either is on record for the next launch.
-pub(crate) fn settle() {
-    ENDINGS.settle(LONGEST_END.max(LONGEST_STOP) + SLACK, LAST_SIGNAL);
+/// one waiting. What cannot be killed either is on record for the next launch. Returns whether all
+/// had ended in time.
+pub(crate) fn settle() -> bool {
+    ENDINGS.settle(LONGEST_END.max(LONGEST_STOP) + SLACK, LAST_SIGNAL)
 }
 
 /// How a process is ended.
@@ -813,7 +815,7 @@ mod tests {
 
     /// Without killing those of other tests.
     fn all_settle() {
-        ENDINGS.settle(Duration::MAX, Duration::ZERO);
+        assert!(ENDINGS.settle(Duration::MAX, Duration::ZERO));
     }
 
     #[test]
@@ -830,7 +832,7 @@ mod tests {
             let signals = is_signal_late.then(|| lock(&process.shared));
             let last = if is_signal_late { SHORT } else { LONG };
             let began = Instant::now();
-            OWN.settle(SHORT, last);
+            assert!(!OWN.settle(SHORT, last), "it did not end in time");
             let took = began.elapsed();
             assert!(took >= SHORT && took < LONG, "{took:?}");
             assert!(!ending.as_ref().unwrap().is_finished());
@@ -841,7 +843,7 @@ mod tests {
             until_gone([agent; 2], "one whose end hangs");
             gate.set(false);
             ending.unwrap().join().unwrap();
-            assert!(OWN.all().is_empty());
+            assert!(OWN.settle(Duration::ZERO, Duration::ZERO));
             redshift_os::group::tell(child, Signal::Kill);
         }
     }

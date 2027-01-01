@@ -589,8 +589,11 @@ pub fn set_terminal_shown(at: ScreenId, shown: bool) {
     });
 }
 
-/// Ends the operations and the agents, and saves everything. Nothing happens after that.
-pub fn shut_down() {
+/// Ends the operations and the agents, and saves everything. Nothing happens after that. Returns
+/// whether all has ended: if not, a thread may be held up in the system, which the end of the process
+/// waits for.
+#[must_use]
+pub fn shut_down() -> bool {
     with(|state| state.screens.iter_mut().for_each(Screen::hold));
     let runs: Vec<Run> = with(|state| {
         let runs = state.operations.all().filter(|run| run.is_active());
@@ -600,11 +603,12 @@ pub fn shut_down() {
     runs.iter().for_each(Run::stop);
     let shells = with(|state| state.shells.close_all()).unwrap_or_default();
     // Those that do not end stay on record for the next launch.
+    let mut has_ended = true;
     for run in &runs {
-        run.wait();
+        has_ended &= run.wait();
     }
     for shell in &shells {
-        shell.wait();
+        has_ended &= shell.wait();
     }
     leftovers::close();
     crate::rewind::settle();
@@ -638,10 +642,11 @@ pub fn shut_down() {
     });
     // Dropped while it is not borrowed. That ends the agents.
     drop(STATE.take());
-    crate::process::settle();
+    has_ended &= crate::process::settle();
     // The data may go now, and the log with it.
     log::finish(log::Entry::Ended);
     redshift_protocol::place::discard_temporary();
+    has_ended && !crate::lookout::hangs()
 }
 
 /// Whether the host is to go on although no screen is there: an agent works, or a program runs in a

@@ -77,6 +77,8 @@ thread_local! {
     static GUESTS: RefCell<Vec<Guest>> = const { RefCell::new(Vec::new()) };
     static NEXT: Cell<u64> = const { Cell::new(0) };
     static DOOR: RefCell<Option<Door>> = const { RefCell::new(None) };
+    /// The system lets go of it when the process is gone.
+    static LOCK: RefCell<Option<Lock>> = const { RefCell::new(None) };
     /// How often the host began to wait for a screen.
     static WAITS: Cell<u64> = const { Cell::new(0) };
     /// The user stopped the host, and it ends once the screens are gone.
@@ -99,6 +101,7 @@ pub fn run() -> Result<()> {
     };
     // For `scripts/update.sh`, which asks only this process to end.
     lock.write(format!("{}\n", std::process::id()).as_bytes())?;
+    LOCK.set(Some(lock));
     let (mark, value) = reach::mark(&data);
     // SAFETY: No other thread runs yet.
     unsafe { std::env::set_var(mark, value) };
@@ -232,7 +235,7 @@ fn make_way() {
 /// Ends the work, saves everything, and ends this process.
 fn end() {
     update::end_wait(&place::data());
-    controller::shut_down();
+    let has_ended = controller::shut_down();
     drop(DOOR.take());
     for guest in GUESTS.take() {
         if guest.screen.is_some() {
@@ -240,7 +243,25 @@ fn end() {
         }
         guest.link.finish(PARTING);
     }
+    leave_lock(has_ended);
     std::process::exit(0);
+}
+
+/// The lock goes with the process, unless something did not end: then a thread that is held up in the
+/// system may keep both. What others write into the data until the process exits is the price of
+/// letting go of it before, so that is not for every end.
+fn leave_lock(has_ended: bool) {
+    if has_ended {
+        return;
+    }
+    LOCK.with_borrow(|lock| {
+        if let Some(lock) = lock {
+            match lock.release() {
+                Ok(()) => eprintln!("redshift: something did not end, so the lock is let go of"),
+                Err(error) => eprintln!("redshift: could not let go of the lock: {error}"),
+            }
+        }
+    });
 }
 
 fn let_in(stream: &UnixStream, token: Token, role: Role) {
@@ -638,4 +659,22 @@ fn carry_out(at: ScreenId, what: ToScreen) {
             guest.link.send(what);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_is_let_go_of_only_if_something_did_not_end() {
+        let data = std::env::temp_dir().join(format!("redshift-lock-{}", new_id()));
+        LOCK.set(Lock::take(&data).unwrap());
+        let is_free = || Lock::try_take(&data).unwrap().is_some();
+        leave_lock(true);
+        assert!(!is_free(), "the process has it until it is gone");
+        leave_lock(false);
+        assert!(is_free());
+        assert!(LOCK.with_borrow(Option::is_some), "it is still open here");
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }

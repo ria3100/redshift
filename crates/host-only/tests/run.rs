@@ -267,6 +267,8 @@ fn it_runs_as_a_host_that_only_this_program_can_talk_to() {
     let stopped = place.output(&["host", "stop"]);
     assert_eq!(stopped.status.code(), Some(DONE), "{stopped:?}");
     assert_eq!(place.end_of_host().code(), Some(DONE));
+    // All had ended, so the system does that.
+    assert!(!place.log().contains("the lock"), "{}", place.log());
     assert_eq!(
         place.output(&["host", "status"]).status.code(),
         Some(NOT_RUNNING)
