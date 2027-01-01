@@ -200,7 +200,7 @@ fn tell(event: leaving::Event) {
 /// What an update would cut off now.
 fn work() -> Work {
     let own = run::own_host();
-    run::with(|app| leaving::cut_off(own, &app.menus().work))
+    run::with(|app| leaving::cut_off(own, app.work()))
 }
 
 /// What Sparkle hears at once, if anything.

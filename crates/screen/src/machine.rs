@@ -16,7 +16,7 @@ use redshift_protocol::message::{FromScreen, Shown, ToScreen};
 use redshift_protocol::opening::Standing;
 
 use crate::alarms::{self, Alarms};
-use crate::connection::{Said, ends_silence, introduction};
+use crate::connection::{Said, Silence, State, ends_silence, introduction};
 
 /// After a connection that had lasted.
 const FIRST_PAUSE: Duration = Duration::from_millis(250);
@@ -286,6 +286,8 @@ pub(crate) enum Says {
     Message(Box<ToScreen<Shown>>),
     /// Something of it could not be read.
     Unreadable,
+    /// It was not sent something, as that was too large.
+    Unsent,
 }
 
 #[derive(Debug)]
@@ -503,15 +505,23 @@ impl Machines {
         matches!(&line.phase, Phase::Open(open) if open.is_welcome).then_some(line)
     }
 
-    /// Whether the host of that machine takes what it is sent.
-    pub(crate) fn is_welcome(&self, id: &str) -> bool {
-        self.line_of(id).is_some()
+    /// The number of the connection on which the host of that machine takes what it is sent.
+    pub(crate) fn connection(&self, id: &str) -> Option<u64> {
+        Some(self.line_of(id)?.number)
     }
 
-    /// `None` if there is no connection for it.
-    pub(crate) fn send(&self, id: &str, message: FromScreen) -> Option<Order> {
-        let number = self.line_of(id)?.number;
-        Some(Order::Send { number, message })
+    /// What the window shows of the connection.
+    pub(crate) fn state(&self, id: &str) -> State {
+        let line = self.position(id).map(|at| &self.listed[at].line);
+        let is_open = self.line_of(id).is_some();
+        // The first attempt after a connection broke off follows at once.
+        let may_come =
+            line.is_some_and(|line| line.failures <= 1 && !matches!(line.phase, Phase::Stopped));
+        State {
+            is_open,
+            is_missing: !is_open && !may_come,
+            silence: Silence::None,
+        }
     }
 
     pub fn adding(&self) -> Option<(&Machine, &Step)> {
@@ -1127,6 +1137,9 @@ impl Machines {
                 Said::Rest(message) => {
                     if matches!(*message, ToScreen::Stopped) {
                         self.refused(at, Why::Told(Standing::Stopped), does);
+                    } else if matches!(*message, ToScreen::Taken { .. }) {
+                        // Only the app on its own Mac is ever told that.
+                        self.refused(at, Why::NoLine, does);
                     } else {
                         self.tells(number, clock, Says::Message(message));
                     }
@@ -1135,7 +1148,8 @@ impl Machines {
             // Any version can read what comes before that.
             Heard::Unreadable if !open.is_welcome => self.refused(at, Why::OtherVersion, does),
             Heard::Unreadable => self.tells(number, clock, Says::Unreadable),
-            Heard::Unsent | Heard::Part => {}
+            Heard::Unsent => self.tells(number, clock, Says::Unsent),
+            Heard::Part => {}
             Heard::Closed => self.lost(at, now, does),
         }
     }
@@ -1145,7 +1159,7 @@ impl Machines {
         let Some(entry) = self.find(number).map(|at| &self.listed[at]) else {
             return;
         };
-        if entry.joins.is_none() && self.is_welcome(&entry.machine.id) {
+        if entry.joins.is_none() && self.line_of(&entry.machine.id).is_some() {
             let machine = entry.machine.id.clone();
             self.news.push(News { machine, at, says });
         }

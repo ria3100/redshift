@@ -216,7 +216,7 @@ private struct SidebarList: View {
             fold(L10n.sidebarArchived, L10n.attentionArchived, project.archived, project.main.machine) { .setArchiveExpanded(project: project.main.id, on: $0) }
         case let .session(session, project, isMarked):
             let (item, rust) = (session.item, rust.on(session.machine))
-            let isSelected = session.machine == nil && item.id == snapshot.selected
+            let isSelected = session.machine == snapshot.selectedMachine && item.id == snapshot.selected
             SessionRow(session: item, project: project, machine: isMarked ? machine(session.machine) : nil, isSelected: isSelected) {
                 rust.send(.selectSession(session: item.id))
             }

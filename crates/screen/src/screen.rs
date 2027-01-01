@@ -13,11 +13,11 @@ use redshift_protocol::message::{Answer, FromScreen, Menus, Revision, Shown, ToS
 
 use crate::app::{Effect, Event, Look};
 use crate::asking::Asking;
-use crate::connection::Quits;
 use crate::drafts::{Came, Drafts, Key, PAUSE};
 use crate::guard::{self, Guard};
 use crate::hosts::HostId;
 use crate::leaving;
+use crate::machine;
 use crate::not_done::NotDone;
 use crate::pictures::{self, Pictures};
 use crate::put_away::{self, Pressed, PutAway};
@@ -27,9 +27,20 @@ use crate::wire::Order;
 /// Bytes of an action besides an image.
 const ACTION_ROOM: usize = 4096;
 
+/// How a host is sent something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// That of this Mac. Without a connection it is dropped.
+    Own,
+    /// On this connection with another machine.
+    Machine(u64),
+}
+
 #[expect(clippy::struct_excessive_bools, reason = "each is another fact")]
 pub(crate) struct Screen {
     host: HostId,
+    /// `None` while there is no connection with the other machine.
+    way: Option<Way>,
     /// Files of the host are not files here.
     is_far: bool,
     is_welcome: bool,
@@ -53,15 +64,6 @@ pub(crate) struct Screen {
     awaits_guard: bool,
 }
 
-impl From<pictures::Does> for Effect {
-    fn from(does: pictures::Does) -> Self {
-        match does {
-            pictures::Does::Ask(message) => Order::Send(message).into(),
-            pictures::Does::Show { path, data } => Self::ShowPicture { path, data },
-        }
-    }
-}
-
 /// Whether the connection would not take it.
 fn is_too_large(action: &Action) -> bool {
     serde_json::to_vec(action).is_ok_and(|bytes| bytes.len() > FROM_SCREEN - ACTION_ROOM)
@@ -78,6 +80,7 @@ fn changes_text(action: &Action) -> bool {
 impl Screen {
     pub(crate) fn new(host: HostId, is_far: bool) -> Self {
         Self {
+            way: (host == HostId::Own).then_some(Way::Own),
             host,
             is_far,
             is_welcome: false,
@@ -154,9 +157,75 @@ impl Screen {
         self.acted
     }
 
+    /// The session that the chat of the host shows.
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.guard.session()
+    }
+
+    /// Of the last thing that the user did.
+    pub(crate) fn last_action(&self) -> u32 {
+        self.acted
+    }
+
     /// Whether the host takes what the user does.
+    pub(crate) fn is_welcome(&self) -> bool {
+        self.is_welcome
+    }
+
     pub(crate) fn set_welcome(&mut self, is_welcome: bool) {
         self.is_welcome = is_welcome;
+    }
+
+    /// The connection on which the host of the other machine takes what the user does.
+    pub(crate) fn set_connection(&mut self, number: Option<u64>) {
+        self.way = number.map(Way::Machine);
+        self.is_welcome = number.is_some();
+    }
+
+    /// Has the host hear this. Nothing goes to another host, nor on a later connection.
+    pub(crate) fn say(&self, message: FromScreen, does: &mut Vec<Effect>) {
+        let order = match self.way {
+            Some(Way::Own) => Order::Send(message),
+            Some(Way::Machine(number)) => Order::Machine(machine::Order::Send { number, message }),
+            None => return,
+        };
+        does.push(order.into());
+    }
+
+    fn do_pictures(&self, all: impl IntoIterator<Item = pictures::Does>, does: &mut Vec<Effect>) {
+        for one in all {
+            match one {
+                pictures::Does::Ask(message) => self.say(message, does),
+                pictures::Does::Show { path, data } => {
+                    does.push(Effect::ShowPicture { path, data });
+                }
+            }
+        }
+    }
+
+    /// Has the host select the session that it may not have any more. Returns the number of that.
+    pub(crate) fn select_again(&mut self, session: &str, does: &mut Vec<Effect>) -> u32 {
+        let number = self.next_action();
+        let session = session.to_owned();
+        let select = FromScreen::Act {
+            number,
+            action: Box::new(Action::SelectSession { session }),
+            sent: None,
+        };
+        self.say(select, does);
+        number
+    }
+
+    /// The chat comes back into the window. What is in view was not for a while.
+    pub(crate) fn comes_back(&mut self, now: Instant, does: &mut Vec<Effect>) {
+        self.guard.comes_back(now);
+        does.push(Effect::ShowDrafts(self.host.clone()));
+        self.look_at_guard(now, does);
+    }
+
+    /// The user reads in the chat of this host that something was not done.
+    pub(crate) fn tells_not_done(&mut self) {
+        self.shows_not_done = true;
     }
 
     /// The host let the app in, and hears again what it did not say to have.
@@ -166,9 +235,12 @@ impl Screen {
             *acted = acted.wrapping_add(1);
             *acted
         });
-        does.extend(again.into_iter().map(|message| Order::Send(message).into()));
+        for message in again {
+            self.say(message, does);
+        }
         self.look_at_drafts_soon(does);
-        does.extend(self.pictures.again().map(Effect::from));
+        let again = self.pictures.again();
+        self.do_pictures(again, does);
     }
 
     /// Returns what that is for the app as a whole.
@@ -206,7 +278,9 @@ impl Screen {
                 }
             }
             ToScreen::Menus { menus } => {
-                does.push(Effect::ShowShared(menus.is_shared));
+                if self.host == HostId::Own {
+                    does.push(Effect::ShowShared(menus.is_shared));
+                }
                 self.put_away.came(menus.put_away.as_ref());
                 self.menus = *menus;
                 self.has_window = true;
@@ -214,8 +288,11 @@ impl Screen {
             ToScreen::Refused { number, why } => {
                 let (what, reason) = ("an action by the host", Some(why.word()));
                 does.push(Order::Note(Entry::Refused { what, why: reason }).into());
-                self.show_not_done(NotDone::Refused(why), does);
-                self.put_back(number, does);
+                // The user did not do what has no number.
+                if number != 0 {
+                    self.show_not_done(NotDone::Refused(why), does);
+                    self.put_back(number, does);
+                }
             }
             ToScreen::ShowFile { .. } if self.is_far => {
                 let (what, why) = ("a file of another machine", None);
@@ -223,7 +300,8 @@ impl Screen {
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Picture { path, data } => {
-                does.extend(self.pictures.came(path, data).into_iter().map(Effect::from));
+                let came = self.pictures.came(path, data);
+                self.do_pictures(came, does);
             }
             ToScreen::Taken { app } => return Some(leaving::Event::Taken { app }),
             ToScreen::Stopped => return Some(leaving::Event::Stopped),
@@ -241,7 +319,8 @@ impl Screen {
 
     pub(crate) fn sees_image(&mut self, session: String, path: String, does: &mut Vec<Effect>) {
         let can_ask = self.is_welcome;
-        does.extend(self.pictures.want(session, path, can_ask).map(Effect::from));
+        let wants = self.pictures.want(session, path, can_ask);
+        self.do_pictures(wants, does);
     }
 
     pub(crate) fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {
@@ -256,18 +335,15 @@ impl Screen {
         if matches!(message, FromScreen::Leave | FromScreen::Bye) {
             self.tell(true, now, does);
         }
-        does.push(Order::Send(message).into());
+        self.say(message, does);
     }
 
     /// Tells the host what the user wrote by now, or `all` of it.
-    fn tell(&mut self, all: bool, now: Instant, does: &mut Vec<Effect>) {
+    pub(crate) fn tell(&mut self, all: bool, now: Instant, does: &mut Vec<Effect>) {
         if self.is_welcome {
-            does.extend(
-                self.drafts
-                    .news(now, all)
-                    .into_iter()
-                    .map(|message| Order::Send(message).into()),
-            );
+            for message in self.drafts.news(now, all) {
+                self.say(message, does);
+            }
         }
     }
 
@@ -309,7 +385,9 @@ impl Screen {
             }
         }
         match action {
-            Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
+            Action::AttachImage { session, data }
+                if self.way == Some(Way::Own) && data.len() > FROM_SCREEN - ACTION_ROOM =>
+            {
                 let number = self.next_action();
                 does.push(
                     Order::SendPicture {
@@ -323,8 +401,18 @@ impl Screen {
             action => {
                 let number = self.next_action();
                 let sent = self.send_writing(number, &action, now, does);
-                if sent.is_some() && is_too_large(&action) {
-                    self.show_not_done(NotDone::TooLarge, does);
+                let is_large = || sent.is_some() || self.way != Some(Way::Own);
+                let obstacle = if self.way.is_none() {
+                    Some(NotDone::NotConnected)
+                } else if is_large() && is_too_large(&action) {
+                    Some(NotDone::TooLarge)
+                } else {
+                    None
+                };
+                if let Some(obstacle) = obstacle {
+                    if !matches!(action, Action::Complete { .. }) {
+                        self.show_not_done(obstacle, does);
+                    }
                     self.put_back(number, does);
                     return;
                 }
@@ -335,7 +423,7 @@ impl Screen {
                         action: Box::new(action),
                         sent,
                     };
-                    does.push(Order::Send(act).into());
+                    self.say(act, does);
                 }
             }
         }
@@ -482,6 +570,7 @@ impl Screen {
                 self.awaits_guard = false;
                 self.look_at_guard(now, does);
             }
+            Look::Switch(_) => {}
         }
     }
 
@@ -528,19 +617,17 @@ impl Screen {
             }
             self.look_at_guard(now, does);
         }
-        does.push(
-            Order::Send(if is_read {
-                FromScreen::Ack { number }
-            } else {
-                FromScreen::Lost
-            })
-            .into(),
-        );
+        let answer = if is_read {
+            FromScreen::Ack { number }
+        } else {
+            FromScreen::Lost
+        };
+        self.say(answer, does);
     }
 
     /// Returns what the host hears if its question may not open.
-    pub(crate) fn refuse_question(&mut self, id: &str, quits: Quits) -> Option<FromScreen> {
-        self.asking.refuse(id, quits)
+    pub(crate) fn refuse_question(&mut self, id: &str, may_open: bool) -> Option<FromScreen> {
+        self.asking.refuse(id, may_open)
     }
 
     pub(crate) fn answer_question(&mut self, id: String, answer: Answer) -> FromScreen {

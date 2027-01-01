@@ -274,7 +274,8 @@ redshift_shape::contract! {
         schedule_history: Option<ScheduleHistory>,
         /// The one where the user said something last comes first.
         projects: Vec<ProjectItem>,
-        /// One of this Mac.
+        /// The machine that `selected` is on, if it is not this one.
+        selected_machine: Option<String>,
         selected: Option<String>,
     }
 

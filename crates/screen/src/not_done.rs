@@ -12,6 +12,10 @@ pub enum NotDone {
     Refused(Refusal),
     /// It could not be sent.
     TooLarge,
+    /// There is no connection with the other machine.
+    NotConnected,
+    /// The shells of another machine cannot be used here.
+    NoShells,
 }
 
 impl NotDone {
@@ -26,6 +30,8 @@ impl NotDone {
             Self::Refused(Refusal::NoFile) => tr!("host-refused-no-file"),
             Self::Refused(Refusal::Outside) => tr!("host-refused-outside"),
             Self::TooLarge => tr!("host-refused-too-large"),
+            Self::NotConnected => tr!("host-refused-not-connected"),
+            Self::NoShells => tr!("terminal-not-far"),
         })
     }
 }
@@ -47,6 +53,8 @@ mod tests {
             NotDone::Refused(Refusal::NoFile),
             NotDone::Refused(Refusal::Outside),
             NotDone::TooLarge,
+            NotDone::NotConnected,
+            NotDone::NoShells,
         ];
         let words: HashSet<_> = all.into_iter().filter_map(NotDone::words).collect();
         assert_eq!(words.len(), all.len());

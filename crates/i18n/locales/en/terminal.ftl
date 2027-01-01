@@ -8,6 +8,7 @@ terminal-hide = Hide Terminal
 terminal-tabs-help = Left and Right choose a tab, Delete closes it.
 terminal-tabs-all = All Tabs
 terminal-new = New Terminal
+terminal-not-far = Terminals of another machine cannot be used yet
 terminal-not-started = The terminal could not be started: { $reason }
 terminal-ended = Ended with exit code { $code }
 terminal-ended-by-signal = Ended by signal { $signal }

@@ -83,7 +83,7 @@ pub(crate) fn start() {
                     on_main(|| {
                         let wish = Wish {
                             purpose: Departure::Quit,
-                            agreed: run::with(|app| app.menus().work.programs()),
+                            agreed: run::with(|app| app.work().programs()),
                         };
                         run::tell(Event::Leaving(leaving::Event::Departs(wish)));
                     });
@@ -94,7 +94,7 @@ pub(crate) fn start() {
                     continue;
                 }
                 "show-waiting" => {
-                    on_main(|| crate::views::show_waiting(&HostId::Own));
+                    on_main(|| crate::views::show_waiting(&run::with(App::front)));
                     continue;
                 }
                 "message" => {
@@ -115,7 +115,7 @@ pub(crate) fn start() {
                         "find next" => Finding::Next,
                         _ => Finding::Previous,
                     };
-                    on_main(move || crate::views::find(&HostId::Own, step));
+                    on_main(move || crate::views::find(&run::with(App::front), step));
                     continue;
                 }
                 "report" => {
@@ -158,13 +158,31 @@ pub(crate) fn start() {
                 on_main(move || defer_to_swift(move || use_fields(&line)));
                 continue;
             }
-            match serde_json::from_str::<Action>(&line) {
-                Ok(Action::Write { session, writing }) => on_main(move || write(session, writing)),
-                Ok(action) => on_main(move || crate::app::perform(&HostId::Own, action)),
-                Err(error) => eprintln!("redshift: unreadable action: {error}"),
-            }
+            act(&line);
         }
     });
+}
+
+/// Does `on <ID of a machine, or own> <action>`, or an action at the host in front.
+fn act(line: &str) {
+    let on = line
+        .strip_prefix("on ")
+        .and_then(|rest| rest.split_once(' '));
+    let (on, line) = on.map_or((None, line), |(id, action)| {
+        let on = match id {
+            "own" => HostId::Own,
+            id => HostId::Machine(id.to_owned()),
+        };
+        (Some(on), action)
+    });
+    match serde_json::from_str::<Action>(line) {
+        Ok(Action::Write { session, writing }) => on_main(move || write(session, writing)),
+        Ok(action) => on_main(move || {
+            let on = on.clone().unwrap_or_else(|| run::with(App::front));
+            crate::app::perform(&on, action);
+        }),
+        Err(error) => eprintln!("redshift: unreadable action: {error}"),
+    }
 }
 
 fn about_machines(line: &str) -> Option<machine::Event> {
@@ -231,10 +249,11 @@ fn find_scrolled(view: &NSView, areas: &mut Vec<serde_json::Value>) {
 
 fn write(session: String, writing: Writing) {
     defer_to_swift(move || {
-        if !crate::views::show_draft(&HostId::Own, &session, writing.clone(), false) {
+        let front = run::with(App::front);
+        if !crate::views::show_draft(&front, &session, writing.clone(), false) {
             eprintln!("redshift: the screen could not show that");
         }
-        crate::app::perform(&HostId::Own, Action::Write { session, writing });
+        crate::app::perform(&front, Action::Write { session, writing });
     });
 }
 

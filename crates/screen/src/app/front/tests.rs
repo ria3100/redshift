@@ -1,0 +1,816 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use redshift_protocol::contract::{
+    ApprovalKey, Decision, IconsSnapshot, ShellItem, ShellStage, SidebarSnapshot, StateMeaning,
+    Writing,
+};
+use redshift_protocol::link::Heard;
+use redshift_protocol::machines::Machine;
+use redshift_protocol::message::{Answer, Menus, Refusal, Selected, Sight, Speaks};
+
+use super::*;
+use crate::app::Event;
+use crate::connection;
+use crate::machine;
+use crate::menus::Command;
+use crate::sidebar::tests::entries;
+
+const OWN: &str = "";
+
+/// The app, its window, and hosts that all call what they have the same.
+struct Trial {
+    app: App,
+    now: Instant,
+    /// What hosts were sent, each with the machine.
+    sent: Vec<(String, FromScreen)>,
+    /// What is in the window.
+    window: String,
+    lists: Option<SidebarSnapshot>,
+    /// Those that the views of a host show.
+    drafts: Vec<(HostId, String)>,
+    not_done: Vec<(HostId, String)>,
+    asked: Vec<(HostId, String)>,
+    waits: Vec<(HostId, Look)>,
+    own_number: u64,
+    numbers: Vec<(String, u64)>,
+}
+
+fn host(name: &str) -> HostId {
+    if name == OWN {
+        HostId::Own
+    } else {
+        HostId::Machine(name.into())
+    }
+}
+
+fn name(host: &HostId) -> String {
+    match host {
+        HostId::Own => OWN.into(),
+        HostId::Machine(id) => id.clone(),
+    }
+}
+
+fn shown(part: Part, json: &str) -> Shown {
+    let body = serde_json::value::RawValue::from_string(json.into()).unwrap();
+    Shown { part, body }
+}
+
+fn chat(session: &str, approvals: &[&str]) -> Shown {
+    let approvals = approvals
+        .iter()
+        .map(|id| serde_json::json!({"id": id, "asker": null}));
+    let chat = serde_json::json!({
+        "session": {"id": session}, "approvals": approvals.collect::<Vec<_>>(), "inquiries": [],
+        "comments": 0, "quotes": [], "attachments": [], "redo": null,
+    });
+    shown(Part::Chat, &chat.to_string())
+}
+
+fn lists(selected: Option<&str>) -> Shown {
+    let mut entries = entries();
+    entries.selected = selected.map(str::to_owned);
+    shown(Part::Sidebar, &serde_json::to_string(&entries).unwrap())
+}
+
+fn show(snapshots: Vec<Shown>) -> ToScreen<Shown> {
+    let number = 7;
+    ToScreen::Show { number, snapshots }
+}
+
+fn selects(session: &str) -> Action {
+    let session = session.into();
+    Action::SelectSession { session }
+}
+
+fn says(text: &str) -> Action {
+    Action::Send {
+        session: "late".into(),
+        text: text.into(),
+        mentions: Vec::new(),
+        denies: Vec::new(),
+    }
+}
+
+fn written(text: &str) -> Writing {
+    Writing::Message {
+        text: text.into(),
+        mentions: Vec::new(),
+    }
+}
+
+fn writes(text: &str) -> Action {
+    Action::Write {
+        session: "late".into(),
+        writing: written(text),
+    }
+}
+
+impl Trial {
+    /// With the host of this Mac and those of `m` and `n`. All have `late` selected, which shows here.
+    fn new() -> Self {
+        let mut trial = Self {
+            app: App::new("en", false),
+            now: Instant::now(),
+            sent: Vec::new(),
+            window: "own".into(),
+            lists: None,
+            drafts: Vec::new(),
+            not_done: Vec::new(),
+            asked: Vec::new(),
+            waits: Vec::new(),
+            own_number: 0,
+            numbers: Vec::new(),
+        };
+        trial.connect_own();
+        trial.hear(OWN, show(vec![lists(Some("late")), chat("late", &[])]));
+        let mac = |id: &str| Machine {
+            id: id.into(),
+            ..Machine::new(id)
+        };
+        let loaded = machine::Event::Loaded(vec![mac("m"), mac("n")]);
+        trial.on(Event::Machine(loaded));
+        for machine in ["m", "n"] {
+            trial.let_in(machine);
+            trial.hear(machine, show(vec![lists(Some("late"))]));
+        }
+        trial.sent.clear();
+        trial
+    }
+
+    fn connect_own(&mut self) {
+        self.on(Event::Connection(connection::Event::Connects));
+        let (number, program) = (self.own_number, "/A.app/Contents/MacOS/redshift".into());
+        self.on(Event::Connection(connection::Event::Opened {
+            number,
+            program,
+        }));
+        self.greet(OWN);
+    }
+
+    fn greet(&mut self, machine: &str) {
+        self.hear(machine, ToScreen::Greet { key: "k".into() });
+        let welcome = ToScreen::Welcome {
+            speaks: Speaks::own(),
+            version: "1".into(),
+            working: 0,
+            machine: None,
+            host: None,
+            now: None,
+        };
+        self.hear(machine, welcome);
+    }
+
+    fn let_in(&mut self, machine: &str) {
+        let (number, key_name, result) = (self.number(machine), None, Ok(()));
+        self.on(Event::Machine(machine::Event::Tried {
+            number,
+            key_name,
+            result,
+        }));
+        self.greet(machine);
+    }
+
+    fn number(&self, machine: &str) -> u64 {
+        let mut numbers = self.numbers.iter().rev();
+        numbers.find(|(id, _)| id == machine).unwrap().1
+    }
+
+    fn heard(&mut self, machine: &str, what: Heard<ToScreen<Shown>>) {
+        if machine == OWN {
+            let number = self.own_number;
+            return self.on(Event::Connection(connection::Event::Heard { number, what }));
+        }
+        let (number, at) = (self.number(machine), 0);
+        self.on(Event::Machine(machine::Event::Heard { number, what, at }));
+    }
+
+    fn hear(&mut self, machine: &str, message: ToScreen<Shown>) {
+        self.heard(machine, Heard::Message(message));
+    }
+
+    fn lose(&mut self, machine: &str) {
+        self.heard(machine, Heard::Closed);
+    }
+
+    /// The next connection after one that was lost.
+    fn connect_again(&mut self, machine: &str) {
+        let id = machine.into();
+        self.on(Event::Machine(machine::Event::Connects { id }));
+        self.let_in(machine);
+    }
+
+    fn act(&mut self, machine: &str, action: Action) {
+        let on = host(machine);
+        self.on(Event::Did { on, action });
+    }
+
+    /// What the window did not do in time.
+    fn wait(&mut self) {
+        self.now += PATIENCE;
+        for (at, look) in std::mem::take(&mut self.waits) {
+            self.on(Event::Looks { at, look });
+        }
+    }
+
+    /// Goes to the session of a machine, whose chat comes.
+    fn visit(&mut self, machine: &str, session: &str) {
+        self.act(machine, selects(session));
+        self.hear(machine, whole(session, &[]));
+    }
+
+    fn on(&mut self, event: Event) {
+        let effects = self.app.on(event, self.now);
+        for effect in effects {
+            self.carry_out(effect);
+        }
+    }
+
+    fn carry_out(&mut self, effect: Effect) {
+        match effect {
+            Effect::Wire(Order::Open { number }) => self.own_number = number,
+            Effect::Wire(Order::Send(message)) => self.sent.push((OWN.into(), message)),
+            Effect::Wire(Order::Machine(machine::Order::Connect {
+                number,
+                destination,
+                ..
+            })) => self.numbers.push((destination, number)),
+            Effect::Wire(Order::Machine(machine::Order::Send { number, message })) => {
+                let mut numbers = self.numbers.iter();
+                let (id, _) = numbers.find(|(_, it)| *it == number).unwrap();
+                assert_eq!(number, self.number(id), "on a connection that is gone");
+                self.sent.push((id.clone(), message));
+            }
+            Effect::Wire(Order::LookSoon { at, look, .. }) => self.waits.push((at, look)),
+            Effect::Pass { from, message } => {
+                if let ToScreen::Show { number, snapshots } = *message {
+                    self.take_in(from, number, snapshots);
+                }
+            }
+            Effect::ShowPart(HostId::Own, shown) if shown.part == Part::Sidebar => {
+                self.lists = serde_json::from_str(shown.body.get()).ok();
+            }
+            Effect::ShowFront(host) => self.window = of_window(&host),
+            Effect::ShowBlank { title } => self.window = format!("only {title:?}"),
+            Effect::ShowDrafts(host) => self.show_drafts(host),
+            Effect::ShowGuard(on) => {
+                if let Some(state) = self.app.guard_to_show(&on, self.now) {
+                    self.on(Event::GuardShown { on, state });
+                }
+            }
+            Effect::ShowNotDone(host, Some(words)) => self.not_done.push((host, words)),
+            Effect::Later(event) => self.on(*event),
+            Effect::AskForHost { on, id, .. } => self.asked.push((on, id)),
+            _ => {}
+        }
+    }
+
+    fn take_in(&mut self, on: HostId, number: u64, snapshots: Vec<Shown>) {
+        let mut chat = None;
+        for shown in snapshots {
+            match shown.part {
+                Part::Chat => chat = Some(shown.body.get().to_owned()),
+                Part::Sidebar => self.lists = serde_json::from_str(shown.body.get()).ok(),
+                _ => {}
+            }
+        }
+        let is_read = true;
+        self.on(Event::Showed {
+            on,
+            number,
+            is_read,
+            chat,
+        });
+    }
+
+    fn show_drafts(&mut self, on: HostId) {
+        let waiting = self.app.waiting_drafts(&on);
+        let shown: Vec<_> = waiting
+            .into_iter()
+            .map(|(key, writing, _)| (key, writing))
+            .collect();
+        for (_, writing) in &shown {
+            if let Writing::Message { text, .. } = writing {
+                self.drafts.push((on.clone(), text.clone()));
+            }
+        }
+        self.on(Event::DraftsShown { on, shown });
+    }
+
+    /// What was sent since this was asked last, without what says that something was shown.
+    fn told(&mut self) -> Vec<String> {
+        let sent = std::mem::take(&mut self.sent).into_iter();
+        let brief = |(id, message): (String, FromScreen)| {
+            let said = match message {
+                FromScreen::Ack { .. } | FromScreen::Opened { .. } => return None,
+                FromScreen::Front { is_front: true } => "front".into(),
+                FromScreen::Front { is_front: false } => "not front".into(),
+                FromScreen::Act { action, .. } => match *action {
+                    Action::SelectSession { session } => format!("select {session}"),
+                    Action::Send { text, .. } => format!("say {text}"),
+                    Action::Decide { approval, .. } => format!("decide {approval}"),
+                    action => format!("{action:?}"),
+                },
+                FromScreen::Write {
+                    writing: Writing::Message { text, .. },
+                    ..
+                } => format!("write {text}"),
+                FromScreen::GiveBack { .. } => "give back".into(),
+                FromScreen::Answered { id, .. } => format!("answer {id}"),
+                FromScreen::Unasked { id } => format!("unasked {id}"),
+                message => format!("{message:?}"),
+            };
+            Some(format!("{id}: {said}"))
+        };
+        sent.filter_map(brief).collect()
+    }
+
+    /// The session that the lists have as the one in front, with its machine.
+    fn selected(&self) -> (String, String) {
+        let lists = self.lists.as_ref().unwrap();
+        let machine = lists.selected_machine.clone().unwrap_or_default();
+        (machine, lists.selected.clone().unwrap_or_default())
+    }
+
+    /// The number of the last thing that the user did there.
+    fn last_action(&mut self, machine: &str) -> u32 {
+        self.app.screen(&host(machine)).unwrap().last_action()
+    }
+}
+
+fn of_window(host: &HostId) -> String {
+    match host {
+        HostId::Own => "own".into(),
+        HostId::Machine(id) => id.clone(),
+    }
+}
+
+fn whole(session: &str, approvals: &[&str]) -> ToScreen<Shown> {
+    show(vec![lists(Some(session)), chat(session, approvals)])
+}
+
+#[test]
+fn a_session_of_another_machine_shows_once_it_came() {
+    let mut trial = Trial::new();
+    trial.act("m", selects("done"));
+    let told = ["m: select done", ": not front", "m: front"];
+    assert_eq!(
+        trial.told(),
+        told,
+        "what to show comes before that it shows"
+    );
+    assert_eq!(trial.selected(), ("m".into(), "done".into()), "at once");
+    assert_eq!(trial.window, "own");
+    trial.hear("m", whole("done", &[]));
+    assert_eq!(trial.window, "m");
+    assert_eq!(trial.app.front(), host("m"));
+
+    trial.act(OWN, selects("late"));
+    assert_eq!(trial.window, "own", "it is still there");
+    assert_eq!(trial.told(), [": select late", "m: not front", ": front"]);
+    assert_eq!(trial.selected(), (OWN.into(), "late".into()));
+}
+
+#[test]
+fn nothing_else_shows_while_a_session_is_awaited() {
+    let mut trial = Trial::new();
+    trial.act("m", selects("done"));
+    trial.hear("m", whole("late", &[]));
+    assert_eq!(trial.window, "own", "that is the one it had before");
+    assert_eq!(trial.selected(), ("m".into(), "done".into()));
+    trial.hear("n", whole("done", &[]));
+    assert_eq!(trial.window, "own", "another has one of that name");
+    trial.wait();
+    assert_eq!(trial.window, "only \"done\"");
+    assert_eq!(trial.app.menus().selected, None, "no menu is about it");
+    trial.hear(OWN, whole("late", &["p"]));
+    trial.hear("m", whole("late", &[]));
+    assert_eq!(trial.window, "only \"done\"");
+    trial.hear("m", whole("done", &[]));
+    assert_eq!(trial.window, "m");
+    trial.wait();
+    assert_eq!(trial.window, "m", "the wait was for what came");
+}
+
+#[test]
+fn the_last_session_that_the_user_goes_to_counts() {
+    let mut trial = Trial::new();
+    trial.act("m", selects("done"));
+    trial.act("n", selects("old"));
+    trial.told();
+    trial.hear("m", whole("done", &[]));
+    assert_eq!(trial.window, "own");
+    trial.act("n", selects("new"));
+    assert_eq!(trial.told(), ["n: select new"], "it is in front already");
+    trial.hear("n", whole("old", &[]));
+    assert_eq!(trial.window, "own");
+    trial.hear("n", whole("new", &[]));
+    assert_eq!(trial.window, "n");
+
+    trial.act("m", selects("old"));
+    trial.act("n", selects("late"));
+    assert_eq!(trial.window, "n");
+    trial.hear("m", whole("old", &[]));
+    trial.wait();
+    assert_eq!(trial.window, "n", "the user came back before");
+}
+
+#[test]
+fn what_the_user_says_reaches_only_the_machine_whose_session_shows() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.told();
+    trial.act("m", says("a"));
+    trial.act("m", writes("b"));
+    trial.wait();
+    assert_eq!(trial.told(), ["m: say a", "m: write b"]);
+    assert_eq!(trial.app.waiting_drafts(&HostId::Own), []);
+    assert_eq!(trial.app.waiting_drafts(&host("n")), []);
+}
+
+#[test]
+fn a_draft_shows_only_at_the_host_that_has_it() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    let (session, writing) = ("late".into(), written("there"));
+    trial.hear(
+        "m",
+        ToScreen::Draft {
+            session,
+            writing,
+            revision: "1".into(),
+            heard: None,
+            goes_on: false,
+        },
+    );
+    assert_eq!(trial.drafts, [(host("m"), "there".into())]);
+}
+
+#[test]
+fn an_approval_is_answered_where_it_was_asked_for() {
+    let mut trial = Trial::new();
+    trial.hear(OWN, whole("late", &["p"]));
+    trial.act("m", selects("late"));
+    trial.hear("m", whole("late", &["p"]));
+    let sees = |errand: Option<String>| Action::SeeApproval {
+        session: "late".into(),
+        errand,
+        approval: "p".into(),
+        in_view: true,
+    };
+    trial.act("m", sees(None));
+    trial.told();
+    let second = Duration::from_secs(1);
+    let allows = |trial: &mut Trial| {
+        let now = trial.now;
+        let can = trial.app.menu_item(&Command::Allow, false, now).is_enabled;
+        for action in trial.app.chosen(&Command::Allow) {
+            let front = name(&trial.app.front());
+            trial.act(&front, action);
+        }
+        (can, trial.told())
+    };
+    assert_eq!(allows(&mut trial), (false, vec![]), "it only just came");
+    trial.now += second;
+    assert_eq!(allows(&mut trial), (true, vec!["m: decide p".into()]));
+    // That of this Mac was never in view.
+    trial.act(OWN, selects("late"));
+    trial.told();
+    assert_eq!(allows(&mut trial), (false, vec![]));
+    // The other was not for a while.
+    trial.act("m", selects("late"));
+    trial.told();
+    assert_eq!(allows(&mut trial), (false, vec![]), "as at first");
+    trial.now += second;
+    assert!(allows(&mut trial).0);
+
+    let key = ApprovalKey {
+        errand: None,
+        approval: "p".into(),
+    };
+    let state = trial
+        .app
+        .screen_of(&host("n"))
+        .unwrap()
+        .guard()
+        .state(trial.now);
+    assert!(!state.answerable.contains(&key));
+    let decides = Action::Decide {
+        session: "late".into(),
+        errand: None,
+        approval: "p".into(),
+        decision: Decision::Deny,
+    };
+    trial.act("m", decides);
+    assert_eq!(trial.told(), ["m: decide p"]);
+}
+
+#[test]
+fn a_question_is_answered_where_it_was_asked() {
+    let mut trial = Trial::new();
+    let question = || Question::Notice {
+        title: "t".into(),
+        message: "m".into(),
+    };
+    for machine in ["m", "n"] {
+        let (id, question) = ("q".into(), question());
+        trial.hear(machine, ToScreen::Ask { id, question });
+    }
+    let asked = [(host("m"), "q".into()), (host("n"), "q".into())];
+    assert_eq!(trial.asked, asked);
+    trial.told();
+    let (on, id, answer) = (host("n"), "q".into(), Answer::Confirmed);
+    trial.on(Event::AnswersQuestion { on, id, answer });
+    assert_eq!(trial.told(), ["n: answer q"]);
+    let (id, question) = ("f".into(), Question::Files);
+    trial.hear("m", ToScreen::Ask { id, question });
+    assert_eq!(trial.told(), ["m: unasked f"], "its files are not here");
+    assert_eq!(trial.asked.len(), 2);
+}
+
+#[test]
+fn what_cannot_be_sent_is_back_in_its_field_and_the_user_hears_of_it() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.lose("m");
+    trial.told();
+    trial.act("m", writes("a"));
+    trial.act("m", says("a"));
+    assert_eq!(trial.told(), [""; 0]);
+    assert_eq!(trial.drafts, [(host("m"), "a".into())]);
+    let not_connected = NotDone::NotConnected.words().unwrap();
+    assert_eq!(trial.not_done, [(host("m"), not_connected.clone())]);
+    trial.connect_again("m");
+    let told = trial.told();
+    assert!(told.contains(&"m: write a".into()), "{told:?}");
+    assert!(!told.iter().any(|it| it.contains("say")), "{told:?}");
+
+    // So it is with a session of a machine that is not there.
+    trial.lose("n");
+    trial.told();
+    trial.act("n", selects("done"));
+    assert_eq!(trial.told(), [""; 0]);
+    assert_eq!(trial.window, "m");
+    assert_eq!(trial.not_done[1], (host("m"), not_connected));
+}
+
+#[test]
+fn what_was_on_its_way_is_given_back_to_the_same_machine() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.act("m", says("a"));
+    trial.lose("m");
+    trial.act(OWN, selects("late"));
+    trial.told();
+    trial.connect_again("m");
+    let told = trial.told();
+    assert_eq!(told.iter().filter(|it| it.contains("give back")).count(), 1);
+    assert!(told.contains(&"m: give back".into()), "{told:?}");
+}
+
+#[test]
+fn a_machine_hears_again_that_it_is_in_front_and_of_which_session() {
+    let mut trial = Trial::new();
+    trial.visit("m", "done");
+    trial.lose("m");
+    trial.told();
+    trial.connect_again("m");
+    let told = trial.told();
+    let at = |what: &str| told.iter().position(|it| it == what).unwrap();
+    assert!(at("m: select done") < at("m: front"), "{told:?}");
+
+    trial.lose("m");
+    trial.act(OWN, selects("late"));
+    trial.told();
+    trial.connect_again("m");
+    assert!(trial.told().contains(&"m: not front".into()));
+
+    // The one that is awaited is asked for again.
+    trial.act("n", selects("done"));
+    trial.wait();
+    trial.lose("n");
+    trial.told();
+    trial.connect_again("n");
+    let told = trial.told();
+    assert!(told.contains(&"n: select done".into()), "{told:?}");
+    trial.hear("n", whole("late", &[]));
+    assert_eq!(trial.window, "only \"done\"");
+    trial.hear("n", whole("done", &[]));
+    assert_eq!(trial.window, "n");
+}
+
+#[test]
+fn a_host_that_starts_anew_while_another_is_in_front_is_not() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.lose(OWN);
+    trial.told();
+    trial.connect_own();
+    let told = trial.told();
+    assert!(told.contains(&": not front".into()), "{told:?}");
+    assert_eq!((&*trial.window, trial.app.front()), ("m", host("m")));
+}
+
+#[test]
+fn a_session_that_is_gone_leaves_the_user_where_they_were() {
+    for waits in [false, true] {
+        let mut trial = Trial::new();
+        trial.act("m", selects("done"));
+        if waits {
+            trial.wait();
+        }
+        trial.told();
+        let (number, why) = (trial.last_action("m"), Refusal::Gone);
+        let refused = |number| ToScreen::Refused { number, why };
+        trial.hear("n", refused(number));
+        assert_eq!(trial.told(), [""; 0], "another says that");
+        trial.hear("m", refused(number));
+        assert_eq!(trial.told(), ["m: not front", ": front"]);
+        assert_eq!(trial.window, "own");
+        assert_eq!(trial.selected(), (OWN.into(), "late".into()));
+    }
+}
+
+#[test]
+fn the_user_is_back_at_this_mac_once_the_machine_is_removed() {
+    for came in [false, true] {
+        let mut trial = Trial::new();
+        trial.act("m", selects("done"));
+        if came {
+            trial.hear("m", whole("done", &[]));
+        } else {
+            trial.wait();
+        }
+        trial.told();
+        let id = "m".into();
+        trial.on(Event::Machine(machine::Event::Removes { id }));
+        assert_eq!(trial.told(), [": front"]);
+        assert_eq!((&*trial.window, trial.app.front()), ("own", HostId::Own));
+        assert_eq!(trial.selected(), (OWN.into(), "late".into()));
+        trial.act("m", says("a"));
+        assert_eq!(trial.told(), [""; 0]);
+    }
+}
+
+#[test]
+fn the_window_is_told_of_to_those_that_it_is_about() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.told();
+    let panel = || FromScreen::PanelShown { panel: None };
+    let (to, says) = (To::Front, panel());
+    trial.on(Event::Window { to, says });
+    assert_eq!(trial.told(), ["m: PanelShown { panel: None }"]);
+    let sight = Sight::default();
+    let (to, says) = (To::All, FromScreen::Seen { sight });
+    trial.on(Event::Window { to, says });
+    assert_eq!(trial.told().len(), 3);
+    trial.act("m", Action::OpenSettings { agent: None });
+    assert_eq!(trial.told(), [": OpenSettings { agent: None }"]);
+}
+
+#[test]
+fn what_the_user_wrote_reaches_each_machine_before_the_app_ends() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.act("m", writes("a"));
+    trial.act("m", writes("ab"));
+    trial.told();
+    trial.on(Event::Ends);
+    assert_eq!(trial.told(), ["m: write ab"]);
+}
+
+#[test]
+fn a_machine_in_front_says_where_the_user_goes_on_to() {
+    let mut trial = Trial::new();
+    trial.hear("n", show(vec![lists(None)]));
+    assert_eq!(trial.told(), [""; 0], "nobody looks at it");
+    trial.visit("m", "late");
+    trial.told();
+    trial.hear("m", show(vec![lists(None)]));
+    let told = trial.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].starts_with("m: GoOnTo { session: Some("),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn the_menus_are_about_what_shows_and_the_work_about_this_mac() {
+    let mut trial = Trial::new();
+    let menus = |project: &str, name: &str| {
+        let selected = Selected {
+            session: "late".into(),
+            project: project.into(),
+            ..Selected::default()
+        };
+        let mut menus = Menus {
+            selected: Some(selected),
+            ..Menus::default()
+        };
+        menus.agents.push(redshift_protocol::message::FoundAgent {
+            name: name.into(),
+            version: None,
+            is_missing: false,
+        });
+        ToScreen::Menus {
+            menus: Box::new(menus),
+        }
+    };
+    trial.hear(OWN, menus("here", "a"));
+    trial.hear("m", menus("there", "b"));
+    let project = |trial: &Trial| trial.app.menus().selected.clone().unwrap().project;
+    assert_eq!(project(&trial), "here");
+    trial.visit("m", "late");
+    assert_eq!(project(&trial), "there");
+    assert_eq!(trial.app.work(), &trial.app.own.menus().work);
+}
+
+#[test]
+fn a_far_host_has_no_say_over_this_mac() {
+    let mut trial = Trial::new();
+    trial.visit("m", "late");
+    trial.told();
+    let passed = |trial: &mut Trial, message| {
+        let what = Heard::Message(message);
+        let (number, at) = (trial.number("m"), 0);
+        let heard = machine::Event::Heard { number, what, at };
+        let does = trial.app.on(Event::Machine(heard), trial.now);
+        does.iter()
+            .filter(|effect| matches!(effect, Effect::Pass { .. }))
+            .count()
+    };
+    let path = || "/a".to_owned();
+    for message in [
+        ToScreen::ComeForward,
+        ToScreen::ShowSettings,
+        ToScreen::OpenLoginItems,
+        ToScreen::Reveal { path: path() },
+        ToScreen::ShowTerminal {
+            shell: Some("s".into()),
+        },
+    ] {
+        assert_eq!(passed(&mut trial, message), 0);
+    }
+    assert_eq!(passed(&mut trial, ToScreen::ToggleTerminal), 1);
+    trial.act(OWN, selects("late"));
+    assert_eq!(passed(&mut trial, ToScreen::ToggleTerminal), 0);
+    trial.hear("m", ToScreen::Taken { app: 1 });
+    assert!(!trial.app.screen_of(&host("m")).unwrap().is_welcome());
+}
+
+fn find_terminal(value: &serde_json::Value) -> Option<TerminalSnapshot> {
+    if let Ok(found) = serde_json::from_value(value.clone()) {
+        return Some(found);
+    }
+    match value {
+        serde_json::Value::Array(all) => all.iter().find_map(find_terminal),
+        serde_json::Value::Object(all) => all.values().find_map(find_terminal),
+        _ => None,
+    }
+}
+
+#[test]
+fn shells_of_another_machine_do_not_show() {
+    let sample = include_str!("../../../../protocol/samples.json");
+    let samples: serde_json::Value = serde_json::from_str(sample).unwrap();
+    let mut terminal = find_terminal(&samples).unwrap();
+    let shell = ShellItem {
+        id: "s".into(),
+        name: "zsh".into(),
+        stage: ShellStage::Goes,
+        meaning: StateMeaning::Working,
+    };
+    terminal.tabs = vec![TabItem::Shell { shell }];
+    terminal.shell_obstacle = None;
+    let json = serde_json::to_string(&terminal).unwrap();
+    let left = without_shells(&shown(Part::Terminal, &json)).unwrap();
+    let left: TerminalSnapshot = serde_json::from_str(left.body.get()).unwrap();
+    assert_eq!(left.tabs, []);
+    assert!(left.shell_obstacle.is_some());
+}
+
+#[test]
+fn what_cannot_be_read_of_another_machine_is_sent_again() {
+    let mut trial = Trial::new();
+    trial.hear("m", show(vec![shown(Part::Sidebar, "{}")]));
+    assert_eq!(trial.told(), ["m: Lost"]);
+    let icons = serde_json::to_string(&IconsSnapshot { icons: Vec::new() }).unwrap();
+    trial.hear("m", show(vec![shown(Part::Icons, &icons)]));
+    let number = 7;
+    let ack = ("m".into(), FromScreen::Ack { number });
+    assert_eq!(trial.sent, [ack]);
+}
+
+#[test]
+fn what_is_open_of_a_machine_is_told_to_it_alone() {
+    let mut trial = Trial::new();
+    let (project, on) = ("x".into(), true);
+    trial.act("m", Action::SetInactiveExpanded { project, on });
+    let [(id, FromScreen::Opened { .. })] = &trial.sent[..] else {
+        panic!("{:?}", trial.sent);
+    };
+    assert_eq!(id, "m");
+}

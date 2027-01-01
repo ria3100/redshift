@@ -14,7 +14,7 @@ use redshift_i18n::language;
 use redshift_os::after;
 use redshift_protocol::contract::Action;
 use redshift_protocol::message::FromScreen;
-use redshift_screen::app::{App, Effect, Event};
+use redshift_screen::app::{App, Effect, Event, To};
 use redshift_screen::connection::{self, OwnHost, User};
 use redshift_screen::drafts::is_about;
 use redshift_screen::hosts::HostId;
@@ -83,12 +83,18 @@ fn arrive(post: Post) {
 
 /// The app is about to end.
 pub(crate) fn finish() {
+    tell(Event::Ends);
     WIRE.with_borrow_mut(Wire::finish);
 }
 
-/// Without a connection it is dropped.
+/// For the host of this Mac. Without a connection it is dropped.
 pub(crate) fn send(message: FromScreen) {
     WIRE.with_borrow(|wire| wire.send(message));
+}
+
+/// Tells hosts something about the window.
+pub(crate) fn tell_hosts(to: To, says: FromScreen) {
+    tell(Event::Window { to, says });
 }
 
 pub(crate) fn own_host() -> OwnHost {
@@ -187,7 +193,11 @@ fn do_one(effect: Effect) {
                 front::bring_forward(app);
             }
         }
-        Effect::TellWindow => app::tell_window(),
+        Effect::ShowFront(host) => app::show_front(&host),
+        Effect::ShowBlank { title } => app::show_blank(&title),
+        Effect::ForgetHost(host) => views::forget(&host),
+        Effect::TellWindow(host) => app::tell_window(host),
+        Effect::TellPanels(host) => app::tell_panels(&host),
         Effect::OpenReport(report) => app::open_report(&report),
         Effect::ShowReport(report) => {
             views::show_report(&report);

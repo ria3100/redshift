@@ -378,9 +378,10 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var scheduleSheet: ScheduleSheet?
     public var scheduleHistory: ScheduleHistory?
     public var projects: [ProjectItem]
+    public var selectedMachine: String?
     public var selected: String?
 
-    public init(machines: [SidebarMachine], tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [ListedBot], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ListedSchedules?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selected: String?) {
+    public init(machines: [SidebarMachine], tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [ListedBot], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ListedSchedules?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selectedMachine: String?, selected: String?) {
         self.machines = machines
         self.tab = tab
         self.othersWait = othersWait
@@ -398,6 +399,7 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
         self.scheduleSheet = scheduleSheet
         self.scheduleHistory = scheduleHistory
         self.projects = projects
+        self.selectedMachine = selectedMachine
         self.selected = selected
     }
 }

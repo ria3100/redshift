@@ -231,6 +231,12 @@ mod ffi {
             len: usize,
         ) -> *mut c_void;
         pub(super) fn redshift_ui_preview_view() -> *mut c_void;
+        pub(super) fn redshift_ui_blank_view(
+            title: *const u8,
+            len: usize,
+            has_sidebar: bool,
+        ) -> *mut c_void;
+        pub(super) fn redshift_ui_forget_completions();
         pub(super) fn redshift_ui_preview(host: *mut c_void, path: *const u8, len: usize);
         pub(super) fn redshift_ui_preview_text(
             host: *mut c_void,
@@ -370,6 +376,22 @@ pub(crate) fn show_machines(machines: &MachinesSnapshot) {
 pub(crate) fn make_preview() -> Option<Retained<NSView>> {
     // SAFETY: Returns a +1 retained NSView, or null, and is called on the main thread.
     unsafe { Retained::from_raw(ffi::redshift_ui_preview_view().cast()) }
+}
+
+/// Makes what shows in the place of a chat until that comes. The sidebar is beside it or not.
+pub(crate) fn make_blank(title: &str, has_sidebar: bool) -> Option<Retained<NSView>> {
+    // SAFETY: Returns a +1 retained NSView, or null, and is called on the main thread; `title` outlives
+    // the call.
+    unsafe {
+        let view = ffi::redshift_ui_blank_view(title.as_ptr(), title.len(), has_sidebar);
+        Retained::from_raw(view.cast())
+    }
+}
+
+/// What a host offered for what is typed is not for the chat of another.
+pub(crate) fn forget_completions() {
+    // SAFETY: Takes nothing and is called on the main thread, where the queue runs.
+    unsafe { ffi::redshift_ui_forget_completions() };
 }
 
 /// Shows the file at `path` in a view of [`make_preview`].

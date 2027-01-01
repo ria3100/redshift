@@ -6,6 +6,8 @@ import AppKit
 
 /// Takes files and images from the pasteboard and from drags, besides text.
 final class MessageTextView: NSTextView {
+    /// It came into a window.
+    var onWindow: (() -> Void)?
     var onFiles: (([String]) -> Void)?
     var onImage: ((Data) -> Void)?
     /// Whether a key was for the field that has the keys, while nothing is composed.
@@ -64,6 +66,7 @@ final class MessageTextView: NSTextView {
         focusChange = takesLostFocus ? window?.observe(\.firstResponder) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.followFocus() }
         } : nil
+        if window != nil { onWindow?() }
         if window != nil, awaitsWindow { DispatchQueue.main.async { [weak self] in self?.takeFocus() } }
     }
 

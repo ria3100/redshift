@@ -50,8 +50,8 @@ struct MessageInput: NSViewRepresentable {
         guard let view = scroll.documentView as? MessageTextView else { return scroll }
         editor?.view = view
         let isChat = editor?.isChat == true
-        if isChat { MessageEditor.chat = view }
         view.takesLostFocus = isChat
+        if isChat { view.onWindow = { [weak view] in MessageEditor.chat = view } }
         if onFiles != nil { view.onFiles = { context.coordinator.parent.onFiles?($0) } }
         if onImage != nil { view.onImage = { context.coordinator.parent.onImage?($0) } }
         view.onShortcut = { [weak view] event in
@@ -234,7 +234,7 @@ final class MessageEditor {
     /// What the user said before is about to come, or is there and was not changed.
     fileprivate enum Recall { case none, asked, shown }
     fileprivate var recall = Recall.none
-    /// That of the chat.
+    /// That of the chat in the window.
     fileprivate static weak var chat: NSTextView?
 
     init(isChat: Bool = false) { self.isChat = isChat }

@@ -3082,6 +3082,7 @@
         "scheduleTrouble": "bool",
         "schedules": "ListedSchedules?",
         "selected": "text?",
+        "selectedMachine": "text?",
         "tab": "SidebarTab"
       }
     },

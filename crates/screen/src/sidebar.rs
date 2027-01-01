@@ -29,13 +29,6 @@ pub(crate) struct Sidebar {
     own: Lists,
     /// In the order in which the user added them.
     others: Vec<Lists>,
-    /// Nothing came on this connection with the own host yet.
-    is_new: bool,
-    /// The user went to this session of this Mac, which the host may not know yet.
-    goes_to: Option<String>,
-    /// While the host has no session selected: those that the user can go on to, of which it was told
-    /// the first.
-    onward: Option<Vec<String>>,
 }
 
 /// What there is of one host.
@@ -49,6 +42,17 @@ struct Lists {
     /// The last that it was told of which lists are open, and whether its schedules show.
     opened: Option<FromScreen>,
     place: Option<SidebarPlace>,
+    /// The window shows its session, or is about to.
+    is_front: bool,
+    /// The window is about to show this one, whatever the host has selected.
+    picked: Option<String>,
+    /// Nothing came on this connection yet.
+    is_new: bool,
+    /// The user went to this session, which the host may not know yet.
+    goes_to: Option<String>,
+    /// While the host has no session selected: those that the user can go on to, of which it was told
+    /// the first.
+    onward: Option<Vec<String>>,
 }
 
 /// What follows from what the host sent.
@@ -117,6 +121,11 @@ impl Lists {
             entries: None,
             opened: None,
             place: None,
+            is_front: false,
+            picked: None,
+            is_new: false,
+            goes_to: None,
+            onward: None,
         }
     }
 
@@ -124,9 +133,30 @@ impl Lists {
         machine(&self.host)
     }
 
-    /// Its session can be opened in the window.
-    fn is_front(&self) -> bool {
+    fn is_own(&self) -> bool {
         self.host == HostId::Own
+    }
+
+    /// As the host has it.
+    fn selected(&self) -> Option<&str> {
+        self.entries.as_ref()?.selected.as_deref()
+    }
+
+    /// The session that the window shows, or is about to, if it is of this host.
+    fn shown(&self) -> Option<&str> {
+        let picked = self.picked.as_deref();
+        picked.or_else(|| self.selected()).filter(|_| self.is_front)
+    }
+
+    /// Where the user is, as far as the app knows.
+    fn user_at(&self) -> Option<&str> {
+        let goes_to = self.goes_to.as_deref();
+        goes_to.or_else(|| self.shown())
+    }
+
+    fn entry(&self, session: &str) -> Option<&SessionEntry> {
+        let mut all = self.rows().map(|row| row.entry);
+        all.find(|entry| entry.item.id == session)
     }
 
     fn rows(&self) -> impl Iterator<Item = Row<'_>> {
@@ -145,6 +175,7 @@ impl Lists {
     /// Another host may have greeted under the same address. It knows nothing of what was told before.
     fn greeted(&mut self, clock: Clock) {
         (self.clock, self.opened, self.place) = (clock, None, None);
+        (self.is_new, self.goes_to, self.onward) = (true, None, None);
     }
 }
 
@@ -211,26 +242,19 @@ impl Row<'_> {
         &self.entry.item.id
     }
 
-    /// Whether it is this session of this Mac.
-    fn is_at(&self, session: Option<&str>) -> bool {
-        self.of.is_front() && session == Some(self.id())
-    }
-
     fn is_selected(&self) -> bool {
-        let entries = self.of.entries.as_ref();
-        self.is_at(entries.and_then(|entries| entries.selected.as_deref()))
+        self.of.shown() == Some(self.id())
     }
 }
 
 impl Default for Sidebar {
     fn default() -> Self {
+        let mut own = Lists::new(HostId::Own);
+        own.is_front = true;
         Self {
             layout: Layout::default(),
-            own: Lists::new(HostId::Own),
+            own,
             others: Vec::new(),
-            is_new: false,
-            goes_to: None,
-            onward: None,
         }
     }
 }
@@ -247,7 +271,6 @@ impl Sidebar {
     /// The host of this Mac let the app in.
     pub(crate) fn greeted(&mut self) {
         self.own.greeted(Clock::default());
-        (self.is_new, self.goes_to, self.onward) = (true, None, None);
     }
 
     /// The one of another machine did.
@@ -264,6 +287,24 @@ impl Sidebar {
 
     fn all(&self) -> impl Iterator<Item = &Lists> {
         std::iter::once(&self.own).chain(&self.others)
+    }
+
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut Lists> {
+        std::iter::once(&mut self.own).chain(&mut self.others)
+    }
+
+    fn front(&self) -> &Lists {
+        self.all().find(|lists| lists.is_front).unwrap_or(&self.own)
+    }
+
+    /// The window shows a session of this host from now on: `picked`, or else the one that the host has
+    /// selected.
+    pub(crate) fn set_front(&mut self, host: &HostId, picked: Option<&str>) {
+        for lists in self.all_mut() {
+            lists.is_front = lists.host == *host;
+            let picked = picked.filter(|it| lists.is_front && lists.selected() != Some(it));
+            lists.picked = picked.map(str::to_owned);
+        }
     }
 
     /// Takes the other machines that there are, each with whether it has lists of its own: two can be
@@ -335,7 +376,7 @@ impl Sidebar {
                 let opened = lists.opened.insert(opened).clone();
                 news.push((lists.host.clone(), opened));
             }
-            let Some(entries) = lists.entries.as_ref().filter(|_| !lists.is_front()) else {
+            let Some(entries) = lists.entries.as_ref().filter(|_| !lists.is_own()) else {
                 continue;
             };
             if *lists.place.as_ref().unwrap_or(&entries.place) != place {
@@ -436,81 +477,110 @@ impl Sidebar {
     }
 
     /// What another machine sent at `now`, in seconds since 1970.
-    pub(crate) fn came_from(&mut self, machine: &str, mut entries: SidebarEntries, now: i64) {
-        if let Some(lists) = self.other(machine) {
-            lists.clock.correct(&mut entries, now);
-            lists.entries = Some(entries);
-        }
+    pub(crate) fn came_from(
+        &mut self,
+        machine: &str,
+        mut entries: SidebarEntries,
+        now: i64,
+    ) -> Came {
+        let Some(lists) = self.other(machine) else {
+            return Came::default();
+        };
+        lists.clock.correct(&mut entries, now);
+        let host = lists.host.clone();
+        self.take(&host, entries)
     }
 
+    /// What the host of this Mac sent.
     pub(crate) fn came(&mut self, entries: SidebarEntries) -> Came {
-        let was = self.selected().map(str::to_owned);
-        let after_it = was.as_deref().filter(|_| !self.is_new);
-        let after_it = after_it.map(|was| ids(self.shown_after(Some(was))));
-        let is_new = std::mem::take(&mut self.is_new);
-        self.own.entries = Some(entries);
-        let selected = self.selected().map(str::to_owned);
+        self.take(&HostId::Own, entries)
+    }
+
+    fn take(&mut self, host: &HostId, entries: SidebarEntries) -> Came {
+        let Some(at) = self.all().position(|lists| lists.host == *host) else {
+            return Came::default();
+        };
+        let before = self.all().nth(at);
+        let was = before.and_then(Lists::selected).map(str::to_owned);
+        let after_it = was
+            .as_deref()
+            .filter(|_| before.is_some_and(|it| !it.is_new));
+        let after_it = after_it.map(|was| ids(self.shown_after(host, Some(was))));
+        let Some(lists) = self.all_mut().nth(at) else {
+            return Came::default();
+        };
+        let is_new = std::mem::take(&mut lists.is_new);
+        lists.entries = Some(entries);
+        let selected = lists.selected().map(str::to_owned);
         if selected != was {
-            self.goes_to = None;
+            lists.goes_to = None;
         }
+        // Another machine may have no session selected, and then needs none until the user comes.
+        let goes_on = (lists.is_own() || lists.is_front) && lists.picked.is_none();
+        lists
+            .picked
+            .take_if(|picked| selected.as_ref() == Some(picked));
         let Some(selected) = selected else {
             return Came {
-                goes_on: self.go_on(after_it),
+                goes_on: if goes_on {
+                    self.go_on(host, after_it)
+                } else {
+                    None
+                },
                 ..Came::default()
             };
         };
-        self.onward = None;
+        lists.onward = None;
+        let is_begun = !is_new && lists.is_front && was.as_ref() != Some(&selected);
         Came {
-            opens_project: !is_new && was.as_ref() != Some(&selected) && self.show_blank(&selected),
+            opens_project: is_begun && self.show_blank(host, &selected),
             ..Came::default()
         }
     }
 
     /// None is selected. The user goes on to the next of those that were shown below it, round again,
     /// which is still there, or to the first if none was selected before.
-    fn go_on(&mut self, after_it: Option<Vec<String>>) -> Option<FromScreen> {
-        let told = self.onward.take();
+    fn go_on(&mut self, host: &HostId, after_it: Option<Vec<String>>) -> Option<FromScreen> {
+        let first_of_all = ids(self.shown_after(host, None));
+        let lists = self.all_mut().find(|lists| lists.host == *host)?;
+        let told = lists.onward.take();
         let first = told.as_ref().map(|onward| onward.first().cloned());
-        let onward = told.or(after_it);
-        let mut onward = onward.unwrap_or_else(|| ids(self.shown_after(None)));
-        onward.retain(|id| self.entry(id).is_some_and(can_go_on_to));
+        let mut onward = told.or(after_it).unwrap_or(first_of_all);
+        onward.retain(|id| lists.entry(id).is_some_and(can_go_on_to));
         let next = onward.first().cloned();
-        self.onward = Some(onward);
+        lists.onward = Some(onward);
         (first.as_ref() != Some(&next)).then_some(FromScreen::GoOnTo { session: next })
     }
 
     /// Opens the project of a session that the user has just begun, which nothing was said in yet.
-    fn show_blank(&mut self, session: &str) -> bool {
-        let blank = self.entry(session).filter(|entry| entry.used_at.is_none());
+    fn show_blank(&mut self, host: &HostId, session: &str) -> bool {
+        let lists = self.all().find(|lists| lists.host == *host);
+        let blank = lists.and_then(|lists| lists.entry(session));
+        let blank = blank.filter(|entry| entry.used_at.is_none());
         let Some(project) = blank.map(|entry| entry.item.project.clone()) else {
             return false;
         };
-        let (machine, id) = (None, &*project);
+        let (machine, id) = (machine(host), &*project);
         self.change_fold(ProjectKey { machine, id }, |fold| fold.is_open = true)
     }
 
-    fn entry(&self, session: &str) -> Option<&SessionEntry> {
-        let mut all = self.own.rows().map(|row| row.entry);
-        all.find(|entry| entry.item.id == session)
-    }
-
-    fn selected(&self) -> Option<&str> {
-        self.own.entries.as_ref()?.selected.as_deref()
-    }
-
-    /// Where the user is, as far as the app knows.
-    fn place(&self) -> Option<&str> {
-        let goes_to = self.goes_to.as_deref();
-        goes_to.or_else(|| self.selected())
-    }
-
+    /// The user went to this session of the host in front.
     pub(crate) fn goes_to(&mut self, session: &str) {
-        self.goes_to = Some(session.to_owned());
+        for lists in self.all_mut().filter(|lists| lists.is_front) {
+            lists.goes_to = Some(session.to_owned());
+        }
+    }
+
+    /// What a host calls this session, if it is listed.
+    pub(crate) fn title(&self, host: &HostId, session: &str) -> Option<&str> {
+        let lists = self.all().find(|lists| lists.host == *host)?;
+        Some(&lists.entry(session)?.item.title)
     }
 
     /// The session below that one, or above it, of those that show, round again.
     pub(crate) fn beside(&self, forward: bool) -> Option<String> {
-        let shown = self.shown_after(self.place());
+        let front = self.front();
+        let shown = self.shown_after(&front.host, front.user_at());
         let beside = if forward { shown.first() } else { shown.last() };
         beside.map(|row| row.id().to_owned())
     }
@@ -518,14 +588,16 @@ impl Sidebar {
     /// The next session that needs the user, in the order of the inbox, whatever shows.
     pub(crate) fn next_waiting(&self) -> Option<String> {
         let all = self.inbox().into_iter().flat_map(|it| it.sessions);
-        let waiting = all.filter(|row| row.of.is_front() && row.entry.item.needs_user);
-        let next = after(waiting.collect(), self.place()).into_iter().next();
+        let waiting = all.filter(|row| row.of.is_front && row.entry.item.needs_user);
+        let next = after(waiting.collect(), self.front().user_at())
+            .into_iter()
+            .next();
         next.map(|row| row.id().to_owned())
     }
 
     /// How many there are of those.
     pub(crate) fn waiting(&self) -> u32 {
-        let others = self.own.rows().filter(|row| !row.is_selected());
+        let others = self.front().rows().filter(|row| !row.is_selected());
         let count = others.filter(|row| row.entry.item.needs_user).count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
@@ -535,32 +607,33 @@ impl Sidebar {
             lists_projects: self.layout.tab == Tab::Projects,
             others_wait: self.waiting() > 0,
             has_beside: self.beside(true).is_some(),
-            numbered: u8::try_from(self.openable(None).len())
+            numbered: u8::try_from(self.listed(&self.front().host, None).len())
                 .unwrap_or(NUMBERED)
                 .min(NUMBERED),
         }
     }
 
-    /// The session of that number of those that show, counted from 1 at the top.
+    /// The session of that number of those of the host in front that show, counted from 1 at the top.
     pub(crate) fn at(&self, number: u8) -> Option<String> {
         let place = usize::from(number).checked_sub(1)?;
-        let shown = self.openable(None);
+        let shown = self.listed(&self.front().host, None);
         shown.get(place).map(|row| row.id().to_owned())
     }
 
-    /// The other sessions that show and can be opened, in their order: those below that one, then those
-    /// from the top down to it.
-    fn shown_after(&self, session: Option<&str>) -> Vec<Row<'_>> {
-        after(self.openable(session), session)
+    /// The other sessions of the host that show, in their order: those below that one, then those from
+    /// the top down to it.
+    fn shown_after(&self, host: &HostId, session: Option<&str>) -> Vec<Row<'_>> {
+        after(self.listed(host, session), session)
     }
 
-    /// The sessions that show and can be opened, from top to bottom, and `session` in its place also
-    /// where its list is closed.
-    fn openable(&self, session: Option<&str>) -> Vec<Row<'_>> {
+    /// The sessions of the host that show, from top to bottom, and `session` in its place also where its
+    /// list is closed.
+    fn listed(&self, host: &HostId, session: Option<&str>) -> Vec<Row<'_>> {
         let all = self.sections().into_iter().flat_map(|section| {
             let is_open = section.is_open;
             let sessions = section.sessions.into_iter();
-            sessions.filter(move |row| row.of.is_front() && (is_open || row.is_at(session)))
+            sessions
+                .filter(move |row| row.of.host == *host && (is_open || session == Some(row.id())))
         });
         all.collect()
     }
@@ -710,6 +783,7 @@ impl Sidebar {
             all.item(self.fold(key), by_name.get(&key))
         });
         let mut others = self.all().flat_map(Lists::rows);
+        let front = self.front();
         Some(SidebarSnapshot {
             machines: (self.others.iter())
                 .filter_map(|it| it.machine.clone())
@@ -731,8 +805,9 @@ impl Sidebar {
             schedule_sheet: own.schedule_sheet.clone(),
             schedule_history: own.schedule_history.clone(),
             projects: projects.collect(),
-            selected: own.selected.clone().or_else(|| {
-                let onward = self.onward.as_ref()?;
+            selected_machine: front.machine().map(str::to_owned),
+            selected: front.shown().map(str::to_owned).or_else(|| {
+                let onward = front.onward.as_ref()?;
                 onward.first().cloned()
             }),
         })
@@ -742,10 +817,10 @@ impl Sidebar {
     fn bots(&self) -> Vec<ListedBot> {
         let all = self.all().flat_map(|of| {
             let bots = of.entries.iter().flat_map(|entries| &entries.bots);
-            let listed = bots.filter(|bot| of.is_front() || bot.project.is_none());
+            let listed = bots.filter(|bot| of.is_front || bot.project.is_none());
             listed.map(|bot| {
                 let mut entry = bot.clone();
-                if !of.is_front() {
+                if !of.is_front {
                     // Those that it is told from are not there.
                     entry.origin = None;
                 }
@@ -762,7 +837,7 @@ impl Sidebar {
         let shown = own.schedules.as_ref()?;
         let mut items = Vec::new();
         for of in self.all() {
-            if !of.is_front() && shown.only_bot.is_some() {
+            if !of.is_own() && shown.only_bot.is_some() {
                 continue;
             }
             let lists = of.entries.iter().filter_map(|it| it.schedules.as_ref());
@@ -790,9 +865,10 @@ pub(crate) struct Changed {
 
 /// Those after `session`, and then those before it.
 fn after<'a>(mut all: Vec<Row<'a>>, session: Option<&str>) -> Vec<Row<'a>> {
-    let start = all.iter().position(|row| row.is_at(session));
+    let is_it = |row: &Row<'_>| session == Some(row.id());
+    let start = all.iter().position(is_it);
     all.rotate_left(start.unwrap_or(0));
-    all.retain(|row| !row.is_at(session));
+    all.retain(|row| !is_it(row));
     all
 }
 

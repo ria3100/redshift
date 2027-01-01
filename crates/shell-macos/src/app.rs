@@ -27,7 +27,7 @@ use redshift_os::macos::{network, open_login_items};
 use redshift_protocol::contract::{Action, ReportSnapshot, SidePanel};
 use redshift_protocol::message::{FromScreen, Part, Shown, Sight, ToScreen};
 use redshift_protocol::place;
-use redshift_screen::app::{App, Event};
+use redshift_screen::app::{App, Event, To};
 use redshift_screen::connection;
 use redshift_screen::hosts::HostId;
 use redshift_screen::leaving::{self, How, Reply};
@@ -85,8 +85,54 @@ thread_local! {
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
     /// The settings window opens once there is something to show in it.
     static AWAITS_SETTINGS: Cell<bool> = const { Cell::new(false) };
+    /// The chat that had it went away for one that is to come.
+    static LOST_KEYBOARD: Cell<bool> = const { Cell::new(false) };
     /// The user wants all work to end with the app, also if the host is shared.
     static ENDS_ALL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Where what shows of a session is.
+struct Places {
+    chat: Retained<NSView>,
+    beside: Retained<NSView>,
+    terminal: Retained<NSView>,
+}
+
+impl Places {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let place = || NSView::new(mtm);
+        Self {
+            chat: place(),
+            beside: place(),
+            terminal: place(),
+        }
+    }
+
+    fn empty(&self) {
+        for place in [&self.chat, &self.beside, &self.terminal] {
+            for view in place.subviews() {
+                view.removeFromSuperview();
+            }
+        }
+    }
+
+    /// Puts the views in, of which only the one of `panel` shows beside the chat.
+    fn fill(&self, views: &Views, panel: Option<&SidePanel>) {
+        self.empty();
+        put(&self.chat, &views.chat);
+        put(&self.terminal, &views.terminal);
+        for (kind, view) in &views.beside {
+            put(&self.beside, view);
+            view.setHidden(panel != Some(kind));
+        }
+    }
+}
+
+/// Has `view` take all of `place`.
+fn put(place: &NSView, view: &NSView) {
+    // `fill` goes by the autoresizing mask.
+    view.setTranslatesAutoresizingMaskIntoConstraints(true);
+    fill(place, view);
 }
 
 struct MainWindow {
@@ -95,9 +141,11 @@ struct MainWindow {
     sidebar: Retained<NSSplitViewItem>,
     /// The chat and `panel`.
     columns: Retained<NSSplitViewController>,
-    /// Shows one of `views`.
+    /// Shows one of `beside`.
     panel: Retained<NSSplitViewItem>,
-    views: Vec<(SidePanel, Retained<NSView>)>,
+    /// Those of the host in front, as all in the next.
+    beside: RefCell<Vec<(SidePanel, Retained<NSView>)>>,
+    places: Places,
     /// `columns` and `terminal`.
     rows: Retained<NSSplitViewController>,
     terminal: Retained<NSSplitViewItem>,
@@ -125,8 +173,8 @@ define_class!(
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _notification: &NSNotification) {
-            tell_sight();
-            run::send(FromScreen::Activated);
+            tell_sight(To::All);
+            run::tell_hosts(To::All, FromScreen::Activated);
             wake_machines(Wake::Returned);
             // The user may come from the settings of macOS.
             if SETTINGS.with(|settings| settings.get().is_some_and(|window| window.isVisible())) {
@@ -136,7 +184,7 @@ define_class!(
 
         #[unsafe(method(applicationDidResignActive:))]
         fn did_resign_active(&self, _notification: &NSNotification) {
-            tell_sight();
+            tell_sight(To::All);
         }
 
         /// Agents go on while the window is closed; the Dock icon opens it again.
@@ -171,24 +219,24 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, _notification: &NSNotification) {
             refresh_window_glass();
-            tell_sight();
-            run::send(FromScreen::CameForward);
+            tell_sight(To::All);
+            run::tell_hosts(To::Front, FromScreen::CameForward);
         }
 
         #[unsafe(method(windowDidMiniaturize:))]
         fn window_did_miniaturize(&self, _notification: &NSNotification) {
-            tell_sight();
+            tell_sight(To::All);
         }
 
         #[unsafe(method(windowDidDeminiaturize:))]
         fn window_did_deminiaturize(&self, _notification: &NSNotification) {
-            tell_sight();
+            tell_sight(To::All);
         }
 
         #[unsafe(method(windowWillClose:))]
         fn window_will_close(&self, _notification: &NSNotification) {
             // It can still be seen now.
-            after(0.0, tell_sight);
+            after(0.0, || tell_sight(To::All));
         }
 
         #[unsafe(method(windowDidResignKey:))]
@@ -686,17 +734,74 @@ pub(crate) fn perform(on: &HostId, action: Action) {
 }
 
 /// Tells a host how the window is. One that is new does not know.
-pub(crate) fn tell_window() {
-    tell_sight();
-    if let Some(shown) = is_sidebar_shown() {
-        run::send(FromScreen::SidebarShown { is_shown: shown });
-        run::send(FromScreen::PanelShown {
-            panel: shown_panel(),
-        });
+pub(crate) fn tell_window(host: HostId) {
+    tell_sight(To::One(host.clone()));
+    let Some(is_shown) = is_sidebar_shown() else {
+        return;
+    };
+    run::tell_hosts(To::One(host.clone()), FromScreen::SidebarShown { is_shown });
+    if host != HostId::Own {
+        return;
     }
+    let panel = shown_panel();
+    run::tell_hosts(To::One(host), FromScreen::PanelShown { panel });
     if SETTINGS.with(|settings| settings.get().is_some()) {
         settings_shown();
     }
+}
+
+/// Tells a host what shows beside its chat and below.
+pub(crate) fn tell_panels(host: &HostId) {
+    let to = || To::One(host.clone());
+    let panel = shown_panel();
+    run::tell_hosts(to(), FromScreen::PanelShown { panel });
+    let is_shown = is_terminal_shown();
+    run::tell_hosts(to(), FromScreen::TerminalShown { is_shown });
+}
+
+/// Has the window show the session of `host`.
+pub(crate) fn show_front(host: &HostId) {
+    let Some(views) = views::of_session(host) else {
+        log::could_not_for("show a session", "not all of it came");
+        return;
+    };
+    let panel = shown_panel();
+    let has_keyboard = is_keyboard_in_chat();
+    crate::swift_ui::forget_completions();
+    MAIN_WINDOW.with(|main| {
+        if let Some(main) = main.get() {
+            main.places.fill(&views, panel.as_ref());
+            main.beside.replace(views.beside);
+        }
+    });
+    if has_keyboard || LOST_KEYBOARD.take() {
+        crate::swift_ui::go_to_message();
+    }
+}
+
+/// Has the window show only the title of a session that is to come.
+pub(crate) fn show_blank(title: &str) {
+    LOST_KEYBOARD.set(LOST_KEYBOARD.get() || is_keyboard_in_chat());
+    let blank = crate::swift_ui::make_blank(title, is_sidebar_shown() == Some(true));
+    MAIN_WINDOW.with(|main| {
+        if let Some(main) = main.get() {
+            main.places.empty();
+            if let Some(blank) = &blank {
+                put(&main.places.chat, blank);
+            }
+        }
+    });
+}
+
+fn is_keyboard_in_chat() -> bool {
+    MAIN_WINDOW.with(|main| {
+        let Some(main) = main.get() else {
+            return false;
+        };
+        let keyboard = main.window.firstResponder();
+        let view = keyboard.as_ref().and_then(|it| it.downcast_ref::<NSView>());
+        view.is_some_and(|view| view.isDescendantOf(&main.places.chat))
+    })
 }
 
 /// Does what the host `from` has for the window, its only screen.
@@ -828,10 +933,10 @@ fn open_what_came(part: Part) {
             show_settings();
         }
     } else if DELEGATE.with_borrow(Option::is_some)
-        && let Some(views) = views::make(&HostId::Own, perform)
+        && let Some((sidebar, views)) = views::make(perform)
         && let Some(delegate) = DELEGATE.take()
     {
-        open_window(&delegate, views);
+        open_window(&delegate, &sidebar, views);
         // Of the apps with the same data, only one gets this far.
         preview::clear();
         run::tell(Event::WindowOpened);
@@ -916,7 +1021,7 @@ impl AppDelegate {
     }
 }
 
-fn open_window(delegate: &AppDelegate, views: Views) {
+fn open_window(delegate: &AppDelegate, sidebar: &NSView, views: Views) {
     let mtm = delegate.mtm();
     let style = NSWindowStyleMask::Titled
         | NSWindowStyleMask::Closable
@@ -940,16 +1045,11 @@ fn open_window(delegate: &AppDelegate, views: Views) {
     window.setTitlebarAppearsTransparent(true);
 
     let columns = panels_controller(Divider::Vertical, mtm);
-    let chat = split_item(&view_controller(&views.chat, mtm), CHAT_MIN_WIDTH);
+    let places = Places::new(mtm);
+    places.fill(&views, None);
+    let chat = split_item(&view_controller(&places.chat, mtm), CHAT_MIN_WIDTH);
     columns.addSplitViewItem(&chat);
-    let holder = NSView::new(mtm);
-    for (_, view) in &views.beside {
-        // `fill` goes by the autoresizing mask.
-        view.setTranslatesAutoresizingMaskIntoConstraints(true);
-        fill(&holder, view);
-        view.setHidden(true);
-    }
-    let panel = split_item(&view_controller(&holder, mtm), PANEL_MIN_WIDTH);
+    let panel = split_item(&view_controller(&places.beside, mtm), PANEL_MIN_WIDTH);
     panel.setCanCollapse(true);
     // The chat takes up the change when the window is resized.
     panel.setHoldingPriority(chat.holdingPriority() + 1.0);
@@ -958,13 +1058,13 @@ fn open_window(delegate: &AppDelegate, views: Views) {
     let rows = panels_controller(Divider::Horizontal, mtm);
     let upper = split_item(&columns, CHAT_MIN_HEIGHT);
     rows.addSplitViewItem(&upper);
-    let terminal = split_item(&view_controller(&views.terminal, mtm), TERMINAL_MIN_HEIGHT);
+    let terminal = split_item(&view_controller(&places.terminal, mtm), TERMINAL_MIN_HEIGHT);
     terminal.setCanCollapse(true);
     terminal.setHoldingPriority(upper.holdingPriority() + 1.0);
     rows.addSplitViewItem(&terminal);
 
     let split = split_controller(Divider::Vertical, mtm);
-    let sidebar = split_item(&view_controller(&views.sidebar, mtm), SIDEBAR_MIN_WIDTH);
+    let sidebar = split_item(&view_controller(sidebar, mtm), SIDEBAR_MIN_WIDTH);
     sidebar.setMaximumThickness(SIDEBAR_MAX_WIDTH);
     sidebar.setCanCollapse(true);
     let rest = split_item(&rows, CHAT_MIN_WIDTH);
@@ -1005,7 +1105,8 @@ fn open_window(delegate: &AppDelegate, views: Views) {
             sidebar,
             columns,
             panel,
-            views: views.beside,
+            beside: RefCell::new(views.beside),
+            places,
             rows,
             terminal,
         });
@@ -1026,7 +1127,7 @@ fn open_window(delegate: &AppDelegate, views: Views) {
         run::send(FromScreen::SidebarShown { is_shown: shown });
     }
     show_window();
-    tell_sight();
+    tell_sight(To::All);
 }
 
 /// Opens the licenses that `scripts/bundle.sh` puts into the app.
@@ -1229,8 +1330,8 @@ pub(crate) fn make_window(
     window
 }
 
-/// Tells the host whether the app is in front and whether the user can see the window.
-fn tell_sight() {
+/// Tells hosts whether the app is in front and whether the user can see the window.
+fn tell_sight(to: To) {
     let sight = MAIN_WINDOW.with(|main| {
         let window = &main.get()?.window;
         let is_active = NSApplication::sharedApplication(window.mtm()).isActive();
@@ -1240,7 +1341,7 @@ fn tell_sight() {
         })
     });
     if let Some(sight) = sight {
-        run::send(FromScreen::Seen { sight });
+        run::tell_hosts(to, FromScreen::Seen { sight });
     }
 }
 
@@ -1267,14 +1368,15 @@ fn toggle_sidebar() {
         Some(!collapse)
     });
     if let Some(shown) = shown {
-        run::send(FromScreen::SidebarShown { is_shown: shown });
+        run::tell_hosts(To::All, FromScreen::SidebarShown { is_shown: shown });
     }
 }
 
 fn shown_panel() -> Option<SidePanel> {
     MAIN_WINDOW.with(|main| {
         let main = main.get().filter(|main| !main.panel.isCollapsed())?;
-        let shown = main.views.iter().find(|(_, view)| !view.isHidden())?;
+        let beside = main.beside.borrow();
+        let shown = beside.iter().find(|(_, view)| !view.isHidden())?;
         Some(shown.0.clone())
     })
 }
@@ -1290,7 +1392,7 @@ fn show(panel: Option<SidePanel>) {
             return;
         };
         if let Some(panel) = &panel {
-            for (other, view) in &main.views {
+            for (other, view) in &*main.beside.borrow() {
                 view.setHidden(other != panel);
             }
         }
@@ -1298,14 +1400,13 @@ fn show(panel: Option<SidePanel>) {
         if main.panel.isCollapsed() == shown {
             main.panel.setCollapsed(!shown);
             let split = main.columns.splitView();
-            let width = main.views.first();
-            let width = width.map_or(0.0, |(_, view)| view.frame().size.width);
+            let width = main.places.beside.frame().size.width;
             if shown && width <= PANEL_MIN_WIDTH {
                 split.setPosition_ofDividerAtIndex(split.frame().size.width - PANEL_WIDTH, 0);
             }
         }
     });
-    run::send(FromScreen::PanelShown { panel });
+    run::tell_hosts(To::Front, FromScreen::PanelShown { panel });
 }
 
 fn is_terminal_shown() -> bool {
@@ -1333,7 +1434,7 @@ fn set_terminal_shown(shown: bool) {
             split.setPosition_ofDividerAtIndex(split.frame().size.height - TERMINAL_HEIGHT, 0);
         }
     });
-    run::send(FromScreen::TerminalShown { is_shown: shown });
+    run::tell_hosts(To::Front, FromScreen::TerminalShown { is_shown: shown });
 }
 
 #[cfg(test)]

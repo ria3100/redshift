@@ -12,18 +12,17 @@ use redshift_protocol::contract::{
 };
 use redshift_protocol::layout::Layout;
 use redshift_protocol::message::{
-    Answer, FromScreen, Menus, Part, Question, Refusal, Shown, ToScreen,
+    Answer, FromScreen, Menus, Part, Question, Refusal, Shown, ToScreen, Work,
 };
 
 use crate::about_host;
-use crate::clock::Clock;
 use crate::connection::{self, Connection, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::hosts::HostId;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
 use crate::log::{Past, Version};
-use crate::machine::{self, Machines, News, Says};
+use crate::machine::{self, Machines};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::not_done::NotDone;
 use crate::put_away::{self, Pressed};
@@ -32,6 +31,11 @@ use crate::report::{self, Report};
 use crate::screen::Screen;
 use crate::sidebar::Sidebar;
 use crate::wire::Order;
+
+mod front;
+
+pub use front::To;
+use front::{Front, Other, can_answer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Alarm {
@@ -44,6 +48,8 @@ pub enum Alarm {
 pub enum Look {
     Drafts,
     Guard,
+    /// Whether the session that the user goes to has come, by the number of that.
+    Switch(u64),
 }
 
 #[derive(Debug)]
@@ -69,6 +75,13 @@ pub enum Event {
         on: HostId,
         action: Action,
     },
+    /// How the window or the app is now, for the hosts.
+    Window {
+        to: To,
+        says: FromScreen,
+    },
+    /// The app ends right after this.
+    Ends,
     /// The user does not want to wait any longer for the work.
     WantsNow {
         own: OwnHost,
@@ -152,6 +165,14 @@ pub enum Effect {
     ShowWaiting(u32),
     /// A part of the window that is made here, or of a host whose session the window does not show.
     ShowPart(HostId, Shown),
+    /// Puts the chat of that host and what goes with it into the window, in the place of another.
+    ShowFront(HostId),
+    /// Nothing but a title, until that.
+    ShowBlank {
+        title: String,
+    },
+    /// What the views of that host have is not needed any more.
+    ForgetHost(HostId),
     LoseShells,
     WatchShells,
     /// Another app without a host may have the same data.
@@ -187,8 +208,10 @@ pub enum Effect {
     BringForward {
         app: i32,
     },
-    /// Tells the host how the window is.
-    TellWindow,
+    /// Tells the host how the window is. It is answered with [`Event::Window`], as is the next.
+    TellWindow(HostId),
+    /// Tells the host what shows beside its chat and below.
+    TellPanels(HostId),
     /// Opens its window, or brings it to the front.
     OpenReport(ReportSnapshot),
     /// Shows something else in it.
@@ -211,6 +234,8 @@ pub struct App {
     /// With the host of this Mac.
     connection: Connection,
     own: Screen,
+    others: Vec<Other>,
+    front: Front,
     sidebar: Sidebar,
     /// It was asked how that was arranged.
     knows_layout: bool,
@@ -260,6 +285,8 @@ impl App {
         Self {
             connection: Connection::new(language.clone()),
             own: Screen::new(HostId::Own, is_far),
+            others: Vec::new(),
+            front: Front::new(),
             sidebar: Sidebar::default(),
             knows_layout: false,
             machines: Machines::new(language.clone()),
@@ -286,22 +313,16 @@ impl App {
                 self.show_sidebar(does);
                 self.show_machines(does);
             }
-            Event::Time {
-                alarm: Alarm::Connection(alarm),
-                own,
-                user,
-            } => self.connect(connection::Event::Time { alarm, own, user }, now, does),
-            Event::Time {
-                alarm: Alarm::Leaving(alarm),
-                own,
-                user,
-            } => {
-                let time = leaving::Event::Time {
-                    alarm,
-                    host: self.host(own),
-                    is_busy: user.is_busy,
-                };
-                self.leave(time, now, does);
+            Event::Time { alarm, own, user } => self.time(alarm, own, user, now, does),
+            Event::Looks {
+                look: Look::Switch(turn),
+                ..
+            } => self.stop_showing(turn, does),
+            Event::Window { to, says } => self.tell_of_window(&to, &says, does),
+            Event::Ends => {
+                for other in &mut self.others {
+                    other.tell_all(now, does);
+                }
             }
             Event::Looks { at, look } => {
                 if let Some(screen) = self.screen(&at) {
@@ -316,7 +337,7 @@ impl App {
                 self.report = Some(report);
             }
             Event::WantsNow { own } => {
-                let work = self.menus().work.clone();
+                let work = self.work().clone();
                 self.leave(leaving::Event::WantsNow { own, work }, now, does);
             }
             Event::Showed {
@@ -328,10 +349,16 @@ impl App {
                 if let Some(screen) = self.screen(&on) {
                     screen.showed((number, is_read), chat.as_deref(), now, does);
                 }
+                self.look_who_came(&on, now, does);
             }
             Event::Pressed(key) => self.own.pressed(key),
             Event::WindowOpened => self.own.look_at_guard(now, does),
-            Event::SeesImage { session, path } => self.own.sees_image(session, path, does),
+            Event::SeesImage { session, path } => {
+                // Those of another machine are not here.
+                if self.front() == HostId::Own {
+                    self.own.sees_image(session, path, does);
+                }
+            }
             Event::CouldNotShowFile => {
                 let not_done = NotDone::Refused(Refusal::NoFile);
                 self.own.show_not_done(not_done, does);
@@ -346,18 +373,11 @@ impl App {
                     screen.guard_shown(state);
                 }
             }
-            Event::OpensQuestion { on, id, question } => {
-                let quits = self.quits();
-                if let Some(screen) = self.screen(&on) {
-                    does.push(match screen.refuse_question(&id, quits) {
-                        Some(unasked) => Order::Send(unasked).into(),
-                        None => Effect::AskForHost { on, id, question },
-                    });
-                }
-            }
+            Event::OpensQuestion { on, id, question } => self.open_question(on, id, question, does),
             Event::AnswersQuestion { on, id, answer } => {
                 if let Some(screen) = self.screen(&on) {
-                    does.push(Order::Send(screen.answer_question(id, answer)).into());
+                    let answer = screen.answer_question(id, answer);
+                    screen.say(answer, does);
                 }
             }
             Event::OpensTrouble(trouble) => {
@@ -374,7 +394,50 @@ impl App {
             } => self.heard_of_host(question, answer, own, now, does),
         }
         self.show_put_away(does);
+        self.say_in_front(does);
         effects
+    }
+
+    fn time(
+        &mut self,
+        alarm: Alarm,
+        own: OwnHost,
+        user: User,
+        now: Instant,
+        does: &mut Vec<Effect>,
+    ) {
+        match alarm {
+            Alarm::Connection(alarm) => {
+                let time = connection::Event::Time { alarm, own, user };
+                self.connect(time, now, does);
+            }
+            Alarm::Leaving(alarm) => {
+                let time = leaving::Event::Time {
+                    alarm,
+                    host: self.host(own),
+                    is_busy: user.is_busy,
+                };
+                self.leave(time, now, does);
+            }
+        }
+    }
+
+    fn open_question(
+        &mut self,
+        on: HostId,
+        id: String,
+        question: Question,
+        does: &mut Vec<Effect>,
+    ) {
+        let quits = self.quits();
+        let Some(screen) = self.screen(&on) else {
+            return;
+        };
+        let can_answer = can_answer(&on, &question);
+        match screen.refuse_question(&id, can_answer && quits == Quits::No) {
+            Some(unasked) => screen.say(unasked, does),
+            None => does.push(Effect::AskForHost { on, id, question }),
+        }
     }
 
     fn did(&mut self, on: &HostId, action: Action, now: Instant, does: &mut Vec<Effect>) {
@@ -397,11 +460,26 @@ impl App {
             Action::CloseReport => does.push(Effect::CloseReport),
             action => {
                 if let Some(event) = about_machines(&action) {
-                    self.tell_machines(event, now, does);
-                } else if let Some(action) = self.in_sidebar(on, action, does)
-                    && let Some(screen) = self.screen(on)
-                {
-                    screen.act(action, now, does);
+                    return self.tell_machines(event, now, does);
+                }
+                let Some(on) = self.host_for(on, &action) else {
+                    return;
+                };
+                match self.in_sidebar(&on, action, does) {
+                    Some(Action::SelectSession { session }) if self.changes_front(&on) => {
+                        self.go(&on, session, now, does);
+                    }
+                    Some(Action::NewShell { .. }) if on != HostId::Own => {
+                        if let Some(screen) = self.screen(&on) {
+                            screen.show_not_done(NotDone::NoShells, does);
+                        }
+                    }
+                    Some(action) => {
+                        if let Some(screen) = self.screen(&on) {
+                            screen.act(action, now, does);
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -433,8 +511,8 @@ impl App {
             action => action,
         };
         if let Action::SelectSession { session } = &action
-            && *on == HostId::Own
-            && self.is_welcome()
+            && self.is_aim(on)
+            && self.screen_of(on).is_some_and(Screen::is_welcome)
         {
             self.sidebar.goes_to(session);
         }
@@ -450,23 +528,19 @@ impl App {
 
     /// Tells each host which of what it has shows.
     fn tell_hosts(&mut self, does: &mut Vec<Effect>) {
-        let (own, machines) = (self.connection.is_welcome(), &self.machines);
-        let news = self.sidebar.news(|host| match host {
-            HostId::Own => own,
-            HostId::Machine(id) => machines.is_welcome(id),
-        });
+        let (own, others) = (&self.own, &self.others);
+        let screen = |host: &HostId| match host {
+            HostId::Own => Some(own),
+            HostId::Machine(_) => others.iter().find_map(|other| other.screen_if(host)),
+        };
+        let news = self
+            .sidebar
+            .news(|host| screen(host).is_some_and(Screen::is_welcome));
         for (host, message) in news {
-            does.extend(match host {
-                HostId::Own => Some(Order::Send(message).into()),
-                HostId::Machine(id) => self.send_to(&id, message),
-            });
+            if let Some(screen) = screen(&host) {
+                screen.say(message, does);
+            }
         }
-    }
-
-    /// Without a connection it is dropped.
-    fn send_to(&self, machine: &str, message: FromScreen) -> Option<Effect> {
-        let order = self.machines.send(machine, message)?;
-        Some(Order::Machine(order).into())
     }
 
     /// What the host sent goes on with the lists made of it, so that all parts of an update still show
@@ -507,7 +581,7 @@ impl App {
         let host = connection.version().map(|version| report::Host {
             version,
             is_silent: connection.is_silent(),
-            agents: &self.menus().agents,
+            agents: &self.own.menus().agents,
         });
         let mut report = Report::new(system, &self.language, host.as_ref(), past);
         if let Some(last) = &self.report {
@@ -603,7 +677,7 @@ impl App {
                 connection::Effect::Note(note) => Order::Note(note).into(),
                 connection::Effect::Greeted => {
                     // Before the host hears what the user sees.
-                    let is_front = self.front() == HostId::Own;
+                    let is_front = self.is_aim(&HostId::Own);
                     does.push(Order::Send(FromScreen::Front { is_front }).into());
                     self.sidebar.greeted();
                     self.tell_hosts(does);
@@ -625,6 +699,7 @@ impl App {
                 }
                 connection::Effect::Pass(mut message) => {
                     self.arrange(&mut message, does);
+                    self.look_who_refused(&HostId::Own, &message, now, does);
                     leaves = self.own.hear(*message, does);
                     continue;
                 }
@@ -632,15 +707,6 @@ impl App {
             does.push(done);
         }
         leaves
-    }
-
-    /// `None` if there is none of that host, as after it was removed.
-    fn screen(&mut self, of: &HostId) -> Option<&mut Screen> {
-        (*of == HostId::Own).then_some(&mut self.own)
-    }
-
-    fn screen_of(&self, host: &HostId) -> Option<&Screen> {
-        (*host == HostId::Own).then_some(&self.own)
     }
 
     fn tell_machines(&mut self, event: machine::Event, now: Instant, does: &mut Vec<Effect>) {
@@ -651,7 +717,9 @@ impl App {
         if !changed.gone.is_empty() {
             does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
         }
+        self.have_others();
         for host in changed.gone {
+            self.lose_other(&host, now, does);
             let none = IconsSnapshot { icons: Vec::new() };
             if let Ok(body) = serde_json::value::to_raw_value(&none) {
                 let part = Part::Icons;
@@ -660,11 +728,12 @@ impl App {
         }
         let mut is_other = changed.is_any;
         for news in self.machines.news() {
-            is_other |= self.hear_of(news, does);
+            is_other |= self.hear_of(news, now, does);
         }
         if is_other {
             self.show_sidebar(does);
         }
+        self.show_states(does);
         self.show_machines(does);
     }
 
@@ -678,50 +747,6 @@ impl App {
                 self.shown_machines = Some(snapshot);
             }
         }
-    }
-
-    /// What came of another machine, whose sessions the window only lists. Returns whether the lists are
-    /// others.
-    fn hear_of(&mut self, news: News, does: &mut Vec<Effect>) -> bool {
-        let News { machine, at, says } = news;
-        let mut is_other = false;
-        let answer = match says {
-            Says::Welcome { now } => {
-                self.sidebar.greeted_by(&machine, Clock::new(now, at));
-                is_other = true;
-                FromScreen::Front { is_front: false }
-            }
-            Says::Unreadable => FromScreen::Lost,
-            Says::Message(message) => {
-                let ToScreen::Show { number, snapshots } = *message else {
-                    return false;
-                };
-                let mut is_read = true;
-                for shown in snapshots {
-                    match shown.part {
-                        Part::Sidebar => match serde_json::from_str(shown.body.get()) {
-                            Ok(entries) => {
-                                self.sidebar.came_from(&machine, entries, at);
-                                is_other = true;
-                            }
-                            Err(_) => is_read = false,
-                        },
-                        Part::Icons => {
-                            let host = HostId::Machine(machine.clone());
-                            does.push(Effect::ShowPart(host, shown));
-                        }
-                        _ => {}
-                    }
-                }
-                if is_read {
-                    FromScreen::Ack { number }
-                } else {
-                    FromScreen::Lost
-                }
-            }
-        };
-        does.extend(self.send_to(&machine, answer));
-        is_other
     }
 
     fn heard_of_host(
@@ -774,7 +799,7 @@ impl App {
                 leaving::Effect::InstallUpdate => Effect::InstallUpdate,
                 leaving::Effect::ForgetUpdate => Effect::ForgetUpdate,
                 leaving::Effect::BringForward { app } => Effect::BringForward { app },
-                leaving::Effect::TellWindow => Effect::TellWindow,
+                leaving::Effect::TellWindow => Effect::TellWindow(HostId::Own),
                 leaving::Effect::Note(note) => Order::Note(note).into(),
             };
             does.push(done);
@@ -795,14 +820,14 @@ impl App {
         self.connection.is_welcome()
     }
 
-    /// The host whose session the window shows.
-    pub fn front(&self) -> HostId {
-        HostId::Own
+    /// What the menus depend on, as the host in front told of it last.
+    pub fn menus(&self) -> &Menus {
+        self.in_window().menus()
     }
 
-    /// What the menus depend on, as the host told of it last.
-    pub fn menus(&self) -> &Menus {
-        self.own.menus()
+    /// What goes on at the host of this Mac.
+    pub fn work(&self) -> &Work {
+        &self.own.menus().work
     }
 
     /// What fields are to show, and whether the user goes on after it.
@@ -820,14 +845,21 @@ impl App {
     /// shell or not.
     pub fn menu_item(&mut self, command: &Command, is_in_shell: bool, now: Instant) -> Item {
         if matches!(command, Command::Allow | Command::Deny) {
-            self.answering.opened(self.own.guard(), now);
+            let mut answering = std::mem::take(&mut self.answering);
+            answering.opened(self.in_window().guard(), now);
+            self.answering = answering;
         }
+        let front = self.in_window();
         let seen = Seen {
-            is_open: self.is_open(),
-            menus: self.menus(),
-            guard: self.own.guard(),
+            is_open: if self.front() == HostId::Own {
+                self.is_open()
+            } else {
+                front.is_welcome()
+            },
+            menus: front.menus(),
+            guard: front.guard(),
             answering: &self.answering,
-            asked: self.own.asked(),
+            asked: front.asked(),
             is_in_shell,
             around: self.sidebar.around(),
         };
@@ -836,7 +868,8 @@ impl App {
 
     /// What is in the menu of `list` when it opens now.
     pub fn rows(&self, list: List) -> Vec<Row> {
-        menus::rows(list, self.menus(), self.own.asked())
+        let front = self.in_window();
+        menus::rows(list, front.menus(), front.asked())
     }
 
     /// What the user did by choosing `command`. It is told as [`Event::Did`].
@@ -846,12 +879,15 @@ impl App {
             let select = session.map(|session| Action::SelectSession { session });
             return select.into_iter().collect();
         }
-        command.actions(self.own.menus(), &mut self.answering)
+        let mut answering = std::mem::take(&mut self.answering);
+        let actions = command.actions(self.in_window().menus(), &mut answering);
+        self.answering = answering;
+        actions
     }
 
     /// What the screen has of what the user writes, for a check without the window.
     pub fn debug_drafts(&self) -> String {
-        self.own.drafts().debug()
+        self.in_window().drafts().debug()
     }
 
     /// How it stands with the other machines, for the same.
@@ -861,7 +897,7 @@ impl App {
 
     /// What the chat was given of the approvals, for the same.
     pub fn debug_guard(&self) -> String {
-        serde_json::to_string(&self.own.shown_guard()).unwrap_or_default()
+        serde_json::to_string(&self.in_window().shown_guard()).unwrap_or_default()
     }
 }
 
@@ -873,7 +909,6 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field, PutAwayKind, PutAwayNotice};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
-    use redshift_protocol::machines::Machine;
     use redshift_protocol::message::{Bytes, Showing, Speaks};
 
     use super::*;
@@ -1040,6 +1075,7 @@ mod tests {
                 Effect::Pass { .. } => "pass".into(),
                 Effect::ShowDrafts(_) => "ShowDrafts".into(),
                 Effect::ShowGuard(_) => "ShowGuard".into(),
+                Effect::TellWindow(_) => "TellWindow".into(),
                 Effect::ShowState(_, state) => format!("ShowState({state:?})"),
                 Effect::ShowNotDone(_, words) => format!("ShowNotDone({words:?})"),
                 Effect::ShowPutAway(shown) => match shown {
@@ -1959,94 +1995,5 @@ mod tests {
         let arranged = act(Action::ArrangeSidebar { tab });
         let shows = "ShowPlace { place: Sessions }";
         assert_eq!(arranged, ["save", "lists", shows]);
-    }
-
-    /// What another machine hears, and what shows of it.
-    fn about_machine(does: &[Effect]) -> Vec<String> {
-        let brief = |effect: &Effect| {
-            Some(match effect {
-                Effect::Wire(Order::Machine(machine::Order::Send { message, .. })) => match message
-                {
-                    FromScreen::Opened { .. } => "opened".into(),
-                    message => format!("{message:?}"),
-                },
-                Effect::Wire(Order::SaveLayout(_)) => "save".into(),
-                Effect::ShowPart(host, shown) => format!("{:?} {host:?}", shown.part),
-                _ => return None,
-            })
-        };
-        does.iter().filter_map(brief).collect()
-    }
-
-    #[test]
-    fn another_machine_is_listed_and_its_sessions_are_not_opened_yet() {
-        let shown = |part, json: String| {
-            let body = serde_json::value::RawValue::from_string(json).unwrap();
-            Shown { part, body }
-        };
-        let entries = crate::sidebar::tests::entries();
-        let list = || shown(Part::Sidebar, serde_json::to_string(&entries).unwrap());
-        let mut trial = Trial::connected();
-        trial.hear(
-            1,
-            ToScreen::Show {
-                number: 1,
-                snapshots: vec![list()],
-            },
-        );
-        let mut tell = |event| about_machine(&trial.app.on(event, trial.now));
-        let mac = Machine {
-            id: "m".into(),
-            ..Machine::new("mac")
-        };
-        tell(Event::Machine(machine::Event::Loaded(vec![mac])));
-        let number = 1;
-        tell(Event::Machine(machine::Event::Tried {
-            number,
-            key_name: None,
-            result: Ok(()),
-        }));
-        let hears = |message| {
-            let what = Heard::Message(message);
-            Event::Machine(machine::Event::Heard {
-                number,
-                what,
-                at: 0,
-            })
-        };
-        tell(hears(ToScreen::Greet { key: "k".into() }));
-        let welcome = ToScreen::Welcome {
-            speaks: Speaks::own(),
-            version: "1".into(),
-            working: 0,
-            machine: None,
-            host: None,
-            now: None,
-        };
-        let (own, other) = ("Sidebar Own", "Icons Machine(\"m\")");
-        let front = "Front { is_front: false }";
-        assert_eq!(tell(hears(welcome)), [front, own, "opened"]);
-        let icons = shown(Part::Icons, r#"{"icons":[]}"#.into());
-        let show = ToScreen::Show {
-            number: 7,
-            snapshots: vec![icons, list()],
-        };
-        assert_eq!(tell(hears(show)), [other, "Ack { number: 7 }", own]);
-        let unreadable = ToScreen::Show {
-            number: 8,
-            snapshots: vec![shown(Part::Sidebar, "{}".into())],
-        };
-        assert_eq!(tell(hears(unreadable)), ["Lost"]);
-
-        let on = || HostId::Machine("m".into());
-        let session = "late".into();
-        let action = Action::SelectSession { session };
-        assert_eq!(tell(Event::Did { on: on(), action }), [""; 0]);
-        let (project, open) = ("x".into(), true);
-        let action = Action::SetInactiveExpanded { project, on: open };
-        let does = tell(Event::Did { on: on(), action });
-        assert_eq!(does, ["save", own, "opened"], "only that host hears of it");
-        let removes = machine::Event::Removes { id: "m".into() };
-        assert_eq!(tell(Event::Machine(removes)), ["save", other, own]);
     }
 }

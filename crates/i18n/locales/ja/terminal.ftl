@@ -8,6 +8,7 @@ terminal-hide = ターミナルを非表示
 terminal-tabs-help = 左右の矢印キーでタブを選択、Delete キーで閉じる
 terminal-tabs-all = すべてのタブ
 terminal-new = 新しいターミナル
+terminal-not-far = 別のマシンのターミナルはまだ使えません
 terminal-not-started = ターミナルを開始できませんでした: { $reason }
 terminal-ended = 終了コード { $code } で終了しました
 terminal-ended-by-signal = シグナル { $signal } で終了しました

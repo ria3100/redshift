@@ -6,8 +6,6 @@
 
 use redshift_protocol::message::{Answer, FromScreen};
 
-use crate::connection::Quits;
-
 /// The questions of one host.
 #[derive(Default)]
 pub struct Asking {
@@ -26,8 +24,8 @@ impl Asking {
     }
 
     /// Its dialog is about to open. If it may not, this is what the host is told instead.
-    pub fn refuse(&mut self, id: &str, quits: Quits) -> Option<FromScreen> {
-        (quits != Quits::No).then(|| {
+    pub fn refuse(&mut self, id: &str, may_open: bool) -> Option<FromScreen> {
+        (!may_open).then(|| {
             self.asked = None;
             FromScreen::Unasked { id: id.to_owned() }
         })
@@ -47,7 +45,7 @@ mod tests {
     fn a_question_that_comes_again_is_put_once() {
         let mut asking = Asking::default();
         assert!(asking.came("1"));
-        assert_eq!(asking.refuse("1", Quits::No), None);
+        assert_eq!(asking.refuse("1", true), None);
         assert!(!asking.came("1"), "the connection is new");
         let answer = asking.answered("1".into(), Answer::Confirmed);
         let expected = FromScreen::Answered {
@@ -59,13 +57,11 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_while_the_app_quits() {
-        for quits in [Quits::Begins, Quits::Ends, Quits::Leaves] {
-            let mut asking = Asking::default();
-            assert!(asking.came("1"));
-            let unasked = Some(FromScreen::Unasked { id: "1".into() });
-            assert_eq!(asking.refuse("1", quits), unasked);
-            assert!(asking.came("1"), "the user may stay after all");
-        }
+    fn what_may_not_open_can_come_again() {
+        let mut asking = Asking::default();
+        assert!(asking.came("1"));
+        let unasked = Some(FromScreen::Unasked { id: "1".into() });
+        assert_eq!(asking.refuse("1", false), unasked);
+        assert!(asking.came("1"), "the user may stay after all");
     }
 }

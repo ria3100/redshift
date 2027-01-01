@@ -176,3 +176,7 @@ extension CompletionKind {
         if case let .bot(bot) = self { bot } else { nil }
     }
 }
+
+/// The chat that comes into the window is of another host.
+@_cdecl("redshift_ui_forget_completions")
+public func redshiftUIForgetCompletions() { Offered.shared.show(nil) }

@@ -36,9 +36,17 @@ thread_local! {
     static REPORT: RefCell<Option<SwiftView>> = const { RefCell::new(None) };
 }
 
-/// The views of the window.
+/// Those of them that each host has.
+const OF_SESSION: [Part; 5] = [
+    Part::Chat,
+    Part::Changes,
+    Part::Terminal,
+    Part::Errands,
+    Part::Pull,
+];
+
+/// What the window shows of a session.
 pub(crate) struct Views {
-    pub(crate) sidebar: Retained<NSView>,
     pub(crate) chat: Retained<NSView>,
     /// Those that share the column beside the chat.
     pub(crate) beside: Vec<(SidePanel, Retained<NSView>)>,
@@ -64,11 +72,23 @@ pub(crate) fn show(host: &HostId, shown: Shown) -> bool {
         return crate::swift_ui::show_icons(host, shown.body.get());
     }
     if let Some(view) = view(host, shown.part) {
-        crate::swift_ui::update(&view, shown.body.get())
-    } else {
-        EARLY.with_borrow_mut(|early| early.insert((host.clone(), shown.part), shown));
-        true
+        return crate::swift_ui::update(&view, shown.body.get());
     }
+    let part = shown.part;
+    EARLY.with_borrow_mut(|early| early.insert((host.clone(), part), shown));
+    // What comes next may only be what changed, so the view takes it in also out of the window.
+    *host == HostId::Own || make_part(host, part, crate::app::perform).is_some()
+}
+
+/// Closes the views of a host.
+pub(crate) fn forget(host: &HostId) {
+    let gone: Vec<_> = VIEWS.with_borrow_mut(|views| {
+        let of_host = views.extract_if(|(of, _), _| of == host);
+        of_host.collect()
+    });
+    drop(gone);
+    EARLY.with_borrow_mut(|early| early.retain(|(of, _), _| of != host));
+    STATES.with_borrow_mut(|states| states.remove(host));
 }
 
 /// What is so of the connection with `host`, in all its views.
@@ -144,9 +164,10 @@ pub(crate) fn find(host: &HostId, step: Finding) {
     }
 }
 
-/// Makes the views of the window for `host` once there is something to show in each, which send what
-/// the user does to `perform`; the caller puts them into it.
-pub(crate) fn make(host: &HostId, perform: fn(&HostId, Action)) -> Option<Views> {
+/// Makes the views of the window for the host of this Mac once there is something to show in each, which
+/// send what the user does to `perform`; the caller puts them into it. The sidebar comes first.
+pub(crate) fn make(perform: fn(&HostId, Action)) -> Option<(Retained<NSView>, Views)> {
+    let host = HostId::Own;
     let is_ready = EARLY.with_borrow(|early| {
         let mut parts = WINDOW.iter();
         parts.all(|part| early.contains_key(&(host.clone(), *part)))
@@ -154,10 +175,15 @@ pub(crate) fn make(host: &HostId, perform: fn(&HostId, Action)) -> Option<Views>
     if !is_ready {
         return None;
     }
-    let [sidebar, chat, changes, terminal, errands, pull] =
-        WINDOW.map(|part| make_part(host, part, perform));
+    let made = WINDOW.map(|part| make_part(&host, part, perform));
+    let [sidebar, ..] = made;
+    Some((sidebar?, of_session(&host)?))
+}
+
+/// What the window shows of a session of `host`. `None` if not all of it came.
+pub(crate) fn of_session(host: &HostId) -> Option<Views> {
+    let [chat, changes, terminal, errands, pull] = OF_SESSION.map(|part| view(host, part));
     Some(Views {
-        sidebar: sidebar?,
         chat: chat?,
         beside: vec![
             (SidePanel::Changes, changes?),

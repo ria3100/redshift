@@ -135,6 +135,17 @@ impl Guard {
         self.session = session;
     }
 
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    /// What is in view was not for a while, so that the user needs the time again to read it.
+    pub(crate) fn comes_back(&mut self, now: Instant) {
+        for since in self.in_view.values_mut() {
+            *since = now;
+        }
+    }
+
     pub fn see(&mut self, session: &str, approval: ApprovalKey, is_in_view: bool, now: Instant) {
         let key = Key {
             errand: approval.errand,
