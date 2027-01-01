@@ -531,7 +531,9 @@ pub(crate) mod testing {
 mod tests {
     use std::path::Path;
 
+    use redshift_core::id::new_id;
     use redshift_os::group::exists;
+    use redshift_os::process::program;
 
     use super::testing::{ids, process, until_gone};
     use super::*;
@@ -564,6 +566,38 @@ mod tests {
         settle();
         assert!(began.elapsed().as_secs() < 15);
         until_gone(all, "one that is let go");
+    }
+
+    #[test]
+    fn one_whose_program_was_replaced_meanwhile_is_ended_with_what_it_started() {
+        for is_let_go in [true, false] {
+            // This program, as macOS lets no copies of those it came with run.
+            let copy = std::env::temp_dir().join(format!("agent-{}", new_id()));
+            let said = copy.with_extension("said");
+            std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+            // Neither listens.
+            let (process, child) = process(&format!(
+                "trap '' TERM; /bin/sleep 60 & echo $!; \
+                 exec '{}' --ignored --exact admit::tests::waits > '{}'",
+                copy.display(),
+                said.display()
+            ));
+            let all = ids(&process, child);
+            // It needs its file until then.
+            while !std::fs::read_to_string(&said).is_ok_and(|said| said.contains("running")) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::fs::remove_file(&copy).unwrap();
+            assert!(exists(all[0]) && program(all[0]).is_none());
+            if is_let_go {
+                drop(process);
+                settle();
+            } else {
+                process.force_end().unwrap().join().unwrap();
+            }
+            until_gone(all, "one without its file");
+            std::fs::remove_file(&said).unwrap();
+        }
     }
 
     #[test]
