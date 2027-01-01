@@ -9,7 +9,6 @@ use std::collections::HashMap;
 
 use redshift_agent::{Agent, Health, Offers, Standing, agent};
 use redshift_core::agent::AgentId;
-use redshift_core::carry_over::carry_over;
 use redshift_core::schedule::BotRef;
 use redshift_core::settings::{Defaults, Settings};
 use redshift_core::store::Store;
@@ -35,8 +34,6 @@ pub(crate) struct Agents {
     /// Told by the agents themselves. [`Agents::offers_of`] has the models of all.
     pub(crate) offers: HashMap<AgentId, Offers>,
     pub(crate) settings: Settings,
-    /// The settings could be read, so they can be written without a loss.
-    is_read: bool,
     serial: u64,
 }
 
@@ -75,19 +72,11 @@ impl Found {
 impl Agents {
     pub(super) fn load(store: &Store) -> Self {
         let settings = report_error("read the settings", store.load_settings());
-        let is_read = settings.is_some();
         let offers = report_error("read what agents offer", store.load_offers());
         Self {
             settings: settings.flatten().unwrap_or_default(),
             offers: offers.flatten().unwrap_or_default(),
-            is_read,
             ..Self::default()
-        }
-    }
-
-    pub(super) fn carry_over(&mut self, store: &Store, sessions: &[Session]) {
-        if self.is_read && carry_over(&mut self.settings, sessions) {
-            report_error("save the settings", store.save_settings(&self.settings));
         }
     }
 

@@ -127,7 +127,6 @@ pub fn run() -> Result<()> {
     update::end(&data);
     when_asked_to_end(|| soon(stop))?;
     own_program()?;
-    redshift_core::carry_over::symbols::carry_over(&data)?;
     controller::load(carry_out);
     listen(&data)?;
     sharing::start();

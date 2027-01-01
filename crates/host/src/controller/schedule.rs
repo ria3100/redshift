@@ -216,7 +216,7 @@ impl Scheduling {
     }
 
     pub(super) fn load(store: &Store, workspace: &Workspace) -> Self {
-        let read = store.load_schedules(time_offset);
+        let read = store.load_schedules();
         let is_lost = read.is_err();
         let mut kept = report_error("read the schedules", read)
             .flatten()
@@ -3041,7 +3041,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(15));
 
         let store = Store::new(&root);
-        let schedules = store.load_schedules(|_| 0).unwrap().unwrap();
+        let schedules = store.load_schedules().unwrap().unwrap();
         let schedule = &schedules.all[0];
         assert!(schedule.on && schedule.owed && schedule.runs.is_empty());
         assert_eq!(schedule.failures, 0);

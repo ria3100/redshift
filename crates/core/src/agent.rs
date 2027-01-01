@@ -49,7 +49,6 @@ pub struct Offers {
     pub efforts: Vec<(Option<String>, Vec<Effort>)>,
     /// What models are called by the IDs that the agent tells of them, if those are others than the
     /// ones to choose by.
-    #[serde(default)]
     pub names: Vec<Model>,
 }
 

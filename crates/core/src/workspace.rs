@@ -318,12 +318,7 @@ pub struct Session {
     /// A snooze is over and the user has not looked since.
     pub returned: bool,
     /// The merged pull requests after which the user chose to keep the session.
-    #[serde(
-        default,
-        alias = "kept_after",
-        deserialize_with = "crate::carry_over::one_or_more",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<u32>,
     /// Written on the changes and not sent yet.
     pub comments: Vec<Comment>,

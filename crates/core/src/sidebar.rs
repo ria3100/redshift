@@ -57,10 +57,8 @@ pub struct Layout {
     pub tab: Tab,
     closed: BTreeSet<Heading>,
     /// The copies of a repository on several machines are not shown as one project.
-    #[serde(default)]
     pub keeps_copies_apart: bool,
     /// Of the projects where that is not as at first.
-    #[serde(default)]
     projects: Vec<OfProject>,
 }
 

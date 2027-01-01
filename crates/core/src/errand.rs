@@ -934,15 +934,6 @@ mod tests {
     }
 
     #[test]
-    fn a_look_with_a_color_is_read() {
-        let helper = r#"{"bot":{"type":"own","folder":"review"},"name":"Review","look":{"symbol":"glasses","tint":"blue"}}"#;
-        let helper: Helper = serde_json::from_str(helper).unwrap();
-        assert_eq!(helper.look.symbol, crate::workspace::Symbol::Glasses);
-        let saved = serde_json::to_string(&helper).unwrap();
-        assert!(!saved.contains("tint"), "{saved}");
-    }
-
-    #[test]
     fn the_report_of_a_worker_is_of_its_last_errand() {
         let said = |text: &str| Item::Assistant { text: text.into() };
         let record = Record {

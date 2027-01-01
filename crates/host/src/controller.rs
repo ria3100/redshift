@@ -431,10 +431,8 @@ pub fn load(carry_out: CarryOut) {
     let store = saving::store();
     leftovers::begin(store.clone(), |unclear| operation::tell_unclear(&unclear));
     let home = Home::Own(crate::profile::bots());
-    report_error("carry over which lists are open", store.carry_over_layout());
     let saved = report_error("read the workspace", store.load_workspace());
     let nothing_saved = matches!(saved, Some(None));
-    let is_read = saved.is_some();
     let mut workspace = saved.flatten().unwrap_or_else(|| {
         let mut workspace = Workspace::default();
         let (found, first) = (read_all(&home), first_bots());
@@ -467,10 +465,7 @@ pub fn load(carry_out: CarryOut) {
         }
         session.limit = session.limit.and_then(Limit::restored);
     }
-    let mut agents = Agents::load(&store);
-    if is_read {
-        agents.carry_over(&store, &workspace.sessions);
-    }
+    let agents = Agents::load(&store);
     if workspace.date_archived(now()) {
         report_error("save the workspace", store.save_workspace(&workspace));
     }

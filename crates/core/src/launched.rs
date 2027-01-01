@@ -53,10 +53,8 @@ pub struct Keeper {
     /// `None` until it was seen to run, or the user has to allow it.
     pub registered: Option<Registered>,
     /// It was seen to run since it was registered for that app.
-    #[serde(default)]
     pub has_run: bool,
     /// Which attempt to register it is the last.
-    #[serde(default)]
     pub attempt: Option<String>,
 }
 
@@ -82,7 +80,6 @@ pub struct LaunchedGroup {
     pub members: Vec<Known>,
     /// The user types into it. Such a shell only ends when its terminal is gone, and what it runs has
     /// groups of its own.
-    #[serde(default)]
     pub in_terminal: bool,
 }
 

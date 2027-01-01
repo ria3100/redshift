@@ -16,8 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
-use crate::carry_over::layout::Before;
-use crate::carry_over::schedules::carry_over;
 use crate::detail::Detail;
 use crate::draft::Drafts;
 use crate::errand::{Given, Record, Talk};
@@ -36,15 +34,15 @@ use crate::workspace::Workspace;
 /// Raised when older data can no longer be read as it is.
 const VERSION: u32 = 1;
 /// The same for the workspace.
-pub(crate) const WORKSPACE_VERSION: u32 = 2;
+const WORKSPACE_VERSION: u32 = 2;
 /// The same for conversations.
-pub(crate) const CONVERSATION_VERSION: u32 = 3;
+const CONVERSATION_VERSION: u32 = 3;
 /// The same for what is being written.
-pub(crate) const DRAFT_VERSION: u32 = 2;
+const DRAFT_VERSION: u32 = 2;
 /// The same for schedules.
 const SCHEDULES_VERSION: u32 = 2;
 
-pub(crate) const WORKSPACE_FILE: &str = "workspace.json";
+const WORKSPACE_FILE: &str = "workspace.json";
 const AGENTS_FILE: &str = "agents.json";
 const OPERATIONS_FILE: &str = "operations.json";
 const SETTINGS_FILE: &str = "settings.json";
@@ -56,13 +54,13 @@ const KEEPER_FILE: &str = "host.keeper";
 const MACHINES_FILE: &str = "machines.json";
 const LAYOUT_FILE: &str = "window.json";
 const IDENTITY_FILE: &str = "host.identity";
-pub(crate) const SESSIONS_DIR: &str = "sessions";
+const SESSIONS_DIR: &str = "sessions";
 
 /// The extension of the folder with the errands of a session.
-pub(crate) const ERRANDS: &str = "errands";
+const ERRANDS: &str = "errands";
 
 /// The extension of the file with what is being written in a session.
-pub(crate) const DRAFT: &str = "draft";
+const DRAFT: &str = "draft";
 
 /// Bytes of a session's tool results after which no more are kept.
 const MAX_DETAILS: u64 = 64_000_000;
@@ -96,9 +94,9 @@ struct DetailLine<T> {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Versioned<T> {
-    pub(crate) version: u32,
-    pub(crate) data: T,
+struct Versioned<T> {
+    version: u32,
+    data: T,
 }
 
 /// A file that can be waited for.
@@ -335,31 +333,14 @@ impl Store {
         self.write(self.root.join(MACHINES_FILE), &machines)
     }
 
-    /// How the user arranged the sidebar. Only the app writes it, and the host once
-    /// ([`Self::carry_over_layout`]).
+    /// How the user arranged the sidebar. Only the app writes it.
     pub fn load_layout(&self) -> io::Result<Layout> {
         let layout = self.read(&self.root.join(LAYOUT_FILE))?;
-        Ok(layout.or_else(|| self.layout_before()).unwrap_or_default())
+        Ok(layout.unwrap_or_default())
     }
 
     pub fn save_layout(&self, layout: &Layout) -> io::Result<()> {
         self.write(self.root.join(LAYOUT_FILE), layout)
-    }
-
-    fn layout_before(&self) -> Option<Layout> {
-        // The app may read it before the host has carried it over from an older version.
-        let bytes = std::fs::read(self.root.join(WORKSPACE_FILE)).ok()?;
-        let before: Versioned<Before> = serde_json::from_slice(&bytes).ok()?;
-        before.data.layout()
-    }
-
-    /// To be called before the workspace is saved, which is without it then.
-    pub fn carry_over_layout(&self) -> io::Result<()> {
-        if self.root.join(LAYOUT_FILE).try_exists()? {
-            return Ok(());
-        }
-        let before = self.layout_before();
-        before.map_or(Ok(()), |layout| self.save_layout(&layout))
     }
 
     pub fn load_settings(&self) -> io::Result<Option<Settings>> {
@@ -388,21 +369,9 @@ impl Store {
         self.write(self.root.join(OWNERS_FILE), owners)
     }
 
-    /// `offset_at` is how far local time is ahead of UTC. A file of the first version stays beside
-    /// the one that is made of it.
-    pub fn load_schedules(&self, offset_at: impl Fn(i64) -> i64) -> io::Result<Option<Schedules>> {
+    pub fn load_schedules(&self) -> io::Result<Option<Schedules>> {
         let path = self.root.join(SCHEDULES_FILE);
-        let Some(Ok(mut old)) = self.read_as::<Value>(VERSION, &path)? else {
-            return or_aside(&path, self.read_as(SCHEDULES_VERSION, &path)?);
-        };
-        carry_over(&mut old, offset_at);
-        let read = serde_json::from_value(old).map_err(text);
-        let read: Option<Schedules> = or_aside(&path, Some(read))?;
-        if let Some(schedules) = &read {
-            std::fs::copy(&path, path.with_extension("version-1.json"))?;
-            self.save_schedules(schedules)?;
-        }
-        Ok(read)
+        or_aside(&path, self.read_as(SCHEDULES_VERSION, &path)?)
     }
 
     pub fn save_schedules(&self, schedules: &Schedules) -> io::Result<()> {
@@ -653,13 +622,13 @@ fn writing<T: Serialize>(version: u32, path: PathBuf, data: &T) -> io::Result<Ch
     Ok(Change::Write { path, bytes })
 }
 
-pub(crate) fn rewind_of(mut saved: Value) -> Result<Rewind, String> {
+fn rewind_of(mut saved: Value) -> Result<Rewind, String> {
     let read = serde_json::from_value(saved["items"].take()).map_err(text)?;
     saved["items"] = serde_json::to_value(items(read)).map_err(text)?;
     serde_json::from_value(saved).map_err(text)
 }
 
-pub(crate) fn record_of(saved: Value) -> Result<Record, String> {
+fn record_of(saved: Value) -> Result<Record, String> {
     let saved: SavedErrand<String, Given, Vec<Value>, Talk> =
         serde_json::from_value(saved).map_err(text)?;
     Ok(Record {
@@ -713,9 +682,8 @@ mod tests {
     use crate::rewind::{Halfway, Talk};
     use crate::schedule::BotRef;
     use crate::settings::{Choice, Notifications};
-    use crate::sidebar::{Heading, Tab};
     use crate::timeline::Reason;
-    use crate::workspace::{BotAgent, Mode, Symbol};
+    use crate::workspace::{BotAgent, Mode};
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
@@ -734,30 +702,6 @@ mod tests {
         assert_eq!(store.load_machines().unwrap(), machines);
         let about = std::fs::metadata(store.root.join(MACHINES_FILE)).unwrap();
         assert_eq!(about.permissions().mode() & 0o777, 0o600);
-    }
-
-    #[test]
-    fn schedules_of_the_first_version_are_carried_over_once() {
-        let store = store();
-        let path = store.root.join(SCHEDULES_FILE);
-        let old = r#"{"version":1,"data":{"zone":"UTC","all":[{"id":"s",
-            "bot":{"type":"own","folder":"review"},"project":"p","instruction":"Look",
-            "trigger":{"type":"hourly","minute":15},"agent":"claude-code","model":null,
-            "effort":null,"mode":"auto","on":true,"checkedThrough":0,"owed":false,
-            "failures":0,"told":false,"runs":[]}]}}"#;
-        std::fs::create_dir_all(&store.root).unwrap();
-        std::fs::write(&path, old).unwrap();
-        let load = || store.load_schedules(|_| 0).unwrap().unwrap();
-        let read = load();
-        assert_eq!(read.all[0].next(0, |_| 0), Some(15 * 60));
-        let beside = path.with_extension("version-1.json");
-        assert_eq!(std::fs::read_to_string(&beside).unwrap(), old);
-        std::fs::remove_file(&beside).unwrap();
-        assert_eq!(load(), read);
-        assert!(!beside.exists(), "it is of the second by now");
-        std::fs::write(&path, r#"{"version":1,"data":{"all":[1]}}"#).unwrap();
-        assert!(store.load_schedules(|_| 0).is_err());
-        assert!(!path.exists(), "it is set aside");
     }
 
     #[test]
@@ -867,14 +811,14 @@ mod tests {
     }
 
     #[test]
-    fn operations_that_were_saved_before_shells_were_are_read() {
+    fn operations_and_shells_are_read() {
         let store = store();
         std::fs::create_dir_all(&store.root).unwrap();
         let path = store.root.join(OPERATIONS_FILE);
         let process = r#"{"pid":7,"started":1000,"program":"/bin/zsh"}"#;
         let saved = format!(
             r#"{{"version":1,"data":[{{"session":"s","name":"Dev","app":{process},"group":7,
-                "members":[{process}]}}]}}"#
+                "members":[{process}],"in_terminal":false}}]}}"#
         );
         std::fs::write(&path, saved).unwrap();
         let mut groups = store.load_operations().unwrap().unwrap();
@@ -888,67 +832,13 @@ mod tests {
     }
 
     const SAVED: &str = r#"{"version":2,"data":{
-        "projects":[{"id":"p","name":"shop","path":"/tmp/shop","expanded":true,"setup":"",
-            "archive_expanded":false}],
+        "projects":[{"id":"p","name":"shop","setup":"","path":"/tmp/shop"}],
         "sessions":[{"id":"s","project":"p","title":"Work","bot":null,"model":"haiku","effort":null,
             "mode":"acceptEdits","place":{"type":"folder"},
             "agent":"claudeCode","conversation":"c","started":true,
             "last":"m","updated_at":1,"unseen":null,"cut_off":false,"archived":false,
             "returned":false,"comments":[]}],
         "own_bots":[],"selected":"s"}}"#;
-
-    #[test]
-    fn which_lists_were_open_goes_from_the_workspace_to_the_app() {
-        let store = store();
-        std::fs::create_dir_all(&store.root).unwrap();
-        let save = |saved: &str| std::fs::write(store.root.join(WORKSPACE_FILE), saved).unwrap();
-        let of_first = r#""expanded":true,"setup":"",
-            "archive_expanded":false}"#;
-        let more = r#""expanded":false,"setup":"","archive_expanded":true,"inactive_expanded":true},
-            {"id":"q","name":"new","path":"/tmp/new","expanded":true,"setup":"","archive_expanded":false}"#;
-        let saved = SAVED.replace(of_first, more).replace(
-            r#""own_bots":[]"#,
-            r#""own_bots":[],"sidebar":{"tab":"projects","closed":["done","archived"]}"#,
-        );
-        save(&saved.replace(r#""version":2"#, r#""version":1"#));
-        let expected: Layout = serde_json::from_str(
-            r#"{"tab":"projects","closed":["done","archived"],"projects":[
-                {"project":"p","isOpen":false,"showsInactive":true,"showsArchived":true}]}"#,
-        )
-        .unwrap();
-        assert_eq!(store.load_layout().unwrap(), expected, "the app is first");
-        save(&saved);
-        assert_eq!(store.load_layout().unwrap(), expected);
-
-        let workspace = store.load_workspace().unwrap().unwrap();
-        store.carry_over_layout().unwrap();
-        store.save_workspace(&workspace).unwrap();
-        assert_eq!(store.load_layout().unwrap(), expected, "the host is first");
-
-        let mut changed = expected;
-        changed.tab = Tab::Inbox;
-        store.save_layout(&changed).unwrap();
-        save(&saved);
-        store.carry_over_layout().unwrap();
-        assert_eq!(store.load_layout().unwrap(), changed, "only once");
-        std::fs::remove_dir_all(&store.root).unwrap();
-    }
-
-    #[test]
-    fn a_workspace_from_before_the_tabs_keeps_what_was_open() {
-        let store = store();
-        assert_eq!(store.load_layout().unwrap(), Layout::default());
-        store.carry_over_layout().unwrap();
-        assert!(!store.root.join(LAYOUT_FILE).exists(), "nothing to keep");
-        std::fs::create_dir_all(&store.root).unwrap();
-        let saved = SAVED.replace(r#""expanded":true"#, r#""expanded":false"#);
-        std::fs::write(store.root.join(WORKSPACE_FILE), saved).unwrap();
-        store.carry_over_layout().unwrap();
-        let layout = store.load_layout().unwrap();
-        assert!(!layout.fold(None, "p").is_open);
-        assert!(!layout.is_open(Heading::Inactive));
-        std::fs::remove_dir_all(&store.root).unwrap();
-    }
 
     #[test]
     fn what_a_bot_works_with_is_kept_also_if_the_agent_is_not_known() {
@@ -988,36 +878,6 @@ mod tests {
         store.save_workspace(&workspace).unwrap();
         let again = store.load_workspace().unwrap().unwrap();
         assert_eq!(agents(&again), expected);
-        std::fs::remove_dir_all(&store.root).unwrap();
-    }
-
-    #[test]
-    fn bots_that_were_saved_with_a_color_are_read() {
-        let store = store();
-        std::fs::create_dir_all(&store.root).unwrap();
-        let json = SAVED
-            .replace(
-                r#""own_bots":[]"#,
-                r#""own_bots":[{"folder":"review","look":{"symbol":"glasses","tint":"green"}}]"#,
-            )
-            .replace(
-                r#""setup":"","#,
-                r#""setup":"","bots":{"lint":{"agreed":"m","look":{"symbol":"hammer","tint":"purple"}}},"#,
-            )
-            .replace(
-                r#""bot":null"#,
-                r#""bot":null,"project_bot":{"id":"lint","name":"Lint","instructions":"Look.","symbol":"hammer","tint":"orange"}"#,
-            );
-        std::fs::write(store.root.join(WORKSPACE_FILE), json).unwrap();
-        let workspace = store.load_workspace().unwrap().unwrap();
-        assert_eq!(workspace.own_bots[0].look.symbol, Symbol::Glasses);
-        let known = &workspace.projects[0].bots["lint"];
-        assert_eq!(known.agreed.as_deref(), Some("m"));
-        assert_eq!(known.look.as_ref().unwrap().symbol, Symbol::Hammer);
-        let bot = workspace.sessions[0].project_bot.as_ref().unwrap();
-        assert_eq!((&*bot.name, bot.symbol), ("Lint", Symbol::Hammer));
-        store.save_workspace(&workspace).unwrap();
-        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 

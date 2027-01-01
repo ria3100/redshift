@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::errand::{Mention, Said};
 use crate::id::new_id;
@@ -306,56 +306,6 @@ impl Remark {
     }
 }
 
-/// Reads the comments also from where there could be only one, which named its place itself.
-fn remarks<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Remarking>, D::Error> {
-    #[derive(Deserialize)]
-    struct Only {
-        value: Option<Placed>,
-    }
-    #[derive(Deserialize)]
-    struct Placed {
-        id: Option<String>,
-        path: String,
-        side: Side,
-        #[serde(flatten)]
-        remark: Remark,
-    }
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        All(Vec<Remarking>),
-        Only(Only),
-    }
-    Ok(match Saved::deserialize(from)? {
-        Saved::All(all) => all,
-        Saved::Only(Only { value }) => value
-            .into_iter()
-            .map(|placed| {
-                let Placed {
-                    id,
-                    path,
-                    side,
-                    remark,
-                } = placed;
-                let line = if id.is_some() {
-                    remark.last
-                } else {
-                    remark.first
-                };
-                Remarking {
-                    place: RemarkPlace {
-                        id,
-                        path,
-                        side,
-                        line,
-                    },
-                    remark: Field::of(Some(remark)),
-                }
-            })
-            .collect(),
-    })
-}
-
 impl Merge for Option<Remark> {
     fn merge(base: Option<&Self>, theirs: &Self, mine: &Self) -> Self {
         if base == Some(mine) {
@@ -541,7 +491,6 @@ pub struct Drafts {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing: Vec<Missing>,
     pub again: Option<Again>,
-    #[serde(alias = "remark", deserialize_with = "remarks")]
     pub remarks: Vec<Remarking>,
     pub answers: Vec<Answers>,
     pub replies: Vec<Reply>,
@@ -1122,34 +1071,6 @@ mod tests {
         );
         let read: Drafts = serde_json::from_value(saved).unwrap();
         assert_eq!(read.remarks[0].remark.value(), &Some(remark("@bot")));
-    }
-
-    #[test]
-    fn a_comment_written_when_there_could_be_only_one_is_read() {
-        let read = |id: Option<&str>| {
-            let saved = serde_json::json!({
-                "message": {"value": {"text": "Fix", "mentions": []}, "revision": "1"},
-                "remark": {
-                    "value": {"id": id, "path": "f", "side": "new", "first": 1, "last": 2, "text": "why"},
-                    "revision": "2",
-                },
-            });
-            serde_json::from_value::<Drafts>(saved).unwrap()
-        };
-        for (id, line) in [(None, 1), (Some("c"), 2)] {
-            let drafts = read(id).restored(&[], &[]).0;
-            assert_eq!(drafts.message.value().text, "Fix");
-            let [only] = &drafts.remarks[..] else {
-                panic!("{:?}", drafts.remarks)
-            };
-            assert_eq!(only.place, at(id, line));
-            assert_eq!(only.remark.value(), &Some(remark("why")));
-            let saved = serde_json::to_string(&drafts).unwrap();
-            let again: Drafts = serde_json::from_str(&saved).unwrap();
-            assert_eq!(serde_json::to_string(&again).unwrap(), saved);
-        }
-        let none = r#"{"remark": {"value": null, "revision": "3"}}"#;
-        assert_eq!(serde_json::from_str::<Drafts>(none).unwrap().remarks, []);
     }
 
     #[test]
