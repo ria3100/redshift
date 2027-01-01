@@ -22,9 +22,11 @@ use crate::contract::{
     ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem, PullSnapshot, SessionPlace,
     SettingsSnapshot, Sharing, SidePanel, SidebarSnapshot, Step, TerminalSnapshot, Writing,
 };
+use crate::envelope::HEADS;
 use crate::link::{Sent, Way};
 
-/// Goes up when something in `protocol.json` goes away, or is needed or meant in another way.
+/// Goes up when something in `protocol.json` goes away, or is needed or meant in another way, and when
+/// pieces begin in another way.
 /// `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is, so they stay as they are.
 pub const PROTOCOL: u32 = 1;
 /// The oldest that is still understood.
@@ -38,7 +40,7 @@ redshift_shape::contract! {
             /// The newest [`PROTOCOL`] that it knows, and the oldest.
             protocol: u32,
             accepts: u32,
-            /// The hash of `protocol.json`.
+            /// The hash of `protocol.json` and of how pieces begin.
             shape: String,
             /// Names of what was added without another number, for what the other side has to know of
             /// before it uses that.
@@ -846,7 +848,7 @@ impl Speaks {
     #[must_use]
     pub fn own() -> Self {
         static SHAPE: LazyLock<String> =
-            LazyLock::new(|| sha256(include_bytes!("../protocol.json")));
+            LazyLock::new(|| sha256(&[&include_bytes!("../protocol.json")[..], &HEADS].concat()));
         Self {
             protocol: PROTOCOL,
             accepts: ACCEPTS,
@@ -1065,7 +1067,7 @@ impl<S> Sent for ToScreen<S> {
         match self {
             Self::Ping | Self::Pong => Way::First,
             Self::Shell { .. } => Way::Beside,
-            Self::Picture { .. } => Way::Picture,
+            Self::Picture { .. } => Way::Bulk,
             _ => Way::InOrder,
         }
     }
@@ -1166,7 +1168,7 @@ mod tests {
         assert_eq!(asks.way(), Way::InOrder);
         assert!(!asks.is_by_user());
         let picture = ToScreen::<()>::Picture { path, data: None };
-        assert_eq!(picture.way(), Way::Picture);
+        assert_eq!(picture.way(), Way::Bulk);
     }
 
     /// Apps and hosts of any version have to understand these.

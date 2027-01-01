@@ -6,7 +6,6 @@
 //! may be on another machine, and is always answered.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use redshift_core::draft::Drafts;
 use redshift_core::log;
@@ -19,7 +18,7 @@ use super::{State, with};
 use crate::attach::small;
 
 /// A screen shows the image at `path` in the session.
-pub fn ask_picture(session: &str, path: String, outlet: Outlet<ToScreen>) {
+pub fn ask_picture(session: &str, path: String, outlet: &Outlet<ToScreen>) {
     let image = with(|state| state.image(session, &path)).flatten();
     answer(path, image, outlet, small);
 }
@@ -28,24 +27,26 @@ pub fn ask_picture(session: &str, path: String, outlet: Outlet<ToScreen>) {
 fn answer(
     path: String,
     image: Option<PathBuf>,
-    outlet: Outlet<ToScreen>,
+    outlet: &Outlet<ToScreen>,
     make: fn(&Path) -> Option<Vec<u8>>,
 ) {
-    let outlet = Arc::new(outlet);
-    let say = move |data: Option<Vec<u8>>| {
-        let data = data.map(Bytes);
-        outlet.send(ToScreen::Picture { path, data });
+    let none = ToScreen::Picture {
+        path: path.clone(),
+        data: None,
     };
     let Some(image) = image else {
-        return say(None);
+        return outlet.send(none);
     };
-    let other = say.clone();
+    let other = outlet.clone();
     let begun = std::thread::Builder::new()
         .name("picture".into())
-        .spawn(move || say(make(&image)));
+        .spawn(move || {
+            let data = make(&image).map(Bytes);
+            other.send_in_turn(&ToScreen::Picture { path, data });
+        });
     if let Err(error) = begun {
         log::could_not("start a thread", &error);
-        other(None);
+        outlet.send(none);
     }
 }
 
@@ -162,8 +163,8 @@ mod tests {
             }
             Some(vec![7])
         };
-        answer("slow".into(), Some(folder.clone()), own.outlet(), wait);
-        answer("none".into(), None, own.outlet(), wait);
+        answer("slow".into(), Some(folder.clone()), &own.outlet(), wait);
+        answer("none".into(), None, &own.outlet(), wait);
         own.send(ToScreen::Pong);
         let next = || loop {
             match heard.recv_timeout(PATIENCE).unwrap() {

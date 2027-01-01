@@ -7,6 +7,7 @@
 pub mod arguments;
 pub mod contract;
 pub mod envelope;
+mod flow;
 pub mod known_hosts;
 pub mod link;
 pub mod machines;

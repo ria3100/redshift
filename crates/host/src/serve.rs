@@ -661,7 +661,7 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::Lost => controller::lost(at),
         FromScreen::AskPicture { session, path } => {
             if let Some(outlet) = outlet(at) {
-                controller::ask_picture(&session, path, outlet);
+                controller::ask_picture(&session, path, &outlet);
             }
         }
         FromScreen::Shell { shell, what } => {

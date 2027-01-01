@@ -4,8 +4,8 @@
 
 //! Values between a screen and the host as bytes. An envelope is JSON, and goes in pieces, so that
 //! what is large does not hold up what is small. A piece begins with four bytes: its [`Lane`], its
-//! flags, of which [`MORE`] is the only one, and two for its length, the higher first. What is in an
-//! envelope is never logged.
+//! flags ([`MORE`], [`CAME`]), and two for its length, the higher first. What is in an envelope is never
+//! logged.
 
 use std::io::{Error, ErrorKind, Read, Result, Write};
 
@@ -23,6 +23,18 @@ pub(crate) const PIECE: usize = 32 << 10;
 const HEAD: usize = 4;
 /// More of the envelope follows in the same lane.
 const MORE: u8 = 1;
+/// Nothing follows: the length is how many bytes of [`Lane::Bulk`] came to who sends this.
+const CAME: u8 = 2;
+
+/// All that a piece can begin with. Two sides can only talk to each other if they have the same.
+pub(crate) const HEADS: [u8; 6] = [
+    Lane::Main.number(),
+    Lane::Pulse.number(),
+    Lane::Shell.number(),
+    Lane::Bulk.number(),
+    MORE,
+    CAME,
+];
 
 /// Envelopes in one lane stay in order. Those in different ones overtake each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,19 +45,19 @@ pub(crate) enum Lane {
     Shell,
     /// Everything else.
     Main,
-    /// Small pictures of files, which can wait.
-    Picture,
+    /// What is large and can wait. Of it only some is on its way at once ([`crate::flow`]).
+    Bulk,
 }
 
 impl Lane {
-    const ALL: [Self; 4] = [Self::Pulse, Self::Shell, Self::Main, Self::Picture];
+    const ALL: [Self; 4] = [Self::Pulse, Self::Shell, Self::Main, Self::Bulk];
 
-    fn number(self) -> u8 {
+    const fn number(self) -> u8 {
         match self {
             Self::Main => 0,
             Self::Pulse => 1,
             Self::Shell => 2,
-            Self::Picture => 3,
+            Self::Bulk => 3,
         }
     }
 
@@ -58,6 +70,13 @@ impl Lane {
 fn tell(is: Unusable, bytes: usize) {
     let words = format_args!("an envelope of {bytes} bytes: {is:?}");
     log::tell(log::Entry::Message { is, bytes }, words);
+}
+
+/// Says that so many bytes of [`Lane::Bulk`] came.
+pub(crate) fn tell_came(bytes: u16, to: &mut impl Write) -> Result<()> {
+    let [high, low] = bytes.to_be_bytes();
+    to.write_all(&[Lane::Bulk.number(), CAME, high, low])?;
+    to.flush()
 }
 
 /// An envelope of which some was sent.
@@ -88,12 +107,17 @@ impl Sealed {
 
     /// It takes more than one piece.
     pub(crate) fn is_large(&self) -> bool {
-        self.bytes.len() - HEAD > PIECE
+        self.rest() > PIECE
+    }
+
+    /// Bytes that were not sent yet.
+    pub(crate) fn rest(&self) -> usize {
+        self.bytes.len() - HEAD - self.sent
     }
 
     /// Sends the next piece. Returns whether it was the last.
     pub(crate) fn send_piece(&mut self, to: &mut impl Write) -> Result<bool> {
-        let rest = self.bytes.len() - HEAD - self.sent;
+        let rest = self.rest();
         let length = rest.min(PIECE);
         let is_last = length == rest;
         let flags = if is_last { 0 } else { MORE };
@@ -119,6 +143,8 @@ pub(crate) enum Opened<T> {
     Unknown(Lane),
     /// More has to come first.
     Part(Lane),
+    /// So many bytes of [`Lane::Bulk`] came to the other side.
+    Came(usize),
 }
 
 /// Puts together what comes.
@@ -127,6 +153,8 @@ pub(crate) struct Reader {
     /// One in pieces is taken.
     takes_large: bool,
     begun: [Vec<u8>; Lane::ALL.len()],
+    /// Bytes of [`Lane::Bulk`] that nobody [took](Reader::take_bulk) yet.
+    bulk: usize,
 }
 
 impl Reader {
@@ -136,12 +164,18 @@ impl Reader {
             limit,
             takes_large: false,
             begun: Default::default(),
+            bulk: 0,
         }
     }
 
     /// From now on, an envelope can come in pieces.
     pub(crate) fn take_large(&mut self) {
         self.takes_large = true;
+    }
+
+    /// How many bytes of [`Lane::Bulk`] came since this was asked.
+    pub(crate) fn take_bulk(&mut self) -> usize {
+        std::mem::take(&mut self.bulk)
     }
 
     /// Waits for the next piece. `read` gets a whole envelope.
@@ -168,11 +202,14 @@ impl Reader {
         let Some(lane) = Lane::of(lane) else {
             return refuse("is in no lane");
         };
+        let size = u16::from_be_bytes([high, low]);
+        if flags == CAME && lane == Lane::Bulk {
+            return Ok(Opened::Came(size.into()));
+        }
         if flags & !MORE != 0 {
             return refuse("has an unknown flag");
         }
         let has_more = flags == MORE;
-        let size = u16::from_be_bytes([high, low]);
         let length = usize::from(size);
         if length > PIECE {
             return refuse("is too large");
@@ -186,6 +223,9 @@ impl Reader {
         }
         if from.take(size.into()).read_to_end(begun)? < length {
             return Err(Error::from(ErrorKind::UnexpectedEof));
+        }
+        if lane == Lane::Bulk {
+            self.bulk += length;
         }
         if has_more {
             return Ok(Opened::Part(lane));
@@ -372,6 +412,35 @@ mod tests {
         let bytes = [small, large].concat();
         let expected = (vec![whole("one")], ErrorKind::InvalidData);
         assert_eq!(read(Reader::new(LIMIT), &bytes), expected);
+    }
+
+    #[test]
+    fn what_came_is_told_in_a_piece_without_anything() {
+        let mut told = Vec::new();
+        tell_came(0xff01, &mut told).unwrap();
+        assert_eq!(told, [3, CAME, 0xff, 1]);
+        let bytes = [&told[..], &pieces("next", Lane::Main).concat()].concat();
+        // Also before something large is taken, as nothing has to come of it.
+        let expected = vec![Opened::Came(0xff01), whole("next")];
+        assert_eq!(read(Reader::new(LIMIT), &bytes).0, expected);
+        for (lane, flags) in [(0, CAME), (1, CAME), (2, CAME), (3, CAME | MORE)] {
+            let (opened, why) = read(reader(), &[lane, flags, 0, 0]);
+            assert_eq!((opened, why), (vec![], ErrorKind::InvalidData));
+        }
+    }
+
+    #[test]
+    fn only_what_is_in_the_bulk_lane_is_counted() {
+        let mut reader = reader();
+        for (lane, count) in [(Lane::Main, 0), (Lane::Shell, 0), (Lane::Bulk, PIECE + 1)] {
+            let bytes = pieces(&"x".repeat(PIECE - 1), lane).concat();
+            let mut from = &bytes[..];
+            for _ in 0..2 {
+                let read = |bytes: &[u8]| serde_json::from_slice::<String>(bytes);
+                reader.next(&mut from, read).unwrap();
+            }
+            assert_eq!((reader.take_bulk(), reader.take_bulk()), (count, 0));
+        }
     }
 
     #[test]
