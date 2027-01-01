@@ -490,8 +490,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   again. What helps folds out under it: a command for each step with a button that copies it, and a link to the agent's documentation.
   The app never runs these commands. "Could not be checked" has only the link, since it is not known that something is missing.
 - **Text size** (`TextSizeRow`): a menu of sizes each for the conversation and for code, with the standard one marked. The
-  first goes for the rows of the conversation and of errands and for the message field, the second for code in them, the changes and the
-  terminal. What shows is drawn anew at once, and what the user reads stays about where it is. The sidebar, bars, buttons,
+  first goes for the rows of the conversation and of errands, for the message field and for the description and comments of a
+  pull request, the second for code in them, the changes, the logs of checks and the terminal. What shows is drawn anew at once, and what the user reads stays about where it is. The sidebar, bars, buttons,
   notes over the message field, settings and dialogs keep their sizes. The app keeps both by itself (`UserDefaults`), like the widths of the panels:
   they are for this screen, whichever Mac the sessions are on.
 - **Other machines** (`SharingRow`): a switch, and under its text a note while something is in the way, with a symbol and words: getting

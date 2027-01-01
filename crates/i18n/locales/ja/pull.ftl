@@ -61,6 +61,6 @@ pull-log-hide = { $name } のログを隠す
 pull-log-of = { $name } のログ
 pull-log-reading = ログを読んでいます…
 pull-log-empty = ログは空です
-pull-log-cut = 最後のエラーまでの部分です。全体は GitHub にあります。
+pull-log-cut = ログの一部です。全体は GitHub にあります。
 pull-news-unclear = 前に見たときからコミットが変わりました
 pull-news = 前に見た後に、新しいコミットが { $count } 件あります

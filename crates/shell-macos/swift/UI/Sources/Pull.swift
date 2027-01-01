@@ -72,6 +72,7 @@ struct PullScreen: View {
                 LazyVStack(alignment: .leading, spacing: Spacing.section) {
                     if let trouble = model.snapshot.trouble { old(trouble) }
                     PullPageView(page: page, session: session, model: model) { rust.send($0) }
+                        .readingSizes(onlyCode: true)
                 }
                 .padding(Spacing.large)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -367,7 +368,7 @@ private struct PullPageView: View {
 
     @ViewBuilder
     private func words(_ words: PullWords) -> some View {
-        if !words.text.isEmpty { Markdown(source: words.text).equatable() }
+        if !words.text.isEmpty { Markdown(source: words.text).equatable().readingSizes() }
         if words.cut { note(L10n.pullMore) }
         if words.hadHidden { note(L10n.pullHadHidden) }
     }

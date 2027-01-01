@@ -77,7 +77,7 @@ pull-log-hide = Hide the log of { $name }
 pull-log-of = Log of { $name }
 pull-log-reading = Reading the log…
 pull-log-empty = The log is empty
-pull-log-cut = The lines up to the last error. All of it is on GitHub.
+pull-log-cut = This is a part of the log. All of it is on GitHub.
 pull-news-unclear = The commits changed since you last looked
 pull-news =
     { $count ->
