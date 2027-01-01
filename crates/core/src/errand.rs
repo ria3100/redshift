@@ -202,6 +202,21 @@ pub struct Errand {
     /// That was sent to the agent, which has not begun to answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_sent: bool,
+    /// What the user chose for the bot, if that is not what the session works with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<Means>,
+}
+
+/// What an agent works with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Means {
+    pub agent: AgentId,
+    /// `None` is the agent's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -691,6 +706,7 @@ mod tests {
             remembered: 0,
             is_owed: false,
             is_sent: false,
+            with: None,
         }
     }
 

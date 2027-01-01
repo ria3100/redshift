@@ -3239,7 +3239,7 @@ impl State {
                 ChatRow::Errand { errand, .. } => Some(errand),
                 _ => None,
             });
-            self.offer_stop(&session.id, errands);
+            self.complete_errands(&session.id, errands);
             if self.can_choose_folder(screen.id, &session.project_id) {
                 moved::offer_folder(&session.project_id, &mut chat.rows);
             }

@@ -286,7 +286,7 @@
     {"id":7,"text":"a","reason":{"type":"watch"},"type":"app"},
     {"id":7,"text":"a","streaming":true,"type":"assistant"},
     {"id":7,"summary":"a","hasFailed":true,"isOpen":true,"entries":[{"id":"a","kind":{"type":"command"},"name":"a","detail":"a","status":{"type":"running"},"result":null,"full":true}],"type":"work"},
-    {"id":7,"errand":{"id":"a","name":"a","bot":null,"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true},"type":"errand"},
+    {"id":7,"errand":{"id":"a","name":"a","bot":null,"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true,"with":null},"type":"errand"},
     {"id":7,"by":{"type":"user"},"canContinue":true,"type":"interrupted"},
     {"id":7,"text":"a","resetsAt":0.5,"remedy":{"agent":"a","type":"setUp"},"failure":{"type":"error"},"type":"failed"},
     {"id":7,"text":"a","turns":7,"type":"renewed"},
@@ -389,7 +389,7 @@
     {"id":"a","name":"a"}
   ],
   "ErrandItem": [
-    {"id":"a","name":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true}
+    {"id":"a","name":"a","bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true,"with":"a"}
   ],
   "ErrandState": [
     {"type":"running"},
@@ -404,7 +404,7 @@
     {"id":"a","isWorker":true}
   ],
   "ErrandsSnapshot": [
-    {"session":"a","errands":[{"id":"a","name":"a","bot":null,"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true}],"shown":"a","meaning":{"type":"failed"},"request":"a","given":{"note":"a","count":7,"isOpen":true,"files":[]},"keep":7,"grows":{"text":"a","streaming":true},"rows":[{"id":7,"text":"a","mentions":[],"attachments":[],"canRedo":true,"type":"user"}],"keepEnd":7}
+    {"session":"a","errands":[{"id":"a","name":"a","bot":null,"isWorker":true,"state":{"type":"running"},"began":0.5,"seconds":7,"remembered":7,"isOwed":true,"canStop":true,"with":null}],"shown":"a","meaning":{"type":"failed"},"request":"a","given":{"note":"a","count":7,"isOpen":true,"files":[]},"keep":7,"grows":{"text":"a","streaming":true},"rows":[{"id":7,"text":"a","mentions":[],"attachments":[],"canRedo":true,"type":"user"}],"keepEnd":7}
   ],
   "Failure": [
     {"type":"error"},

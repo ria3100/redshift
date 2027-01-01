@@ -15,21 +15,25 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use redshift_agent::{BotLaunch, Call, Event, Launch, Onward, Role, Trouble, TurnEnd, Wanted};
+use redshift_agent::{
+    Agent, BotLaunch, Call, Event, Launch, Onward, Role, Trouble, TurnEnd, Wanted,
+};
+use redshift_core::agent::AgentId;
 use redshift_core::delegation::Next;
 use redshift_core::errand::{
-    self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, PROMPT, Record, WORK,
-    Worker, pointed_at,
+    self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, Means, PROMPT, Record,
+    WORK, Worker, pointed_at,
 };
 use redshift_core::id::new_id;
 use redshift_core::schedule::BotRef;
 use redshift_core::spent::Tokens;
 use redshift_core::store::Whose;
 use redshift_core::timeline::{AppEnd, Item, Notice, Reason, errands};
-use redshift_core::workspace::{Activity, Mode, Outcome};
+use redshift_core::workspace::{Activity, BotAgent, Mode, Outcome};
 use redshift_os::{after, on_main};
 
 use super::bots::{Asked, At, copy_of, launch_as, mode_for_bot};
+use super::schedule::mode_by_itself;
 use super::screen::{Screen, ScreenId, Visit};
 use super::{
     Exchange, Live, Prompt, Running, State, go_on_soon, now, refresh_soon, report_error, with,
@@ -88,6 +92,8 @@ pub(super) struct Commission {
     pub(super) talk: Talk,
     /// What the agent waits for.
     pub(super) call: Option<Asked>,
+    /// As in [`Errand`].
+    pub(super) with: Option<Means>,
 }
 
 /// An errand that goes on.
@@ -298,8 +304,9 @@ impl State {
         errands.find(|errand| self.can_stop_errand(session, errand))
     }
 
-    /// Says of `items`, which are errands of the session, whether they can be stopped.
-    pub(super) fn offer_stop<'a>(
+    /// Says of `items`, which are errands of the session, whether they can be stopped, and what they
+    /// are done with if that is not what the session works with.
+    pub(super) fn complete_errands<'a>(
         &self,
         session: &str,
         items: impl Iterator<Item = &'a mut ErrandItem>,
@@ -307,6 +314,65 @@ impl State {
         for item in items {
             let errand = self.errand(session, &item.id);
             item.can_stop = errand.is_some_and(|errand| self.can_stop_errand(session, errand));
+            let with = errand.and_then(|errand| errand.with.as_ref());
+            item.with = with.map(|with| self.means_named(session, with));
+        }
+    }
+
+    /// The agent, unless it is the session's, and the model that was chosen.
+    fn means_named(&self, session: &str, with: &Means) -> String {
+        let entry = self.workspace.session(session);
+        let is_other = entry.is_none_or(|entry| entry.agent != with.agent);
+        let agent = is_other.then(|| snapshot::agent_name(&with.agent));
+        let model = with.model.as_ref().map(|id| {
+            let offers = self.agents.offers.get(&with.agent);
+            let models = snapshot::models(redshift_agent::agent(&with.agent), offers);
+            let known = models.into_iter().find(|model| model.id == *id);
+            known.map_or_else(|| snapshot::shown(id), |model| model.name)
+        });
+        let names: Vec<String> = agent.into_iter().chain(model).collect();
+        names.join(" · ")
+    }
+
+    /// What the user chose for the bot. A model that its agent does not have any more counts as none.
+    pub(super) fn chosen_for_helper(&self, session: &str, helper: &Helper) -> Option<BotAgent> {
+        let entry = self.workspace.session(session)?;
+        let chosen = self.workspace.agent_of_bot(&entry.project, &helper.bot)?;
+        let mut chosen = chosen.clone();
+        let offers = self.agents.offers_of(&chosen.agent);
+        chosen.model.take_if(|model| offers.lacks_model(model));
+        Some(chosen)
+    }
+
+    /// What the bot answers with, unless that is what the session works with.
+    fn means_of_bot(&self, session: &str, helper: &Helper) -> Option<Means> {
+        let chosen = self.chosen_for_helper(session, helper)?;
+        let entry = self.workspace.session(session)?;
+        let is_same =
+            chosen.agent == entry.agent && (chosen.model.is_none() || chosen.model == entry.model);
+        (!is_same).then(|| {
+            let defaults = self.agents.defaults_of_bot(&chosen);
+            Means {
+                agent: defaults.agent,
+                model: defaults.model,
+                effort: defaults.effort,
+            }
+        })
+    }
+
+    /// The agent that works in the conversation `of` of a bot or a worker.
+    fn agent_on(&self, session: &str, of: &str) -> Option<AgentId> {
+        let talk = self.lives.get(session)?.errands.talks.get(of);
+        let own = talk.and_then(|talk| talk.own.as_ref());
+        if let Some(own) = own {
+            return Some(own.agent.clone());
+        }
+        let with = self
+            .errand(session, of)
+            .and_then(|errand| errand.with.as_ref());
+        match with {
+            Some(with) => Some(with.agent.clone()),
+            None => Some(self.workspace.session(session)?.agent.clone()),
         }
     }
 
@@ -371,6 +437,7 @@ impl State {
         match self.can_ask(session, bot, &request) {
             Ok(helper) => {
                 let commission = Commission {
+                    with: self.means_of_bot(session, &helper),
                     helper: Some(helper),
                     worker: None,
                     talk: Talk::new(request, None),
@@ -440,6 +507,7 @@ impl State {
             worker,
             mut talk,
             call,
+            with,
         } = commission;
         let id = new_id();
         let errand = Errand {
@@ -452,6 +520,7 @@ impl State {
             remembered: 0,
             is_owed: false,
             is_sent: false,
+            with,
         };
         if let Some(own) = &mut talk.own {
             own.errand.clone_from(&id);
@@ -473,7 +542,7 @@ impl State {
 
     /// Has the last errand in the conversation `of` go on.
     pub(super) fn run_errand(&mut self, session: &str, of: &str) {
-        let mode = self.errand_mode(session);
+        let mode = self.errand_mode(session, of);
         let known = self.known(session);
         let (Some(errand), Some(entry)) =
             (self.errand(session, of), self.workspace.session(session))
@@ -588,31 +657,38 @@ impl State {
         }
     }
 
-    /// As the session, but never without limits, as nobody watches the bot.
-    fn errand_mode(&self, session: &str) -> Mode {
+    /// As the session, but never without limits, as nobody watches the bot. What the agent that works
+    /// in the conversation `of` lacks, or refuses in the folder, becomes stricter.
+    fn errand_mode(&self, session: &str, of: &str) -> Mode {
         let mode = self.workspace.session(session).map(|entry| entry.mode);
+        let able = |agent: &dyn Agent| agent.abilities().modes;
         let mode = mode.unwrap_or(Mode::Ask).min(Mode::Auto);
-        match (self.agent_of(session), self.folder(session)) {
-            (Some(agent), Some(folder)) => mode_for_bot(agent, mode, &folder),
-            _ => mode,
-        }
+        let agent = self.agent_on(session, of);
+        let agent = agent.and_then(|id| redshift_agent::agent(&id));
+        let (Some(agent), Some(folder)) = (agent, self.folder(session)) else {
+            return Mode::Ask;
+        };
+        mode_by_itself(mode_for_bot(agent, mode, &folder), able(agent))
     }
 
     /// A stricter mode of the session holds for the others at once, a looser one from the next errand
     /// on.
     pub(super) fn tighten_errand(&mut self, session: &str) {
-        let mode = self.errand_mode(session);
-        let Some(live) = self.lives.get_mut(session) else {
+        let Some(live) = self.lives.get(session) else {
             return;
         };
-        let looser = live.errands.runs.iter_mut().filter(|run| mode < run.mode);
-        let talks: Vec<String> = looser
-            .map(|run| {
-                run.mode = mode;
-                run.talk.clone()
-            })
+        let runs = live.errands.runs.iter();
+        let stricter: Vec<(String, Mode)> = runs
+            .map(|run| (run, self.errand_mode(session, &run.talk)))
+            .filter(|(run, mode)| *mode < run.mode)
+            .map(|(run, mode)| (run.talk.clone(), mode))
             .collect();
-        for talk in talks {
+        for (talk, mode) in stricter {
+            let live = self.lives.get_mut(session);
+            let mut runs = live.into_iter().flat_map(|live| &mut live.errands.runs);
+            if let Some(run) = runs.find(|run| run.talk == talk) {
+                run.mode = mode;
+            }
             self.tell_agent(session, Some(&talk), |agent| agent.set_mode(mode));
         }
     }
@@ -659,48 +735,42 @@ impl State {
         id: &str,
         read: Option<Result<Read, Problem>>,
     ) -> std::io::Result<()> {
-        let bot = self.errand_bot(session, id, read)?;
         let gone = || std::io::Error::other("the session is gone");
+        let works = self.agent_on(session, id).ok_or_else(gone)?;
+        let errand = self.errand(session, id).ok_or_else(gone)?;
+        let with_other = errand.with.clone();
+        if with_other.is_some()
+            && let Some(problem) = self.cannot_be_bot(&works)
+        {
+            return Err(std::io::Error::other(problem));
+        }
+        let agent = redshift_agent::agent(&works).ok_or_else(gone)?;
+        let bot = self.errand_bot(session, id, agent, read)?;
         let entry = self.workspace.session(session).ok_or_else(gone)?;
         let folder = self.folder(session).ok_or_else(gone)?;
         let live = self.lives.get(session).ok_or_else(gone)?;
         let mode = live.errands.run(id).ok_or_else(gone)?.mode;
         let talk = live.errands.talks.get(id).ok_or_else(gone)?;
-        let (agent, launch) = match &talk.own {
-            Some(own) => (
-                redshift_agent::agent(&own.agent).ok_or_else(gone)?,
-                Launch {
-                    conversation: own.conversation.clone(),
-                    resume: own.started,
-                    cut: None,
-                    mode,
-                    model: own.model.clone(),
-                    effort: self.agents.effort_for(
-                        &own.agent,
-                        own.model.as_deref(),
-                        own.effort.as_deref(),
-                    ),
-                    bot,
-                    role: Role::Worker,
-                },
-            ),
-            None => (
-                self.agent_of(session).ok_or_else(gone)?,
-                Launch {
-                    conversation: entry.agent.new_conversation(),
-                    resume: false,
-                    cut: None,
-                    mode,
-                    model: entry.model.clone(),
-                    effort: self.agents.effort_for(
-                        &entry.agent,
-                        entry.model.as_deref(),
-                        entry.effort.as_deref(),
-                    ),
-                    bot,
-                    role: Role::Errand,
-                },
-            ),
+        let (model, effort) = match (&talk.own, &with_other) {
+            (Some(own), _) => (&own.model, &own.effort),
+            (None, Some(with)) => (&with.model, &with.effort),
+            (None, None) => (&entry.model, &entry.effort),
+        };
+        let own = talk.own.as_ref();
+        let launch = Launch {
+            conversation: own
+                .map_or_else(|| works.new_conversation(), |own| own.conversation.clone()),
+            resume: own.is_some_and(|own| own.started),
+            cut: None,
+            mode,
+            model: model.clone(),
+            effort: (self.agents).effort_for(&works, model.as_deref(), effort.as_deref()),
+            bot,
+            role: if own.is_some() {
+                Role::Worker
+            } else {
+                Role::Errand
+            },
         };
         let prompt = talk.prompt();
         let log = self.store.log_file(Whose::Errand { session, id })?;
@@ -739,10 +809,10 @@ impl State {
         &self,
         session: &str,
         id: &str,
+        agent: &dyn Agent,
         read: Option<Result<Read, Problem>>,
     ) -> std::io::Result<Option<BotLaunch>> {
         let gone = || std::io::Error::other("the session is gone");
-        let agent = self.agent_of(session).ok_or_else(gone)?;
         let entry = self.workspace.session(session).ok_or_else(gone)?;
         let errand = self.errand(session, id).ok_or_else(gone)?;
         let Some(helper) = &errand.helper else {
@@ -833,10 +903,15 @@ impl State {
                 wanted: Wanted::Remember(memo),
             }) => self.remember(session, Some(id), call, &memo),
             Event::Ready { conversation } => self.worker_began(session, id, conversation),
-            Event::Usage(usage) => self.learn_usage(session, usage),
+            Event::Usage(usage) => {
+                if let Some(agent) = self.agent_on(session, id) {
+                    self.keep_usage(agent, usage);
+                }
+            }
             Event::Spent(spent) => self.errand_spent(session, id, spent),
             Event::Broken(trouble) => {
-                let agent = self.agent_of(session);
+                let agent = self.agent_on(session, id);
+                let agent = agent.and_then(|id| redshift_agent::agent(&id));
                 let text = agent.map_or_default(|agent| explain(agent, &trouble));
                 if trouble == Trouble::NoConversation {
                     self.forget_worker(session, id);
@@ -1245,7 +1320,7 @@ impl State {
             last.map(snapshot::errand).collect()
         });
         if let Some(session) = session {
-            self.offer_stop(session, errands.iter_mut());
+            self.complete_errands(session, errands.iter_mut());
         }
         ErrandsSnapshot {
             session: session.map(str::to_owned),
@@ -1385,7 +1460,9 @@ mod tests {
     use redshift_agent::{Approval, Last};
     use redshift_core::store::Store;
     use redshift_core::timeline::ToolKind;
+    use redshift_core::workspace::Look;
 
+    use super::super::agents::testing::NoBot;
     use super::super::removal::Removal;
     use super::super::testing::with_sessions;
     use super::super::{From, Message};
@@ -1478,6 +1555,7 @@ mod tests {
             remembered: 0,
             is_owed: false,
             is_sent: false,
+            with: None,
         }));
         goes_on(live, "e", true, Vec::new());
         assert_eq!(live.own_activity(), Activity::Idle);
@@ -1553,6 +1631,7 @@ mod tests {
             remembered: 0,
             is_owed: true,
             is_sent: false,
+            with: None,
         }));
         live.working_since = Some(1);
         let is_owed = |state: &State| state.errand("a", "e").unwrap().is_owed;
@@ -1603,6 +1682,225 @@ mod tests {
         assert_eq!(told(&bot).1, PROMPT);
     }
 
+    /// A bot of the user's own, for which they chose `agent` and `model`.
+    fn bot_with(state: &mut State, agent: AgentId, model: Option<&str>) -> Helper {
+        let model = model.map(str::to_owned);
+        let chosen = BotAgent { agent, model };
+        let look = Look::default();
+        state.workspace.keep_bot("x", look.clone(), Some(chosen));
+        Helper {
+            bot: BotRef::Own("x".into()),
+            name: "X".into(),
+            look,
+        }
+    }
+
+    /// The bot works for the session "a".
+    fn works(state: &mut State, helper: Helper) {
+        let with = state.means_of_bot("a", &helper);
+        let live = state.lives.get_mut("a").unwrap();
+        live.exchange.timeline.push(Item::Errand(Errand {
+            id: "e".into(),
+            helper: Some(helper),
+            worker: None,
+            state: errand::State::Running,
+            began: now(),
+            seconds: 0,
+            remembered: 0,
+            is_owed: false,
+            is_sent: false,
+            with,
+        }));
+        goes_on(live, "e", false, Vec::new());
+    }
+
+    #[test]
+    fn a_bot_answers_with_what_was_chosen_for_it_or_with_what_the_session_has() {
+        let (mut state, data) = with_sessions();
+        let entry = state.workspace.session_mut("a").unwrap();
+        entry.agent = AgentId::ClaudeCode;
+        entry.model = Some("opus".into());
+        entry.effort = Some("high".into());
+        state.agents.settings.choose(AgentId::Codex, |choice| {
+            choice.model = Some("usual".into());
+            choice.effort = Some("low".into());
+        });
+        let text = |text: &str| Some(text.to_owned());
+        let claude = || AgentId::ClaudeCode;
+        for (agent, model, expected) in [
+            (claude(), None, None),
+            (claude(), Some("opus"), None),
+            (claude(), Some("gone"), None),
+            (
+                claude(),
+                Some("haiku"),
+                Some((claude(), text("haiku"), None)),
+            ),
+            (
+                AgentId::Codex,
+                None,
+                Some((AgentId::Codex, text("usual"), text("low"))),
+            ),
+            (
+                AgentId::Codex,
+                Some("other"),
+                Some((AgentId::Codex, text("other"), None)),
+            ),
+        ] {
+            let helper = bot_with(&mut state, agent.clone(), model);
+            let means = state.means_of_bot("a", &helper);
+            let means = means.map(|means| (means.agent, means.model, means.effort));
+            assert_eq!(means, expected, "{agent:?} {model:?}");
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_agent_that_works_decides_how_strict_its_mode_is() {
+        use AgentId::{Antigravity, ClaudeCode, Codex};
+        use Mode::{AcceptEdits, Ask, Auto, Full};
+        let bots = crate::profile::bots();
+        let beside = bots.parent().unwrap().to_owned();
+        for (of_session, of_bot, is_beside, mode, expected) in [
+            (ClaudeCode, ClaudeCode, true, Auto, Auto),
+            (ClaudeCode, Codex, true, Ask, Ask),
+            (ClaudeCode, Codex, true, AcceptEdits, Ask),
+            (ClaudeCode, Codex, true, Auto, Ask),
+            (ClaudeCode, Codex, true, Full, Ask),
+            (ClaudeCode, Antigravity, true, AcceptEdits, AcceptEdits),
+            (ClaudeCode, Antigravity, true, Auto, AcceptEdits),
+            (ClaudeCode, Antigravity, true, Full, AcceptEdits),
+            // What the session's agent refuses is nothing to another.
+            (Codex, ClaudeCode, true, Auto, Auto),
+            (ClaudeCode, Codex, false, AcceptEdits, AcceptEdits),
+            (ClaudeCode, Codex, false, Full, Auto),
+            (ClaudeCode, ClaudeCode, false, Full, Auto),
+        ] {
+            let (mut state, data) = with_sessions();
+            if is_beside {
+                state.workspace.projects[0].path = beside.clone();
+            }
+            let entry = state.workspace.session_mut("a").unwrap();
+            (entry.agent, entry.mode) = (of_session.clone(), mode);
+            let helper = bot_with(&mut state, of_bot.clone(), None);
+            works(&mut state, helper);
+            let case = format!("{of_bot:?} for {of_session:?}, {mode:?}, {is_beside}");
+            assert_eq!(state.errand_mode("a", "e"), expected, "{case}");
+
+            // A worker goes by its own agent in the same way.
+            let commission = worker_with_bot(&mut state);
+            let live = state.lives.get_mut("a").unwrap();
+            live.errands.talks.insert("w".into(), commission.talk);
+            assert_eq!(state.errand_mode("a", "w"), expected, "worker, {case}");
+            std::fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    /// What a new worker gets that is the bot "x".
+    fn worker_with_bot(state: &mut State) -> Commission {
+        let live = state.lives.get_mut("a").unwrap();
+        let runs = std::mem::take(&mut live.errands.runs);
+        let helper = live.exchange.timeline.errands().next();
+        let helper = helper.and_then(|errand| errand.helper.clone()).unwrap();
+        live.exchange.timeline.push(Item::User {
+            text: "@X".into(),
+            mentions: vec![errand::Mention { at: 0, helper }],
+            attachments: Vec::new(),
+            point: None,
+        });
+        state.workspace.session_mut("a").unwrap().delegation =
+            redshift_core::delegation::Delegation::Auto;
+        let commission = state.new_worker("a", "Tests", "Do it".into(), Some("X"));
+        state.lives.get_mut("a").unwrap().errands.runs = runs;
+        commission.unwrap()
+    }
+
+    #[test]
+    fn a_worker_that_is_a_bot_works_with_what_was_chosen_for_that() {
+        let (mut state, data) = with_sessions();
+        let entry = state.workspace.session_mut("a").unwrap();
+        (entry.agent, entry.model) = (AgentId::ClaudeCode, Some("opus".into()));
+        let models = &mut state.agents.settings.worker_models;
+        models.insert(AgentId::ClaudeCode, "haiku".into());
+        let helper = bot_with(&mut state, AgentId::ClaudeCode, None);
+        works(&mut state, helper);
+        for (agent, model, expected, is_named) in [
+            (AgentId::ClaudeCode, None, Some("haiku"), false),
+            (AgentId::ClaudeCode, Some("opus"), Some("opus"), false),
+            (AgentId::ClaudeCode, Some("sonnet"), Some("sonnet"), true),
+            (AgentId::Codex, None, None, true),
+            (AgentId::Codex, Some("m"), Some("m"), true),
+        ] {
+            bot_with(&mut state, agent.clone(), model);
+            let Commission { talk, with, .. } = worker_with_bot(&mut state);
+            let own = talk.own.unwrap();
+            assert_eq!(own.agent, agent);
+            assert_eq!(own.model.as_deref(), expected, "{agent:?} {model:?}");
+            assert_eq!(with.is_some(), is_named, "{agent:?} {model:?}");
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_stricter_mode_of_the_session_holds_for_a_bot_with_another_agent() {
+        let (mut state, data) = with_sessions();
+        state.workspace.session_mut("a").unwrap().mode = Mode::Auto;
+        let helper = bot_with(&mut state, AgentId::Codex, None);
+        works(&mut state, helper);
+        let mode = |state: &State| state.lives["a"].errands.runs[0].mode;
+        state.lives.get_mut("a").unwrap().errands.runs[0].mode = Mode::AcceptEdits;
+        state.tighten_errand("a");
+        assert_eq!(mode(&state), Mode::AcceptEdits, "no looser");
+        state.workspace.session_mut("a").unwrap().mode = Mode::Ask;
+        state.tighten_errand("a");
+        assert_eq!(mode(&state), Mode::Ask);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_bot_whose_agent_cannot_be_used_says_why_and_does_not_begin() {
+        let (mut state, data) = with_sessions();
+        let _no_bot = NoBot::new(AgentId::Antigravity);
+        for agent in [AgentId::Unknown("later".into()), AgentId::Antigravity] {
+            let helper = bot_with(&mut state, agent.clone(), None);
+            works(&mut state, helper);
+            let why = state.cannot_be_bot(&agent).unwrap();
+            let error = state.start_errand("a", "e", None).unwrap_err();
+            assert_eq!(error.to_string(), why);
+            state.errand_ready("a", "e", "e", None, None);
+            let ended = state.errand("a", "e").unwrap();
+            assert_eq!((ended.state, ended.is_owed), (errand::State::Failed, true));
+            let live = state.lives.get_mut("a").unwrap();
+            live.exchange.timeline = redshift_core::timeline::Timeline::default();
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_row_names_what_is_not_the_sessions() {
+        let (mut state, data) = with_sessions();
+        for (agent, model, expected) in [
+            (AgentId::ClaudeCode, None, None),
+            (AgentId::ClaudeCode, Some("opus"), Some("Opus")),
+            (AgentId::Codex, None, Some("Codex")),
+            (AgentId::Codex, Some("m"), Some("Codex · m")),
+        ] {
+            let helper = bot_with(&mut state, agent, model);
+            works(&mut state, helper);
+            let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+            let rows = state.chat(screen).rows;
+            let row = rows.iter().rev().find_map(|row| match row {
+                ChatRow::Errand { errand, .. } => Some(errand.with.clone()),
+                _ => None,
+            });
+            assert_eq!(row.unwrap().as_deref(), expected);
+            let live = state.lives.get_mut("a").unwrap();
+            live.exchange.timeline = redshift_core::timeline::Timeline::default();
+            live.errands.runs.clear();
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
     /// Ends at once, and leaves what it runs.
     const LEAVES: &str = "/bin/sleep 60 & echo $!; wait";
     /// Tells what it runs to end, which does not listen, and ends at once.
@@ -1634,6 +1932,7 @@ mod tests {
             remembered: 0,
             is_owed: false,
             is_sent: false,
+            with: None,
         }));
         goes_on(live, "e", false, Vec::new());
         live.errands.talks.get_mut("e").unwrap().exchange.agent = Some(caller(bot).0);
@@ -1820,6 +2119,7 @@ mod tests {
             remembered: 0,
             is_owed: false,
             is_sent: false,
+            with: None,
         }));
         goes_on(live, "w", true, Vec::new());
         live.errands.runs[0].id = "e".into();

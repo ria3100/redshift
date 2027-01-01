@@ -1189,6 +1189,7 @@ mod tests {
                 id: "e".into(),
                 worker: None,
                 is_sent: false,
+                with: None,
                 helper: Some(Helper {
                     bot: BotRef::Own("review".into()),
                     name: "Review".into(),

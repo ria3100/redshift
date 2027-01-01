@@ -90,7 +90,7 @@ impl State {
         }
     }
 
-    fn keep_usage(&mut self, agent: AgentId, usage: Usage) {
+    pub(super) fn keep_usage(&mut self, agent: AgentId, usage: Usage) {
         let reading = Reading { usage, at: now() };
         self.allowances.readings.insert(agent, reading);
         self.await_times();

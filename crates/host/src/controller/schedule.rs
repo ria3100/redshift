@@ -1599,8 +1599,8 @@ pub(super) fn bot_problem(id: &AgentId) -> Option<String> {
     (!can_be_bot(id)).then(|| tr!("agent-state-named", agent = agent_name(id), state = state()))
 }
 
-/// What a schedule begins with instead of `mode`, as it never gets full access.
-fn mode_by_itself(mode: Mode, able: &[Mode]) -> Mode {
+/// What works by itself in place of `mode`: never full access, nor what the agent is not able to.
+pub(super) fn mode_by_itself(mode: Mode, able: &[Mode]) -> Mode {
     let mode = mode.min(Mode::Auto);
     if able.contains(&mode) {
         mode

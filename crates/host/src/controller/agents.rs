@@ -169,6 +169,15 @@ impl Agents {
     }
 }
 
+/// `mode`, or the strictest one for an agent that lacks it.
+fn mode_in(able: &[Mode], mode: Mode) -> Mode {
+    if able.contains(&mode) {
+        mode
+    } else {
+        Mode::Ask
+    }
+}
+
 pub(crate) fn can_be_bot(id: &AgentId) -> bool {
     #[cfg(test)]
     if testing::NO_BOT.with_borrow(|no_bot| no_bot.as_ref() == Some(id)) {
@@ -364,9 +373,7 @@ impl State {
         if entry.agent != id {
             entry.conversation = id.new_conversation();
             entry.agent = id;
-            if !agent.abilities().modes.contains(&entry.mode) {
-                entry.mode = Mode::Ask;
-            }
+            entry.mode = mode_in(agent.abilities().modes, entry.mode);
             // The commands offered are the other's.
             self.screens.offer_nothing(session);
         }
@@ -390,6 +397,14 @@ impl State {
             .collect()
     }
 
+    /// Why no bot can work with the agent now.
+    pub(super) fn cannot_be_bot(&self, id: &AgentId) -> Option<String> {
+        if !id.is_known() {
+            return Some(tr!("schedules-unknown-agent", agent = agent_name(id)));
+        }
+        bot_problem(id).or_else(|| self.agent_problem(id))
+    }
+
     /// Why a bot cannot be given `new` in place of `old`. What was chosen before can stay.
     pub(super) fn refuses_for_bot(
         &self,
@@ -398,15 +413,10 @@ impl State {
     ) -> Option<String> {
         let new = new.filter(|new| old != Some(*new))?;
         let name = agent_name(&new.agent);
-        if old.is_none_or(|old| old.agent != new.agent) {
-            if !new.agent.is_known() {
-                return Some(tr!("schedules-unknown-agent", agent = name));
-            }
-            if let Some(problem) =
-                bot_problem(&new.agent).or_else(|| self.agent_problem(&new.agent))
-            {
-                return Some(problem);
-            }
+        if old.is_none_or(|old| old.agent != new.agent)
+            && let Some(problem) = self.cannot_be_bot(&new.agent)
+        {
+            return Some(problem);
         }
         let model = new.model.as_ref()?;
         let offers = self.agents.offers_of(&new.agent);
@@ -537,6 +547,7 @@ mod tests {
     use redshift_core::errand::Said;
     use redshift_core::workspace::{Bot, KnownBot, Look, Place, Worker};
 
+    use super::super::bots::refuses;
     use super::super::question::answered;
     use super::super::testing::with_sessions;
     use super::super::{STATE, perform, shown};
@@ -956,6 +967,46 @@ mod tests {
         on(|state| state.workspace.session_mut(&session).unwrap().mode = Mode::Ask);
         assert_eq!(begin(Some("gravity")), session);
         assert_eq!(of(&session).mode, Mode::Ask);
+    }
+
+    #[test]
+    fn a_mode_that_the_new_agent_lacks_becomes_asking() {
+        let able = [Mode::Ask, Mode::AcceptEdits, Mode::Full];
+        for (mode, expected) in [
+            (Mode::Ask, Mode::Ask),
+            (Mode::AcceptEdits, Mode::AcceptEdits),
+            (Mode::Auto, Mode::Ask),
+            (Mode::Full, Mode::Full),
+        ] {
+            assert_eq!(mode_in(&able, mode), expected);
+        }
+    }
+
+    #[test]
+    fn a_session_whose_bot_brings_another_agent_has_the_limits_of_that_one() {
+        let _app = with_bots();
+        let beside = crate::profile::bots().parent().unwrap().to_owned();
+        settle(|settings| settings.mode = Some(Mode::AcceptEdits));
+        for (agent, is_refused) in [(AgentId::Codex, true), (AgentId::ClaudeCode, false)] {
+            on(|state| {
+                let workspace = &mut state.workspace;
+                workspace.projects[0].path.clone_from(&beside);
+                let chosen = Some(with_model(agent.clone(), None));
+                workspace.keep_bot("free", Look::default(), chosen);
+            });
+            select("a");
+            let worker = Some(Worker::Bot("free".into()));
+            let place = Some(Place::Folder);
+            let session = on(|state| state.new_session(AT, None, worker, place).unwrap());
+            assert_eq!(works_with(&session).0, agent);
+            on(|state| {
+                let mode = state.workspace.session(&session).unwrap().mode;
+                let folder = state.folder(&session).unwrap();
+                let works = state.agent_of(&session).unwrap();
+                assert_eq!(mode, Mode::AcceptEdits);
+                assert_eq!(refuses(works, mode, &folder), is_refused, "{agent:?}");
+            });
+        }
     }
 
     #[test]

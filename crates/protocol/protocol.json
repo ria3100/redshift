@@ -1113,7 +1113,8 @@
         "name": "text",
         "remembered": "u32",
         "seconds": "u32",
-        "state": "ErrandState"
+        "state": "ErrandState",
+        "with": "text?"
       }
     },
     "ErrandState": {

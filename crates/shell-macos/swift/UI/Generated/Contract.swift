@@ -1705,8 +1705,9 @@ nonisolated public struct ErrandItem: Codable, Hashable, Sendable {
     public var remembered: UInt32
     public var isOwed: Bool
     public var canStop: Bool
+    public var with: String?
 
-    public init(id: String, name: String, bot: BotItem?, isWorker: Bool, state: ErrandState, began: Double, seconds: UInt32, remembered: UInt32, isOwed: Bool, canStop: Bool) {
+    public init(id: String, name: String, bot: BotItem?, isWorker: Bool, state: ErrandState, began: Double, seconds: UInt32, remembered: UInt32, isOwed: Bool, canStop: Bool, with: String?) {
         self.id = id
         self.name = name
         self.bot = bot
@@ -1717,6 +1718,7 @@ nonisolated public struct ErrandItem: Codable, Hashable, Sendable {
         self.remembered = remembered
         self.isOwed = isOwed
         self.canStop = canStop
+        self.with = with
     }
 }
 

@@ -91,7 +91,7 @@ struct ErrandRow: View {
                         line(isShort: false)
                         VStack(alignment: .leading, spacing: Spacing.small) {
                             line(isShort: true)
-                            remembered.padding(.leading, Sizing.icon + Spacing.standard)
+                            notes.padding(.leading, Sizing.icon + Spacing.standard)
                         }
                     }
                     .textRole(.body)
@@ -122,7 +122,7 @@ struct ErrandRow: View {
                 .frame(width: Sizing.icon)
                 .accessibilityHidden(true)
             ErrandText(errand: errand) { ErrandLine(errand: errand, now: $0, isShort: isShort) }
-            if !isShort { remembered }
+            if !isShort { notes }
             Image(systemName: "chevron.right")
                 .textRole(.caption, weight: .semibold)
                 .accessibilityHidden(true)
@@ -130,11 +130,15 @@ struct ErrandRow: View {
     }
 
     @ViewBuilder
-    private var remembered: some View {
-        if errand.remembered > 0 {
-            Text(L10n.errandRemembered(count: Int(errand.remembered)))
-                .textRole(.caption)
-                .fixedSize()
+    private var notes: some View {
+        if errand.with != nil || errand.remembered > 0 {
+            HStack(spacing: Spacing.standard) {
+                if let with = errand.with { Text(verbatim: with).lineLimit(1) }
+                if errand.remembered > 0 {
+                    Text(L10n.errandRemembered(count: Int(errand.remembered))).fixedSize()
+                }
+            }
+            .textRole(.caption)
         }
     }
 }
@@ -250,6 +254,13 @@ struct ErrandsScreen: View {
             .foregroundStyle(ColorRole.secondaryText)
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
+            if let with = errand.with {
+                Text(verbatim: with)
+                    .textRole(.caption)
+                    .foregroundStyle(ColorRole.secondaryText)
+                    .lineLimit(1)
+                    .help(with)
+            }
         }
         .textRole(.body)
         .padding(Spacing.medium)

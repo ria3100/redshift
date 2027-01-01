@@ -1082,7 +1082,7 @@ pub(crate) fn rows(
     rows.map(|item| row(item, folder, opened, agent)).collect()
 }
 
-/// Whether it can be stopped is not known here.
+/// Whether it can be stopped, and what it is done with, is not known here.
 pub(crate) fn errand(errand: &Errand) -> ErrandItem {
     ErrandItem {
         id: errand.id.clone(),
@@ -1103,6 +1103,7 @@ pub(crate) fn errand(errand: &Errand) -> ErrandItem {
         remembered: count(errand.remembered),
         is_owed: errand.is_owed,
         can_stop: false,
+        with: None,
     }
 }
 

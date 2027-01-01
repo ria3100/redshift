@@ -1051,6 +1051,7 @@ mod tests {
                 remembered: 0,
                 is_owed: false,
                 is_sent: false,
+                with: None,
             })
         };
         let worker = errand::Worker {

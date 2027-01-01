@@ -1004,6 +1004,7 @@ mod tests {
                 remembered: 0,
                 is_owed: false,
                 is_sent: false,
+                with: None,
             };
             let live = app.state.lives.get_mut("a").unwrap();
             live.exchange.timeline.push(Item::Errand(errand));

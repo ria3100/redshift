@@ -1186,6 +1186,8 @@ redshift_shape::contract! {
         is_owed: bool,
         /// The user can stop it and nothing else.
         can_stop: bool,
+        /// The agent and the model it is done with, if they are others than the session's.
+        with: Option<String>,
     }
 
     /// More of a message of the agent.

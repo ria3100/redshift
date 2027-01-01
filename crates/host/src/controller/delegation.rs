@@ -12,7 +12,8 @@ use redshift_core::delegation::{
     Delegation, Doing, EDITS_AGAIN, MOST_WORKERS, Next, limited, reports,
 };
 use redshift_core::errand::{
-    self, Errand, Helper, REPORTED, STOPPED, Worker, new_title, pointed_at, reported, workers,
+    self, Errand, Helper, Means, REPORTED, STOPPED, Worker, new_title, pointed_at, reported,
+    workers,
 };
 use redshift_core::id::new_id;
 use redshift_core::limit::Stage;
@@ -233,7 +234,7 @@ impl State {
         Err(reason.to_owned())
     }
 
-    fn new_worker(
+    pub(super) fn new_worker(
         &self,
         session: &str,
         title: &str,
@@ -251,16 +252,32 @@ impl State {
             Some(bot) => Some(meant(bot, items)?),
             None => None,
         };
-        let model = self.agents.settings.worker_models.get(&entry.agent);
-        let model = model.or(entry.model.as_ref()).cloned();
+        let chosen = (helper.as_ref()).and_then(|helper| self.chosen_for_helper(session, helper));
+        let agent = chosen.as_ref().map_or(&entry.agent, |chosen| &chosen.agent);
+        let of_bot = chosen.as_ref().and_then(|chosen| chosen.model.as_ref());
+        let of_workers = || self.agents.settings.worker_models.get(agent);
+        let usual = if *agent == entry.agent {
+            (entry.model.clone(), entry.effort.clone())
+        } else {
+            let defaults = self.agents.defaults(agent.clone());
+            (defaults.model, defaults.effort)
+        };
+        let model = of_bot.or_else(of_workers).or(usual.0.as_ref()).cloned();
         // How much to think is chosen for a model.
-        let effort = entry.effort.as_deref().filter(|_| model == entry.model);
-        let effort = (self.agents).effort_for(&entry.agent, model.as_deref(), effort);
+        let effort = usual.1.as_deref().filter(|_| model == usual.0);
+        let effort = (self.agents).effort_for(agent, model.as_deref(), effort);
+        let is_other =
+            *agent != entry.agent || (of_bot.is_some() && of_bot != entry.model.as_ref());
+        let with = is_other.then(|| Means {
+            agent: agent.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+        });
         let own = errand::Talk {
-            agent: entry.agent.clone(),
+            agent: agent.clone(),
             model,
             effort,
-            conversation: entry.agent.new_conversation(),
+            conversation: agent.new_conversation(),
             started: false,
             errand: String::new(),
         };
@@ -272,6 +289,7 @@ impl State {
             }),
             talk: Talk::new(work, Some(own)),
             call: None,
+            with,
         })
     }
 
@@ -296,6 +314,7 @@ impl State {
             worker: Some(worker),
             talk,
             call: None,
+            with: last.and_then(|errand| errand.with.clone()),
         })
     }
 
@@ -600,6 +619,7 @@ mod tests {
             remembered: 0,
             is_owed: state != errand::State::Running,
             is_sent: false,
+            with: None,
         })
     }
 

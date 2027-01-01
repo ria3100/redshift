@@ -159,8 +159,9 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   Send"; Cancel puts the message back.
 - **An errand** (`ErrandRow` in `Errands.swift`) is one row with the bot's symbol: "Request to “Critic” · Working for 2m",
   with a stop button after it while the host says that it can be stopped alone, then
-  "Request to “Critic” · Done in 2m" or how it ended, and small what was remembered. Where that does not fit, what
-  was remembered goes below, and only the name is cut: the state always shows. The tooltip has all of it. An answer that the agent does not have yet is
+  "Request to “Critic” · Done in 2m" or how it ended, and small the agent and
+  model if the bot has others than the session ("Codex · GPT-5"), and what was remembered. Where that does not fit, these
+  go below, and only the name is cut: the state always shows. The tooltip has all of it. An answer that the agent does not have yet is
   a second, small line. It is no session in the sidebar and has no notification of its own.
 - **A Worker** has the same row with a person in a circle, or the symbol of the bot that it is: "Request to
   Worker “Fix the cart” · Working for 2m", its title in quotes, with the same stop button; then how it ended. A report that the agent does not have yet

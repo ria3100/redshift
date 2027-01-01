@@ -314,6 +314,7 @@ mod tests {
                 remembered: 0,
                 is_owed: false,
                 is_sent: false,
+                with: None,
             }),
         );
         let live = state.lives.get_mut("a").unwrap();
