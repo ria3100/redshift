@@ -593,10 +593,13 @@ mod tests {
     use redshift_git::Left;
 
     use super::super::testing::{open, with_sessions};
-    use super::super::{STATE, add_screen, close_screen, open_screen, part_screen, perform, shown};
+    use super::super::{
+        STATE, act, add_screen, close_screen, open_screen, part_screen, perform, shown,
+    };
     use super::*;
     use redshift_protocol::contract::Action;
     use redshift_protocol::contract::SnoozeUntil;
+    use redshift_protocol::message::Refusal;
 
     const AT: ScreenId = ScreenId::WINDOW;
 
@@ -1401,13 +1404,20 @@ mod tests {
                 session: "a".into(),
             },
         ] {
-            perform(far, action);
+            act(far, 7, action, None);
         }
         assert_eq!(sent(far), Vec::new());
         on(|state| {
             let reveals =
                 |(_, what): &(ScreenId, ToScreen)| matches!(what, ToScreen::Reveal { .. });
             assert!(!state.for_screens.iter().any(reveals));
+            let refused = ToScreen::Refused {
+                number: 7,
+                why: Refusal::Elsewhere,
+            };
+            let told = state.for_screens.iter();
+            let told = told.filter(|(at, what)| *at == far && *what == refused);
+            assert_eq!(told.count(), 6);
             assert_eq!(state.lives["a"].attaching, 0);
         });
     }

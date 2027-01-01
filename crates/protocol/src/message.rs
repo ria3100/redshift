@@ -391,6 +391,23 @@ redshift_shape::contract! {
             Settings { body: SettingsSnapshot },
         }
 
+        /// Why an action is not done. The words are up to the screen, which takes a reason that only a
+        /// later version knows for the most general one.
+        #[derive(Copy, Eq)]
+        enum Refusal else Busy {
+            /// The host does not know the action.
+            Unknown,
+            /// What it is about is not there any more, which the screen shows by itself.
+            Gone,
+            /// It can only be done on the machine that the host runs on.
+            Elsewhere,
+            /// The screen had not shown yet what it answers.
+            NotShown,
+            /// It cannot be done now.
+            #[serde(other)]
+            Busy,
+        }
+
         /// What a dialog shows.
         #[derive(Eq)]
         enum Question else Unknown {
@@ -486,6 +503,8 @@ redshift_shape::contract! {
                 ticket: String,
             },
             Act {
+                /// Goes up with every action on the connection, for [`ToScreen::Refused`].
+                number: u32,
                 action: Box<Action>,
                 /// With what the user sends, which leaves its field.
                 sent: Option<Revision>,
@@ -500,6 +519,8 @@ redshift_shape::contract! {
             /// it did not arrive, it is not done, but its text goes back into its field: nobody knows whether
             /// the user still wants it.
             GiveBack {
+                /// Another than it had.
+                number: u32,
                 action: Box<Action>,
                 sent: Revision,
             },
@@ -676,6 +697,11 @@ redshift_shape::contract! {
             },
             /// Draws attention if another app is in front.
             CallUser,
+            /// The action with that number is not done.
+            Refused {
+                number: u32,
+                why: Refusal,
+            },
             Menus {
                 menus: Box<Menus>,
             },

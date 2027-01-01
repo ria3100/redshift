@@ -382,7 +382,7 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
-    use redshift_protocol::message::{FromScreen, Speaks};
+    use redshift_protocol::message::{FromScreen, Refusal, Speaks};
 
     use super::*;
 
@@ -601,6 +601,22 @@ mod tests {
     }
 
     #[test]
+    fn actions_are_numbered_on_each_connection() {
+        let mut trial = Trial::connected();
+        let next = |trial: &mut Trial| {
+            let does = trial.app.on(Event::Did(Action::NextWaiting), trial.now);
+            does.iter().find_map(|effect| match effect {
+                Effect::Wire(Order::Send(FromScreen::Act { number, .. })) => Some(*number),
+                _ => None,
+            })
+        };
+        assert_eq!([next(&mut trial), next(&mut trial)], [Some(1), Some(2)]);
+        trial.lose();
+        trial.come_in();
+        assert_eq!(next(&mut trial), Some(1));
+    }
+
+    #[test]
     fn a_question_opens_once_and_not_while_the_app_quits() {
         let mut trial = Trial::connected();
         let question = || Question::Notice {
@@ -712,6 +728,58 @@ mod tests {
             })),
             ["act"]
         );
+    }
+
+    /// Whatever the host refuses, the text is not lost.
+    #[test]
+    fn what_the_user_wrote_is_back_in_its_field_if_the_host_refuses_it() {
+        let whys = [
+            Refusal::Unknown,
+            Refusal::Gone,
+            Refusal::Elsewhere,
+            Refusal::NotShown,
+            Refusal::Busy,
+        ];
+        for why in whys {
+            let mut trial = Trial::connected();
+            trial.write("one");
+            trial.on(says("one"));
+            assert_eq!(trial.app.waiting_drafts(), [], "it left");
+            let does = trial.hear(1, ToScreen::Refused { number: 1, why });
+            assert!(does.contains(&"ShowDrafts".to_owned()), "{why:?}: {does:?}");
+            let key = ("a".to_owned(), Field::Message);
+            let back = [(key.clone(), message("one"), true)];
+            assert_eq!(trial.app.waiting_drafts(), back);
+            trial.on(Event::DraftsShown(vec![(key, message("one"))]));
+            assert_eq!(trial.app.waiting_drafts(), []);
+        }
+    }
+
+    /// The window shows nothing in a field while an input method composes there.
+    #[test]
+    fn a_refused_text_waits_until_what_is_composed_is_accepted() {
+        let mut trial = Trial::connected();
+        trial.write("one");
+        trial.on(says("one"));
+        trial.write("two");
+        let refused = ToScreen::Refused {
+            number: 1,
+            why: Refusal::Busy,
+        };
+        trial.hear(1, refused);
+        for _ in 0..3 {
+            let does = trial.on(Event::Looks(Look::Drafts));
+            assert!(does.contains(&"ShowDrafts".to_owned()), "{does:?}");
+            let does = trial.on(Event::DraftsShown(Vec::new()));
+            assert_eq!(does, ["look Drafts"], "it is tried again");
+        }
+        trial.write("two\u{65e5}\u{672c}");
+        let key = ("a".to_owned(), Field::Message);
+        let all = message("one\n\ntwo\u{65e5}\u{672c}");
+        let back = [(key.clone(), all.clone(), true)];
+        assert_eq!(trial.app.waiting_drafts(), back);
+        trial.on(Event::DraftsShown(vec![(key, all)]));
+        assert_eq!(trial.app.waiting_drafts(), []);
     }
 
     fn other_host() -> Trouble {

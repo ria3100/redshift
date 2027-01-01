@@ -30,6 +30,7 @@ mod moved;
 mod notices;
 pub(crate) mod operation;
 pub mod question;
+mod refusal;
 mod removal;
 pub(crate) mod rewind;
 mod saving;
@@ -84,12 +85,13 @@ use self::bots::Bots;
 use self::delegation::{Ended, delegation_of};
 pub use self::departure::{depart, in_use, user_acted, work};
 use self::draft::Drafting;
-pub use self::draft::{give_back, once_drafts_saved, send, write};
+pub use self::draft::{once_drafts_saved, write};
 use self::errand::Errands;
 use self::github::Github;
 use self::notices::Notices;
 use self::operation::Operations;
 use self::question::About;
+pub use self::refusal::{act, take_back};
 use self::removal::Removal;
 use self::rewind::{Redo, sent_files};
 use self::saving::Saving;
@@ -393,22 +395,6 @@ fn report_error<T>(what: &str, result: std::io::Result<T>) -> Option<T> {
         .ok()
 }
 
-/// Whether the action only works on the Mac that the host runs on, such as one that chooses or shows
-/// files.
-fn is_only_for_this_mac(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::AddProject
-            | Action::ChooseProjectFolder { .. }
-            | Action::ChooseFiles { .. }
-            | Action::Attach { .. }
-            | Action::RevealProject { .. }
-            | Action::RevealSession { .. }
-            | Action::RevealBot { .. }
-            | Action::OpenLoginItems
-    )
-}
-
 /// Loads what was saved. Screens get what is for them through `carry_out`, once they are open.
 pub fn load(carry_out: CarryOut) {
     CARRY_OUT.set(Some(carry_out));
@@ -694,11 +680,8 @@ pub fn open_notified(at: ScreenId, id: String) {
     perform(at, action);
 }
 
-/// Runs an action from a screen or its menus.
-pub fn perform(at: ScreenId, action: Action) {
-    if at.is_far() && is_only_for_this_mac(&action) {
-        return;
-    }
+/// Runs an action that is not refused.
+fn perform(at: ScreenId, action: Action) {
     match action {
         Action::RemoveProject { project } => removal::remove_project(at, project),
         Action::DeleteSession { session } => removal::delete_session(at, &session),
@@ -879,9 +862,6 @@ impl State {
                     Decision::AllowForSession => Answer::AllowForSession,
                     Decision::Deny => Answer::Deny,
                 };
-                if !self.has_seen(at, &session, errand.as_deref(), &approval) {
-                    return;
-                }
                 let talk = self.talk_of(&session, errand);
                 self.answer(&session, talk.as_deref(), &approval, &answer);
             }
@@ -1172,7 +1152,8 @@ impl State {
             | Action::CopyFolder { .. }
             | Action::OpenPull { .. }
             | Action::OpenRemark { .. }) => self.show(at, action),
-            Action::Unknown => eprintln!("redshift: an action that is not known is not done"),
+            // Refused before.
+            Action::Unknown => {}
             other => self.perform_operation(at, other),
         }
     }

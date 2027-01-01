@@ -711,7 +711,7 @@ mod tests {
     use super::*;
     use redshift_protocol::contract::{Action, Decision, Interruption};
     use redshift_protocol::link::Readable as _;
-    use redshift_protocol::message::{Part, Question, Shown};
+    use redshift_protocol::message::{Part, Question, Refusal, Shown};
 
     const AT: ScreenId = ScreenId::WINDOW;
 
@@ -835,21 +835,30 @@ mod tests {
                 approval: approval.into(),
                 decision: Decision::Deny,
             };
-            state.perform(AT, action);
+            let why = state.refusal(AT, &action);
+            if why.is_none() {
+                state.perform(AT, action);
+            }
+            why
         };
         ask(&mut state, &["x"], &[]);
-        decide(&mut state, "a", "x");
-        assert_eq!(waiting(&state).0, ["x"], "it was not sent yet");
+        let not_shown = Some(Refusal::NotShown);
+        assert_eq!(
+            decide(&mut state, "a", "x"),
+            not_shown,
+            "it was not sent yet"
+        );
         state.refresh();
-        decide(&mut state, "a", "x");
-        assert_eq!(waiting(&state).0, ["x"], "the screen may not show it");
+        let why = decide(&mut state, "a", "x");
+        assert_eq!(why, not_shown, "the screen may not show it");
         shows(&mut state, AT);
         ask(&mut state, &["y"], &[]);
         state.refresh();
-        decide(&mut state, "a", "y");
-        decide(&mut state, "b", "x");
+        assert_eq!(decide(&mut state, "a", "y"), not_shown);
+        assert_eq!(decide(&mut state, "b", "x"), Some(Refusal::Gone));
         assert_eq!(waiting(&state).0, ["x", "y"]);
-        decide(&mut state, "a", "x");
+        assert_eq!(decide(&mut state, "a", "x"), None);
+        assert_eq!(decide(&mut state, "a", "x"), Some(Refusal::Gone));
         assert_eq!(waiting(&state).0, ["y"], "it still shows that");
         std::fs::remove_dir_all(data).unwrap();
     }

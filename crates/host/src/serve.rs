@@ -582,16 +582,21 @@ fn take(at: ScreenId, message: FromScreen) {
         | FromScreen::AskReport
         | FromScreen::Share
         | FromScreen::Stop { .. } => {}
-        FromScreen::Act { action, sent } => match sent {
-            Some(sent) => controller::send(at, *action, &sent),
-            None => controller::perform(at, *action),
-        },
+        FromScreen::Act {
+            number,
+            action,
+            sent,
+        } => controller::act(at, number, *action, sent.as_ref()),
         FromScreen::Write {
             session,
             writing,
             revision,
         } => controller::write(at, &session, writing, &revision),
-        FromScreen::GiveBack { action, sent } => controller::give_back(at, *action, &sent),
+        FromScreen::GiveBack {
+            number,
+            action,
+            sent,
+        } => controller::take_back(at, number, *action, &sent),
         FromScreen::Seen { sight } => attention::seen(at, sight),
         FromScreen::Activated => controller::activated(),
         FromScreen::CameForward => controller::window_came_forward(),

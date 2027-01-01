@@ -83,13 +83,13 @@ pub fn write(at: ScreenId, session: &str, writing: Writing, revision: &Revision)
 }
 
 /// Does what sends something that the user wrote, once.
-pub fn send(at: ScreenId, action: Action, sent: &Revision) {
+pub(super) fn send(at: ScreenId, action: Action, sent: &Revision) {
     with(|state| state.send_written(at, action, sent));
     super::settle();
 }
 
 /// Puts what was sent with a connection that broke off back into its field, if it did not arrive.
-pub fn give_back(at: ScreenId, action: Action, sent: &Revision) {
+pub(super) fn give_back(at: ScreenId, action: Action, sent: &Revision) {
     with(|state| state.give_written_back(at, action, sent));
     refresh_soon();
 }
@@ -769,6 +769,7 @@ mod tests {
     use redshift_core::timeline::{Attachment, Item, Timeline};
 
     use super::super::mention::Asking;
+    use super::super::refusal::{act, take_back};
     use super::super::removal::Removal;
     use super::super::testing::{open, take, with_sessions};
     use super::super::{STATE, close_screen, lost, open_screen, shown};
@@ -988,6 +989,26 @@ mod tests {
         save();
         app.start_again();
         assert_eq!(text(), "hello\n\nnext");
+    }
+
+    #[test]
+    fn what_was_refused_and_put_back_is_there_once_and_sent_once() {
+        let _app = App::new();
+        hold_messages();
+        on(|state| state.write(AT, "a", message("hel"), &revision("1", &[""])));
+        let sent = revision("2", &["1"]);
+        act(AT, 1, Action::Unknown, Some(&sent));
+        // The connection broke off before the screen heard that.
+        take_back(AT, 1, Action::Unknown, &sent);
+        assert_eq!((text(), said_by_user().len()), ("hel".into(), 0));
+        let back = revision("3", &["1", "2"]);
+        on(|state| state.write(AT, "a", message("hello"), &back));
+        assert_eq!((text(), said_by_user().len()), ("hello".into(), 0));
+        act(AT, 2, queues("hello"), Some(&revision("4", &["3"])));
+        assert_eq!(
+            (text(), said_by_user()),
+            (String::new(), vec!["hello".into()])
+        );
     }
 
     fn recall(at: ScreenId, earlier: bool) -> (String, bool) {

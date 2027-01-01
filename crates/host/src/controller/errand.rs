@@ -336,6 +336,15 @@ impl State {
     }
 
     /// The conversation of the session's agent, or the one `errand` of a bot or a worker.
+    pub(super) fn exchange(&self, session: &str, errand: Option<&str>) -> Option<&Exchange> {
+        let live = self.lives.get(session)?;
+        match errand {
+            Some(id) => Some(&live.errands.talks.get(id)?.exchange),
+            None => Some(&live.exchange),
+        }
+    }
+
+    /// The same, to change it.
     pub(super) fn exchange_mut(
         &mut self,
         session: &str,

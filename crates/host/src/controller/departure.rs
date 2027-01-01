@@ -553,6 +553,7 @@ mod tests {
     #[test]
     fn only_what_the_user_does_begins_the_wait_anew() {
         let act = FromScreen::Act {
+            number: 1,
             action: Box::new(Action::NextWaiting),
             sent: None,
         };

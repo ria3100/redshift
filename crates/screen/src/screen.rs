@@ -110,7 +110,7 @@ impl Screen {
                 connection::Effect::WatchShells => Effect::WatchShells,
                 connection::Effect::Note(note) => Order::Note(note).into(),
                 connection::Effect::Greeted => {
-                    let again = self.drafts.again(now);
+                    let again = self.drafts.again(now, || self.connection.next_action());
                     does.extend(again.into_iter().map(|message| Order::Send(message).into()));
                     self.look_at_drafts_soon(does);
                     leaves = Some(leaving::Event::Welcomed);
@@ -166,6 +166,14 @@ impl Screen {
             ToScreen::Menus { menus } => {
                 does.push(Effect::ShowShared(menus.is_shared));
                 self.menus = *menus;
+            }
+            ToScreen::Refused { number, why } => {
+                let note = format!("the host does not do action {number}: {why:?}");
+                does.push(Order::Note(note).into());
+                if self.drafts.refused(number) {
+                    does.push(Effect::ShowDrafts);
+                    self.look_at_drafts_soon(does);
+                }
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Taken { app } => return Some(leaving::Event::Taken { app }),
@@ -227,14 +235,27 @@ impl Screen {
         }
         match action {
             Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
-                does.push(Order::SendPicture { session, data }.into());
+                let number = self.connection.next_action();
+                does.push(
+                    Order::SendPicture {
+                        number,
+                        session,
+                        data,
+                    }
+                    .into(),
+                );
             }
             action => {
-                let sent = self.send_writing(&action, now, does);
+                let number = self.connection.next_action();
+                let sent = self.send_writing(number, &action, now, does);
                 // Without a connection it is given back with the next one.
                 if sent.is_none() || self.connection.is_welcome() {
-                    let action = Box::new(action);
-                    does.push(Order::Send(FromScreen::Act { action, sent }).into());
+                    let act = FromScreen::Act {
+                        number,
+                        action: Box::new(action),
+                        sent,
+                    };
+                    does.push(Order::Send(act).into());
                 }
             }
         }
@@ -243,11 +264,12 @@ impl Screen {
     /// The action may send what the user wrote.
     fn send_writing(
         &mut self,
+        number: u32,
         action: &Action,
         now: Instant,
         does: &mut Vec<Effect>,
     ) -> Option<Revision> {
-        let sent = self.drafts.send(action, now);
+        let sent = self.drafts.send(number, action, now);
         match action.sends() {
             Some((session, Field::Comment)) => self.guard.add_comment(&session, now),
             Some((session, Field::Message)) => {

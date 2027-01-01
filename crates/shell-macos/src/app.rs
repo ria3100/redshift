@@ -643,6 +643,7 @@ pub(crate) fn carry_out(what: ToScreen<Shown>) {
         | ToScreen::Draft { .. }
         | ToScreen::Ask { .. }
         | ToScreen::Lost
+        | ToScreen::Refused { .. }
         | ToScreen::Stopped
         | ToScreen::Parted
         | ToScreen::Report { .. }

@@ -45,6 +45,7 @@ pub enum Order {
     Send(FromScreen),
     /// An image that has to be made smaller first. What is sent later waits for it.
     SendPicture {
+        number: u32,
         session: String,
         data: String,
     },
@@ -109,11 +110,16 @@ impl Wire {
                 Err(error) => return Some(Event::NotLaunched(error.to_string())),
             },
             Order::Send(message) => self.send(message),
-            Order::SendPicture { session, data } => {
+            Order::SendPicture {
+                number,
+                session,
+                data,
+            } => {
                 if let Some(link) = &self.link {
                     link.send_made(move || {
                         let data = small_enough(data);
                         FromScreen::Act {
+                            number,
                             action: Box::new(Action::AttachImage { session, data }),
                             sent: None,
                         }

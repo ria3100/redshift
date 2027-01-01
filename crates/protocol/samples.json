@@ -413,9 +413,9 @@
   "FromScreen": [
     {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","language":"a","key":"a","type":"hello"},
     {"ticket":"a","type":"return"},
-    {"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"act"},
+    {"number":7,"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"act"},
     {"session":"a","writing":{"text":"a","mentions":[],"type":"message"},"revision":{"id":"a","after":[]},"type":"write"},
-    {"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"giveBack"},
+    {"number":7,"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"giveBack"},
     {"type":"askReport"},
     {"type":"share"},
     {"now":true,"type":"stop"},
@@ -783,6 +783,13 @@
     {"type":"blocked"},
     {"type":"runs"}
   ],
+  "Refusal": [
+    {"type":"unknown"},
+    {"type":"gone"},
+    {"type":"elsewhere"},
+    {"type":"notShown"},
+    {"type":"busy"}
+  ],
   "RemarkItem": [
     {"id":"a","author":"a","place":"a","text":"a"}
   ],
@@ -1047,6 +1054,7 @@
     {"ids":["a"],"type":"withdraw"},
     {"ids":["a"],"type":"standing"},
     {"type":"callUser"},
+    {"number":7,"why":{"type":"unknown"},"type":"refused"},
     {"menus":{"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"isShared":true,"hasProjects":true,"showsSchedules":true,"othersWait":true,"hasBeside":true,"selected":null},"type":"menus"},
     {"report":{"screens":7,"work":{"agents":7,"waiting":7,"runs":[],"stays":[],"shells":[],"hasOthers":true,"booked":7,"isUnsaved":true},"sharing":null},"type":"report"},
     {"shell":"a","what":{"number":7,"what":{"snapshot":"YQ==","hasHistory":true,"type":"whole"},"type":"display"},"type":"shell"},

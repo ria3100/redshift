@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use redshift_protocol::contract::{Action, Field, Writing};
+use redshift_protocol::contract::{Action, BotMention, Field, Writing, WrittenComment};
 use redshift_protocol::message::{FromScreen, Revision};
 
 /// Between two messages about a text that is typed.
@@ -46,6 +46,8 @@ struct Copy {
     told_at: Option<Instant>,
     /// What the host has, until the screen can show it.
     waiting: Option<Came>,
+    /// What was sent and refused, until the screen can show it again.
+    returned: Option<Writing>,
 }
 
 impl Copy {
@@ -58,6 +60,7 @@ impl Copy {
             told: None,
             told_at: None,
             waiting: None,
+            returned: None,
         }
     }
 
@@ -96,6 +99,15 @@ impl Copy {
         }
     }
 
+    /// What is to show in place of what does, and whether the user goes on after it.
+    fn to_show(&self) -> Option<(Writing, bool)> {
+        if let Some(returned) = &self.returned {
+            return Some((joined(returned, &self.now), true));
+        }
+        let came = self.waiting.as_ref().filter(|_| !self.is_changed())?;
+        Some((came.writing.clone(), came.goes_on))
+    }
+
     fn message(&mut self, session: &str, now: Instant) -> FromScreen {
         let revision = self.name(now);
         FromScreen::Write {
@@ -103,6 +115,85 @@ impl Copy {
             writing: self.now.clone(),
             revision,
         }
+    }
+}
+
+/// `later` as a paragraph after `first`, both of the same field.
+fn joined(first: &Writing, later: &Writing) -> Writing {
+    match (first, later) {
+        (
+            Writing::Message { text, mentions },
+            Writing::Message {
+                text: later,
+                mentions: others,
+            },
+        ) => {
+            let (text, before) = paragraphs(text, later);
+            let moved = others.iter().map(|mention| BotMention {
+                at: mention.at + before,
+                ..mention.clone()
+            });
+            Writing::Message {
+                text,
+                mentions: mentions.iter().cloned().chain(moved).collect(),
+            }
+        }
+        (
+            Writing::Comment {
+                comment: Some(first),
+            },
+            Writing::Comment {
+                comment: Some(later),
+            },
+        ) => Writing::Comment {
+            comment: Some(WrittenComment {
+                text: paragraphs(&first.text, &later.text).0,
+                ..later.clone()
+            }),
+        },
+        (first, Writing::Comment { comment: None }) => first.clone(),
+        (_, later) => later.clone(),
+    }
+}
+
+/// Also how many UTF-16 units come before `later`.
+fn paragraphs(first: &str, later: &str) -> (String, u32) {
+    let mut text = first.to_owned();
+    if !text.is_empty() && !later.is_empty() {
+        while !text.ends_with("\n\n") {
+            text.push('\n');
+        }
+    }
+    let before = text.encode_utf16().count();
+    text.push_str(later);
+    (text, u32::try_from(before).unwrap_or(u32::MAX))
+}
+
+/// What an action took out of its field. One to start over with stays there.
+fn taken(action: &Action) -> Option<Writing> {
+    match action.clone() {
+        Action::Send { text, mentions, .. } | Action::Queue { text, mentions, .. } => {
+            Some(Writing::Message { text, mentions })
+        }
+        Action::SaveComment {
+            id,
+            path,
+            side,
+            first,
+            last,
+            text,
+            ..
+        } => Some(Writing::Comment {
+            comment: Some(WrittenComment {
+                id,
+                path,
+                side,
+                first,
+                last,
+                text,
+            }),
+        }),
+        _ => None,
     }
 }
 
@@ -122,12 +213,20 @@ pub fn is_about(action: &Action, key: &Key) -> bool {
     }
 }
 
+/// What the host has not said to have.
+#[derive(Debug, PartialEq)]
+struct Sent {
+    /// That of the action on this connection.
+    number: u32,
+    action: Action,
+    revision: Revision,
+}
+
 /// Does nothing by itself: it says what the host is to hear, and what the screen is to show.
 #[derive(Default)]
 pub struct Drafts {
     copies: HashMap<Key, Copy>,
-    /// What the host has not said to have.
-    sent: Vec<(Action, Revision)>,
+    sent: Vec<Sent>,
 }
 
 impl Drafts {
@@ -156,12 +255,12 @@ impl Drafts {
     /// Something still has to be told or shown.
     pub fn has_more(&self) -> bool {
         let mut copies = self.copies.values();
-        copies.any(|copy| copy.is_changed() || copy.waiting.is_some())
+        copies.any(|copy| copy.is_changed() || copy.to_show().is_some())
     }
 
     /// The user sends what is in a field. It is empty from then on, unless the session starts over
     /// with it, which may turn out to be impossible.
-    pub fn send(&mut self, action: &Action, now: Instant) -> Option<Revision> {
+    pub fn send(&mut self, number: u32, action: &Action, now: Instant) -> Option<Revision> {
         let (session, _) = action.sends()?;
         let writing = match action {
             Action::Redo {
@@ -183,13 +282,35 @@ impl Drafts {
         let copy = self.copy(&session, &writing);
         copy.now = writing;
         let revision = copy.name(now);
-        self.sent.push((action.clone(), revision.clone()));
+        self.sent.push(Sent {
+            number,
+            action: action.clone(),
+            revision: revision.clone(),
+        });
         Some(revision)
+    }
+
+    /// The host does not do the action, so what it sent goes back into its field, before what the
+    /// user wrote since. Returns whether there is something to show.
+    pub fn refused(&mut self, number: u32) -> bool {
+        let Some(index) = self.sent.iter().position(|sent| sent.number == number) else {
+            return false;
+        };
+        let action = self.sent.remove(index).action;
+        let copy = action.sends().and_then(|key| self.copies.get_mut(&key));
+        let (Some(copy), Some(back)) = (copy, taken(&action)) else {
+            return false;
+        };
+        copy.returned = Some(match copy.returned.take() {
+            Some(before) => joined(&before, &back),
+            None => back,
+        });
+        true
     }
 
     /// The host saved the revision.
     pub fn kept(&mut self, id: &str) {
-        self.sent.retain(|(_, sent)| sent.id != id);
+        self.sent.retain(|sent| sent.revision.id != id);
         for copy in self.copies.values_mut() {
             if let Some(index) = copy.unsaved.iter().position(|other| other == id) {
                 copy.unsaved.drain(..=index);
@@ -210,21 +331,25 @@ impl Drafts {
     /// What the screen is to show.
     pub fn waiting(&self) -> Vec<(Key, Writing, bool)> {
         let copies = self.copies.iter();
-        let waiting = copies.filter(|(_, copy)| !copy.is_changed());
-        waiting
+        copies
             .filter_map(|(key, copy)| {
-                let came = copy.waiting.as_ref()?;
-                Some((key.clone(), came.writing.clone(), came.goes_on))
+                let (writing, goes_on) = copy.to_show()?;
+                Some((key.clone(), writing, goes_on))
             })
             .collect()
     }
 
     /// The screen shows what waited for that.
     pub fn shown(&mut self, key: &Key) {
-        if let Some(copy) = self.copies.get_mut(key)
-            && let Some(Came {
-                writing, revision, ..
-            }) = copy.waiting.take()
+        let Some(copy) = self.copies.get_mut(key) else {
+            return;
+        };
+        if let Some(returned) = copy.returned.take() {
+            // The host is told of it as if the user wrote it.
+            copy.now = joined(&returned, &copy.now);
+        } else if let Some(Came {
+            writing, revision, ..
+        }) = copy.waiting.take()
         {
             copy.now = writing.clone();
             copy.named = writing;
@@ -233,19 +358,25 @@ impl Drafts {
     }
 
     /// What a host is told that lets this app in: it may have missed the last, or be another one.
-    pub fn again(&mut self, now: Instant) -> Vec<FromScreen> {
+    /// `next` numbers what is an action.
+    pub fn again(&mut self, now: Instant, mut next: impl FnMut() -> u32) -> Vec<FromScreen> {
         for copy in self.copies.values_mut() {
             (copy.told, copy.waiting) = (None, None);
         }
         let mut news = Vec::new();
-        for (action, sent) in &self.sent {
-            let copy = action.sends().and_then(|key| self.copies.get_mut(&key));
+        for sent in &mut self.sent {
+            sent.number = next();
+            let copy = sent
+                .action
+                .sends()
+                .and_then(|key| self.copies.get_mut(&key));
             if let Some(copy) = copy {
-                copy.told = Some(sent.id.clone());
+                copy.told = Some(sent.revision.id.clone());
             }
             news.push(FromScreen::GiveBack {
-                action: Box::new(action.clone()),
-                sent: sent.clone(),
+                number: sent.number,
+                action: Box::new(sent.action.clone()),
+                sent: sent.revision.clone(),
             });
         }
         for ((session, _), copy) in &mut self.copies {
@@ -287,6 +418,8 @@ impl Drafts {
 
 #[cfg(test)]
 mod tests {
+    use redshift_protocol::contract::{BotItem, BotSymbol, LineSide, PointedBot};
+
     use super::*;
 
     fn message(text: &str) -> Writing {
@@ -324,6 +457,14 @@ mod tests {
             other => panic!("{other:?}"),
         });
         news.collect()
+    }
+
+    fn tell_again(drafts: &mut Drafts, now: Instant) -> Vec<FromScreen> {
+        let mut last = 0;
+        drafts.again(now, || {
+            last += 1;
+            last
+        })
     }
 
     fn only<T>(mut all: Vec<T>) -> T {
@@ -394,15 +535,15 @@ mod tests {
         drafts.write("a", message("ab"));
         let (_, second) = only(written(drafts.news(now, true)));
         drafts.kept(&first.id);
-        let (text, again) = only(written(drafts.again(now)));
+        let (text, again) = only(written(tell_again(&mut drafts, now)));
         assert_eq!((&*text, &again.id), ("ab", &second.id));
         assert_eq!(again.after, std::slice::from_ref(&first.id));
         // Typed without a connection.
         drafts.write("a", message("abc"));
-        let (text, last) = only(written(drafts.again(now)));
+        let (text, last) = only(written(tell_again(&mut drafts, now)));
         assert_eq!((&*text, last.after), ("abc", vec![first.id, second.id]));
         drafts.kept(&last.id);
-        assert_eq!(drafts.again(now), []);
+        assert_eq!(tell_again(&mut drafts, now), []);
     }
 
     #[test]
@@ -410,11 +551,11 @@ mod tests {
         let mut drafts = Drafts::default();
         let now = Instant::now();
         drafts.write("a", message("one"));
-        let sent = drafts.send(&says("one"), now).unwrap();
+        let sent = drafts.send(1, &says("one"), now).unwrap();
         assert_eq!(text(&drafts), "");
         assert_eq!(drafts.news(now, true), [], "that says it");
         drafts.write("a", message("two"));
-        let news = drafts.again(now);
+        let news = tell_again(&mut drafts, now);
         let [
             FromScreen::GiveBack { sent: back, .. },
             FromScreen::Write { revision, .. },
@@ -427,8 +568,8 @@ mod tests {
         drafts.kept(&sent.id);
         assert_eq!(drafts.sent, []);
         // Nothing was written since.
-        let sent = drafts.send(&says("two"), now).unwrap();
-        assert_eq!(drafts.again(now).len(), 1);
+        let sent = drafts.send(1, &says("two"), now).unwrap();
+        assert_eq!(tell_again(&mut drafts, now).len(), 1);
         drafts.came("a", came("two", "x"), Some(&sent.id));
         show(&mut drafts);
         assert_eq!(text(&drafts), "two", "it did not arrive");
@@ -476,10 +617,10 @@ mod tests {
         let mut drafts = Drafts::default();
         drafts.came("a", came("other", "x"), None);
         show(&mut drafts);
-        let (text, again) = only(written(drafts.again(Instant::now())));
+        let (text, again) = only(written(tell_again(&mut drafts, Instant::now())));
         assert_eq!((&*text, &*again.id), ("other", "x"));
         drafts.kept("x");
-        assert_eq!(drafts.again(Instant::now()), []);
+        assert_eq!(tell_again(&mut drafts, Instant::now()), []);
     }
 
     #[test]
@@ -491,9 +632,89 @@ mod tests {
             text: "one".into(),
             mentions: Vec::new(),
         };
-        drafts.send(&action, Instant::now()).unwrap();
+        drafts.send(1, &action, Instant::now()).unwrap();
         let key = ("a".into(), Field::Again { redo: "r".into() });
         assert_eq!(length(&drafts.copies[&key].now), 3);
-        assert!(drafts.send(&Action::NextWaiting, Instant::now()).is_none());
+        assert!(
+            drafts
+                .send(1, &Action::NextWaiting, Instant::now())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn what_was_refused_goes_back_before_what_was_written_since() {
+        let mut drafts = Drafts::default();
+        let now = Instant::now();
+        drafts.write("a", message("one"));
+        drafts.send(1, &says("one"), now).unwrap();
+        drafts.write("a", message("two"));
+        drafts.send(2, &says("two"), now).unwrap();
+        drafts.write("a", message("three"));
+        assert!(!drafts.refused(3), "that sent nothing");
+        assert!(drafts.refused(1) && drafts.refused(2) && !drafts.refused(1));
+        // While the field cannot show it, the user writes on.
+        drafts.write("a", message("three!"));
+        assert!(drafts.has_more());
+        show(&mut drafts);
+        assert_eq!(text(&drafts), "one\n\ntwo\n\nthree!");
+        assert_eq!((drafts.waiting(), &drafts.sent), (vec![], &vec![]));
+        let (told, _) = only(written(drafts.news(now, true)));
+        assert_eq!(told, text(&drafts), "the host hears of it");
+    }
+
+    #[test]
+    fn what_is_refused_on_a_new_connection_goes_back_too() {
+        let mut drafts = Drafts::default();
+        let now = Instant::now();
+        drafts.send(7, &says("one"), now).unwrap();
+        assert_eq!(tell_again(&mut drafts, now).len(), 1);
+        assert!(!drafts.refused(7), "it has another number");
+        assert!(drafts.refused(1));
+        show(&mut drafts);
+        assert_eq!(text(&drafts), "one");
+    }
+
+    #[test]
+    fn a_comment_that_was_refused_goes_back() {
+        let mut drafts = Drafts::default();
+        let comment = Action::SaveComment {
+            session: "a".into(),
+            id: None,
+            path: "a.txt".into(),
+            side: LineSide::New,
+            first: 1,
+            last: 2,
+            text: "why".into(),
+        };
+        drafts.send(1, &comment, Instant::now()).unwrap();
+        assert!(drafts.refused(1));
+        let (key, writing, _) = only(drafts.waiting());
+        assert_eq!(key.1, Field::Comment);
+        assert_eq!(Some(writing), taken(&comment));
+    }
+
+    #[test]
+    fn marks_of_bots_stay_with_their_names() {
+        let marked = |text: &str, at| Writing::Message {
+            text: text.into(),
+            mentions: vec![BotMention {
+                at,
+                bot: PointedBot {
+                    bot: BotItem {
+                        id: "b".into(),
+                        name: "b".into(),
+                        symbol: BotSymbol::Beacon,
+                    },
+                    of_project: false,
+                },
+            }],
+        };
+        let all = joined(&marked("\u{1f600}@b", 2), &marked("to @b", 3));
+        let Writing::Message { text, mentions } = all else {
+            panic!("{all:?}");
+        };
+        assert_eq!(text, "\u{1f600}@b\n\nto @b");
+        assert_eq!(mentions.iter().map(|it| it.at).collect::<Vec<_>>(), [2, 9]);
     }
 }

@@ -98,10 +98,16 @@ fn an_unknown_part_is_left_out_of_an_update() {
 #[test]
 fn an_unknown_action_is_known_to_be_one() {
     let sent = r#"{"id":"r","after":[]}"#;
-    let act = format!(r#"{{"type":"act","action":{{"type":"dance","to":"a"}},"sent":{sent}}}"#);
+    let act = format!(
+        r#"{{"type":"act","number":3,"action":{{"type":"dance","to":"a"}},"sent":{sent}}}"#
+    );
     let all = heard::<FromScreen>(&[(MAIN, &act), (MAIN, r#"{"type":"bow"}"#)]);
     let [
-        Heard::Message(FromScreen::Act { action, sent }),
+        Heard::Message(FromScreen::Act {
+            number: 3,
+            action,
+            sent,
+        }),
         Heard::Part,
     ] = &all[..]
     else {

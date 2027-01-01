@@ -327,7 +327,7 @@ impl State {
     }
 
     /// Why the project cannot go to another folder now, or not to `folder`.
-    fn refusal(&self, project: &str, folder: Option<&Path>) -> Option<String> {
+    fn folder_refusal(&self, project: &str, folder: Option<&Path>) -> Option<String> {
         let entry = self.workspace.project(project)?;
         // Its worktrees belong to that one.
         if entry.path.is_dir() {
@@ -356,7 +356,7 @@ impl State {
     /// Tells the user why not, if there is a reason. Returns whether there is.
     fn refuses(&mut self, at: ScreenId, project: &str, folder: Option<&Path>) -> bool {
         let why = self.made_for(at, |_| {
-            let why = self.refusal(project, folder)?;
+            let why = self.folder_refusal(project, folder)?;
             Some((tr!("dialog-moved-refused"), why))
         });
         let Some(words) = why.flatten() else {
