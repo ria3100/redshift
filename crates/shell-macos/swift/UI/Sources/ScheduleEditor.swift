@@ -138,10 +138,7 @@ struct ScheduleEditor: View {
             self.refused = refused
         }
         .onChange(of: choices) { refused = nil }
-        .alert(L10n.schedulesDiscardTitle, isPresented: $asksToDiscard) {
-            Button(L10n.schedulesDiscardKeep, role: .cancel) {}.keyboardShortcut(.defaultAction)
-            Button(L10n.schedulesDiscardButton, role: .destructive, action: leave)
-        }
+        .asksToDiscard(isPresented: $asksToDiscard, discard: leave)
         .sheet(item: $agreement) { shown in
             BotAgreement(sheet: shown, project: sheet.projects.first { $0.id == shown.project }?.name ?? "", send: send)
         }

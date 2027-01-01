@@ -4,6 +4,9 @@
 
 dialog-cancel = キャンセル
 dialog-delete-button = 削除
+dialog-discard-title = 入力した内容を捨てますか？
+dialog-discard-keep = 編集を続ける
+dialog-discard-button = 捨てる
 dialog-add-project-button = プロジェクトを追加
 dialog-add-project-message = エージェントが作業するフォルダを選択
 dialog-remove-project-title = 「{ $name }」を Redshift から取り除きますか？

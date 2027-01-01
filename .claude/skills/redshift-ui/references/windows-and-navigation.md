@@ -67,7 +67,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   changed, a sheet lists `SOUL.md` and every file of its skills and shows the chosen one as plain text, with hidden
   characters as codes. The text keeps its height so that the list does not move. The button that agrees has no key; Esc
   cancels.
-- The bot editor asks where a new bot is available: in all projects, or in this one, which makes a folder. The first
+- The bot editor asks where a new bot is available: in all projects, or in this one, which makes a folder. If something was entered, Cancel and Esc ask
+  as in the schedule editor (`asksToDiscard`). The first
   paragraph of the instructions is the description, so it has no field. The editor stays open with the reason when the
   file cannot be written.
 - **Memory** (`MemoryEditor`, on the chat, which is always there): the notes as text, a line each, and a menu for the

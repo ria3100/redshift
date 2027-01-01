@@ -4,6 +4,9 @@
 
 dialog-cancel = Cancel
 dialog-delete-button = Delete
+dialog-discard-title = Discard what you entered?
+dialog-discard-keep = Keep Editing
+dialog-discard-button = Discard
 dialog-add-project-button = Add Project
 dialog-add-project-message = Choose the folder agents will work in.
 dialog-remove-project-title = Remove “{ $name }” from Redshift?

@@ -31,15 +31,30 @@ struct BotDraft: Identifiable {
         instructions = sheet.body
         symbol = sheet.bot.symbol
     }
+
+    func hasSameContent(as other: Self) -> Bool {
+        (project, name, instructions, symbol) == (other.project, other.name, other.instructions, other.symbol)
+    }
 }
 
 struct BotEditor: View {
-    @State var draft: BotDraft
+    @State private var draft: BotDraft
+    /// As it was opened.
+    @State private var atFirst: BotDraft
     let model: SidebarModel
     let send: (Action) -> Void
+    /// The user is asked whether what they entered is to go.
+    @State private var asksToDiscard = false
     @State private var isSaving = false
     @State private var problem: String?
     @Environment(\.dismiss) private var dismiss
+
+    init(draft: BotDraft, model: SidebarModel, send: @escaping (Action) -> Void) {
+        _draft = State(initialValue: draft)
+        _atFirst = _draft
+        self.model = model
+        self.send = send
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.large) {
@@ -67,7 +82,7 @@ struct BotEditor: View {
             }
             HStack(spacing: Spacing.standard) {
                 Spacer()
-                Button(L10n.dialogCancel) { dismiss() }
+                Button(L10n.dialogCancel, action: cancel)
                     .buttonStyle(.normal)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.botsEditorSave, action: save)
@@ -79,6 +94,7 @@ struct BotEditor: View {
         }
         .padding(Spacing.section)
         .frame(width: editorWidth)
+        .asksToDiscard(isPresented: $asksToDiscard) { dismiss() }
         .onChange(of: model.snapshot.botSaved) { _, saved in
             guard let saved, saved.draft == draft.id.uuidString else { return }
             isSaving = false
@@ -111,6 +127,10 @@ struct BotEditor: View {
                 .foregroundStyle(ColorRole.secondaryText)
             content()
         }
+    }
+
+    private func cancel() {
+        if draft.hasSameContent(as: atFirst) { dismiss() } else { asksToDiscard = true }
     }
 
     /// The editor stays until the file is written.

@@ -269,3 +269,13 @@ struct ChecksWorktrees: View {
         ProgressView().controlSize(.mini).accessibilityLabel(L10n.removalChecks).help(L10n.removalChecks)
     }
 }
+
+extension View {
+    /// Asks whether what the user entered is to go. Return and Esc keep it.
+    func asksToDiscard(isPresented: Binding<Bool>, discard: @escaping () -> Void) -> some View {
+        alert(L10n.dialogDiscardTitle, isPresented: isPresented) {
+            Button(L10n.dialogDiscardKeep, role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L10n.dialogDiscardButton, role: .destructive, action: discard)
+        }
+    }
+}
