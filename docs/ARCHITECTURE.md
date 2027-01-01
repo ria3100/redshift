@@ -81,7 +81,9 @@ Redshift is one Rust executable. Its screens are written in SwiftUI and linked i
 
 ### What the user is writing
 
-The host keeps it by session in `sessions/<id>.draft`: the message with its files, the message to start over with and its quotes, a comment on the changes, answers to questions and, by pull request and thread, what is to be said on GitHub (`Drafts` in `crates/core/src/draft.rs`, `controller/draft.rs`). What is typed in the sheet of a bot, a memory, a schedule or commands is not kept.
+The host keeps it by session in `sessions/<id>.draft`: the message with its files, the message to start over with and its quotes, comments on the changes by the line or the saved comment that they were begun at, answers to questions and, by pull request and thread, what is to be said on GitHub (`Drafts` in `crates/core/src/draft.rs`, `controller/draft.rs`). What is typed in the sheet of a bot, a memory, a schedule or commands is not kept.
+
+A comment that changes a saved one is kept only as far as it differs, and the saved one stays as it is until then. Which field is open is up to the screen alone.
 
 What is to be said on GitHub stays when the user sends it, unlike a message. It goes once GitHub is known to have it (`State::end_replies`): from the answer, or when the panel or the watch reads the comment later. That goes for all sessions with the same text for the same place, and what was written after it stays.
 

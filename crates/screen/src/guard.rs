@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use redshift_protocol::contract::{
-    Action, ApprovalKey, Asker, ComposePlace, Decision, GuardState, SendNote,
+    Action, ApprovalKey, Asker, CommentPlace, ComposePlace, Decision, GuardState, SendNote,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -88,6 +88,8 @@ pub struct Guard {
     composed: Option<Spot>,
     /// By session, when the user began with an answer in their own words to a question that waits.
     answered: HashMap<String, Instant>,
+    /// When the user began with each comment that has a text.
+    comments: HashMap<(String, CommentPlace), Instant>,
     /// By session, when the user began with a comment that is on its way to the host.
     commented: HashMap<String, Instant>,
     /// By session, since when there are files, comments or quotes to send. They count only without a text.
@@ -172,10 +174,21 @@ impl Guard {
         }
     }
 
-    pub fn add_comment(&mut self, session: &str, now: Instant) {
-        let spot = (session.to_owned(), ComposePlace::Comment);
-        let begun = self.begun.get(&spot).copied().unwrap_or(now);
-        self.commented.insert(session.to_owned(), begun);
+    /// A comment is `text` now.
+    pub fn comment(&mut self, session: String, place: CommentPlace, text: &str, now: Instant) {
+        if text.is_empty() {
+            self.comments.remove(&(session, place));
+            return;
+        }
+        let composed = (session.clone(), ComposePlace::Comment);
+        let begun = self.begun.get(&composed).copied().unwrap_or(now);
+        self.comments.entry((session, place)).or_insert(begun);
+    }
+
+    pub fn add_comment(&mut self, session: String, place: CommentPlace, now: Instant) {
+        let key = (session, place);
+        let begun = self.comments.remove(&key).unwrap_or(now);
+        self.commented.insert(key.0, begun);
     }
 
     pub fn compose(&mut self, spot: Spot, on: bool, now: Instant) {
@@ -374,6 +387,8 @@ impl Target {
 
 #[cfg(test)]
 mod tests {
+    use redshift_protocol::contract::LineSide;
+
     use super::*;
 
     fn chat(session: &str, approvals: &[&str], questions: &[&str]) -> Chat {
@@ -542,21 +557,32 @@ mod tests {
 
     #[test]
     fn a_comment_begins_with_its_first_letter() {
-        let comment = || ("a".to_owned(), ComposePlace::Comment);
+        let spot = || ("a".to_owned(), ComposePlace::Comment);
+        let place = |line| CommentPlace {
+            id: None,
+            path: "f".into(),
+            side: LineSide::New,
+            line,
+        };
+        let write = |guard: &mut Guard, line, text, now| {
+            guard.comment("a".to_owned(), place(line), text, now);
+        };
         for is_composed in [false, true] {
             let (mut guard, at) = begin();
             guard.show(chat("a", &[], &[]), at(0));
             if is_composed {
-                guard.compose(comment(), true, at(0));
+                guard.compose(spot(), true, at(0));
             } else {
-                guard.write(comment(), "w", at(0));
+                write(&mut guard, 1, "w", at(0));
             }
             guard.show(chat("a", &["x"], &[]), at(1000));
             assert_eq!(guard.state(at(5000)).denies, ["x"], "nothing to send yet");
-            guard.write(comment(), "why", at(5000));
-            guard.compose(comment(), false, at(5000));
-            guard.add_comment("a", at(6000));
-            guard.write(comment(), "", at(6000));
+            write(&mut guard, 1, "why", at(5000));
+            guard.compose(spot(), false, at(5000));
+            // That another one is emptied does not end it.
+            write(&mut guard, 2, "", at(5500));
+            guard.add_comment("a".to_owned(), place(1), at(6000));
+            write(&mut guard, 1, "", at(6000));
             // One that was made before the host had the comment.
             guard.show(chat("a", &["x"], &[]), at(6001));
             let with_comment = |approvals: &[&str]| Chat {

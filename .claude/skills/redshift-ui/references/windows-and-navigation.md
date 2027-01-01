@@ -388,7 +388,7 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   result is not known. If it was done, a green mark and "Merged" stand there until GitHub was read again, without the buttons.
   Write a Comment stands under the heading of the comments, Reply and Resolve (or Unresolve) at the end of each thread. The
   first two open a field in their place, with Close and, as its primary button, Post on GitHub…, which shows the text once more in a dialog
-  every time. Escape closes it too. What was written stays, the button then says Continue Writing, and it goes only once GitHub has it.
+  every time. Esc closes it too (see "Completions"). What was written stays, the button then says Continue Writing, and it goes only once GitHub has it.
   A line under the field says how it went. Where nothing can be written a line says why instead, with Open in Browser for a pull request
   that ended and for a thread that was not read because there are too many; what the user wrote there stays to be copied or deleted. A thread that the user writes in is never
   folded, and stays open after that until they fold it.
@@ -409,7 +409,8 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   field of a comment has the same list and keys, without commands; it opens over or under the field, where there is more room. ↑ ↓
   move, Return and Tab take, Esc closes it until something else is typed; Return sends when the command is written out.
   While it is closed, Tab goes to the next part. Shift-Tab always goes to the one before, and Option-Tab types a tab.
-  No key acts and nothing is offered while an input method is composing.
+  No key acts and nothing is offered while an input method is composing. Without a list, Esc closes the field of a comment or
+  of a reply on GitHub (`MessageInput.onCancel`), but not with another key and not when it is held down.
 - **Attachments**: the paperclip, "Attach Files…" in the Session menu, paste, or a drop anywhere on the chat, which gets
   an accent border meanwhile. They stand over the text as chips with a thumbnail or a document symbol, 10 at most.
   A press on a chip shows the file, before and after it was sent; the button that removes it is beside that, not in it. In
@@ -457,10 +458,12 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   without color.
 - **Comments**: a plus appears on the line under the pointer; ⇧-click on another line makes it a range. The field and
   the finished comment stand under the last line. Return saves. One whose lines are not shown stands at the top of its
-  file.
+  file, and one whose file is not among the changes above all files. One field is open at a time. Cancel, Esc and beginning
+  elsewhere close it, and its text stays: under its last line, or in the card of the saved comment that it changes, which
+  stays as it was, it shows by its first line with Continue Writing and Delete Text. The plus, Return and the pencil go on with it too.
 - **Keyboard**: the files and lines are one stop for Tab. ↑ ↓ go through them, ⌥↑ ⌥↓ from file to file, ← folds (from a line it
   goes to the file first), → unfolds, Return or Space comments on the line or folds the file. Home, End, Page Up and Page
-  Down scroll. Esc or saving goes back to the line. When the line goes away, the nearest one of its file takes its place.
+  Down scroll. Esc, saving or Delete Text goes back to the line. When the line goes away, the nearest one of its file takes its place.
   VoiceOver hears each line on the way and still finds every line as an element of its own.
 - Every state without files says why: no changes, no repository, no base branch, or the error.
 

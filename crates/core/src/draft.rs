@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::errand::{Mention, Said};
 use crate::id::new_id;
@@ -260,13 +260,27 @@ pub struct Reply {
     pub text: Field<String>,
 }
 
-/// A comment on lines of a file.
+/// Where a comment on a file is begun.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Remark {
+pub struct RemarkPlace {
     /// The comment that it changes.
     pub id: Option<String>,
     pub path: String,
     pub side: Side,
+    /// It stays when other lines are taken in.
+    pub line: u32,
+}
+
+/// What the user is going to say about a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remarking {
+    pub place: RemarkPlace,
+    pub remark: Field<Option<Remark>>,
+}
+
+/// A comment on lines of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remark {
     pub first: u32,
     pub last: u32,
     pub text: String,
@@ -290,6 +304,56 @@ impl Remark {
             ..self
         }
     }
+}
+
+/// Reads the comments also from where there could be only one, which named its place itself.
+fn remarks<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Remarking>, D::Error> {
+    #[derive(Deserialize)]
+    struct Only {
+        value: Option<Placed>,
+    }
+    #[derive(Deserialize)]
+    struct Placed {
+        id: Option<String>,
+        path: String,
+        side: Side,
+        #[serde(flatten)]
+        remark: Remark,
+    }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        All(Vec<Remarking>),
+        Only(Only),
+    }
+    Ok(match Saved::deserialize(from)? {
+        Saved::All(all) => all,
+        Saved::Only(Only { value }) => value
+            .into_iter()
+            .map(|placed| {
+                let Placed {
+                    id,
+                    path,
+                    side,
+                    remark,
+                } = placed;
+                let line = if id.is_some() {
+                    remark.last
+                } else {
+                    remark.first
+                };
+                Remarking {
+                    place: RemarkPlace {
+                        id,
+                        path,
+                        side,
+                        line,
+                    },
+                    remark: Field::of(Some(remark)),
+                }
+            })
+            .collect(),
+    })
 }
 
 impl Merge for Option<Remark> {
@@ -459,7 +523,8 @@ pub struct Drafts {
     /// Go with the message.
     pub attachments: Vec<Attachment>,
     pub again: Option<Again>,
-    pub remark: Field<Option<Remark>>,
+    #[serde(alias = "remark", deserialize_with = "remarks")]
+    pub remarks: Vec<Remarking>,
     pub answers: Vec<Answers>,
     pub replies: Vec<Reply>,
     waiting: Vec<Waiting>,
@@ -508,6 +573,7 @@ impl Drafts {
             self.let_go(answers);
         }
         self.replies.retain(|reply| !reply.text.value().is_empty());
+        self.remarks.retain(|other| other.remark.value().is_some());
         (self, quotes)
     }
 
@@ -524,7 +590,11 @@ impl Drafts {
             || !self.waiting.is_empty()
             || !self.answers.is_empty()
             || (self.replies.iter()).any(|reply| !reply.text.value().trim().is_empty())
-            || (self.remark.value().as_ref()).is_some_and(|remark| !remark.text.trim().is_empty())
+            || (self
+                .remarks
+                .iter()
+                .filter_map(|other| other.remark.value().as_ref()))
+            .any(|remark| !remark.text.trim().is_empty())
     }
 
     /// The user has begun a message, also to start over with.
@@ -566,16 +636,40 @@ impl Drafts {
         field.change(value);
     }
 
-    /// Puts text into the message of a comment, or begins one with it.
-    pub fn add_remark(&mut self, remark: Remark) {
-        let value = match self.remark.value() {
+    /// What is written at a place of a file.
+    fn remark_at(&mut self, place: RemarkPlace) -> &mut Field<Option<Remark>> {
+        let index = self.remarks.iter().position(|other| other.place == place);
+        let index = index.unwrap_or_else(|| {
+            self.remarks.push(Remarking {
+                place,
+                remark: Field::default(),
+            });
+            self.remarks.len() - 1
+        });
+        &mut self.remarks[index].remark
+    }
+
+    /// A screen wrote a comment, or ended it.
+    pub fn write_remark(
+        &mut self,
+        place: RemarkPlace,
+        (revision, after): (&str, &[String]),
+        remark: Option<Remark>,
+    ) {
+        self.remark_at(place).write(revision, after, remark);
+    }
+
+    /// Puts text into the comment that is written at a place, or begins one with it.
+    pub fn add_remark(&mut self, place: RemarkPlace, remark: Remark) {
+        let field = self.remark_at(place);
+        let value = match field.value() {
             Some(other) => {
                 let said = Said::merge(None, &other.said(), &remark.said());
                 other.clone().saying(said)
             }
             None => remark,
         };
-        self.remark.change(Some(value));
+        field.change(Some(value));
     }
 
     /// A screen wrote what is to be said at a place of a pull request.
@@ -948,11 +1042,17 @@ mod tests {
         assert_eq!((&*field.value().text, field.revision()), ("abc", "3"));
     }
 
-    fn remark(text: &str) -> Remark {
-        Remark {
-            id: None,
+    fn at(id: Option<&str>, line: u32) -> RemarkPlace {
+        RemarkPlace {
+            id: id.map(str::to_owned),
             path: "f".into(),
             side: Side::New,
+            line,
+        }
+    }
+
+    fn remark(text: &str) -> Remark {
+        Remark {
             first: 1,
             last: 2,
             text: text.into(),
@@ -985,29 +1085,84 @@ mod tests {
         );
         assert_eq!(merged, Some(marked("\u{1f600} a @bot と @bot")));
         let mut drafts = Drafts::default();
-        drafts.add_remark(marked("\u{1f600} @bot"));
-        drafts.add_remark(marked("日本 @bot"));
+        drafts.add_remark(at(None, 1), marked("\u{1f600} @bot"));
+        drafts.add_remark(at(None, 1), marked("日本 @bot"));
         let joined = marked("\u{1f600} @bot\n\n日本 @bot");
-        assert_eq!(drafts.remark.value(), &Some(joined));
+        assert_eq!(drafts.remarks[0].remark.value(), &Some(joined));
     }
 
     #[test]
     fn a_comment_written_before_it_could_have_marks_is_read() {
         let mut drafts = Drafts::default();
-        drafts.add_remark(remark("@bot"));
+        drafts.add_remark(at(None, 1), remark("@bot"));
         let saved = serde_json::to_value(&drafts).unwrap();
         // As it was saved then.
-        assert!(!saved["remark"].to_string().contains("mentions"), "{saved}");
+        assert!(
+            !saved["remarks"].to_string().contains("mentions"),
+            "{saved}"
+        );
         let read: Drafts = serde_json::from_value(saved).unwrap();
-        assert_eq!(read.remark.value(), &Some(remark("@bot")));
+        assert_eq!(read.remarks[0].remark.value(), &Some(remark("@bot")));
+    }
+
+    #[test]
+    fn a_comment_written_when_there_could_be_only_one_is_read() {
+        let read = |id: Option<&str>| {
+            let saved = serde_json::json!({
+                "message": {"value": {"text": "Fix", "mentions": []}, "revision": "1"},
+                "remark": {
+                    "value": {"id": id, "path": "f", "side": "new", "first": 1, "last": 2, "text": "why"},
+                    "revision": "2",
+                },
+            });
+            serde_json::from_value::<Drafts>(saved).unwrap()
+        };
+        for (id, line) in [(None, 1), (Some("c"), 2)] {
+            let drafts = read(id).restored(&[], &[]).0;
+            assert_eq!(drafts.message.value().text, "Fix");
+            let [only] = &drafts.remarks[..] else {
+                panic!("{:?}", drafts.remarks)
+            };
+            assert_eq!(only.place, at(id, line));
+            assert_eq!(only.remark.value(), &Some(remark("why")));
+            let saved = serde_json::to_string(&drafts).unwrap();
+            let again: Drafts = serde_json::from_str(&saved).unwrap();
+            assert_eq!(serde_json::to_string(&again).unwrap(), saved);
+        }
+        let none = r#"{"remark": {"value": null, "revision": "3"}}"#;
+        assert_eq!(serde_json::from_str::<Drafts>(none).unwrap().remarks, []);
+    }
+
+    #[test]
+    fn each_line_and_each_comment_has_a_text_of_its_own() {
+        let mut drafts = Drafts::default();
+        let places = || [at(None, 1), at(None, 2), at(Some("c"), 2)];
+        for (place, text) in places().into_iter().zip(["a", "b", "c"]) {
+            drafts.write_remark(place, (text, &[String::new()]), Some(remark(text)));
+        }
+        assert!(drafts.has_any() && !drafts.has_message());
+        // The lines that it is about changed, but not where it was begun.
+        let longer = Remark {
+            last: 5,
+            ..remark("ab")
+        };
+        drafts.write_remark(at(None, 1), ("d", &names(&["a"])), Some(longer.clone()));
+        drafts.write_remark(at(None, 2), ("e", &names(&["b"])), None);
+        let values = drafts.remarks.iter().map(|other| other.remark.value());
+        let values: Vec<_> = values.cloned().collect();
+        assert_eq!(values, [Some(longer), None, Some(remark("c"))]);
+        let left = drafts.restored(&[], &[]).0.remarks;
+        let left: Vec<_> = left.into_iter().map(|other| other.place).collect();
+        assert_eq!(left, [at(None, 1), at(Some("c"), 2)]);
     }
 
     #[test]
     fn a_comment_that_comes_back_joins_the_one_being_written() {
         let mut drafts = Drafts::default();
-        drafts.add_remark(remark("a"));
-        drafts.add_remark(remark("b"));
-        assert_eq!(drafts.remark.value(), &Some(remark("a\n\nb")));
+        drafts.add_remark(at(None, 1), remark("a"));
+        drafts.add_remark(at(None, 1), remark("b"));
+        assert_eq!(drafts.remarks.len(), 1);
+        assert_eq!(drafts.remarks[0].remark.value(), &Some(remark("a\n\nb")));
     }
 
     fn own(text: &str) -> Filled {

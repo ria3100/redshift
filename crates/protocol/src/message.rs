@@ -1180,7 +1180,11 @@ mod tests {
     fn what_ends_the_connection_goes_last() {
         let write = FromScreen::Write {
             session: "a".into(),
-            writing: Writing::Comment { comment: None },
+            writing: Writing::Again {
+                redo: "r".into(),
+                text: String::new(),
+                mentions: Vec::new(),
+            },
             revision: Revision::new(Vec::new()),
         };
         let shell = FromScreen::Shell {

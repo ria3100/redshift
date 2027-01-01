@@ -953,6 +953,16 @@ redshift_shape::contract! {
         kind: OperationKind,
     }
 
+    /// Where a comment is begun. One text is kept for each.
+    #[derive(Eq, Hash)]
+    struct CommentPlace {
+        /// The comment that it changes. `line` is then the last that the comment is about.
+        id: Option<String>,
+        path: String,
+        side: LineSide,
+        line: u32,
+    }
+
     /// A comment that the user is writing; `id` is the one it changes.
     struct WrittenComment {
         id: Option<String>,
@@ -2109,6 +2119,7 @@ redshift_shape::contract! {
 
     enum LineChange { Same, Added, Removed }
 
+    #[derive(Copy, Eq, Hash)]
     enum LineSide { Old, New }
 
     enum ChangesScope {
@@ -2137,7 +2148,7 @@ redshift_shape::contract! {
         /// The message to start over with, for the [`RedoItem`] with the ID `redo`.
         Again { redo: String, text: String, mentions: Vec<BotMention> },
         /// `None` once it was ended.
-        Comment { comment: Option<WrittenComment> },
+        Comment { place: CommentPlace, comment: Option<WrittenComment> },
         /// One for each question, or none yet.
         Answers { errand: Option<String>, inquiry: String, answers: Vec<WrittenAnswer> },
         /// What is to be said on GitHub. `pull` is the `key` of a `PullPage`.
@@ -2400,8 +2411,8 @@ redshift_shape::contract! {
         Write { session: String, writing: Writing },
         ToggleChanges,
         ShowChanges { scope: ChangesScope },
-        /// A new comment without `id`.
-        SaveComment { session: String, id: Option<String>, path: String, side: LineSide, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
+        /// A new comment without `id`. It was begun at `line`, as in its `CommentPlace`.
+        SaveComment { session: String, id: Option<String>, path: String, side: LineSide, line: u32, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
         NextWaiting,
@@ -2507,7 +2518,9 @@ pub enum Field {
     Again {
         redo: String,
     },
-    Comment,
+    Comment {
+        place: CommentPlace,
+    },
     Answers {
         errand: Option<String>,
         inquiry: String,
@@ -2525,7 +2538,22 @@ impl Action {
         let (session, field) = match self {
             Self::Send { session, .. } | Self::Queue { session, .. } => (session, Field::Message),
             Self::Redo { session, redo, .. } => (session, Field::Again { redo: redo.clone() }),
-            Self::SaveComment { session, .. } => (session, Field::Comment),
+            Self::SaveComment {
+                session,
+                id,
+                path,
+                side,
+                line,
+                ..
+            } => {
+                let place = CommentPlace {
+                    id: id.clone(),
+                    path: path.clone(),
+                    side: *side,
+                    line: *line,
+                };
+                (session, Field::Comment { place })
+            }
             _ => return None,
         };
         Some((session.clone(), field))
@@ -2538,7 +2566,9 @@ impl Writing {
         match self {
             Self::Message { .. } => Field::Message,
             Self::Again { redo, .. } => Field::Again { redo: redo.clone() },
-            Self::Comment { .. } => Field::Comment,
+            Self::Comment { place, .. } => Field::Comment {
+                place: place.clone(),
+            },
             Self::Answers {
                 errand, inquiry, ..
             } => Field::Answers {
@@ -2565,7 +2595,10 @@ impl Writing {
                 text: String::new(),
                 mentions: Vec::new(),
             },
-            Self::Comment { .. } => Self::Comment { comment: None },
+            Self::Comment { place, .. } => Self::Comment {
+                place: place.clone(),
+                comment: None,
+            },
             Self::Answers {
                 errand, inquiry, ..
             } => Self::Answers {

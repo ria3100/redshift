@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, Waiting};
+use redshift_core::draft::{Drafts, Filled, Inquiry, Remark, RemarkPlace, Remarking, Waiting};
 use redshift_core::errand::{Errand, Said};
 use redshift_core::id::new_id;
 use redshift_core::log;
@@ -28,7 +28,7 @@ use crate::snapshot;
 use crate::snapshot::pull::post_to;
 use redshift_os::after;
 use redshift_protocol::contract::{
-    Action, BotMention, Field, LineSide, Writing, WrittenAnswer, WrittenComment,
+    Action, BotMention, CommentPlace, Field, LineSide, Writing, WrittenAnswer, WrittenComment,
 };
 use redshift_protocol::message::{Revision, ToScreen};
 
@@ -170,24 +170,37 @@ fn said(text: String, mentions: Vec<BotMention>) -> Said {
     Said::marked(text, mentions.into_iter().map(mention).collect())
 }
 
-fn remark(comment: WrittenComment) -> Remark {
-    let WrittenComment {
-        id,
-        path,
-        side,
-        first,
-        last,
-        text,
-        mentions,
-    } = comment;
+fn side(side: LineSide) -> Side {
+    match side {
+        LineSide::Old => Side::Old,
+        LineSide::New => Side::New,
+    }
+}
+
+fn remark_place(place: CommentPlace) -> RemarkPlace {
+    RemarkPlace {
+        id: place.id,
+        path: place.path,
+        side: side(place.side),
+        line: place.line,
+    }
+}
+
+fn comment_place(place: &RemarkPlace) -> CommentPlace {
+    CommentPlace {
+        id: place.id.clone(),
+        path: place.path.clone(),
+        side: match place.side {
+            Side::Old => LineSide::Old,
+            Side::New => LineSide::New,
+        },
+        line: place.line,
+    }
+}
+
+fn remark((first, last): (u32, u32), text: String, mentions: Vec<BotMention>) -> Remark {
     let Said { text, mentions } = said(text, mentions);
     Remark {
-        id,
-        path,
-        side: match side {
-            LineSide::Old => Side::Old,
-            LineSide::New => Side::New,
-        },
         first,
         last,
         text,
@@ -195,14 +208,11 @@ fn remark(comment: WrittenComment) -> Remark {
     }
 }
 
-fn written_comment(remark: &Remark) -> WrittenComment {
+fn written_comment(place: &CommentPlace, remark: &Remark) -> WrittenComment {
     WrittenComment {
-        id: remark.id.clone(),
-        path: remark.path.clone(),
-        side: match remark.side {
-            Side::Old => LineSide::Old,
-            Side::New => LineSide::New,
-        },
+        id: place.id.clone(),
+        path: place.path.clone(),
+        side: place.side,
         first: remark.first,
         last: remark.last,
         text: remark.text.clone(),
@@ -228,10 +238,11 @@ fn written_answer(filled: &Filled) -> WrittenAnswer {
 
 /// The fields of the session, with the revision that each has.
 fn fields(drafts: &Drafts) -> Vec<(Field, &str)> {
-    let mut all = vec![
-        (Field::Message, drafts.message.revision()),
-        (Field::Comment, drafts.remark.revision()),
-    ];
+    let mut all = vec![(Field::Message, drafts.message.revision())];
+    for Remarking { place, remark } in &drafts.remarks {
+        let place = comment_place(place);
+        all.push((Field::Comment { place }, remark.revision()));
+    }
     if let Some(again) = &drafts.again {
         let redo = again.redo.clone();
         all.push((Field::Again { redo }, again.said.revision()));
@@ -271,9 +282,15 @@ fn writing(drafts: &Drafts, field: &Field) -> Option<Writing> {
                 mentions: snapshot::mentions(&said.mentions),
             }
         }
-        Field::Comment => Writing::Comment {
-            comment: drafts.remark.value().as_ref().map(written_comment),
-        },
+        Field::Comment { place } => {
+            let mut all = drafts.remarks.iter();
+            let written = all.find(|other| comment_place(&other.place) == *place)?;
+            let remark = written.remark.value().as_ref();
+            Writing::Comment {
+                place: place.clone(),
+                comment: remark.map(|remark| written_comment(place, remark)),
+            }
+        }
         Field::Answers { errand, inquiry } => {
             let mut all = drafts.answers.iter();
             let answers = all.find(|other| other.to.errand == *errand && other.to.id == *inquiry);
@@ -518,9 +535,15 @@ impl State {
                 let said = said(text, mentions);
                 self.change_drafts(session, |drafts| drafts.write_again(&redo, id, after, said));
             }
-            Writing::Comment { comment } => {
-                let remark = comment.map(remark);
-                self.change_drafts(session, |drafts| drafts.remark.write(id, after, remark));
+            Writing::Comment { place, comment } => {
+                let place = remark_place(place);
+                let remark = comment.map(|comment| {
+                    let lines = (comment.first, comment.last);
+                    remark(lines, comment.text, comment.mentions)
+                });
+                self.change_drafts(session, |drafts| {
+                    drafts.write_remark(place, (id, after), remark);
+                });
             }
             Writing::Answers {
                 errand,
@@ -612,14 +635,19 @@ impl State {
                 return false;
             }
             drafts.took(id);
-            match action {
-                Action::SaveComment { .. } => drafts.remark.write(id, after, None),
-                Action::Redo {
-                    redo,
-                    text,
-                    mentions,
-                    ..
-                } => {
+            match (action, &field) {
+                (_, Field::Comment { place }) => {
+                    drafts.write_remark(remark_place(place.clone()), (id, after), None);
+                }
+                (
+                    Action::Redo {
+                        redo,
+                        text,
+                        mentions,
+                        ..
+                    },
+                    _,
+                ) => {
                     let said = said(text.clone(), mentions.clone());
                     drafts.write_again(redo, id, after, said);
                 }
@@ -677,10 +705,7 @@ impl State {
         else {
             return;
         };
-        let side = match side {
-            LineSide::Old => Side::Old,
-            LineSide::New => Side::New,
-        };
+        let side = self::side(side);
         let excerpt = self.screens.get(at).map_or_else(String::new, |screen| {
             screen.changes.excerpt(&path, side, first, last)
         });
@@ -707,30 +732,24 @@ impl State {
         }
         if self.take_written(at, &session, field.clone(), &action, sent) {
             if let Some(screen) = self.screens.get_mut(at) {
-                screen.copies.of(&session, field).goes_on = true;
+                screen.copies.of(&session, field.clone()).goes_on = true;
             }
             self.change_drafts(&session, |drafts| match action {
                 Action::Send { text, mentions, .. } | Action::Queue { text, mentions, .. } => {
                     drafts.give_back(&Waiting::new(sent.id.clone(), said(text, mentions)));
                 }
                 Action::SaveComment {
-                    id,
-                    path,
-                    side,
                     first,
                     last,
                     text,
                     mentions,
                     ..
-                } => drafts.add_remark(remark(WrittenComment {
-                    id,
-                    path,
-                    side,
-                    first,
-                    last,
-                    text,
-                    mentions,
-                })),
+                } => {
+                    if let Field::Comment { place } = field {
+                        let remark = remark((first, last), text, mentions);
+                        drafts.add_remark(remark_place(place), remark);
+                    }
+                }
                 // To start over with; it stayed in its field.
                 _ => {}
             });
@@ -946,7 +965,7 @@ mod tests {
                         Writing::Message { text, .. }
                         | Writing::Again { text, .. }
                         | Writing::Reply { text, .. } => text,
-                        Writing::Comment { comment } => {
+                        Writing::Comment { comment, .. } => {
                             comment.map_or_else(String::new, |comment| comment.text)
                         }
                         Writing::Answers { answers, .. } => answers[0].own.clone(),
@@ -1459,6 +1478,15 @@ mod tests {
         assert_eq!(said_by_user(), ["one"]);
     }
 
+    fn begun(line: u32) -> CommentPlace {
+        CommentPlace {
+            id: None,
+            path: "f".into(),
+            side: LineSide::New,
+            line,
+        }
+    }
+
     fn comment(text: &str) -> WrittenComment {
         WrittenComment {
             id: None,
@@ -1475,19 +1503,26 @@ mod tests {
     fn a_comment_is_kept_until_it_is_saved() {
         let app = App::new();
         let written = |text| Writing::Comment {
+            place: begun(1),
             comment: Some(comment(text)),
+        };
+        let other = || Writing::Comment {
+            place: begun(2),
+            comment: Some(comment("other")),
         };
         on(|state| {
             state.write(AT, "a", written("wh"), &revision("1", &[""]));
+            state.write(AT, "a", other(), &revision("o", &[""]));
             state.save_drafts("a");
         });
         app.start_again();
-        assert_eq!(told(AT).0, [("wh".into(), None)]);
+        assert_eq!(told(AT).0, [("wh".into(), None), ("other".into(), None)]);
         let save = |text: &str| Action::SaveComment {
             session: "a".into(),
             id: None,
             path: "f".into(),
             side: LineSide::New,
+            line: 1,
             first: 1,
             last: 2,
             text: text.into(),
@@ -1495,9 +1530,11 @@ mod tests {
         };
         on(|state| state.give_written_back(AT, save("why"), &revision("2", &["1"])));
         assert_eq!(told(AT).0, [("why".into(), Some("2".into()))]);
-        let last = drafts(|drafts| drafts.remark.revision().to_owned());
+        let last = drafts(|drafts| drafts.remarks[0].remark.revision().to_owned());
         on(|state| state.send_written(AT, save("why?"), &revision("3", &[&last])));
-        assert!(drafts(|drafts| drafts.remark.value().is_none()));
+        assert!(drafts(|drafts| drafts.remarks[0].remark.value().is_none()));
+        let left = drafts(|drafts| drafts.remarks[1].remark.value().clone());
+        assert_eq!(left.unwrap().text, "other", "it is for another line");
         let texts = on(|state| {
             let comments = &state.workspace.session("a").unwrap().comments;
             comments.iter().map(|c| c.text.clone()).collect::<Vec<_>>()
@@ -1511,6 +1548,7 @@ mod tests {
             id: None,
             path: "f".into(),
             side: LineSide::New,
+            line: 1,
             first: 1,
             last: 2,
             text: text.into(),

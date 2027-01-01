@@ -33,6 +33,8 @@ struct MessageInput: NSViewRepresentable {
     var onTyping: (Completing?) -> Void = { _ in }
     /// Returns whether it handled the key.
     var onKey: (CompletionKey) -> Bool = { _ in false }
+    /// Esc alone, pressed once, when nothing else has a use for it.
+    var onCancel: (() -> Void)?
     /// Without it, files are text like any other.
     var onFiles: (([String]) -> Void)?
     /// Gets a pasted image in any format.
@@ -100,8 +102,7 @@ struct MessageInput: NSViewRepresentable {
         view.setAccessibilityLabel(label)
         if context.coordinator.focused != focus {
             context.coordinator.focused = focus
-            // The view may not be in its window yet.
-            if takesFocus { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
+            if takesFocus { DispatchQueue.main.async { (view as? MessageTextView)?.takeFocus() } }
         }
     }
 
@@ -174,6 +175,9 @@ struct MessageInput: NSViewRepresentable {
         func textView(_ view: NSTextView, doCommandBy selector: Selector) -> Bool {
             if let key = Self.keys[selector], !view.hasMarkedText(), !hasShift, parent.onKey(key) { return true }
             switch selector {
+            case #selector(NSResponder.cancelOperation(_:)):
+                guard let cancel = parent.onCancel else { return false }
+                if !view.hasMarkedText(), isPressedAlone { cancel() }
             case #selector(NSResponder.insertNewline(_:)):
                 if hasShift { view.insertNewlineIgnoringFieldEditor(nil) } else { parent.onSubmit() }
             case #selector(NSResponder.insertTab(_:)):
@@ -188,6 +192,11 @@ struct MessageInput: NSViewRepresentable {
 
         private var hasShift: Bool { NSApp.currentEvent?.modifierFlags.contains(.shift) == true }
 
+        private var isPressedAlone: Bool {
+            guard let event = NSApp.currentEvent, event.type == .keyDown else { return true }
+            return !event.isARepeat && event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
+        }
+
         private static let keys: [Selector: CompletionKey] = [
             #selector(NSResponder.moveUp(_:)): .up,
             #selector(NSResponder.moveDown(_:)): .down,
@@ -196,6 +205,18 @@ struct MessageInput: NSViewRepresentable {
             #selector(NSResponder.cancelOperation(_:)): .cancel,
             #selector(NSStandardKeyBindingResponding.complete(_:)): .close,
         ]
+    }
+}
+
+extension View {
+    /// Does for the buttons beside a `MessageInput` what its `onCancel` does. Not for what the field
+    /// is in, which would get the key before it.
+    func onCancelKey(perform action: @escaping () -> Void) -> some View {
+        onKeyPress(.escape, phases: .down) { press in
+            guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]), !NSApp.isComposing else { return .ignored }
+            action()
+            return .handled
+        }
     }
 }
 

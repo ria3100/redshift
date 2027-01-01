@@ -134,14 +134,17 @@ fn joined(first: &Writing, later: &Writing) -> Writing {
         (
             Writing::Comment {
                 comment: Some(first),
+                ..
             },
             Writing::Comment {
+                place,
                 comment: Some(later),
             },
         ) => {
             let said = (&*first.text, &*first.mentions);
             let (text, mentions) = paragraphs(said, (&later.text, &later.mentions));
             Writing::Comment {
+                place: place.clone(),
                 comment: Some(WrittenComment {
                     text,
                     mentions,
@@ -149,7 +152,7 @@ fn joined(first: &Writing, later: &Writing) -> Writing {
                 }),
             }
         }
-        (first, Writing::Comment { comment: None }) => first.clone(),
+        (first, Writing::Comment { comment: None, .. }) => first.clone(),
         (_, later) => later.clone(),
     }
 }
@@ -176,6 +179,7 @@ fn paragraphs(
 
 /// What an action took out of its field. One to start over with stays there.
 fn taken(action: &Action) -> Option<Writing> {
+    let (_, field) = action.sends()?;
     match action.clone() {
         Action::Send { text, mentions, .. } | Action::Queue { text, mentions, .. } => {
             Some(Writing::Message { text, mentions })
@@ -189,8 +193,11 @@ fn taken(action: &Action) -> Option<Writing> {
             text,
             mentions,
             ..
-        } => Some(Writing::Comment {
-            comment: Some(WrittenComment {
+        } => {
+            let Field::Comment { place } = field else {
+                return None;
+            };
+            let comment = WrittenComment {
                 id,
                 path,
                 side,
@@ -198,8 +205,12 @@ fn taken(action: &Action) -> Option<Writing> {
                 last,
                 text,
                 mentions,
-            }),
-        }),
+            };
+            Some(Writing::Comment {
+                place,
+                comment: Some(comment),
+            })
+        }
         _ => None,
     }
 }
@@ -209,7 +220,9 @@ fn length(writing: &Writing) -> usize {
         Writing::Message { text, .. }
         | Writing::Again { text, .. }
         | Writing::Reply { text, .. } => text.len(),
-        Writing::Comment { comment } => comment.as_ref().map_or(0, |comment| comment.text.len()),
+        Writing::Comment { comment, .. } => {
+            comment.as_ref().map_or(0, |comment| comment.text.len())
+        }
         Writing::Answers { answers, .. } => answers.iter().map(|answer| answer.own.len()).sum(),
     }
 }
@@ -275,7 +288,7 @@ impl Drafts {
     /// The user sends what is in a field. It is empty from then on, unless the session starts over
     /// with it, which may turn out to be impossible.
     pub fn send(&mut self, number: u32, action: &Action, now: Instant) -> Option<Revision> {
-        let (session, _) = action.sends()?;
+        let (session, field) = action.sends()?;
         let writing = match action {
             Action::Redo {
                 redo,
@@ -287,10 +300,15 @@ impl Drafts {
                 text: text.clone(),
                 mentions: mentions.clone(),
             },
-            Action::SaveComment { .. } => Writing::Comment { comment: None },
-            _ => Writing::Message {
-                text: String::new(),
-                mentions: Vec::new(),
+            _ => match field {
+                Field::Comment { place } => Writing::Comment {
+                    place,
+                    comment: None,
+                },
+                _ => Writing::Message {
+                    text: String::new(),
+                    mentions: Vec::new(),
+                },
             },
         };
         let copy = self.copy(&session, &writing);
@@ -432,7 +450,7 @@ impl Drafts {
 
 #[cfg(test)]
 mod tests {
-    use redshift_protocol::contract::{BotItem, BotSymbol, LineSide, PointedBot};
+    use redshift_protocol::contract::{BotItem, BotSymbol, CommentPlace, LineSide, PointedBot};
 
     use super::*;
 
@@ -689,6 +707,15 @@ mod tests {
         assert_eq!(text(&drafts), "one");
     }
 
+    fn begun(line: u32) -> CommentPlace {
+        CommentPlace {
+            id: None,
+            path: "a.txt".into(),
+            side: LineSide::New,
+            line,
+        }
+    }
+
     #[test]
     fn a_comment_that_was_refused_goes_back() {
         let mut drafts = Drafts::default();
@@ -697,6 +724,7 @@ mod tests {
             id: None,
             path: "a.txt".into(),
             side: LineSide::New,
+            line: 2,
             first: 1,
             last: 2,
             text: "why".into(),
@@ -705,13 +733,14 @@ mod tests {
         drafts.send(1, &comment, Instant::now()).unwrap();
         assert!(drafts.refused(1));
         let (key, writing, _) = only(drafts.waiting());
-        assert_eq!(key.1, Field::Comment);
+        assert_eq!(key.1, Field::Comment { place: begun(2) });
         assert_eq!(Some(writing), taken(&comment));
     }
 
     #[test]
     fn marks_in_a_comment_stay_with_their_names() {
         let marked = |text: &str, at| Writing::Comment {
+            place: begun(1),
             comment: Some(WrittenComment {
                 id: None,
                 path: "a.txt".into(),
@@ -732,8 +761,9 @@ mod tests {
                 }],
             }),
         };
-        let Writing::Comment { comment: Some(all) } =
-            joined(&marked("\u{1f600}@b", 2), &marked("to @b", 3))
+        let Writing::Comment {
+            comment: Some(all), ..
+        } = joined(&marked("\u{1f600}@b", 2), &marked("to @b", 3))
         else {
             panic!("no comment");
         };

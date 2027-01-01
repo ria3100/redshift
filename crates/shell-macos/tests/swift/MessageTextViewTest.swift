@@ -32,7 +32,25 @@ private enum Test {
         check("what it is in goes away", ["on", "text にほ", "off"]) { $0.superview?.removeFromSuperview() }
         edges()
         shortcuts()
+        focus()
         print("ok")
+    }
+
+    /// A field that is in no window yet gets the keyboard there, but only once.
+    static func focus() {
+        let view = MessageTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 200))
+        let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        view.takeFocus()
+        for hasIt in [true, false] {
+            window.contentView!.addSubview(view)
+            _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.2))
+            guard (window.firstResponder === view) == hasIt else {
+                print("has the keyboard: \(!hasIt)")
+                exit(1)
+            }
+            view.removeFromSuperview()
+        }
     }
 
     /// Keys come to the field first, but not while a text is composed.

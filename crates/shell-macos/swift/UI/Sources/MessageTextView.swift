@@ -15,6 +15,7 @@ final class MessageTextView: NSTextView {
     /// A text that goes away without a sheet leaves it to nobody.
     var takesLostFocus = false
     private var focusChange: NSKeyValueObservation?
+    private var awaitsWindow = false
     private weak var focused: NSView?
     private var losesText = false
     private var isTaking = false
@@ -63,6 +64,13 @@ final class MessageTextView: NSTextView {
         focusChange = takesLostFocus ? window?.observe(\.firstResponder) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.followFocus() }
         } : nil
+        if window != nil, awaitsWindow { DispatchQueue.main.async { [weak self] in self?.takeFocus() } }
+    }
+
+    /// Takes the keyboard, or does so once it is in a window.
+    func takeFocus() {
+        awaitsWindow = window == nil
+        window?.makeFirstResponder(self)
     }
 
     private func followFocus() {

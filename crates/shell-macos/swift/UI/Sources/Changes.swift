@@ -9,13 +9,9 @@ import SwiftUI
 private let commentButtonSide: CGFloat = 18
 private let headerHeight: CGFloat = 36
 
-/// A comment being written; `comment` is the one it changes.
+/// A comment being written. Its text stays when its field is closed.
 struct CommentDraft: Equatable {
-    var comment: String?
-    let path: String
-    let side: LineSide
-    /// Where it began; another line extends it from here.
-    let anchor: UInt32
+    let place: CommentPlace
     var first: UInt32
     var last: UInt32
     var text = ""
@@ -23,40 +19,14 @@ struct CommentDraft: Equatable {
     /// Tells one begun again on the same line apart. 0 if it was not begun here since the app runs.
     var attempt = 0
 
-    /// What its editor stands under.
-    struct Place: Equatable {
-        let comment: String?
-        let path: String
-        let side: LineSide
-        let last: UInt32
-    }
-
-    var place: Place { Place(comment: comment, path: path, side: side, last: last) }
-
     /// What the text in its editor is of.
-    var focus: String { "\(path)/\(anchor)/\(comment ?? "")/\(attempt)" }
+    var focus: String { "\(place.path)/\(place.side)/\(place.line)/\(place.id ?? "")/\(attempt)" }
+
+    var isBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     func covers(_ line: LineItem) -> Bool {
-        guard line.side == side, let number = line.number else { return false }
+        guard line.side == place.side, let number = line.number else { return false }
         return (first...last).contains(number)
-    }
-}
-
-extension CommentDraft {
-    /// The one that the host has. It goes on from where `old` began, if that is the same.
-    init(_ written: WrittenComment, after old: CommentDraft?) {
-        let isSame = old.map { $0.comment == written.id && $0.path == written.path && $0.side == written.side } ?? false
-        let old = isSame ? old : nil
-        let began = old.flatMap { (written.first...max(written.first, written.last)).contains($0.anchor) ? $0.anchor : nil }
-        self.init(
-            comment: written.id, path: written.path, side: written.side, anchor: began ?? written.first,
-            first: written.first, last: written.last, text: written.text, mentions: written.mentions, attempt: old?.attempt ?? 0
-        )
-    }
-
-    /// One without a text is only where it is open.
-    var written: WrittenComment? {
-        text.isEmpty ? nil : WrittenComment(id: comment, path: path, side: side, first: first, last: last, text: text, mentions: mentions)
     }
 }
 
@@ -87,7 +57,20 @@ private enum DiffRow {
     case gap(String)
     case line(LineItem)
     case comment(CommentItem)
+    /// One that was begun and whose field is closed.
+    case left(CommentDraft)
     case editor
+}
+
+/// What was said about a file that is not among the changes any more.
+private struct StrayRow: Identifiable {
+    let id: String
+    let name: String
+    let row: DiffRow
+}
+
+extension CommentPlace {
+    fileprivate var spot: DiffSpot { .line(path: path, side: side, number: line) }
 }
 
 @Observable
@@ -105,7 +88,10 @@ final class ChangesModel {
     /// Goes up when the keyboard goes back to the changes.
     private(set) var returns = 0
     private var folded: Set<String> = []
-    private var drafts: [String: CommentDraft] = [:]
+    /// By session.
+    private var drafts: [String: [CommentPlace: CommentDraft]] = [:]
+    /// The comment whose field is open, by session.
+    private var opened: [String: CommentPlace] = [:]
     private let rust: RustBridge
     fileprivate let editor = MessageEditor()
     fileprivate let completions: Completions
@@ -128,34 +114,92 @@ final class ChangesModel {
         arrange()
     }
 
-    /// Shows the comment that the host has in the place of the one being written. Returns whether that
-    /// is possible now.
+    /// Shows a comment as the host has it. Returns whether that is possible now.
     func show(_ writing: Writing, in session: String, goesOn: Bool) -> Bool {
-        guard case let .comment(comment) = writing else { return false }
+        guard case let .comment(place, comment) = writing else { return false }
         let isShown = snapshot.session == session
         if isShown, MessageEditor.isComposing { return false }
-        let old = drafts[session]
-        // One that has no text yet is only here.
-        if comment == nil, old?.text.isEmpty == true { return true }
-        let new = comment.map { CommentDraft($0, after: old) }
-        drafts[session] = new
-        if isShown {
-            if let new { editor.show(Draft(text: new.text, mentions: new.mentions), of: new.focus, goesOn: goesOn) }
-            if old?.place != new?.place { arrange() }
+        let old = drafts[session]?[place]
+        if let comment {
+            let new = CommentDraft(
+                place: place, first: comment.first, last: comment.last,
+                text: comment.text, mentions: comment.mentions, attempt: old?.attempt ?? 0
+            )
+            change {
+                drafts[session, default: [:]][place] = new
+                if goesOn, opened[session] == nil { opened[session] = place }
+            }
+            if isShown, opened[session] == place {
+                editor.show(Draft(text: new.text, mentions: new.mentions), of: new.focus, goesOn: goesOn)
+            }
+        } else if let old, written(old) != nil {
+            // An open one with nothing to keep is only here, and stays.
+            change { forget(place, in: session) }
         }
         return true
     }
 
-    /// The comment being written for the session.
-    var draft: CommentDraft? {
-        get { snapshot.session.flatMap { drafts[$0] } }
+    /// The comment whose field is open.
+    private(set) var draft: CommentDraft? {
+        get { snapshot.session.flatMap { session in opened[session].flatMap { drafts[session]?[$0] } } }
         set {
-            guard let session = snapshot.session, newValue != draft else { return }
-            let moves = draft?.place != newValue?.place
-            drafts[session] = newValue
-            rust.send(.write(session: session, writing: .comment(comment: newValue?.written)))
-            if moves { arrange() }
+            guard let session = snapshot.session, let newValue, newValue != draft else { return }
+            change { drafts[session, default: [:]][newValue.place] = newValue }
+            rust.send(.write(session: session, writing: .comment(place: newValue.place, comment: written(newValue))))
         }
+    }
+
+    fileprivate func write(_ text: String) { draft?.text = text }
+
+    fileprivate func mark(_ mentions: [BotMention]) { draft?.mentions = mentions }
+
+    /// What the host keeps of it: nothing without a text, or with that of the saved comment.
+    private func written(_ draft: CommentDraft) -> WrittenComment? {
+        let place = draft.place
+        if draft.text.isEmpty { return nil }
+        if let saved = saved(place), saved.text == draft.text, saved.mentions == draft.mentions { return nil }
+        return WrittenComment(
+            id: place.id, path: place.path, side: place.side, first: draft.first, last: draft.last,
+            text: draft.text, mentions: draft.mentions
+        )
+    }
+
+    /// The comment that one written at `place` changes, if it is still there.
+    fileprivate func saved(_ place: CommentPlace) -> CommentItem? {
+        place.id.flatMap { id in snapshot.comments.first { $0.id == id } }
+    }
+
+    /// Those whose fields are closed.
+    private var left: [CommentDraft] {
+        guard let session = snapshot.session else { return [] }
+        let closed = (drafts[session] ?? [:]).values.filter { $0.place != opened[session] && !$0.text.isEmpty }
+        return closed.sorted { ($0.place.path, $0.last, $0.place.line, $0.place.id ?? "") < ($1.place.path, $1.last, $1.place.line, $1.place.id ?? "") }
+    }
+
+    /// What was begun of a change to a saved comment.
+    fileprivate func left(of comment: CommentItem) -> CommentDraft? { left.first { $0.place.id == comment.id } }
+
+    /// Puts the rows in order again if fields open, close or move.
+    private func change(_ change: () -> Void) {
+        let before = stands
+        change()
+        if stands != before { arrange() }
+    }
+
+    private struct Stand: Equatable {
+        let place: CommentPlace
+        let last: UInt32
+        let isOpen: Bool
+    }
+
+    private var stands: [Stand] {
+        left.map { Stand(place: $0.place, last: $0.last, isOpen: false) }
+            + (draft.map { [Stand(place: $0.place, last: $0.last, isOpen: true)] } ?? [])
+    }
+
+    private func forget(_ place: CommentPlace, in session: String) {
+        drafts[session]?[place] = nil
+        if opened[session] == place { opened[session] = nil }
     }
 
     func isFolded(_ path: String) -> Bool { folded.contains(path) }
@@ -203,10 +247,21 @@ final class ChangesModel {
         arrange()
     }
 
-    /// Comments on files that are not among the changes any more.
-    var strayComments: [CommentItem] {
+    fileprivate var strays: [StrayRow] {
         let paths = Set(snapshot.files.map(\.path))
-        return snapshot.comments.filter { !paths.contains($0.path) }
+        let editor = draft.flatMap { paths.contains($0.place.path) ? nil : $0.place }
+        let comments = snapshot.comments.filter { !paths.contains($0.path) && $0.id != editor?.id }
+        let begun = left.filter { !paths.contains($0.place.path) && saved($0.place) == nil }
+        return comments.map { StrayRow(id: $0.id, name: $0.name, row: .comment($0)) }
+            + begun.map { StrayRow(id: $0.focus, name: name($0.place), row: .left($0)) }
+            + (editor.map { [StrayRow(id: editorID, name: name($0), row: .editor)] } ?? [])
+    }
+
+    /// The path as it is shown, in one line.
+    private func name(_ place: CommentPlace) -> String {
+        if let saved = saved(place) { return saved.name }
+        let shown = visible(place.path) ?? place.path
+        return shown.replacing("\n", with: "⟨U+000A⟩").replacing("\t", with: "⟨U+0009⟩")
     }
 
     /// Goes to the spot `distance` away, or to the first.
@@ -224,40 +279,78 @@ final class ChangesModel {
         if let next { spot = spots[next] }
     }
 
-    /// Starts a comment on a line, or extends the one being written to it.
+    /// Starts a comment on a line or goes on with the one begun there, or extends the open one to it.
     func comment(on line: DiffSpot, extends: Bool = false) {
-        guard case let .line(path, side, number) = line else { return }
+        guard case let .line(path, side, number) = line, let session = snapshot.session else { return }
         editor.accept()
-        if extends, var draft, draft.comment == nil, draft.path == path, draft.side == side {
-            draft.first = min(draft.anchor, number)
-            draft.last = max(draft.anchor, number)
+        if extends, var draft, draft.place.id == nil, draft.place.path == path, draft.place.side == side {
+            draft.first = min(draft.place.line, number)
+            draft.last = max(draft.place.line, number)
             self.draft = draft
-        } else {
-            attempts += 1
-            // What was typed moves along instead of being lost.
-            let written = draft.flatMap { $0.comment == nil ? $0 : nil }
-            draft = CommentDraft(
-                path: path, side: side, anchor: number, first: number, last: number,
-                text: written?.text ?? "", mentions: written?.mentions ?? [], attempt: attempts
-            )
+            return
         }
+        let here = (drafts[session] ?? [:]).values.filter {
+            $0.place.id == nil && $0.place.path == path && $0.place.side == side && !$0.isBlank
+        }
+        // One about several lines stands under the last of them.
+        let begun = here.first { $0.place.line == number } ?? here.first { $0.last == number }
+        let place = CommentPlace(id: nil, path: path, side: side, line: number)
+        open(begun ?? CommentDraft(place: place, first: number, last: number))
     }
 
     /// Writes on in a comment that was saved.
     fileprivate func edit(_ comment: CommentItem) {
         editor.accept()
-        attempts += 1
-        draft = CommentDraft(
-            comment: comment.id, path: comment.path, side: comment.side,
-            anchor: comment.first, first: comment.first, last: comment.last, text: comment.text, mentions: comment.mentions, attempt: attempts
-        )
+        let place = CommentPlace(id: comment.id, path: comment.path, side: comment.side, line: comment.last)
+        open(left(of: comment) ?? CommentDraft(
+            place: place, first: comment.first, last: comment.last, text: comment.text, mentions: comment.mentions
+        ))
     }
 
-    /// Ends the comment being written. A key that does so goes back to its line.
-    func endDraft() {
-        guard let ended = draft else { return }
-        draft = nil
-        goBack(to: .line(path: ended.path, side: ended.side, number: ended.anchor))
+    /// Opens the field of `draft` in the place of the one that is open, whose text stays.
+    fileprivate func open(_ draft: CommentDraft) {
+        guard let session = snapshot.session else { return }
+        editor.accept()
+        attempts += 1
+        var draft = draft
+        draft.attempt = attempts
+        change {
+            leave()
+            drafts[session, default: [:]][draft.place] = draft
+            opened[session] = draft.place
+        }
+    }
+
+    /// Closes the field. Its text stays. A key that does so goes back to its line.
+    func close() {
+        editor.accept()
+        guard let closed = draft else { return }
+        change(leave)
+        goBack(to: closed.place.spot)
+    }
+
+    private func leave() {
+        guard let draft, let session = snapshot.session else { return }
+        opened[session] = nil
+        if draft.isBlank { delete(draft.place) } else if written(draft) == nil { forget(draft.place, in: session) }
+    }
+
+    /// The text is not to be kept any more.
+    fileprivate func delete(_ place: CommentPlace) {
+        guard let session = snapshot.session else { return }
+        change { forget(place, in: session) }
+        rust.send(.write(session: session, writing: .comment(place: place, comment: nil)))
+    }
+
+    fileprivate func save() {
+        guard let draft, !draft.isBlank, rust.connection.isOpen, let session = snapshot.session else { return }
+        let place = draft.place
+        rust.send(.saveComment(
+            session: session, id: place.id, path: place.path, side: place.side, line: place.line,
+            first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions
+        ))
+        change { forget(place, in: session) }
+        goBack(to: place.spot)
     }
 
     /// Takes the keyboard to `line` when a key did what the user is done with.
@@ -306,7 +399,8 @@ final class ChangesModel {
 
     private func arrange(_ file: FileItem) -> [DiffRow] {
         var waiting = snapshot.comments.filter { $0.path == file.path }
-        let draft = draft.flatMap { $0.path == file.path ? $0 : nil }
+        var begun = left.filter { $0.place.path == file.path && saved($0.place) == nil }
+        let draft = draft.flatMap { $0.place.path == file.path ? $0 : nil }
         var body: [DiffRow] = []
         var hasEditor = false
         for (index, hunk) in file.hunks.enumerated() {
@@ -315,16 +409,19 @@ final class ChangesModel {
                 body.append(.line(line))
                 while let at = waiting.firstIndex(where: { $0.side == line.side && $0.last == line.number }) {
                     let comment = waiting.remove(at: at)
-                    if draft?.comment != comment.id { body.append(.comment(comment)) }
+                    if draft?.place.id != comment.id { body.append(.comment(comment)) }
                 }
-                if let draft, !hasEditor, draft.side == line.side, draft.last == line.number {
+                while let at = begun.firstIndex(where: { $0.place.side == line.side && $0.last == line.number }) {
+                    body.append(.left(begun.remove(at: at)))
+                }
+                if let draft, !hasEditor, draft.place.side == line.side, draft.last == line.number {
                     body.append(.editor)
                     hasEditor = true
                 }
             }
         }
         // Their lines are not shown any more.
-        var start = waiting.filter { $0.id != draft?.comment }.map(DiffRow.comment)
+        var start = waiting.filter { $0.id != draft?.place.id }.map(DiffRow.comment) + begun.map(DiffRow.left)
         if draft != nil, !hasEditor { start.append(.editor) }
         return start + body
     }
@@ -413,7 +510,7 @@ struct ChangesScreen: View {
         case let .failed(text):
             EmptyState(L10n.changesFailed, symbol: "exclamationmark.triangle", message: text)
         case .ready:
-            if model.snapshot.files.isEmpty, model.strayComments.isEmpty {
+            if model.snapshot.files.isEmpty, model.strays.isEmpty {
                 EmptyState(L10n.changesNone, symbol: "checkmark")
             } else {
                 files
@@ -424,10 +521,10 @@ struct ChangesScreen: View {
     private var files: some View {
         ChangesList(model: model) { current in
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-                ForEach(model.strayComments, id: \.id) { comment in
+                ForEach(model.strays) { stray in
                     VStack(alignment: .leading, spacing: Spacing.small) {
-                        Text(comment.name).codeText().foregroundStyle(ColorRole.secondaryText)
-                        CommentCard(comment: comment, model: model, rust: rust)
+                        Text(stray.name).codeText().foregroundStyle(ColorRole.secondaryText)
+                        CommentRow(row: stray.row, model: model, rust: rust)
                     }
                     .padding(Spacing.standard)
                 }
@@ -632,13 +729,9 @@ private struct FileRows: View {
                     }
                     .modifier(InSight(spot: spot, below: headerHeight, model: model))
                     .id(spot)
-                case let .comment(comment):
-                    CommentCard(comment: comment, model: model, rust: rust)
+                case .comment, .left, .editor:
+                    CommentRow(row: rows[index], model: model, rust: rust)
                         .padding(Spacing.standard)
-                case .editor:
-                    CommentEditor(model: model, rust: rust)
-                        .padding(Spacing.standard)
-                        .id(editorID)
                 }
             }
             if !model.isFolded(file.path) {
@@ -657,7 +750,7 @@ private struct FileRows: View {
     }
 
     private func covers(_ line: LineItem) -> Bool {
-        guard let draft = model.draft, draft.path == file.path else { return false }
+        guard let draft = model.draft, draft.place.path == file.path else { return false }
         return draft.covers(line)
     }
 }
@@ -699,6 +792,58 @@ private func lines(_ first: UInt32, _ last: UInt32) -> String {
     first == last ? L10n.changesLine(line: Int(first)) : L10n.changesLineRange(first: Int(first), last: Int(last))
 }
 
+/// What is said about lines, whether their file is there or not.
+private struct CommentRow: View {
+    let row: DiffRow
+    let model: ChangesModel
+    let rust: RustBridge
+
+    var body: some View {
+        switch row {
+        case let .comment(comment):
+            CommentCard(comment: comment, model: model, rust: rust)
+        case let .left(draft):
+            LeftComment(draft: draft, title: L10n.changesCommentLeft, model: model)
+                .padding(Spacing.medium)
+                .surface(.card, in: RoundedRectangle.rounded(Radius.panel))
+        case .editor:
+            CommentEditor(model: model, rust: rust).id(editorID)
+        case .gap, .line:
+            EmptyView()
+        }
+    }
+}
+
+/// A text that was not saved, by its first line.
+private struct LeftComment: View {
+    let draft: CommentDraft
+    let title: String
+    let model: ChangesModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            HStack(spacing: Spacing.small) {
+                Text(title)
+                if model.saved(draft.place) == nil { Text(lines(draft.first, draft.last)) }
+            }
+            .textRole(.caption)
+            .foregroundStyle(ColorRole.secondaryText)
+            Text(verbatim: draft.text.trimmingCharacters(in: .whitespacesAndNewlines)).textRole(.body).lineLimit(1)
+            HStack(spacing: Spacing.standard) {
+                Button(L10n.pullWriteOn) { model.open(draft) }.buttonStyle(.normal)
+                Button(L10n.pullLeftDelete) {
+                    model.delete(draft.place)
+                    model.goBack(to: draft.place.spot)
+                }
+                .buttonStyle(.normal)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+}
+
 private struct CommentCard: View {
     let comment: CommentItem
     let model: ChangesModel
@@ -722,6 +867,10 @@ private struct CommentCard: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .help(origins(comment.mentions))
+            if let draft = model.left(of: comment) {
+                Divider()
+                LeftComment(draft: draft, title: L10n.changesCommentEditLeft, model: model)
+            }
         }
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -740,15 +889,16 @@ private struct CommentEditor: View {
                     .textRole(.caption)
                     .foregroundStyle(ColorRole.secondaryText)
                 MessageInput(
-                    text: Binding(get: { model.draft?.text ?? "" }, set: { model.draft?.text = $0 }),
-                    mentions: Binding(get: { model.draft?.mentions ?? [] }, set: { model.draft?.mentions = $0 }),
+                    text: Binding(get: { model.draft?.text ?? "" }, set: { model.write($0) }),
+                    mentions: Binding(get: { model.draft?.mentions ?? [] }, set: { model.mark($0) }),
                     label: L10n.changesCommentPlaceholder,
                     focus: draft.focus,
                     takesFocus: draft.attempt > 0,
                     editor: model.editor,
-                    onSubmit: save,
+                    onSubmit: model.save,
                     onTyping: { model.completions.typed = $0 },
                     onKey: { model.completions.press($0) ?? false },
+                    onCancel: model.close,
                     onComposing: { on in
                         guard let session = model.snapshot.session else { return }
                         rust.send(.compose(session: session, place: .comment, on: on))
@@ -756,33 +906,19 @@ private struct CommentEditor: View {
                 )
                 HStack(spacing: Spacing.standard) {
                     Spacer(minLength: 0)
-                    Button(L10n.dialogCancel) { model.endDraft() }
+                    Button(L10n.dialogCancel) { model.close() }
                         .buttonStyle(.normal)
-                        // Esc closes the list first.
-                        .keyboardShortcut(model.completions.items.isEmpty ? .cancelAction : nil)
-                    Button(draft.comment == nil ? L10n.changesCommentAdd : L10n.botsEditorSave, action: save)
+                    Button(model.saved(draft.place) == nil ? L10n.changesCommentAdd : L10n.botsEditorSave, action: model.save)
                         .buttonStyle(.primary)
-                        .disabled(isBlank || !rust.connection.isOpen)
+                        .disabled(draft.isBlank || !rust.connection.isOpen)
                 }
+                .onCancelKey(perform: model.close)
             }
             .padding(Spacing.medium)
             .surface(.field, in: RoundedRectangle.rounded(Radius.panel))
             .completionsField()
             .completes(model.completions, in: model.snapshot.session, rust: rust)
         }
-    }
-
-    private var isBlank: Bool {
-        (model.draft?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func save() {
-        guard !isBlank, rust.connection.isOpen, let draft = model.draft, let session = model.snapshot.session else { return }
-        rust.send(.saveComment(
-            session: session, id: draft.comment, path: draft.path, side: draft.side,
-            first: draft.first, last: draft.last, text: draft.text, mentions: draft.mentions
-        ))
-        model.endDraft()
     }
 }
 

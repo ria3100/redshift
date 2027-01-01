@@ -590,10 +590,7 @@ private struct PullPageView: View {
                 takesFocus: model.begun == place,
                 editor: model.editor(at: place),
                 onSubmit: post,
-                onKey: { key in
-                    if case .cancel = key { model.close(place) } else { return false }
-                    return true
-                }
+                onCancel: { model.close(place) }
             )
             .onAppear { DispatchQueue.main.async { model.began() } }
             HStack(spacing: Spacing.standard) {
@@ -601,6 +598,7 @@ private struct PullPageView: View {
                 Button(L10n.pullWriteClose) { model.close(place) }.buttonStyle(.normal)
                 Button(L10n.pullPost, action: post).buttonStyle(.primary).disabled(!canPost)
             }
+            .onCancelKey { model.close(place) }
         }
         .padding(Spacing.medium)
         .surface(.field, in: RoundedRectangle.rounded(Radius.panel))

@@ -409,7 +409,9 @@ impl Screen {
     ) -> Option<Revision> {
         let sent = self.drafts.send(number, action, now);
         match action.sends() {
-            Some((session, Field::Comment)) => self.guard.add_comment(&session, now),
+            Some((session, Field::Comment { place })) => {
+                self.guard.add_comment(session, place, now);
+            }
             Some((session, Field::Message)) => {
                 self.guard.write((session, ComposePlace::Message), "", now);
                 self.look_at_guard(now, does);
@@ -421,14 +423,15 @@ impl Screen {
 
     /// A field is this now.
     fn guard_writing(&mut self, session: &str, writing: &Writing, now: Instant) {
-        let spot = |place| (session.to_owned(), place);
         match writing {
             Writing::Message { text, .. } => {
-                self.guard.write(spot(ComposePlace::Message), text, now);
+                let spot = (session.to_owned(), ComposePlace::Message);
+                self.guard.write(spot, text, now);
             }
-            Writing::Comment { comment } => {
+            Writing::Comment { place, comment } => {
                 let text = comment.as_ref().map_or("", |comment| &comment.text);
-                self.guard.write(spot(ComposePlace::Comment), text, now);
+                let session = session.to_owned();
+                self.guard.comment(session, place.clone(), text, now);
             }
             Writing::Answers { answers, .. } => {
                 let is_written = answers.iter().any(|answer| !answer.own.is_empty());

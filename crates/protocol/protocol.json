@@ -381,6 +381,7 @@
           "first": "u32",
           "id": "text?",
           "last": "u32",
+          "line": "u32",
           "mentions": "[BotMention]",
           "path": "text",
           "session": "text",
@@ -1082,6 +1083,14 @@
         "path": "text",
         "side": "LineSide",
         "text": "text"
+      }
+    },
+    "CommentPlace": {
+      "fields": {
+        "id": "text?",
+        "line": "u32",
+        "path": "text",
+        "side": "LineSide"
       }
     },
     "Completing": {
@@ -3428,7 +3437,8 @@
           "inquiry": "text"
         },
         "comment": {
-          "comment": "WrittenComment?"
+          "comment": "WrittenComment?",
+          "place": "CommentPlace"
         },
         "message": {
           "mentions": "[BotMention]",

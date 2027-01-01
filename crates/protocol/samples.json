@@ -141,7 +141,7 @@
     {"session":"a","writing":{"text":"a","mentions":[],"type":"message"},"type":"write"},
     {"type":"toggleChanges"},
     {"scope":{"type":"uncommitted"},"type":"showChanges"},
-    {"session":"a","id":"a","path":"a","side":{"type":"old"},"first":7,"last":7,"text":"a","mentions":[{"at":7,"bot":{"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"ofProject":true}}],"type":"saveComment"},
+    {"session":"a","id":"a","path":"a","side":{"type":"old"},"line":7,"first":7,"last":7,"text":"a","mentions":[{"at":7,"bot":{"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"ofProject":true}}],"type":"saveComment"},
     {"session":"a","id":"a","type":"deleteComment"},
     {"session":"a","type":"deleteComments"},
     {"type":"nextWaiting"},
@@ -350,6 +350,9 @@
   ],
   "CommentItem": [
     {"id":"a","path":"a","name":"a","side":{"type":"old"},"first":7,"last":7,"text":"a","mentions":[{"at":7,"bot":{"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"ofProject":true}}]}
+  ],
+  "CommentPlace": [
+    {"id":"a","path":"a","side":{"type":"old"},"line":7}
   ],
   "Completing": [
     {"text":"a","type":"file"},
@@ -1470,7 +1473,7 @@
   "Writing": [
     {"text":"a","mentions":[{"at":7,"bot":{"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"ofProject":true}}],"type":"message"},
     {"redo":"a","text":"a","mentions":[{"at":7,"bot":{"bot":{"id":"a","name":"a","symbol":{"type":"sparkles"}},"ofProject":true}}],"type":"again"},
-    {"comment":{"id":null,"path":"a","side":{"type":"old"},"first":7,"last":7,"text":"a","mentions":[]},"type":"comment"},
+    {"place":{"id":null,"path":"a","side":{"type":"old"},"line":7},"comment":{"id":null,"path":"a","side":{"type":"old"},"first":7,"last":7,"text":"a","mentions":[]},"type":"comment"},
     {"errand":"a","inquiry":"a","answers":[{"choices":[],"own":"a","usesOwn":true}],"type":"answers"},
     {"pull":"a","to":{"type":"pull"},"text":"a","type":"reply"}
   ],

@@ -36,6 +36,8 @@ changes-comment-placeholder = What should change here?
 changes-comment-add = Add Comment
 changes-comment-edit = Edit comment
 changes-comment-delete = Delete comment
+changes-comment-left = Unfinished comment
+changes-comment-edit-left = Unfinished edit
 changes-comments =
     { $count ->
         [one] { $count } comment
