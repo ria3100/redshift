@@ -14,7 +14,7 @@ use redshift_core::errand::{self, Said};
 use redshift_core::id::new_id;
 use redshift_core::rewind::{Halfway, Moment, Origin, Point, Rewind, Stage, overlap};
 use redshift_core::spent::Tally;
-use redshift_core::timeline::{Item, Notice};
+use redshift_core::timeline::{Attachment, Item, Notice};
 use redshift_core::workspace::{Activity, Place, Session};
 
 use super::{State, now, refresh_soon, report_error, with, worktree_of};
@@ -624,13 +624,19 @@ impl super::Live {
 pub(super) fn sent_files<'a>(
     items: impl Iterator<Item = &'a Item>,
 ) -> impl Iterator<Item = &'a PathBuf> {
+    sent(items).map(|file| &file.path)
+}
+
+/// What went with the messages of the user.
+pub(super) fn sent<'a>(
+    items: impl Iterator<Item = &'a Item>,
+) -> impl Iterator<Item = &'a Attachment> {
     items
         .filter_map(|item| match item {
             Item::User { attachments, .. } => Some(attachments),
             _ => None,
         })
         .flatten()
-        .map(|file| &file.path)
 }
 
 #[cfg(test)]

@@ -620,6 +620,12 @@ redshift_shape::contract! {
             Ping,
             /// Answers [`ToScreen::Ping`].
             Pong,
+            /// For a small picture of an image that goes with a message of the session. Always answered with
+            /// [`ToScreen::Picture`].
+            AskPicture {
+                session: String,
+                path: String,
+            },
             /// Something from the host could not be read. The screen watches its shells anew.
             Lost,
             /// About the shell with this ID.
@@ -672,6 +678,11 @@ redshift_shape::contract! {
             /// Whether the other machine can still be reached. Its link answers, so this says nothing of
             /// the app there.
             Ping,
+            /// Answers [`FromScreen::AskPicture`]: a PNG or JPEG, or `None` if there is none to show.
+            Picture {
+                path: String,
+                data: Option<Bytes>,
+            },
             /// The [`Revision`] with this ID is saved. If it came with something that was sent, so is that.
             Kept {
                 revision: String,
@@ -1040,6 +1051,7 @@ impl<S> Sent for ToScreen<S> {
         match self {
             Self::Ping | Self::Pong => Way::First,
             Self::Shell { .. } => Way::Beside,
+            Self::Picture { .. } => Way::Picture,
             _ => Way::InOrder,
         }
     }
@@ -1126,6 +1138,19 @@ mod tests {
         assert_eq!(ToScreen::<()>::Ping.way(), Way::First);
         assert_eq!(ToScreen::<()>::Pong.answer(), None);
         assert_eq!(FromScreen::Ping.answer(), None);
+    }
+
+    #[test]
+    fn a_picture_goes_by_itself_and_the_question_in_order() {
+        let (session, path) = ("a".to_owned(), "p".to_owned());
+        let asks = FromScreen::AskPicture {
+            session,
+            path: path.clone(),
+        };
+        assert_eq!(asks.way(), Way::InOrder);
+        assert!(!asks.is_by_user());
+        let picture = ToScreen::<()>::Picture { path, data: None };
+        assert_eq!(picture.way(), Way::Picture);
     }
 
     /// Apps and hosts of any version have to understand these.

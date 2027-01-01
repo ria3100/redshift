@@ -877,9 +877,11 @@ pub(crate) fn introduction(
 /// Whether the main thread of the host said something, or nobody is left to wait for.
 pub(crate) fn ends_silence(what: &Heard<ToScreen<Shown>>) -> bool {
     match what {
-        // Shells have threads of their own, and what is unreadable may have been of one. `Unsent` is
-        // of this side.
-        Heard::Message(ToScreen::Shell { .. }) | Heard::Unreadable | Heard::Unsent => false,
+        // Shells and pictures have threads of their own, and what is unreadable may have been of one.
+        // `Unsent` is of this side.
+        Heard::Message(ToScreen::Shell { .. } | ToScreen::Picture { .. })
+        | Heard::Unreadable
+        | Heard::Unsent => false,
         Heard::Message(_) | Heard::Part | Heard::Closed => true,
     }
 }
@@ -1544,7 +1546,16 @@ mod tests {
                 is_done: true,
             },
         };
-        for what in [Heard::Message(shell), Heard::Unreadable, Heard::Unsent] {
+        let picture = ToScreen::Picture {
+            path: "a".into(),
+            data: None,
+        };
+        for what in [
+            Heard::Message(shell),
+            Heard::Message(picture),
+            Heard::Unreadable,
+            Heard::Unsent,
+        ] {
             assert!(!ends_silence(&what), "{what:?}");
         }
         for what in [

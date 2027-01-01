@@ -6,14 +6,14 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use redshift_os::image::{fitted, image_in};
+use redshift_os::image::{FOR_AGENT, fitted, image_in};
 
 /// A pasted image in Base64, made smaller as it would be later. It stays as it is if that cannot
 /// be done.
 pub fn small_enough(data: String) -> String {
     let bytes = BASE64.decode(&data).ok();
     let image = bytes.and_then(|bytes| image_in(&bytes));
-    match image.and_then(|image| fitted(&image)) {
+    match image.and_then(|image| fitted(&image, &FOR_AGENT)) {
         Some((bytes, _)) => BASE64.encode(bytes),
         None => data,
     }

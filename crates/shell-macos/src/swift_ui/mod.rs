@@ -212,6 +212,12 @@ mod ffi {
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
         pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
+        pub(super) fn redshift_ui_show_picture(
+            path: *const u8,
+            path_len: usize,
+            data: *const u8,
+            len: usize,
+        );
         pub(super) fn redshift_ui_set_notifications_blocked(on: bool);
         pub(super) fn redshift_ui_show_draft(
             host: *mut c_void,
@@ -275,6 +281,14 @@ pub(crate) fn show_not_done(words: Option<&str>) {
     let json = serde_json::json!(words).to_string();
     // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
     unsafe { ffi::redshift_ui_show_not_done(json.as_ptr(), json.len()) };
+}
+
+/// Shows a small picture where the image at `path` is.
+pub(crate) fn show_picture(path: String, data: Vec<u8>) {
+    // SAFETY: `path` and `data` outlive the call, which is on the main thread, where the queue runs.
+    defer_to_swift(move || unsafe {
+        ffi::redshift_ui_show_picture(path.as_ptr(), path.len(), data.as_ptr(), data.len());
+    });
 }
 
 /// Whether macOS lets no notifications of the app through, for the settings to tell.
@@ -502,6 +516,28 @@ pub unsafe extern "C" fn redshift_ui_open(address: *const u8, len: usize) {
         let bytes = unsafe { passed(address, len) };
         let address = String::from_utf8_lossy(bytes).into_owned();
         redshift_os::on_main(move || crate::front::open_url(&address));
+    });
+}
+
+/// The user sees an image that goes with a message of the session. Queued.
+///
+/// # Safety
+///
+/// Both point to as many readable bytes as said, if there are any.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn redshift_ui_sees_image(
+    session: *const u8,
+    session_len: usize,
+    path: *const u8,
+    path_len: usize,
+) {
+    guarded("redshift_ui_sees_image", (), || {
+        // SAFETY: The caller passes as many readable bytes as it says.
+        let (session, path) = unsafe { (passed(session, session_len), passed(path, path_len)) };
+        let [session, path] =
+            [session, path].map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        let sees = redshift_screen::app::Event::SeesImage { session, path };
+        enqueue(Queued::Call(Box::new(move || crate::run::tell(sees))));
     });
 }
 

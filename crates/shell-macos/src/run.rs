@@ -154,6 +154,7 @@ fn do_one(effect: Effect) {
         Effect::WatchForOlder => front::watch_for_older(),
         Effect::ShowDrafts => show_drafts(),
         Effect::ShowGuard => show_guard(),
+        Effect::ShowPicture { path, data } => crate::swift_ui::show_picture(path, data),
         Effect::Pass(message) => app::carry_out(*message),
         Effect::AskForHost { id, question } => {
             let answer = front::answer_to(mtm, &question);

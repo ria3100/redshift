@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Reads images and makes them small enough for an agent, or for the icon of a project.
+//! Reads images and makes them smaller.
 
 use std::path::Path;
 
@@ -17,12 +17,25 @@ use objc2_image_io::{
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
-/// The longer side of an image that is sent, in pixels.
-const MAX_SIDE: i64 = 2000;
+/// The most that an image may have.
+pub struct Limits {
+    /// Pixels of the longer side.
+    side: i64,
+    pub bytes: usize,
+}
+
+/// The agent takes 5 MB in Base64.
+pub const FOR_AGENT: Limits = Limits {
+    side: 2000,
+    bytes: 3_600_000,
+};
+/// For a small picture in the chat, which may come over a slow connection.
+pub const FOR_CHAT: Limits = Limits {
+    side: 320,
+    bytes: 200_000,
+};
 /// Pixels of an image that is read at all; more would take gigabytes of memory.
 const MAX_PIXELS: i64 = 150_000_000;
-/// Bytes of an image that is sent; the agent takes 5 MB in Base64.
-pub const MAX_BYTES: usize = 3_600_000;
 /// Tried in order until the image is small enough.
 const JPEG_QUALITIES: [f64; 3] = [0.85, 0.6, 0.3];
 
@@ -61,12 +74,12 @@ fn is_image(source: &CGImageSource) -> bool {
 }
 
 /// The image upright and small enough, with the extension of its format.
-pub fn fitted(source: &CGImageSource) -> Option<(Vec<u8>, &'static str)> {
+pub fn fitted(source: &CGImageSource, limits: &Limits) -> Option<(Vec<u8>, &'static str)> {
     if pixels(source)? > MAX_PIXELS {
         return None;
     }
-    let image = reduced(source, 0, MAX_SIDE)?;
-    let fits = |bytes: &Vec<u8>| bytes.len() <= MAX_BYTES;
+    let image = reduced(source, 0, limits.side)?;
+    let fits = |bytes: &Vec<u8>| bytes.len() <= limits.bytes;
     if let Some(png) = encoded(&image, PNG, 1.0).filter(fits) {
         return Some((png, "png"));
     }

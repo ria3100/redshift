@@ -580,6 +580,10 @@ mod tests {
             FromScreen::Ack { number: 1 },
             FromScreen::Ping,
             FromScreen::Pong,
+            FromScreen::AskPicture {
+                session: "a".into(),
+                path: "a".into(),
+            },
             FromScreen::CameForward,
         ] {
             assert!(!own.is_by_user(), "{own:?}");

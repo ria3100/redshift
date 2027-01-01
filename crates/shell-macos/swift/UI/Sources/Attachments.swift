@@ -5,6 +5,7 @@
 import AppKit
 import DesignSystem
 import ImageIO
+import RedshiftUIBridge
 import SwiftUI
 
 private let thumbnailSide: CGFloat = 40
@@ -13,13 +14,14 @@ private let nameWidth: CGFloat = 160
 /// Files that go, or went, with a message.
 struct AttachmentList: View {
     let files: [AttachmentItem]
+    let session: String
     /// Without it, the files stay.
     var remove: ((AttachmentItem) -> Void)?
 
     var body: some View {
         FlowRow(spacing: Spacing.standard) {
             ForEach(files, id: \.path) { file in
-                AttachmentChip(file: file, remove: remove.map { remove in { remove(file) } })
+                AttachmentChip(file: file, session: session, remove: remove.map { remove in { remove(file) } })
             }
         }
     }
@@ -27,6 +29,7 @@ struct AttachmentList: View {
 
 private struct AttachmentChip: View {
     let file: AttachmentItem
+    let session: String
     let remove: (() -> Void)?
     @State private var thumbnail: CGImage?
 
@@ -57,18 +60,48 @@ private struct AttachmentChip: View {
         .overlay { RoundedRectangle.rounded(Radius.row).stroke(Fill.border, lineWidth: 1) }
         .help(file.isImage ? file.name : file.path)
         .task(id: file.path) {
-            if file.isImage { thumbnail = await loadThumbnail(file.path, side: Int(thumbnailSide * 2)) }
+            if file.isImage { thumbnail = await Pictures.shared.picture(of: file.path, in: session) }
         }
     }
 }
 
+/// Small pictures of images, which come from the host.
+private final class Pictures {
+    static let shared = Pictures()
+    /// Those who wait, by the path of the image.
+    private var waiting: [String: [UUID: AsyncStream<Data>.Continuation]] = [:]
+
+    /// Waits until there is one, or the view is gone.
+    func picture(of path: String, in session: String) async -> CGImage? {
+        let id = UUID()
+        let (pictures, comes) = AsyncStream.makeStream(of: Data.self)
+        waiting[path, default: [:]][id] = comes
+        defer {
+            waiting[path]?[id] = nil
+            if waiting[path]?.isEmpty == true { waiting[path] = nil }
+        }
+        let (session, path) = (Array(session.utf8), Array(path.utf8))
+        redshift_ui_sees_image(session, session.count, path, path.count)
+        for await picture in pictures { return await decoded(picture) }
+        return nil
+    }
+
+    func show(_ picture: Data, of path: String) {
+        waiting[path]?.values.forEach { $0.yield(picture) }
+    }
+}
+
 @concurrent
-private nonisolated func loadThumbnail(_ path: String, side: Int) async -> CGImage? {
-    guard let source = CGImageSourceCreateWithURL(URL(filePath: path) as CFURL, nil) else { return nil }
-    return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceThumbnailMaxPixelSize: side,
-    ] as CFDictionary)
+private nonisolated func decoded(_ picture: Data) async -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(picture as CFData, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+}
+
+@_cdecl("redshift_ui_show_picture")
+public func redshiftUIShowPicture(_ path: UnsafePointer<UInt8>?, _ pathLen: Int, _ data: UnsafePointer<UInt8>?, _ len: Int) {
+    guard let path, let data else { return }
+    let name = String(decoding: UnsafeBufferPointer(start: path, count: pathLen), as: UTF8.self)
+    Pictures.shared.show(Data(bytes: data, count: len), of: name)
 }
 
 /// Lays its views in rows, as many in each as fit.

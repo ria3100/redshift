@@ -894,7 +894,7 @@ struct RowView: View, Equatable {
                     .listStop(model.stop(.main))
                 }
                 VStack(alignment: .leading, spacing: Spacing.standard) {
-                    if !files.isEmpty { AttachmentList(files: files) }
+                    if !files.isEmpty { AttachmentList(files: files, session: actions.session) }
                     if !text.isEmpty {
                         Text(marked(text, mentions).marking(model.find))
                             .textRole(.listRow)
@@ -1519,7 +1519,7 @@ private struct Composer: View {
                 }
                 if snapshot.redo?.undoes != true {
                     if !snapshot.attachments.isEmpty {
-                        AttachmentList(files: snapshot.attachments) {
+                        AttachmentList(files: snapshot.attachments, session: session.id) {
                             rust.send(.removeAttachment(session: session.id, path: $0.path))
                         }
                     }

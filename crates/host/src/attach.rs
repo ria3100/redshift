@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use redshift_core::id::new_id;
 use redshift_core::timeline::Attachment;
-use redshift_os::image::{fitted, image_at, image_in};
+use redshift_os::image::{FOR_AGENT, FOR_CHAT, fitted, image_at, image_in};
 use redshift_os::on_main;
 
 /// Files with one message.
@@ -80,7 +80,7 @@ fn attach(source: &Source, folder: &Path) -> Result<Attachment, String> {
             is_image: false,
         });
     };
-    let (bytes, extension) = fitted(&image).ok_or_else(|| name.clone())?;
+    let (bytes, extension) = fitted(&image, &FOR_AGENT).ok_or_else(|| name.clone())?;
     let path = folder.join(format!("{}.{extension}", new_id()));
     std::fs::write(&path, bytes).map_err(|_| name.clone())?;
     Ok(Attachment {
@@ -88,6 +88,11 @@ fn attach(source: &Source, folder: &Path) -> Result<Attachment, String> {
         path,
         is_image: true,
     })
+}
+
+/// A small picture of a copy that [`read`] made, if it is there.
+pub(crate) fn small(copy: &Path) -> Option<Vec<u8>> {
+    Some(fitted(&*image_at(copy)?, &FOR_CHAT)?.0)
 }
 
 /// The MIME type of a copy that [`read`] made.
@@ -101,8 +106,10 @@ pub(crate) fn kind_of(copy: &Path) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
-    use redshift_os::image::{MAX_BYTES, pixels};
+    use redshift_os::image::pixels;
 
     /// An uncompressed image of noise.
     fn bitmap(width: u32, height: u32) -> Vec<u8> {
@@ -145,7 +152,31 @@ mod tests {
         );
         let noisy = attach(&Source::Image(bitmap(1900, 1900)), &folder).unwrap();
         assert_eq!(kind_of(&noisy.path), "image/jpeg", "too large as PNG");
-        assert!(std::fs::read(&noisy.path).unwrap().len() <= MAX_BYTES);
+        assert!(std::fs::read(&noisy.path).unwrap().len() <= FOR_AGENT.bytes);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_picture_for_the_chat_is_small() {
+        let folder = std::env::temp_dir().join(format!("redshift-attach-{}", new_id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let put = |name: &str, bytes: &[u8]| {
+            let path = folder.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let wide = small(&put("wide", &bitmap(1280, 40))).unwrap();
+        assert_eq!(size(&wide), (320, 10));
+        let noisy = small(&put("noisy", &bitmap(900, 900))).unwrap();
+        assert!(noisy.len() <= FOR_CHAT.bytes);
+        assert_eq!(small(&put("text", b"no image")), None);
+        assert_eq!(small(&folder.join("gone")), None);
+        assert_eq!(small(&folder), None);
+        assert_eq!(small(Path::new("/dev/zero")), None);
+        let pipe = folder.join("pipe");
+        let made = Command::new("/usr/bin/mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert_eq!(small(&pipe), None, "nobody writes to it");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

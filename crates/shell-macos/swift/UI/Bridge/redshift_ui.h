@@ -21,6 +21,10 @@ bool redshift_ui_can_open(const uint8_t *address, size_t len);
 /// Opens it on a later turn of the main run loop, if it may be opened.
 void redshift_ui_open(const uint8_t *address, size_t len);
 
+/// The user sees an image that goes with a message of the session, both in UTF-8.
+/// `redshift_ui_show_picture` is called once there is a picture of it.
+void redshift_ui_sees_image(const uint8_t *session, size_t session_len, const uint8_t *path, size_t path_len);
+
 /// Tells Rust a view is gone.
 void redshift_ui_view_closed(uint64_t view);
 

@@ -63,6 +63,12 @@ pub enum Event {
         chat: Option<String>,
     },
     WindowOpened,
+    /// The user sees an image that goes with a message. Answered with [`Effect::ShowPicture`] once there
+    /// is a picture of it.
+    SeesImage {
+        session: String,
+        path: String,
+    },
     /// The fields that could show what waited for that. Answers [`Effect::ShowDrafts`].
     DraftsShown(Vec<(Key, Writing)>),
     /// Answers [`Effect::ShowGuard`], if the chat could show it.
@@ -116,6 +122,11 @@ pub enum Effect {
     ShowDrafts,
     /// That of [`App::guard_to_show`].
     ShowGuard,
+    /// A small one of the image at `path`, as a PNG or JPEG.
+    ShowPicture {
+        path: String,
+        data: Vec<u8>,
+    },
     /// What the host has for the rest of the window.
     Pass(Box<ToScreen<Shown>>),
     /// Answered with [`Event::AnswersQuestion`].
@@ -238,6 +249,7 @@ impl App {
                 .own
                 .showed((number, is_read), chat.as_deref(), now, does),
             Event::WindowOpened => self.own.look_at_guard(now, does),
+            Event::SeesImage { session, path } => self.own.sees_image(session, path, does),
             Event::DraftsShown(shown) => self.own.drafts_shown(&shown, now, does),
             Event::GuardShown(state) => self.own.guard_shown(state),
             Event::OpensQuestion { id, question } => {
@@ -462,7 +474,7 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
-    use redshift_protocol::message::{FromScreen, Refusal, Speaks};
+    use redshift_protocol::message::{Bytes, FromScreen, Refusal, Speaks};
 
     use super::*;
 
@@ -470,6 +482,8 @@ mod tests {
         app: App,
         now: Instant,
         own: OwnHost,
+        /// Of the last connection.
+        number: u64,
     }
 
     impl Trial {
@@ -478,6 +492,7 @@ mod tests {
                 app: App::new("en", false),
                 now: Instant::now(),
                 own: OwnHost::default(),
+                number: 0,
             }
         }
 
@@ -500,6 +515,7 @@ mod tests {
                 _ => None,
             });
             let number = number.expect("it connects");
+            self.number = number;
             let program = "/A.app/Contents/MacOS/redshift".into();
             self.on(Event::Connection(connection::Event::Opened {
                 number,
@@ -698,6 +714,33 @@ mod tests {
             assert!(matches!(reply, Reply::Later), "{reply:?}");
             assert!(position(&does, "write draft") < position(&does, last));
         }
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_once_there_is_a_connection_and_shown_when_it_comes() {
+        let mut trial = Trial::connected();
+        let sees = || Event::SeesImage {
+            session: "a".into(),
+            path: "p".into(),
+        };
+        let asks = format!(
+            "{:?}",
+            FromScreen::AskPicture {
+                session: "a".into(),
+                path: "p".into(),
+            }
+        );
+        let shows = r#"ShowPicture { path: "p", data: [7] }"#;
+        assert_eq!(trial.on(sees()), std::slice::from_ref(&asks));
+        trial.lose();
+        assert_eq!(trial.on(sees()), [""; 0]);
+        position(&trial.come_in(), &asks);
+        let picture = ToScreen::Picture {
+            path: "p".into(),
+            data: Some(Bytes(vec![7])),
+        };
+        assert_eq!(trial.hear(trial.number, picture), [shows]);
+        assert_eq!(trial.on(sees()), [shows], "it is kept");
     }
 
     #[test]

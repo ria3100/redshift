@@ -19,6 +19,7 @@ use crate::drafts::{Came, Drafts, Key, PAUSE};
 use crate::guard::{self, Guard};
 use crate::leaving;
 use crate::not_done::NotDone;
+use crate::pictures::{self, Pictures};
 use crate::questions::{Asked, Questions};
 use crate::wire::Order;
 
@@ -34,6 +35,7 @@ pub(crate) struct Screen {
     /// What the chat shows of it.
     shown_guard: Option<GuardState>,
     asking: Asking,
+    pictures: Pictures,
     /// As the host told of them last.
     menus: Menus,
     has_window: bool,
@@ -42,6 +44,15 @@ pub(crate) struct Screen {
     /// There is a wait for each already.
     awaits_drafts: bool,
     awaits_guard: bool,
+}
+
+impl From<pictures::Does> for Effect {
+    fn from(does: pictures::Does) -> Self {
+        match does {
+            pictures::Does::Ask(message) => Order::Send(message).into(),
+            pictures::Does::Show { path, data } => Self::ShowPicture { path, data },
+        }
+    }
 }
 
 /// Whether the connection would not take it.
@@ -58,6 +69,7 @@ impl Screen {
             questions: Questions::default(),
             shown_guard: None,
             asking: Asking::default(),
+            pictures: Pictures::default(),
             menus: Menus::default(),
             has_window: false,
             shows_not_done: false,
@@ -153,6 +165,7 @@ impl Screen {
                     let again = self.drafts.again(now, || self.connection.next_action());
                     does.extend(again.into_iter().map(|message| Order::Send(message).into()));
                     self.look_at_drafts_soon(does);
+                    does.extend(self.pictures.again().map(Effect::from));
                     leaves = Some(leaving::Event::Welcomed);
                     Effect::WatchForOlder
                 }
@@ -215,6 +228,9 @@ impl Screen {
                 self.put_back(number, does);
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
+            ToScreen::Picture { path, data } => {
+                does.extend(self.pictures.came(path, data).into_iter().map(Effect::from));
+            }
             ToScreen::Taken { app } => return Some(leaving::Event::Taken { app }),
             ToScreen::Stopped => return Some(leaving::Event::Stopped),
             ToScreen::Parted => return Some(leaving::Event::Parted),
@@ -224,6 +240,11 @@ impl Screen {
             message => does.push(Effect::Pass(Box::new(message))),
         }
         None
+    }
+
+    pub(crate) fn sees_image(&mut self, session: String, path: String, does: &mut Vec<Effect>) {
+        let can_ask = self.connection.is_welcome();
+        does.extend(self.pictures.want(session, path, can_ask).map(Effect::from));
     }
 
     fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {

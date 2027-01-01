@@ -1278,6 +1278,10 @@
           "answer": "Answer",
           "id": "text"
         },
+        "askPicture": {
+          "path": "text",
+          "session": "text"
+        },
         "askReport": {},
         "bye": {},
         "cameForward": {},
@@ -2860,6 +2864,10 @@
           "url": "text"
         },
         "parted": {},
+        "picture": {
+          "data": "Bytes?",
+          "path": "text"
+        },
         "ping": {},
         "pong": {},
         "refused": {

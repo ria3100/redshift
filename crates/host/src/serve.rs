@@ -659,6 +659,11 @@ fn take(at: ScreenId, message: FromScreen) {
         FromScreen::GoOn => question::go_on_asking(at),
         FromScreen::Ack { number } => controller::shown(at, number),
         FromScreen::Lost => controller::lost(at),
+        FromScreen::AskPicture { session, path } => {
+            if let Some(outlet) = outlet(at) {
+                controller::ask_picture(&session, path, outlet);
+            }
+        }
         FromScreen::Shell { shell, what } => {
             if let Some(outlet) = outlet(at) {
                 shells::take(at, shell, what, outlet);
