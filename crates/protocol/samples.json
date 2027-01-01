@@ -411,7 +411,7 @@
     {"number":7,"below":7,"column":7}
   ],
   "FromScreen": [
-    {"protocol":7,"version":"a","language":"a","key":"a","type":"hello"},
+    {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","language":"a","key":"a","type":"hello"},
     {"ticket":"a","type":"return"},
     {"action":{"type":"addProject"},"sent":{"id":"a","after":[]},"type":"act"},
     {"session":"a","writing":{"text":"a","mentions":[],"type":"message"},"revision":{"id":"a","after":[]},"type":"write"},
@@ -972,6 +972,9 @@
     {"type":"nextWeek"},
     {"type":"choose"}
   ],
+  "Speaks": [
+    {"protocol":7,"accepts":7,"shape":"a","abilities":["a"]}
+  ],
   "StateMeaning": [
     {"type":"failed"},
     {"type":"done"},
@@ -1019,7 +1022,7 @@
   ],
   "ToScreen": [
     {"key":"a","type":"greet"},
-    {"protocol":7,"version":"a","working":7,"type":"welcome"},
+    {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","working":7,"type":"welcome"},
     {"ticket":"a","type":"ticket"},
     {"app":7,"type":"taken"},
     {"type":"comeForward"},

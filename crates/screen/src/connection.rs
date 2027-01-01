@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use redshift_protocol::link::Heard;
-use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
+use redshift_protocol::message::{FromScreen, Shown, Speaks, ToScreen};
 
 use crate::alarms::{self, Alarms};
 use crate::quitting::Quitting;
@@ -324,7 +324,7 @@ impl From<ToScreen<Shown>> for Said {
         match message {
             ToScreen::Greet { key } => Self::Greeting { key },
             ToScreen::Ticket { ticket } => Self::Ticket(ticket),
-            ToScreen::Welcome { protocol, .. } if protocol == PROTOCOL => Self::Welcome,
+            ToScreen::Welcome { speaks, .. } if Speaks::own().understands(&speaks) => Self::Welcome,
             ToScreen::Welcome {
                 version, working, ..
             } => Self::OtherVersion { version, working },
@@ -599,7 +599,7 @@ impl Connection {
                     does.push(Effect::Send(FromScreen::Return { ticket }));
                 }
                 does.push(Effect::Send(FromScreen::Hello {
-                    protocol: PROTOCOL,
+                    speaks: Speaks::own(),
                     version: env!("CARGO_PKG_VERSION").to_owned(),
                     language: self.language.clone(),
                     key,
@@ -928,7 +928,7 @@ mod tests {
         fn come_in(&mut self) {
             self.opened();
             self.say(ToScreen::Greet { key: "k".into() });
-            self.say(welcome(PROTOCOL));
+            self.say(welcome(Speaks::own()));
             assert!(self.connection.is_welcome());
         }
 
@@ -943,9 +943,17 @@ mod tests {
         }
     }
 
-    fn welcome(protocol: u32) -> ToScreen<Shown> {
+    /// Of a build with other messages.
+    fn another() -> Speaks {
+        Speaks {
+            shape: "another".into(),
+            ..Speaks::own()
+        }
+    }
+
+    fn welcome(speaks: Speaks) -> ToScreen<Shown> {
         ToScreen::Welcome {
-            protocol,
+            speaks,
             version: "1.2.3".into(),
             working: 2,
         }
@@ -981,7 +989,7 @@ mod tests {
             trial.say(greet),
             ["EndAskingAboutSilence", "send Hello ja k"]
         );
-        let said = trial.say(welcome(PROTOCOL));
+        let said = trial.say(welcome(Speaks::own()));
         let expected = [
             "EndAskingAboutSilence",
             "show open None",
@@ -1201,7 +1209,7 @@ mod tests {
         trial.own.runs = true;
         trial.on(Event::Connects);
         trial.opened();
-        let refused = trial.say(welcome(PROTOCOL + 1));
+        let refused = trial.say(welcome(another()));
         let asks = ["EndAskingAboutSilence", "Close", "ask Other Working(2)"];
         assert_eq!(refused, asks);
         assert!(!trial.connection.is_open());
@@ -1220,7 +1228,7 @@ mod tests {
         trial.own.runs = true;
         trial.on(Event::Connects);
         trial.opened();
-        trial.say(welcome(PROTOCOL + 1));
+        trial.say(welcome(another()));
         trial.on(Event::Replaces(trial.own));
         let to_kill = until(&mut trial, "Kill(Last)");
         let to_tell = until(&mut trial, "Ask(OtherStuck(Last))");
@@ -1387,7 +1395,7 @@ mod tests {
         trial.opened();
         trial.quits = Quits::Ends;
         assert_eq!(
-            trial.say(welcome(PROTOCOL + 1))[1..],
+            trial.say(welcome(another()))[1..],
             ["Close", "End(Last)", "QuitOnceGone"],
             "the user agreed to end what works"
         );

@@ -21,7 +21,7 @@ use redshift_protocol::contract::{Sharing, SharingState};
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::marks::{self, rest};
-use redshift_protocol::message::{FromScreen, PROTOCOL, Shown, ToScreen};
+use redshift_protocol::message::{FromScreen, Shown, Speaks, ToScreen};
 use redshift_protocol::place;
 use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
@@ -163,17 +163,17 @@ fn find() -> Found {
         };
         match message {
             Some(ToScreen::Greet { key }) => asked.link.send(FromScreen::Hello {
-                protocol: PROTOCOL,
+                speaks: Speaks::own(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
                 language: i18n::language().to_owned(),
                 key,
             }),
             Some(ToScreen::Welcome {
-                protocol,
+                speaks,
                 version,
                 working,
             }) => {
-                if protocol == PROTOCOL {
+                if Speaks::own().understands(&speaks) {
                     asked.version = version;
                     return Found::Host(asked);
                 }

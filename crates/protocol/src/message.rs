@@ -6,10 +6,12 @@
 //! user does and sees is in [`crate::contract`]. All of it is described in `protocol.json`.
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use redshift_core::id::new_id;
+use redshift_os::sha256;
 use redshift_shape::{Body, Declared, Kind, Shape};
 use redshift_vt::{CellSize, Colors, Edit, KeyEvent, MouseEvent, Rgb, Scheme, Size};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -22,12 +24,27 @@ use crate::contract::{
 };
 use crate::link::{Sent, Way};
 
-/// Both sides have to have the same. `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is,
-/// so they stay as they are.
+/// Goes up when something in `protocol.json` goes away, or is needed or meant in another way.
+/// `Greet`, `Hello`, `Welcome`, `Bye` and `Ended` are read whatever it is, so they stay as they are.
 pub const PROTOCOL: u32 = 1;
+/// The oldest that is still understood.
+const ACCEPTS: u32 = 1;
 
 redshift_shape::contract! {
     structs {
+        /// What a build can say and hear. Two of them compare it before anything else.
+        #[derive(Eq)]
+        struct Speaks {
+            /// The newest [`PROTOCOL`] that it knows, and the oldest.
+            protocol: u32,
+            accepts: u32,
+            /// The hash of `protocol.json`.
+            shape: String,
+            /// Names of what was added without another number, for what the other side has to know of
+            /// before it uses that.
+            abilities: Vec<String>,
+        }
+
         /// The name that a screen gives to how a field is from now on.
         #[derive(Eq)]
         struct Revision {
@@ -456,7 +473,7 @@ redshift_shape::contract! {
         enum FromScreen {
             /// Goes first, once the host has greeted.
             Hello {
-                protocol: u32,
+                speaks: Speaks,
                 /// Of the app.
                 version: String,
                 /// That the user reads.
@@ -565,9 +582,9 @@ redshift_shape::contract! {
             Greet {
                 key: String,
             },
-            /// Answers `Hello`. With another `protocol` than the screen's, nothing follows.
+            /// Answers `Hello`. If the two do not [understand each other](Speaks::understands), nothing follows.
             Welcome {
-                protocol: u32,
+                speaks: Speaks,
                 version: String,
                 /// Sessions that an agent works in.
                 working: usize,
@@ -715,6 +732,30 @@ pub fn all_declared() -> Vec<Declared> {
         written.into(),
     ]
     .concat()
+}
+
+impl Speaks {
+    /// Of this build.
+    #[must_use]
+    pub fn own() -> Self {
+        static SHAPE: LazyLock<String> =
+            LazyLock::new(|| sha256(include_bytes!("../protocol.json")));
+        Self {
+            protocol: PROTOCOL,
+            accepts: ACCEPTS,
+            shape: SHAPE.clone(),
+            abilities: Vec::new(),
+        }
+    }
+
+    /// Whether there is a protocol that both know. With one number the shape has to be the same too,
+    /// as it changes without another number until the first release.
+    #[must_use]
+    pub fn understands(&self, other: &Self) -> bool {
+        let newest = self.protocol.min(other.protocol);
+        newest >= self.accepts.max(other.accepts)
+            && (self.protocol != other.protocol || self.shape == other.shape)
+    }
 }
 
 impl FromScreen {
@@ -973,8 +1014,14 @@ mod tests {
     /// Apps and hosts of any version have to understand these.
     #[test]
     fn what_other_versions_read_stays_as_it_is() {
-        let hello = FromScreen::Hello {
+        let speaks = Speaks {
             protocol: 7,
+            accepts: 6,
+            shape: "s".into(),
+            abilities: vec!["a".into()],
+        };
+        let hello = FromScreen::Hello {
+            speaks: speaks.clone(),
             version: "1.2.3".into(),
             language: "ja".into(),
             key: "k".into(),
@@ -982,7 +1029,7 @@ mod tests {
         let from_screen = [
             (
                 hello,
-                r#"{"type":"hello","protocol":7,"version":"1.2.3","language":"ja","key":"k"}"#,
+                r#"{"type":"hello","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","language":"ja","key":"k"}"#,
             ),
             (FromScreen::Bye, r#"{"type":"bye"}"#),
         ];
@@ -991,7 +1038,7 @@ mod tests {
             assert_eq!(FromScreen::read(json.as_bytes()).unwrap(), message);
         }
         let welcome = ToScreen::<()>::Welcome {
-            protocol: 7,
+            speaks: speaks.clone(),
             version: "1.2.3".into(),
             working: 2,
         };
@@ -1000,7 +1047,7 @@ mod tests {
             (greet, r#"{"type":"greet","key":"k"}"#),
             (
                 welcome,
-                r#"{"type":"welcome","protocol":7,"version":"1.2.3","working":2}"#,
+                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2}"#,
             ),
             (ToScreen::Ended, r#"{"type":"ended"}"#),
         ];
@@ -1008,6 +1055,30 @@ mod tests {
             assert_eq!(serde_json::to_string(&message).unwrap(), json);
             assert_eq!(ToScreen::<()>::read(json.as_bytes()).unwrap(), message);
         }
+    }
+
+    #[test]
+    fn two_builds_understand_each_other_if_they_share_a_protocol() {
+        let speaks = |accepts, protocol, shape: &str| Speaks {
+            protocol,
+            accepts,
+            shape: shape.into(),
+            abilities: Vec::new(),
+        };
+        let own = speaks(2, 3, "a");
+        for (other, expected) in [
+            (speaks(2, 3, "a"), true),
+            (speaks(3, 3, "a"), true),
+            (speaks(3, 3, "b"), false),
+            (speaks(1, 2, "b"), true),
+            (speaks(3, 5, "b"), true),
+            (speaks(1, 1, "a"), false),
+            (speaks(4, 5, "a"), false),
+        ] {
+            assert_eq!(own.understands(&other), expected, "{other:?}");
+            assert_eq!(other.understands(&own), expected, "{other:?}");
+        }
+        assert!(Speaks::own().understands(&Speaks::own()));
     }
 
     /// Also in another order than ours.

@@ -100,7 +100,7 @@ mod tests {
     use super::*;
     use crate::line::{Carrier, Flow};
     use redshift_protocol::link::{Heard, Link};
-    use redshift_protocol::message::{self, FromScreen, Grid, Input, Outcome, Typed};
+    use redshift_protocol::message::{self, FromScreen, Grid, Input, Outcome, Speaks, Typed};
 
     const PATIENCE: Duration = Duration::from_secs(10);
     const LIMITS: (usize, usize) = (1 << 20, 1 << 20);
@@ -136,7 +136,7 @@ mod tests {
         let theirs = Link::new(&screen, LIMITS, |_| true, move |what| drop(to.send(what))).unwrap();
         // A screen hears of shells once it is welcome.
         own.send(ToScreen::Welcome {
-            protocol: message::PROTOCOL,
+            speaks: Speaks::own(),
             version: String::new(),
             working: 0,
         });

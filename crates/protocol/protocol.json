@@ -1157,7 +1157,7 @@
         "hello": {
           "key": "text",
           "language": "text",
-          "protocol": "u32",
+          "speaks": "Speaks",
           "version": "text"
         },
         "hold": {},
@@ -2229,6 +2229,14 @@
         "tomorrow": {}
       }
     },
+    "Speaks": {
+      "fields": {
+        "abilities": "[text]",
+        "accepts": "u32",
+        "protocol": "u32",
+        "shape": "text"
+      }
+    },
     "StateMeaning": {
       "oneOf": {
         "done": {},
@@ -2383,7 +2391,7 @@
         "toggleSidebar": {},
         "toggleTerminal": {},
         "welcome": {
-          "protocol": "u32",
+          "speaks": "Speaks",
           "version": "text",
           "working": "u64"
         },

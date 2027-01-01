@@ -27,7 +27,7 @@ use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::link::{Heard, Link, Outlet};
 use redshift_protocol::marks::update::Waits;
 use redshift_protocol::marks::{self, rest, update};
-use redshift_protocol::message::{FromScreen, PROTOCOL, Report, ToScreen};
+use redshift_protocol::message::{FromScreen, Report, Speaks, ToScreen};
 use redshift_protocol::{place, reach};
 
 /// Seconds that who connects has to say hello.
@@ -302,12 +302,12 @@ fn hear(guest: u64, what: Heard<FromScreen>) {
         (
             _,
             Heard::Message(FromScreen::Hello {
-                protocol,
+                speaks,
                 language,
                 key,
                 ..
             }),
-        ) if has_key(guest, &key) => welcome(guest, protocol, &language),
+        ) if has_key(guest, &key) => welcome(guest, &speaks, &language),
         (_, Heard::Message(FromScreen::Ping)) => send(guest, ToScreen::Pong),
         (Some(_), Heard::Message(FromScreen::Bye)) => {
             if !STOPS.get() && role_of(guest) == Some(Role::Window) {
@@ -489,21 +489,23 @@ fn has_key(guest: u64, key: &str) -> bool {
     })
 }
 
-fn welcome(guest: u64, protocol: u32, language: &str) {
+fn welcome(guest: u64, theirs: &Speaks, language: &str) {
     if STOPS.get() {
         // Its app was opened after that, and starts another host once this one is gone.
         return;
     }
+    let speaks = Speaks::own();
+    let is_understood = speaks.understands(theirs);
     send(
         guest,
         ToScreen::Welcome {
-            protocol: PROTOCOL,
+            speaks,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             working: controller::work().agents,
         },
     );
     let at = match role_of(guest) {
-        _ if protocol != PROTOCOL => None,
+        _ if !is_understood => None,
         Some(Role::Command) => {
             GUESTS.with_borrow_mut(|guests| {
                 if let Some(guest) = guests.iter_mut().find(|other| other.id == guest) {

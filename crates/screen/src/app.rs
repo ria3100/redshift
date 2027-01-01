@@ -382,7 +382,7 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
-    use redshift_protocol::message::{FromScreen, PROTOCOL};
+    use redshift_protocol::message::{FromScreen, Speaks};
 
     use super::*;
 
@@ -432,7 +432,7 @@ mod tests {
             let number = self.opened();
             self.hear(number, ToScreen::Greet { key: "k".into() });
             let welcome = ToScreen::Welcome {
-                protocol: PROTOCOL,
+                speaks: Speaks::own(),
                 version: "1".into(),
                 working: 0,
             };
@@ -743,7 +743,10 @@ mod tests {
         let number = trial.opened();
         trial.hear(number, ToScreen::Greet { key: "k".into() });
         let welcome = ToScreen::Welcome {
-            protocol: PROTOCOL + 1,
+            speaks: Speaks {
+                shape: "another".into(),
+                ..Speaks::own()
+            },
             version: "2".into(),
             working: 1,
         };
