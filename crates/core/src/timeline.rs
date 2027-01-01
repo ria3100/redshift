@@ -4,6 +4,7 @@
 
 //! What happened in a conversation, in order, and the rows it is shown as.
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -423,13 +424,13 @@ impl Timeline {
     }
 
     /// What the agent did not hear before the app ended, and what came after it.
-    pub fn unheard(&self) -> &[Item] {
+    pub fn unheard(&self) -> Range<usize> {
         let notice = self.cut_off_at().and_then(|index| self.items.get(index));
         match notice {
             Some(Item::Notice(Notice::CutOff { unheard, .. })) => {
-                &self.items[self.told_last(*unheard)..]
+                self.told_last(*unheard)..self.items.len()
             }
-            _ => &[],
+            _ => 0..0,
         }
     }
 
@@ -1115,7 +1116,10 @@ mod tests {
         timeline.cut_off(AppEnd::Quit, 2);
         let read = serde_json::to_string(timeline.items()).unwrap();
         let read = Timeline::restore(serde_json::from_str(&read).unwrap());
-        assert_eq!(read.unheard()[..2], [Item::user("b"), Item::user("c")]);
+        assert_eq!(
+            read.items()[read.unheard()][..2],
+            [Item::user("b"), Item::user("c")]
+        );
         assert_eq!(read.last_reason(), None);
     }
 

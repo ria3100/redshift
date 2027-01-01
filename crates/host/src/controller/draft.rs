@@ -19,7 +19,7 @@ use redshift_core::saving::Failing;
 use redshift_core::store::{Saved, Store};
 use redshift_core::workspace::{Comment, Session, Side};
 
-use super::mention::{Then, mention};
+use super::mention::{Outgoing, Then, mention};
 use super::reply::place_of;
 use super::screen::ScreenId;
 use super::{SAVE_INTERVAL, State, When, discard, refresh_soon, report_error, with};
@@ -651,7 +651,7 @@ impl State {
         if matches!(then, Then::Say(_)) {
             self.change_drafts(session, |drafts| drafts.wait_with(waiting.clone()));
         }
-        self.say_if_agreed(at, session, waiting, then);
+        self.say_if_agreed(at, Outgoing::new(session, waiting, then));
     }
 
     fn add_comment(&mut self, at: ScreenId, session: &str, action: Action) {
@@ -823,7 +823,7 @@ mod tests {
 
     use redshift_core::workspace::Look;
 
-    use super::super::mention::Asking;
+    use super::super::mention::{Asking, Outgoing};
     use super::super::refusal::{act, take_back};
     use super::super::removal::Removal;
     use super::super::testing::{open, take, with_sessions};
@@ -831,7 +831,7 @@ mod tests {
     use super::*;
     use crate::attach::Attached;
     use crate::bots::{FOLDER, Found, Head};
-    use crate::work;
+    use crate::{profile, work};
     use redshift_protocol::contract::PointedBot;
     use redshift_protocol::message::RedoKind;
 
@@ -1191,7 +1191,11 @@ mod tests {
                 state.write(AT, "a", message("later"), &revision("1", &[""]));
                 let waiting = Waiting::new("s".into(), Said::new("@bot do", Vec::new()));
                 state.change_drafts("a", |drafts| drafts.wait_with(waiting.clone()));
-                let asking = Asking::new("a", waiting, Then::Say(When::Now(Vec::new())), "sheet");
+                let then = Then::Say(When::Now(Vec::new()));
+                let asking = Asking {
+                    outgoing: Outgoing::new("a", waiting, then),
+                    sheet: "sheet".into(),
+                };
                 state.screens.get_mut(app.other).unwrap().asking = Some(asking);
             });
             if screen_closes {
@@ -1642,9 +1646,13 @@ mod tests {
     fn a_name_in_a_quote_is_no_bot_when_the_message_is_taken_back() {
         let _app = App::new();
         hold_messages();
+        let folder = format!("reviewer-{}", new_id());
+        let path = profile::bots().join(&folder);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("SOUL.md"), "# Reviewer\n\nReviews.").unwrap();
         on(|state| {
             state.bots.own.push(Found {
-                folder: "r".into(),
+                folder,
                 bot: Ok(Head {
                     name: "Reviewer".into(),
                     description: String::new(),
@@ -1669,6 +1677,7 @@ mod tests {
             state.workspace.session_mut("a").unwrap().quotes.push(quote);
             state.send_written(AT, queues("@Reviewer, look"), &revision("1", &[""]));
         });
+        assert!(work::go_on());
         let queued = || {
             on(|state| {
                 let queue = &state.workspace.session("a").unwrap().queue;
@@ -1686,8 +1695,10 @@ mod tests {
         assert_eq!(text(), sent);
         let last = drafts(|drafts| drafts.message.revision().to_owned());
         on(|state| state.send_written(AT, queues(&sent), &revision("2", &[&last])));
+        assert!(work::go_on());
         let (_, again, marks) = queued();
         assert_eq!((again, marks), (sent, vec![0]));
+        let _ = std::fs::remove_dir_all(path);
     }
 
     #[test]

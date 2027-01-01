@@ -6,6 +6,8 @@
 //! that a bot or a worker was sent on, and what they and the agent are told of each other. A bot
 //! answers once. A worker is given errands one after the other, all in one conversation.
 
+mod called;
+
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -17,6 +19,8 @@ use crate::schedule::BotRef;
 use crate::text::visible;
 use crate::timeline::{Item, Notice, Reason, ToolKind, errands};
 use crate::workspace::{Look, quoted_in};
+
+pub use self::called::Called;
 
 /// Minutes a bot may work on an errand; waiting for the user does not count.
 pub const MAX_MINUTES: u64 = 15;
@@ -139,8 +143,48 @@ impl Said {
 }
 
 /// Where `text` has `@` and the name of one of `helpers` although nothing in `marked` says so. A
-/// name that two of them share means neither, and one in what a comment quotes means no bot.
+/// name that two of them share is in [`unclear`], and one in what a comment quotes means no bot.
 pub fn written(text: &str, marked: &[Mention], helpers: &[Helper]) -> Vec<Mention> {
+    let found = unmarked(text, marked, helpers).into_iter();
+    let found = found.filter_map(|(at, fits)| match fits[..] {
+        [helper] => Some(Mention {
+            at,
+            helper: helper.clone(),
+        }),
+        _ => None,
+    });
+    found.collect()
+}
+
+/// The names in `text` that nothing in `marked` is about and that could mean more than one of
+/// `helpers`: where each is, and these.
+pub fn unclear<'a>(
+    text: &str,
+    marked: &[Mention],
+    helpers: &'a [Helper],
+) -> Vec<(usize, Vec<&'a Helper>)> {
+    let mut found = unmarked(text, marked, helpers);
+    found.retain(|(_, fits)| fits.len() > 1);
+    found
+}
+
+/// Has each name in `text` that is [`unclear`] and could mean `chosen` mean it.
+pub fn choose(text: &str, marked: &mut Vec<Mention>, helpers: &[Helper], chosen: &Helper) {
+    let found = unclear(text, marked, helpers).into_iter();
+    let found = found.filter(|(_, fits)| fits.iter().any(|helper| helper.bot == chosen.bot));
+    marked.extend(found.map(|(at, _)| Mention {
+        at,
+        helper: chosen.clone(),
+    }));
+    marked.sort_by_key(|mention| mention.at);
+}
+
+/// The names in `text` that nothing in `marked` is about, each with all of `helpers` it could mean.
+fn unmarked<'a>(
+    text: &str,
+    marked: &[Mention],
+    helpers: &'a [Helper],
+) -> Vec<(usize, Vec<&'a Helper>)> {
     let mut found = Vec::new();
     let quoted = quoted_in(text);
     for (start, _) in text.match_indices('@') {
@@ -159,12 +203,11 @@ pub fn written(text: &str, marked: &[Mention], helpers: &[Helper]) -> Vec<Mentio
             after.is_some_and(|after| !goes_on(after))
         });
         let longest = fits.clone().map(|helper| helper.name.len()).max();
-        let mut longest = fits.filter(|helper| Some(helper.name.len()) == longest);
-        if let (Some(helper), None) = (longest.next(), longest.next()) {
-            found.push(Mention {
-                at,
-                helper: helper.clone(),
-            });
+        let longest: Vec<_> = fits
+            .filter(|helper| Some(helper.name.len()) == longest)
+            .collect();
+        if !longest.is_empty() {
+            found.push((at, longest));
         }
     }
     found
@@ -395,23 +438,6 @@ impl Changed {
     }
 }
 
-/// The bots that the user pointed at in `items`, with the name that the agent calls each by.
-pub fn pointed_at(items: &[Item]) -> Vec<(String, &Helper)> {
-    let mut found: Vec<(String, &Helper)> = Vec::new();
-    let mentions = items.iter().filter_map(|item| match item {
-        Item::User { mentions, .. } => Some(mentions),
-        _ => None,
-    });
-    for Mention { helper, .. } in mentions.flatten() {
-        if found.iter().any(|(_, known)| known.bot == helper.bot) {
-            continue;
-        }
-        let name = free_name(&helper.name, &found);
-        found.push((name, helper));
-    }
-    found
-}
-
 /// The workers in `items`, oldest first.
 pub fn workers(items: &[Item]) -> Vec<&Worker> {
     let mut found: Vec<&Worker> = Vec::new();
@@ -425,34 +451,12 @@ pub fn workers(items: &[Item]) -> Vec<&Worker> {
 
 /// `title` as that of a new worker, which the agent calls it by, so no other in `items` has it.
 pub fn new_title(title: &str, items: &[Item]) -> String {
-    let taken = workers(items).into_iter();
-    let taken: Vec<_> = taken.map(|worker| (worker.title.clone(), ())).collect();
-    free_name(title, &taken)
-}
-
-fn free_name<T>(name: &str, taken: &[(String, T)]) -> String {
-    let name = one_line(name);
-    let is_free = |name: &String| taken.iter().all(|(other, _)| other != name);
-    let numbered = (2..).map(|number| format!("{name} ({number})"));
-    let mut names = std::iter::once(name.clone()).chain(numbered);
-    names.find(is_free).unwrap_or_default()
-}
-
-/// What the agent hears with a message that points at bots: each by the name it calls it by, with
-/// what it is for.
-pub fn introduction(bots: &[(String, String)]) -> String {
-    let mut text = String::from(
-        "The user pointed at bots with @ in the message below. If it wants something from one, use \
-         the `ask_bot` tool with the bot's name:",
-    );
-    for (name, role) in bots {
-        let _ = write!(text, "\n- \"{name}\"");
-        let role: String = one_line(role).chars().take(MAX_ROLE).collect();
-        if !role.is_empty() {
-            let _ = write!(text, ": {role}");
-        }
-    }
-    text
+    let title = one_line(title);
+    let taken = workers(items);
+    let is_free = |title: &String| taken.iter().all(|worker| worker.title != *title);
+    let numbered = (2..).map(|number| format!("{title} ({number})"));
+    let mut titles = std::iter::once(title.clone()).chain(numbered);
+    titles.find(is_free).unwrap_or_default()
 }
 
 impl Record {
@@ -772,25 +776,6 @@ mod tests {
     }
 
     #[test]
-    fn bots_of_one_name_are_called_differently() {
-        let (mine, theirs) = (own("Review"), helper(BotRef::Project("r".into()), "Review"));
-        let said = |helpers: &[&Helper]| Item::User {
-            text: String::new(),
-            mentions: helpers.iter().map(|h| mention(0, (*h).clone())).collect(),
-            attachments: Vec::new(),
-            point: None,
-        };
-        let items = [said(&[&mine]), said(&[&theirs, &mine])];
-        assert_eq!(
-            pointed_at(&items),
-            [
-                ("Review".to_owned(), &mine),
-                ("Review (2)".to_owned(), &theirs)
-            ]
-        );
-    }
-
-    #[test]
     fn changes_that_do_not_fit_are_only_named() {
         let file = |path: &str, size: usize| Changed {
             path: path.into(),
@@ -899,6 +884,26 @@ mod tests {
             helper: helpers[1].clone(),
         }];
         assert_eq!(written("@review bot", &marked, &helpers), []);
+    }
+
+    #[test]
+    fn a_name_that_two_have_waits_for_a_choice() {
+        let (mine, theirs) = (own("Review"), helper(BotRef::Project("r".into()), "Review"));
+        let bots = [mine.clone(), theirs.clone(), own("Review bot")];
+        let text = "😀@Review, @Review bot, @Review/a.rs\n\na.rs:3\n> @Review\n\n@Review";
+        let places = |marked: &[Mention]| -> Vec<usize> {
+            let found = unclear(text, marked, &bots).into_iter();
+            found.map(|(at, _)| at).collect()
+        };
+        let last = text[..text.rfind('@').unwrap()].encode_utf16().count();
+        assert_eq!(places(&[]), [2, last]);
+        let mut marked = vec![mention(last, mine)];
+        assert_eq!(places(&marked), [2], "the user chose the other");
+        choose(text, &mut marked, &bots, &own("Review bot"));
+        assert_eq!(marked.len(), 1, "it is clear");
+        choose(text, &mut marked, &bots, &theirs);
+        assert_eq!(marked[0], mention(2, theirs));
+        assert_eq!((marked.len(), places(&marked)), (2, vec![]));
     }
 
     #[test]

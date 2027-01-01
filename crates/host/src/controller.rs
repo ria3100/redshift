@@ -227,7 +227,7 @@ pub(crate) struct Live {
 }
 
 /// When the agent hears a message.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum When {
     /// It takes the place of an answer to these approvals and questions.
     Now(Vec<String>),
@@ -2278,6 +2278,9 @@ impl State {
     fn offer(&mut self, at: ScreenId, session: &str) {
         let agent = self.agent_of(session);
         let bots = self.bots_to_point_at(session);
+        let entry = self.workspace.session(session);
+        let project = entry.and_then(|entry| self.workspace.project(&entry.project));
+        let project = project.map_or("", |project| &project.name);
         let commands = self
             .commands_key(session)
             .and_then(|key| self.commands.get(&key));
@@ -2292,7 +2295,15 @@ impl State {
                     .zip(agent)
                     .and_then(|((place, of), agent)| {
                         let commands = commands.map_or(&[][..], Vec::as_slice);
-                        snapshot::completion(agent, place, of, &visit.files, commands, &bots)
+                        snapshot::completion(
+                            agent,
+                            place,
+                            of,
+                            &visit.files,
+                            commands,
+                            &bots,
+                            project,
+                        )
                     });
             if visit.completing.is_none() {
                 visit.files = Vec::new();
@@ -2325,9 +2336,9 @@ impl State {
         self.open(session);
         self.mix(session);
         let origin = self.origin(session);
-        let Some(agent) = self.agent_of(session) else {
+        if self.agent_of(session).is_none() {
             return;
-        };
+        }
         let Some(live) = self.lives.get_mut(session) else {
             return;
         };
@@ -2345,18 +2356,18 @@ impl State {
         entry.settle();
         entry.bring_back();
         live.asked_at_limit |= entry.limit.is_some();
-        let mut message = Message::new(From::User, agent, &text, &attachments);
         let item = live.exchange.timeline.items().len();
         live.exchange.timeline.push(Item::User {
             text,
-            mentions: mentions.clone(),
+            mentions,
             attachments,
             point: None,
         });
-        let material = [
-            self.renew_request(session),
-            self.introduce(session, &mentions),
-        ];
+        let request = self.renew_request(session);
+        let Some(mut message) = self.message_at(session, item) else {
+            return;
+        };
+        let material = [request, message.material.take()];
         let material: Vec<String> = material.into_iter().flatten().collect();
         message.material = (!material.is_empty()).then(|| material.join("\n\n"));
         let Some(live) = self.lives.get_mut(session) else {

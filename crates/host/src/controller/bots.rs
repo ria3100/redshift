@@ -42,7 +42,7 @@ pub(crate) struct Bots {
     /// The user's own.
     pub(crate) own: Vec<Found>,
     /// Those of the projects that the screens show, by project.
-    found: HashMap<String, Vec<Found>>,
+    pub(super) found: HashMap<String, Vec<Found>>,
     /// Tells the latest reading from those before it.
     serial: u64,
 }
@@ -970,6 +970,18 @@ fn show(at: ScreenId, memory: Memory, bot: BotItem) {
             refresh_soon();
         });
     });
+}
+
+#[cfg(test)]
+pub(super) mod testing {
+    use super::*;
+
+    /// The folder that has that of the user's own bots, which other tests may make meanwhile.
+    pub(in super::super) fn beside_own() -> PathBuf {
+        let bots = profile::bots();
+        std::fs::create_dir_all(&bots).unwrap();
+        real(bots).parent().unwrap().to_owned()
+    }
 }
 
 #[cfg(test)]

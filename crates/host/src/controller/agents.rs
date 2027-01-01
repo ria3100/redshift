@@ -1027,7 +1027,7 @@ mod tests {
     #[test]
     fn a_session_whose_bot_brings_another_agent_has_the_limits_of_that_one() {
         let _app = with_bots();
-        let beside = crate::profile::bots().parent().unwrap().to_owned();
+        let beside = super::super::bots::testing::beside_own();
         settle(|settings| settings.mode = Some(Mode::AcceptEdits));
         for (agent, is_refused) in [(AgentId::Codex, true), (AgentId::ClaudeCode, false)] {
             on(|state| {

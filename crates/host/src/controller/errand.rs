@@ -21,8 +21,8 @@ use redshift_agent::{
 use redshift_core::agent::AgentId;
 use redshift_core::delegation::Next;
 use redshift_core::errand::{
-    self, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, Means, PROMPT, Record,
-    WORK, Worker, pointed_at,
+    self, Called, Errand, Given, Helper, MAX_ERRANDS, MAX_MINUTES, MAYBE_KNOWN, Means, PROMPT,
+    Record, WORK, Worker,
 };
 use redshift_core::id::new_id;
 use redshift_core::schedule::BotRef;
@@ -43,7 +43,7 @@ use crate::bots::{self, Home, Problem, Read};
 use crate::changes;
 use crate::exchange::Taken;
 use crate::process::Report;
-use crate::snapshot;
+use crate::snapshot::{self, Names};
 use crate::work::spawn;
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{ErrandItem, ErrandsSnapshot, SidePanel};
@@ -465,23 +465,7 @@ impl State {
     /// The bot that is meant, or why it cannot be asked, for the agent.
     fn can_ask(&self, session: &str, bot: &str, request: &str) -> Result<Helper, String> {
         let live = self.lives.get(session).ok_or(NONE_WORKS)?;
-        let known = pointed_at(live.exchange.timeline.items());
-        let named = bot.trim().trim_start_matches('@');
-        let Some((_, helper)) = known.iter().find(|(name, _)| name == named) else {
-            let quoted: Vec<String> = known
-                .iter()
-                .map(|(name, _)| format!("\"{name}\""))
-                .collect();
-            let all = if quoted.is_empty() {
-                "none".to_owned()
-            } else {
-                quoted.join(", ")
-            };
-            return Err(format!(
-                "You can only ask bots that the user pointed at with @ in this conversation, and \
-                 \"{named}\" is none of them. They are: {all}."
-            ));
-        };
+        let helper = Called::in_items(live.exchange.timeline.items()).find(bot)?;
         if request.trim().is_empty() {
             return Err("The request is empty.".to_owned());
         }
@@ -497,7 +481,7 @@ impl State {
                  Go on without them, or let the user decide."
             ));
         }
-        Ok((*helper).clone())
+        Ok(helper.clone())
     }
 
     /// Puts the errand into the conversation and has it begin.
@@ -1314,11 +1298,14 @@ impl State {
             .zip(shown)
             .and_then(|(live, errand)| live.errands.talks.get(errand.talk()));
         let folder: Option<PathBuf> = session.and_then(|session| self.folder(session));
-        let mut errands: Vec<ErrandItem> = live.map_or_else(Vec::new, |live| {
-            let errands = live.exchange.timeline.errands();
-            let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
-            last.map(snapshot::errand).collect()
-        });
+        let mut errands: Vec<ErrandItem> =
+            live.zip(session).map_or_else(Vec::new, |(live, session)| {
+                let errands = live.exchange.timeline.errands();
+                let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
+                let names = Names::new(live, &self.workspace, session);
+                last.map(|errand| snapshot::errand(errand, &names))
+                    .collect()
+            });
         if let Some(session) = session {
             self.complete_errands(session, errands.iter_mut());
         }
@@ -1343,7 +1330,13 @@ impl State {
             grows: None,
             keep_end: 0,
             rows: talk.map_or_else(Vec::new, |talk| {
-                snapshot::rows(&talk.exchange, opened, folder.as_deref(), None)
+                snapshot::rows(
+                    &talk.exchange,
+                    opened,
+                    folder.as_deref(),
+                    None,
+                    &Names::default(),
+                )
             }),
         }
     }
@@ -1716,6 +1709,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_is_asked_only_by_a_name_that_no_other_has() {
+        let (mut state, data) = with_sessions();
+        state.workspace.session_mut("a").unwrap().delegation =
+            redshift_core::delegation::Delegation::Auto;
+        let own = BotRef::Own("r".into());
+        let project = BotRef::Project("r".into());
+        for bot in [&own, &project] {
+            let helper = Helper {
+                bot: bot.clone(),
+                name: "Review".into(),
+                look: Look::default(),
+            };
+            let live = state.lives.get_mut("a").unwrap();
+            live.exchange.timeline.push(Item::User {
+                text: "@Review".into(),
+                mentions: vec![errand::Mention { at: 0, helper }],
+                attachments: Vec::new(),
+                point: None,
+            });
+        }
+        for (name, expected) in [
+            ("Review", None),
+            ("Lint", None),
+            ("Review (user)", Some(&own)),
+            ("@Review (project)", Some(&project)),
+        ] {
+            let asked = state.can_ask("a", name, "Look");
+            let asked = asked.map(|helper| helper.bot);
+            assert_eq!(asked.as_ref().ok(), expected, "{name}");
+            let worker = state.new_worker("a", "Look", "Look".into(), Some(name));
+            let worker = worker.map(|worker| worker.helper.unwrap().bot);
+            assert_eq!(worker, asked, "a worker is found in the same way");
+        }
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn a_bot_answers_with_what_was_chosen_for_it_or_with_what_the_session_has() {
         let (mut state, data) = with_sessions();
         let entry = state.workspace.session_mut("a").unwrap();
@@ -1760,8 +1790,7 @@ mod tests {
     fn the_agent_that_works_decides_how_strict_its_mode_is() {
         use AgentId::{Antigravity, ClaudeCode, Codex};
         use Mode::{AcceptEdits, Ask, Auto, Full};
-        let bots = crate::profile::bots();
-        let beside = bots.parent().unwrap().to_owned();
+        let beside = super::super::bots::testing::beside_own();
         for (of_session, of_bot, is_beside, mode, expected) in [
             (ClaudeCode, ClaudeCode, true, Auto, Auto),
             (ClaudeCode, Codex, true, Ask, Ask),

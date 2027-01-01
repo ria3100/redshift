@@ -12,8 +12,7 @@ use redshift_core::delegation::{
     Delegation, Doing, EDITS_AGAIN, MOST_WORKERS, Next, limited, reports,
 };
 use redshift_core::errand::{
-    self, Errand, Helper, Means, REPORTED, STOPPED, Worker, new_title, pointed_at, reported,
-    workers,
+    self, Called, Errand, Means, REPORTED, STOPPED, Worker, new_title, reported, workers,
 };
 use redshift_core::id::new_id;
 use redshift_core::limit::Stage;
@@ -249,7 +248,7 @@ impl State {
             title => new_title(title, items),
         };
         let helper = match bot.map(str::trim).filter(|bot| !bot.is_empty()) {
-            Some(bot) => Some(meant(bot, items)?),
+            Some(bot) => Some(Called::in_items(items).find(bot)?.clone()),
             None => None,
         };
         let chosen = (helper.as_ref()).and_then(|helper| self.chosen_for_helper(session, helper));
@@ -555,19 +554,6 @@ impl State {
     }
 }
 
-/// The bot that is to be the worker, or why it cannot be, for the agent.
-fn meant(name: &str, items: &[Item]) -> Result<Helper, String> {
-    let known = pointed_at(items);
-    let named = name.trim_start_matches('@');
-    let found = known.iter().find(|(name, _)| name == named);
-    found.map(|(_, helper)| (*helper).clone()).ok_or_else(|| {
-        format!(
-            "Only a bot that the user pointed at with @ in this conversation can be a worker, and \
-             \"{named}\" is none. Leave the bot out."
-        )
-    })
-}
-
 /// The worker of that title, or why there is none, for the agent.
 fn named(name: &str, items: &[Item]) -> Result<Worker, String> {
     let known = workers(items);
@@ -675,7 +661,6 @@ mod tests {
         assert_eq!(named(" Parser ", &items).unwrap().id, "parser");
         assert!(named("Lexer", &items).unwrap_err().contains("\"Parser\""));
         assert!(named("Lexer", &[]).unwrap_err().contains("start_worker"));
-        assert!(meant("@Reviewer", &items).is_err(), "nobody pointed at it");
     }
 
     #[test]

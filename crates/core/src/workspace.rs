@@ -1004,7 +1004,7 @@ fn name_of(folder: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::errand::{Helper, pointed_at, written};
+    use crate::errand::{Called, Helper, written};
     use crate::schedule::BotRef;
     use crate::timeline::Item;
 
@@ -1530,16 +1530,14 @@ mod tests {
         );
         assert_eq!(said.text, "@Reviewer\n\na.rs:3-4\n> x\n\n@Reviewer");
         let items = [Item::User {
-            text: said.text,
-            mentions: said.mentions,
+            text: said.text.clone(),
+            mentions: said.mentions.clone(),
             attachments: Vec::new(),
             point: None,
         }];
-        let known = pointed_at(&items);
-        let names = ["Reviewer".to_owned(), "Reviewer (2)".to_owned()];
         assert_eq!(
-            known,
-            names.into_iter().zip([&own, &other]).collect::<Vec<_>>()
+            Called::in_items(&items).told(&said.text, &said.mentions),
+            "@Reviewer (user, a)\n\na.rs:3-4\n> x\n\n@Reviewer (user, b)"
         );
     }
 

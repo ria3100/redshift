@@ -341,7 +341,7 @@ impl State {
         }
         if let Some(mut gone) = self.screens.remove(at) {
             if let Some(asking) = gone.asking.take() {
-                self.give_back(asking);
+                self.give_back(asking.outgoing);
             }
             self.hand_over(gone.questions);
         }

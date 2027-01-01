@@ -17,7 +17,7 @@ use redshift_core::clearing::Hindrance;
 use redshift_core::completion::rank;
 use redshift_core::delegation::Delegation;
 use redshift_core::detail::{Detail, Excerpt, PatchHunk};
-use redshift_core::errand::{self, Errand, Given, Helper, Mention};
+use redshift_core::errand::{self, Called, Errand, Given, Helper, Mention};
 use redshift_core::pull as known_pull;
 use redshift_core::queue::{self, Queued};
 use redshift_core::quote::Quote;
@@ -340,6 +340,11 @@ pub(crate) fn chat(
         .iter()
         .filter(|other| session.is_none_or(|session| session.id != other.id))
         .count();
+    let names = live
+        .zip(session)
+        .map_or_else(Names::default, |(live, session)| {
+            Names::new(live, workspace, &session.id)
+        });
     ChatSnapshot {
         departure: None,
         has_projects: !workspace.projects.is_empty(),
@@ -359,7 +364,7 @@ pub(crate) fn chat(
             let folder = session.and_then(|session| workspace.path_of(session));
             let agent = session.map(|session| &session.agent);
             let opened = visit.and_then(|visit| visit.opened(None));
-            let mut rows = rows(&live.exchange, opened, folder, agent);
+            let mut rows = rows(&live.exchange, opened, folder, agent, &names);
             if let Some(turn) = live.turn_before_more().map(count) {
                 rows.retain(|row| !matches!(row, ChatRow::TurnEnd { id, .. } if *id == turn));
             }
@@ -370,16 +375,18 @@ pub(crate) fn chat(
             .and_then(|session| redshift_agent::agent(&session.agent))
             .is_some_and(|agent| agent.abilities().hears(Activity::NeedsApproval)),
         approvals: live.map_or_else(Vec::new, |live| {
-            let approvals = live.exchanges().flat_map(|(asker, talk)| {
+            let approvals = live.exchanges().flat_map(|(by, talk)| {
+                let by = by.map(|errand| asker(errand, &names));
                 let approvals = talk.approvals.iter();
-                approvals.map(move |approval| approval_item(approval, asker))
+                approvals.map(move |approval| approval_item(approval, by.clone()))
             });
             approvals.collect()
         }),
         inquiries: live.map_or_else(Vec::new, |live| {
-            let inquiries = live.exchanges().flat_map(|(asker, talk)| {
+            let inquiries = live.exchanges().flat_map(|(by, talk)| {
+                let by = by.map(|errand| asker(errand, &names));
                 let inquiries = talk.inquiries.iter();
-                inquiries.map(move |inquiry| inquiry_item(inquiry, asker))
+                inquiries.map(move |inquiry| inquiry_item(inquiry, by.clone()))
             });
             inquiries.collect()
         }),
@@ -1028,25 +1035,68 @@ fn pull_meaning(state: &PullState, checks: &ChecksState, conflicts: bool) -> Sta
     }
 }
 
+/// The names of the bots in a conversation as the user reads them, told apart where they pointed at
+/// two of one name.
+#[derive(Default)]
+pub(crate) struct Names<'a> {
+    called: Called<'a>,
+    project: &'a str,
+}
+
+impl<'a> Names<'a> {
+    pub(crate) fn new(live: &'a Live, workspace: &'a Workspace, session: &str) -> Self {
+        let entry = workspace.session(session);
+        let project = entry.and_then(|entry| workspace.project(&entry.project));
+        Self {
+            called: Called::in_items(live.exchange.timeline.items()),
+            project: project.map_or("", |project| &project.name),
+        }
+    }
+
+    pub(crate) fn of(&self, helper: &Helper) -> String {
+        let name = shown(&helper.name);
+        if !self.called.shares_name(helper) {
+            return name;
+        }
+        match helper.bot {
+            BotRef::Own(_) => tr!("errand-name-own", name = name),
+            BotRef::Project(_) => {
+                let project = visible(self.project).into_owned();
+                tr!("errand-name-project", name = name, project = project)
+            }
+        }
+    }
+
+    /// A worker goes by what it is there for, also when it is a bot.
+    fn of_errand(&self, errand: &Errand) -> String {
+        match (&errand.worker, &errand.helper) {
+            (None, Some(helper)) => self.of(helper),
+            _ => shown(errand.worker.as_ref().map_or("", |worker| &worker.title)),
+        }
+    }
+}
+
 /// A conversation, which `agent` is one of the parties of.
 pub(crate) fn rows(
     exchange: &Exchange,
     opened: Option<&Opened>,
     folder: Option<&Path>,
     agent: Option<&AgentId>,
+    names: &Names<'_>,
 ) -> Vec<ChatRow> {
     let closed = Opened::default();
     let opened = opened.unwrap_or(&closed);
     let rows = exchange.timeline.rows();
     let rows = rows.iter();
-    rows.map(|item| row(item, folder, opened, agent)).collect()
+    rows.map(|item| row(item, folder, opened, agent, names))
+        .collect()
 }
 
 /// Whether it can be stopped, and what it is done with, is not known here.
-pub(crate) fn errand(errand: &Errand) -> ErrandItem {
+pub(crate) fn errand(errand: &Errand, names: &Names<'_>) -> ErrandItem {
     ErrandItem {
         id: errand.id.clone(),
-        name: errand_name(errand),
+        name: names.of_errand(errand),
         bot: errand.helper.as_ref().map(helper),
         is_worker: errand.worker.is_some(),
         state: match errand.state {
@@ -1065,12 +1115,6 @@ pub(crate) fn errand(errand: &Errand) -> ErrandItem {
         can_stop: false,
         with: None,
     }
-}
-
-/// A worker goes by what it is there for, also when it is a bot.
-fn errand_name(errand: &Errand) -> String {
-    let title = errand.worker.as_ref().map(|worker| &*worker.title);
-    shown(title.unwrap_or_else(|| errand.name()))
 }
 
 pub(crate) fn helper(helper: &Helper) -> BotItem {
@@ -1127,7 +1171,13 @@ pub(crate) fn shown(text: &str) -> String {
     visible(text).into_owned()
 }
 
-fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&AgentId>) -> ChatRow {
+fn row(
+    row: &Row<'_>,
+    folder: Option<&Path>,
+    opened: &Opened,
+    agent: Option<&AgentId>,
+    names: &Names<'_>,
+) -> ChatRow {
     match row {
         Row::User {
             id,
@@ -1156,7 +1206,7 @@ fn row(row: &Row<'_>, folder: Option<&Path>, opened: &Opened, agent: Option<&Age
         },
         Row::Errand { id, errand: of } => ChatRow::Errand {
             id: count(*id),
-            errand: errand(of),
+            errand: errand(of, names),
         },
         Row::Unreadable { id } => ChatRow::Unreadable { id: count(*id) },
         Row::Assistant {
@@ -1453,17 +1503,17 @@ fn hunk_item(hunk: &PatchHunk, taken: usize) -> HunkItem {
     }
 }
 
-fn asker(errand: &Errand) -> Asker {
+fn asker(errand: &Errand, names: &Names<'_>) -> Asker {
     Asker {
         errand: errand.talk().to_owned(),
-        name: errand_name(errand),
+        name: names.of_errand(errand),
         is_worker: errand.worker.is_some(),
     }
 }
 
-fn approval_item(approval: &Approval, by: Option<&Errand>) -> ApprovalItem {
+fn approval_item(approval: &Approval, asker: Option<Asker>) -> ApprovalItem {
     ApprovalItem {
-        asker: by.map(asker),
+        asker,
         id: approval.id.clone(),
         tool: visible(&approval.tool).into_owned(),
         kind: work_kind(approval.kind),
@@ -1513,6 +1563,7 @@ pub(crate) fn completion(
     files: &[String],
     commands: &[Command],
     bots: &[(PointedBot, String)],
+    project: &str,
 ) -> Option<CompletionList> {
     let items: Vec<CompletionItem> = match &of {
         Completing::File { text } => bots
@@ -1522,9 +1573,16 @@ pub(crate) fn completion(
                 insert: format!("@{}", bot.bot.name),
                 title: shown(&bot.bot.name),
                 detail: {
-                    let project = bot.of_project.then(|| tr!("errand-from-project"));
+                    let origin = if bot.of_project {
+                        tr!(
+                            "errand-origin-project",
+                            project = visible(project).into_owned()
+                        )
+                    } else {
+                        tr!("errand-origin-own")
+                    };
                     let role = Some(shown(first_line(role))).filter(|role| !role.is_empty());
-                    let parts: Vec<String> = project.into_iter().chain(role).collect();
+                    let parts: Vec<String> = std::iter::once(origin).chain(role).collect();
                     parts.join(" · ")
                 },
                 kind: CompletionKind::Bot { bot: bot.clone() },
@@ -1581,9 +1639,9 @@ fn ranked_files(
     })
 }
 
-fn inquiry_item(inquiry: &Inquiry, by: Option<&Errand>) -> InquiryItem {
+fn inquiry_item(inquiry: &Inquiry, asker: Option<Asker>) -> InquiryItem {
     InquiryItem {
-        asker: by.map(asker),
+        asker,
         id: inquiry.id.clone(),
         questions: inquiry
             .questions
@@ -1990,6 +2048,7 @@ mod tests {
                 &files,
                 &[command("a")],
                 &bots,
+                "shop",
             )
             .unwrap();
             list.items.into_iter().map(|item| item.kind).collect()
@@ -2027,7 +2086,13 @@ mod tests {
                     timeline.finish_tool(&id, *failed);
                 }
             }
-            match row(&timeline.rows()[0], None, &Opened::default(), None) {
+            match row(
+                &timeline.rows()[0],
+                None,
+                &Opened::default(),
+                None,
+                &Names::default(),
+            ) {
                 ChatRow::Work { has_failed, .. } => has_failed,
                 other => panic!("{other:?}"),
             }
@@ -2136,7 +2201,7 @@ mod tests {
         let agent = redshift_agent::agent(&AgentId::ClaudeCode).unwrap();
         let files = ["a\u{202E}/b\n\u{202E}.rs".to_owned()];
         let of = Completing::File { text: "b".into() };
-        let item = completion(agent, ComposePlace::Message, of, &files, &[], &[])
+        let item = completion(agent, ComposePlace::Message, of, &files, &[], &[], "")
             .unwrap()
             .items
             .remove(0);

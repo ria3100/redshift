@@ -1988,8 +1988,8 @@ mod tests {
     #[test]
     fn a_mode_in_which_a_bot_could_change_its_files_is_refused_where_they_are() {
         let app = App::new();
-        let bots = profile::bots();
-        on(|state| state.workspace.projects[0].path = bots.parent().unwrap().to_owned());
+        let beside = super::super::bots::testing::beside_own();
+        on(|state| state.workspace.projects[0].path = beside);
         let of_folder = on(|state| state.schedule_projects().remove(0).refused_modes_in_folder);
         let mut draft = draft(&app);
         draft.place = SchedulePlace::Folder;
@@ -3001,7 +3001,7 @@ mod tests {
         assert!(workspace.session("a").is_none(), "its run did not begin");
         assert!(workspace.session("b").unwrap().cut_off);
         let said = Timeline::restore(store.load_items("b").unwrap().unwrap());
-        assert_eq!(said.unheard()[0], Item::user("Fix it"));
+        assert_eq!(said.items()[said.unheard()][0], Item::user("Fix it"));
         assert!(!mark.exists());
     }
 

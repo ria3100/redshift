@@ -14,18 +14,18 @@ use super::looking::Group;
 use super::screen::Screen;
 use super::{Live, State, now};
 use crate::snapshot::{
-    self, activity_of, can_resume_watch, merged_pull, offered_watch, setup, with_tilde,
+    self, Names, activity_of, can_resume_watch, merged_pull, offered_watch, setup, with_tilde,
 };
 use redshift_protocol::contract::{ErrandItem, SidebarPlace};
 use redshift_protocol::message::{ErrandToStop, Menus, Named, ProjectOption, Selected};
 
 /// The last one of each bot and worker.
-fn errands(live: &Live) -> Vec<Named> {
+fn errands(live: &Live, names: &Names<'_>) -> Vec<Named> {
     let errands = live.exchange.timeline.errands();
     let last = errands.filter(|errand| live.last_of(errand).id == errand.id);
     let mut last: Vec<Named> = last
         .map(|errand| {
-            let ErrandItem { id, name, .. } = snapshot::errand(errand);
+            let ErrandItem { id, name, .. } = snapshot::errand(errand, names);
             Named { id, name }
         })
         .collect();
@@ -115,7 +115,9 @@ impl State {
             runs: self.runs_to_stop(id),
             runs_again: self.runs_again(id),
             runs_to_quote: self.runs_to_quote(id),
-            errands: live.map_or_else(Vec::new, errands),
+            errands: live.map_or_else(Vec::new, |live| {
+                errands(live, &Names::new(live, &self.workspace, id))
+            }),
             can_delete: self.can_delete(id),
             can_mark_unread: session.can_be_marked_unread(activity),
             is_archived: session.archived,

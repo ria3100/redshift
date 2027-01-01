@@ -304,7 +304,7 @@ fn for_workers(tool: &str) -> (String, Value, Value) {
                 "bot": {
                     "type": "string",
                     "description": "Only when the user wants it from a bot that they pointed at \
-                        with @ in this conversation: the bot's name, as their message has it.",
+                        with @ in this conversation: the bot's name, as the note with their message has it.",
                 },
             }),
             json!(["title", "work"]),
@@ -375,7 +375,7 @@ fn described(tool: &str) -> Value {
             json!({
                 "bot": {
                     "type": "string",
-                    "description": "The bot's name, as the user's message has it.",
+                    "description": "The bot's name, as the note with the user's message has it.",
                 },
                 "request": {
                     "type": "string",

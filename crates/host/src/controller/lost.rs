@@ -4,6 +4,8 @@
 
 //! When the agent has no record of a conversation any more, and going on in a new one.
 
+use std::ops::Range;
+
 use redshift_core::lost::past;
 use redshift_core::timeline::{Item, Notice, Reason};
 use redshift_core::workspace::{Activity, Session};
@@ -59,9 +61,8 @@ impl State {
             return;
         };
         live.exchange.timeline.forget_points();
-        let items = self.lives.get(session);
-        let items = items.map_or(&[][..], |live| live.exchange.timeline.items());
-        let messages = self.messages_in(session, items.get(from..).unwrap_or_default());
+        let end = live.exchange.timeline.items().len();
+        let messages = self.messages_in(session, from..end);
         if messages.is_empty() {
             self.go_on(session);
         } else {
@@ -81,21 +82,15 @@ impl State {
         self.save_workspace();
     }
 
-    /// What was said to the agent in `items`, to be said again as it did not hear it.
-    pub(super) fn messages_in(&self, session: &str, items: &[Item]) -> Vec<Message> {
-        let Some(agent) = self.agent_of(session) else {
+    /// What was said to the agent in `range` of the conversation, to be said again as it did not hear it.
+    pub(super) fn messages_in(&self, session: &str, range: Range<usize>) -> Vec<Message> {
+        let (Some(agent), Some(live)) = (self.agent_of(session), self.lives.get(session)) else {
             return Vec::new();
         };
-        let messages = items.iter().filter_map(|item| match item {
-            Item::User {
-                text,
-                mentions,
-                attachments,
-                ..
-            } => Some(Message {
-                material: self.introduce(session, mentions),
-                ..Message::new(From::User, agent, text, attachments)
-            }),
+        let items = live.exchange.timeline.items().iter().enumerate();
+        let items = items.skip(range.start).take(range.len());
+        let messages = items.filter_map(|(index, item)| match item {
+            Item::User { .. } => self.message_at(session, index),
             // Reports go with the user's next message.
             Item::App {
                 reason: Reason::Workers,
