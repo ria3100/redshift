@@ -269,8 +269,9 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var projects: [ProjectItem]
     public var attention: [String]
     public var selected: String?
+    public var putAway: PutAwayNotice?
 
-    public init(bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], attention: [String], selected: String?) {
+    public init(bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], attention: [String], selected: String?, putAway: PutAwayNotice?) {
         self.bots = bots
         self.botsFolder = botsFolder
         self.project = project
@@ -285,6 +286,23 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
         self.projects = projects
         self.attention = attention
         self.selected = selected
+        self.putAway = putAway
+    }
+}
+
+nonisolated public struct PutAwayNotice: Codable, Hashable, Sendable {
+    public var id: String
+    public var kind: PutAwayKind
+    public var count: UInt32
+    public var stopped: Bool
+    public var left: UInt32?
+
+    public init(id: String, kind: PutAwayKind, count: UInt32, stopped: Bool, left: UInt32?) {
+        self.id = id
+        self.kind = kind
+        self.count = count
+        self.stopped = stopped
+        self.left = left
     }
 }
 
@@ -3144,6 +3162,37 @@ nonisolated public enum BranchStart: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public enum PutAwayKind: Codable, Hashable, Sendable {
+    case archived
+    case snoozed
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "archived":
+            self = .archived
+        case "snoozed":
+            self = .snoozed
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .archived:
+            try container.encode("archived", forKey: .type)
+        case .snoozed:
+            try container.encode("snoozed", forKey: .type)
+        }
+    }
+}
+
 nonisolated public enum PickKind: Codable, Hashable, Sendable {
     case pulls
     case issues
@@ -5757,6 +5806,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case keepSession(session: String, pull: UInt32)
     case snooze(session: String, until: SnoozeUntil)
     case endSnooze(session: String)
+    case undoPutAway(id: String)
     case useProjectBot(project: String, bot: String)
     case showBotFile(sheet: String, file: UInt32)
     case agreeToBot(sheet: String)
@@ -5963,6 +6013,8 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .snooze(session: try container.decode(String.self, forKey: .session), until: try container.decode(SnoozeUntil.self, forKey: .until))
         case "endSnooze":
             self = .endSnooze(session: try container.decode(String.self, forKey: .session))
+        case "undoPutAway":
+            self = .undoPutAway(id: try container.decode(String.self, forKey: .id))
         case "useProjectBot":
             self = .useProjectBot(project: try container.decode(String.self, forKey: .project), bot: try container.decode(String.self, forKey: .bot))
         case "showBotFile":
@@ -6354,6 +6406,9 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
         case let .endSnooze(session):
             try container.encode("endSnooze", forKey: .type)
             try container.encode(session, forKey: .session)
+        case let .undoPutAway(id):
+            try container.encode("undoPutAway", forKey: .type)
+            try container.encode(id, forKey: .id)
         case let .useProjectBot(project, bot):
             try container.encode("useProjectBot", forKey: .type)
             try container.encode(project, forKey: .project)

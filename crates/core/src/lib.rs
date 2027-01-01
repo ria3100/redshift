@@ -30,6 +30,7 @@ pub mod memory;
 pub mod operation;
 pub mod output;
 pub mod pull;
+pub mod put_away;
 pub mod queue;
 pub mod quote;
 pub mod recall;

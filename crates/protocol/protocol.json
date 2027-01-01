@@ -636,6 +636,9 @@
         "undo": {
           "session": "text"
         },
+        "undoPutAway": {
+          "id": "text"
+        },
         "unknown": {},
         "useProjectBot": {
           "bot": "text",
@@ -2183,6 +2186,21 @@
         "unclear": {}
       }
     },
+    "PutAwayKind": {
+      "oneOf": {
+        "archived": {},
+        "snoozed": {}
+      }
+    },
+    "PutAwayNotice": {
+      "fields": {
+        "count": "u32",
+        "id": "text",
+        "kind": "PutAwayKind",
+        "left": "u32?",
+        "stopped": "bool"
+      }
+    },
     "Question": {
       "oneOf": {
         "choose": {
@@ -2859,6 +2877,7 @@
         "place": "SidebarPlace",
         "project": "text?",
         "projects": "[ProjectItem]",
+        "putAway": "PutAwayNotice?",
         "scheduleHistory": "ScheduleHistory?",
         "scheduleSheet": "ScheduleSheet?",
         "scheduleTrouble": "bool",

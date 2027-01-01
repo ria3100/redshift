@@ -980,6 +980,19 @@ mod tests {
         }
         changed(&id);
     }
+
+    #[test]
+    fn what_archiving_stopped_is_told_before_it_can_be_undone() {
+        let _app = App::new(&["sleep 60"]);
+        start("sleep 60");
+        for (session, stopped) in [("b", false), ("a", true)] {
+            let session = session.to_owned();
+            perform(AT, Action::SetArchived { session, on: true });
+            let sidebar = on(|state| state.sidebar(state.screens.get(AT).unwrap()));
+            assert_eq!(sidebar.put_away.unwrap().stopped, stopped);
+        }
+    }
+
     #[test]
     fn a_command_keeps_its_tab() {
         let _app = App::new(&["true", "echo b", "echo c"]);

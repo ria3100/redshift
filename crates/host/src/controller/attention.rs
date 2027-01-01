@@ -5,18 +5,20 @@
 //! What the user has something to do about, notifications of it, and putting sessions away.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use redshift_core::attention::{Alert, Kind, Snooze};
+use redshift_core::put_away::PutAway;
 use redshift_core::workspace::Session;
 use redshift_os::{after, time_offset};
 
 use super::notices::Notice;
+use super::put_away::One;
 use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with};
 use crate::snapshot::activity_of;
-use redshift_protocol::contract::Action;
-use redshift_protocol::contract::SnoozeUntil;
+use redshift_protocol::contract::{Action, PutAwayKind, SnoozeUntil};
 use redshift_protocol::message::{Question, Sight, ToScreen};
 
 /// Seconds between looks at the clock while a session is snoozed: it may be set, and the Mac may
@@ -48,7 +50,7 @@ impl State {
                     entry.bring_back();
                 } else if entry.can_be_archived(activity) {
                     if self.shells.programs(&session).is_empty() {
-                        self.archive(&session);
+                        self.archive(at, &session);
                     } else {
                         self.ask_user(at, About::Archive { session });
                     }
@@ -60,6 +62,11 @@ impl State {
                     && session.can_be_marked_unread(activity)
                 {
                     session.mark_unread();
+                }
+            }
+            Action::SetExpanded { project, on } => {
+                if let Some(project) = self.workspace.project_mut(&project) {
+                    project.expanded = on;
                 }
             }
             Action::SetArchiveExpanded { project, on } => {
@@ -84,33 +91,46 @@ impl State {
                     SnoozeUntil::NextWeek => Snooze::NextWeek,
                     SnoozeUntil::Choose => return self.ask_user(at, About::Snooze { session }),
                 };
-                self.snooze(&session, until.until(now(), time_offset));
+                self.snooze(at, &session, until.until(now(), time_offset));
             }
             Action::EndSnooze { session } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.snoozed_until = None;
                 }
             }
+            Action::UndoPutAway { id } => self.undo_put_away(at, &id, Instant::now()),
             _ => {}
         }
     }
 
     /// Screens that show the session go on to the next, as when it is deleted.
-    fn archive(&mut self, session: &str) {
+    fn archive(&mut self, at: ScreenId, session: &str) {
+        let Some(entry) = self.workspace.session(session) else {
+            return;
+        };
+        let now = now();
+        let put_away = PutAway::archives(entry, now);
+        let was_selected = self.screens.selected(at) == Some(session);
         let next = self.next_without(session);
-        self.workspace.archive(session, next.as_deref(), now());
+        self.workspace.archive(session, next.as_deref(), now);
         self.leave(session, next.as_deref());
         self.open_selected();
-        self.stop_operations(session);
-        self.close_shells(session);
+        let runs = self.stop_operations(session);
+        let shells = self.close_shells(session);
+        let one = One {
+            put_away,
+            was_selected,
+            stops: !runs.is_empty() || !shells.is_empty(),
+        };
+        self.offer_undo(at, PutAwayKind::Archived, one, Instant::now());
     }
 
     /// The user agreed to what that ends.
-    pub(super) fn archive_if_possible(&mut self, session: &str) {
+    pub(super) fn archive_if_possible(&mut self, at: ScreenId, session: &str) {
         let activity = activity_of(&self.lives, session);
         let entry = self.workspace.session(session);
         if entry.is_some_and(|entry| entry.can_be_archived(activity)) {
-            self.archive(session);
+            self.archive(at, session);
         }
     }
 
@@ -137,12 +157,18 @@ impl State {
         session.is_some_and(|session| session.can_be_snoozed(activity))
     }
 
-    pub(super) fn snooze(&mut self, session: &str, until: i64) {
+    pub(super) fn snooze(&mut self, at: ScreenId, session: &str, until: i64) {
         let activity = activity_of(&self.lives, session);
         if let Some(session) = self.workspace.session_mut(session)
             && session.can_be_snoozed(activity)
         {
+            let one = One {
+                put_away: PutAway::snoozes(session, until),
+                was_selected: false,
+                stops: false,
+            };
             session.snoozed_until = Some(until);
+            self.offer_undo(at, PutAwayKind::Snoozed, one, Instant::now());
         }
         self.await_snooze();
     }
@@ -157,7 +183,7 @@ impl State {
         self.await_snooze();
     }
 
-    fn await_snooze(&mut self) {
+    pub(super) fn await_snooze(&mut self) {
         if self.awaits_snooze {
             return;
         }

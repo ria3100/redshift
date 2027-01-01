@@ -36,3 +36,19 @@ attention-notify-done = 完了
 attention-notify-failed = 失敗
 attention-several-title = お知らせ { $count } 件
 attention-several = Redshift を開いていない間に届きました
+
+put-away-archived =
+    { $count ->
+        [1] 片付けました
+       *[other] { $count } 件を片付けました
+    }
+put-away-snoozed =
+    { $count ->
+        [1] スヌーズしました
+       *[other] { $count } 件をスヌーズしました
+    }
+put-away-stopped = 止めたコマンドとターミナルは戻りません
+put-away-undo = 元に戻す
+put-away-undone = { $count } 件を戻しました。{ $left } 件は変わっていたため、そのままです
+put-away-undo-archive = 片付けを元に戻す
+put-away-undo-snooze = スヌーズを元に戻す

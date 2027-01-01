@@ -33,6 +33,7 @@ mod notices;
 pub(crate) mod operation;
 mod picture;
 mod pull;
+mod put_away;
 pub mod question;
 mod quote;
 mod refusal;
@@ -1150,11 +1151,6 @@ impl State {
     fn edit(&mut self, at: ScreenId, action: Action) {
         match action {
             Action::ContinueCutOff { session } => self.continue_cut_off(&session),
-            Action::SetExpanded { project, on } => {
-                if let Some(project) = self.workspace.project_mut(&project) {
-                    project.expanded = on;
-                }
-            }
             Action::TakeStep { session, step } => self.take_step(at, &session, step),
             Action::CheckGithub => {
                 self.check_github();
@@ -1165,11 +1161,13 @@ impl State {
             }
             action @ (Action::SetArchived { .. }
             | Action::MarkUnread { .. }
+            | Action::SetExpanded { .. }
             | Action::SetArchiveExpanded { .. }
             | Action::SetInactiveExpanded { .. }
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
-            | Action::EndSnooze { .. }) => self.put_away(at, action),
+            | Action::EndSnooze { .. }
+            | Action::UndoPutAway { .. }) => self.put_away(at, action),
             Action::SetPlace { session, in_folder } => self.set_place(&session, in_folder),
             Action::ToggleCheckLog { session, page } => self.toggle_check_log(session, page),
             Action::ChoosePull {
@@ -3279,6 +3277,7 @@ impl State {
                 session.can_delete = self.can_delete(&session.id);
             }
         }
+        sidebar.put_away = self.put_away_notice(screen);
         sidebar.place = screen.place.clone();
         sidebar.schedule_trouble = self.has_schedule_trouble();
         sidebar.bot_agents = self.bot_agents();

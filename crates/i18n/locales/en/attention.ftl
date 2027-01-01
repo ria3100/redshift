@@ -36,3 +36,19 @@ attention-notify-done = Done
 attention-notify-failed = Failed
 attention-several-title = { $count } notices
 attention-several = They came while Redshift was not open
+
+put-away-archived =
+    { $count ->
+        [one] Archived
+       *[other] Archived { $count }
+    }
+put-away-snoozed =
+    { $count ->
+        [one] Snoozed
+       *[other] Snoozed { $count }
+    }
+put-away-stopped = Stopped commands and terminals stay closed
+put-away-undo = Undo
+put-away-undone = Brought back { $count }. Left { $left } that had changed.
+put-away-undo-archive = Undo Archive
+put-away-undo-snooze = Undo Snooze

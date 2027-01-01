@@ -15,6 +15,7 @@ use super::draft::Copies;
 use super::find::Finding;
 use super::mention::Asking;
 use super::operation::Sheet as CommandSheet;
+use super::put_away::Undoable;
 use super::question::Questions;
 use super::schedule::{History, OnlyBot, Sheet as ScheduleSheet};
 use super::show::Feed;
@@ -86,6 +87,8 @@ pub(crate) struct Screen {
     pub(super) begins: Option<Row>,
     pub(super) asks_earlier: Option<Earlier>,
     pub(super) finding: Option<Finding>,
+    /// The user archived or snoozed something there right before.
+    pub(super) put_away: Option<Undoable>,
 }
 
 /// A row of a conversation.
@@ -173,6 +176,7 @@ impl Screen {
             begins: None,
             asks_earlier: None,
             finding: None,
+            put_away: None,
         }
     }
 

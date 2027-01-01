@@ -199,6 +199,21 @@ redshift_shape::contract! {
         /// The sessions the user has something to do about, by ID; they are in `projects` too.
         attention: Vec<String>,
         selected: Option<String>,
+        /// For some seconds after the user archived or snoozed something on this screen.
+        put_away: Option<PutAwayNotice>,
+    }
+
+    /// What the user can undo with one click or key, or what came of that.
+    struct PutAwayNotice {
+        /// Another one for each time that something was put away.
+        id: String,
+        kind: PutAwayKind,
+        /// The sessions that come back with it, or that came back.
+        count: u32,
+        /// Commands or terminals were ended, which do not come back. It has to be read before.
+        stopped: bool,
+        /// It was undone, but this many had changed and were left alone. Nothing can be undone then.
+        left: Option<u32>,
     }
 
     /// An agent, or another program that Redshift relies on.
@@ -1685,6 +1700,9 @@ redshift_shape::contract! {
     }
 
     #[derive(Copy, Eq)]
+    enum PutAwayKind { Archived, Snoozed }
+
+    #[derive(Copy, Eq)]
     enum PickKind { Pulls, Issues }
 
     enum PickMiss {
@@ -2123,6 +2141,8 @@ redshift_shape::contract! {
         KeepSession { session: String, pull: u32 },
         Snooze { session: String, until: SnoozeUntil },
         EndSnooze { session: String },
+        /// Has the sessions of the `PutAwayNotice` as they were before.
+        UndoPutAway { id: String },
         /// Starts a session with the project's bot, or shows it first if the user has not agreed
         /// to it.
         UseProjectBot { project: String, bot: String },

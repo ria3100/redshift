@@ -499,7 +499,7 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
     }
     if let About::Archive { session } = &about {
         if answer == Answer::Confirmed {
-            with(|state| state.archive_if_possible(session));
+            with(|state| state.archive_if_possible(at, session));
         }
         return;
     }
@@ -558,7 +558,7 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
             with(|state| state.begin_with_pull(&session, pull));
         }
         (About::Snooze { session }, Answer::Time { seconds: until }) => {
-            with(|state| state.snooze(&session, until));
+            with(|state| state.snooze(at, &session, until));
         }
         (About::Rename { session }, Answer::Text { text: name }) => {
             // An automatic name that the user left as it was is not theirs.

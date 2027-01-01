@@ -168,6 +168,7 @@ pub(crate) fn sidebar(
             .map(|session| session.id.clone())
             .collect(),
         selected: screen.selected.clone(),
+        put_away: None,
     }
 }
 
