@@ -1370,6 +1370,9 @@
         "depart": {
           "wish": "Wish?"
         },
+        "front": {
+          "isFront": "bool"
+        },
         "giveBack": {
           "action": "Action",
           "number": "u32",
@@ -1808,10 +1811,20 @@
         "name": "text"
       }
     },
+    "NoticeKind": {
+      "oneOf": {
+        "answer": {},
+        "done": {},
+        "failure": {},
+        "unknown": {}
+      },
+      "else": "unknown"
+    },
     "Notification": {
       "fields": {
         "hasSound": "bool",
         "id": "text",
+        "kinds": "[NoticeKind]",
         "project": "text",
         "text": "text",
         "title": "text"
@@ -3207,6 +3220,7 @@
         "welcome": {
           "host": "text?",
           "machine": "text?",
+          "now": "i64?",
           "speaks": "Speaks",
           "version": "text",
           "working": "u64"

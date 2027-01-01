@@ -14,7 +14,7 @@ use super::screen::ScreenId;
 use super::{State, schedule};
 use crate::snapshot::activity_of;
 use redshift_protocol::contract::{Action, SidebarPlace};
-use redshift_protocol::message::{Notification, ToScreen};
+use redshift_protocol::message::{NoticeKind, Notification, ToScreen};
 
 /// More of them than this come as one, as each makes a sound.
 const MOST: usize = 3;
@@ -83,6 +83,14 @@ pub(super) struct Notices {
     several: Option<Vec<Notice>>,
 }
 
+fn told_as(kind: Kind) -> NoticeKind {
+    match kind {
+        Kind::Answer => NoticeKind::Answer,
+        Kind::Done => NoticeKind::Done,
+        Kind::Failure => NoticeKind::Failure,
+    }
+}
+
 /// Whether a notification stands for several.
 pub(super) fn is_several(id: &str) -> bool {
     id == SEVERAL
@@ -90,20 +98,19 @@ pub(super) fn is_several(id: &str) -> bool {
 
 impl State {
     pub(super) fn give_notice(&mut self, notice: Notice) {
-        if !self.wants(&notice) {
-            return;
-        }
-        let there = self.open_screens();
+        let mut there = self.open_screens();
         if there.is_empty() {
-            self.keep_untold(notice);
-        } else {
+            return self.keep_untold(notice);
+        }
+        there.retain(|at| self.wants(*at, notice.kind()));
+        if !there.is_empty() {
             self.send_notice(&there, &notice);
         }
     }
 
-    /// The user has not turned its kind off.
-    fn wants(&self, notice: &Notice) -> bool {
-        self.agents.settings.notifications.wants(notice.kind())
+    /// The user has not turned the kind off. What one on another machine wants is settled there.
+    pub(super) fn wants(&self, at: ScreenId, kind: Kind) -> bool {
+        at.is_far() || self.agents.settings.notifications.wants(kind)
     }
 
     fn open_screens(&self) -> Vec<ScreenId> {
@@ -126,7 +133,7 @@ impl State {
         }
         let mut hold: Vec<Notice> = Vec::new();
         for notice in std::mem::take(&mut self.notices.untold).into_iter().rev() {
-            if self.wants(&notice)
+            if self.wants(at, notice.kind())
                 && self.holds(&notice)
                 && hold.iter().all(|later| later.id() != notice.id())
             {
@@ -203,18 +210,26 @@ impl State {
             project: project.map_or_else(String::new, |it| visible(&it.name).into_owned()),
             text: notice.text(),
             has_sound: self.agents.settings.notifications.sound,
+            kinds: vec![told_as(notice.kind())],
         })
     }
 
     fn send_several(&mut self, at: ScreenId, notices: Vec<Notice>) {
         let count = notices.len();
         let has_sound = self.agents.settings.notifications.sound;
+        let mut kinds: Vec<NoticeKind> = Vec::new();
+        for kind in notices.iter().map(|notice| told_as(notice.kind())) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
         let made = self.made_for(at, |_| Notification {
             id: SEVERAL.to_owned(),
             title: tr!("attention-several-title", count = count),
             project: String::new(),
             text: tr!("attention-several"),
             has_sound,
+            kinds,
         });
         if let Some(notification) = made {
             self.send_to(at, ToScreen::Notify { notification });
@@ -341,7 +356,9 @@ mod tests {
 
     use super::super::attention::seen;
     use super::super::testing::{shows, take, with_sessions};
-    use super::super::{STATE, add_screen, open_notified, open_screen, part_screen, shown, with};
+    use super::super::{
+        STATE, add_screen, open_notified, open_screen, part_screen, set_front, shown, with,
+    };
     use super::*;
     use redshift_protocol::contract::NotificationSetting;
     use redshift_protocol::message::Sight;
@@ -433,6 +450,7 @@ mod tests {
 
     fn connect(at: ScreenId, in_view: bool) {
         open_screen(at, "en");
+        set_front(at, true);
         let sight = Sight {
             is_active: in_view,
             in_view,
@@ -523,6 +541,69 @@ mod tests {
                 assert_eq!(calls, asks && is_told, "{alert:?}");
             }
         }
+    }
+
+    /// Each `Notify` and `CallUser` that the screen was sent since the last time.
+    fn calls(at: ScreenId) -> (Vec<(String, Vec<NoticeKind>)>, usize) {
+        let sent = on(|state| take(state, at));
+        let calls = sent.iter().filter(|what| **what == ToScreen::CallUser);
+        let calls = calls.count();
+        let told = sent.into_iter().filter_map(|what| match what {
+            ToScreen::Notify { notification: it } => Some((it.id, it.kinds)),
+            _ => None,
+        });
+        (told.collect(), calls)
+    }
+
+    #[test]
+    fn another_machine_hears_of_a_kind_that_is_off_here() {
+        let _app = App::new();
+        let far = add_screen().unwrap();
+        connect(AT, false);
+        connect(far, false);
+        for setting in [NotificationSetting::Answers, NotificationSetting::Failures] {
+            set(setting, false);
+        }
+        for at in [AT, far] {
+            on(|state| take(state, at));
+        }
+        happens("b", Alert::Question);
+        happens("c", Alert::Failed);
+        assert_eq!(calls(AT), (Vec::new(), 0));
+        let all = vec![
+            ("b".into(), vec![NoticeKind::Answer]),
+            ("c".into(), vec![NoticeKind::Failure]),
+        ];
+        assert_eq!(calls(far), (all, 1));
+    }
+
+    #[test]
+    fn what_was_off_and_waited_is_told_to_another_machine() {
+        let _app = App::new();
+        set(NotificationSetting::Failures, false);
+        for id in ["a", "b", "c"] {
+            happens(id, Alert::Done);
+        }
+        block_schedule();
+        let far = add_screen().unwrap();
+        connect(far, false);
+        let kinds = vec![NoticeKind::Done, NoticeKind::Failure];
+        assert_eq!(calls(far), (vec![(SEVERAL.into(), kinds)], 0));
+    }
+
+    #[test]
+    fn a_session_behind_one_of_another_host_is_not_seen() {
+        let _app = App::new();
+        connect(AT, true);
+        set_front(AT, false);
+        happens("a", Alert::Done);
+        assert_eq!(told(AT), [of("a", Alert::Done)]);
+        let wants = || on(|state| state.worth_telling().contains("a"));
+        on(State::refresh);
+        assert!(wants(), "it stays new");
+        set_front(AT, true);
+        on(State::settle_selected);
+        assert!(!wants());
     }
 
     #[test]

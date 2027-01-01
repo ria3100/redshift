@@ -148,6 +148,7 @@ mod tests {
             working: 0,
             machine: None,
             host: None,
+            now: None,
         });
         let welcome = heard.recv_timeout(PATIENCE);
         assert!(matches!(

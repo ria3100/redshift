@@ -55,6 +55,8 @@ pub(crate) struct Screen {
     /// That its user reads, one of [`redshift_i18n::LANGUAGES`].
     pub(super) language: &'static str,
     pub(super) sight: Sight,
+    /// Its window shows the selected session, and not one of another host.
+    pub(super) is_front: bool,
     pub(super) questions: Questions,
     pub(crate) selected: Option<String>,
     /// Where the sidebar keeps that.
@@ -157,6 +159,7 @@ impl Screen {
             feed: Feed::default(),
             language: language(),
             sight: Sight::default(),
+            is_front: false,
             questions: Questions::default(),
             selected,
             held: None,
@@ -201,6 +204,11 @@ impl Screen {
 
     pub(super) fn shows(&self, session: &str) -> bool {
         self.selected.as_deref() == Some(session)
+    }
+
+    /// Its user has the session before their eyes.
+    pub(super) fn sees(&self, session: &str) -> bool {
+        self.is_front && self.sight.in_view && self.shows(session)
     }
 
     /// What it shows the sidebar for.

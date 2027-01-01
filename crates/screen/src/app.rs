@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
-use redshift_protocol::message::{Answer, Menus, Question, Refusal, Shown, ToScreen};
+use redshift_protocol::message::{Answer, FromScreen, Menus, Question, Refusal, Shown, ToScreen};
 
 use crate::about_host;
 use crate::connection::{self, Connection, OwnHost, Quits, State, Trouble, User, Who};
@@ -487,6 +487,9 @@ impl App {
                 connection::Effect::WatchShells => Effect::WatchShells,
                 connection::Effect::Note(note) => Order::Note(note).into(),
                 connection::Effect::Greeted => {
+                    // Before the host hears what the user sees.
+                    let is_front = self.front() == HostId::Own;
+                    does.push(Order::Send(FromScreen::Front { is_front }).into());
                     self.own.greeted(now, does);
                     leaves = Some(leaving::Event::Welcomed);
                     Effect::WatchForOlder
@@ -677,7 +680,7 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field, PutAwayKind, PutAwayNotice};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
-    use redshift_protocol::message::{Bytes, FromScreen, Showing, Speaks};
+    use redshift_protocol::message::{Bytes, Showing, Speaks};
 
     use super::*;
     use crate::put_away::KeysAt;
@@ -737,6 +740,7 @@ mod tests {
                 working: 0,
                 machine: None,
                 host: None,
+                now: None,
             };
             self.hear(number, welcome)
         }
@@ -856,6 +860,19 @@ mod tests {
     fn position(does: &[String], what: &str) -> usize {
         let found = does.iter().position(|done| done == what);
         found.unwrap_or_else(|| panic!("no {what} in {does:?}"))
+    }
+
+    /// Else it takes the session for one that the user does not see, and sends nothing of it.
+    #[test]
+    fn a_host_hears_that_it_is_in_front_whenever_it_lets_the_app_in() {
+        let mut trial = Trial::new();
+        trial.own.runs = true;
+        let first = trial.come_in();
+        trial.lose();
+        for does in [first, trial.come_in()] {
+            let front = position(&does, "Front { is_front: true }");
+            assert!(front < position(&does, "TellWindow"), "{does:?}");
+        }
     }
 
     #[test]
@@ -1388,6 +1405,7 @@ mod tests {
             working: 1,
             machine: None,
             host: None,
+            now: None,
         };
         assert_eq!(trial.hear(number, welcome), ["Close", "later trouble"]);
         let asks = trial.app.on(Event::OpensTrouble(other_host()), trial.now);

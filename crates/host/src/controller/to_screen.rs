@@ -189,12 +189,15 @@ mod tests {
         let other = state.screens.add(Some("b".into()));
         let see = |state: &mut State, at, in_view| {
             let is_active = true;
-            state.screens.get_mut(at).unwrap().sight = Sight { is_active, in_view };
+            let screen = state.screens.get_mut(at).unwrap();
+            (screen.sight, screen.is_front) = (Sight { is_active, in_view }, true);
         };
         assert!(!state.sees("a") && !state.screens.is_any_active());
         see(&mut state, other, true);
         see(&mut state, ScreenId::WINDOW, false);
         assert!(state.sees("b") && !state.sees("a"));
+        state.screens.get_mut(other).unwrap().is_front = false;
+        assert!(!state.sees("b"), "the window shows another host");
         assert!(state.screens.is_any_active());
         let _ = std::fs::remove_dir_all(data);
     }

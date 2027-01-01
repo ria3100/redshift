@@ -157,6 +157,7 @@ mod tests {
             working: 0,
             machine: None,
             host: None,
+            now: None,
         });
         let folder = std::env::temp_dir().join(redshift_core::id::new_id());
         std::fs::create_dir(&folder).unwrap();

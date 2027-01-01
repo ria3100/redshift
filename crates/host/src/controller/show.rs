@@ -39,14 +39,20 @@ struct Sent {
     /// The number of the icons.
     icons: u64,
     sidebar: SidebarSnapshot,
+    menus: Menus,
+    settings: Option<SettingsSnapshot>,
+    /// `None` if the screen was not in front yet.
+    of_session: Option<OfSession>,
+}
+
+/// What the parts about the selected session show.
+struct OfSession {
     /// With all rows, as the next one.
     chat: ChatSnapshot,
     errands: ErrandsSnapshot,
     pull: PullShown,
     /// `None` if the screen is to get all of it.
     output: Option<SentOutput>,
-    menus: Menus,
-    settings: Option<SettingsSnapshot>,
 }
 
 /// How far a screen is with what it is sent.
@@ -134,6 +140,16 @@ pub fn close_screen(at: ScreenId) {
     refresh_soon();
 }
 
+/// The window shows a session of this host from now on, or one of another.
+pub fn set_front(at: ScreenId, is_front: bool) {
+    with(|state| {
+        if let Some(screen) = state.screens.get_mut(at) {
+            screen.is_front = is_front;
+        }
+    });
+    refresh_soon();
+}
+
 /// The screen shows the update `number`, and all before it.
 pub fn shown(at: ScreenId, number: u64) {
     with(|state| {
@@ -187,7 +203,7 @@ impl Feed {
     /// The screen shows the last update.
     fn showed_all(&mut self) {
         self.is_unsure = false;
-        if let Some(sent) = &self.sent {
+        if let Some(sent) = self.of_session() {
             self.seen = Seen::of(&sent.chat);
         }
     }
@@ -206,12 +222,20 @@ impl Feed {
         self.shown < self.last
     }
 
+    fn of_session(&self) -> Option<&OfSession> {
+        self.sent.as_ref()?.of_session.as_ref()
+    }
+
+    fn of_session_mut(&mut self) -> Option<&mut OfSession> {
+        self.sent.as_mut()?.of_session.as_mut()
+    }
+
     pub(super) fn sent_output(&self) -> Option<&SentOutput> {
-        self.sent.as_ref()?.output.as_ref()
+        self.of_session()?.output.as_ref()
     }
 
     pub(super) fn set_sent_output(&mut self, output: SentOutput) {
-        if let Some(sent) = &mut self.sent {
+        if let Some(sent) = self.of_session_mut() {
             sent.output = Some(output);
         }
     }
@@ -243,7 +267,7 @@ impl State {
 
 impl Screen {
     pub(super) fn send_whole_output(&mut self) {
-        if let Some(sent) = &mut self.feed.sent {
+        if let Some(sent) = self.feed.of_session_mut() {
             sent.output = None;
         }
     }
@@ -281,7 +305,7 @@ impl Screen {
             && let Some(found) = found_row(chat)
         {
             // The user hears of it first.
-            let sent = self.feed.sent.as_ref();
+            let sent = self.feed.of_session();
             let is_told = sent.is_some_and(|sent| found_row(&sent.chat) == Some(found));
             if is_told && found < chat.rows[from].id() {
                 let amount = Amount {
@@ -324,6 +348,7 @@ impl State {
     fn part_screen(&mut self, at: ScreenId) {
         if let Some(screen) = self.screens.get_mut(at) {
             screen.sight = Sight::default();
+            screen.is_front = false;
             let feed = Feed {
                 last: screen.feed.last,
                 ..Feed::default()
@@ -448,6 +473,19 @@ impl State {
         self.refresh_sidebar(at);
         self.refresh_menus(at);
         self.refresh_settings(at);
+        self.refresh_session(at);
+        self.send_added(at);
+        self.go_on_with_earlier(at);
+    }
+
+    /// Adds what is about the selected session, if the user can see that.
+    fn refresh_session(&mut self, at: ScreenId) {
+        let Some(screen) = self.screens.get(at).filter(|screen| screen.is_front) else {
+            return;
+        };
+        if screen.feed.of_session().is_none() {
+            return self.add_whole_session(at);
+        }
         if let Some(output) = self.new_output(at) {
             self.add(at, Snapshot::Terminal { body: output });
         }
@@ -455,13 +493,51 @@ impl State {
         self.refresh_pull(at);
         self.refresh_chat(at);
         self.refresh_changes(at);
-        self.send_added(at);
-        self.go_on_with_earlier(at);
+    }
+
+    fn add_whole_session(&mut self, at: ScreenId) {
+        let made = self.made_for(at, |screen| {
+            let sent = OfSession {
+                chat: self.chat(screen),
+                errands: self.errands_shown(screen),
+                pull: self.pull_shown(screen),
+                output: None,
+            };
+            (sent, self.changes(screen), self.first_output(screen))
+        });
+        let Some((mut of_session, changes, output)) = made else {
+            return;
+        };
+        if let Some(screen) = self.screens.get_mut(at) {
+            screen.find_in(&mut of_session.chat);
+            screen.leave_out_earlier(&mut of_session.chat);
+            screen.changes_differ = false;
+        }
+        let parts = [
+            Snapshot::Chat {
+                body: Box::new(of_session.chat.clone()),
+            },
+            Snapshot::Changes { body: changes },
+            Snapshot::Terminal { body: output },
+            Snapshot::Errands {
+                body: of_session.errands.clone(),
+            },
+            Snapshot::Pull {
+                body: Box::new(of_session.pull.snapshot()),
+            },
+        ];
+        if let Some(sent) = self.sent(at) {
+            sent.of_session = Some(of_session);
+        }
+        for part in parts {
+            self.add(at, part);
+        }
     }
 
     /// Has the screen sent more as soon as it shows this, if it is to have more rows.
     fn go_on_with_earlier(&mut self, at: ScreenId) {
         if let Some(screen) = self.screens.get_mut(at)
+            && screen.is_front
             && (screen.asks_earlier.is_some() || screen.lacks_found_row())
         {
             screen.feed.is_behind = screen.feed.is_waiting();
@@ -469,26 +545,16 @@ impl State {
     }
 
     fn send_whole(&mut self, at: ScreenId) {
-        let made = self.made_for(at, |screen| {
-            let sent = Sent {
-                icons: self.icons.number(),
-                sidebar: self.sidebar(screen),
-                chat: self.chat(screen),
-                errands: self.errands_shown(screen),
-                pull: self.pull_shown(screen),
-                output: None,
-                menus: self.menus(screen),
-                settings: screen.shows_settings.then(|| self.settings(screen)),
-            };
-            (sent, self.changes(screen), self.first_output(screen))
+        let made = self.made_for(at, |screen| Sent {
+            icons: self.icons.number(),
+            sidebar: self.sidebar(screen),
+            menus: self.menus(screen),
+            settings: screen.shows_settings.then(|| self.settings(screen)),
+            of_session: None,
         });
-        let Some((mut sent, changes, output)) = made else {
+        let Some(sent) = made else {
             return;
         };
-        if let Some(screen) = self.screens.get_mut(at) {
-            screen.find_in(&mut sent.chat);
-            screen.leave_out_earlier(&mut sent.chat);
-        }
         let settings = sent
             .settings
             .clone()
@@ -500,17 +566,6 @@ impl State {
             Snapshot::Sidebar {
                 body: Box::new(sent.sidebar.clone()),
             },
-            Snapshot::Chat {
-                body: Box::new(sent.chat.clone()),
-            },
-            Snapshot::Changes { body: changes },
-            Snapshot::Terminal { body: output },
-            Snapshot::Errands {
-                body: sent.errands.clone(),
-            },
-            Snapshot::Pull {
-                body: Box::new(sent.pull.snapshot()),
-            },
         ];
         self.refresh_drafts(at);
         self.send_to(
@@ -520,12 +575,12 @@ impl State {
             },
         );
         if let Some(screen) = self.screens.get_mut(at) {
-            screen.changes_differ = false;
             screen.feed.sent = Some(Box::new(sent));
         }
         for part in parts.into_iter().chain(settings) {
             self.add(at, part);
         }
+        self.refresh_session(at);
         self.send_added(at);
         // It may have missed that too.
         if let Some(screen) = self.screens.get_mut(at) {
@@ -534,6 +589,10 @@ impl State {
         }
         self.ask_again(at);
         self.go_on_with_earlier(at);
+    }
+
+    fn sent_of_session(&mut self, at: ScreenId) -> Option<&mut OfSession> {
+        self.screens.get_mut(at)?.feed.of_session_mut()
     }
 
     /// To put something new in the place of what the screen was sent.
@@ -612,7 +671,7 @@ impl State {
                 },
             );
         }
-        if let Some(sent) = self.sent(at)
+        if let Some(sent) = self.sent_of_session(at)
             && errands != sent.errands
         {
             let old = std::mem::replace(&mut sent.errands, errands.clone());
@@ -638,7 +697,7 @@ impl State {
         let pull = self.made_for(at, |screen| (shows_pull(screen), self.pull_shown(screen)));
         // While the panel is closed, it only is not to keep that of another session.
         if let Some((is_open, pull)) = pull
-            && let Some(sent) = self.sent(at)
+            && let Some(sent) = self.sent_of_session(at)
             && pull != sent.pull
             && (is_open || (&pull.session, &pull.pull) != (&sent.pull.session, &sent.pull.pull))
         {
@@ -662,7 +721,7 @@ impl State {
             screen.leave_out_earlier(chat);
         }
         if let Some(chat) = chat
-            && let Some(sent) = self.sent(at)
+            && let Some(sent) = self.sent_of_session(at)
             && chat != sent.chat
         {
             let old = std::mem::replace(&mut sent.chat, chat.clone());
@@ -771,6 +830,8 @@ mod tests {
     const AT: ScreenId = ScreenId::WINDOW;
     /// How many parts a screen has without the settings.
     const PARTS: usize = 7;
+    /// Those that are about the selected session.
+    const OF_SESSION: usize = 5;
 
     fn said(id: u32, text: &str) -> ChatRow {
         ChatRow::Assistant {
@@ -1396,10 +1457,54 @@ mod tests {
         let all = on(|state| take(state, AT));
         assert_eq!(
             (titles(&all), snapshots(&all).count()),
-            (vec!["one"], PARTS)
+            (vec!["one"], PARTS - OF_SESSION)
         );
         assert!(matches!(all.last(), Some(ToScreen::Ask { .. })), "{all:?}");
         assert_eq!(on(|state| state.screens.get(AT).unwrap().language), "ja");
+    }
+
+    #[test]
+    fn what_is_about_the_session_goes_only_to_a_screen_in_front() {
+        let _app = App::new();
+        let next = || {
+            on(State::refresh);
+            let sent = on(|state| take(state, AT));
+            if let Some(last) = numbers(&sent).last() {
+                shown(AT, *last);
+            }
+            sent
+        };
+        let chats = |sent: &[ToScreen]| {
+            let chat = |part: &Snapshot| match part {
+                Snapshot::Chat { body } => Some((body.keep, body.rows.len())),
+                _ => None,
+            };
+            snapshots(sent).filter_map(chat).collect::<Vec<_>>()
+        };
+        let say = |text: &str| {
+            let item = Item::Assistant { text: text.into() };
+            on(|state| {
+                let live = state.lives.get_mut("a").unwrap();
+                live.exchange.timeline.push(item);
+            });
+        };
+        say("one");
+        part_screen(AT);
+        open_screen(AT, "en");
+        let first = next();
+        assert_eq!((chats(&first), snapshots(&first).count()), (vec![], 2));
+        on(|state| state.screens.get_mut(AT).unwrap().is_front = true);
+        let whole = next();
+        assert_eq!(snapshots(&whole).count(), OF_SESSION);
+        assert_eq!(chats(&whole), [(0, 1)]);
+        on(|state| state.screens.get_mut(AT).unwrap().is_front = false);
+        say("two");
+        on(|state| rename(state, "new"));
+        let behind = next();
+        assert_eq!((titles(&behind), chats(&behind)), (vec!["new"], vec![]));
+        on(|state| state.screens.get_mut(AT).unwrap().is_front = true);
+        assert_eq!(chats(&next()), [(1, 1)], "only what is new");
+        assert_eq!(next(), []);
     }
 
     /// What the screen passes on is just as the host made it.
@@ -1430,12 +1535,12 @@ mod tests {
         let expected = [
             Part::Icons,
             Part::Sidebar,
+            Part::Settings,
             Part::Chat,
             Part::Changes,
             Part::Terminal,
             Part::Errands,
             Part::Pull,
-            Part::Settings,
         ];
         assert_eq!(parts, expected);
     }

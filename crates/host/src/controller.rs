@@ -114,7 +114,7 @@ use self::rewind::{Redo, sent_files};
 use self::saving::Saving;
 use self::schedule::Scheduling;
 use self::screen::{Earlier, Row, Screen, ScreenId, Screens};
-pub use self::show::{add_screen, close_screen, lost, open_screen, part_screen, shown};
+pub use self::show::{add_screen, close_screen, lost, open_screen, part_screen, set_front, shown};
 use self::terminal::Shells;
 use self::to_screen::CarryOut;
 use self::usage::Allowances;
@@ -406,7 +406,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     result
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

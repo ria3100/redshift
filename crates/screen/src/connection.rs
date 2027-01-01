@@ -1025,6 +1025,7 @@ mod tests {
             working: 2,
             machine: None,
             host: None,
+            now: None,
         }
     }
 

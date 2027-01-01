@@ -129,6 +129,7 @@ impl Trial {
             working: 0,
             machine: machine.map(Into::into),
             host: host.map(Into::into),
+            now: None,
         })
     }
 

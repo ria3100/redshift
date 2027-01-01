@@ -163,6 +163,9 @@ redshift_shape::contract! {
             project: String,
             text: String,
             has_sound: bool,
+            /// What it tells of: more than one kind if it stands for several. A screen on another machine
+            /// gets those too that the user of this one turned off.
+            kinds: Vec<NoticeKind>,
         }
 
         #[derive(Default)]
@@ -470,6 +473,18 @@ redshift_shape::contract! {
             Busy,
         }
 
+        /// What the user can turn the notifications of on and off.
+        #[derive(Copy, Eq)]
+        enum NoticeKind else Unknown {
+            /// Something waits for the user.
+            Answer,
+            Done,
+            Failure,
+            /// Never sent.
+            #[serde(other)]
+            Unknown,
+        }
+
         /// How the user gets to see what is in a file.
         #[derive(Eq)]
         enum Showing {
@@ -615,6 +630,12 @@ redshift_shape::contract! {
             Seen {
                 sight: Sight,
             },
+            /// Whether the window shows a session of this host, and not one of another. Until this comes on
+            /// a connection it does not. Then the user sees nothing of the selected session, and only the
+            /// icons, the sidebar, the menus and the settings are sent.
+            Front {
+                is_front: bool,
+            },
             /// The user came back to the app.
             Activated,
             /// The window can be seen again, or an alert over it closed.
@@ -699,6 +720,8 @@ redshift_shape::contract! {
                 /// Random, and other on each machine: an app finds out with it that two addresses are of one
                 /// host. Nobody is shown it.
                 host: Option<String>,
+                /// What its clock shows, in seconds since 1970.
+                now: Option<i64>,
             },
             /// With this the app gets its screen back if the connection breaks off, once and for a while. It
             /// is a secret of the two.
@@ -1231,13 +1254,14 @@ mod tests {
             working: 2,
             machine: None,
             host: None,
+            now: None,
         };
         let greet = ToScreen::Greet { key: "k".into() };
         let to_screen = [
             (greet, r#"{"type":"greet","key":"k"}"#),
             (
                 welcome,
-                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2,"machine":null,"host":null}"#,
+                r#"{"type":"welcome","speaks":{"protocol":7,"accepts":6,"shape":"s","abilities":["a"]},"version":"1.2.3","working":2,"machine":null,"host":null,"now":null}"#,
             ),
             (ToScreen::Ended, r#"{"type":"ended"}"#),
         ];

@@ -56,6 +56,7 @@ pub(super) fn open(state: &mut State, at: ScreenId) {
     let screen = state.screens.get_mut(at).unwrap();
     screen.language = "en";
     screen.feed.open();
+    screen.is_front = true;
     state.refresh();
     state.for_screens.retain(|(to, _)| *to != at);
     shows(state, at);

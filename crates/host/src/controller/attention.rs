@@ -230,9 +230,7 @@ impl State {
 
     /// The user has the session before their eyes, on whichever screen.
     pub(super) fn sees(&self, session: &str) -> bool {
-        self.screens
-            .iter()
-            .any(|screen| screen.sight.in_view && screen.shows(session))
+        self.screens.iter().any(|screen| screen.sees(session))
     }
 
     /// Nothing in a selected session is new once the user sees it, but for what they marked as unread.
@@ -359,8 +357,10 @@ impl State {
         if self.sees(session) {
             return;
         }
-        if self.agents.settings.notifications.wants(Kind::Answer) {
-            self.send_to_all(|| ToScreen::CallUser);
+        for at in self.screens.ids() {
+            if self.wants(at, Kind::Answer) {
+                self.send_to(at, ToScreen::CallUser);
+            }
         }
         if let Some(alert) = alert {
             self.notify(session, alert);

@@ -487,6 +487,7 @@
     {"type":"share"},
     {"now":true,"type":"stop"},
     {"sight":{"isActive":true,"inView":true},"type":"seen"},
+    {"isFront":true,"type":"front"},
     {"type":"activated"},
     {"type":"cameForward"},
     {"isShown":true,"type":"sidebarShown"},
@@ -814,8 +815,14 @@
   "Named": [
     {"id":"a","name":"a"}
   ],
+  "NoticeKind": [
+    {"type":"answer"},
+    {"type":"done"},
+    {"type":"failure"},
+    {"type":"unknown"}
+  ],
   "Notification": [
-    {"id":"a","title":"a","project":"a","text":"a","hasSound":true}
+    {"id":"a","title":"a","project":"a","text":"a","hasSound":true,"kinds":[{"type":"answer"}]}
   ],
   "NotificationSetting": [
     {"type":"answers"},
@@ -1343,7 +1350,7 @@
   ],
   "ToScreen": [
     {"key":"a","type":"greet"},
-    {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","working":7,"machine":"a","host":"a","type":"welcome"},
+    {"speaks":{"protocol":7,"accepts":7,"shape":"a","abilities":[]},"version":"a","working":7,"machine":"a","host":"a","now":7,"type":"welcome"},
     {"ticket":"a","type":"ticket"},
     {"app":7,"type":"taken"},
     {"type":"comeForward"},
@@ -1367,7 +1374,7 @@
     {"type":"toggleTerminal"},
     {"shell":"a","type":"showTerminal"},
     {"type":"showSettings"},
-    {"notification":{"id":"a","title":"a","project":"a","text":"a","hasSound":true},"type":"notify"},
+    {"notification":{"id":"a","title":"a","project":"a","text":"a","hasSound":true,"kinds":[]},"type":"notify"},
     {"ids":["a"],"type":"withdraw"},
     {"ids":["a"],"type":"standing"},
     {"type":"callUser"},

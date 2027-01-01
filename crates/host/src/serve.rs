@@ -547,6 +547,7 @@ fn welcome(guest: u64, theirs: &Speaks, language: &str) {
             working: controller::work().agents,
             machine: (is_understood && is_far).then(computer::name).flatten(),
             host: is_understood.then(identity::own).flatten(),
+            now: is_understood.then(controller::now),
         },
     );
     let at = match role_of(guest) {
@@ -645,6 +646,7 @@ fn take(at: ScreenId, message: FromScreen) {
             sent,
         } => controller::take_back(at, number, *action, &sent),
         FromScreen::Seen { sight } => attention::seen(at, sight),
+        FromScreen::Front { is_front } => controller::set_front(at, is_front),
         FromScreen::Activated => controller::activated(),
         FromScreen::CameForward => controller::window_came_forward(),
         FromScreen::SidebarShown { is_shown: shown } => controller::set_sidebar_shown(at, shown),
