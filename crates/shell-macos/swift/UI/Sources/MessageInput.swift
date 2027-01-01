@@ -245,15 +245,15 @@ final class MessageEditor {
     }
 
     /// Puts what differs in `draft` in the place of what is there, if the view shows `focus`. What
-    /// the user selected and can undo stays. If they go on there, the insertion point goes after what
-    /// is new.
+    /// the user selected and can undo stays. If they go on there, or the field was empty, the insertion
+    /// point goes after what is new.
     func show(_ draft: Draft, of focus: String, goesOn: Bool = false) {
         guard let view, shown == focus, let storage = view.textStorage else { return }
         isShowing = true
         defer { isShowing = false }
         let change = view.string.change(to: draft.text)
         if change.range.length > 0 || !change.text.isEmpty {
-            let selected = view.selectedRange()
+            let selected = view.selectedRange(), wasEmpty = storage.length == 0
             view.breakUndoCoalescing()
             guard view.shouldChangeText(in: change.range, replacementString: change.text) else { return }
             storage.replaceCharacters(in: change.range, with: NSAttributedString(string: change.text, attributes: view.typingAttributes))
@@ -263,7 +263,7 @@ final class MessageEditor {
                 recall = .shown
                 view.setSelectedRange(NSRange(location: storage.length, length: 0))
                 view.scrollRangeToVisible(view.selectedRange())
-            } else if goesOn || self.goesOn {
+            } else if goesOn || self.goesOn || wasEmpty {
                 self.goesOn = false
                 view.setSelectedRange(NSRange(location: change.end, length: 0))
                 view.scrollRangeToVisible(view.selectedRange())
