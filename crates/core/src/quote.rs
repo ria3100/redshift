@@ -185,6 +185,9 @@ struct Placed {
     at: Range<usize>,
 }
 
+/// A quote of a message, and its part of the text, as the agent got it.
+pub type QuotePart<'a> = (&'a Quote, &'a str);
+
 impl Sent {
     /// Puts `quotes` after `text`. `None` without any.
     pub(crate) fn add_to(text: &mut String, quotes: &[Quote]) -> Option<Box<Self>> {
@@ -211,7 +214,7 @@ impl Sent {
 
     /// The part of `text` before the quotes, and the quotes. `None` if they are not where this says,
     /// as in a file that was changed: then nothing tells them from the user's words.
-    pub fn split<'a>(&'a self, text: &'a str) -> Option<(&'a str, Vec<&'a Quote>)> {
+    pub fn split<'a>(&'a self, text: &'a str) -> Option<(&'a str, Vec<QuotePart<'a>>)> {
         let own = match text.get(..self.from)? {
             "" => "",
             before => before.strip_suffix(GAP)?,
@@ -231,18 +234,17 @@ impl Sent {
             }
             end = at.end;
         }
-        let is_whole = !self.quotes.is_empty() && end == text.len();
-        is_whole.then(|| {
-            (
-                own,
-                self.quotes.iter().map(|placed| &placed.quote).collect(),
-            )
-        })
+        if self.quotes.is_empty() || end != text.len() {
+            return None;
+        }
+        let parts = self.quotes.iter();
+        let parts = parts.map(|Placed { quote, at }| Some((quote, text.get(at.clone())?)));
+        Some((own, parts.collect::<Option<_>>()?))
     }
 }
 
 /// What the user wrote of a message and its quotes, if that is on record.
-pub fn split_message<'a>(text: &'a str, sent: Option<&'a Sent>) -> (&'a str, Vec<&'a Quote>) {
+pub fn split_message<'a>(text: &'a str, sent: Option<&'a Sent>) -> (&'a str, Vec<QuotePart<'a>>) {
     let parts = sent.and_then(|sent| sent.split(text));
     parts.unwrap_or((text, Vec::new()))
 }
@@ -398,10 +400,9 @@ pub(crate) mod tests {
         for own in ["", "Fix", "直して😀\n", "\n\n", &forged] {
             let (text, sent) = sent(own, &quotes);
             let (before, found) = sent.split(&text).unwrap();
-            assert_eq!((before, found), (own, quotes.iter().collect()));
-            for (placed, quote) in sent.quotes.iter().zip(&quotes) {
-                assert_eq!(text[placed.at.clone()], quote.text(), "as the agent got it");
-            }
+            let texts = quotes.each_ref().map(Quote::text);
+            let expected: Vec<_> = quotes.iter().zip(texts.iter().map(|it| &**it)).collect();
+            assert_eq!((before, found), (own, expected), "as the agent got it");
             let saved = serde_json::to_string(&sent).unwrap();
             assert_eq!(serde_json::from_str::<Sent>(&saved).unwrap(), *sent);
         }

@@ -159,6 +159,9 @@ From the top: two tabs, the list of the chosen one, and a bar at the bottom. The
   call is what came of it: 4 lines of an output's start and 6 of its end, 14 lines of a change, or which lines were read;
   a gray row in the gap shows the rest, or says how many lines were not kept. Opening keeps the row where it is. While it
   works, the running call shows under it. Paths inside the project are shown from its folder on.
+- **Quotes that went with a message** (`SentQuotes`) are cards in its bubble, under the text, closed at first: the place and who wrote it, with a chevron.
+  What the user should know of one, as that its writers are not confirmed, shows while it is closed too. Open, it shows all that the agent got, as plain
+  text that does not scroll by itself. A search that goes to a place in one opens it. Each is a stop for the keyboard after the message.
 - **What the app asked** (`RequestRow`) is a gray row that opens to the whole message: with an eye, "Request from the watch",
   with a clock, "Request from a schedule", with a tray, "Report from Workers", or with a play symbol, "Resumed after the usage limit" or
   "Continued after being cut off".

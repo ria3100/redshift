@@ -4825,7 +4825,7 @@ nonisolated public enum WorkStatus: Codable, Hashable, Sendable {
 }
 
 nonisolated public enum ChatRow: Codable, Hashable, Sendable {
-    case user(id: UInt32, text: String, mentions: [BotMention], attachments: [AttachmentItem], canRedo: Bool)
+    case user(id: UInt32, text: String, mentions: [BotMention], attachments: [AttachmentItem], quotes: [QuoteItem], canRedo: Bool)
     case redone(id: UInt32, canUndo: Bool)
     case compacted(id: UInt32)
     case app(id: UInt32, text: String, reason: AppReason)
@@ -4843,14 +4843,14 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     case unreadable(id: UInt32)
 
     private enum CodingKeys: String, CodingKey {
-        case type, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, hasAnswer, hasFailed, id, isOpen, mentions, note, reason, remedy, resetsAt, seconds, streaming, summary, text, tokens, turns
+        case type, attachments, by, canContinue, canRedo, canUndo, changes, entries, errand, failure, file, hasAnswer, hasFailed, id, isOpen, mentions, note, quotes, reason, remedy, resetsAt, seconds, streaming, summary, text, tokens, turns
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(String.self, forKey: .type) {
         case "user":
-            self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions), attachments: try container.decode([AttachmentItem].self, forKey: .attachments), canRedo: try container.decode(Bool.self, forKey: .canRedo))
+            self = .user(id: try container.decode(UInt32.self, forKey: .id), text: try container.decode(String.self, forKey: .text), mentions: try container.decode([BotMention].self, forKey: .mentions), attachments: try container.decode([AttachmentItem].self, forKey: .attachments), quotes: try container.decode([QuoteItem].self, forKey: .quotes), canRedo: try container.decode(Bool.self, forKey: .canRedo))
         case "redone":
             self = .redone(id: try container.decode(UInt32.self, forKey: .id), canUndo: try container.decode(Bool.self, forKey: .canUndo))
         case "compacted":
@@ -4887,12 +4887,13 @@ nonisolated public enum ChatRow: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .user(id, text, mentions, attachments, canRedo):
+        case let .user(id, text, mentions, attachments, quotes, canRedo):
             try container.encode("user", forKey: .type)
             try container.encode(id, forKey: .id)
             try container.encode(text, forKey: .text)
             try container.encode(mentions, forKey: .mentions)
             try container.encode(attachments, forKey: .attachments)
+            try container.encode(quotes, forKey: .quotes)
             try container.encode(canRedo, forKey: .canRedo)
         case let .redone(id, canUndo):
             try container.encode("redone", forKey: .type)

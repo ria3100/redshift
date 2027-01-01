@@ -40,3 +40,5 @@ quote-note = The agent gets this when you send
 quote-left-out = Parts that GitHub doesn’t show were left out
 quote-cut = Too long, so the end was cut. GitHub has all of it
 quote-unconfirmed = Not confirmed: whether its writers can write to the repository
+quote-open = Expanded
+quote-closed = Collapsed

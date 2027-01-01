@@ -1181,12 +1181,19 @@ fn row(
             text,
             mentions: marks,
             attachments,
+            quotes,
             has_point,
         } => ChatRow::User {
             id: count(*id),
             text: (*text).to_owned(),
             mentions: mentions(marks),
             attachments: attachments.iter().map(attachment).collect(),
+            quotes: (quotes.iter())
+                .map(|(quote, text)| QuoteItem {
+                    text: (*text).to_owned(),
+                    ..quote_item(quote)
+                })
+                .collect(),
             can_redo: *has_point,
         },
         Row::App { id, text, reason } => ChatRow::App {

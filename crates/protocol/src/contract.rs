@@ -522,7 +522,7 @@ redshift_shape::contract! {
         state: PostState,
     }
 
-    /// A thread or a comment that goes with the next message.
+    /// A thread or a comment that goes with the next message, or went with one.
     struct QuoteItem {
         /// That of the `PullTalk`.
         id: String,
@@ -1962,7 +1962,8 @@ redshift_shape::contract! {
     enum WorkStatus { Running, Done, Failed }
 
     enum ChatRow else Unreadable {
-        User { id: u32, text: String, mentions: Vec<BotMention>, attachments: Vec<AttachmentItem>, can_redo: bool },
+        /// `quotes` went with `text` and are not in it.
+        User { id: u32, text: String, mentions: Vec<BotMention>, attachments: Vec<AttachmentItem>, quotes: Vec<QuoteItem>, can_redo: bool },
         /// The user started over here.
         Redone { id: u32, can_undo: bool },
         /// The agent put a summary in the place of what was before.

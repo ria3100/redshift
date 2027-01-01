@@ -22,6 +22,8 @@ enum RowPart: Hashable {
     case answer
     /// Shows the file at this path, which went with the message.
     case file(String)
+    /// Shows or hides a quote that went with the message, counted from the top.
+    case quote(Int)
 }
 
 /// Where the keyboard is in a conversation.
@@ -37,6 +39,8 @@ final class RowModel {
     fileprivate(set) var row: ChatRow
     /// What the app asked is shown. Kept here, since a row out of sight is taken down.
     var showsRequest = false
+    /// The quotes of the message that are shown in full.
+    fileprivate(set) var openQuotes: Set<Int> = []
     /// What the request took is shown in full.
     var showsTokens = false
     let copied = CopyMark()
@@ -96,16 +100,24 @@ final class RowModel {
     /// The texts of the row that can be looked through, each drawn on its own.
     var texts: [String] {
         switch row {
-        case let .user(_, text, _, _, _): [text]
+        case let .user(_, text, _, _, quotes, _): [text] + quotes.map(\.text)
         case let .assistant(_, text, _): markdownBlocks(text, visible: visible).flatMap(\.texts)
         default: []
         }
     }
 
+    /// Opens the quote that has the `nth` place where `text` is, if one has it.
+    fileprivate func open(at nth: Int, of text: String) {
+        guard isUser else { return }
+        var left = nth
+        let found = texts.firstIndex { left -= findRanges(of: text, in: $0).count; return left < 0 }
+        if let found, found > 0 { openQuotes.insert(found - 1) }
+    }
+
     /// What the keyboard goes through, from the top. A message of the user is one also when nothing can be done with it.
     var stops: [RowPart] {
         switch row {
-        case let .user(_, _, _, files, _): files.map { .file($0.path) } + [.main]
+        case let .user(_, _, _, files, quotes, _): files.map { .file($0.path) } + [.main] + quotes.indices.map(RowPart.quote)
         case .app, .remembered, .renewed: [.main]
         case let .errand(_, errand): errand.canStop ? [.main, .stop] : [.main]
         case .assistant: codes.indices.map(RowPart.copy)
@@ -123,9 +135,12 @@ final class RowModel {
     /// What VoiceOver says for a part.
     func spoken(_ part: RowPart) -> String {
         switch (row, part) {
-        case let (.user(_, _, _, files, _), .file(path)):
+        case let (.user(_, _, _, _, quotes, _), .quote(index)):
+            quotes.indices.contains(index) ? quotes[index].spoken(isOpen: openQuotes.contains(index)) : ""
+        case let (.user(_, _, _, files, _, _), .file(path)):
             files.first { $0.path == path }.map { L10n.attachShow(name: $0.name) } ?? ""
-        case let (.user(_, text, _, _, canRedo), _): canRedo ? L10n.rewindBegin + ", " + text : text
+        case let (.user(_, text, _, _, quotes, canRedo), _):
+            ((canRedo ? [L10n.rewindBegin] : []) + (text.isEmpty ? quotes.map(\.title) : [text])).joined(separator: ", ")
         case let (.app(_, _, reason), _): reason.title
         case let (.renewed(_, _, turns), _): L10n.lostRenewed(turns: Int(turns))
         case let (.errand(_, errand), .stop): L10n.errandStop(name: errand.name)
@@ -183,7 +198,7 @@ private let guessedLineLength = 90
 /// About how high a row is that was not drawn yet.
 private func guessedHeight(of row: ChatRow) -> CGFloat {
     let text = switch row {
-    case let .user(_, text, _, _, _): text
+    case let .user(_, text, _, _, _, _): text
     case let .assistant(_, text, _): text
     default: ""
     }
@@ -288,7 +303,12 @@ final class RowList {
         wish = nil
         let mark = FindMark(text: finding.text, row: at.row, nth: Int(at.nth), turn: turn)
         sought = mark
-        if !lacksSought { seek(mark) }
+        if !lacksSought { goThere(mark) }
+    }
+
+    private func goThere(_ mark: FindMark) {
+        if let row = index(of: mark.row), let nth = mark.nth { rows[row].open(at: nth, of: mark.text) }
+        seek(mark)
     }
 
     /// The view is there, or the user scrolled elsewhere.
@@ -500,7 +520,7 @@ final class RowList {
             }
         }
         if finding != nil { markFound() }
-        if lacked, !lacksSought, let sought { seek(sought) }
+        if lacked, !lacksSought, let sought { goThere(sought) }
         if let spot, index(of: spot.row).map({ $0 >= keep }) ?? true { settle() }
         if isEarlier || wish != nil { checkSoon() }
     }
@@ -614,7 +634,10 @@ struct RowActions {
     func press(_ part: RowPart, of model: RowModel) {
         switch (model.row, part) {
         case let (.user, .file(path)): rust.send(.showAttachment(session: session, path: path))
-        case let (.user(id, _, _, _, canRedo), _): if canRedo { rust.send(.beginRedo(session: session, row: id)) }
+        case let (.user, .quote(index)):
+            stay()
+            model.openQuotes.formSymmetricDifference([index])
+        case let (.user(id, _, _, _, _, canRedo), _): if canRedo { rust.send(.beginRedo(session: session, row: id)) }
         case (.redone, _): rust.send(.beginUndo(session: session))
         case (.interrupted, _): rust.send(.continueCutOff(session: session))
         case (.app, _), (.renewed, _):
@@ -653,6 +676,10 @@ struct RowActions {
     /// Opens or closes the row the keyboard is at. From inside, closing goes to the row's own button first.
     func setOpen(_ on: Bool, in list: RowList) {
         guard let spot = list.spot, let model = list.model(of: spot) else { return }
+        if case let .quote(index) = spot.part {
+            if model.openQuotes.contains(index) != on { press(spot.part, of: model) }
+            return
+        }
         let isOpen: Bool
         switch model.row {
         case let .work(_, _, _, open, _): isOpen = open

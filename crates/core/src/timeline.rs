@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::errand::{self, Errand, Mention};
-use crate::quote::{Sent, read_sent};
+use crate::quote::{QuotePart, Sent, read_sent, split_message};
 use crate::rewind::Point;
 use crate::spent::Tokens;
 
@@ -241,6 +241,8 @@ pub enum Row<'a> {
         text: &'a str,
         mentions: &'a [Mention],
         attachments: &'a [Attachment],
+        /// They are not in `text`.
+        quotes: Vec<QuotePart<'a>>,
         /// The user can start over from it.
         has_point: bool,
     },
@@ -654,15 +656,19 @@ impl Timeline {
                     text,
                     mentions,
                     attachments,
+                    quotes,
                     point,
-                    ..
-                } => rows.push(Row::User {
-                    id,
-                    text,
-                    mentions,
-                    attachments,
-                    has_point: point.is_some(),
-                }),
+                } => {
+                    let (text, quotes) = split_message(text, quotes.as_deref());
+                    rows.push(Row::User {
+                        id,
+                        text,
+                        mentions,
+                        attachments,
+                        quotes,
+                        has_point: point.is_some(),
+                    });
+                }
                 Item::App { text, reason } => rows.push(Row::App {
                     id,
                     text,

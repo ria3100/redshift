@@ -228,7 +228,7 @@ impl State {
             mentions: mentions.clone(),
         };
         let attachments = attachments.clone();
-        let quotes = quotes.into_iter().cloned().collect();
+        let quotes = quotes.into_iter().map(|(quote, _)| quote.clone()).collect();
         let redo = Redo::new(Purpose::Again { item }, wanted, true);
         let again = Again::new(redo.id.clone(), said, attachments, quotes);
         live.redo = Some(redo);

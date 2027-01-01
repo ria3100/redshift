@@ -1867,7 +1867,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_on_record_of_quotes_changes_nothing_that_an_agent_or_a_search_gets() {
+    fn what_is_on_record_of_quotes_changes_nothing_that_an_agent_gets() {
         let _app = App::new();
         let (_, sent) = begin_redo_with_quotes();
         on(|state| {
@@ -1893,13 +1893,57 @@ mod tests {
             }
             let past = |items: &[Item]| redshift_core::lost::past(items).unwrap().text;
             assert_eq!(past(&with), past(&without), "in a new conversation");
-            let chat = state.chat(state.screens.get(AT).unwrap());
-            let shown = chat.rows.iter().find_map(|row| match row {
-                ChatRow::User { text, .. } => Some(text),
-                _ => None,
-            });
-            assert_eq!(shown, Some(&sent), "which is looked through");
         });
+    }
+
+    #[test]
+    fn a_message_shows_its_quotes_apart_as_the_agent_got_them() {
+        let _app = App::new();
+        let (_, sent) = begin_redo_with_quotes();
+        let shown = || {
+            on(|state| {
+                let chat = state.chat(state.screens.get(AT).unwrap());
+                let Some(ChatRow::User { text, quotes, .. }) = chat.rows.into_iter().next() else {
+                    panic!("no message");
+                };
+                let quotes: Vec<String> = quotes.into_iter().map(|quote| quote.text).collect();
+                (text, quotes)
+            })
+        };
+        let (text, quotes) = shown();
+        assert_eq!((&*text, quotes.len()), ("old", 2));
+        assert!(sent.ends_with(&quotes.join("\n\n")));
+        let finds = |text: &str| {
+            on(|state| {
+                let (session, text, near) = ("a".into(), text.into(), 9);
+                state.perform(
+                    AT,
+                    Action::Find {
+                        session,
+                        text,
+                        near,
+                    },
+                );
+                let mut chat = state.chat(state.screens.get(AT).unwrap());
+                state.screens.get_mut(AT).unwrap().find_in(&mut chat);
+                let at = chat.find.unwrap().at;
+                at.map(|at| (at.number, at.nth))
+            })
+        };
+        assert_eq!(finds("old"), Some((1, 0)));
+        assert_eq!(finds("Two"), Some((1, 0)), "in a quote");
+        assert_eq!(finds("eve"), Some((2, 1)), "the last one");
+
+        // A record that does not fit it: one text, and nothing looks quoted.
+        on(|state| {
+            let timeline = &mut state.lives.get_mut("a").unwrap().exchange.timeline;
+            let mut items = timeline.items().to_vec();
+            if let Item::User { text, .. } = &mut items[0] {
+                text.push('!');
+            }
+            timeline.replace_from(0, items);
+        });
+        assert_eq!(shown(), (format!("{sent}!"), Vec::new()));
     }
 
     fn remove_card(quote: &str) {
@@ -1995,7 +2039,8 @@ mod tests {
                     panic!("{items:?}");
                 };
                 let (before, quotes) = split_message(text, quotes.as_deref());
-                assert_eq!((before, quotes), (own, vec![&quote("u", "Two")]));
+                let quotes: Vec<_> = quotes.into_iter().map(|(quote, _)| quote.clone()).collect();
+                assert_eq!((before, quotes), (own, vec![quote("u", "Two")]));
                 let heard = &state.lives["a"].waiting.last().unwrap().text;
                 assert!(heard.contains(text), "the agent hears the same");
             });

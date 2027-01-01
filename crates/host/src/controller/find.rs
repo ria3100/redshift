@@ -72,7 +72,13 @@ impl Screen {
             return;
         };
         let said = chat.rows.iter().filter_map(|row| match row {
-            ChatRow::User { id, text, .. } => Some((*id, Said::Plain(text))),
+            ChatRow::User {
+                id, text, quotes, ..
+            } => {
+                let quotes = quotes.iter().map(|quote| &*quote.text);
+                let texts = std::iter::once(&**text).chain(quotes).collect();
+                Some((*id, Said::Plain(texts)))
+            }
             ChatRow::Assistant { id, text, .. } => Some((*id, Said::Markdown(text))),
             _ => None,
         });

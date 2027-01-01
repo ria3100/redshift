@@ -2004,7 +2004,7 @@ impl State {
                         text: own.to_owned(),
                         mentions: message.mentions,
                     };
-                    let quotes = quotes.into_iter().cloned().collect();
+                    let quotes = quotes.into_iter().map(|(quote, _)| quote.clone()).collect();
                     self.change_drafts(&session, |drafts| {
                         drafts.add(&said);
                         drafts.attachments_mut().extend(message.attachments);

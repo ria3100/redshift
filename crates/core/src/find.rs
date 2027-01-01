@@ -23,9 +23,10 @@ pub struct Place {
 }
 
 /// What a row says.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Said<'a> {
-    Plain(&'a str),
+    /// Texts that show apart from each other, in their order.
+    Plain(Vec<&'a str>),
     Markdown(&'a str),
 }
 
@@ -39,7 +40,7 @@ pub struct Found {
 /// A row as it was last looked through.
 #[derive(Debug)]
 struct Known {
-    said: String,
+    said: Vec<String>,
     /// What it reads as.
     blocks: Vec<Folded>,
     count: u32,
@@ -182,19 +183,22 @@ impl Search {
         let mut before = std::mem::take(&mut self.known);
         self.places.keep(0..0);
         for (row, said) in rows {
-            let (Said::Plain(text) | Said::Markdown(text)) = said;
+            let texts = match &said {
+                Said::Plain(texts) => &texts[..],
+                Said::Markdown(text) => std::slice::from_ref(text),
+            };
             let known = before
                 .remove(&row)
-                .filter(|known| known.said == text)
+                .filter(|known| known.said == texts)
                 .unwrap_or_else(|| {
-                    let blocks: Vec<_> = match said {
-                        Said::Plain(text) => vec![Folded::new(text)],
+                    let blocks: Vec<_> = match &said {
+                        Said::Plain(texts) => texts.iter().map(|it| Folded::new(it)).collect(),
                         Said::Markdown(text) => {
                             blocks(text).iter().map(|it| Folded::new(it)).collect()
                         }
                     };
                     Known {
-                        said: text.to_owned(),
+                        said: texts.iter().map(|it| (*it).to_owned()).collect(),
                         count: count(&blocks, &self.needle),
                         blocks,
                     }
@@ -302,8 +306,20 @@ mod tests {
             let found = search(text, 0).look([(0, Said::Markdown(markdown))].into_iter());
             assert_eq!(found.total, wanted, "{text:?} in {markdown:?}");
         }
-        let found = search("**a**", 0).look([(0, Said::Plain("**A**"))].into_iter());
+        let found = search("**a**", 0).look([(0, Said::Plain(vec!["**A**"]))].into_iter());
         assert_eq!(found.total, 1, "what the user said has no marks");
+    }
+
+    #[test]
+    fn texts_of_one_row_are_looked_through_apart() {
+        let mut search = search("ab", 9);
+        let mut look = |texts: &[&str]| {
+            let found = search.look([(3, Said::Plain(texts.to_vec()))].into_iter());
+            (found.total, found.at.map(|(_, at)| at.nth))
+        };
+        assert_eq!(look(&["xa", "b ab", "ab ab"]), (3, Some(2)));
+        assert_eq!(look(&["xab", " ab", "ab ab"]), (4, Some(2)), "they changed");
+        assert_eq!(look(&["a", "b"]), (0, None));
     }
 
     const ROWS: [(u32, &str); 4] = [(1, "x"), (4, "x x"), (6, "-"), (9, "x")];

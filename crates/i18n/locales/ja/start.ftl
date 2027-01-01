@@ -40,3 +40,5 @@ quote-note = 送信すると、この引用をエージェントに渡します
 quote-left-out = GitHub で表示されない部分は除いてあります
 quote-cut = 長いため、途中で切ってあります。全文は GitHub にあります
 quote-unconfirmed = リポジトリに書き込める人が書いたかどうかは、確かめられていません
+quote-open = 開いています
+quote-closed = 閉じています

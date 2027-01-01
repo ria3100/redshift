@@ -282,7 +282,7 @@ extension ChatModel {
 extension ChatRow {
     var id: UInt32 {
         switch self {
-        case let .user(id, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _, _), let .interrupted(id, _, _),
+        case let .user(id, _, _, _, _, _), let .errand(id, _), let .redone(id, _), let .app(id, _, _), let .unreadable(id), let .assistant(id, _, _), let .work(id, _, _, _, _), let .interrupted(id, _, _),
              let .failed(id, _, _, _, _), let .renewed(id, _, _), let .remembered(id, _, _), let .notRemembered(id, _, _), let .notAsked(id, _), let .noWorkers(id, _), let .turnEnd(id, _, _, _, _): id
         case let .compacted(id): id
         }
@@ -899,7 +899,7 @@ struct RowView: View, Equatable {
 
     var body: some View {
         switch model.row {
-        case let .user(_, text, mentions, files, canRedo):
+        case let .user(_, text, mentions, files, quotes, canRedo):
             HStack(alignment: .top, spacing: Spacing.small) {
                 if canRedo {
                     IconButton(L10n.rewindBegin, symbol: "arrow.uturn.backward") {
@@ -918,13 +918,14 @@ struct RowView: View, Equatable {
                             .findAnchor(model.find, in: text)
                             .help(origins(mentions))
                     }
+                    SentQuotes(quotes: quotes, model: model) { press(.quote($0)) }
                 }
                 .padding(.horizontal, Spacing.medium)
                 .padding(.vertical, Spacing.standard)
                 .background(Fill.hover, in: RoundedRectangle.rounded(Radius.floating))
                 .focusRing(!canRedo && model.current != nil, in: RoundedRectangle.rounded(Radius.floating))
                 .listStop(model.stop(.main))
-                .findFrame(model.find, count: model.find.map { findRanges(of: $0.text, in: text).count } ?? 0)
+                .findFrame(model.find, count: model.find.map { mark in model.texts.reduce(0) { $0 + findRanges(of: mark.text, in: $1).count } } ?? 0)
             }
             .padding(.leading, canRedo ? userInset - Sizing.iconButton - Spacing.small : userInset)
             .frame(maxWidth: .infinity, alignment: .trailing)

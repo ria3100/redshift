@@ -981,6 +981,7 @@
           "canRedo": "bool",
           "id": "u32",
           "mentions": "[BotMention]",
+          "quotes": "[QuoteItem]",
           "text": "text"
         },
         "work": {
