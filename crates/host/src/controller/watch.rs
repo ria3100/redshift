@@ -218,7 +218,11 @@ impl State {
         let Some(watch) = self.watch_mut(session).filter(|watch| watch.pull == pull) else {
             return;
         };
-        let Look { seen, local } = match looked.result {
+        let Look {
+            mut seen,
+            own,
+            local,
+        } = match looked.result {
             Ok(look) => look,
             Err(trouble) => {
                 log::could_not_for("look at a pull request", format_args!("{trouble:?}"));
@@ -229,10 +233,15 @@ impl State {
             }
         };
         let stuck = watch.observe(&seen, now());
+        let at = watch.pull_ref();
         if local.unpushed == 0 && local.branch == watch.branch && unchanged {
             watch.pushed();
         }
         self.watching.rounds.heard(session, looked.heard, now());
+        // What the user said from here is for the others on GitHub.
+        let said = &mut self.workspace.said;
+        said.look_for(&at, |letter| watch::found(letter, &own));
+        seen.remarks.retain(|remark| !said.has(&at, &remark.id));
         self.view(session, &seen);
         if seen.ended.is_some() {
             self.settle_selected();
@@ -240,10 +249,11 @@ impl State {
         } else if stuck {
             self.tell(session, Alert::Stuck);
         }
-        if unchanged && !self.is_departing() {
+        // What is on its way may be among the comments, and its ID is not known yet.
+        if unchanged && !self.is_departing() && !self.pull_views.is_posting(&at) {
             self.begin_for_watch(session, &seen, &local);
         } else {
-            // What was read is of before; the next look is not long in coming.
+            // The next look is not long in coming.
             self.watching.rounds.hurry(session);
         }
         self.save_workspace();
@@ -542,11 +552,12 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use redshift_core::watch::{FailedCheck, Heard};
 
     use super::super::testing::with_sessions;
     use super::*;
+    use crate::watch::Own;
     use redshift_protocol::contract::Departure;
     use redshift_protocol::message::Wish;
 
@@ -561,9 +572,15 @@ mod tests {
     }
 
     fn look_at(state: &mut State, seen: Seen) {
+        look_with(state, seen, Vec::new());
+    }
+
+    /// The watch of session "a" hears this, with the user's `own` comments.
+    pub(in crate::controller) fn look_with(state: &mut State, seen: Seen, own: Vec<Own>) {
         let looked = Looked {
             result: Ok(Look {
                 seen,
+                own,
                 local: local(),
             }),
             heard: Heard::Answer,

@@ -22,6 +22,7 @@ use crate::pull::Pulls;
 use crate::queue::{Queue, Saying};
 use crate::quote::{self, Quote};
 use crate::rewind::{Cut, Halfway};
+use crate::said::Said;
 use crate::schedule::BotRef;
 use crate::settings::Defaults;
 use crate::start::{Issue, PullStart};
@@ -674,6 +675,8 @@ pub struct Workspace {
     pub own_bots: Vec<OwnBot>,
     /// The last one that was selected on any screen. A new screen begins with it.
     pub selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Said::is_empty")]
+    pub said: Said,
 }
 
 impl Workspace {

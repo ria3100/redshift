@@ -36,7 +36,7 @@ fn in_thread() -> ReplyTo {
 }
 
 fn letter(to: ReplyTo) -> Letter {
-    Letter::new(&content(&pull()), to, TEXT.to_owned())
+    super::letter(&content(&pull()), to, TEXT.to_owned())
 }
 
 /// A `gh` that tells these pull requests one after another, and is written to.
@@ -45,6 +45,8 @@ struct Gh {
     told: Vec<Value>,
     looks: usize,
     sent: Vec<(String, Value)>,
+    /// What the last letter became.
+    comment: Option<String>,
 }
 
 impl Gh {
@@ -60,7 +62,9 @@ impl Gh {
         written: impl Fn() -> Result<Output, Trouble>,
         work: impl FnOnce(Ask<'_>, Send<'_>) -> T,
     ) -> T {
-        let Self { told, looks, sent } = self;
+        let Self {
+            told, looks, sent, ..
+        } = self;
         work(
             &mut |args| {
                 assert!(!args.iter().any(|arg| arg.contains("mutation")));
@@ -82,7 +86,9 @@ impl Gh {
         letter: &Letter,
         written: impl Fn() -> Result<Output, Trouble>,
     ) -> Option<Stage> {
-        self.run(written, |read, send| post(read, send, &pull_ref(1), letter))
+        let posted = self.run(written, |read, send| post(read, send, &pull_ref(1), letter));
+        self.comment = posted.comment;
+        posted.stage
     }
 
     fn settle(
@@ -98,7 +104,7 @@ impl Gh {
 
 #[expect(clippy::unnecessary_wraps, reason = "gh can fail")]
 fn done(state: &str) -> Result<Output, Trouble> {
-    let answer = json!({"data": {"done": {"comment": {"state": state}}}});
+    let answer = json!({"data": {"done": {"comment": {"id": "9", "state": state}}}});
     Ok(output(0, &answer.to_string(), ""))
 }
 
@@ -122,7 +128,7 @@ fn it_is_sent_as_it_is_and_not_as_an_argument() {
     ] {
         let mut gh = Gh::new([pull()]);
         assert_eq!(gh.post(&letter(to), || done("SUBMITTED")), None);
-        assert_eq!(gh.looks, 1);
+        assert_eq!((gh.looks, gh.comment.as_deref()), (1, Some("9")));
         let [(args, input)] = &gh.sent[..] else {
             panic!("{:?}", gh.sent);
         };
@@ -134,6 +140,17 @@ fn it_is_sent_as_it_is_and_not_as_an_argument() {
         let query = input["query"].as_str().unwrap();
         assert!(query.contains(name) && !query.contains("fixed"));
     }
+}
+
+#[test]
+fn a_comment_on_the_whole_has_an_id_too() {
+    let written = || {
+        let answer = json!({"data": {"done": {"commentEdge": {"node": {"id": "9"}}}}});
+        Ok(output(0, &answer.to_string(), ""))
+    };
+    let mut gh = Gh::new([pull()]);
+    assert_eq!(gh.post(&letter(ReplyTo::Pull), written), None);
+    assert_eq!(gh.comment.as_deref(), Some("9"));
 }
 
 #[test]
@@ -154,11 +171,11 @@ fn without_a_clear_answer_github_is_asked_and_nothing_is_sent_again() {
         for answer in unclear {
             let mut gh = Gh::new([pull(), pull()]);
             assert_eq!(gh.post(&letter(to.clone()), answer), Some(Stage::Unclear));
-            assert_eq!((gh.looks, gh.sent.len()), (2, 1));
+            assert_eq!((gh.looks, gh.sent.len(), &gh.comment), (2, 1, &None));
 
             let mut gh = Gh::new([pull(), with_own("2", TEXT, &to)]);
             assert_eq!(gh.post(&letter(to.clone()), answer), None, "it is there");
-            assert_eq!(gh.sent.len(), 1);
+            assert_eq!((gh.sent.len(), gh.comment.as_deref()), (1, Some("2")));
         }
         let mut gh = Gh::new([pull()]);
         assert_eq!(
@@ -175,7 +192,7 @@ fn what_came_late_is_not_sent_twice() {
         let letter = letter(to.clone());
         let mut gh = Gh::new([with_own("2", TEXT, &to)]);
         assert_eq!(gh.post(&letter, || done("SUBMITTED")), None);
-        assert_eq!(gh.sent, []);
+        assert_eq!((gh.sent, gh.comment.as_deref()), (vec![], Some("2")));
         // Another text of theirs, or the same by somebody else, is not it.
         let other = with_own("2", "Yes", &to);
         let mut by_bob = with_own("2", TEXT, &to);
@@ -194,7 +211,7 @@ fn what_came_late_is_not_sent_twice() {
         }
         // They may say the same again once they saw the first.
         let before = with_own("2", TEXT, &to);
-        let again = Letter::new(&content(&before), to, TEXT.to_owned());
+        let again = super::letter(&content(&before), to, TEXT.to_owned());
         let mut gh = Gh::new([before]);
         assert_eq!(gh.post(&again, || done("SUBMITTED")), None);
         assert_eq!(gh.sent.len(), 1);
@@ -293,6 +310,8 @@ fn what_github_says_no_to_is_told_as_it_says_it() {
         let mut gh = Gh::new([pull()]);
         assert_eq!(gh.post(&letter(in_thread()), answer), stage);
         assert_eq!((gh.looks, gh.sent.len()), (1, 1), "{stage:?}");
+        let is_there = stage == Some(Stage::InReview);
+        assert_eq!(gh.comment.is_some(), is_there, "{stage:?}");
     }
 }
 

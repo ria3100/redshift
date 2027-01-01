@@ -6,6 +6,7 @@
 //! say once more before it is sent, and nothing is sent again by itself.
 
 use redshift_core::pull::{PullRef, ReplyTo};
+use redshift_core::said::Letter;
 use redshift_core::text::visible;
 use redshift_os::on_main;
 use redshift_protocol::contract::PostTo;
@@ -16,7 +17,7 @@ use super::screen::ScreenId;
 use super::{State, refresh_soon, with};
 use crate::github::{gh, write_from};
 use crate::pull::merge::{Deed, Stage};
-use crate::pull::reply::{self, Letter, Obstacle, cannot_post, cannot_settle};
+use crate::pull::reply::{self, Obstacle, Posted, cannot_post, cannot_settle};
 use crate::watch::MOST_BYTES;
 
 /// The choice that sends it.
@@ -93,7 +94,7 @@ impl State {
         let Some(content) = self.known_of(&session, &pull) else {
             return;
         };
-        let letter = Letter::new(content, to, text);
+        let letter = reply::letter(content, to, text);
         // It may be there from the last time.
         let before = (self.pull_views.write(&session, &pull)).and_then(|write| match &write.deed {
             Deed::Post(before) if write.stage == Stage::Unclear => Some(before),
@@ -151,13 +152,34 @@ impl State {
 
     /// Whether what the user agreed to begins.
     fn begins(&mut self, post: &Post) -> bool {
-        self.question_of_post(post).is_some()
-            && self.begin_write(
-                &post.session,
-                &post.pull,
-                Deed::Post(post.letter.clone()),
-                Stage::Writing,
-            )
+        let Post {
+            session,
+            pull,
+            letter,
+        } = post;
+        let begins = self.question_of_post(post).is_some()
+            && self.begin_write(session, pull, Deed::Post(letter.clone()), Stage::Writing);
+        if begins {
+            self.workspace.said.begin(pull, letter);
+            self.save_workspace();
+        }
+        begins
+    }
+
+    fn post_ended(&mut self, post: &Post, posted: Posted) {
+        let Post {
+            session,
+            pull,
+            letter,
+        } = post;
+        let said = &mut self.workspace.said;
+        if let Some(comment) = &posted.comment {
+            said.arrived(pull, letter, comment);
+        } else if posted.is_failure() {
+            said.failed(pull, letter);
+        }
+        self.deed_ended(session, posted.stage);
+        self.save_workspace();
     }
 
     pub(super) fn begin_settling(
@@ -205,9 +227,9 @@ pub(super) fn answered(post: Post, chosen: usize) {
         return;
     }
     crate::work::spawn(move || {
-        let stage = reply::post(&mut read, &mut write_from, &post.pull, &post.letter);
+        let posted = reply::post(&mut read, &mut write_from, &post.pull, &post.letter);
         on_main(move || {
-            with(|state| state.deed_ended(&post.session, stage));
+            with(|state| state.post_ended(&post, posted));
             refresh_soon();
         });
     });
@@ -221,6 +243,7 @@ fn read(args: &[&str]) -> Result<crate::github::Output, crate::github::Trouble> 
 mod tests {
     use std::path::PathBuf;
 
+    use redshift_core::watch::{Remark, Seen};
     use redshift_protocol::contract::{
         Action, PostObstacle, PostState, PullPage, PullPosting, TroubleKind,
     };
@@ -230,9 +253,11 @@ mod tests {
     use super::super::pull::tests::{looked, showing, snapshot};
     use super::super::question::Questions;
     use super::super::testing::take;
+    use super::super::watch::tests::look_with;
     use super::*;
     use crate::github::Trouble;
     use crate::pull::tests::{comment, list, person, plain, thread};
+    use crate::watch::own_comments;
 
     const AT: ScreenId = ScreenId::WINDOW;
     const TEXT: &str = "Yes\u{202E}\n\n> really";
@@ -306,7 +331,7 @@ mod tests {
             Post {
                 session: "a".into(),
                 pull: self.state.lives["a"].publish.pull_ref().unwrap(),
-                letter: Letter::new(&content, place_of(to), TEXT.into()),
+                letter: reply::letter(&content, place_of(to), TEXT.into()),
             }
         }
 
@@ -501,5 +526,157 @@ mod tests {
         assert!(page.posting.is_none() && page.talks[0].thread.as_ref().unwrap().resolved);
         assert!(app.state.take_settling("a", 12, "t", false).is_some());
         assert_eq!(app.page().posting.unwrap().state, PostState::Reopening);
+    }
+
+    /// A comment of the user, who can write to the repository, as the watch reads it.
+    fn remark(id: &str, text: &str) -> Remark {
+        Remark {
+            id: id.into(),
+            written: "t1".into(),
+            author: "alice".into(),
+            place: None,
+            url: String::new(),
+            text: text.into(),
+            trusted: true,
+        }
+    }
+
+    impl App {
+        fn watched() -> Self {
+            let mut app = Self::new(&content());
+            let watch = app.state.lives["a"].publish.watch().unwrap();
+            app.state
+                .workspace
+                .session_mut("a")
+                .unwrap()
+                .begin_watch(watch);
+            app
+        }
+
+        /// The watch finds these comments of the user in the thread "t". Returns whether the agent
+        /// works on them.
+        fn watch_finds(&mut self, comments: &[(&str, &str)]) -> bool {
+            let own = comments.iter().map(|(id, text)| {
+                let mut own = comment(id, &person("alice"), text);
+                own["id"] = json!(id);
+                own["viewerDidAuthor"] = json!(true);
+                own
+            });
+            let mut now = content();
+            now["reviewThreads"] = list(&[thread("t", &own.collect::<Vec<_>>())]);
+            let seen = Seen {
+                head: "c1".into(),
+                remarks: comments.iter().map(|(id, text)| remark(id, text)).collect(),
+                ..Seen::default()
+            };
+            look_with(&mut self.state, seen, own_comments(&now));
+            self.state.lives["a"].works_for_watch()
+        }
+    }
+
+    fn posted(comment: Option<&str>, stage: Option<Stage>) -> Posted {
+        Posted {
+            comment: comment.map(str::to_owned),
+            stage,
+        }
+    }
+
+    #[test]
+    fn what_was_said_from_here_is_no_work_for_the_agent() {
+        for (stage, says) in [(None, "in public"), (Some(Stage::InReview), "in a review")] {
+            let mut app = App::watched();
+            let post = app.post(in_thread());
+            assert!(app.state.begins(&post));
+            app.state.post_ended(&post, posted(Some("2"), stage));
+            assert!(!app.watch_finds(&[("2", TEXT)]), "{says}");
+            // Also once it was edited, and after the app was started again.
+            assert!(!app.watch_finds(&[("2", "Fix it")]), "{says}");
+            let saved = app.state.store.load_workspace().unwrap().unwrap();
+            app.state.workspace = saved;
+            assert!(!app.watch_finds(&[("2", TEXT)]), "{says}");
+            assert!(app.watch_finds(&[("2", TEXT), ("3", TEXT)]), "on GitHub");
+        }
+    }
+
+    #[test]
+    fn the_watch_may_read_it_before_its_id_is_known() {
+        let mut app = App::watched();
+        let post = app.post(in_thread());
+        assert!(app.state.begins(&post));
+        // GitHub may show it in another way than it was sent.
+        assert!(!app.watch_finds(&[("2", "Yes")]), "it is on its way");
+        app.state.post_ended(&post, posted(Some("2"), None));
+        assert!(!app.watch_finds(&[("2", "Yes")]));
+        assert!(app.watch_finds(&[("3", "Yes")]), "nothing is on its way");
+    }
+
+    #[test]
+    fn without_a_clear_result_it_is_known_by_its_text() {
+        let unclear = || {
+            let mut app = App::watched();
+            let post = app.post(in_thread());
+            assert!(app.state.begins(&post));
+            app.state
+                .post_ended(&post, posted(None, Some(Stage::Unclear)));
+            // The app was started again, so the panel knows nothing of it.
+            app.state.pull_views.forget("a");
+            app.state.pull_views.saw("a");
+            app.state.workspace = app.state.store.load_workspace().unwrap().unwrap();
+            app
+        };
+        let mut app = unclear();
+        assert!(!app.watch_finds(&[("2", TEXT)]));
+        assert!(
+            !app.watch_finds(&[("2", "Fix it")]),
+            "by its ID from now on"
+        );
+        assert!(app.watch_finds(&[("2", TEXT), ("3", TEXT)]), "only one");
+        assert!(unclear().watch_finds(&[("2", "Fix it")]), "another text");
+
+        // Nothing was written, so the same text is from GitHub itself.
+        let mut app = App::watched();
+        let post = app.post(in_thread());
+        assert!(app.state.begins(&post));
+        let failed = Stage::Failed(Trouble::SignedOut);
+        app.state.post_ended(&post, failed.into());
+        assert!(app.watch_finds(&[("2", TEXT)]));
+    }
+
+    #[test]
+    fn what_the_panel_finds_is_known_to_the_watch() {
+        let mut app = App::watched();
+        let post = app.post(in_thread());
+        assert!(app.state.begins(&post));
+        app.state
+            .post_ended(&post, posted(None, Some(Stage::Unclear)));
+        let mut own = comment("2", &person("alice"), TEXT);
+        own["viewerDidAuthor"] = json!(true);
+        let id = own["id"].as_str().unwrap().to_owned();
+        let mut now = content();
+        now["reviewThreads"] = list(&[thread("t", &[own])]);
+        app.look(&now);
+        assert!(app.state.workspace.said.has(&post.pull, &id));
+        assert!(!app.watch_finds(&[(&id, "Fix it")]));
+    }
+
+    #[test]
+    fn it_is_forgotten_with_the_last_session_of_the_pull_request() {
+        let mut app = App::watched();
+        let post = app.post(in_thread());
+        assert!(app.state.begins(&post));
+        app.state.post_ended(&post, posted(Some("2"), None));
+        let watch = app.state.lives["a"].publish.watch().unwrap();
+        let other = app.state.workspace.session_mut("b").unwrap();
+        other.begin_watch(watch);
+        app.state.lives.remove("a");
+        app.state
+            .workspace
+            .sessions
+            .retain(|session| session.id != "a");
+        app.state.save_workspace();
+        assert!(app.state.workspace.said.has(&post.pull, "2"), "it has one");
+        app.state.workspace.session_mut("b").unwrap().end_watch();
+        app.state.save_workspace();
+        assert!(app.state.workspace.said.is_empty());
     }
 }

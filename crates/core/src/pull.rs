@@ -40,7 +40,8 @@ impl PullRef {
 }
 
 /// Where the user says something about a pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "id", rename_all = "camelCase")]
 pub enum ReplyTo {
     /// A comment on the whole.
     Pull,

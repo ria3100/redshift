@@ -10,7 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use redshift_core::pull::ReplyTo;
 use redshift_core::quote::{MOST_TEXT, quoted};
+use redshift_core::said::Letter;
 use redshift_core::text::{visible, visible_in_one_line, without_comments, without_unused_names};
 use redshift_core::watch::{
     Ended, FailedCheck, Heard, Local, Problems, Remark, Seen, Target, Turn, Watch,
@@ -20,7 +22,8 @@ use serde_json::Value;
 
 use crate::checks::{self, Outcome, one_line};
 use crate::github::{Trouble, gh};
-use crate::pull::Ask;
+use crate::pull::reply::found_among;
+use crate::pull::{Ask, Words};
 
 /// Bytes of an answer of GitHub that are read; a longer one is an error.
 pub(crate) const MOST_BYTES: u64 = 8 * 1024 * 1024;
@@ -39,11 +42,11 @@ const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(last: 50) {
         totalCount
         nodes {
-          isResolved isOutdated path line
+          id isResolved isOutdated path line
           comments(last: 20) {
             totalCount
             nodes {
-              id state isMinimized body url createdAt lastEditedAt
+              id state isMinimized body url createdAt lastEditedAt viewerDidAuthor
               author { __typename login } editor { __typename login }
             }
           }
@@ -79,7 +82,24 @@ pub(crate) type Permissions = HashMap<(String, String, String), (bool, Instant)>
 /// What a look at a pull request found.
 pub(crate) struct Look {
     pub(crate) seen: Seen,
+    pub(crate) own: Vec<Own>,
     pub(crate) local: Local,
+}
+
+/// A comment of the user in a thread.
+pub(crate) struct Own {
+    pub(crate) id: String,
+    thread: String,
+    words: Words,
+}
+
+/// The comment in `own` that the letter became.
+pub(crate) fn found(letter: &Letter, own: &[Own]) -> Option<String> {
+    let ReplyTo::Thread(thread) = &letter.to else {
+        return None;
+    };
+    let there = own.iter().filter(|comment| comment.thread == *thread);
+    found_among(letter, there.map(|comment| (&*comment.id, &comment.words)))
 }
 
 pub(crate) struct Looked {
@@ -119,7 +139,8 @@ pub(crate) fn look(
             });
             let repository = repository(folder)?;
             let local = local(&repository, &known)?;
-            Ok(Look { seen, local })
+            let own = own_comments(pull);
+            Ok(Look { seen, own, local })
         })
         .inspect_err(|trouble| {
             heard = if trouble.is_limit() {
@@ -297,6 +318,20 @@ fn parse(
     }
     seen.head = head;
     Ok(seen)
+}
+
+pub(crate) fn own_comments(pull: &Value) -> Vec<Own> {
+    let mut all = Vec::new();
+    for thread in nodes(&pull["reviewThreads"]) {
+        let comments = nodes(&thread["comments"]);
+        let own = comments.filter(|comment| comment["viewerDidAuthor"] == true);
+        all.extend(own.map(|comment| Own {
+            id: text(&comment["id"]).to_owned(),
+            thread: text(&thread["id"]).to_owned(),
+            words: Words::of_comment(text(&comment["body"])),
+        }));
+    }
+    all
 }
 
 fn read_checks<'a>(checks: impl Iterator<Item = &'a Value>, seen: &mut Seen) {
@@ -516,6 +551,50 @@ mod tests {
             "reviews": {"totalCount": reviews.len(), "nodes": reviews},
             "commits": {"nodes": [{"commit": {"oid": "c1", "statusCheckRollup":
                 {"contexts": {"totalCount": checks.len(), "nodes": checks}}}}]}})
+    }
+
+    #[test]
+    fn a_letter_is_found_only_where_it_was_sent() {
+        let own = |id: &str, body: &str| {
+            let mut own = comment(id, &person("alice"));
+            own["viewerDidAuthor"] = json!(true);
+            own["body"] = json!(body);
+            own
+        };
+        let letter = |to: ReplyTo, text: &str| Letter {
+            to,
+            text: text.to_owned(),
+            known: vec!["1".to_owned()],
+        };
+        let thread_of = |id: &str, comments: &[Value]| {
+            let mut thread = thread(comments);
+            thread["id"] = json!(id);
+            thread
+        };
+        let other = {
+            let mut other = own("4", "Yes");
+            other["viewerDidAuthor"] = json!(false);
+            other
+        };
+        let threads = [
+            thread_of("t", &[own("1", "Yes"), other, own("2", "Yes\r\n")]),
+            thread_of("u", &[own("3", "No")]),
+        ];
+        let all = own_comments(&pull(&threads, &[], &[]));
+        let there = |id: &str| ReplyTo::Thread(id.to_owned());
+        let hidden = "Yes\n\n<!-- note -->";
+        assert_eq!(
+            found(&letter(there("t"), "Yes"), &all).as_deref(),
+            Some("2")
+        );
+        assert_eq!(found(&letter(there("t"), hidden), &all), None);
+        for (to, text) in [
+            (there("t"), "No"),
+            (there("u"), "Yes"),
+            (ReplyTo::Pull, "Yes"),
+        ] {
+            assert_eq!(found(&letter(to, text), &all), None);
+        }
     }
 
     /// Only alice can write.

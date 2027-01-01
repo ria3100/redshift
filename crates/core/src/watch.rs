@@ -327,7 +327,7 @@ impl Watch {
         self.ended.is_none()
     }
 
-    fn pull_ref(&self) -> PullRef {
+    pub fn pull_ref(&self) -> PullRef {
         PullRef {
             host: self.host.clone(),
             repository: self.repository.clone(),

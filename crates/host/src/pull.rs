@@ -27,7 +27,7 @@ pub(crate) mod merge;
 pub(crate) mod reply;
 
 use self::log::{Excerpt, Log};
-use self::merge::{Stage, Write};
+use self::merge::{Deed, Stage, Write};
 
 /// Between two looks at one pull request.
 const INTERVAL: Duration = Duration::from_secs(30);
@@ -725,7 +725,7 @@ fn writers(comment: &Value) -> Option<Vec<String>> {
 
 impl Words {
     /// What is shown of a comment with this text.
-    fn of_comment(body: &str) -> Self {
+    pub(crate) fn of_comment(body: &str) -> Self {
         Room { left: MOST_TEXTS }.words(body, MOST_COMMENT)
     }
 }
@@ -1006,6 +1006,16 @@ impl Views {
     pub(crate) fn write(&self, session: &str, pull: &PullRef) -> Option<&Write> {
         let write = self.writes.get(session);
         write.filter(|write| write.pull.is_same(pull))
+    }
+
+    /// The user's words are on their way to this pull request.
+    pub(crate) fn is_posting(&self, pull: &PullRef) -> bool {
+        let mut all = self.writes.values();
+        all.any(|write| {
+            write.stage == Stage::Writing
+                && matches!(write.deed, Deed::Post(_))
+                && write.pull.is_same(pull)
+        })
     }
 
     /// It is not known what GitHub would have made of it if the app ended now.

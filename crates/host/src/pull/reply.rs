@@ -6,6 +6,7 @@
 //! again before anything is written, and after it if it is not clear what came of it.
 
 use redshift_core::pull::{PullRef, ReplyTo};
+use redshift_core::said::Letter;
 use serde_json::{Value, json};
 
 use super::merge::{Stage, is_own_error};
@@ -68,37 +69,55 @@ pub(crate) fn cannot_settle(content: &Content, id: &str, resolved: bool) -> Opti
     (!can && thread.is_resolved != resolved).then_some(Obstacle::NoPermission)
 }
 
-/// What the user says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Letter {
-    pub(crate) to: ReplyTo,
-    /// It is sent as it is.
-    pub(crate) text: String,
-    /// The comments that were there when the user said it first. The same text in another one of
-    /// theirs is this.
-    known: Vec<String>,
+pub(crate) fn letter(content: &Content, to: ReplyTo, text: String) -> Letter {
+    let known = comments(content, &to);
+    Letter {
+        known: known.map(|comment| comment.id.clone()).collect(),
+        to,
+        text,
+    }
 }
 
-impl Letter {
-    pub(crate) fn new(content: &Content, to: ReplyTo, text: String) -> Self {
-        let known = comments(content, &to);
+/// The comment that the letter became.
+pub(crate) fn found(letter: &Letter, content: &Content) -> Option<String> {
+    let own = comments(content, &letter.to).filter(|comment| comment.is_own);
+    found_among(letter, own.map(|comment| (&*comment.id, &comment.words)))
+}
+
+/// The same among the user's own comments in the place that it was sent to.
+pub(crate) fn found_among<'a>(
+    letter: &Letter,
+    mut own: impl Iterator<Item = (&'a str, &'a Words)>,
+) -> Option<String> {
+    let shown = Words::of_comment(&letter.text);
+    let is_it = |(id, words): &(&str, &Words)| {
+        **words == shown && !letter.known.iter().any(|known| known == id)
+    };
+    own.find(is_it).map(|(id, _)| id.to_owned())
+}
+
+/// What came of a letter.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Posted {
+    /// The comment that it became, by GitHub's ID.
+    pub(crate) comment: Option<String>,
+    /// What there is to say about it, which is nothing if everybody sees it on GitHub.
+    pub(crate) stage: Option<Stage>,
+}
+
+impl From<Stage> for Posted {
+    fn from(stage: Stage) -> Self {
         Self {
-            known: known.map(|comment| comment.id.clone()).collect(),
-            to,
-            text,
+            comment: None,
+            stage: Some(stage),
         }
     }
+}
 
-    /// The user says the same again, as it is not known what came of it.
-    pub(crate) fn is_again(&self, before: &Self) -> bool {
-        self.to == before.to && self.text == before.text
-    }
-
-    pub(crate) fn is_in(&self, content: &Content) -> bool {
-        let shown = Words::of_comment(&self.text);
-        comments(content, &self.to).any(|comment| {
-            comment.is_own && comment.words == shown && !self.known.contains(&comment.id)
-        })
+impl Posted {
+    /// Nothing was written.
+    pub(crate) fn is_failure(&self) -> bool {
+        matches!(self.stage, Some(Stage::Failed(_) | Stage::Refused(_)))
     }
 }
 
@@ -110,52 +129,60 @@ fn comments<'a>(content: &'a Content, to: &ReplyTo) -> impl Iterator<Item = &'a 
     list.into_iter().flat_map(|list| &list.items)
 }
 
-/// Returns what there is to say about it, which is nothing if it is on GitHub.
-pub(crate) fn post(
-    read: Ask<'_>,
-    send: Send<'_>,
-    pull: &PullRef,
-    letter: &Letter,
-) -> Option<Stage> {
+pub(crate) fn post(read: Ask<'_>, send: Send<'_>, pull: &PullRef, letter: &Letter) -> Posted {
     let content = match look(read, pull).result {
         Ok(content) => content,
-        Err(trouble) => return Some(Stage::Failed(trouble)),
+        Err(trouble) => return Stage::Failed(trouble).into(),
     };
-    if letter.is_in(&content) {
-        return None;
+    let comment = found(letter, &content);
+    if comment.is_some() {
+        return Posted {
+            comment,
+            stage: None,
+        };
     }
     if let Some(obstacle) = cannot_post(&content, &letter.to) {
-        return Some(Stage::Refused(obstacle));
+        return Stage::Refused(obstacle).into();
     }
     let (query, subject) = match &letter.to {
         ReplyTo::Thread(id) => (
             "mutation($subject: ID!, $text: String!) { done: addPullRequestReviewThreadReply(
                input: {pullRequestReviewThreadId: $subject, body: $text}
-             ) { comment { state } } }",
+             ) { comment { id state } } }",
             id,
         ),
         ReplyTo::Pull => (
             "mutation($subject: ID!, $text: String!) { done: addComment(
                input: {subjectId: $subject, body: $text}
-             ) { subject { id } } }",
+             ) { commentEdge { node { id } } } }",
             &content.id,
         ),
     };
     let variables = json!({"subject": subject, "text": letter.text});
     match write(send, pull, query, &variables) {
         // GitHub adds it to a review that the user has begun there and not sent.
-        Ok(done) if done["comment"]["state"] == "PENDING" => Some(Stage::InReview),
-        Ok(_) => None,
-        Err(Failure::Refused(stage)) => Some(stage),
+        Ok(done) => {
+            let (reply, comment) = (&done["comment"], &done["commentEdge"]["node"]);
+            let id = reply["id"].as_str().or(comment["id"].as_str());
+            Posted {
+                comment: id.map(str::to_owned),
+                stage: (reply["state"] == "PENDING").then_some(Stage::InReview),
+            }
+        }
+        Err(Failure::Refused(stage)) => stage.into(),
         Err(Failure::Unclear) => {
-            let now = look(read, pull).result;
-            let is_there = now.is_ok_and(|content| letter.is_in(&content));
-            (!is_there).then_some(Stage::Unclear)
+            let now = look(read, pull).result.ok();
+            let comment = now.and_then(|content| found(letter, &content));
+            Posted {
+                stage: comment.is_none().then_some(Stage::Unclear),
+                comment,
+            }
         }
     }
 }
 
-/// Resolves a thread or takes that back. Returns as [`post`] does.
+/// Resolves a thread or takes that back. Returns what there is to say about it, which is nothing
+/// if that is so now.
 pub(crate) fn settle(
     read: Ask<'_>,
     send: Send<'_>,

@@ -8,8 +8,10 @@
 use std::io;
 
 use redshift_core::log;
+use redshift_core::pull::Pulls;
 use redshift_core::saving::{Failing, Trouble};
 use redshift_core::store::{Saved, Store};
+use redshift_core::workspace::Session;
 use redshift_os::on_main;
 
 use super::{State, refresh_soon, report_error, with};
@@ -122,7 +124,23 @@ impl State {
 
     pub(super) fn try_save_workspace(&mut self) -> io::Result<()> {
         self.note_work();
+        self.forget_said();
         self.store.save_workspace(&self.workspace)
+    }
+
+    /// Forgets what the user said about pull requests that no session goes by any more.
+    fn forget_said(&mut self) {
+        let followed = self.workspace.sessions.iter().map(Session::known_pulls);
+        let followed: Vec<_> = followed.collect();
+        let live = self.lives.values();
+        let shown: Vec<_> = live.filter_map(|live| live.publish.pull_ref()).collect();
+        let views = &self.pull_views;
+        self.workspace.said.keep(|pull| {
+            let has = |pulls: &Pulls| pulls.has(&pull.host, &pull.repository, pull.number);
+            views.is_busy(pull)
+                || followed.iter().any(has)
+                || shown.iter().any(|shown| shown.is_same(pull))
+        });
     }
 
     pub(super) fn save_workspace(&mut self) {

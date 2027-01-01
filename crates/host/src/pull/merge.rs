@@ -8,9 +8,10 @@
 use std::path::PathBuf;
 
 use redshift_core::pull::{Method, PullRef};
+use redshift_core::said::Letter;
 use redshift_git::Known;
 
-use super::reply::{Letter, Obstacle, is_settled};
+use super::reply::{Obstacle, found, is_settled};
 use super::{Ask, Content, Looked, Opinion, look};
 use crate::checks::Outcome;
 use crate::github::{Output, Trouble};
@@ -59,7 +60,7 @@ impl Write {
             || match &self.deed {
                 Deed::Merge => false,
                 Deed::EndDraft => !merging.is_draft,
-                Deed::Post(letter) => letter.is_in(content),
+                Deed::Post(letter) => found(letter, content).is_some(),
                 Deed::Settle { thread, resolved } => is_settled(content, thread, *resolved),
             }
     }

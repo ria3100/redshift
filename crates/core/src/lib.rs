@@ -34,6 +34,7 @@ pub mod queue;
 pub mod quote;
 pub mod recall;
 pub mod rewind;
+pub mod said;
 pub mod saving;
 pub mod schedule;
 pub mod settings;

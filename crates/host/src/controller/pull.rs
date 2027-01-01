@@ -16,6 +16,7 @@ use redshift_protocol::message::ToScreen;
 use super::screen::{Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::github::gh;
+use crate::pull::reply::found;
 use crate::pull::{Comment, Content, Looked, View, log, look};
 use crate::snapshot::pull::{PullShown, Writing};
 use crate::watch::MOST_BYTES;
@@ -62,6 +63,12 @@ impl State {
             self.pull_views.forget(session);
         }
         self.pull_views.heard(session, pull, looked, Instant::now());
+        let view = self.pull_views.get(session, pull);
+        if let Some(content) = view.and_then(|view| view.content.as_deref())
+            && (self.workspace.said).look_for(pull, |letter| found(letter, content))
+        {
+            self.save_workspace();
+        }
     }
 
     /// The panel was opened, or the branch on GitHub is not the one that it shows.
