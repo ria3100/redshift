@@ -219,6 +219,8 @@ pub enum Effect {
     LoseShells,
     /// They are to be watched anew.
     WatchShells,
+    /// Something of this side is too large for the connection.
+    Unsent,
     /// What the host has for the rest of the screen.
     Pass(Box<ToScreen<Shown>>),
     /// The user stopped the host from elsewhere, and the app could not be told.
@@ -598,7 +600,8 @@ impl Connection {
             Heard::Unreadable => {
                 does.extend([Effect::Send(FromScreen::Lost), Effect::WatchShells]);
             }
-            Heard::Part | Heard::Unsent => {}
+            Heard::Unsent => does.push(Effect::Unsent),
+            Heard::Part => {}
             Heard::Closed => self.closed(quits, now, does),
         }
     }
@@ -1335,7 +1338,7 @@ mod tests {
     fn what_cannot_be_read_is_asked_for_again() {
         let mut trial = Trial::connected();
         assert_eq!(trial.hear(Heard::Unreadable), ["send Lost", "WatchShells"]);
-        assert_eq!(trial.hear(Heard::Unsent), [""; 0]);
+        assert_eq!(trial.hear(Heard::Unsent), ["Unsent"]);
     }
 
     /// All versions can read what comes until then.

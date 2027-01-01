@@ -294,11 +294,14 @@ struct ChatScreen: View {
                     }
                 } else {
                     empty.needsHost()
-                    if let unsaved = model.snapshot.unsaved {
-                        UnsavedNote(text: unsaved)
-                            .padding(.horizontal, Spacing.section)
-                            .padding(.bottom, Spacing.large)
-                            .frame(maxWidth: columnWidth)
+                    if Connection.shared.notDone != nil || model.snapshot.unsaved != nil {
+                        VStack(spacing: Spacing.standard) {
+                            NotDoneNote()
+                            if let unsaved = model.snapshot.unsaved { UnsavedNote(text: unsaved) }
+                        }
+                        .padding(.horizontal, Spacing.section)
+                        .padding(.bottom, Spacing.large)
+                        .frame(maxWidth: columnWidth)
                     }
                 }
             }
@@ -1335,6 +1338,14 @@ struct NoteLine<Actions: View>: View {
     }
 }
 
+private struct NotDoneNote: View {
+    var body: some View {
+        if let text = Connection.shared.notDone {
+            NoteLine(symbol: "exclamationmark.circle", text: text) {}
+        }
+    }
+}
+
 private struct UnsavedNote: View {
     let text: String
 
@@ -1370,6 +1381,7 @@ private struct Composer: View {
                     }
                 }
             }
+            NotDoneNote()
             if let unsaved = snapshot.unsaved {
                 UnsavedNote(text: unsaved)
             }

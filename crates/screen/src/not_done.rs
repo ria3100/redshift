@@ -1,0 +1,50 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What the user reads if something that they did does not come about.
+
+use redshift_i18n::tr;
+use redshift_protocol::message::Refusal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotDone {
+    Refused(Refusal),
+    /// It could not be sent.
+    TooLarge,
+}
+
+impl NotDone {
+    /// `None` if the screen shows by itself what happened.
+    pub fn words(self) -> Option<String> {
+        Some(match self {
+            Self::Refused(Refusal::Gone) => return None,
+            Self::Refused(Refusal::Unknown) => tr!("host-refused-unknown"),
+            Self::Refused(Refusal::Busy) => tr!("host-refused-busy"),
+            Self::Refused(Refusal::Elsewhere) => tr!("host-refused-elsewhere"),
+            Self::Refused(Refusal::NotShown) => tr!("host-refused-not-shown"),
+            Self::TooLarge => tr!("host-refused-too-large"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn each_reason_has_its_own_words_but_what_shows_by_itself() {
+        assert_eq!(NotDone::Refused(Refusal::Gone).words(), None);
+        let all = [
+            NotDone::Refused(Refusal::Unknown),
+            NotDone::Refused(Refusal::Busy),
+            NotDone::Refused(Refusal::Elsewhere),
+            NotDone::Refused(Refusal::NotShown),
+            NotDone::TooLarge,
+        ];
+        let words: HashSet<_> = all.into_iter().filter_map(NotDone::words).collect();
+        assert_eq!(words.len(), all.len());
+    }
+}

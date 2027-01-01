@@ -95,6 +95,8 @@ pub enum Effect {
     EndAskingAboutSilence,
     /// Whether the host goes on without the window.
     ShowShared(bool),
+    /// Why the last thing that the user did does not come about, until they do something else.
+    ShowNotDone(Option<String>),
     LoseShells,
     WatchShells,
     /// Another app without a host may have the same data.
@@ -617,6 +619,25 @@ mod tests {
     }
 
     #[test]
+    fn why_something_is_not_done_shows_until_the_user_does_something_else() {
+        let mut trial = Trial::connected();
+        let refused = |why| ToScreen::Refused { number: 1, why };
+        let shows = |does: &[String], what: &str| does.iter().any(|done| done.starts_with(what));
+        assert_eq!(trial.hear(1, refused(Refusal::Gone)), [""; 0]);
+        assert!(shows(
+            &trial.hear(1, refused(Refusal::Busy)),
+            "ShowNotDone(Some("
+        ));
+        assert!(!shows(&trial.write("hello"), "ShowNotDone"));
+        let act = || Event::Did(Action::NextWaiting);
+        assert!(shows(&trial.on(act()), "ShowNotDone(None)"));
+        assert!(!shows(&trial.on(act()), "ShowNotDone"));
+        let (number, what) = (1, Heard::Unsent);
+        let unsent = Event::Connection(connection::Event::Heard { number, what });
+        assert!(shows(&trial.on(unsent), "ShowNotDone(Some("));
+    }
+
+    #[test]
     fn a_question_opens_once_and_not_while_the_app_quits() {
         let mut trial = Trial::connected();
         let question = || Question::Notice {
@@ -780,6 +801,21 @@ mod tests {
         assert_eq!(trial.app.waiting_drafts(), back);
         trial.on(Event::DraftsShown(vec![(key, all)]));
         assert_eq!(trial.app.waiting_drafts(), []);
+    }
+
+    #[test]
+    fn a_text_that_is_too_large_stays_in_its_field() {
+        let mut trial = Trial::connected();
+        // Each of these takes two bytes on its way.
+        let text = "\n".repeat(FROM_SCREEN / 2);
+        let does = trial.on(says(&text));
+        assert!(!does.contains(&"act".to_owned()), "{does:?}");
+        let shows = |what: &str| does.iter().any(|done| done.starts_with(what));
+        assert!(shows("ShowNotDone(Some(") && shows("ShowDrafts"));
+        let key = ("a".to_owned(), Field::Message);
+        let back = [(key, message(&text), true)];
+        let is_back = trial.app.waiting_drafts() == back;
+        assert!(is_back, "it is too long to print");
     }
 
     fn other_host() -> Trouble {

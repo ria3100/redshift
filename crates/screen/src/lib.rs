@@ -22,6 +22,7 @@ pub mod drafts;
 pub mod guard;
 pub mod leaving;
 pub mod menus;
+mod not_done;
 pub mod paste;
 pub mod pointer;
 pub mod quitting;

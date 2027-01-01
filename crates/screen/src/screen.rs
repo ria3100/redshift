@@ -17,6 +17,7 @@ use crate::connection::{self, Connection, Quits};
 use crate::drafts::{Came, Drafts, Key, PAUSE};
 use crate::guard::Guard;
 use crate::leaving;
+use crate::not_done::NotDone;
 use crate::wire::Order;
 
 /// Bytes of an action besides an image.
@@ -31,9 +32,16 @@ pub(crate) struct Screen {
     asking: Asking,
     /// As the host told of them last.
     menus: Menus,
+    /// The user reads why something was not done.
+    shows_not_done: bool,
     /// There is a wait for each already.
     awaits_drafts: bool,
     awaits_guard: bool,
+}
+
+/// Whether the connection would not take it.
+fn is_too_large(action: &Action) -> bool {
+    serde_json::to_vec(action).is_ok_and(|bytes| bytes.len() > FROM_SCREEN - ACTION_ROOM)
 }
 
 impl Screen {
@@ -45,6 +53,7 @@ impl Screen {
             shown_guard: None,
             asking: Asking::default(),
             menus: Menus::default(),
+            shows_not_done: false,
             awaits_drafts: false,
             awaits_guard: false,
         }
@@ -106,6 +115,10 @@ impl Screen {
                     Effect::AskAboutHost(Question::Silence { is_shared })
                 }
                 connection::Effect::EndAskingAboutSilence => Effect::EndAskingAboutSilence,
+                connection::Effect::Unsent => {
+                    self.show_not_done(NotDone::TooLarge, does);
+                    continue;
+                }
                 connection::Effect::LoseShells => Effect::LoseShells,
                 connection::Effect::WatchShells => Effect::WatchShells,
                 connection::Effect::Note(note) => Order::Note(note).into(),
@@ -170,10 +183,8 @@ impl Screen {
             ToScreen::Refused { number, why } => {
                 let note = format!("the host does not do action {number}: {why:?}");
                 does.push(Order::Note(note).into());
-                if self.drafts.refused(number) {
-                    does.push(Effect::ShowDrafts);
-                    self.look_at_drafts_soon(does);
-                }
+                self.show_not_done(NotDone::Refused(why), does);
+                self.put_back(number, does);
             }
             ToScreen::Lost => does.push(Effect::WatchShells),
             ToScreen::Taken { app } => return Some(leaving::Event::Taken { app }),
@@ -185,6 +196,13 @@ impl Screen {
             message => does.push(Effect::Pass(Box::new(message))),
         }
         None
+    }
+
+    fn show_not_done(&mut self, what: NotDone, does: &mut Vec<Effect>) {
+        if let Some(words) = what.words() {
+            self.shows_not_done = true;
+            does.push(Effect::ShowNotDone(Some(words)));
+        }
     }
 
     /// Without a connection it is dropped.
@@ -230,8 +248,13 @@ impl Screen {
                 return self.look_at_guard(now, does);
             }
             Action::Complete { .. } => {}
-            // It may be about that.
-            _ => self.tell(true, now, does),
+            _ => {
+                if std::mem::take(&mut self.shows_not_done) {
+                    does.push(Effect::ShowNotDone(None));
+                }
+                // It may be about that.
+                self.tell(true, now, does);
+            }
         }
         match action {
             Action::AttachImage { session, data } if data.len() > FROM_SCREEN - ACTION_ROOM => {
@@ -248,6 +271,11 @@ impl Screen {
             action => {
                 let number = self.connection.next_action();
                 let sent = self.send_writing(number, &action, now, does);
+                if sent.is_some() && is_too_large(&action) {
+                    self.show_not_done(NotDone::TooLarge, does);
+                    self.put_back(number, does);
+                    return;
+                }
                 // Without a connection it is given back with the next one.
                 if sent.is_none() || self.connection.is_welcome() {
                     let act = FromScreen::Act {
@@ -258,6 +286,14 @@ impl Screen {
                     does.push(Order::Send(act).into());
                 }
             }
+        }
+    }
+
+    /// What the action sent goes back into its field.
+    fn put_back(&mut self, number: u32, does: &mut Vec<Effect>) {
+        if self.drafts.refused(number) {
+            does.push(Effect::ShowDrafts);
+            self.look_at_drafts_soon(does);
         }
     }
 

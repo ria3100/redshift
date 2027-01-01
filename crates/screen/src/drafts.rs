@@ -290,10 +290,10 @@ impl Drafts {
         Some(revision)
     }
 
-    /// The host does not do the action, so what it sent goes back into its field, before what the
+    /// The action is not done, so what it sent goes back into its field, before what the
     /// user wrote since. Returns whether there is something to show.
     pub fn refused(&mut self, number: u32) -> bool {
-        let Some(index) = self.sent.iter().position(|sent| sent.number == number) else {
+        let Some(index) = self.sent.iter().rposition(|sent| sent.number == number) else {
             return false;
         };
         let action = self.sent.remove(index).action;

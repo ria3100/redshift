@@ -203,6 +203,7 @@ mod ffi {
         ) -> *mut c_void;
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
+        pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
         pub(super) fn redshift_ui_set_notifications_blocked(on: bool);
         pub(super) fn redshift_ui_show_draft(
             host: *mut c_void,
@@ -244,12 +245,19 @@ pub(crate) fn update(view: &NSView, json: &str) -> bool {
     unsafe { ffi::redshift_ui_update(pointer(view), json.as_ptr(), json.len()) }
 }
 
-/// What the screens show of the connection with the host. As [`update`], this and the next are only
+/// What the screens show of the connection with the host. As [`update`], this and the next two are only
 /// for what [`defer_to_swift`] runs.
 pub(crate) fn show_connection(state: redshift_screen::connection::State) {
     let silence = state.silence as u8;
     // SAFETY: Takes values and is called on the main thread, where the queue runs.
     unsafe { ffi::redshift_ui_show_connection(state.is_open, state.is_missing, silence) };
+}
+
+/// Why the last thing that the user did does not come about.
+pub(crate) fn show_not_done(words: Option<&str>) {
+    let json = serde_json::json!(words).to_string();
+    // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
+    unsafe { ffi::redshift_ui_show_not_done(json.as_ptr(), json.len()) };
 }
 
 /// Whether macOS lets no notifications of the app through, for the settings to tell.

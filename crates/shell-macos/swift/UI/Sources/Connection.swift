@@ -21,6 +21,8 @@ final class Connection {
     /// It has been gone for a while.
     private(set) var isMissing = false
     private(set) var silence = Silence.none
+    /// Why the last thing that the user did does not come about.
+    fileprivate(set) var notDone: String?
 
     /// Sets only what is another, as each change has the screens drawn anew.
     fileprivate func show(isOpen: Bool, isMissing: Bool, silence: Silence) {
@@ -40,6 +42,13 @@ private struct NeedsHost: ViewModifier {
         let isMissing = Connection.shared.isMissing
         content.disabled(isMissing).opacity(isMissing ? Sizing.disabledOpacity : 1)
     }
+}
+
+@_cdecl("redshift_ui_show_not_done")
+public func redshiftUIShowNotDone(_ json: UnsafePointer<UInt8>?, _ len: Int) {
+    let words = decode(String?.self, json, len) ?? nil
+    Connection.shared.notDone = words
+    if let words { AccessibilityNotification.Announcement(words).post() }
 }
 
 @_cdecl("redshift_ui_show_connection")
