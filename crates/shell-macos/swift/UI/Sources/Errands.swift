@@ -20,16 +20,8 @@ extension ErrandItem {
     }
 
     func line(at now: Date) -> String {
-        if isWorker { return L10n.delegationRow(worker: name, state: status(at: now)) }
-        return switch state {
-        case .running: L10n.errandRunning(bot: name, time: time(at: now))
-        case .done: L10n.errandDone(bot: name, time: time(at: now))
-        case .stopped: L10n.errandStopped(bot: name)
-        case .failed: L10n.errandFailed(bot: name)
-        case .limited: L10n.errandLimited(bot: name)
-        case .timedOut: L10n.errandTimedOutShort(bot: name)
-        case .cutOff: L10n.errandCutOff(bot: name)
-        }
+        let state = status(at: now)
+        return isWorker ? L10n.delegationRow(worker: name, state: state) : L10n.errandRow(bot: name, state: state)
     }
 
     fileprivate func status(at now: Date) -> String {

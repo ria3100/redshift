@@ -87,7 +87,7 @@ For calls that objc2 marks unsafe but whose preconditions are guaranteed by the 
 | 書き直す | Start over | Going back to a message to write it anew (「やり直す」 is Redo) |
 | 片付ける / 削除前のコマンド | Archive / Cleanup | Putting a session away / the command that runs before a worktree is deleted |
 | 削除 / 取り除く | Delete / Remove | It is gone / it only leaves a list |
-| ○○からの依頼 | Asked by … | What the app asked an agent for |
+| ○○からの依頼 / ○○への依頼 | Request from … / Request to … | A row of the conversation for what somebody other than the user asked the agent for / for what a bot or a Worker was asked for |
 | PR | pull request | Never 「プルリクエスト」; a space on both sides (「PR を見守る」) |
 | メッセージ / 指示 | message / — | What the user sends / only in the hints of the fields that it is written in |
 | 送信待ち / 保留中 | Queued / On hold | A message that goes by itself / one that goes only when the user resumes |

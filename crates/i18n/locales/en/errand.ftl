@@ -6,14 +6,8 @@ errand-changed = The files of “{ $bot }” have changed since you agreed to th
 errand-no-bot = “{ $bot }” does not exist any more.
 errand-limit = The usage limit was reached. It resets { $time }.
 errand-timed-out = Stopped, as it was not done after { $minutes } minutes.
-errand-running = Asked { $bot }, working for { $time }
-errand-done = Asked { $bot } · { $time }
+errand-row = Request to { $bot } · { $state }
 errand-stop = Stop “{ $name }”
-errand-stopped = Asked { $bot } · stopped
-errand-failed = Asked { $bot } · failed
-errand-limited = Asked { $bot } · usage limit reached
-errand-timed-out-short = Asked { $bot } · out of time
-errand-cut-off = Asked { $bot } · cut off as Redshift ended
 errand-remembered =
     { $count ->
         [one] { $count } thing remembered
