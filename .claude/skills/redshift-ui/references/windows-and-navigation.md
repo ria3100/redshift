@@ -374,7 +374,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   first two open a field in their place, with Close and, as its primary button, Post on GitHub…, which shows the text once more in a dialog
   every time. Escape closes it too. What was written stays, the button then says Continue Writing, and it goes only once GitHub has it.
   A line under the field says how it went. Where nothing can be written a line says why instead, with Open in Browser for a pull request
-  that ended; what the user wrote there stays to be copied or deleted. A thread that the user writes in is never folded.
+  that ended; what the user wrote there stays to be copied or deleted. A thread that the user writes in is never
+  folded, and stays open after that until they fold it.
   A button with a quotation mark adds a thread or a comment to the message as a quote: at the end of a thread, or in the line of the comment's author.
 - When GitHub cannot be asked, a button with an orange triangle and "GitHub" stands where the pull request would. It opens a
   popover that says why, with the commands to copy as in the settings (`SetupGuide`), and Check Again.

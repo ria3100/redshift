@@ -53,6 +53,7 @@ final class PullModel {
         guard text != reply(at: place) else { return }
         // It stays open once it is empty.
         fields[place] = true
+        keepInSight(place)
         replies[place] = text
         rust.send(.write(session: place.session, writing: .reply(pull: place.pull, to: place.to, text: text)))
     }
@@ -62,6 +63,13 @@ final class PullModel {
     func open(_ place: ReplyPlace) {
         begun = place
         fields[place] = true
+        keepInSight(place)
+    }
+
+    /// A thread that the user writes in does not fold once that is sent or deleted.
+    private func keepInSight(_ place: ReplyPlace) {
+        guard place.session == snapshot.session, case let .talk(id) = place.to, !opened.contains(id) else { return }
+        opened.insert(id)
     }
 
     /// What is written in it stays.
@@ -100,6 +108,7 @@ final class PullModel {
         let place = ReplyPlace(session: session, pull: pull, to: to)
         // It was sent, or emptied on another screen.
         if text.isEmpty { fields[place] = nil }
+        if !text.isEmpty || !reply(at: place).isEmpty { keepInSight(place) }
         replies[place] = text
         editors[place]?.show(Draft(text: text), of: place.name, goesOn: goesOn)
         return true
@@ -606,21 +615,25 @@ private struct PullPageView: View {
         }
     }
 
-    @ViewBuilder
+    /// The card keeps its place in the view whatever stands above it, or a field in it would lose the keyboard.
     private func talk(_ talk: PullTalk) -> some View {
         // One that the user writes in stays in sight.
         let isWritten = model.place(.talk(id: talk.id)).map { !model.reply(at: $0).isEmpty } ?? false
-        if let reason = talk.folded, !isWritten {
-            let about = talk.place ?? name(talk.comments.first?.author ?? "")
-            fold(about + " · " + reason.title, talk.id) { card(talk) }
-        } else {
-            VStack(alignment: .leading, spacing: Spacing.small) {
-                if let place = talk.place {
-                    Text(verbatim: place).codeText().lineLimit(1).truncationMode(.head).help(place)
+        let isOpen = talk.folded == nil || isWritten || model.opened.contains(talk.id)
+        return VStack(alignment: .leading, spacing: talk.folded == nil ? Spacing.small : Spacing.standard) {
+            if let reason = talk.folded {
+                let title = (talk.place ?? name(talk.comments.first?.author ?? "")) + " · " + reason.title
+                if isWritten {
+                    Text(verbatim: title).textRole(.body).foregroundStyle(ColorRole.secondaryText).lineLimit(1).truncationMode(.middle).help(title)
+                } else {
+                    foldButton(title, talk.id, isOpen: isOpen)
                 }
-                card(talk)
+            } else if let place = talk.place {
+                Text(verbatim: place).codeText().lineLimit(1).truncationMode(.head).help(place)
             }
+            if isOpen { card(talk) }
         }
+        .animation(.fade, value: isOpen)
     }
 
     private func card(_ talk: PullTalk) -> some View {
@@ -688,23 +701,27 @@ private struct PullPageView: View {
     private func fold(_ title: String, _ part: String, @ViewBuilder _ content: () -> some View) -> some View {
         let isOpen = model.opened.contains(part)
         return VStack(alignment: .leading, spacing: Spacing.standard) {
-            Button { model.toggle(part) } label: {
-                HStack(spacing: Spacing.standard) {
-                    Text(verbatim: title).lineLimit(1).truncationMode(.middle)
-                    Image(systemName: "chevron.right")
-                        .font(TextRole.caption.font(.semibold))
-                        .rotationEffect(.degrees(isOpen ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .textRole(.body)
-                .foregroundStyle(ColorRole.secondaryText)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.bare())
-            .help(title)
+            foldButton(title, part, isOpen: isOpen)
             if isOpen { content() }
         }
         .animation(.fade, value: isOpen)
+    }
+
+    private func foldButton(_ title: String, _ part: String, isOpen: Bool) -> some View {
+        Button { model.toggle(part) } label: {
+            HStack(spacing: Spacing.standard) {
+                Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.right")
+                    .font(TextRole.caption.font(.semibold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+            .textRole(.body)
+            .foregroundStyle(ColorRole.secondaryText)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.bare())
+        .help(title)
     }
 }
 
