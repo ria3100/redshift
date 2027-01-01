@@ -977,6 +977,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_editor_shows_the_folder_and_the_files_of_a_bot_in_one_line() {
+        let file = |path: &str| (path.to_owned(), String::new());
+        let sheet = |project: Option<&str>| Sheet {
+            id: "s".into(),
+            purpose: BotSheetPurpose::Edit,
+            project: project.map(str::to_owned),
+            folder: "a\n\u{202E}b".into(),
+            look: look(),
+            agent: None,
+            read: Read {
+                name: "a".into(),
+                description: String::new(),
+                soul: Soul {
+                    name: None,
+                    body: String::new(),
+                },
+                skills: Vec::new(),
+                files: vec![file("SOUL.md"), file("skills/c\n\u{202E}d/SKILL.md")],
+                mark: String::new(),
+            },
+            shown: 0,
+        };
+        let item = sheet(None).item();
+        assert_eq!(item.path, "a⟨U+000A⟩⟨U+202E⟩b");
+        assert_eq!(item.bot.id, "a\n\u{202E}b", "it is known by its folder");
+        assert_eq!(
+            item.files,
+            ["SOUL.md", "skills/c⟨U+000A⟩⟨U+202E⟩d/SKILL.md"]
+        );
+        let path = format!("{FOLDER}/a⟨U+000A⟩⟨U+202E⟩b");
+        assert_eq!(sheet(Some("p")).item().path, path);
+    }
+
     struct Data(PathBuf);
 
     impl Data {

@@ -340,3 +340,39 @@ pub(crate) fn from_git(moment: git::Moment) -> Moment {
         rules: moment.rules,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::process::Command;
+
+    use super::*;
+
+    #[test]
+    fn the_file_in_the_way_is_named_in_one_line() {
+        let folder =
+            std::env::temp_dir().join(format!("redshift-rewind-{}", redshift_core::id::new_id()));
+        fs::create_dir(&folder).unwrap();
+        for arguments in [
+            &["init", "-q"][..],
+            &["commit", "-q", "--allow-empty", "-m", "one"],
+        ] {
+            let done = Command::new("git")
+                .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(arguments)
+                .current_dir(&folder)
+                .status();
+            assert!(done.unwrap().success());
+        }
+        let file = folder.join("a\n\u{202E}b");
+        fs::write(&file, "of then").unwrap();
+        let then = from_git(repository(&folder).unwrap().moment().unwrap());
+        fs::remove_file(&file).unwrap();
+        fs::write(folder.join(".gitignore"), "a*\n").unwrap();
+        fs::write(&file, "ignored now").unwrap();
+        let why = plan(&folder, &then, Around::default()).unwrap_err();
+        assert!(why.contains("a⟨U+000A⟩⟨U+202E⟩b"), "{why}");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+}

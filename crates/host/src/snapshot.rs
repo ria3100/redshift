@@ -32,7 +32,7 @@ use redshift_core::workspace::{
     Activity, Comment, Look, Mode, Place, Project, Session, Side, Status, Symbol, Workspace,
     monogram,
 };
-use redshift_git::{Change, FileDiff, LineKind};
+use redshift_git::{Altered, Change, FileDiff, LineKind};
 
 use crate::bots::{FOLDER, Found as FoundBot};
 use crate::changes::Changes;
@@ -549,6 +549,15 @@ fn offer_redo(rows: &mut [ChatRow], session: Option<&Session>, live: &Live) {
     }
 }
 
+fn redo_file(file: &Altered) -> RedoFile {
+    let path = file.path.to_string_lossy().into_owned();
+    RedoFile {
+        name: visible_in_one_line(&path).into_owned(),
+        path,
+        change: change(file.change),
+    }
+}
+
 fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
     let plan = redo.plan.as_ref().filter(|_| redo.files);
     let ready = plan.and_then(|plan| plan.as_ref().ok());
@@ -567,18 +576,7 @@ fn redo_item(redo: &Redo, live: &Live) -> RedoItem {
             None => RedoState::StopsFirst,
         },
         can_do: false,
-        changed: changed
-            .iter()
-            .take(MAX_REDO_FILES)
-            .map(|file| {
-                let path = file.path.to_string_lossy().into_owned();
-                RedoFile {
-                    name: visible_in_one_line(&path).into_owned(),
-                    path,
-                    change: change(file.change),
-                }
-            })
-            .collect(),
+        changed: changed.iter().take(MAX_REDO_FILES).map(redo_file).collect(),
         count: count(changed.len()),
         removed: count(
             changed
@@ -1837,7 +1835,7 @@ fn bot_entry(project: Option<String>, look: &Look, found: &FoundBot) -> BotEntry
     let (name, description, problem) = match &found.bot {
         Ok(bot) => (bot.name.clone(), bot.description.clone(), None),
         Err(problem) => (
-            visible(&found.folder).into_owned(),
+            visible_in_one_line(&found.folder).into_owned(),
             String::new(),
             Some(problem.text()),
         ),
@@ -1954,6 +1952,29 @@ mod tests {
         };
         let file = given(&of, true).files.remove(0);
         assert_eq!((&*file.path, &*file.name), (path, "a⟨U+000A⟩⟨U+202E⟩b.rs"));
+    }
+
+    #[test]
+    fn a_file_to_take_back_is_known_by_its_path_and_shown_by_its_name() {
+        let path = "a\n\u{202E}b.rs";
+        let file = redo_file(&Altered {
+            path: path.into(),
+            change: redshift_git::Change::Modified,
+        });
+        assert_eq!((&*file.path, &*file.name), (path, "a⟨U+000A⟩⟨U+202E⟩b.rs"));
+    }
+
+    #[test]
+    fn a_bot_that_cannot_be_read_is_named_by_its_folder_in_one_line() {
+        let found = FoundBot {
+            folder: "a\n\u{202E}b".into(),
+            bot: Err(crate::bots::Problem::TooMany),
+        };
+        let bot = bot_entry(None, &Look::default(), &found).bot;
+        assert_eq!(
+            (&*bot.id, &*bot.name),
+            (&*found.folder, "a⟨U+000A⟩⟨U+202E⟩b")
+        );
     }
 
     #[test]

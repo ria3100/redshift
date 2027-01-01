@@ -15,7 +15,7 @@ use redshift_agent::{
     Trouble,
 };
 use redshift_core::id::new_id;
-use redshift_core::text::visible;
+use redshift_core::text::{visible, visible_in_one_line};
 use redshift_core::workspace::Mode;
 use redshift_os::after;
 use redshift_os::process::own_program;
@@ -120,7 +120,7 @@ pub(crate) fn explain(agent: &dyn Agent, trouble: &Trouble) -> String {
         Trouble::EditedBot(path) => tr!(
             "agent-edited-bot",
             agent = name,
-            path = visible(path).into_owned()
+            path = visible_in_one_line(path).into_owned()
         ),
         Trouble::ModeWithBot(mode) => {
             tr!("agent-mode-with-bot", agent = name, mode = mode_name(*mode))
@@ -479,11 +479,20 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use redshift_agent::Gate;
+    use redshift_core::agent::AgentId;
     use redshift_core::timeline::NoWorkers;
 
     use super::testing::caller;
     use super::*;
     use crate::process::testing::idle;
+
+    #[test]
+    fn the_file_of_a_bot_that_was_edited_shows_in_one_line() {
+        let trouble = Trouble::EditedBot("/bots/a\n\u{202E}b/SOUL.md".into());
+        let agent = redshift_agent::agent(&AgentId::ClaudeCode).unwrap();
+        let text = explain(agent, &trouble);
+        assert!(text.contains("/bots/a⟨U+000A⟩⟨U+202E⟩b/SOUL.md"), "{text}");
+    }
 
     #[test]
     fn an_agent_without_workers_can_edit_at_once() {

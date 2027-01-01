@@ -23,7 +23,7 @@ use super::question::About;
 use super::screen::ScreenId;
 use super::{State, now, refresh_soon, with, worktree_of};
 use crate::operation::Stopping;
-use crate::snapshot::activity_of;
+use crate::snapshot::{activity_of, with_tilde};
 use crate::work::{self, Kept, Loss, inspect, loses_nothing};
 use redshift_protocol::message::{Choice, Question, ToScreen};
 
@@ -790,7 +790,7 @@ fn tell_kept(at: ScreenId, root: &Path, reason: &str) {
     let words = || {
         let message = tr!(
             "dialog-worktree-kept-message",
-            folder = root.display().to_string(),
+            folder = with_tilde(root),
             reason = reason
         );
         (tr!("dialog-worktree-kept-title"), message)
@@ -873,6 +873,28 @@ mod tests {
         };
         let text = losses(String::new(), Some(&left));
         assert!(text.contains("work⟨U+202E⟩"), "{text}");
+    }
+
+    #[test]
+    fn a_worktree_that_was_kept_is_told_of_in_one_line() {
+        let (state, data) = with_sessions();
+        STATE.set(Some(state));
+        tell_kept(AT, Path::new("/w/a\n\u{202E}b"), "busy");
+        let message = on(|state| {
+            state
+                .for_screens
+                .drain(..)
+                .find_map(|(_, what)| match what {
+                    ToScreen::Ask {
+                        question: Question::Notice { message, .. },
+                        ..
+                    } => Some(message),
+                    _ => None,
+                })
+        });
+        let message = message.unwrap();
+        assert!(message.contains("/w/a⟨U+000A⟩⟨U+202E⟩b"), "{message}");
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     /// A state in which the session "a" is being deleted and `command` cleans up; with its removal
