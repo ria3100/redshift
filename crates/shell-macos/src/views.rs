@@ -61,7 +61,7 @@ pub(crate) fn show(host: &HostId, shown: Shown) -> bool {
         return true;
     }
     if shown.part == Part::Icons {
-        return crate::swift_ui::show_icons(shown.body.get());
+        return crate::swift_ui::show_icons(host, shown.body.get());
     }
     if let Some(view) = view(host, shown.part) {
         crate::swift_ui::update(&view, shown.body.get())
@@ -184,7 +184,7 @@ pub(crate) fn make_report(
     report: &ReportSnapshot,
     perform: fn(&HostId, Action),
 ) -> Option<Retained<NSView>> {
-    let view = SwiftView::of_report(report, move |action| perform(&HostId::Own, action))?;
+    let view = SwiftView::of_report(report, perform)?;
     let content = view.view.clone();
     REPORT.set(Some(view));
     Some(content)
@@ -193,9 +193,7 @@ pub(crate) fn make_report(
 fn make_part(host: &HostId, part: Part, perform: fn(&HostId, Action)) -> Option<Retained<NSView>> {
     let key = (host.clone(), part);
     let first = EARLY.with_borrow_mut(|early| early.remove(&key))?;
-    let on = host.clone();
-    let run = move |action| perform(&on, action);
-    let view = SwiftView::new(host.clone(), part, first.body.get(), run)?;
+    let view = SwiftView::new(host.clone(), part, first.body.get(), perform)?;
     let content = view.view.clone();
     if let Some(state) = STATES.with_borrow(|states| states.get(host).copied()) {
         crate::swift_ui::show_connection(&content, state);

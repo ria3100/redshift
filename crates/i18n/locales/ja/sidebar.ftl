@@ -23,6 +23,8 @@ sidebar-project-menu = { $project } の操作
 sidebar-bot-menu = 「{ $name }」の操作
 sidebar-new-session-where = 新しいセッションを始めるプロジェクト
 sidebar-in-worktree = worktree
+# Of a machine when another has the same name.
+sidebar-machine-at = { $name }（{ $address }）
 sidebar-pull = PR #{ $number }
 
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.

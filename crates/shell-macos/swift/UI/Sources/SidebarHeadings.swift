@@ -87,6 +87,8 @@ struct FoldHeading<Mark: View, Controls: View>: View {
     var showsCount = false
     /// In the color of text, as the name of something.
     var isName = false
+    /// Where that is, beside the name.
+    var machine: SidebarMachine?
     /// The chevron stands where others have their symbol.
     var hasChevronFirst = false
     var hasControls = true
@@ -104,11 +106,21 @@ struct FoldHeading<Mark: View, Controls: View>: View {
                     if hasChevronFirst { chevron.frame(width: monogramSide) }
                     mark
                     HStack(spacing: Spacing.small) {
-                        Text(verbatim: title)
-                            .textRole(.body, weight: isName ? .medium : .regular)
-                            .foregroundStyle(isName || hovered ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
-                            .materialInk()
-                            .lineLimit(1)
+                        if let machine {
+                            // Without the name of the machine if there is no room for both.
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: Spacing.small) {
+                                    name
+                                    place(machine)
+                                }
+                                HStack(spacing: Spacing.small) {
+                                    name
+                                    MachineMark(machine: machine)
+                                }
+                            }
+                        } else {
+                            name
+                        }
                         if !hasChevronFirst { chevron }
                     }
                     Spacer(minLength: 0)
@@ -135,6 +147,22 @@ struct FoldHeading<Mark: View, Controls: View>: View {
         .padding(.trailing, hasControls ? Spacing.small : 0)
         .background { if hovered { RoundedRectangle.rounded(Radius.row).fill(Fill.hover) } }
         .onHover { hovered = $0 }
+    }
+
+    private var name: some View {
+        Text(verbatim: title)
+            .textRole(.body, weight: isName ? .medium : .regular)
+            .foregroundStyle(isName || hovered ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(ColorRole.secondaryTextOnGlass))
+            .materialInk()
+            .lineLimit(1)
+    }
+
+    private func place(_ machine: SidebarMachine) -> some View {
+        HStack(spacing: Spacing.small) {
+            MachineMark(machine: machine)
+            Text(verbatim: machine.name).foregroundStyle(ColorRole.secondaryTextOnGlass).materialInk().lineLimit(1)
+        }
+        .textRole(.caption)
     }
 
     private var chevron: some View {

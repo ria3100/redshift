@@ -213,6 +213,7 @@ nonisolated public struct OperationMark: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
+    public var machine: String?
     public var id: String
     public var name: String
     public var monogram: String
@@ -226,7 +227,8 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
     public var canRemove: Bool
     public var isMissing: Bool
 
-    public init(id: String, name: String, monogram: String, icon: String?, path: String, expanded: Bool, sessions: SessionList, inactive: SessionList, archived: SessionList, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
+    public init(machine: String?, id: String, name: String, monogram: String, icon: String?, path: String, expanded: Bool, sessions: SessionList, inactive: SessionList, archived: SessionList, checksWorktrees: Bool, canRemove: Bool, isMissing: Bool) {
+        self.machine = machine
         self.id = id
         self.name = name
         self.monogram = monogram
@@ -245,12 +247,66 @@ nonisolated public struct ProjectItem: Codable, Hashable, Sendable {
 nonisolated public struct SessionList: Codable, Hashable, Sendable {
     public var expanded: Bool
     public var count: UInt32
-    public var rows: [SessionItem]
+    public var rows: [ListedSession]
 
-    public init(expanded: Bool, count: UInt32, rows: [SessionItem]) {
+    public init(expanded: Bool, count: UInt32, rows: [ListedSession]) {
         self.expanded = expanded
         self.count = count
         self.rows = rows
+    }
+}
+
+nonisolated public struct ListedSession: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var item: SessionItem
+
+    public init(machine: String?, item: SessionItem) {
+        self.machine = machine
+        self.item = item
+    }
+}
+
+nonisolated public struct ListedBot: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var entry: BotEntry
+
+    public init(machine: String?, entry: BotEntry) {
+        self.machine = machine
+        self.entry = entry
+    }
+}
+
+nonisolated public struct ListedSchedule: Codable, Hashable, Sendable {
+    public var machine: String?
+    public var item: ScheduleItem
+
+    public init(machine: String?, item: ScheduleItem) {
+        self.machine = machine
+        self.item = item
+    }
+}
+
+nonisolated public struct ListedSchedules: Codable, Hashable, Sendable {
+    public var onlyBot: String?
+    public var items: [ListedSchedule]
+    public var isLost: Bool
+
+    public init(onlyBot: String?, items: [ListedSchedule], isLost: Bool) {
+        self.onlyBot = onlyBot
+        self.items = items
+        self.isLost = isLost
+    }
+}
+
+nonisolated public struct SidebarMachine: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var label: String
+
+    public init(id: String, name: String, label: String) {
+        self.id = id
+        self.name = name
+        self.label = label
     }
 }
 
@@ -283,11 +339,12 @@ nonisolated public struct IconImage: Codable, Hashable, Sendable {
 }
 
 nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
+    public var machines: [SidebarMachine]
     public var tab: SidebarTab
     public var othersWait: Bool
     public var inbox: [InboxList]
     public var botsExpanded: Bool
-    public var bots: [BotEntry]
+    public var bots: [ListedBot]
     public var botsFolder: String
     public var project: String?
     public var botSheet: BotSheet?
@@ -295,13 +352,14 @@ nonisolated public struct SidebarSnapshot: Codable, Hashable, Sendable {
     public var botAgents: [BotAgentItem]
     public var place: SidebarPlace
     public var scheduleTrouble: Bool
-    public var schedules: ScheduleList?
+    public var schedules: ListedSchedules?
     public var scheduleSheet: ScheduleSheet?
     public var scheduleHistory: ScheduleHistory?
     public var projects: [ProjectItem]
     public var selected: String?
 
-    public init(tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [BotEntry], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ScheduleList?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selected: String?) {
+    public init(machines: [SidebarMachine], tab: SidebarTab, othersWait: Bool, inbox: [InboxList], botsExpanded: Bool, bots: [ListedBot], botsFolder: String, project: String?, botSheet: BotSheet?, botSaved: BotSaved?, botAgents: [BotAgentItem], place: SidebarPlace, scheduleTrouble: Bool, schedules: ListedSchedules?, scheduleSheet: ScheduleSheet?, scheduleHistory: ScheduleHistory?, projects: [ProjectItem], selected: String?) {
+        self.machines = machines
         self.tab = tab
         self.othersWait = othersWait
         self.inbox = inbox

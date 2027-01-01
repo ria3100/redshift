@@ -61,6 +61,10 @@ Swift only draws them. Headings are plain, groups are set apart by spacing only,
 - **Projects** has a heading for each project, with its sessions, Inactive and Archived, and “Add Project” at the end. The
   rows are not indented: they begin where the project's icon does.
 - No session is listed twice in a tab.
+- **Other machines** (`MachineMark`): what is on another machine has the symbol of a display, and nothing stands for this Mac. In
+  Inbox it is before the branch. In Projects it is after the name of the project, with the name of the machine if there is room for both,
+  and the rows below have none. A bot has it at the right, where “…” comes with the pointer, and a schedule before its times. The tooltip and
+  VoiceOver name the machine, with its address if two have the same name.
 - **Order**: projects and sessions by the last message of the user. Working agents move nothing.
 - **Headings** (`FoldHeading`) are 28pt: a chevron after the name, except for Inbox's Inactive and Archived, which have it in
   the column of the icons. A click folds, and that is kept. The number shows while folded, for Inactive and Archived always. The

@@ -108,6 +108,7 @@ impl Trial {
         self.on(Event::Heard {
             number: self.number,
             what: Heard::Message(message),
+            at: 0,
         })
     }
 
@@ -147,6 +148,7 @@ impl Trial {
         self.on(Event::Heard {
             number: self.number,
             what: Heard::Closed,
+            at: 0,
         })
     }
 
@@ -346,6 +348,7 @@ fn who_does_not_tell_who_it_is_is_listed() {
             trial.on(Event::Heard {
                 number: trial.number,
                 what: Heard::Unreadable,
+                at: 0,
             })
         },
     ];
@@ -852,6 +855,13 @@ fn a_host_of_another_version_is_not_talked_to() {
     trial.tried(Ok(()));
     let what = Heard::Unreadable;
     let number = trial.number;
-    assert_eq!(trial.on(Event::Heard { number, what }), ["close"]);
+    assert_eq!(
+        trial.on(Event::Heard {
+            number,
+            what,
+            at: 0
+        }),
+        ["close"]
+    );
     assert_eq!(trial.why(), Some(Why::OtherVersion));
 }

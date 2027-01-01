@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::Builder;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use redshift_core::log;
 use redshift_core::text::visible;
@@ -342,7 +342,10 @@ fn open(
             result,
         },
     );
-    let hear = move |what| tell(post, Event::Heard { number, what });
+    let hear = move |what| {
+        let at = seconds_now();
+        tell(post, Event::Heard { number, what, at });
+    };
     // Only `ssh` has the other end, and it made sure of the machine.
     let trusts = |_: &_| true;
     let limits = (FROM_SCREEN, TO_SCREEN);
@@ -357,6 +360,14 @@ fn open(
             hear(Heard::Closed);
         }
     }
+}
+
+/// What the clock shows, in seconds since 1970.
+fn seconds_now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| {
+        i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+    })
 }
 
 fn leave(open: Open, patience: Duration) {

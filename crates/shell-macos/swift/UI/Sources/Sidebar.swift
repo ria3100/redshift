@@ -18,7 +18,10 @@ final class SidebarModel {
     init(_ snapshot: SidebarSnapshot) { self.snapshot = snapshot }
 
     /// The project new sessions go to.
-    var project: ProjectItem? { snapshot.projects.first { $0.id == snapshot.project } }
+    var project: ProjectItem? { ownProjects.first { $0.id == snapshot.project } }
+
+    /// Those of this Mac.
+    var ownProjects: [ProjectItem] { snapshot.projects.filter { $0.machine == nil } }
 
     /// The bot that waits for the user to agree.
     var agreement: BotSheet? { snapshot.botSheet.flatMap { $0.purpose == .edit ? nil : $0 } }
@@ -34,7 +37,7 @@ struct SidebarScreen: View {
             ZStack(alignment: .top) {
                 sessions
                 if let list = model.snapshot.schedules {
-                    ScheduleRows(list: list, hasProjects: !model.snapshot.projects.isEmpty) { rust.send($0) }
+                    ScheduleRows(list: list, machines: model.snapshot.machines, hasProjects: !model.ownProjects.isEmpty, rust: rust)
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -47,7 +50,7 @@ struct SidebarScreen: View {
             BotEditor(draft: draft, model: model) { rust.send($0) }
         }
         .sheet(item: model.snapshot.scheduleSheet == nil ? agreement : .constant(nil)) { sheet in
-            BotAgreement(sheet: sheet, project: model.snapshot.projects.first { $0.id == sheet.project }?.name ?? "") { rust.send($0) }
+            BotAgreement(sheet: sheet, project: model.ownProjects.first { $0.id == sheet.project }?.name ?? "") { rust.send($0) }
         }
         .sheet(item: schedule) { sheet in
             ScheduleEditor(sheet: sheet, latest: { model.snapshot.scheduleSheet ?? sheet }, agreement: agreement) { rust.send($0) }
@@ -123,23 +126,23 @@ private struct SidebarList: View {
         case project(ProjectItem)
         case inactive(ProjectItem)
         case archived(ProjectItem)
-        case session(SessionItem, of: ProjectItem?)
+        case session(ListedSession, of: ProjectItem?)
         case addProject
         case noProjects
         case bots
-        case bot(BotEntry)
+        case bot(ListedBot)
 
         var id: String {
             switch self {
             case let .group(group): "group \(group.group)"
-            case let .project(project): "project \(project.id)"
-            case let .inactive(project): "inactive \(project.id)"
-            case let .archived(project): "archived \(project.id)"
-            case let .session(session, _): "session \(session.id)"
+            case let .project(project): "project \(project.key)"
+            case let .inactive(project): "inactive \(project.key)"
+            case let .archived(project): "archived \(project.key)"
+            case let .session(session, _): "session \(HostKey(machine: session.machine, id: session.item.id))"
             case .addProject: "add project"
             case .noProjects: "no projects"
             case .bots: "bots"
-            case let .bot(bot): "bot \(bot.id)"
+            case let .bot(bot): "bot \(HostKey(machine: bot.machine, id: bot.entry.id))"
             }
         }
 
@@ -154,6 +157,8 @@ private struct SidebarList: View {
     }
 
     private var snapshot: SidebarSnapshot { model.snapshot }
+
+    private func machine(_ id: String?) -> SidebarMachine? { snapshot.machines.named(id) }
 
     var body: some View {
         let entries = entries
@@ -171,10 +176,10 @@ private struct SidebarList: View {
         if snapshot.projects.isEmpty {
             entries += [.noProjects, .addProject]
         } else if snapshot.tab == .inbox {
-            let projects = Dictionary(snapshot.projects.map { ($0.id, $0) }) { first, _ in first }
+            let projects = Dictionary(snapshot.projects.map { ($0.key, $0) }) { first, _ in first }
             for group in snapshot.inbox where group.list.count > 0 || group.group == .sessions {
                 entries.append(.group(group))
-                entries += group.list.rows.map { .session($0, of: projects[$0.project]) }
+                entries += group.list.rows.map { .session($0, of: projects[HostKey(machine: $0.machine, id: $0.item.project)]) }
             }
         } else {
             for project in snapshot.projects {
@@ -203,21 +208,26 @@ private struct SidebarList: View {
         case let .group(group): heading(group)
         case let .project(project): heading(project)
         case let .inactive(project):
-            fold(L10n.sidebarInactive, L10n.sidebarInactiveAll, project.inactive) { .setInactiveExpanded(project: project.id, on: $0) }
+            fold(L10n.sidebarInactive, L10n.sidebarInactiveAll, project.inactive, project.machine) { .setInactiveExpanded(project: project.id, on: $0) }
         case let .archived(project):
-            fold(L10n.sidebarArchived, L10n.attentionArchived, project.archived) { .setArchiveExpanded(project: project.id, on: $0) }
+            fold(L10n.sidebarArchived, L10n.attentionArchived, project.archived, project.machine) { .setArchiveExpanded(project: project.id, on: $0) }
         case let .session(session, project):
-            SessionRow(session: session, project: project, isSelected: session.id == snapshot.selected) {
-                rust.send(.selectSession(session: session.id))
+            let (item, rust) = (session.item, rust.on(session.machine))
+            let isSelected = session.machine == nil && item.id == snapshot.selected
+            // In a project its heading says where that is.
+            SessionRow(session: item, project: project, machine: project == nil ? nil : machine(session.machine), isSelected: isSelected) {
+                rust.send(.selectSession(session: item.id))
             }
-            .contextMenu { SessionMenu(session: session, rust: rust) }
+            .contextMenu { SessionMenu(session: item, rust: rust) }
         case .addProject:
             SimpleRow(L10n.sidebarAddProjectRow, symbol: "plus") { rust.send(.addProject) }
                 .help(Shortcut.addProject.after(L10n.sidebarAddProject))
                 .accessibilityLabel(L10n.sidebarAddProject)
         case .noProjects: SidebarNote(L10n.sidebarNoProjects)
         case .bots: botsHeading
-        case let .bot(bot): BotRow(entry: bot, isEnabled: !snapshot.projects.isEmpty, rust: rust)
+        case let .bot(bot): BotRow(
+                entry: bot.entry, machine: machine(bot.machine), isEnabled: snapshot.projects.contains { $0.machine == bot.machine }, rust: rust.on(bot.machine)
+            )
         }
     }
 
@@ -238,16 +248,16 @@ private struct SidebarList: View {
     private var newSession: some View {
         if let project = snapshot.projects.first, snapshot.projects.count == 1 {
             IconButton(L10n.sidebarNewSession, symbol: "plus", tooltip: Shortcut.newSession.after(L10n.sidebarNewSession)) {
-                rust.send(.newSession(project: project.id, bot: nil, inFolder: false))
+                rust.on(project.machine).send(.newSession(project: project.id, bot: nil, inFolder: false))
             }
             .materialInk()
         } else {
             Menu {
                 Section(L10n.sidebarNewSessionWhere) {
-                    ForEach(snapshot.projects, id: \.id) { project in
-                        Button { rust.send(.newSession(project: project.id, bot: nil, inFolder: false)) } label: {
+                    ForEach(snapshot.projects, id: \.key) { project in
+                        Button { rust.on(project.machine).send(.newSession(project: project.id, bot: nil, inFolder: false)) } label: {
                             Text(verbatim: project.name)
-                            if snapshot.projects.contains(where: { $0.name == project.name && $0.id != project.id }) { Text(verbatim: project.path) }
+                            if let detail = detail(project) { Text(verbatim: detail) }
                         }
                     }
                 }
@@ -269,12 +279,21 @@ private struct SidebarList: View {
         }
     }
 
+    /// What tells it from others in a menu.
+    private func detail(_ project: ProjectItem) -> String? {
+        let hasTwin = snapshot.projects.contains { $0.name == project.name && $0.machine == project.machine && $0.id != project.id }
+        let parts = [machine(project.machine)?.label, hasTwin ? project.path : nil].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private func heading(_ project: ProjectItem) -> some View {
+        let (rust, machine) = (rust.on(project.machine), machine(project.machine))
+        let label = machine.map { named(project.name, whose: $0.label) } ?? project.name
         let count = Int(project.sessions.count + project.inactive.count)
-        return FoldHeading(title: project.name, label: project.name, help: project.path, count: count, isOpen: project.expanded, isName: true) {
+        return FoldHeading(title: project.name, label: label, help: project.path, count: count, isOpen: project.expanded, isName: true, machine: machine) {
             rust.send(.setExpanded(project: project.id, on: !project.expanded))
         } mark: {
-            ProjectIcon(id: project.icon, monogram: project.monogram)
+            ProjectIcon(machine: project.machine, id: project.icon, monogram: project.monogram)
         } controls: { isNear in
             if project.checksWorktrees { ChecksWorktrees() }
             MoreMenu(label: L10n.sidebarProjectMenu(project: project.name), isShown: isNear) { ProjectMenu(project: project, rust: rust) }
@@ -286,9 +305,9 @@ private struct SidebarList: View {
         .contextMenu { ProjectMenu(project: project, rust: rust) }
     }
 
-    private func fold(_ title: String, _ label: String, _ list: SessionList, _ action: @escaping (Bool) -> Action) -> some View {
+    private func fold(_ title: String, _ label: String, _ list: SessionList, _ machine: String?, _ action: @escaping (Bool) -> Action) -> some View {
         FoldHeading(title: title, label: label, count: Int(list.count), isOpen: list.expanded, showsCount: true, hasControls: false) {
-            rust.send(action(!list.expanded))
+            rust.on(machine).send(action(!list.expanded))
         } controls: { _ in EmptyView() }
     }
 
@@ -375,6 +394,7 @@ private struct BotMenu: View {
 /// Begins a session with the bot.
 private struct BotRow: View {
     let entry: BotEntry
+    let machine: SidebarMachine?
     let isEnabled: Bool
     let rust: RustBridge
     @State private var hovered = false
@@ -401,8 +421,11 @@ private struct BotRow: View {
         .help(entry.description.isEmpty ? label : label + "\n" + entry.description)
         .accessibilityLabel(label)
         .overlay(alignment: .trailing) {
-            MoreMenu(label: L10n.sidebarBotMenu(name: name), isShown: hovered || focused) { BotMenu(entry: entry, rust: rust) }
-                .padding(.trailing, Spacing.small)
+            ZStack(alignment: .trailing) {
+                if let machine, !hovered, !focused { MachineMark(machine: machine).padding(.trailing, Spacing.small).allowsHitTesting(false) }
+                MoreMenu(label: L10n.sidebarBotMenu(name: name), isShown: hovered || focused) { BotMenu(entry: entry, rust: rust) }
+            }
+            .padding(.trailing, Spacing.small)
         }
         .focused($focused)
         .onHover { hovered = $0 }
@@ -417,12 +440,28 @@ private struct BotRow: View {
         }
     }
 
-    private var name: String { named(entry.bot.name, whose: entry.origin) }
+    private var name: String { named(entry.bot.name, whose: machine?.label ?? entry.origin) }
 
     private var label: String {
         if let problem = entry.problem { return L10n.botsUnusable(name: name, reason: problem) }
         return entry.project == nil ? L10n.botsStart(name: name) : L10n.botsStartProject(name: name)
     }
+}
+
+/// Tells what one machine has from what another calls the same.
+struct HostKey: Hashable, CustomStringConvertible {
+    let machine: String?
+    let id: String
+
+    var description: String { (machine ?? "") + "\n" + id }
+}
+
+extension ProjectItem {
+    fileprivate var key: HostKey { HostKey(machine: machine, id: id) }
+}
+
+extension [SidebarMachine] {
+    func named(_ id: String?) -> SidebarMachine? { id.flatMap { id in first { $0.id == id } } }
 }
 
 /// A row with a symbol and one line.

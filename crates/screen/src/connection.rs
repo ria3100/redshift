@@ -317,6 +317,7 @@ pub(crate) enum Said {
         version: String,
         machine: Option<String>,
         host: Option<String>,
+        now: Option<i64>,
     },
     /// The host is of another version.
     OtherVersion {
@@ -336,11 +337,13 @@ impl From<ToScreen<Shown>> for Said {
                 version,
                 machine,
                 host,
+                now,
                 ..
             } if Speaks::own().understands(&speaks) => Self::Welcome {
                 version,
                 machine,
                 host,
+                now,
             },
             ToScreen::Welcome {
                 version, working, ..

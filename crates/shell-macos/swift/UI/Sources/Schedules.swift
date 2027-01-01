@@ -7,13 +7,16 @@ import SwiftUI
 
 extension ScheduleSheet: Identifiable {}
 extension ScheduleHistory: Identifiable {}
-extension ScheduleItem: Identifiable {}
+extension ListedSchedule: Identifiable {
+    public var id: String { HostKey(machine: machine, id: item.id).description }
+}
 
 /// The schedules in the sidebar, on the window's glass.
 struct ScheduleRows: View {
-    let list: ScheduleList
+    let list: ListedSchedules
+    let machines: [SidebarMachine]
     let hasProjects: Bool
-    let send: (Action) -> Void
+    let rust: RustBridge
 
     var body: some View {
         ScrollView {
@@ -33,7 +36,7 @@ struct ScheduleRows: View {
                     empty
                 } else {
                     LazyVStack(spacing: Spacing.small) {
-                        ForEach(list.items) { ScheduleRow(item: $0, send: send) }
+                        ForEach(list.items) { ScheduleRow(item: $0.item, machine: machines.named($0.machine), send: rust.on($0.machine).send) }
                     }
                 }
             }
@@ -42,7 +45,7 @@ struct ScheduleRows: View {
         .focusSection()
     }
 
-    private func add() { send(.editSchedule(schedule: nil)) }
+    private func add() { rust.send(.editSchedule(schedule: nil)) }
 
     private func filter(_ bot: String) -> some View {
         HStack(spacing: Spacing.standard) {
@@ -52,7 +55,7 @@ struct ScheduleRows: View {
                 .materialInk()
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button { send(.showPlace(place: .schedules)) } label: { Text(L10n.schedulesAll).materialInk() }
+            Button { rust.send(.showPlace(place: .schedules)) } label: { Text(L10n.schedulesAll).materialInk() }
                 .buttonStyle(.normal)
                 .fixedSize()
         }
@@ -75,6 +78,7 @@ struct ScheduleRows: View {
 
 private struct ScheduleRow: View {
     let item: ScheduleItem
+    let machine: SidebarMachine?
     let send: (Action) -> Void
 
     var body: some View {
@@ -94,6 +98,7 @@ private struct ScheduleRow: View {
                     .padding(.trailing, Sizing.switchWidth + Spacing.standard)
                     Group {
                         HStack(spacing: Spacing.small) {
+                            if let machine { MachineMark(machine: machine) }
                             Text(item.trigger.text).layoutPriority(1)
                             Text(verbatim: "·").accessibilityHidden(true)
                             Text(verbatim: project)
@@ -165,6 +170,7 @@ private struct ScheduleRow: View {
             lines.append(L10n.schedulesLast(result: run.stateText.full, time: shortTime(run.at, in: .middleOfSentence)))
         }
         if let holder = item.waitsFor { lines.append(holder.text) }
+        if let machine { lines.append(machine.label) }
         return lines.joined(separator: "\n")
     }
 }

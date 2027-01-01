@@ -6,6 +6,8 @@ import DesignSystem
 import SwiftUI
 
 private let secondLineHeight: CGFloat = 14
+private let machineSymbol = "display"
+private let machineMarkSize: CGFloat = 10
 
 /// What can be done about a session; all of it is in the Session menu too.
 struct SessionMenu: View {
@@ -53,13 +55,15 @@ struct SessionRow: View {
     let session: SessionItem
     /// Where the rows of several projects are together.
     let project: ProjectItem?
+    /// Where it is, if that is not clear from what is above it.
+    let machine: SidebarMachine?
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .top, spacing: Spacing.standard) {
-                if let project { ProjectIcon(id: project.icon, monogram: project.monogram) }
+                if let project { ProjectIcon(machine: project.machine, id: project.icon, monogram: project.monogram) }
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     Text(title)
                         .textRole(.listRow, weight: session.needsUser ? .semibold : .regular)
@@ -67,7 +71,11 @@ struct SessionRow: View {
                         .materialInk()
                         .lineLimit(1)
                     HStack(spacing: Spacing.standard) {
-                        branch.frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: Spacing.small) {
+                            if let machine { MachineMark(machine: machine) }
+                            branch
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         if let operation = session.operation { OperationStateMark(mark: operation) }
                         if session.workers > 0 { WorkersMark(count: Int(session.workers)) }
                         if let pull = session.pull { PullNumber(pull: pull) }
@@ -150,7 +158,21 @@ struct SessionRow: View {
 
     /// Also all that may be cut short in the row.
     private var tooltip: String {
-        ([title, session.branch].compactMap(\.self) + details).joined(separator: "\n")
+        ([title, session.branch].compactMap(\.self) + details + [machine?.label].compactMap(\.self)).joined(separator: "\n")
+    }
+}
+
+/// Says that something is on another machine, and on which.
+struct MachineMark: View {
+    let machine: SidebarMachine
+
+    var body: some View {
+        Image(systemName: machineSymbol)
+            .font(.system(size: machineMarkSize))
+            .foregroundStyle(ColorRole.secondaryTextOnGlass)
+            .materialInk()
+            .help(machine.label)
+            .accessibilityLabel(machine.label)
     }
 }
 

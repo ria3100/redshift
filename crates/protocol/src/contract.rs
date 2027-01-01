@@ -151,6 +151,8 @@ redshift_shape::contract! {
     }
 
     struct ProjectItem {
+        /// That of [`SidebarMachine`]. `None` for one of this Mac, here and in all that is listed.
+        machine: Option<String>,
         id: String,
         name: String,
         monogram: String,
@@ -177,7 +179,37 @@ redshift_shape::contract! {
         expanded: bool,
         /// Of all in it, also while it does not show.
         count: u32,
-        rows: Vec<SessionItem>,
+        rows: Vec<ListedSession>,
+    }
+
+    struct ListedSession {
+        machine: Option<String>,
+        item: SessionItem,
+    }
+
+    struct ListedBot {
+        machine: Option<String>,
+        entry: BotEntry,
+    }
+
+    struct ListedSchedule {
+        machine: Option<String>,
+        item: ScheduleItem,
+    }
+
+    /// The [`ScheduleList`] of this Mac, with what others have.
+    struct ListedSchedules {
+        only_bot: Option<String>,
+        items: Vec<ListedSchedule>,
+        is_lost: bool,
+    }
+
+    /// Another machine, as the sidebar names it.
+    struct SidebarMachine {
+        id: String,
+        name: String,
+        /// Also where it is, if another has the same name.
+        label: String,
     }
 
     struct InboxList {
@@ -198,13 +230,15 @@ redshift_shape::contract! {
     }
 
     struct SidebarSnapshot {
+        /// Those that something here can be of.
+        machines: Vec<SidebarMachine>,
         tab: SidebarTab,
         /// A session outside of what is selected calls the user.
         others_wait: bool,
         /// From top to bottom, also the empty ones. None in the other tab.
         inbox: Vec<InboxList>,
         bots_expanded: bool,
-        bots: Vec<BotEntry>,
+        bots: Vec<ListedBot>,
         /// Where a project keeps its own, in its folder.
         bots_folder: String,
         /// The project new sessions go to.
@@ -218,11 +252,12 @@ redshift_shape::contract! {
         /// Something keeps a schedule from running.
         schedule_trouble: bool,
         /// While they are shown.
-        schedules: Option<ScheduleList>,
+        schedules: Option<ListedSchedules>,
         schedule_sheet: Option<ScheduleSheet>,
         schedule_history: Option<ScheduleHistory>,
         /// The one where the user said something last comes first.
         projects: Vec<ProjectItem>,
+        /// One of this Mac.
         selected: Option<String>,
     }
 

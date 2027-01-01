@@ -11,11 +11,22 @@ struct RustBridge {
     let view: UInt64
     /// With the host that the view is of.
     let connection = Connection()
+    /// The other machine that the actions are about; `nil` is the one of the view.
+    private(set) var machine: String?
+
+    init(view: UInt64) { self.view = view }
+
+    /// For what is on that machine, in a view that has several.
+    func on(_ machine: String?) -> RustBridge {
+        var bridge = self
+        bridge.machine = machine
+        return bridge
+    }
 
     func send(_ action: Action) {
         guard let json = try? JSONEncoder().encode(action) else { return }
         json.withUnsafeBytes { bytes in
-            redshift_ui_action(view, bytes.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count)
+            redshift_ui_action(view, machine, bytes.baseAddress?.assumingMemoryBound(to: UInt8.self), bytes.count)
         }
     }
 }

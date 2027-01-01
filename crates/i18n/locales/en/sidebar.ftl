@@ -23,6 +23,8 @@ sidebar-project-menu = Actions for { $project }
 sidebar-bot-menu = Actions for “{ $name }”
 sidebar-new-session-where = New session in…
 sidebar-in-worktree = Worktree
+# Of a machine when another has the same name.
+sidebar-machine-at = { $name } ({ $address })
 sidebar-pull = Pull request #{ $number }
 
 ## Labels that are in English in every language, unlike what VoiceOver and tooltips say.

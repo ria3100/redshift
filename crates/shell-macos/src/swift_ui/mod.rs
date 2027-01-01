@@ -40,16 +40,19 @@ use redshift_screen::put_away::Shown;
 pub(crate) struct ViewId(u64);
 
 enum Queued {
-    Action(ViewId, Box<Action>),
+    /// With the machine, if it is about another than the view.
+    Action(ViewId, Option<HostId>, Box<Action>),
     Closed(ViewId),
     Call(Box<dyn FnOnce()>),
 }
 
-/// Takes the actions of a view, which are about this host.
+type Run = dyn Fn(&HostId, Action);
+
+/// Takes the actions of a view, which are about this host unless they come with another.
 #[derive(Clone)]
 struct Handler {
     host: HostId,
-    run: Rc<dyn Fn(Action)>,
+    run: Rc<Run>,
 }
 
 thread_local! {
@@ -60,7 +63,7 @@ thread_local! {
 }
 
 /// Registers a new view and the handler for its actions.
-fn register_view(host: HostId, run: impl Fn(Action) + 'static) -> ViewId {
+fn register_view(host: HostId, run: impl Fn(&HostId, Action) + 'static) -> ViewId {
     let id = ViewId(NEXT_ID.replace(NEXT_ID.get() + 1));
     let handler = Handler {
         host,
@@ -134,10 +137,10 @@ fn drain() {
 
 fn handle(item: Queued) {
     match item {
-        Queued::Action(view, action) => {
+        Queued::Action(view, about, action) => {
             let handler = HANDLERS.with_borrow(|handlers| handlers.get(&view).cloned());
             if let Some(handler) = handler {
-                (handler.run)(*action);
+                (handler.run)(about.as_ref().unwrap_or(&handler.host), *action);
             }
         }
         Queued::Closed(view) => {
@@ -177,17 +180,20 @@ pub(crate) fn defer_to_swift(call: impl FnOnce() + 'static) {
 
 /// Whether an action from Swift like this, about `host`, was not run yet.
 pub(crate) fn is_queued(host: &HostId, is_wanted: impl Fn(&Action) -> bool) -> bool {
-    let is_of_host = |view: &ViewId| {
-        HANDLERS.with_borrow(|all| all.get(view).is_some_and(|handler| handler.host == *host))
+    let is_of_host = |view: &ViewId, about: &Option<HostId>| {
+        HANDLERS.with_borrow(|all| {
+            let handler = all.get(view);
+            handler.is_some_and(|handler| about.as_ref().unwrap_or(&handler.host) == host)
+        })
     };
     QUEUE.with_borrow(|queue| {
         let mut queue = queue.iter();
-        queue.any(|item| matches!(item, Queued::Action(view, action) if is_of_host(view) && is_wanted(action)))
+        queue.any(|item| matches!(item, Queued::Action(view, about, action) if is_of_host(view, about) && is_wanted(action)))
     })
 }
 
 mod ffi {
-    use std::ffi::c_void;
+    use std::ffi::{c_char, c_void};
 
     unsafe extern "C" {
         pub(super) fn redshift_ui_show_gallery();
@@ -239,7 +245,11 @@ mod ffi {
             is_missing: bool,
             silence: u8,
         );
-        pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
+        pub(super) fn redshift_ui_show_icons(
+            machine: *const c_char,
+            json: *const u8,
+            len: usize,
+        ) -> bool;
         pub(super) fn redshift_ui_show_machines(json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_put_away(json: *const u8, len: usize, has_keys: bool);
         pub(super) fn redshift_ui_show_waiting_count(count: u32);
@@ -304,10 +314,15 @@ pub(crate) fn show_connection(view: &NSView, state: State) {
     };
 }
 
-/// Has all views draw these icons of projects. Returns whether they could be read.
-pub(crate) fn show_icons(json: &str) -> bool {
-    // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
-    unsafe { ffi::redshift_ui_show_icons(json.as_ptr(), json.len()) }
+/// Has all views draw these icons of the projects of `host`. Returns whether they could be read.
+pub(crate) fn show_icons(host: &HostId, json: &str) -> bool {
+    let machine = match host {
+        HostId::Own => None,
+        HostId::Machine(id) => CString::new(id.as_str()).ok(),
+    };
+    let machine = machine.as_ref().map_or(std::ptr::null(), |id| id.as_ptr());
+    // SAFETY: `machine` and `json` outlive the call, which is on the main thread, where the queue runs.
+    unsafe { ffi::redshift_ui_show_icons(machine, json.as_ptr(), json.len()) }
 }
 
 /// Has the chat say why the last thing that the user did does not come about.
@@ -495,7 +510,7 @@ impl SwiftView {
         host: HostId,
         part: Part,
         json: &str,
-        handler: impl Fn(Action) + 'static,
+        handler: impl Fn(&HostId, Action) + 'static,
     ) -> Option<Self> {
         let constructor: Constructor = match part {
             Part::Sidebar => ffi::redshift_ui_sidebar_view,
@@ -513,7 +528,7 @@ impl SwiftView {
     /// The report of a problem, which the app makes itself.
     pub(crate) fn of_report(
         report: &ReportSnapshot,
-        handler: impl Fn(Action) + 'static,
+        handler: impl Fn(&HostId, Action) + 'static,
     ) -> Option<Self> {
         let json = serde_json::to_string(report).ok()?;
         Self::make(HostId::Own, ffi::redshift_ui_report_view, &json, handler)
@@ -523,7 +538,7 @@ impl SwiftView {
         host: HostId,
         constructor: Constructor,
         json: &str,
-        handler: impl Fn(Action) + 'static,
+        handler: impl Fn(&HostId, Action) + 'static,
     ) -> Option<Self> {
         let id = register_view(host, handler);
         // SAFETY: The constructor reads `len` bytes of `json` and returns a +1 retained NSView, or
@@ -542,19 +557,30 @@ impl SwiftView {
 
 // Entry points Swift calls (swift/UI/Bridge/redshift_ui.h).
 
-/// Queues an action from view `view`.
+/// Queues an action from view `view`. `machine` is the ID of the one that it is about, or null if that is
+/// the one of the view.
 ///
 /// # Safety
 ///
-/// `json` points to `len` readable bytes, if there are any.
+/// `machine` is null or a C string, and `json` points to `len` readable bytes, if there are any.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn redshift_ui_action(view: u64, json: *const u8, len: usize) {
+pub unsafe extern "C" fn redshift_ui_action(
+    view: u64,
+    machine: *const c_char,
+    json: *const u8,
+    len: usize,
+) {
     guarded("redshift_ui_action", (), || {
         // SAFETY: The caller passes `len` readable bytes.
         let bytes = unsafe { passed(json, len) };
+        let about = (!machine.is_null()).then(|| {
+            // SAFETY: The caller passes a C string if it is not null.
+            let id = unsafe { CStr::from_ptr(machine) };
+            HostId::Machine(id.to_string_lossy().into_owned())
+        });
         match serde_json::from_slice::<Action>(bytes) {
             Ok(Action::Unknown) => log::could_not_for("read an action of Swift", "it is unknown"),
-            Ok(action) => enqueue(Queued::Action(ViewId(view), Box::new(action))),
+            Ok(action) => enqueue(Queued::Action(ViewId(view), about, Box::new(action))),
             Err(error) => log::could_not_for("read an action of Swift", error),
         }
     });
@@ -806,7 +832,7 @@ mod tests {
     fn queue_from_swift(view: ViewId, action: &Action) {
         let json = serde_json::to_vec(action).unwrap();
         // SAFETY: `json` is readable for its length.
-        unsafe { redshift_ui_action(view.0, json.as_ptr(), json.len()) };
+        unsafe { redshift_ui_action(view.0, std::ptr::null(), json.as_ptr(), json.len()) };
     }
 
     #[test]
@@ -831,7 +857,7 @@ mod tests {
     fn actions_wait_for_borrows_to_end() {
         let state = Rc::new(RefCell::new(0));
         let shared = state.clone();
-        let view = register_view(HostId::Own, move |_| *shared.borrow_mut() += 1);
+        let view = register_view(HostId::Own, move |_, _| *shared.borrow_mut() += 1);
         {
             let _borrow = state.borrow_mut();
             queue_from_swift(view, &Action::AddProject);
@@ -848,12 +874,28 @@ mod tests {
     #[test]
     fn what_waits_for_one_host_does_not_for_another() {
         let other = HostId::Machine("m".into());
-        let view = register_view(other.clone(), |_| {});
+        let view = register_view(other.clone(), |_, _| {});
         queue_from_swift(view, &Action::AddProject);
         assert!(is_queued(&other, |action| *action == Action::AddProject));
         assert!(!is_queued(&HostId::Own, |_| true));
         drain();
         assert!(!is_queued(&other, |_| true));
+    }
+
+    #[test]
+    fn an_action_goes_to_the_machine_that_it_is_about() {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let view = register_view(HostId::Own, move |on, _| log.borrow_mut().push(on.clone()));
+        let json = serde_json::to_string(&Action::AddProject).unwrap();
+        for machine in [c"m".as_ptr(), std::ptr::null()] {
+            // SAFETY: `machine` is null or a C string, and `json` is readable for its length.
+            unsafe { redshift_ui_action(view.0, machine, json.as_ptr(), json.len()) };
+        }
+        let other = HostId::Machine("m".into());
+        assert!(is_queued(&other, |_| true) && is_queued(&HostId::Own, |_| true));
+        drain();
+        assert_eq!(*seen.borrow(), [other, HostId::Own]);
     }
 
     /// Work queued before an action that opens a nested run loop runs inside it, even when
@@ -869,7 +911,7 @@ mod tests {
         }
         let log = Rc::new(RefCell::new(Vec::new()));
         let seen = log.clone();
-        let id = register_view(HostId::Own, move |action| match action {
+        let id = register_view(HostId::Own, move |_, action| match action {
             Action::AddProject => {
                 seen.borrow_mut().push("open");
                 run(0.2);
@@ -886,12 +928,12 @@ mod tests {
 
     #[test]
     fn a_panicking_action_is_contained() {
-        let view = register_view(HostId::Own, |action| {
+        let view = register_view(HostId::Own, |_, action| {
             assert!(action != Action::AddProject, "deliberate test panic");
         });
         let after = Rc::new(Cell::new(false));
         let flag = after.clone();
-        let next = register_view(HostId::Own, move |_| flag.set(true));
+        let next = register_view(HostId::Own, move |_, _| flag.set(true));
         queue_from_swift(view, &Action::AddProject);
         queue_from_swift(next, &Action::NextWaiting);
         drain();
@@ -902,7 +944,7 @@ mod tests {
     fn unreadable_actions_are_dropped() {
         let json = br#"{"type":"noSuchAction"}"#;
         // SAFETY: `json` is readable for its length.
-        unsafe { redshift_ui_action(1, json.as_ptr(), json.len()) };
+        unsafe { redshift_ui_action(1, std::ptr::null(), json.as_ptr(), json.len()) };
         assert!(QUEUE.with_borrow(VecDeque::is_empty), "nothing queued");
     }
 }

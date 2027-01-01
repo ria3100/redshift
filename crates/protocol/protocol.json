@@ -1664,6 +1664,31 @@
         }
       }
     },
+    "ListedBot": {
+      "fields": {
+        "entry": "BotEntry",
+        "machine": "text?"
+      }
+    },
+    "ListedSchedule": {
+      "fields": {
+        "item": "ScheduleItem",
+        "machine": "text?"
+      }
+    },
+    "ListedSchedules": {
+      "fields": {
+        "isLost": "bool",
+        "items": "[ListedSchedule]",
+        "onlyBot": "text?"
+      }
+    },
+    "ListedSession": {
+      "fields": {
+        "item": "SessionItem",
+        "machine": "text?"
+      }
+    },
     "Loss": {
       "names": ["asking", "changed", "notRead", "tooLong"]
     },
@@ -2056,6 +2081,7 @@
         "id": "text",
         "inactive": "SessionList",
         "isMissing": "bool",
+        "machine": "text?",
         "monogram": "text",
         "name": "text",
         "path": "text",
@@ -2837,7 +2863,7 @@
       "fields": {
         "count": "u32",
         "expanded": "bool",
-        "rows": "[SessionItem]"
+        "rows": "[ListedSession]"
       }
     },
     "SessionPlace": {
@@ -3007,6 +3033,13 @@
         "working": {}
       }
     },
+    "SidebarMachine": {
+      "fields": {
+        "id": "text",
+        "label": "text",
+        "name": "text"
+      }
+    },
     "SidebarPlace": {
       "oneOf": {
         "schedules": {},
@@ -3018,10 +3051,11 @@
         "botAgents": "[BotAgentItem]",
         "botSaved": "BotSaved?",
         "botSheet": "BotSheet?",
-        "bots": "[BotEntry]",
+        "bots": "[ListedBot]",
         "botsExpanded": "bool",
         "botsFolder": "text",
         "inbox": "[InboxList]",
+        "machines": "[SidebarMachine]",
         "othersWait": "bool",
         "place": "SidebarPlace",
         "project": "text?",
@@ -3029,7 +3063,7 @@
         "scheduleHistory": "ScheduleHistory?",
         "scheduleSheet": "ScheduleSheet?",
         "scheduleTrouble": "bool",
-        "schedules": "ScheduleList?",
+        "schedules": "ListedSchedules?",
         "selected": "text?",
         "tab": "SidebarTab"
       }

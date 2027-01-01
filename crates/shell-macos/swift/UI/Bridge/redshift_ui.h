@@ -9,8 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/// Queues an action from a view. It runs on a later turn of the main run loop.
-void redshift_ui_action(uint64_t view, const uint8_t *json, size_t len);
+/// Queues an action from a view. It runs on a later turn of the main run loop. It is about the machine with
+/// this ID, or that of the view if it is null.
+void redshift_ui_action(uint64_t view, const char *machine, const uint8_t *json, size_t len);
 
 /// Puts UTF-8 on the clipboard.
 void redshift_ui_copy(const uint8_t *text, size_t len);

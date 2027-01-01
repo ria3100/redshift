@@ -156,8 +156,8 @@ fn do_one(effect: Effect) {
             crate::swift_ui::show_put_away(shown.as_ref());
         }
         Effect::ShowWaiting(count) => crate::swift_ui::show_waiting_count(count),
-        Effect::ShowSidebar(shown) => {
-            views::show(&HostId::Own, shown);
+        Effect::ShowPart(host, shown) => {
+            views::show(&host, shown);
         }
         Effect::LoseShells => shells::lost(),
         Effect::WatchShells => shells::watch_again(),

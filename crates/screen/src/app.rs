@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use redshift_protocol::contract::{
-    Action, GuardState, MachinesSnapshot, ReportSnapshot, SidebarPlace, Writing,
+    Action, GuardState, IconsSnapshot, MachinesSnapshot, ReportSnapshot, SidebarPlace, Writing,
 };
 use redshift_protocol::layout::Layout;
 use redshift_protocol::message::{
@@ -16,13 +16,14 @@ use redshift_protocol::message::{
 };
 
 use crate::about_host;
+use crate::clock::Clock;
 use crate::connection::{self, Connection, OwnHost, Quits, State, Trouble, User, Who};
 use crate::dialog::Dialog;
 use crate::drafts::Key;
 use crate::hosts::HostId;
 use crate::leaving::{self, About, Host, How, Leaving, Reply};
 use crate::log::{Past, Version};
-use crate::machine::{self, Machines};
+use crate::machine::{self, Machines, News, Says};
 use crate::menus::{self, Answering, Command, Item, List, Row, Seen};
 use crate::not_done::NotDone;
 use crate::put_away::{self, Pressed};
@@ -149,8 +150,8 @@ pub enum Effect {
     ShowPutAway(Option<put_away::Shown>),
     /// How many sessions wait for the user besides the selected one.
     ShowWaiting(u32),
-    /// The same sessions, listed otherwise.
-    ShowSidebar(Shown),
+    /// A part of the window that is made here, or of a host whose session the window does not show.
+    ShowPart(HostId, Shown),
     LoseShells,
     WatchShells,
     /// Another app without a host may have the same data.
@@ -430,6 +431,7 @@ impl App {
             action => action,
         };
         if let Action::SelectSession { session } = &action
+            && *on == HostId::Own
             && self.is_welcome()
         {
             self.sidebar.goes_to(session);
@@ -437,16 +439,32 @@ impl App {
         Some(action)
     }
 
-    /// Shows its lists anew, and tells the host which are open.
+    /// Shows its lists anew, and tells the hosts which are open.
     fn show_sidebar(&mut self, does: &mut Vec<Effect>) {
-        does.extend(self.sidebar.shown().map(Effect::ShowSidebar));
-        if self.is_welcome() {
-            does.extend(
-                self.sidebar
-                    .opened()
-                    .map(|opened| Order::Send(opened).into()),
-            );
+        let shown = self.sidebar.shown();
+        does.extend(shown.map(|shown| Effect::ShowPart(HostId::Own, shown)));
+        self.tell_hosts(does);
+    }
+
+    /// Tells each host which of what it has shows.
+    fn tell_hosts(&mut self, does: &mut Vec<Effect>) {
+        let (own, machines) = (self.connection.is_welcome(), &self.machines);
+        let news = self.sidebar.news(|host| match host {
+            HostId::Own => own,
+            HostId::Machine(id) => machines.is_welcome(id),
+        });
+        for (host, message) in news {
+            does.extend(match host {
+                HostId::Own => Some(Order::Send(message).into()),
+                HostId::Machine(id) => self.send_to(&id, message),
+            });
         }
+    }
+
+    /// Without a connection it is dropped.
+    fn send_to(&self, machine: &str, message: FromScreen) -> Option<Effect> {
+        let order = self.machines.send(machine, message)?;
+        Some(Order::Machine(order).into())
     }
 
     /// What the host sent goes on with the lists made of it, so that all parts of an update still show
@@ -469,11 +487,7 @@ impl App {
             if let Some(made) = self.sidebar.shown() {
                 *shown = made;
             }
-            does.extend(
-                self.sidebar
-                    .opened()
-                    .map(|opened| Order::Send(opened).into()),
-            );
+            self.tell_hosts(does);
             does.push(Effect::ShowWaiting(self.sidebar.waiting()));
         }
     }
@@ -590,11 +604,7 @@ impl App {
                     let is_front = self.front() == HostId::Own;
                     does.push(Order::Send(FromScreen::Front { is_front }).into());
                     self.sidebar.greeted();
-                    does.extend(
-                        self.sidebar
-                            .opened()
-                            .map(|opened| Order::Send(opened).into()),
-                    );
+                    self.tell_hosts(does);
                     self.own.greeted(now, does);
                     leaves = Some(leaving::Event::Welcomed);
                     Effect::WatchForOlder
@@ -634,6 +644,25 @@ impl App {
     fn tell_machines(&mut self, event: machine::Event, now: Instant, does: &mut Vec<Effect>) {
         let orders = self.machines.on(event, now);
         does.extend(orders.into_iter().map(|order| Order::Machine(order).into()));
+        let machines: Vec<_> = self.machines.with_lists().collect();
+        let changed = self.sidebar.set_machines(&machines);
+        if !changed.gone.is_empty() {
+            does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
+        }
+        for host in changed.gone {
+            let none = IconsSnapshot { icons: Vec::new() };
+            if let Ok(body) = serde_json::value::to_raw_value(&none) {
+                let part = Part::Icons;
+                does.push(Effect::ShowPart(host, Shown { part, body }));
+            }
+        }
+        let mut is_other = changed.is_any;
+        for news in self.machines.news() {
+            is_other |= self.hear_of(news, does);
+        }
+        if is_other {
+            self.show_sidebar(does);
+        }
         // The settings have them only in debug builds.
         if cfg!(debug_assertions) {
             let snapshot = self.machines.snapshot();
@@ -642,6 +671,50 @@ impl App {
                 self.shown_machines = Some(snapshot);
             }
         }
+    }
+
+    /// What came of another machine, whose sessions the window only lists. Returns whether the lists are
+    /// others.
+    fn hear_of(&mut self, news: News, does: &mut Vec<Effect>) -> bool {
+        let News { machine, at, says } = news;
+        let mut is_other = false;
+        let answer = match says {
+            Says::Welcome { now } => {
+                self.sidebar.greeted_by(&machine, Clock::new(now, at));
+                is_other = true;
+                FromScreen::Front { is_front: false }
+            }
+            Says::Unreadable => FromScreen::Lost,
+            Says::Message(message) => {
+                let ToScreen::Show { number, snapshots } = *message else {
+                    return false;
+                };
+                let mut is_read = true;
+                for shown in snapshots {
+                    match shown.part {
+                        Part::Sidebar => match serde_json::from_str(shown.body.get()) {
+                            Ok(entries) => {
+                                self.sidebar.came_from(&machine, entries, at);
+                                is_other = true;
+                            }
+                            Err(_) => is_read = false,
+                        },
+                        Part::Icons => {
+                            let host = HostId::Machine(machine.clone());
+                            does.push(Effect::ShowPart(host, shown));
+                        }
+                        _ => {}
+                    }
+                }
+                if is_read {
+                    FromScreen::Ack { number }
+                } else {
+                    FromScreen::Lost
+                }
+            }
+        };
+        does.extend(self.send_to(&machine, answer));
+        is_other
     }
 
     fn heard_of_host(
@@ -788,6 +861,7 @@ mod tests {
     use redshift_protocol::contract::{ComposePlace, Decision, Field, PutAwayKind, PutAwayNotice};
     use redshift_protocol::envelope::FROM_SCREEN;
     use redshift_protocol::link::Heard;
+    use redshift_protocol::machines::Machine;
     use redshift_protocol::message::{Bytes, Showing, Speaks};
 
     use super::*;
@@ -1813,7 +1887,7 @@ mod tests {
                     _ => return None,
                 },
                 Effect::Wire(Order::SaveLayout(_)) => "save".into(),
-                Effect::ShowSidebar(_) => "lists".into(),
+                Effect::ShowPart(HostId::Own, _) => "lists".into(),
                 Effect::ShowWaiting(count) => format!("{count} wait"),
                 _ => return None,
             })
@@ -1868,5 +1942,94 @@ mod tests {
         let arranged = act(Action::ArrangeSidebar { tab });
         let shows = "ShowPlace { place: Sessions }";
         assert_eq!(arranged, ["save", "lists", shows]);
+    }
+
+    /// What another machine hears, and what shows of it.
+    fn about_machine(does: &[Effect]) -> Vec<String> {
+        let brief = |effect: &Effect| {
+            Some(match effect {
+                Effect::Wire(Order::Machine(machine::Order::Send { message, .. })) => match message
+                {
+                    FromScreen::Opened { .. } => "opened".into(),
+                    message => format!("{message:?}"),
+                },
+                Effect::Wire(Order::SaveLayout(_)) => "save".into(),
+                Effect::ShowPart(host, shown) => format!("{:?} {host:?}", shown.part),
+                _ => return None,
+            })
+        };
+        does.iter().filter_map(brief).collect()
+    }
+
+    #[test]
+    fn another_machine_is_listed_and_its_sessions_are_not_opened_yet() {
+        let shown = |part, json: String| {
+            let body = serde_json::value::RawValue::from_string(json).unwrap();
+            Shown { part, body }
+        };
+        let entries = crate::sidebar::tests::entries();
+        let list = || shown(Part::Sidebar, serde_json::to_string(&entries).unwrap());
+        let mut trial = Trial::connected();
+        trial.hear(
+            1,
+            ToScreen::Show {
+                number: 1,
+                snapshots: vec![list()],
+            },
+        );
+        let mut tell = |event| about_machine(&trial.app.on(event, trial.now));
+        let mac = Machine {
+            id: "m".into(),
+            ..Machine::new("mac")
+        };
+        tell(Event::Machine(machine::Event::Loaded(vec![mac])));
+        let number = 1;
+        tell(Event::Machine(machine::Event::Tried {
+            number,
+            key_name: None,
+            result: Ok(()),
+        }));
+        let hears = |message| {
+            let what = Heard::Message(message);
+            Event::Machine(machine::Event::Heard {
+                number,
+                what,
+                at: 0,
+            })
+        };
+        tell(hears(ToScreen::Greet { key: "k".into() }));
+        let welcome = ToScreen::Welcome {
+            speaks: Speaks::own(),
+            version: "1".into(),
+            working: 0,
+            machine: None,
+            host: None,
+            now: None,
+        };
+        let (own, other) = ("Sidebar Own", "Icons Machine(\"m\")");
+        let front = "Front { is_front: false }";
+        assert_eq!(tell(hears(welcome)), [front, own, "opened"]);
+        let icons = shown(Part::Icons, r#"{"icons":[]}"#.into());
+        let show = ToScreen::Show {
+            number: 7,
+            snapshots: vec![icons, list()],
+        };
+        assert_eq!(tell(hears(show)), [other, "Ack { number: 7 }", own]);
+        let unreadable = ToScreen::Show {
+            number: 8,
+            snapshots: vec![shown(Part::Sidebar, "{}".into())],
+        };
+        assert_eq!(tell(hears(unreadable)), ["Lost"]);
+
+        let on = || HostId::Machine("m".into());
+        let session = "late".into();
+        let action = Action::SelectSession { session };
+        assert_eq!(tell(Event::Did { on: on(), action }), [""; 0]);
+        let (project, open) = ("x".into(), true);
+        let action = Action::SetInactiveExpanded { project, on: open };
+        let does = tell(Event::Did { on: on(), action });
+        assert_eq!(does, ["save", own, "opened"], "only that host hears of it");
+        let removes = machine::Event::Removes { id: "m".into() };
+        assert_eq!(tell(Event::Machine(removes)), ["save", other, own]);
     }
 }

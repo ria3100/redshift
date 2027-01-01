@@ -222,6 +222,8 @@ pub enum Event {
     Heard {
         number: u64,
         what: Heard<ToScreen<Shown>>,
+        /// What the clock of this machine showed then, in seconds since 1970.
+        at: i64,
     },
     Time(Alarm),
 }
@@ -271,6 +273,28 @@ pub enum Order {
         after: Duration,
     },
     Note(Note),
+}
+
+/// What the host of a machine in the list says that is not about the connection.
+#[derive(Debug)]
+pub(crate) enum Says {
+    /// It let the app in, and knows nothing of what it was told on another connection.
+    Welcome {
+        /// What its clock shows, in seconds since 1970.
+        now: Option<i64>,
+    },
+    Message(Box<ToScreen<Shown>>),
+    /// Something of it could not be read.
+    Unreadable,
+}
+
+#[derive(Debug)]
+pub(crate) struct News {
+    /// [`Machine::id`].
+    pub(crate) machine: String,
+    /// As that of [`Event::Heard`].
+    pub(crate) at: i64,
+    pub(crate) says: Says,
 }
 
 /// How it stands with a machine.
@@ -403,6 +427,8 @@ pub struct Machines {
     listed: Vec<Entry>,
     added: Option<Added>,
     checked: Option<Checked>,
+    /// For [`Self::news`].
+    news: Vec<News>,
     last_number: u64,
     last_slot: u64,
     alarms: Alarms<(u64, Timer)>,
@@ -434,6 +460,7 @@ impl Machines {
             listed: Vec::new(),
             added: None,
             checked: None,
+            news: Vec::new(),
             last_number: 0,
             last_slot: 0,
             alarms: Alarms::new(),
@@ -451,6 +478,40 @@ impl Machines {
             status: entry.line.status(),
             why: entry.line.why.as_ref(),
         })
+    }
+
+    /// Those in the list, each with whether its host is one of its own: two addresses can lead to one,
+    /// or to this machine.
+    pub(crate) fn with_lists(&self) -> impl Iterator<Item = (&Machine, bool)> + Clone {
+        let listed = self.listed.iter().filter(|entry| entry.joins.is_none());
+        listed.map(|entry| {
+            let is_double = matches!(
+                entry.line.why,
+                Some(Why::Twin(_) | Why::Told(Standing::SameMachine))
+            );
+            (&entry.machine, !is_double)
+        })
+    }
+
+    /// What came since this was asked last. What [`Self::on`] returned goes before the answers.
+    pub(crate) fn news(&mut self) -> Vec<News> {
+        std::mem::take(&mut self.news)
+    }
+
+    fn line_of(&self, id: &str) -> Option<&Line> {
+        let line = &self.listed[self.position(id)?].line;
+        matches!(&line.phase, Phase::Open(open) if open.is_welcome).then_some(line)
+    }
+
+    /// Whether the host of that machine takes what it is sent.
+    pub(crate) fn is_welcome(&self, id: &str) -> bool {
+        self.line_of(id).is_some()
+    }
+
+    /// `None` if there is no connection for it.
+    pub(crate) fn send(&self, id: &str, message: FromScreen) -> Option<Order> {
+        let number = self.line_of(id)?.number;
+        Some(Order::Send { number, message })
     }
 
     pub fn adding(&self) -> Option<(&Machine, &Step)> {
@@ -503,7 +564,7 @@ impl Machines {
             } => self.tried(number, key_name, result, now, does),
             Event::Looked { number, result } => self.looked(number, result),
             Event::Remembered { number, is_done } => self.remembered(number, is_done, now, does),
-            Event::Heard { number, what } => self.heard(number, what, now, does),
+            Event::Heard { number, what, at } => self.heard((number, at), what, now, does),
             Event::Time(alarm) => {
                 if self.alarms.ends(alarm) {
                     self.time(alarm.timer, now, does);
@@ -1020,7 +1081,7 @@ impl Machines {
 
     fn heard(
         &mut self,
-        number: u64,
+        (number, clock): (u64, i64),
         what: Heard<ToScreen<Shown>>,
         now: Instant,
         does: &mut Vec<Order>,
@@ -1042,7 +1103,12 @@ impl Machines {
                     does.extend(says.map(|message| Order::Send { number, message }));
                 }
                 Said::Ticket(ticket) => line.ticket = Some(ticket),
-                Said::Welcome { machine, host, .. } => {
+                Said::Welcome {
+                    machine,
+                    host,
+                    now: theirs,
+                    ..
+                } => {
                     open.is_welcome = true;
                     (line.was_open, line.unclear, line.why) = (true, 0, None);
                     let before = self.listed[at].machine.clone();
@@ -1055,18 +1121,33 @@ impl Machines {
                     } else if self.listed[at].machine != before || self.listed[at].joins.is_some() {
                         self.welcomed(at, does);
                     }
+                    self.tells(number, clock, Says::Welcome { now: theirs });
                 }
                 Said::OtherVersion { .. } => self.refused(at, Why::OtherVersion, does),
                 Said::Rest(message) => {
                     if matches!(*message, ToScreen::Stopped) {
                         self.refused(at, Why::Told(Standing::Stopped), does);
+                    } else {
+                        self.tells(number, clock, Says::Message(message));
                     }
                 }
             },
             // Any version can read what comes before that.
             Heard::Unreadable if !open.is_welcome => self.refused(at, Why::OtherVersion, does),
-            Heard::Unreadable | Heard::Unsent | Heard::Part => {}
+            Heard::Unreadable => self.tells(number, clock, Says::Unreadable),
+            Heard::Unsent | Heard::Part => {}
             Heard::Closed => self.lost(at, now, does),
+        }
+    }
+
+    /// Nothing of one that is not in the list or was not let in.
+    fn tells(&mut self, number: u64, at: i64, says: Says) {
+        let Some(entry) = self.find(number).map(|at| &self.listed[at]) else {
+            return;
+        };
+        if entry.joins.is_none() && self.is_welcome(&entry.machine.id) {
+            let machine = entry.machine.id.clone();
+            self.news.push(News { machine, at, says });
         }
     }
 
