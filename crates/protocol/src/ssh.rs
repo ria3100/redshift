@@ -556,7 +556,6 @@ impl Running {
         }
     }
 
-    /// Waits for its end, and returns what it complained of.
     /// Gives it time to end by itself, as it does once it has passed on all that it was given.
     pub fn wait(&mut self, patience: Duration) {
         let start = Instant::now();
@@ -567,6 +566,7 @@ impl Running {
         }
     }
 
+    /// Waits for its end, and returns what it complained of.
     fn end(&mut self, until: Instant) -> Result<(ExitStatus, String)> {
         let status = loop {
             if let Some(status) = has_ended(&mut self.child, &self.stop)? {

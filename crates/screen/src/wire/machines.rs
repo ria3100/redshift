@@ -320,7 +320,10 @@ fn do_jobs(jobs: &Receiver<Job>, post: fn(Post)) {
         match job {
             Job::Load => match machines::load() {
                 Ok(machines) => tell(post, Event::Loaded(machines)),
-                Err(error) => log::could_not("read the list of other machines", &error),
+                Err(error) => {
+                    log::could_not("read the list of other machines", &error);
+                    tell(post, Event::Unreadable);
+                }
             },
             Job::Save(machines) => {
                 let saved = machines::save(&machines);

@@ -105,8 +105,8 @@ fi
 
 # Only a debug build may take an app of this Mac for one of another (`socket::AS_FAR`), or register its
 # keeper without the user's settings (`registration::ARGUMENT`) or pretend to, or let this Mac connect to
-# itself (`remote_login::OWN_MAC`).
-for argument in --as-far --registration REDSHIFT_DEBUG_REGISTRATION REDSHIFT_DEBUG_OWN_MAC; do
+# itself (`remote_login::OWN_MAC`), or run another program for `ssh` (`ssh::OTHER_SSH`).
+for argument in --as-far --registration REDSHIFT_DEBUG_REGISTRATION REDSHIFT_DEBUG_OWN_MAC REDSHIFT_DEBUG_SSH; do
     if [[ "$profile" == release ]] && grep -q -a -e "$argument" "$binary"; then
         echo "error: a release must not know $argument" >&2
         exit 1

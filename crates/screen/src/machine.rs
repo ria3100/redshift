@@ -144,6 +144,8 @@ pub enum Event {
     /// No other app has the same data, so the machines can be connected to. It may come again.
     Begins,
     Loaded(Vec<Machine>),
+    /// The list is there, but cannot be read.
+    Unreadable,
     /// The list could be saved, or not.
     Saved(bool),
     /// The user wants to add one. It takes the place of one that is being added.
@@ -193,7 +195,7 @@ pub enum Event {
 /// What only [`Wire`](crate::wire::Wire) can do. All that is answered is so later.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Order {
-    /// Answered with [`Event::Loaded`], if the list can be read.
+    /// Answered with [`Event::Loaded`] or [`Event::Unreadable`].
     Load,
     /// Answered with [`Event::Saved`].
     Save(Vec<Machine>),
@@ -308,12 +310,19 @@ struct Added {
     is_agreed: bool,
 }
 
+/// How the list on the disk is. Without it nothing can be added, as that would take its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    Awaited,
+    Loaded,
+    Unreadable,
+}
+
 pub struct Machines {
     /// Of the user.
     language: String,
     has_begun: bool,
-    /// Without the list from the disk nothing may be saved.
-    is_loaded: bool,
+    list: List,
     is_unsaved: bool,
     listed: Vec<Entry>,
     added: Option<Added>,
@@ -342,7 +351,7 @@ impl Machines {
         Self {
             language: language.into(),
             has_begun: false,
-            is_loaded: false,
+            list: List::Awaited,
             is_unsaved: false,
             listed: Vec::new(),
             added: None,
@@ -365,6 +374,10 @@ impl Machines {
         Some((&added.entry.machine, &added.step))
     }
 
+    pub fn list(&self) -> List {
+        self.list
+    }
+
     /// Whether the last change of the list is not on the disk.
     pub fn is_unsaved(&self) -> bool {
         self.is_unsaved
@@ -381,6 +394,7 @@ impl Machines {
                 }
             }
             Event::Loaded(machines) => self.loaded(machines, now, does),
+            Event::Unreadable => self.list = List::Unreadable,
             Event::Saved(is_saved) => self.is_unsaved = !is_saved,
             Event::Adds { destination } => self.add(destination.trim(), now, does),
             Event::Agrees { fingerprint } => self.agree(&fingerprint, does),
@@ -430,7 +444,7 @@ impl Machines {
     }
 
     fn loaded(&mut self, machines: Vec<Machine>, now: Instant, does: &mut Vec<Order>) {
-        self.is_loaded = true;
+        self.list = List::Loaded;
         for machine in machines {
             let entry = self.entry(machine, now);
             self.listed.push(entry);
@@ -468,7 +482,7 @@ impl Machines {
     }
 
     fn add(&mut self, destination: &str, now: Instant, does: &mut Vec<Order>) {
-        if !self.is_loaded {
+        if self.list != List::Loaded {
             return;
         }
         self.stop_adding(does);
@@ -900,6 +914,7 @@ impl Machines {
                 "destination": machine.destination,
                 "step": format!("{step:?}"),
             })),
+            "list": format!("{:?}", self.list()),
             "isUnsaved": self.is_unsaved(),
         })
         .to_string()

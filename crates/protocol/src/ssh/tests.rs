@@ -71,7 +71,7 @@ fn key() -> HostKey {
 
 #[test]
 fn a_destination_is_one_word_and_no_option() {
-    for text in ["mac-mini", "ria@192.0.2.10", "ssh://a@b:22", "::1"] {
+    for text in ["mac-mini", "me@192.0.2.10", "ssh://a@b:22", "::1"] {
         assert_eq!(Destination::new(text).unwrap().as_str(), text);
     }
     for text in [

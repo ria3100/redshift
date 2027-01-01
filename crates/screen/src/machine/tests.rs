@@ -274,6 +274,19 @@ fn nothing_is_added_before_the_list_is_read() {
 }
 
 #[test]
+fn a_list_that_cannot_be_read_is_told_of_and_not_replaced() {
+    let mut machines = Machines::new("en");
+    let now = Instant::now();
+    machines.on(Event::Begins, now);
+    assert_eq!(machines.list(), List::Awaited);
+    assert_eq!(machines.on(Event::Unreadable, now), []);
+    assert_eq!(machines.list(), List::Unreadable);
+    let destination = "mac".into();
+    assert_eq!(machines.on(Event::Adds { destination }, now), []);
+    assert_eq!(machines.adding(), None);
+}
+
+#[test]
 fn a_key_is_kept_while_another_entry_is_the_same_machine() {
     let (mut trial, does) = Trial::with(&["mac", "me@mac"]);
     assert_eq!(does, ["connect mac", "connect me@mac"]);
