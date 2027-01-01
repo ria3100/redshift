@@ -1745,7 +1745,6 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var approvals: [ApprovalItem]
     public var inquiries: [InquiryItem]
     public var workingSince: Double?
-    public var othersWaiting: UInt32
     public var comments: UInt32
     public var quotes: [QuoteItem]
     public var attachments: [AttachmentItem]
@@ -1770,7 +1769,7 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
     public var isRecalled: Bool
     public var unsaved: String?
 
-    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, othersWaiting: UInt32, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
+    public init(hasProjects: Bool, agents: [ProgramItem], session: SessionHeader?, keep: UInt32, grows: Growth?, rows: [ChatRow], keepEnd: UInt32, earlier: UInt32, find: FindItem?, approvals: [ApprovalItem], inquiries: [InquiryItem], workingSince: Double?, comments: UInt32, quotes: [QuoteItem], attachments: [AttachmentItem], canShowFiles: Bool, completion: CompletionList?, branches: BranchList?, pick: StartPick?, queue: [QueuedItem], queueState: QueueState, progress: SessionProgress, panels: Panels, memory: MemorySheet?, commands: CommandSheet?, redo: RedoItem?, unfinished: Unfinished?, asksToGoOn: Bool, takesMessage: Bool, canSendQueued: Bool, stop: StopItem?, departure: DepartureItem?, hearsWhileAsking: Bool, isRecalled: Bool, unsaved: String?) {
         self.hasProjects = hasProjects
         self.agents = agents
         self.session = session
@@ -1783,7 +1782,6 @@ nonisolated public struct ChatSnapshot: Codable, Hashable, Sendable {
         self.approvals = approvals
         self.inquiries = inquiries
         self.workingSince = workingSince
-        self.othersWaiting = othersWaiting
         self.comments = comments
         self.quotes = quotes
         self.attachments = attachments

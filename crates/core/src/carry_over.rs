@@ -8,6 +8,7 @@
 //! Settings without a mode are from before new sessions began with what is settled there. They get
 //! it once from the sessions, which had it from one another.
 
+pub mod layout;
 pub mod schedules;
 pub mod symbols;
 

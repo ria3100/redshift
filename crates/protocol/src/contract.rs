@@ -1212,8 +1212,6 @@ redshift_shape::contract! {
         inquiries: Vec<InquiryItem>,
         /// Seconds since 1970, while the agent works.
         working_since: Option<f64>,
-        /// Other sessions that need the user.
-        others_waiting: u32,
         /// Comments on the changes that go with the next message.
         comments: u32,
         /// What others wrote on GitHub that goes with the next message.
@@ -2412,6 +2410,7 @@ redshift_shape::contract! {
         SaveComment { session: String, place: CommentPlace, first: u32, last: u32, text: String, mentions: Vec<BotMention> },
         DeleteComment { session: String, id: String },
         DeleteComments { session: String },
+        /// The app finds it.
         NextWaiting,
         /// The next session that an agent waits for the user in.
         NextAsking,
@@ -2419,11 +2418,11 @@ redshift_shape::contract! {
         CancelDeparture,
         /// Quits before the work is done. The app does it.
         DepartNow,
-        /// The next session that the sidebar shows, or the one before.
+        /// The next session that the sidebar shows, or the one before. The app finds it.
         SelectBeside { forward: bool },
         ToggleSidebar,
         ShowPlace { place: SidebarPlace },
-        /// Takes the place of the schedules too.
+        /// Takes the place of the schedules too. The app does it, and the host only the latter.
         ArrangeSidebar { tab: SidebarTab },
         /// With what to do about `agent`.
         OpenSettings { agent: Option<String> },

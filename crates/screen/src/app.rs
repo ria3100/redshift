@@ -7,8 +7,13 @@
 
 use std::time::Instant;
 
-use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
-use redshift_protocol::message::{Answer, FromScreen, Menus, Question, Refusal, Shown, ToScreen};
+use redshift_protocol::contract::{
+    Action, GuardState, MachinesSnapshot, ReportSnapshot, SidebarPlace, Writing,
+};
+use redshift_protocol::layout::Layout;
+use redshift_protocol::message::{
+    Answer, FromScreen, Menus, Part, Question, Refusal, Shown, ToScreen,
+};
 
 use crate::about_host;
 use crate::connection::{self, Connection, OwnHost, Quits, State, Trouble, User, Who};
@@ -24,6 +29,7 @@ use crate::put_away::{self, Pressed};
 use crate::quitting;
 use crate::report::{self, Report};
 use crate::screen::Screen;
+use crate::sidebar::Sidebar;
 use crate::wire::Order;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +50,8 @@ pub enum Event {
     Connection(connection::Event),
     Machine(machine::Event),
     Leaving(leaving::Event),
+    /// Answers [`Order::LoadLayout`].
+    Arranged(Layout),
     /// A wait is over.
     Time {
         alarm: Alarm,
@@ -139,6 +147,10 @@ pub enum Effect {
     ShowNotDone(HostId, Option<String>),
     /// What can be undone of what the user put away.
     ShowPutAway(Option<put_away::Shown>),
+    /// How many sessions wait for the user besides the selected one.
+    ShowWaiting(u32),
+    /// The same sessions, listed otherwise.
+    ShowSidebar(Shown),
     LoseShells,
     WatchShells,
     /// Another app without a host may have the same data.
@@ -198,6 +210,9 @@ pub struct App {
     /// With the host of this Mac.
     connection: Connection,
     own: Screen,
+    sidebar: Sidebar,
+    /// It was asked how that was arranged.
+    knows_layout: bool,
     machines: Machines,
     /// What the settings show of them.
     shown_machines: Option<MachinesSnapshot>,
@@ -244,6 +259,8 @@ impl App {
         Self {
             connection: Connection::new(language.clone()),
             own: Screen::new(HostId::Own, is_far),
+            sidebar: Sidebar::default(),
+            knows_layout: false,
             machines: Machines::new(language.clone()),
             shown_machines: None,
             shown_put_away: None,
@@ -263,6 +280,10 @@ impl App {
             Event::Connection(event) => self.connect(event, now, does),
             Event::Machine(event) => self.tell_machines(event, now, does),
             Event::Leaving(event) => self.leave(event, now, does),
+            Event::Arranged(layout) => {
+                self.sidebar.set_layout(layout);
+                self.show_sidebar(does);
+            }
             Event::Time {
                 alarm: Alarm::Connection(alarm),
                 own,
@@ -375,10 +396,85 @@ impl App {
             action => {
                 if let Some(event) = about_machines(&action) {
                     self.tell_machines(event, now, does);
-                } else if let Some(screen) = self.screen(on) {
+                } else if let Some(action) = self.in_sidebar(on, action, does)
+                    && let Some(screen) = self.screen(on)
+                {
                     screen.act(action, now, does);
                 }
             }
+        }
+    }
+
+    /// Does what is about the lists of the sidebar. Returns what is left for the host to do.
+    fn in_sidebar(
+        &mut self,
+        on: &HostId,
+        action: Action,
+        does: &mut Vec<Effect>,
+    ) -> Option<Action> {
+        if self.sidebar.arrange(on, &action) {
+            does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
+            self.show_sidebar(does);
+            // The schedules may be in its place.
+            return matches!(action, Action::ArrangeSidebar { .. }).then_some(Action::ShowPlace {
+                place: SidebarPlace::Sessions,
+            });
+        }
+        let action = match action {
+            Action::NextWaiting => Action::SelectSession {
+                session: self.sidebar.next_waiting()?,
+            },
+            Action::SelectBeside { forward } => Action::SelectSession {
+                session: self.sidebar.beside(forward)?,
+            },
+            action => action,
+        };
+        if let Action::SelectSession { session } = &action
+            && self.is_welcome()
+        {
+            self.sidebar.goes_to(session);
+        }
+        Some(action)
+    }
+
+    /// Shows its lists anew, and tells the host which are open.
+    fn show_sidebar(&mut self, does: &mut Vec<Effect>) {
+        does.extend(self.sidebar.shown().map(Effect::ShowSidebar));
+        if self.is_welcome() {
+            does.extend(
+                self.sidebar
+                    .opened()
+                    .map(|opened| Order::Send(opened).into()),
+            );
+        }
+    }
+
+    /// What the host sent goes on with the lists made of it, so that all parts of an update still show
+    /// together.
+    fn arrange(&mut self, message: &mut ToScreen<Shown>, does: &mut Vec<Effect>) {
+        let ToScreen::Show { snapshots, .. } = message else {
+            return;
+        };
+        let sidebars = snapshots.iter_mut().filter(|it| it.part == Part::Sidebar);
+        for shown in sidebars {
+            // One that cannot be read stays as it is, which the view finds out too.
+            let Ok(entries) = serde_json::from_str(shown.body.get()) else {
+                continue;
+            };
+            let came = self.sidebar.came(entries);
+            if came.opens_project {
+                does.push(Order::SaveLayout(self.sidebar.layout().clone()).into());
+            }
+            does.extend(came.goes_on.map(|goes_on| Order::Send(goes_on).into()));
+            if let Some(made) = self.sidebar.shown() {
+                *shown = made;
+            }
+            does.extend(
+                self.sidebar
+                    .opened()
+                    .map(|opened| Order::Send(opened).into()),
+            );
+            does.push(Effect::ShowWaiting(self.sidebar.waiting()));
         }
     }
 
@@ -437,6 +533,9 @@ impl App {
     }
 
     fn connect(&mut self, event: connection::Event, now: Instant, does: &mut Vec<Effect>) {
+        if !std::mem::replace(&mut self.knows_layout, true) {
+            does.push(Order::LoadLayout.into());
+        }
         let done = self.connection.on(event, self.quits(), now);
         self.own.set_welcome(self.connection.is_welcome());
         if let Some(event) = self.connected(done, now, does) {
@@ -490,6 +589,12 @@ impl App {
                     // Before the host hears what the user sees.
                     let is_front = self.front() == HostId::Own;
                     does.push(Order::Send(FromScreen::Front { is_front }).into());
+                    self.sidebar.greeted();
+                    does.extend(
+                        self.sidebar
+                            .opened()
+                            .map(|opened| Order::Send(opened).into()),
+                    );
                     self.own.greeted(now, does);
                     leaves = Some(leaving::Event::Welcomed);
                     Effect::WatchForOlder
@@ -506,7 +611,8 @@ impl App {
                     leaves = Some(leaving::Event::Leaves);
                     continue;
                 }
-                connection::Effect::Pass(message) => {
+                connection::Effect::Pass(mut message) => {
+                    self.arrange(&mut message, does);
                     leaves = self.own.hear(*message, does);
                     continue;
                 }
@@ -643,6 +749,7 @@ impl App {
             answering: &self.answering,
             asked: self.own.asked(),
             is_in_shell,
+            around: self.sidebar.around(),
         };
         menus::item(command, seen)
     }
@@ -675,6 +782,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use redshift_protocol::contract::{SidebarSnapshot, SidebarTab};
     use std::time::Duration;
 
     use redshift_protocol::contract::{ComposePlace, Decision, Field, PutAwayKind, PutAwayNotice};
@@ -818,7 +926,8 @@ mod tests {
     fn brief(effects: &[Effect]) -> Vec<String> {
         let brief = |effect: &Effect| {
             Some(match effect {
-                Effect::Wire(Order::Wait { .. } | Order::Note(_)) | Effect::ShowMachines(_) => {
+                Effect::Wire(Order::Wait { .. } | Order::Note(_) | Order::LoadLayout)
+                | Effect::ShowMachines(_) => {
                     return None;
                 }
                 Effect::Wire(Order::Send(message)) => match message {
@@ -1144,7 +1253,7 @@ mod tests {
     fn no_two_actions_have_the_same_number() {
         let mut trial = Trial::connected();
         let next = |trial: &mut Trial| {
-            let does = trial.app.on(did(Action::NextWaiting), trial.now);
+            let does = trial.app.on(did(Action::ToggleChanges), trial.now);
             does.iter().find_map(|effect| match effect {
                 Effect::Wire(Order::Send(FromScreen::Act { number, .. })) => Some(*number),
                 _ => None,
@@ -1167,7 +1276,7 @@ mod tests {
             "ShowNotDone(Some("
         ));
         assert!(!shows(&trial.write("hello"), "ShowNotDone"));
-        let act = || did(Action::NextWaiting);
+        let act = || did(Action::ToggleChanges);
         assert!(shows(&trial.on(act()), "ShowNotDone(None)"));
         assert!(!shows(&trial.on(act()), "ShowNotDone"));
         let (number, what) = (1, Heard::Unsent);
@@ -1691,5 +1800,73 @@ mod tests {
         }
         trial.lose();
         assert!(trial.report().contains("not connected"));
+    }
+
+    /// What is sent to the host about sessions and lists, and what is saved of these.
+    fn about_lists(does: &[Effect]) -> Vec<String> {
+        let brief = |effect: &Effect| {
+            Some(match effect {
+                Effect::Wire(Order::Send(message)) => match message {
+                    FromScreen::Act { action, .. } => format!("{action:?}"),
+                    FromScreen::GoOnTo { session } => format!("go on to {session:?}"),
+                    FromScreen::Opened { .. } => "opened".into(),
+                    _ => return None,
+                },
+                Effect::Wire(Order::SaveLayout(_)) => "save".into(),
+                Effect::ShowSidebar(_) => "lists".into(),
+                Effect::ShowWaiting(count) => format!("{count} wait"),
+                _ => return None,
+            })
+        };
+        does.iter().filter_map(brief).collect()
+    }
+
+    #[test]
+    fn the_lists_are_made_and_gone_through_here() {
+        let mut trial = Trial::connected();
+        let mut entries = crate::sidebar::tests::entries();
+        entries.selected = None;
+        let mut show = |entries: &_| {
+            let json = serde_json::to_string(entries).unwrap();
+            let body = serde_json::value::RawValue::from_string(json).unwrap();
+            let part = Part::Sidebar;
+            let snapshots = vec![Shown { part, body }];
+            let message = Heard::Message(ToScreen::Show {
+                number: 1,
+                snapshots,
+            });
+            let (number, what) = (trial.number, message);
+            let heard = Event::Connection(connection::Event::Heard { number, what });
+            trial.app.on(heard, trial.now)
+        };
+        let does = show(&entries);
+        assert_eq!(about_lists(&does), ["go on to Some(\"urgent\")", "3 wait"]);
+        let made = does.iter().find_map(|effect| match effect {
+            Effect::Pass { message, .. } => match &**message {
+                ToScreen::Show { snapshots, .. } => Some(snapshots[0].body.get().to_owned()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let made: SidebarSnapshot = serde_json::from_str(&made.unwrap()).unwrap();
+        assert_eq!((made.inbox.len(), made.projects.len()), (6, 3));
+        entries.selected = Some("urgent".into());
+        assert_eq!(about_lists(&show(&entries)), ["2 wait"]);
+
+        let mut act = |action| about_lists(&trial.app.on(did(action), trial.now));
+        let to = |session: &str| [format!("SelectSession {{ session: {session:?} }}")];
+        assert_eq!(act(Action::NextWaiting), to("less"));
+        assert_eq!(act(Action::SelectBeside { forward: false }), to("urgent"));
+        let (project, on) = ("x".into(), true);
+        let opens = act(Action::SetInactiveExpanded { project, on });
+        assert_eq!(
+            opens,
+            ["save", "lists", "opened"],
+            "the host does not do it"
+        );
+        let tab = SidebarTab::Projects;
+        let arranged = act(Action::ArrangeSidebar { tab });
+        let shows = "ShowPlace { place: Sessions }";
+        assert_eq!(arranged, ["save", "lists", shows]);
     }
 }

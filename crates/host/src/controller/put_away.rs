@@ -150,11 +150,11 @@ mod tests {
 
     use redshift_core::attention::Snooze;
     use redshift_core::saving::Failing;
-    use redshift_core::sidebar::{Name, Section};
+    use redshift_core::sidebar::Heading;
     use redshift_core::store::Saved;
     use redshift_core::workspace::{Outcome, Session};
     use redshift_os::time_offset;
-    use redshift_protocol::contract::{Action, SidebarTab, SnoozeUntil};
+    use redshift_protocol::contract::{Action, SnoozeUntil};
 
     use super::*;
     use crate::controller::now;
@@ -208,56 +208,33 @@ mod tests {
         clean(data);
     }
 
-    /// Each heading that is open, with the sessions under it.
-    fn headings(state: &State) -> Vec<(String, Vec<String>)> {
-        let open = lists(state, AT).into_iter().filter(|list| list.is_open);
-        let ids = |list: &Section<'_, &Session>| {
-            let ids = list.sessions.iter().map(|session| session.id.clone());
-            ids.collect::<Vec<_>>()
-        };
-        let name = |list: &Section<'_, _>| match list.name {
-            Name::Heading(heading) => format!("{heading:?}"),
-            of_project => format!("{of_project:?}"),
-        };
-        open.map(|list| (name(&list), ids(&list))).collect()
-    }
-
     #[test]
     fn rows_go_back_under_the_headings_they_were_under() {
-        for tab in [SidebarTab::Inbox, SidebarTab::Projects] {
-            let (mut state, data) = with_sessions();
-            state.perform(AT, Action::ArrangeSidebar { tab: tab.clone() });
-            state.workspace.session_mut("b").unwrap().unseen = Some(Outcome::Done);
-            let before = headings(&state);
-            if tab == SidebarTab::Inbox {
-                let done = before.iter().find(|(name, _)| name == "Done").unwrap();
-                assert_eq!(done.1, ["b"]);
-            }
-            archive(&mut state, "a");
-            let next = state.screens.selected(AT).unwrap().to_owned();
-            assert_ne!(next, "a");
-            if next != "b" {
-                archive(&mut state, "b");
-            }
-            archive(&mut state, &next);
-            assert_ne!(headings(&state), before);
-            undo(&mut state);
-            assert_eq!(state.screens.selected(AT), Some("a"), "{tab:?}");
-            assert_eq!(headings(&state), before, "{tab:?}");
-            clean(data);
+        let (mut state, data) = with_sessions();
+        state.workspace.session_mut("b").unwrap().unseen = Some(Outcome::Done);
+        let before = lists(&state, AT);
+        assert_eq!(before[0], (Heading::Done, vec!["b".to_owned()]));
+        for (session, next) in [("a", Some("c")), ("b", None), ("c", None)] {
+            archive(&mut state, session);
+            state.go_on_to(AT, next);
         }
+        assert_ne!(lists(&state, AT), before);
+        undo(&mut state);
+        assert_eq!(state.screens.selected(AT), Some("a"));
+        assert_eq!(lists(&state, AT), before);
+        clean(data);
     }
 
     #[test]
     fn the_screen_goes_back_to_what_it_showed_first() {
         let (mut state, data) = with_sessions();
         archive(&mut state, "a");
-        let next = state.screens.selected(AT).unwrap().to_owned();
-        archive(&mut state, &next);
+        state.go_on_to(AT, Some("b"));
+        archive(&mut state, "b");
         undo(&mut state);
         assert_eq!(state.screens.selected(AT), Some("a"));
         assert_eq!(state.workspace.selected.as_deref(), Some("a"));
-        assert!(!session(&state, &next).archived);
+        assert!(!session(&state, "b").archived);
         clean(data);
     }
 

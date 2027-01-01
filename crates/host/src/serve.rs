@@ -647,6 +647,10 @@ fn take(at: ScreenId, message: FromScreen) {
         } => controller::take_back(at, number, *action, &sent),
         FromScreen::Seen { sight } => attention::seen(at, sight),
         FromScreen::Front { is_front } => controller::set_front(at, is_front),
+        FromScreen::Opened { inactive, archived } => {
+            attention::opened(at, inactive, archived);
+        }
+        FromScreen::GoOnTo { session } => attention::go_on_to(at, session.as_deref()),
         FromScreen::Activated => controller::activated(),
         FromScreen::CameForward => controller::window_came_forward(),
         FromScreen::SidebarShown { is_shown: shown } => controller::set_sidebar_shown(at, shown),

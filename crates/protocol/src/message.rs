@@ -21,8 +21,8 @@ use crate::contract::{
     Action, AgentMode, BotAgentItem, BotEntry, BotSaved, BotSheet, ChangesSnapshot, ChatSnapshot,
     DelegationChoice, Departure, EffortItem, ErrandsSnapshot, IconsSnapshot, LimitOffer, ModelItem,
     PullSnapshot, PutAwayNotice, ScheduleHistory, ScheduleList, ScheduleSheet, SessionItem,
-    SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarGroup, SidebarPlace, SidebarTab,
-    Step, TerminalSnapshot, Writing,
+    SessionPlace, SettingsSnapshot, Sharing, SidePanel, SidebarGroup, SidebarPlace, Step,
+    TerminalSnapshot, Writing,
 };
 use crate::envelope::HEADS;
 use crate::link::{Sent, Way};
@@ -150,10 +150,6 @@ redshift_shape::contract! {
         /// What the sidebar shows, not yet in lists: the screen makes those, as it may show those of
         /// other hosts with them ([`crate::contract::SidebarSnapshot`]).
         struct SidebarEntries {
-            tab: SidebarTab,
-            /// The lists that the user closed. Of those with what is put away the rows are not sent then,
-            /// unless a session is selected, but of all others.
-            closed: Vec<SidebarGroup>,
             /// In no order that counts, but for those that are equal by all that [`SessionEntry`] has.
             sessions: Vec<SessionEntry>,
             /// Likewise.
@@ -200,12 +196,10 @@ redshift_shape::contract! {
             icon: Option<String>,
             /// Abbreviated with a tilde.
             path: String,
-            expanded: bool,
-            inactive_expanded: bool,
-            archive_expanded: bool,
             /// The later comes first, and those without a time at last.
             used_at: Option<i64>,
-            /// How many of its sessions are not sent, as they are put away in a list that is closed.
+            /// How many of its sessions are not sent, as they are put away and
+            /// [`FromScreen::Opened`] does not name them. One that is selected is sent all the same.
             unsent_inactive: u32,
             unsent_archived: u32,
             /// The same for the copy of the repository on another machine, with which it is shown as one.
@@ -248,12 +242,6 @@ redshift_shape::contract! {
             is_shared: bool,
             projects: Vec<ProjectOption>,
             shows_schedules: bool,
-            /// That tab is chosen, and not the inbox. The schedules may be in its place.
-            lists_projects: bool,
-            /// Another session than the selected one waits for the user.
-            others_wait: bool,
-            /// The sidebar shows another session than the selected one.
-            has_beside: bool,
             selected: Option<Selected>,
             agents: Vec<FoundAgent>,
             /// For some seconds after the user archived or snoozed something on this screen.
@@ -649,6 +637,13 @@ redshift_shape::contract! {
                 paths: Vec<String>,
             },
         }
+
+        /// The projects whose sessions are sent also if they are put away.
+        #[derive(Eq)]
+        enum Listed {
+            All,
+            Of { projects: Vec<String> },
+        }
     }
 
     messages {
@@ -708,6 +703,17 @@ redshift_shape::contract! {
             /// icons, the sidebar, the menus and the settings are sent.
             Front {
                 is_front: bool,
+            },
+            /// Which lists of what is put away show in the sidebar. Until this comes none does.
+            Opened {
+                inactive: Listed,
+                archived: Listed,
+            },
+            /// Where the user goes on to, or that there is nothing. It answers a sidebar without a selected
+            /// session, which comes when that was archived or deleted, or with a new connection. Until then
+            /// nothing else is sent of what the window shows of a session.
+            GoOnTo {
+                session: Option<String>,
             },
             /// The user came back to the app.
             Activated,

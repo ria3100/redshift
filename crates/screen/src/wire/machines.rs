@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The ways to other machines, and the files about them. All that can take time is done on other
+//! The ways to other machines, and the files that only the app has. All that can take time is done on other
 //! threads than the main one.
 
 use std::collections::HashMap;
@@ -16,6 +16,7 @@ use redshift_core::text::visible;
 use redshift_os::soon;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
 use redshift_protocol::known_hosts::{HostKey, KnownHosts};
+use redshift_protocol::layout::{self, Layout};
 use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::machines::{self, Machine};
 use redshift_protocol::message::FromScreen;
@@ -50,6 +51,8 @@ struct Open {
 enum Job {
     Load,
     Save(Vec<Machine>),
+    LoadLayout,
+    SaveLayout(Layout),
     Remember(u64, Option<HostKey>, HostKey),
     Forget(String),
     /// Nothing; it is dropped after all before.
@@ -123,6 +126,14 @@ impl Machines {
             // The rest is done where that of the app is.
             Order::Wait { .. } | Order::Note(_) => {}
         }
+    }
+
+    pub(super) fn load_layout(&mut self) {
+        self.in_files(Job::LoadLayout);
+    }
+
+    pub(super) fn save_layout(&mut self, layout: Layout) {
+        self.in_files(Job::SaveLayout(layout));
     }
 
     fn in_files(&mut self, job: Job) {
@@ -372,6 +383,19 @@ fn do_jobs(jobs: &Receiver<Job>, post: fn(Post)) {
                     log::could_not("save the list of other machines", error);
                 }
                 tell(post, Event::Saved(saved.is_ok()));
+            }
+            Job::LoadLayout => {
+                // What cannot be read is set aside.
+                let layout = layout::load().unwrap_or_else(|error| {
+                    log::could_not("read how the sidebar was arranged", &error);
+                    Layout::default()
+                });
+                soon(move || post(Post::Arranged(layout)));
+            }
+            Job::SaveLayout(layout) => {
+                if let Err(error) = layout::save(&layout) {
+                    log::could_not("save how the sidebar is arranged", &error);
+                }
             }
             Job::Remember(number, before, key) => {
                 let keys = KnownHosts::own();

@@ -106,6 +106,7 @@ pub fn open_screen(at: ScreenId, language: &str) {
         };
         screen.language = i18n::supported(language).unwrap_or(i18n::SOURCE_LANGUAGE);
         screen.feed.is_open = true;
+        screen.is_between = screen.selected.is_none();
         screen.go_on();
         screen.copies.forget_all();
         state.send_standing(at);
@@ -117,9 +118,6 @@ pub fn open_screen(at: ScreenId, language: &str) {
 pub fn add_screen() -> Option<ScreenId> {
     with(|state| {
         let at = state.screens.add(state.workspace.selected.clone());
-        if let Some(screen) = state.screens.get_mut(at) {
-            screen.tab = state.workspace.sidebar.tab;
-        }
         state.open_selected();
         state.follow_selection();
         at
@@ -479,7 +477,8 @@ impl State {
 
     /// Adds what is about the selected session, if the user can see that.
     fn refresh_session(&mut self, at: ScreenId) {
-        let Some(screen) = self.screens.get(at).filter(|screen| screen.is_front) else {
+        let shows = |screen: &&Screen| screen.is_front && !screen.is_between;
+        let Some(screen) = self.screens.get(at).filter(shows) else {
             return;
         };
         if screen.feed.of_session().is_none() {
@@ -1503,6 +1502,15 @@ mod tests {
         on(|state| state.screens.get_mut(AT).unwrap().is_front = true);
         assert_eq!(chats(&next()), [(1, 1)], "only what is new");
         assert_eq!(next(), []);
+        on(|state| state.leave("a"));
+        assert_eq!(chats(&next()), [], "what it showed stays meanwhile");
+        on(|state| state.go_on_to(AT, Some("b")));
+        assert_eq!(chats(&next()), [(0, 0)]);
+        on(|state| {
+            state.leave("b");
+            state.go_on_to(AT, None);
+        });
+        assert_eq!(chats(&next()), [(0, 0)], "without a session");
     }
 
     /// What the screen passes on is just as the host made it.

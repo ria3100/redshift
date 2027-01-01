@@ -44,6 +44,20 @@ private struct NeedsHost: ViewModifier {
     }
 }
 
+/// How many sessions wait for the user besides the selected one, on any host.
+@Observable
+final class Waiting {
+    static let shared = Waiting()
+
+    fileprivate(set) var count = 0
+}
+
+@_cdecl("redshift_ui_show_waiting_count")
+public func redshiftUIShowWaitingCount(_ count: UInt32) {
+    let count = Int(count)
+    if count != Waiting.shared.count { Waiting.shared.count = count }
+}
+
 /// Says in the chat `host` is why the last thing that the user did does not come about.
 @_cdecl("redshift_ui_show_not_done")
 public func redshiftUIShowNotDone(_ host: UnsafeMutableRawPointer?, _ json: UnsafePointer<UInt8>?, _ len: Int) {

@@ -2169,7 +2169,7 @@ mod tests {
         assert!(on(|state| state.drafts.get("gone").is_none()));
         on(|state| state.write(AT, "a", message("x"), &revision("2", &[""])));
         on(|state| {
-            state.workspace.remove_session("a", None);
+            state.workspace.remove_session("a");
             state.forget("a");
             state.write(AT, "a", message("xy"), &revision("3", &["2"]));
         });

@@ -76,6 +76,7 @@ fn arrive(post: Post) {
             Post::Looks { at, look } => Event::Looks { at, look },
             Post::Noted { system, past } => Event::Noted { system, past },
             Post::Machine(event) => Event::Machine(event),
+            Post::Arranged(layout) => Event::Arranged(layout),
         });
     });
 }
@@ -153,6 +154,10 @@ fn do_one(effect: Effect) {
         Effect::ShowPutAway(shown) => {
             menu::set_undo(mtm, shown.as_ref().map(|shown| shown.has_keys));
             crate::swift_ui::show_put_away(shown.as_ref());
+        }
+        Effect::ShowWaiting(count) => crate::swift_ui::show_waiting_count(count),
+        Effect::ShowSidebar(shown) => {
+            views::show(&HostId::Own, shown);
         }
         Effect::LoseShells => shells::lost(),
         Effect::WatchShells => shells::watch_again(),

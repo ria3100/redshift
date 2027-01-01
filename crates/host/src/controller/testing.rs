@@ -4,22 +4,22 @@
 
 //! A state for tests.
 
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use redshift_core::id::new_id;
 use redshift_core::settings::Defaults;
-use redshift_core::sidebar::Section;
+use redshift_core::sidebar::{Entry, Heading};
 use redshift_core::store::Store;
-use redshift_core::workspace::{Place, Reuse, Session, Workspace};
+use redshift_core::workspace::{Place, Reuse, Workspace};
 
 use super::agents::Agents;
 use super::bots::Bots;
 use super::schedule::Scheduling;
 use super::screen::ScreenId;
 use super::{State, now};
-use crate::snapshot::activity_of;
-use redshift_protocol::message::ToScreen;
+use redshift_protocol::message::{Listed, ToScreen};
 
 /// With the sessions "a", "b" and "c" of a project, in this order; "a" is selected. The caller
 /// removes the folder, which has all data and the project.
@@ -77,9 +77,22 @@ pub(super) fn take(state: &mut State, at: ScreenId) -> Vec<ToScreen> {
     own.into_iter().map(|(_, what)| what).collect()
 }
 
-/// The lists that the screen makes of what it is sent, each with its sessions.
-pub(super) fn lists(state: &State, at: ScreenId) -> Vec<Section<'_, &Session>> {
-    let activity = |session: &str| activity_of(&state.lives, session);
-    let screen = state.screens.get(at).unwrap();
-    (state.workspace).sections(screen.view(), activity, |session| state.is_at_rest(session))
+/// The headings that have any, each with its sessions in the order of their spots.
+pub(super) fn lists(state: &State, at: ScreenId) -> Vec<(Heading, Vec<String>)> {
+    let mut entries = state.entries(state.screens.get(at).unwrap());
+    entries.sort_by_key(|Entry { spot, .. }| {
+        let at = Reverse(spot.at.unwrap_or(i64::MAX));
+        (spot.heading, spot.rank, at)
+    });
+    let lists = entries.chunk_by(|one, other| one.spot.heading == other.spot.heading);
+    let ids = |list: &[Entry<'_>]| list.iter().map(|it| it.session.id.clone()).collect();
+    lists
+        .map(|list| (list[0].spot.heading, ids(list)))
+        .collect()
+}
+
+/// All that is put away shows too.
+pub(super) fn list_all(state: &mut State, at: ScreenId) {
+    let screen = state.screens.get_mut(at).unwrap();
+    (screen.inactive, screen.archived) = (Listed::All, Listed::All);
 }

@@ -935,7 +935,7 @@ mod tests {
     }
 
     #[test]
-    fn archiving_goes_on_to_the_neighbour_and_says_before_that_it_stops_commands() {
+    fn archiving_leaves_the_session_and_says_before_that_it_stops_commands() {
         let app = App::new();
         let archive = |session: &str| {
             let (session, on) = (session.into(), true);
@@ -944,7 +944,8 @@ mod tests {
         let selected = || on(|state| state.screens.selected(AT).map(str::to_owned));
         let stops = |session: &str| on(|state| state.archive_stops(session));
         archive("a");
-        assert_eq!(selected().as_deref(), Some("b"));
+        assert_eq!(selected(), None, "its app says where the user goes on to");
+        on(|state| state.go_on_to(AT, Some("b")));
         run(&app, "c");
         assert!(stops("c") && !stops("b"));
         let run = on(|state| state.operations.all().next().unwrap().clone());
@@ -953,7 +954,7 @@ mod tests {
         assert!(run.wait(), "it was stopped");
         assert!(is_quiet(), "nothing is asked or told");
         archive("b");
-        assert_eq!(selected(), None, "none is left, as after deleting");
+        assert_eq!(selected(), None);
     }
 
     #[test]

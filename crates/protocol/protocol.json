@@ -1015,7 +1015,6 @@
         "keep": "u32",
         "keepEnd": "u32",
         "memory": "MemorySheet?",
-        "othersWaiting": "u32",
         "panels": "Panels",
         "pick": "StartPick?",
         "progress": "SessionProgress",
@@ -1385,6 +1384,9 @@
           "sent": "Revision"
         },
         "goOn": {},
+        "goOnTo": {
+          "session": "text?"
+        },
         "hello": {
           "key": "text",
           "language": "text",
@@ -1397,6 +1399,10 @@
         "lost": {},
         "openNotified": {
           "id": "text"
+        },
+        "opened": {
+          "archived": "Listed",
+          "inactive": "Listed"
         },
         "panelShown": {
           "panel": "SidePanel?"
@@ -1649,6 +1655,14 @@
         "old": {}
       }
     },
+    "Listed": {
+      "oneOf": {
+        "all": {},
+        "of": {
+          "projects": "[text]"
+        }
+      }
+    },
     "Loss": {
       "names": ["asking", "changed", "notRead", "tooLong"]
     },
@@ -1721,10 +1735,7 @@
     "Menus": {
       "fields": {
         "agents": "[FoundAgent]",
-        "hasBeside": "bool",
         "isShared": "bool",
-        "listsProjects": "bool",
-        "othersWait": "bool",
         "projects": "[ProjectOption]",
         "putAway": "PutAwayNotice?",
         "selected": "Selected?",
@@ -2020,13 +2031,10 @@
     },
     "ProjectEntry": {
       "fields": {
-        "archiveExpanded": "bool",
         "canRemove": "bool",
         "checksWorktrees": "bool",
-        "expanded": "bool",
         "icon": "text?",
         "id": "text",
-        "inactiveExpanded": "bool",
         "isMissing": "bool",
         "monogram": "text",
         "name": "text",
@@ -2970,7 +2978,6 @@
         "botSheet": "BotSheet?",
         "bots": "[BotEntry]",
         "botsFolder": "text",
-        "closed": "[SidebarGroup]",
         "place": "SidebarPlace",
         "project": "text?",
         "projects": "[ProjectEntry]",
@@ -2979,8 +2986,7 @@
         "scheduleTrouble": "bool",
         "schedules": "ScheduleList?",
         "selected": "text?",
-        "sessions": "[SessionEntry]",
-        "tab": "SidebarTab"
+        "sessions": "[SessionEntry]"
       }
     },
     "SidebarGroup": {

@@ -425,6 +425,7 @@ pub fn load(carry_out: CarryOut) {
     let store = saving::store();
     leftovers::begin(store.clone(), |unclear| operation::tell_unclear(&unclear));
     let home = Home::Own(crate::profile::bots());
+    report_error("carry over which lists are open", store.carry_over_layout());
     let saved = report_error("read the workspace", store.load_workspace());
     let nothing_saved = matches!(saved, Some(None));
     let is_read = saved.is_some();
@@ -472,9 +473,6 @@ pub fn load(carry_out: CarryOut) {
     let drafts = Drafting::load(&store, &mut workspace);
     let mut state = State::new(store, workspace, agents, bots, scheduling);
     state.drafts = drafts;
-    for screen in state.screens.iter_mut() {
-        screen.tab = state.workspace.sidebar.tab;
-    }
     state.find_cut_off();
     state.end_snoozes();
     state.open_selected();
@@ -998,9 +996,7 @@ impl State {
                 self.perform_delegation(action);
             }
             Action::SetSharing { on } => crate::sharing::set(on),
-            Action::NextWaiting => self.go_to(at, self.next_waiting(at)),
             Action::NextAsking => self.go_to(at, self.next_asking(at)),
-            Action::SelectBeside { forward } => self.go_to(at, self.beside(at, forward)),
             action @ (Action::SetWatch { .. }
             | Action::ResumeWatch { .. }
             | Action::RetryWatch { .. }
@@ -1177,11 +1173,6 @@ impl State {
             }
             action @ (Action::SetArchived { .. }
             | Action::MarkUnread { .. }
-            | Action::SetExpanded { .. }
-            | Action::SetArchiveExpanded { .. }
-            | Action::SetInactiveExpanded { .. }
-            | Action::SetGroupExpanded { .. }
-            | Action::ArrangeSidebar { .. }
             | Action::KeepSession { .. }
             | Action::Snooze { .. }
             | Action::EndSnooze { .. }
@@ -1432,6 +1423,7 @@ impl State {
             if self.screens.selected(at) != Some(session) {
                 self.leave_pull(at);
                 if let Some(screen) = self.screens.get_mut(at) {
+                    screen.is_between = false;
                     screen.selected = Some(session.to_owned());
                     screen.held = Some(held);
                 }
@@ -1558,11 +1550,10 @@ impl State {
         self.hear_later(session);
     }
 
-    /// Removes the session from the list. Screens that show it go on to the next.
+    /// Removes the session from the list. The screens that show it go on from it.
     fn remove_session(&mut self, session: &str) {
-        let onward = self.onward_from(session);
-        self.workspace.remove_session(session, onward.last());
-        self.leave(onward);
+        self.workspace.remove_session(session);
+        self.leave(session);
         self.screens.forget(session);
     }
 

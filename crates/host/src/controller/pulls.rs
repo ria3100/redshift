@@ -132,10 +132,10 @@ mod tests {
     use redshift_core::pull::PullState;
     use redshift_protocol::contract;
 
-    use super::super::testing::with_sessions;
+    use super::super::screen::ScreenId;
+    use super::super::testing::{list_all, with_sessions};
     use super::*;
     use crate::snapshot::sidebar::row;
-    use redshift_core::sidebar::Heading;
 
     fn pull(number: u32) -> PullRef {
         PullRef {
@@ -232,7 +232,7 @@ mod tests {
             assert_eq!((mark.number, mark.title.as_str()), (2, "Add zip"));
             assert_eq!(mark.state, shown);
         }
-        state.workspace.sidebar.open(Heading::Archived, true);
+        list_all(&mut state, ScreenId::WINDOW);
         let entry = state.workspace.session_mut("b").unwrap();
         entry.archived = true;
         assert!(mark(&state, "b").is_some(), "it stays as it was");

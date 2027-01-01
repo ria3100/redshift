@@ -5,7 +5,6 @@
 //! What the menus can do for what a screen shows.
 
 use redshift_core::queue::QueueState;
-use redshift_core::sidebar::Tab;
 use redshift_core::text::visible;
 use redshift_core::watch::Watch;
 use redshift_core::workspace::{Activity, Session};
@@ -48,9 +47,6 @@ impl State {
                 })
                 .collect(),
             shows_schedules: screen.place == SidebarPlace::Schedules,
-            lists_projects: screen.tab == Tab::Projects,
-            others_wait: self.next_waiting(screen.id).is_some(),
-            has_beside: self.beside(screen.id, true).is_some(),
             selected: screen
                 .selected
                 .as_deref()

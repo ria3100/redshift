@@ -27,7 +27,6 @@ use crate::rewind::{Cut, Halfway};
 use crate::said;
 use crate::schedule::BotRef;
 use crate::settings::Defaults;
-use crate::sidebar::Layout;
 use crate::start::{Issue, PullStart};
 use crate::watch::{News, Watch};
 
@@ -39,7 +38,6 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
-    pub expanded: bool,
     /// A shell command that prepares a new worktree; empty for none.
     pub setup: String,
     /// A shell command that runs before a worktree is removed; empty for none.
@@ -51,11 +49,6 @@ pub struct Project {
     /// Kept here because the project's bots are files that anyone can write, by folder name.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub bots: HashMap<String, KnownBot>,
-    /// The list of its archived sessions is open.
-    pub archive_expanded: bool,
-    /// The list of its inactive sessions is open.
-    #[serde(default)]
-    pub inactive_expanded: bool,
     /// Which repository it is in, to know that again if the folder is moved. `None` if it was in none
     /// or never looked at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -724,8 +717,6 @@ pub struct Workspace {
     pub selected: Option<String>,
     #[serde(default, skip_serializing_if = "said::Said::is_empty")]
     pub said: said::Said,
-    #[serde(default)]
-    pub sidebar: Layout,
 }
 
 impl Workspace {
@@ -787,13 +778,10 @@ impl Workspace {
             id: id.clone(),
             name: name_of(path),
             path: path.to_path_buf(),
-            expanded: true,
             setup: String::new(),
             cleanup: String::new(),
             operations: Vec::new(),
             bots: HashMap::new(),
-            archive_expanded: false,
-            inactive_expanded: false,
             origin: None,
         });
         id
@@ -816,7 +804,7 @@ impl Workspace {
             .map(|session| session.id.clone())
             .collect();
         for session in &sessions {
-            self.remove_session(session, None);
+            self.remove_session(session);
         }
         self.projects.retain(|project| project.id != id);
         sessions
@@ -862,7 +850,7 @@ impl Workspace {
         reuse: impl Fn(&Session) -> Reuse,
         now: i64,
     ) -> Option<String> {
-        self.project_mut(project)?.expanded = true;
+        self.project(project)?;
         let blank = self.sessions.iter_mut().find_map(|session| {
             let is_blank =
                 session.project == project && session.title.is_empty() && session.agent.is_known();
@@ -909,27 +897,22 @@ impl Workspace {
         }
     }
 
-    /// Removes a session. `next` is selected in its place where it was.
-    pub fn remove_session(&mut self, id: &str, next: Option<&str>) {
-        self.leave(id, next);
+    /// Removes a session. None is selected then if it was.
+    pub fn remove_session(&mut self, id: &str) {
+        self.leave(id);
         self.sessions.retain(|session| session.id != id);
     }
 
-    /// Archives a session. `next` is selected in its place where it was.
-    pub fn archive(&mut self, id: &str, next: Option<&str>, now: i64) {
-        self.leave(id, next);
+    /// Archives a session. None is selected then if it was.
+    pub fn archive(&mut self, id: &str, now: i64) {
+        self.leave(id);
         if let Some(session) = self.session_mut(id) {
             session.archive(now);
         }
     }
 
-    fn leave(&mut self, id: &str, next: Option<&str>) {
-        if self.selected.as_deref() == Some(id) {
-            self.selected = None;
-            if let Some(next) = next {
-                self.select(next);
-            }
-        }
+    fn leave(&mut self, id: &str) {
+        self.selected.take_if(|selected| selected == id);
     }
 
     /// Adds one of the user's own bots, or changes how it looks.
@@ -1280,21 +1263,23 @@ mod tests {
     }
 
     #[test]
-    fn another_is_selected_in_the_place_of_one_that_goes() {
+    fn none_is_selected_once_that_one_goes() {
         let (mut workspace, project) = workspace();
         let [a, b, c] = ["a", "b", "c"].map(|title| used_session(&mut workspace, &project, title));
         workspace.select(&b);
-        workspace.archive(&b, Some(&a), 5);
-        assert_eq!(workspace.selected.as_ref(), Some(&a));
+        workspace.archive(&b, 5);
+        assert_eq!(workspace.selected, None);
+        workspace.select(&a);
         assert_eq!(workspace.session(&b).unwrap().archived_at, Some(5));
-        workspace.archive(&c, Some(&b), 5);
+        workspace.archive(&c, 5);
         assert_eq!(workspace.selected.as_ref(), Some(&a), "it stays");
-        workspace.remove_session(&b, Some(&c));
+        workspace.remove_session(&b);
         assert_eq!(workspace.selected.as_ref(), Some(&a), "it stays");
         assert!(workspace.session(&b).is_none());
-        workspace.remove_session(&a, Some(&c));
-        assert_eq!(workspace.selected.as_ref(), Some(&c));
-        workspace.archive(&c, None, 5);
+        workspace.remove_session(&a);
+        assert_eq!(workspace.selected, None);
+        workspace.select(&c);
+        workspace.archive(&c, 5);
         assert_eq!(workspace.selected, None);
     }
 

@@ -12,6 +12,7 @@ use redshift_core::log::{self, Entry, Past, Version};
 use redshift_os::{after, soon};
 use redshift_protocol::contract::Action;
 use redshift_protocol::envelope::{FROM_SCREEN, TO_SCREEN};
+use redshift_protocol::layout::Layout;
 use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::marks;
 use redshift_protocol::message::{FromScreen, Shown, ToScreen};
@@ -46,6 +47,7 @@ pub enum Post {
         past: Past,
     },
     Machine(machine::Event),
+    Arranged(Layout),
 }
 
 /// What [`App`](crate::app::App) wants of it.
@@ -84,6 +86,9 @@ pub enum Order {
     Note(Entry),
     /// Answered with [`Post::Noted`]: the version of macOS, and what the log has of so long.
     LookBack(Duration),
+    /// How the user arranged the sidebar. Answered with [`Post::Arranged`].
+    LoadLayout,
+    SaveLayout(Layout),
     /// About another machine than that of the connection. Answered with [`Post::Machine`].
     Machine(machine::Order),
 }
@@ -173,6 +178,8 @@ impl Wire {
                 self.post_after(wait, Post::Machine(machine::Event::Time(alarm)));
             }
             Order::Machine(order) => self.machines.carry_out(order),
+            Order::LoadLayout => self.machines.load_layout(),
+            Order::SaveLayout(layout) => self.machines.save_layout(layout),
             Order::LookBack(time) => self.look_back(time),
         }
         None

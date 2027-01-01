@@ -169,7 +169,7 @@ mod tests {
         state.screens.get_mut(AT).unwrap().selected = before;
         state.found_icons(found);
         assert_eq!(sent(&mut state).0, [""; 0]);
-        state.workspace.projects[0].expanded ^= true;
+        state.workspace.projects[0].name.push('x');
         assert_eq!(sent(&mut state), (vec!["sidebar"], Some("i".into())));
         state.found_icons(HashMap::new());
         assert_eq!(sent(&mut state), (vec!["icons", "sidebar"], None));

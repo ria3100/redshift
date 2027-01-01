@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use redshift_core::agent::AgentId;
-use redshift_core::sidebar::{Held, Tab, View};
+use redshift_core::sidebar::{Held, View};
 
 use super::bots::{Remembered, Sheet as BotSheet};
 use super::branches::Listing;
@@ -28,7 +28,7 @@ use redshift_i18n::language;
 use redshift_protocol::contract::{
     BotSaved, Completing, CompletionList, ComposePlace, Panels, SidePanel, SidebarPlace,
 };
-use redshift_protocol::message::Sight;
+use redshift_protocol::message::{Listed, Sight};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenId(u32);
@@ -61,7 +61,11 @@ pub(crate) struct Screen {
     pub(crate) selected: Option<String>,
     /// Where the sidebar keeps that.
     pub(super) held: Option<Held>,
-    pub(crate) tab: Tab,
+    /// That is gone. Its app is to say where the user goes on to.
+    pub(super) is_between: bool,
+    /// Which projects it lists what is put away of.
+    pub(crate) inactive: Listed,
+    pub(crate) archived: Listed,
     pub(super) sidebar_shown: bool,
     /// What is open at the right.
     pub(super) panel: Option<SidePanel>,
@@ -163,7 +167,13 @@ impl Screen {
             questions: Questions::default(),
             selected,
             held: None,
-            tab: Tab::default(),
+            is_between: false,
+            inactive: Listed::Of {
+                projects: Vec::new(),
+            },
+            archived: Listed::Of {
+                projects: Vec::new(),
+            },
             sidebar_shown: true,
             panel: None,
             terminal_shown: false,
@@ -202,7 +212,7 @@ impl Screen {
                 || self.schedule_history.is_some())
     }
 
-    pub(super) fn shows(&self, session: &str) -> bool {
+    pub(crate) fn shows(&self, session: &str) -> bool {
         self.selected.as_deref() == Some(session)
     }
 
@@ -214,7 +224,6 @@ impl Screen {
     /// What it shows the sidebar for.
     pub(super) fn view(&self) -> View<'_> {
         View {
-            tab: self.tab,
             selected: self.selected.as_deref(),
             held: self.held.as_ref(),
             now: now(),
@@ -396,15 +405,15 @@ mod tests {
     use redshift_core::workspace::{Mode, Outcome};
 
     use super::super::State;
-    use super::super::testing::{lists, open, with_sessions};
+    use super::super::testing::{list_all, lists, open, with_sessions};
     use super::*;
     use crate::bots::{Found, Head};
     use crate::changes::Loaded;
     use crate::snapshot::activity_of;
     use crate::snapshot::sidebar::row;
-    use redshift_core::sidebar::{Heading, Name};
     use redshift_core::workspace::Session;
     use redshift_protocol::contract::Action;
+    use redshift_protocol::contract::SidebarGroup;
     use redshift_protocol::contract::{
         AgentMode, BotChoice, OperationDraft, OperationKind, ScheduleDraft, SchedulePlace,
         ScheduleTrigger,
@@ -412,7 +421,6 @@ mod tests {
     use redshift_protocol::contract::{
         ChangesScope, ChangesState, ChatRow, ChatSnapshot, SessionStatus,
     };
-    use redshift_protocol::contract::{SidebarGroup, SidebarTab};
 
     const ONE: ScreenId = ScreenId::WINDOW;
 
@@ -582,31 +590,10 @@ mod tests {
         assert_eq!(app.statuses("a"), read, "something new ended in view");
     }
 
-    #[test]
-    fn the_next_that_waits_comes_after_the_one_on_the_screen() {
-        let mut app = App::new();
-        for (session, at) in [("a", 3), ("b", 2), ("c", 1)] {
-            let session = app.state.workspace.session_mut(session).unwrap();
-            session.end_turn(Some(Outcome::Done), false);
-            session.updated_at = at;
-        }
-        app.state.screens.get_mut(app.other).unwrap().selected = Some("b".into());
-        assert_eq!(app.state.next_waiting(ONE).as_deref(), Some("b"));
-        assert_eq!(app.state.next_waiting(app.other).as_deref(), Some("c"));
-    }
-
     /// The headings that have any, each with its rows.
     fn inbox(app: &App, at: ScreenId) -> Vec<(SidebarGroup, Vec<String>)> {
-        let some = lists(&app.state, at).into_iter();
-        let some = some.filter(|list| !list.sessions.is_empty());
-        some.map(|list| {
-            let Name::Heading(heading) = list.name else {
-                panic!("not in the inbox: {:?}", list.name);
-            };
-            let ids = list.sessions.iter().map(|session| session.id.clone());
-            (heading.into(), ids.collect())
-        })
-        .collect()
+        let lists = lists(&app.state, at).into_iter();
+        lists.map(|(heading, ids)| (heading.into(), ids)).collect()
     }
 
     fn rows(ids: &[&str]) -> Vec<String> {
@@ -669,7 +656,7 @@ mod tests {
     fn rows_say_that_the_session_calls_as_attention_does() {
         type Case = (&'static str, fn(&mut Session));
         let mut app = App::new();
-        app.state.workspace.sidebar.open(Heading::Archived, true);
+        list_all(&mut app.state, ONE);
         let changes: [Case; 9] = [
             ("idle", |_| ()),
             ("failed", |it| it.unseen = Some(Outcome::Failed)),
@@ -708,34 +695,6 @@ mod tests {
     }
 
     #[test]
-    fn each_screen_has_its_tab_and_the_last_one_is_kept() {
-        let mut app = App::new();
-        let arrange = |app: &mut App, at, tab| {
-            app.state.perform(at, Action::ArrangeSidebar { tab });
-        };
-        let place = SidebarPlace::Schedules;
-        app.state.perform(ONE, Action::ShowPlace { place });
-        arrange(&mut app, ONE, SidebarTab::Projects);
-        let shown = app.state.sidebar(app.screen(ONE));
-        assert_eq!(
-            (shown.tab, shown.place),
-            (SidebarTab::Projects, SidebarPlace::Sessions)
-        );
-        let other = app.state.sidebar(app.screen(app.other));
-        assert_eq!(other.tab, SidebarTab::Inbox);
-        assert!(app.state.menus(app.screen(ONE)).lists_projects);
-        app.state.save_workspace();
-        let saved = app.state.store.load_workspace().unwrap().unwrap();
-        assert_eq!(saved.sidebar.tab, Tab::Projects);
-
-        let (group, on) = (SidebarGroup::Sessions, false);
-        app.state
-            .perform(ONE, Action::SetGroupExpanded { group, on });
-        let closed = app.state.sidebar(app.screen(app.other)).closed;
-        assert!(closed.contains(&SidebarGroup::Sessions), "{closed:?}");
-    }
-
-    #[test]
     fn what_is_put_away_in_a_closed_list_is_only_counted() {
         let mut app = App::new();
         let change = |app: &mut App, id, change: fn(&mut Session)| {
@@ -751,14 +710,19 @@ mod tests {
             (ids.collect::<Vec<_>>(), unsent)
         };
         assert_eq!(sent(&app), (rows(&["a"]), (1, 1)));
-        app.state.workspace.sidebar.open(Heading::Archived, true);
+        let of = |id: &str| Listed::Of {
+            projects: vec![id.to_owned()],
+        };
+        let own = app.state.workspace.projects[0].id.clone();
+        let open = |app: &mut App, inactive, archived| {
+            let screen = app.state.screens.get_mut(ONE).unwrap();
+            (screen.inactive, screen.archived) = (inactive, archived);
+        };
+        open(&mut app, of("another"), Listed::All);
         assert_eq!(sent(&app), (rows(&["a", "b"]), (1, 0)));
-        app.state.screens.get_mut(ONE).unwrap().tab = Tab::Projects;
-        assert_eq!(sent(&app), (rows(&["a"]), (1, 1)), "the lists of projects");
-        app.state.workspace.projects[0].inactive_expanded = true;
+        open(&mut app, of(&own), of("another"));
         assert_eq!(sent(&app), (rows(&["a", "c"]), (0, 1)));
-        app.state.workspace.projects[0].expanded = false;
-        assert_eq!(sent(&app), (rows(&["a"]), (1, 1)));
+        open(&mut app, of("another"), of("another"));
         change(&mut app, "b", |it| it.cut_off = true);
         assert_eq!(sent(&app), (rows(&["a", "b"]), (1, 0)), "it calls the user");
         change(&mut app, "b", |it| it.cut_off = false);
@@ -767,30 +731,28 @@ mod tests {
     }
 
     #[test]
-    fn what_is_left_leads_each_screen_on_by_its_own_tab() {
+    fn each_screen_goes_on_to_where_its_app_says() {
         let mut app = App::new();
-        app.state.screens.get_mut(app.other).unwrap().tab = Tab::Projects;
-        for (session, at) in [("a", 3), ("b", 2), ("c", 1)] {
-            app.state.workspace.session_mut(session).unwrap().said_at = Some(at);
-        }
-        let last = app.state.workspace.session_mut("c").unwrap();
-        last.end_turn(Some(Outcome::Done), false);
-        app.select(ONE, "b");
         app.select(app.other, "b");
+        app.select(ONE, "b");
+        app.state.workspace.session_mut("c").unwrap().unseen = Some(Outcome::Done);
         let (session, on) = ("b".into(), true);
         app.state.perform(ONE, Action::SetArchived { session, on });
-        assert_eq!(app.selected(), [Some("c"), Some("c")]);
-        let last = app.state.workspace.session_mut("b").unwrap();
-        last.bring_back();
-        let first = app.state.workspace.session_mut("a").unwrap();
-        first.end_turn(Some(Outcome::Done), false);
-        app.select(ONE, "b");
-        app.select(app.other, "b");
-        let (session, on) = ("b".into(), true);
-        app.state.perform(ONE, Action::SetArchived { session, on });
-        assert_eq!(app.selected(), [Some("c"), Some("c")]);
+        assert_eq!(app.selected(), [None, None]);
+        assert!(app.screen(ONE).is_between && app.screen(app.other).is_between);
+        app.state.go_on_to(ONE, Some("gone"));
+        assert!(app.screen(ONE).is_between, "it is to say again");
+        app.state.go_on_to(ONE, Some("c"));
+        assert_eq!(app.selected(), [Some("c"), None]);
+        assert_eq!(app.statuses("c")[0], SessionStatus::Idle, "it is seen");
         app.state.hold_selected();
-        assert_eq!(inbox(&app, ONE)[0].0, SidebarGroup::Done);
+        assert_eq!(inbox(&app, ONE)[0].0, SidebarGroup::Done, "it stays there");
+        app.state.go_on_to(app.other, Some("a"));
+        assert_eq!(app.selected(), [Some("c"), Some("a")]);
+        assert_eq!(app.state.workspace.selected.as_deref(), Some("c"));
+        app.select(ONE, "a");
+        app.state.go_on_to(ONE, Some("c"));
+        assert_eq!(app.selected()[0], Some("a"), "the user chose since");
     }
 
     /// Run with `--ignored --nocapture`.
@@ -805,40 +767,11 @@ mod tests {
             session.title = format!("Session {place}");
             app.state.workspace.sessions.push(session);
         }
-        for tab in [Tab::Inbox, Tab::Projects] {
-            app.state.screens.get_mut(ONE).unwrap().tab = tab;
-            let begun = std::time::Instant::now();
-            for _ in 0..50 {
-                assert!(app.state.sidebar(app.screen(ONE)).selected.is_some());
-            }
-            println!("{tab:?}: {:?}", begun.elapsed() / 50);
+        let begun = std::time::Instant::now();
+        for _ in 0..50 {
+            assert!(app.state.sidebar(app.screen(ONE)).selected.is_some());
         }
-    }
-
-    #[test]
-    fn the_one_beside_is_that_of_the_screen() {
-        let mut app = App::new();
-        app.state.screens.get_mut(ONE).unwrap().tab = Tab::Projects;
-        app.state.screens.get_mut(app.other).unwrap().selected = Some("b".into());
-        let go = |app: &mut App, at, forward| {
-            app.state.perform(at, Action::SelectBeside { forward });
-        };
-        let other = app.other;
-        go(&mut app, ONE, false);
-        go(&mut app, other, false);
-        assert_eq!(app.selected(), [Some("c"), Some("a")]);
-        go(&mut app, ONE, true);
-        assert_eq!(app.selected(), [Some("a"), Some("a")]);
-
-        let has_beside = |app: &App| {
-            let screen = app.state.screens.get(ONE).unwrap();
-            app.state.menus(screen).has_beside
-        };
-        assert!(has_beside(&app));
-        app.state.workspace.projects[0].expanded = false;
-        assert!(!has_beside(&app));
-        go(&mut app, ONE, true);
-        assert_eq!(app.selected(), [Some("a"), Some("a")]);
+        println!("{:?}", begun.elapsed() / 50);
     }
 
     #[test]
@@ -1155,9 +1088,8 @@ mod tests {
             app.state.open_selected();
         };
         delete(&mut app, "a");
-        let next = app.selected()[0].unwrap().to_owned();
-        turn_to(&mut app, OPEN, &next);
-        assert_eq!(read_for(&app), Some((&*next, &UNCOMMITTED)));
+        turn_to(&mut app, OPEN, "b");
+        assert_eq!(read_for(&app), Some(("b", &UNCOMMITTED)));
 
         let mut app = App::new();
         let id = end_turn(&mut app, "a");
@@ -1210,7 +1142,9 @@ mod tests {
         };
         app.state.workspace.session_mut("c").unwrap().unseen = Some(Outcome::Done);
         delete(&mut app, "b");
-        assert_eq!(app.selected(), [Some("a"), Some("c")]);
+        assert_eq!(app.selected(), [Some("a"), None]);
+        assert_eq!(app.state.workspace.selected, None, "it was used last");
+        app.state.go_on_to(app.other, Some("c"));
         assert_eq!(app.state.workspace.selected.as_deref(), Some("c"));
         assert_eq!(
             app.statuses("c"),
@@ -1220,7 +1154,7 @@ mod tests {
 
         app.select(ONE, "a");
         delete(&mut app, "c");
-        assert_eq!(app.selected(), [Some("a"), Some("a")]);
+        assert_eq!(app.selected(), [Some("a"), None]);
         assert_eq!(
             app.state.workspace.selected.as_deref(),
             Some("a"),
@@ -1253,21 +1187,6 @@ mod tests {
     }
 
     #[test]
-    fn screens_go_on_to_what_the_sidebar_shows() {
-        let mut app = App::new();
-        app.state.workspace.session_mut("c").unwrap().updated_at = 0;
-        app.select(app.other, "b");
-        let archive = |app: &mut App, session: &str| {
-            let (session, on) = (session.into(), true);
-            app.state.perform(ONE, Action::SetArchived { session, on });
-        };
-        archive(&mut app, "b");
-        assert_eq!(app.selected(), [Some("a"), Some("a")], "not to c");
-        archive(&mut app, "a");
-        assert_eq!(app.selected(), [None, None], "c is in a closed list");
-    }
-
-    #[test]
     fn an_archived_session_tells_when_it_was_archived() {
         let mut app = App::new();
         for (session, updated, archived) in [("b", 9, 20), ("c", 10, 30)] {
@@ -1275,7 +1194,7 @@ mod tests {
             session.updated_at = updated;
             session.archive(archived);
         }
-        app.state.workspace.sidebar.open(Heading::Archived, true);
+        list_all(&mut app.state, ONE);
         let sidebar = app.state.sidebar(app.screen(ONE));
         let archived = (sidebar.sessions.iter()).filter(|it| it.group == SidebarGroup::Archived);
         let times = archived.map(|it| (&*it.item.id, it.item.changed_at, it.at));

@@ -1567,7 +1567,8 @@ private struct Composer: View {
     @ViewBuilder
     private var notes: some View {
         let snapshot = model.snapshot
-        if snapshot.othersWaiting > 0 {
+        let waiting = Waiting.shared.count
+        if waiting > 0 {
             Button { rust.send(.nextWaiting) } label: {
                 HStack(spacing: Spacing.standard) {
                     Text(L10n.chatNext)
@@ -1576,7 +1577,7 @@ private struct Composer: View {
                 }
             }
             .buttonStyle(.normal)
-            .help(L10n.chatNextTooltip(count: Int(snapshot.othersWaiting)))
+            .help(L10n.chatNextTooltip(count: waiting))
         }
         PutAwayNote(session: session) { rust.send($0) }
         if let limit = session.limit { LimitNote(limit: limit, session: session.id) { rust.send($0) } }

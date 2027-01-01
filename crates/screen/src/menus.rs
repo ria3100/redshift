@@ -440,6 +440,18 @@ pub struct Seen<'a> {
     pub asked: Asked<'a>,
     /// The user works in a shell, where a text can be looked for too.
     pub is_in_shell: bool,
+    pub around: Around,
+}
+
+/// What the sidebar has besides the selected session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Around {
+    /// That tab is chosen, and not the inbox. The schedules may be in its place.
+    pub lists_projects: bool,
+    /// Another session waits for the user.
+    pub others_wait: bool,
+    /// It shows another session.
+    pub has_beside: bool,
 }
 
 /// The approval that the menu answers which is open: the one that waited the longest when it opened.
@@ -485,10 +497,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::NewSessionFromGithub
         | Command::NewSchedule => !menus.projects.is_empty(),
         Command::ShowInbox | Command::ShowProjects | Command::ShowSchedules => {
-            return Item::enabled(true).marked(*command == shown_in_sidebar(menus));
+            return Item::enabled(true).marked(*command == shown_in_sidebar(seen));
         }
-        Command::NextWaiting => menus.others_wait,
-        Command::PreviousSession | Command::NextSession => menus.has_beside,
+        Command::NextWaiting => seen.around.others_wait,
+        Command::PreviousSession | Command::NextSession => seen.around.has_beside,
         Command::Allow | Command::Deny => seen.answering.target.is_some(),
         Command::GoToWaiting => seen.guard.has_waiting(),
         Command::FindInChat | Command::FindNext | Command::FindPrevious => {
@@ -561,10 +573,10 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
     Item::enabled(is_enabled)
 }
 
-fn shown_in_sidebar(menus: &Menus) -> Command {
-    if menus.shows_schedules {
+fn shown_in_sidebar(seen: Seen<'_>) -> Command {
+    if seen.menus.shows_schedules {
         Command::ShowSchedules
-    } else if menus.lists_projects {
+    } else if seen.around.lists_projects {
         Command::ShowProjects
     } else {
         Command::ShowInbox
@@ -1050,6 +1062,7 @@ mod tests {
         questions: Questions,
         drafts: Drafts,
         is_in_shell: bool,
+        around: Around,
     }
 
     impl Trial {
@@ -1067,6 +1080,7 @@ mod tests {
                 answering: &self.answering,
                 asked: self.asked(),
                 is_in_shell: self.is_in_shell,
+                around: self.around,
             };
             item(command, seen)
         }
@@ -1215,7 +1229,7 @@ mod tests {
     #[test]
     fn what_the_window_shows_enables_these() {
         type Case = (fn(&mut Menus), &'static [Command]);
-        let cases: [Case; 8] = [
+        let cases: [Case; 5] = [
             (|_| {}, &[]),
             (
                 |it| it.projects = projects(),
@@ -1226,13 +1240,7 @@ mod tests {
                     Command::NewSchedule,
                 ],
             ),
-            (|it| it.others_wait = true, &[Command::NextWaiting]),
-            (
-                |it| it.has_beside = true,
-                &[Command::PreviousSession, Command::NextSession],
-            ),
             (|it| it.shows_schedules = true, &[]),
-            (|it| it.lists_projects = true, &[]),
             (
                 |it| it.put_away = Some(put_away(PutAwayKind::Archived, None)),
                 &[Command::UndoPutAway],
@@ -1411,7 +1419,7 @@ mod tests {
         };
         let mut trial = Trial::default();
         assert_eq!(marked(&trial), marks(Command::ShowInbox, false, false));
-        trial.menus.lists_projects = true;
+        trial.around.lists_projects = true;
         assert_eq!(marked(&trial), marks(Command::ShowProjects, false, false));
         trial.menus.shows_schedules = true;
         assert_eq!(marked(&trial), marks(Command::ShowSchedules, false, false));

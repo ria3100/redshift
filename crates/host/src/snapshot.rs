@@ -335,11 +335,6 @@ pub(crate) fn chat(
         .and_then(|id| workspace.session(id));
     let live = session.and_then(|session| lives.get(&session.id));
     let visit = session.and_then(|session| screen.visit(&session.id));
-    let others_waiting = workspace
-        .attention(|id| activity_of(lives, id))
-        .iter()
-        .filter(|other| session.is_none_or(|session| session.id != other.id))
-        .count();
     let names = live
         .zip(session)
         .map_or_else(Names::default, |(live, session)| {
@@ -391,7 +386,6 @@ pub(crate) fn chat(
             inquiries.collect()
         }),
         working_since: live.and_then(Live::busy_since).map(seconds),
-        others_waiting: count(others_waiting),
         comments: session.map_or(0, |session| count(session.comments.len())),
         quotes: Vec::new(),
         attachments: Vec::new(),

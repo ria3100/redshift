@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use redshift_core::agent::AgentId;
-use redshift_core::sidebar::{Entry, Heading, Tab};
+use redshift_core::sidebar::{Entry, Heading};
 use redshift_core::workspace::{Session, Workspace, monogram};
 
 use super::{
@@ -20,7 +20,7 @@ use crate::controller::Live;
 use crate::controller::bots::{Bots, Sheet};
 use crate::controller::screen::Screen;
 use redshift_protocol::contract::{SessionItem, SidebarPlace};
-use redshift_protocol::message::{ProjectEntry, SessionEntry, SidebarEntries};
+use redshift_protocol::message::{Listed, ProjectEntry, SessionEntry, SidebarEntries};
 
 /// What the rows are made from.
 pub(crate) struct Source<'a> {
@@ -71,39 +71,34 @@ impl Source<'_> {
     }
 
     /// Whether the screen does not show the session while that is put away: there can be many.
-    fn is_hidden(&self, screen: &Screen, entry: &Entry<'_, &Session>) -> bool {
+    fn is_hidden(screen: &Screen, entry: &Entry<'_>) -> bool {
         let heading = entry.spot.heading;
-        if entry.is_selected || !heading.is_aside() {
+        if screen.shows(&entry.session.id) || !heading.is_aside() {
             return false;
         }
-        let is_open = match screen.tab {
-            Tab::Inbox => self.workspace.sidebar.is_open(heading),
-            Tab::Projects => self.workspace.project(entry.project).is_some_and(|it| {
-                let is_open = if heading == Heading::Archived {
-                    it.archive_expanded
-                } else {
-                    it.inactive_expanded
-                };
-                it.expanded && is_open
-            }),
+        let listed = if heading == Heading::Archived {
+            &screen.archived
+        } else {
+            &screen.inactive
         };
-        !is_open
+        match listed {
+            Listed::All => false,
+            Listed::Of { projects } => !projects.contains(&entry.session.project),
+        }
     }
 
     /// `entries` are all sessions, as the screen lists them.
-    pub(crate) fn sidebar(
-        &self,
-        screen: &Screen,
-        entries: &[Entry<'_, &Session>],
-    ) -> SidebarEntries {
+    pub(crate) fn sidebar(&self, screen: &Screen, entries: &[Entry<'_>]) -> SidebarEntries {
         let workspace = self.workspace;
         let project = workspace.current_project(screen.selected.as_deref());
         let (hidden, sent): (Vec<_>, Vec<_>) = entries
             .iter()
-            .partition(|entry| self.is_hidden(screen, entry));
+            .partition(|entry| Self::is_hidden(screen, entry));
         let projects = workspace.uses().into_iter().map(|(project, used_at)| {
             let unsent = |heading| {
-                let own = hidden.iter().filter(|entry| entry.project == project.id);
+                let own = hidden
+                    .iter()
+                    .filter(|entry| entry.session.project == project.id);
                 count(own.filter(|entry| entry.spot.heading == heading).count())
             };
             ProjectEntry {
@@ -112,9 +107,6 @@ impl Source<'_> {
                 monogram: monogram(&project.name),
                 icon: None,
                 path: with_tilde(&project.path),
-                expanded: project.expanded,
-                inactive_expanded: project.inactive_expanded,
-                archive_expanded: project.archive_expanded,
                 used_at,
                 unsent_inactive: unsent(Heading::Inactive),
                 unsent_archived: unsent(Heading::Archived),
@@ -132,8 +124,6 @@ impl Source<'_> {
             used_at: entry.used_at,
         });
         SidebarEntries {
-            tab: screen.tab.into(),
-            closed: workspace.sidebar.closed().map(Into::into).collect(),
             sessions: sessions.collect(),
             projects: projects.collect(),
             bots: bot_entries(workspace, project, self.bots),

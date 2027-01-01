@@ -242,6 +242,7 @@ mod ffi {
         pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_machines(json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_put_away(json: *const u8, len: usize, has_keys: bool);
+        pub(super) fn redshift_ui_show_waiting_count(count: u32);
         pub(super) fn redshift_ui_show_not_done(host: *mut c_void, json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_picture(
             path: *const u8,
@@ -325,6 +326,12 @@ pub(crate) fn show_put_away(shown: Option<&Shown>) {
         },
         Err(error) => log::could_not_for("show what can be undone", error),
     }
+}
+
+/// How many other sessions wait for the user.
+pub(crate) fn show_waiting_count(count: u32) {
+    // SAFETY: This is the main thread, where the queue runs.
+    unsafe { ffi::redshift_ui_show_waiting_count(count) };
 }
 
 /// Shows a small picture where the image at `path` is.

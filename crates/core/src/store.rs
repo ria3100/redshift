@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
+use crate::carry_over::layout::Before;
 use crate::carry_over::schedules::carry_over;
 use crate::detail::Detail;
 use crate::draft::Drafts;
@@ -28,6 +29,7 @@ use crate::rewind::{Rewind, Stage};
 use crate::saving::{Change, Failing, Heard, Line, Pending, Told, remove_folder};
 use crate::schedule::Schedules;
 use crate::settings::Settings;
+use crate::sidebar::Layout;
 use crate::timeline::Item;
 use crate::workspace::Workspace;
 
@@ -52,6 +54,7 @@ const SCHEDULES_FILE: &str = "schedules.json";
 const REST_FILE: &str = "host.rest";
 const KEEPER_FILE: &str = "host.keeper";
 const MACHINES_FILE: &str = "machines.json";
+const LAYOUT_FILE: &str = "window.json";
 const IDENTITY_FILE: &str = "host.identity";
 pub(crate) const SESSIONS_DIR: &str = "sessions";
 
@@ -330,6 +333,33 @@ impl Store {
 
     pub fn save_machines(&self, machines: &[Machine]) -> io::Result<()> {
         self.write(self.root.join(MACHINES_FILE), &machines)
+    }
+
+    /// How the user arranged the sidebar. Only the app writes it, and the host once
+    /// ([`Self::carry_over_layout`]).
+    pub fn load_layout(&self) -> io::Result<Layout> {
+        let layout = self.read(&self.root.join(LAYOUT_FILE))?;
+        Ok(layout.or_else(|| self.layout_before()).unwrap_or_default())
+    }
+
+    pub fn save_layout(&self, layout: &Layout) -> io::Result<()> {
+        self.write(self.root.join(LAYOUT_FILE), layout)
+    }
+
+    fn layout_before(&self) -> Option<Layout> {
+        // The app may read it before the host has carried it over from an older version.
+        let bytes = std::fs::read(self.root.join(WORKSPACE_FILE)).ok()?;
+        let before: Versioned<Before> = serde_json::from_slice(&bytes).ok()?;
+        before.data.layout()
+    }
+
+    /// To be called before the workspace is saved, which is without it then.
+    pub fn carry_over_layout(&self) -> io::Result<()> {
+        if self.root.join(LAYOUT_FILE).try_exists()? {
+            return Ok(());
+        }
+        let before = self.layout_before();
+        before.map_or(Ok(()), |layout| self.save_layout(&layout))
     }
 
     pub fn load_settings(&self) -> io::Result<Option<Settings>> {
@@ -683,6 +713,7 @@ mod tests {
     use crate::rewind::{Halfway, Talk};
     use crate::schedule::BotRef;
     use crate::settings::{Choice, Notifications};
+    use crate::sidebar::{Heading, Tab};
     use crate::timeline::Reason;
     use crate::workspace::{BotAgent, Mode, Symbol};
 
@@ -867,15 +898,55 @@ mod tests {
         "own_bots":[],"selected":"s"}}"#;
 
     #[test]
-    fn which_lists_are_open_is_kept() {
+    fn which_lists_were_open_goes_from_the_workspace_to_the_app() {
         let store = store();
         std::fs::create_dir_all(&store.root).unwrap();
-        std::fs::write(store.root.join(WORKSPACE_FILE), SAVED).unwrap();
-        let mut workspace = store.load_workspace().unwrap().unwrap();
-        assert!(!workspace.projects[0].inactive_expanded, "not saved yet");
-        workspace.projects[0].inactive_expanded = true;
+        let save = |saved: &str| std::fs::write(store.root.join(WORKSPACE_FILE), saved).unwrap();
+        let of_first = r#""expanded":true,"setup":"",
+            "archive_expanded":false}"#;
+        let more = r#""expanded":false,"setup":"","archive_expanded":true,"inactive_expanded":true},
+            {"id":"q","name":"new","path":"/tmp/new","expanded":true,"setup":"","archive_expanded":false}"#;
+        let saved = SAVED.replace(of_first, more).replace(
+            r#""own_bots":[]"#,
+            r#""own_bots":[],"sidebar":{"tab":"projects","closed":["done","archived"]}"#,
+        );
+        save(&saved.replace(r#""version":2"#, r#""version":1"#));
+        let expected: Layout = serde_json::from_str(
+            r#"{"tab":"projects","closed":["done","archived"],"projects":[
+                {"project":"p","isOpen":false,"showsInactive":true,"showsArchived":true}]}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load_layout().unwrap(), expected, "the app is first");
+        save(&saved);
+        assert_eq!(store.load_layout().unwrap(), expected);
+
+        let workspace = store.load_workspace().unwrap().unwrap();
+        store.carry_over_layout().unwrap();
         store.save_workspace(&workspace).unwrap();
-        assert_eq!(store.load_workspace().unwrap(), Some(workspace));
+        assert_eq!(store.load_layout().unwrap(), expected, "the host is first");
+
+        let mut changed = expected;
+        changed.tab = Tab::Inbox;
+        store.save_layout(&changed).unwrap();
+        save(&saved);
+        store.carry_over_layout().unwrap();
+        assert_eq!(store.load_layout().unwrap(), changed, "only once");
+        std::fs::remove_dir_all(&store.root).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_from_before_the_tabs_keeps_what_was_open() {
+        let store = store();
+        assert_eq!(store.load_layout().unwrap(), Layout::default());
+        store.carry_over_layout().unwrap();
+        assert!(!store.root.join(LAYOUT_FILE).exists(), "nothing to keep");
+        std::fs::create_dir_all(&store.root).unwrap();
+        let saved = SAVED.replace(r#""expanded":true"#, r#""expanded":false"#);
+        std::fs::write(store.root.join(WORKSPACE_FILE), saved).unwrap();
+        store.carry_over_layout().unwrap();
+        let layout = store.load_layout().unwrap();
+        assert!(!layout.fold(None, "p").is_open);
+        assert!(!layout.is_open(Heading::Inactive));
         std::fs::remove_dir_all(&store.root).unwrap();
     }
 

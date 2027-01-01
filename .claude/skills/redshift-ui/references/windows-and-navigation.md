@@ -45,8 +45,9 @@
 
 ## 2. Sidebar (`Sidebar.swift`, `SidebarHeadings.swift`, `SessionRow.swift`)
 
-From the top: two tabs, the list of the chosen one, and a bar at the bottom. The host decides what stands where
-(`core/sidebar.rs`); the screen only draws it. Headings are plain, groups are set apart by spacing only, without lines.
+From the top: two tabs, the list of the chosen one, and a bar at the bottom. The host decides under which
+heading a session stands (`core/sidebar.rs`), `crates/screen/src/sidebar.rs` makes the lists and keeps what is open, and
+Swift only draws them. Headings are plain, groups are set apart by spacing only, without lines.
 
 - **Language**: the visible labels are in English in every language (tabs, headings, states, times as `3h`), with strings of
   their own (`sidebar-…`) in both catalogs. Tooltips, menus, alerts and what VoiceOver reads are in the user's language.
