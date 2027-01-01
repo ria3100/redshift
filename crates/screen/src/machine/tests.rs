@@ -2,6 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use redshift_protocol::contract::{MachineCheck, MachineItem, MachineStatus};
 use redshift_protocol::message::Speaks;
 
 use super::*;
@@ -67,6 +68,13 @@ impl Trial {
                 } => {
                     self.number = number;
                     format!("look {destination}")
+                }
+                Order::Examine {
+                    number,
+                    destination,
+                } => {
+                    self.number = number;
+                    format!("examine {destination}")
                 }
                 Order::Remember { number } => {
                     assert_eq!(number, self.number);
@@ -316,6 +324,198 @@ fn a_machine_is_called_as_it_calls_itself_at_first() {
     trial.pass(Timer::Retry);
     assert_eq!(trial.comes_in_as(Some("Other")), [""; 0]);
     assert_eq!(trial.name(), "My Mini⟨U+202E⟩");
+}
+
+#[test]
+fn the_user_can_name_a_machine() {
+    let (mut trial, _) = Trial::with(&["me@mac"]);
+    let renames = |name: &str| Event::Renames {
+        id: "me@mac".into(),
+        name: name.into(),
+    };
+    assert_eq!(trial.on(renames(" \n")), [""; 0]);
+    assert_eq!(trial.on(renames(" My  Mac ")), ["save me@mac"]);
+    assert_eq!(trial.on(renames("My Mac")), [""; 0]);
+    assert_eq!(trial.comes_in_as(Some("Other")), [""; 0]);
+    assert_eq!(trial.name(), "My Mac");
+}
+
+impl Trial {
+    fn doubted(why: Why) -> Self {
+        let (mut trial, _) = Self::with(&["mac"]);
+        assert_eq!(trial.checks(), [""; 0], "there is no doubt");
+        assert_eq!(trial.tried(Err(why)), [""; 0]);
+        assert_eq!(trial.checks(), ["examine mac"]);
+        trial
+    }
+
+    fn checks(&mut self) -> Vec<String> {
+        self.on(Event::Checks { id: "mac".into() })
+    }
+
+    fn examined(&mut self, found: Found) -> Vec<String> {
+        self.on(Event::Examined {
+            number: self.number,
+            result: Ok(found),
+        })
+    }
+
+    fn replaces(&mut self, fingerprint: &str) -> Vec<String> {
+        let fingerprint = fingerprint.into();
+        self.on(Event::Replaces { fingerprint })
+    }
+
+    fn check(&self) -> Option<MachineCheck> {
+        self.machines.snapshot().check
+    }
+}
+
+fn keys(before: Option<&str>) -> Found {
+    Found::Keys {
+        before: before.map(Into::into),
+        now: KEY.into(),
+    }
+}
+
+#[test]
+fn a_key_that_changed_is_replaced_only_by_the_one_that_the_user_saw() {
+    for (why, before) in [(Why::ChangedKey, Some("old")), (Why::UnknownKey, None)] {
+        let mut trial = Trial::doubted(why);
+        assert!(trial.check().unwrap().is_busy);
+        assert_eq!(trial.replaces(KEY), [""; 0], "it was not shown yet");
+        assert_eq!(trial.examined(keys(before)), [""; 0]);
+        let shown = trial.check().unwrap();
+        assert_eq!(
+            (shown.before.as_deref(), shown.now.as_deref()),
+            (before, Some(KEY))
+        );
+        assert_eq!(trial.replaces("SHA256:other"), [""; 0]);
+        assert_eq!(trial.replaces(KEY), ["remember"]);
+        // It is being written.
+        assert_eq!(trial.on(Event::StopsChecking), [""; 0]);
+        let number = trial.number;
+        let is_done = true;
+        let does = trial.on(Event::Remembered { number, is_done });
+        assert_eq!(does, ["connect mac"]);
+        assert_eq!(trial.check(), None);
+    }
+}
+
+#[test]
+fn nothing_is_called_changed_without_a_key_to_compare_with() {
+    let mut trial = Trial::doubted(Why::ChangedKey);
+    let changed = trial.check().unwrap();
+    trial.examined(keys(None));
+    let shown = trial.check().unwrap();
+    assert_ne!(
+        (&shown.title, &shown.message),
+        (&changed.title, &changed.message)
+    );
+}
+
+#[test]
+fn a_key_that_could_not_be_written_stays_in_doubt() {
+    let mut trial = Trial::doubted(Why::ChangedKey);
+    trial.examined(keys(Some("old")));
+    trial.replaces(KEY);
+    let number = trial.number;
+    let is_done = false;
+    assert_eq!(trial.on(Event::Remembered { number, is_done }), [""; 0]);
+    let shown = trial.check().unwrap();
+    assert_eq!((shown.now, shown.is_busy), (None, false));
+    assert_eq!(trial.status(), Status::Stopped);
+    assert_eq!(trial.on(Event::StopsChecking), [""; 0]);
+    assert_eq!(trial.check(), None);
+}
+
+#[test]
+fn what_the_user_has_for_ssh_is_theirs_to_change() {
+    for clears in [None, Some("ssh-keygen -R mac".to_owned())] {
+        let mut trial = Trial::doubted(Why::ChangedKey);
+        let found = Found::Users {
+            clears: clears.clone(),
+        };
+        trial.examined(found);
+        let shown = trial.check().unwrap();
+        assert_eq!((shown.command, shown.now), (clears, None));
+        assert!(shown.can_connect);
+        assert_eq!(trial.replaces(KEY), [""; 0]);
+        let connects = Event::Connects { id: "mac".into() };
+        assert_eq!(trial.on(connects), ["close", "connect mac"]);
+        assert_eq!(trial.check(), None);
+    }
+}
+
+#[test]
+fn a_look_at_a_key_can_be_given_up_or_be_needless() {
+    let mut trial = Trial::doubted(Why::ChangedKey);
+    assert_eq!(trial.on(Event::StopsChecking), ["close"]);
+    assert_eq!(trial.examined(keys(None)), [""; 0]);
+    assert_eq!(trial.check(), None);
+    trial.checks();
+    // The machine from before is back.
+    assert_eq!(trial.examined(keys(Some(KEY))), ["close", "connect mac"]);
+    let mut trial = Trial::doubted(Why::ChangedKey);
+    let removes = Event::Removes { id: "mac".into() };
+    let does = trial.on(removes);
+    assert_eq!(does, ["close", "save ", "forget key of mac"]);
+    assert_eq!(trial.check(), None);
+}
+
+impl Trial {
+    fn item(&self) -> MachineItem {
+        self.machines.snapshot().machines.remove(0)
+    }
+}
+
+#[test]
+fn what_can_be_done_goes_with_how_it_is() {
+    let (mut trial, _) = Trial::with(&["mac"]);
+    let is = |trial: &Trial, status, step, can_connect| {
+        let item = trial.item();
+        let all = (item.status, item.step, item.can_connect);
+        assert_eq!(all, (status, step, can_connect));
+    };
+    let connects = || Event::Connects { id: "mac".into() };
+    let connect = || Some(MachineStep::Connect);
+    is(&trial, MachineStatus::Connecting, None, false);
+    trial.tried(Err(Why::NoAnswer));
+    is(&trial, MachineStatus::Reconnecting, connect(), true);
+    assert_eq!(trial.on(connects()), ["connect mac"]);
+    is(&trial, MachineStatus::Reconnecting, connect(), false);
+    assert_eq!(trial.on(connects()), [""; 0]);
+    trial.comes_in();
+    is(&trial, MachineStatus::Connected, None, false);
+    assert_eq!(trial.on(connects()), [""; 0]);
+    for (why, status, step) in [
+        (Why::NotLetIn, MachineStatus::Failed, MachineStep::Connect),
+        (
+            Why::Told(Standing::Stopped),
+            MachineStatus::Resting,
+            MachineStep::Start,
+        ),
+        (Why::ChangedKey, MachineStatus::Doubted, MachineStep::Check),
+        (Why::RevokedKey, MachineStatus::Failed, MachineStep::Connect),
+    ] {
+        let (mut trial, _) = Trial::with(&["mac"]);
+        trial.tried(Err(why));
+        is(&trial, status, Some(step), true);
+    }
+}
+
+#[test]
+fn a_list_that_is_not_as_on_the_disk_is_told_of() {
+    let (mut trial, _) = Trial::with(&[]);
+    let shown = trial.machines.snapshot();
+    assert_eq!((shown.can_add, shown.problem), (true, None));
+    trial.on(Event::Saved(false));
+    assert!(trial.machines.snapshot().problem.is_some());
+    trial.on(Event::Saved(true));
+    assert_eq!(trial.machines.snapshot().problem, None);
+    let mut machines = Machines::new("en");
+    machines.on(Event::Unreadable, Instant::now());
+    let shown = machines.snapshot();
+    assert!(!shown.can_add && shown.problem.is_some());
 }
 
 #[test]

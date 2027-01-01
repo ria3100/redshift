@@ -1750,6 +1750,78 @@ nonisolated public struct GuardState: Codable, Hashable, Sendable {
     }
 }
 
+nonisolated public struct MachinesSnapshot: Codable, Hashable, Sendable {
+    public var machines: [MachineItem]
+    public var canAdd: Bool
+    public var problem: String?
+    public var adding: AddedMachine?
+    public var check: MachineCheck?
+
+    public init(machines: [MachineItem], canAdd: Bool, problem: String?, adding: AddedMachine?, check: MachineCheck?) {
+        self.machines = machines
+        self.canAdd = canAdd
+        self.problem = problem
+        self.adding = adding
+        self.check = check
+    }
+}
+
+nonisolated public struct MachineItem: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+    public var address: String
+    public var status: MachineStatus
+    public var state: String
+    public var detail: String?
+    public var step: MachineStep?
+    public var canConnect: Bool
+
+    public init(id: String, name: String, address: String, status: MachineStatus, state: String, detail: String?, step: MachineStep?, canConnect: Bool) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.status = status
+        self.state = state
+        self.detail = detail
+        self.step = step
+        self.canConnect = canConnect
+    }
+}
+
+nonisolated public struct AddedMachine: Codable, Hashable, Sendable {
+    public var address: String
+    public var fingerprint: String?
+    public var problem: String?
+
+    public init(address: String, fingerprint: String?, problem: String?) {
+        self.address = address
+        self.fingerprint = fingerprint
+        self.problem = problem
+    }
+}
+
+nonisolated public struct MachineCheck: Codable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+    public var message: String
+    public var before: String?
+    public var now: String?
+    public var command: String?
+    public var isBusy: Bool
+    public var canConnect: Bool
+
+    public init(id: String, title: String, message: String, before: String?, now: String?, command: String?, isBusy: Bool, canConnect: Bool) {
+        self.id = id
+        self.title = title
+        self.message = message
+        self.before = before
+        self.now = now
+        self.command = command
+        self.isBusy = isBusy
+        self.canConnect = canConnect
+    }
+}
+
 nonisolated public struct ReportSnapshot: Codable, Hashable, Sendable {
     public var text: String
     public var hasLog: Bool
@@ -2037,6 +2109,98 @@ nonisolated public struct ChangesSnapshot: Codable, Hashable, Sendable {
         self.state = state
         self.files = files
         self.comments = comments
+    }
+}
+
+nonisolated public enum MachineStatus: Codable, Hashable, Sendable {
+    case connecting
+    case reconnecting
+    case connected
+    case late
+    case resting
+    case failed
+    case doubted
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "connecting":
+            self = .connecting
+        case "reconnecting":
+            self = .reconnecting
+        case "connected":
+            self = .connected
+        case "late":
+            self = .late
+        case "resting":
+            self = .resting
+        case "failed":
+            self = .failed
+        case "doubted":
+            self = .doubted
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .connecting:
+            try container.encode("connecting", forKey: .type)
+        case .reconnecting:
+            try container.encode("reconnecting", forKey: .type)
+        case .connected:
+            try container.encode("connected", forKey: .type)
+        case .late:
+            try container.encode("late", forKey: .type)
+        case .resting:
+            try container.encode("resting", forKey: .type)
+        case .failed:
+            try container.encode("failed", forKey: .type)
+        case .doubted:
+            try container.encode("doubted", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum MachineStep: Codable, Hashable, Sendable {
+    case connect
+    case start
+    case check
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "connect":
+            self = .connect
+        case "start":
+            self = .start
+        case "check":
+            self = .check
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .connect:
+            try container.encode("connect", forKey: .type)
+        case .start:
+            try container.encode("start", forKey: .type)
+        case .check:
+            try container.encode("check", forKey: .type)
+        }
     }
 }
 
@@ -5494,6 +5658,16 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case setOptionIsMeta(on: Bool)
     case setSharing(on: Bool)
     case openLoginItems
+    case addMachine(address: String)
+    case agreeToMachine(fingerprint: String)
+    case stopAddingMachine
+    case renameMachine(machine: String, name: String)
+    case removeMachine(machine: String)
+    case connectMachine(machine: String)
+    case startMachine(machine: String)
+    case checkMachine(machine: String)
+    case replaceMachineKey(fingerprint: String)
+    case stopCheckingMachine
     case restartHost
     case includeLog(on: Bool)
     case copyReport(opens: Bool)
@@ -5505,7 +5679,7 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, first, forward, full, id, inFolder, inView, inquiry, last, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
+        case type, address, agent, answers, approval, at, body, bot, choice, cleanup, comment, data, decision, delegation, denies, draft, earlier, effort, errand, file, fingerprint, first, forward, full, id, inFolder, inView, inquiry, last, machine, mark, mentions, method, mode, model, name, near, number, of, on, opens, operation, operations, own, page, pages, path, paths, place, project, pull, query, redo, remark, repository, row, run, schedule, scope, session, setting, setup, sheet, shell, side, start, step, symbol, tab, text, toStart, tool, until, writing
     }
 
     public init(from decoder: any Decoder) throws {
@@ -5821,6 +5995,26 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             self = .setSharing(on: try container.decode(Bool.self, forKey: .on))
         case "openLoginItems":
             self = .openLoginItems
+        case "addMachine":
+            self = .addMachine(address: try container.decode(String.self, forKey: .address))
+        case "agreeToMachine":
+            self = .agreeToMachine(fingerprint: try container.decode(String.self, forKey: .fingerprint))
+        case "stopAddingMachine":
+            self = .stopAddingMachine
+        case "renameMachine":
+            self = .renameMachine(machine: try container.decode(String.self, forKey: .machine), name: try container.decode(String.self, forKey: .name))
+        case "removeMachine":
+            self = .removeMachine(machine: try container.decode(String.self, forKey: .machine))
+        case "connectMachine":
+            self = .connectMachine(machine: try container.decode(String.self, forKey: .machine))
+        case "startMachine":
+            self = .startMachine(machine: try container.decode(String.self, forKey: .machine))
+        case "checkMachine":
+            self = .checkMachine(machine: try container.decode(String.self, forKey: .machine))
+        case "replaceMachineKey":
+            self = .replaceMachineKey(fingerprint: try container.decode(String.self, forKey: .fingerprint))
+        case "stopCheckingMachine":
+            self = .stopCheckingMachine
         case "restartHost":
             self = .restartHost
         case "includeLog":
@@ -6424,6 +6618,35 @@ nonisolated public enum Action: Codable, Hashable, Sendable {
             try container.encode(on, forKey: .on)
         case .openLoginItems:
             try container.encode("openLoginItems", forKey: .type)
+        case let .addMachine(address):
+            try container.encode("addMachine", forKey: .type)
+            try container.encode(address, forKey: .address)
+        case let .agreeToMachine(fingerprint):
+            try container.encode("agreeToMachine", forKey: .type)
+            try container.encode(fingerprint, forKey: .fingerprint)
+        case .stopAddingMachine:
+            try container.encode("stopAddingMachine", forKey: .type)
+        case let .renameMachine(machine, name):
+            try container.encode("renameMachine", forKey: .type)
+            try container.encode(machine, forKey: .machine)
+            try container.encode(name, forKey: .name)
+        case let .removeMachine(machine):
+            try container.encode("removeMachine", forKey: .type)
+            try container.encode(machine, forKey: .machine)
+        case let .connectMachine(machine):
+            try container.encode("connectMachine", forKey: .type)
+            try container.encode(machine, forKey: .machine)
+        case let .startMachine(machine):
+            try container.encode("startMachine", forKey: .type)
+            try container.encode(machine, forKey: .machine)
+        case let .checkMachine(machine):
+            try container.encode("checkMachine", forKey: .type)
+            try container.encode(machine, forKey: .machine)
+        case let .replaceMachineKey(fingerprint):
+            try container.encode("replaceMachineKey", forKey: .type)
+            try container.encode(fingerprint, forKey: .fingerprint)
+        case .stopCheckingMachine:
+            try container.encode("stopCheckingMachine", forKey: .type)
         case .restartHost:
             try container.encode("restartHost", forKey: .type)
         case let .includeLog(on):

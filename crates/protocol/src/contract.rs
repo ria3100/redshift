@@ -1206,6 +1206,59 @@ redshift_shape::contract! {
         return_answers: bool,
     }
 
+    /// The other machines, for the settings. The app makes it.
+    struct MachinesSnapshot {
+        machines: Vec<MachineItem>,
+        /// Without the list from the disk nothing can be added.
+        can_add: bool,
+        /// What is wrong with the list.
+        problem: Option<String>,
+        adding: Option<AddedMachine>,
+        check: Option<MachineCheck>,
+    }
+
+    struct MachineItem {
+        id: String,
+        name: String,
+        /// As the user wrote it.
+        address: String,
+        status: MachineStatus,
+        /// The status in words.
+        state: String,
+        /// Why it is so, or what the user can do.
+        detail: Option<String>,
+        /// What the user would do now.
+        step: Option<MachineStep>,
+        /// There is none, and to try now makes a difference.
+        can_connect: bool,
+    }
+
+    /// A machine that is being added.
+    struct AddedMachine {
+        address: String,
+        /// For the user to compare before it goes on.
+        fingerprint: Option<String>,
+        /// Why it was not added.
+        problem: Option<String>,
+    }
+
+    /// What is known of the key of a machine in the list that is not the one from before.
+    struct MachineCheck {
+        id: String,
+        title: String,
+        message: String,
+        /// The fingerprint of the key that is known.
+        before: Option<String>,
+        /// That of the key that the machine has now, to take its place if the user agrees.
+        now: Option<String>,
+        /// What the user can do in a terminal.
+        command: Option<String>,
+        /// Something is going on.
+        is_busy: bool,
+        /// To connect is what comes next.
+        can_connect: bool,
+    }
+
     /// What the user can give along with a report of a problem. The app makes it.
     struct ReportSnapshot {
         /// All of it, as it is copied.
@@ -1405,6 +1458,29 @@ redshift_shape::contract! {
     }
     }
     enums {
+    enum MachineStatus {
+        /// For the first time.
+        Connecting,
+        Reconnecting,
+        Connected,
+        /// The host has not answered for a while.
+        Late,
+        /// The user stopped the host there.
+        Resting,
+        /// Nothing happens until the user does something.
+        Failed,
+        /// Its key is not the one that is known.
+        Doubted,
+    }
+
+    enum MachineStep {
+        Connect,
+        /// Has the host start there.
+        Start,
+        /// Looks at the key.
+        Check,
+    }
+
     enum SharingState {
         /// There is nothing to tell.
         Ready,
@@ -2187,6 +2263,21 @@ redshift_shape::contract! {
         SetSharing { on: bool },
         /// Opens the settings of macOS where the user allows it.
         OpenLoginItems,
+        /// The app does this and all about other machines. It takes the place of one that is being added.
+        AddMachine { address: String },
+        /// The user compared the key that was shown, which is this one.
+        AgreeToMachine { fingerprint: String },
+        StopAddingMachine,
+        RenameMachine { machine: String, name: String },
+        /// Work on it goes on.
+        RemoveMachine { machine: String },
+        ConnectMachine { machine: String },
+        StartMachine { machine: String },
+        /// Looks at its key, which is not the one that is known.
+        CheckMachine { machine: String },
+        /// The user compared this key, which takes the place of the one that is known.
+        ReplaceMachineKey { fingerprint: String },
+        StopCheckingMachine,
         /// Ends a host that does not answer, if the user agrees, and starts another. The app does it.
         RestartHost,
         /// Whether the log is in the report. The app does this and the next two.

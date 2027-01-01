@@ -27,7 +27,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::NSView;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
-use redshift_protocol::contract::{Action, GuardState, ReportSnapshot, Writing};
+use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
 use redshift_protocol::message::Part;
 use redshift_screen::log;
 
@@ -211,6 +211,7 @@ mod ffi {
         pub(super) fn redshift_ui_update(host: *mut c_void, json: *const u8, len: usize) -> bool;
         pub(super) fn redshift_ui_show_connection(is_open: bool, is_missing: bool, silence: u8);
         pub(super) fn redshift_ui_show_icons(json: *const u8, len: usize) -> bool;
+        pub(super) fn redshift_ui_show_machines(json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_not_done(json: *const u8, len: usize);
         pub(super) fn redshift_ui_show_picture(
             path: *const u8,
@@ -289,6 +290,15 @@ pub(crate) fn show_picture(path: String, data: Vec<u8>) {
     defer_to_swift(move || unsafe {
         ffi::redshift_ui_show_picture(path.as_ptr(), path.len(), data.as_ptr(), data.len());
     });
+}
+
+/// The other machines, for the settings.
+pub(crate) fn show_machines(machines: &MachinesSnapshot) {
+    match serde_json::to_vec(machines) {
+        // SAFETY: `json` outlives the call, which is on the main thread, where the queue runs.
+        Ok(json) => unsafe { ffi::redshift_ui_show_machines(json.as_ptr(), json.len()) },
+        Err(error) => log::could_not_for("show the other machines", error),
+    }
 }
 
 /// Whether macOS lets no notifications of the app through, for the settings to tell.

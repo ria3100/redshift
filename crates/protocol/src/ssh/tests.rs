@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use super::*;
 
 const ONE: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+const OTHER: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgEA";
 
 /// Has a program in the place of `ssh`, which notes what it was started with.
 struct Trial {
@@ -297,7 +298,24 @@ fn a_key_is_taken_from_a_file_that_is_gone_then() {
     );
     let file = fs::read_to_string(trial.folder.0.join("file")).unwrap();
     assert!(!Path::new(file.trim()).parent().unwrap().exists());
-    assert!(!trial.ssh.keys.has("mac.example").unwrap(), "nobody agreed");
+    assert!(
+        trial.ssh.keys.key_of("mac.example").unwrap().is_none(),
+        "nobody agreed"
+    );
+
+    let examine = || trial.ssh.examine(&destination(), &Stop::default()).unwrap();
+    assert!(matches!(examine(), Examined::Own { before: None, key: now } if now == key()));
+    let old = HostKey::read(&format!("mac.example ssh-ed25519 {OTHER}"), "mac.example").unwrap();
+    trial.ssh.keys.add(&old).unwrap();
+    assert!(matches!(
+        examine(),
+        Examined::Own { before: Some(before), key: now } if before == old && now == key()
+    ));
+    // It is not even connected to.
+    fs::write(trial.folder.0.join("their keys"), format!("{old}\n")).unwrap();
+    fs::remove_file(trial.folder.0.join("file")).unwrap();
+    assert!(matches!(examine(), Examined::Users { clears: None }));
+    assert!(!trial.folder.0.join("file").exists());
 
     let another = scan(&format!("echo '{}' > \"$f\"", line.replace("mac.", "pc.")));
     let looked = another.ssh.look(&destination(), &Stop::default());

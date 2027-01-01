@@ -10,9 +10,15 @@
     },
     "Action": {
       "oneOf": {
+        "addMachine": {
+          "address": "text"
+        },
         "addProject": {},
         "agreeToBot": {
           "sheet": "text"
+        },
+        "agreeToMachine": {
+          "fingerprint": "text"
         },
         "answerQuestions": {
           "answers": "[QuestionAnswer]?",
@@ -50,6 +56,9 @@
           "agent": "text"
         },
         "checkGithub": {},
+        "checkMachine": {
+          "machine": "text"
+        },
         "chooseFiles": {
           "session": "text"
         },
@@ -87,6 +96,9 @@
           "on": "bool",
           "place": "ComposePlace",
           "session": "text"
+        },
+        "connectMachine": {
+          "machine": "text"
         },
         "continueCutOff": {
           "session": "text"
@@ -269,6 +281,9 @@
           "path": "text",
           "session": "text"
         },
+        "removeMachine": {
+          "machine": "text"
+        },
         "removeProject": {
           "project": "text"
         },
@@ -276,8 +291,15 @@
           "id": "text",
           "session": "text"
         },
+        "renameMachine": {
+          "machine": "text",
+          "name": "text"
+        },
         "renewConversation": {
           "session": "text"
+        },
+        "replaceMachineKey": {
+          "fingerprint": "text"
         },
         "restartHost": {},
         "resumeAfterLimit": {
@@ -535,9 +557,14 @@
           "number": "u32",
           "session": "text"
         },
+        "startMachine": {
+          "machine": "text"
+        },
         "stop": {
           "session": "text"
         },
+        "stopAddingMachine": {},
+        "stopCheckingMachine": {},
         "stopErrand": {
           "errand": "text",
           "session": "text"
@@ -596,6 +623,13 @@
         }
       },
       "else": "unknown"
+    },
+    "AddedMachine": {
+      "fields": {
+        "address": "text",
+        "fingerprint": "text?",
+        "problem": "text?"
+      }
     },
     "AgentMode": {
       "oneOf": {
@@ -1554,6 +1588,57 @@
     },
     "Loss": {
       "names": ["asking", "changed", "notRead", "tooLong"]
+    },
+    "MachineCheck": {
+      "fields": {
+        "before": "text?",
+        "canConnect": "bool",
+        "command": "text?",
+        "id": "text",
+        "isBusy": "bool",
+        "message": "text",
+        "now": "text?",
+        "title": "text"
+      }
+    },
+    "MachineItem": {
+      "fields": {
+        "address": "text",
+        "canConnect": "bool",
+        "detail": "text?",
+        "id": "text",
+        "name": "text",
+        "state": "text",
+        "status": "MachineStatus",
+        "step": "MachineStep?"
+      }
+    },
+    "MachineStatus": {
+      "oneOf": {
+        "connected": {},
+        "connecting": {},
+        "doubted": {},
+        "failed": {},
+        "late": {},
+        "reconnecting": {},
+        "resting": {}
+      }
+    },
+    "MachineStep": {
+      "oneOf": {
+        "check": {},
+        "connect": {},
+        "start": {}
+      }
+    },
+    "MachinesSnapshot": {
+      "fields": {
+        "adding": "AddedMachine?",
+        "canAdd": "bool",
+        "check": "MachineCheck?",
+        "machines": "[MachineItem]",
+        "problem": "text?"
+      }
     },
     "MemoryPage": {
       "fields": {

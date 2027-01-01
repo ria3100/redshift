@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use redshift_protocol::contract::{Action, GuardState, ReportSnapshot, Writing};
+use redshift_protocol::contract::{Action, GuardState, MachinesSnapshot, ReportSnapshot, Writing};
 use redshift_protocol::message::{Answer, Menus, Question, Shown, ToScreen};
 
 use crate::about_host;
@@ -152,6 +152,8 @@ pub enum Effect {
     /// Shows something else in it.
     ShowReport(ReportSnapshot),
     CloseReport,
+    /// In the settings.
+    ShowMachines(MachinesSnapshot),
     Copy(String),
     /// A page that the app itself chose.
     OpenPage(&'static str),
@@ -166,11 +168,41 @@ impl From<Order> for Effect {
 pub struct App {
     own: Screen,
     machines: Machines,
+    /// What the settings show of them.
+    shown_machines: Option<MachinesSnapshot>,
     leaving: Leaving,
     answering: Answering,
     /// The last one. What the user chose for it stays for the next.
     report: Option<Report>,
     language: String,
+}
+
+/// What the user does about other machines, if it is about them.
+fn about_machines(action: &Action) -> Option<machine::Event> {
+    use machine::Event;
+    let of = |machine: &String| machine.clone();
+    Some(match action {
+        Action::AddMachine { address } => Event::Adds {
+            destination: address.clone(),
+        },
+        Action::AgreeToMachine { fingerprint } => Event::Agrees {
+            fingerprint: fingerprint.clone(),
+        },
+        Action::StopAddingMachine => Event::StopsAdding,
+        Action::RenameMachine { machine, name } => Event::Renames {
+            id: of(machine),
+            name: name.clone(),
+        },
+        Action::RemoveMachine { machine } => Event::Removes { id: of(machine) },
+        Action::ConnectMachine { machine } => Event::Connects { id: of(machine) },
+        Action::StartMachine { machine } => Event::Starts { id: of(machine) },
+        Action::CheckMachine { machine } => Event::Checks { id: of(machine) },
+        Action::ReplaceMachineKey { fingerprint } => Event::Replaces {
+            fingerprint: fingerprint.clone(),
+        },
+        Action::StopCheckingMachine => Event::StopsChecking,
+        _ => return None,
+    })
 }
 
 impl App {
@@ -180,6 +212,7 @@ impl App {
         Self {
             own: Screen::new(language.clone()),
             machines: Machines::new(language.clone()),
+            shown_machines: None,
             leaving: Leaving::new(is_far),
             answering: Answering::default(),
             report: None,
@@ -230,7 +263,10 @@ impl App {
                 }
             }
             Event::Did(Action::CloseReport) => does.push(Effect::CloseReport),
-            Event::Did(action) => self.own.act(action, now, does),
+            Event::Did(action) => match about_machines(&action) {
+                Some(event) => self.tell_machines(event, now, does),
+                None => self.own.act(action, now, does),
+            },
             Event::Reports => does.push(Order::LookBack(report::LOOKS_BACK).into()),
             Event::Noted { system, past } => {
                 let report = self.make_report(&system, &past);
@@ -336,6 +372,14 @@ impl App {
     fn tell_machines(&mut self, event: machine::Event, now: Instant, does: &mut Vec<Effect>) {
         let orders = self.machines.on(event, now);
         does.extend(orders.into_iter().map(|order| Order::Machine(order).into()));
+        // The settings have them only in debug builds.
+        if cfg!(debug_assertions) {
+            let snapshot = self.machines.snapshot();
+            if self.shown_machines.as_ref() != Some(&snapshot) {
+                does.push(Effect::ShowMachines(snapshot.clone()));
+                self.shown_machines = Some(snapshot);
+            }
+        }
     }
 
     fn heard_of_host(
@@ -599,7 +643,9 @@ mod tests {
     fn brief(effects: &[Effect]) -> Vec<String> {
         let brief = |effect: &Effect| {
             Some(match effect {
-                Effect::Wire(Order::Wait { .. } | Order::Note(_)) => return None,
+                Effect::Wire(Order::Wait { .. } | Order::Note(_)) | Effect::ShowMachines(_) => {
+                    return None;
+                }
                 Effect::Wire(Order::Send(message)) => match message {
                     FromScreen::Write {
                         writing: Writing::Message { text, .. },
@@ -631,6 +677,37 @@ mod tests {
     fn position(does: &[String], what: &str) -> usize {
         let found = does.iter().position(|done| done == what);
         found.unwrap_or_else(|| panic!("no {what} in {does:?}"))
+    }
+
+    #[test]
+    fn the_settings_hear_of_other_machines_and_the_host_does_not() {
+        let mut app = App::new("en", false);
+        let now = Instant::now();
+        let loaded = machine::Event::Loaded(Vec::new());
+        let only = |effects: &[Effect]| match effects {
+            [Effect::ShowMachines(shown)] => Some(shown.clone()),
+            _ => None,
+        };
+        let shown = only(&app.on(Event::Machine(loaded), now)).unwrap();
+        assert!(shown.can_add && shown.adding.is_none());
+        let adds = || {
+            Event::Did(Action::AddMachine {
+                address: "mac".into(),
+            })
+        };
+        let effects = app.on(adds(), now);
+        let [
+            Effect::Wire(Order::Machine(machine::Order::Connect { .. })),
+            rest @ ..,
+        ] = &effects[..]
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(only(rest).unwrap().adding.unwrap().address, "mac");
+        let gives_up = || Event::Did(Action::StopAddingMachine);
+        assert_eq!(app.on(gives_up(), now).len(), 2);
+        // Nothing is another.
+        assert_eq!(app.on(gives_up(), now).len(), 0);
     }
 
     #[test]

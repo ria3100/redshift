@@ -14,6 +14,7 @@ use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD};
+use redshift_core::text::visible;
 use redshift_core::{log, saving};
 use redshift_os::files::{is_link, is_own_folder, is_private_file, open_without_links};
 use redshift_os::sha256_digest;
@@ -132,31 +133,85 @@ impl Display for HostKey {
 /// One cannot be read. It may know the machine then.
 pub fn is_known(name: &str, files: &[PathBuf]) -> IoResult<bool> {
     for file in files {
-        match file.metadata() {
-            Ok(about) if about.is_file() => {}
-            Ok(_) if file == Path::new("/dev/null") => continue,
-            // It may be a pipe, which nobody writes to.
-            Ok(_) => return Err(ErrorKind::InvalidInput.into()),
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        }
-        // `ssh-keygen` also finds names that are hashed and patterns.
-        let status = Command::new(KEYGEN)
-            .arg("-F")
-            .arg(name)
-            .arg("-f")
-            .arg(file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        match status.code() {
-            Some(0) => return Ok(true),
-            Some(NOT_FOUND) => {}
-            _ => return Err(Error::other("ssh-keygen failed")),
+        if found(name, file)?.is_some() {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// The lines of `file` about the machine, if there are any.
+fn found(name: &str, file: &Path) -> IoResult<Option<String>> {
+    match file.metadata() {
+        Ok(about) if about.is_file() => {}
+        Ok(_) if file == Path::new("/dev/null") => return Ok(None),
+        // It may be a pipe, which nobody writes to.
+        Ok(_) => return Err(ErrorKind::InvalidInput.into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    // `ssh-keygen` also finds names that are hashed and patterns.
+    let output = Command::new(KEYGEN)
+        .arg("-F")
+        .arg(name)
+        .arg("-f")
+        .arg(file)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    match output.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned())),
+        Some(NOT_FOUND) => Ok(None),
+        _ => Err(Error::other("ssh-keygen failed")),
+    }
+}
+
+/// The command by which the user takes the machine out of their own file, if it is in one of `files`
+/// alone and that command can do it.
+///
+/// # Errors
+///
+/// One cannot be read.
+pub(crate) fn way_to_clear(name: &str, files: &[PathBuf]) -> IoResult<Option<String>> {
+    let mut all = Vec::new();
+    for file in files {
+        if let Some(lines) = found(name, file)? {
+            all.push((file, lines));
+        }
+    }
+    let [(file, lines)] = all.as_slice() else {
+        return Ok(None);
+    };
+    Ok(clearing(name, file, lines, &place::home()))
+}
+
+fn clearing(name: &str, file: &Path, lines: &str, home: &Path) -> Option<String> {
+    let path = file.to_str()?;
+    let is_plain = |text: &str| visible(text) == text;
+    // It leaves patterns and what an authority signed, and may not write the system's files.
+    let mut entries = lines.lines().filter(|line| !line.starts_with('#'));
+    let can_clear = entries.all(|line| {
+        let names = line.split(' ').next().unwrap_or_default();
+        !names.starts_with('@') && !names.contains(['*', '?', '!'])
+    });
+    if !can_clear || !file.starts_with(home) || !is_plain(name) || !is_plain(path) {
+        return None;
+    }
+    let mut command = format!("ssh-keygen -R {}", word(name));
+    if file != home.join(".ssh/known_hosts") {
+        command.push_str(" -f ");
+        command.push_str(&word(path));
+    }
+    Some(command)
+}
+
+/// As one word of a shell.
+fn word(text: &str) -> String {
+    let is_safe = |it: u8| it.is_ascii_alphanumeric() || b".-_:/@%+".contains(&it);
+    if !text.is_empty() && text.bytes().all(is_safe) {
+        return text.to_owned();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// The app's own file. Before each use it is made sure that nobody else could write to it.
@@ -188,15 +243,15 @@ impl KnownHosts {
             .map_err(|trouble| trouble.note("use the keys of other machines"))
     }
 
-    /// Whether it has a key of the machine.
+    /// The key that it has of the machine.
     ///
     /// # Errors
     ///
     /// The file cannot be used.
-    pub fn has(&self, name: &str) -> Result<bool> {
+    pub fn key_of(&self, name: &str) -> Result<Option<HostKey>> {
         let loaded = self.load();
         loaded
-            .map(|(_, text)| text.lines().any(|line| HostKey::read(line, name).is_some()))
+            .map(|(_, text)| text.lines().find_map(|line| HostKey::read(line, name)))
             .map_err(|trouble| trouble.note("use the keys of other machines"))
     }
 
@@ -210,15 +265,39 @@ impl KnownHosts {
             .map_err(|trouble| trouble.note("remember the key of a machine"))
     }
 
+    /// Remembers a key that the user agreed to, in the place of `before`, which they saw too.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be used or written, or has yet another key for the machine.
+    pub fn replace(&self, before: &HostKey, key: &HostKey) -> Result<()> {
+        self.try_to_replace(Some(before), key)
+            .map_err(|trouble| trouble.note("replace the key of a machine"))
+    }
+
     fn try_to_add(&self, key: &HostKey) -> Result<()> {
+        self.try_to_replace(None, key)
+    }
+
+    fn try_to_replace(&self, before: Option<&HostKey>, key: &HostKey) -> Result<()> {
         let _one = CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
         let (path, mut text) = self.load()?;
         let line = key.to_string();
         if text.lines().any(|other| other == line) {
             return Ok(());
         }
-        if is_known(&key.name, std::slice::from_ref(&path))? {
-            return Err(Trouble::OtherKey);
+        let is_before =
+            |line: &str| before.is_some() && HostKey::read(line, &key.name).as_ref() == before;
+        // Patterns of the user count too, and a key that is not the one they saw.
+        if let Some(lines) = found(&key.name, &path)? {
+            let mut lines = lines.lines().filter(|line| !line.starts_with('#'));
+            if !lines.all(is_before) {
+                return Err(Trouble::OtherKey);
+            }
+            text = text
+                .split_inclusive('\n')
+                .filter(|line| !is_before(line))
+                .collect();
         }
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
@@ -295,6 +374,8 @@ mod tests {
 
     const ONE: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
     const OTHER: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgEA";
+
+    const THIRD: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH";
 
     struct Trial(PathBuf, KnownHosts);
 
@@ -398,7 +479,8 @@ mod tests {
         own.add(&a).unwrap();
         let both = format!("a.example ssh-ed25519 {ONE}\n[a.example]:2222 ssh-ed25519 {OTHER}\n");
         assert_eq!(trial.text(), both);
-        assert!(own.has("a.example").unwrap() && !own.has("b.example").unwrap());
+        assert!(own.key_of("a.example").unwrap().is_some());
+        assert!(own.key_of("b.example").unwrap().is_none());
         let changed = own.add(&key("a.example", OTHER));
         assert!(matches!(changed, Err(Trouble::OtherKey)));
         assert_eq!(trial.text(), both);
@@ -482,6 +564,65 @@ mod tests {
         set_mode(&file, 0);
         assert!(is_known("a.example", std::slice::from_ref(&file)).is_err());
         assert!(is_known("a.example", std::slice::from_ref(&trial.0)).is_err());
+    }
+
+    #[test]
+    fn a_key_takes_the_place_of_the_one_that_the_user_saw() {
+        let trial = Trial::new();
+        let (old, new) = (key("a.example", ONE), key("a.example", OTHER));
+        let beside = key("b.example", ONE);
+        trial.1.add(&beside).unwrap();
+        trial.1.add(&old).unwrap();
+        // Another is there than the user saw.
+        let replaced = trial.1.replace(&new, &key("a.example", THIRD));
+        assert!(matches!(replaced, Err(Trouble::OtherKey)));
+        trial.1.replace(&old, &new).unwrap();
+        assert_eq!(trial.1.key_of("a.example").unwrap(), Some(new.clone()));
+        assert_eq!(trial.1.key_of("b.example").unwrap(), Some(beside));
+        let path = trial.1.path().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        fs::write(&path, format!("{text}*.example ssh-ed25519 {ONE}\n")).unwrap();
+        let replaced = trial.1.replace(&new, &old);
+        assert!(matches!(replaced, Err(Trouble::OtherKey)));
+    }
+
+    #[test]
+    fn a_command_is_given_only_if_it_does_what_is_wanted() {
+        let home = Path::new("/home/me");
+        let usual = home.join(".ssh/known_hosts");
+        let clear = |name: &str, file: &Path, entry: &str| {
+            let lines = format!("# Host {name} found: line 1\n{entry} ssh-ed25519 {ONE}\n");
+            clearing(name, file, &lines, home)
+        };
+        let gives = |name: &str| clear(name, &usual, name);
+        assert_eq!(gives("a.example").unwrap(), "ssh-keygen -R a.example");
+        let port = gives("[a.example]:2222").unwrap();
+        assert_eq!(port, "ssh-keygen -R '[a.example]:2222'");
+        let odd = gives("a;'$(b)").unwrap();
+        assert_eq!(odd, r"ssh-keygen -R 'a;'\''$(b)'");
+        assert_eq!(gives("a\u{202e}b"), None);
+        assert!(clear("a", &usual, "|1|x=|y=").is_some());
+        assert!(clear("a", &usual, "a,b").is_some());
+        let other = clear("a", &home.join("my keys"), "a").unwrap();
+        assert_eq!(other, "ssh-keygen -R a -f '/home/me/my keys'");
+        assert_eq!(clear("a", Path::new("/etc/ssh/ssh_known_hosts"), "a"), None);
+        assert_eq!(clear("a.b", &usual, "*.b"), None);
+        assert_eq!(clear("a", &usual, "@cert-authority a"), None);
+    }
+
+    #[test]
+    fn no_command_is_given_for_a_machine_in_two_files() {
+        let trial = Trial::new();
+        let files = ["one", "two"].map(|name| trial.0.join(name));
+        let line = format!("a.example ssh-ed25519 {ONE}\n");
+        for file in &files {
+            fs::write(file, &line).unwrap();
+        }
+        assert_eq!(way_to_clear("a.example", &files).unwrap(), None);
+        assert_eq!(way_to_clear("b.example", &files).unwrap(), None);
+        set_mode(&files[0], 0);
+        assert!(way_to_clear("a.example", &files).is_err());
     }
 
     #[test]

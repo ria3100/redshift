@@ -22,7 +22,7 @@ use redshift_os::local::{UnixStream, stdio};
 use redshift_os::wait::has_input;
 
 use crate::arguments::START_ARGUMENT;
-use crate::known_hosts::{HostKey, KnownHosts, Trouble, is_known, name_of};
+use crate::known_hosts::{HostKey, KnownHosts, Trouble, is_known, name_of, way_to_clear};
 use crate::opening::{Opened, Standing, new_mark, read};
 
 mod login;
@@ -196,6 +196,18 @@ pub struct Connected {
     pub ssh: Running,
 }
 
+/// What can be done about a key that is not the one that is known.
+#[derive(Debug)]
+pub enum Examined {
+    /// The app's own file is the one that counts, and may have the key from `before`.
+    Own {
+        before: Option<HostKey>,
+        key: HostKey,
+    },
+    /// The user's own files know the machine, which only they change. `clears` is the command for it.
+    Users { clears: Option<String> },
+}
+
 /// How `ssh` is run.
 #[derive(Debug)]
 pub struct Ssh {
@@ -246,7 +258,7 @@ impl Ssh {
     ) -> Result<Connected> {
         let mut command = self.command();
         // One file or the other: with both, a key that changed in one could be hidden by the other.
-        if self.keys.has(&settings.name)? && !settings.is_known()? {
+        if self.keys.key_of(&settings.name)?.is_some() && !settings.is_known()? {
             command.args(own_keys(&self.keys.path()?)?);
         }
         let mark = new_mark();
@@ -287,19 +299,44 @@ impl Ssh {
     ///
     /// The machine cannot be reached, or does not show one key.
     pub fn look(&self, at: &Destination, stop: &Stop) -> Result<HostKey> {
-        self.try_to_look(at, stop).map_err(|failure| {
-            let failure = if stop.is_stopped() {
-                Failure::Stopped
-            } else {
-                failure
-            };
-            failure.note("look at the key of a machine")
-        })
+        let until = Instant::now() + self.patience;
+        self.settings(at, stop, until)
+            .and_then(|settings| self.look_with(&settings, at, stop, until))
+            .map_err(|failure| not_looked(failure, stop))
     }
 
-    fn try_to_look(&self, at: &Destination, stop: &Stop) -> Result<HostKey> {
+    /// Looks at the key that a machine has now, and where the one is that is known. It takes as long as
+    /// [`Ssh::connect`].
+    ///
+    /// # Errors
+    ///
+    /// As those of [`Ssh::look`], or a file of keys cannot be used.
+    pub fn examine(&self, at: &Destination, stop: &Stop) -> Result<Examined> {
         let until = Instant::now() + self.patience;
-        let settings = self.settings(at, stop, until)?;
+        self.settings(at, stop, until)
+            .and_then(|settings| {
+                if settings.is_known()? {
+                    let clears = way_to_clear(&settings.name, &settings.files);
+                    let clears = clears.unwrap_or_else(|error| {
+                        log::could_not("read the user's keys of other machines", &error);
+                        None
+                    });
+                    return Ok(Examined::Users { clears });
+                }
+                let before = self.keys.key_of(&settings.name)?;
+                let key = self.look_with(&settings, at, stop, until)?;
+                Ok(Examined::Own { before, key })
+            })
+            .map_err(|failure| not_looked(failure, stop))
+    }
+
+    fn look_with(
+        &self,
+        settings: &Settings,
+        at: &Destination,
+        stop: &Stop,
+        until: Instant,
+    ) -> Result<HostKey> {
         let folder = Scratch::new()?;
         let file = folder.0.join("key");
         let mut command = self.bare_command();
@@ -353,6 +390,15 @@ impl Ssh {
             .filter(|_| status.success())
             .ok_or_else(|| Failure::Other(last_line(&words)))
     }
+}
+
+fn not_looked(failure: Failure, stop: &Stop) -> Failure {
+    let failure = if stop.is_stopped() {
+        Failure::Stopped
+    } else {
+        failure
+    };
+    failure.note("look at the key of a machine")
 }
 
 fn options() -> impl Iterator<Item = &'static str> {

@@ -19,10 +19,12 @@ use redshift_protocol::known_hosts::{HostKey, KnownHosts};
 use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::machines::{self, Machine};
 use redshift_protocol::message::FromScreen;
-use redshift_protocol::ssh::{Connected, Destination, Failure, Refusal, Running, Ssh, Stop, Wish};
+use redshift_protocol::ssh::{
+    Connected, Destination, Examined, Failure, Refusal, Running, Ssh, Stop, Wish,
+};
 
 use super::Post;
-use crate::machine::{Event, Order, Why};
+use crate::machine::{Event, Found, Order, Why};
 
 /// For a host to hear that the app leaves it.
 const FAREWELL: Duration = Duration::from_secs(1);
@@ -32,8 +34,8 @@ const LAST_FAREWELL: Duration = Duration::from_millis(500);
 /// What there is under a number.
 enum Line {
     Tries(Stop),
-    /// A key that the user is to compare.
-    Key(HostKey),
+    /// A key that the user is to compare, after the one that it would replace.
+    Key(Option<HostKey>, HostKey),
     Open(Open),
     /// The host is being told.
     Leaves(Stop),
@@ -48,7 +50,7 @@ struct Open {
 enum Job {
     Load,
     Save(Vec<Machine>),
-    Remember(u64, HostKey),
+    Remember(u64, Option<HostKey>, HostKey),
     Forget(String),
     /// Nothing; it is dropped after all before.
     Last {
@@ -92,8 +94,8 @@ impl Machines {
             Order::Forget { key_name } => self.in_files(Job::Forget(key_name)),
             Order::Remember { number } => {
                 let line = self.lines.lock().remove(&number);
-                if let Some(Line::Key(key)) = line {
-                    self.in_files(Job::Remember(number, key));
+                if let Some(Line::Key(before, key)) = line {
+                    self.in_files(Job::Remember(number, before, key));
                 }
             }
             Order::Connect {
@@ -108,6 +110,10 @@ impl Machines {
                 number,
                 destination,
             } => self.look(number, &destination),
+            Order::Examine {
+                number,
+                destination,
+            } => self.examine(number, &destination),
             Order::Send { number, message } => {
                 if let Some(Line::Open(open)) = self.lines.lock().get(&number) {
                     open.link.send(message);
@@ -208,12 +214,47 @@ impl Machines {
                 let result = match looked {
                     Ok(key) => {
                         let fingerprint = key.fingerprint();
-                        lines.insert(number, Line::Key(key));
+                        lines.insert(number, Line::Key(None, key));
                         Ok(fingerprint)
                     }
                     Err(failure) => Err(why(failure)),
                 };
                 tell(post, Event::Looked { number, result });
+            },
+        );
+    }
+
+    fn examine(&self, number: u64, at: &str) {
+        let post = self.post;
+        let failed = move |why| Event::Examined {
+            number,
+            result: Err(why),
+        };
+        let Some(at) = Destination::new(at) else {
+            return tell(post, failed(Why::NoDestination));
+        };
+        self.begin(
+            number,
+            move || failed(Why::Here),
+            move |lines, stop| {
+                let examined = Ssh::default().examine(&at, &stop);
+                let mut lines = lines.lock();
+                if lines.remove(&number).is_none() {
+                    return;
+                }
+                let result = match examined {
+                    Ok(Examined::Own { before, key }) => {
+                        let found = Found::Keys {
+                            before: before.as_ref().map(HostKey::fingerprint),
+                            now: key.fingerprint(),
+                        };
+                        lines.insert(number, Line::Key(before, key));
+                        Ok(found)
+                    }
+                    Ok(Examined::Users { clears }) => Ok(Found::Users { clears }),
+                    Err(failure) => Err(why(failure)),
+                };
+                tell(post, Event::Examined { number, result });
             },
         );
     }
@@ -240,7 +281,7 @@ impl Machines {
             Some(line @ Line::Leaves(_)) => {
                 lines.insert(number, line);
             }
-            Some(Line::Key(_)) | None => {}
+            Some(Line::Key(..)) | None => {}
         }
     }
 
@@ -332,8 +373,13 @@ fn do_jobs(jobs: &Receiver<Job>, post: fn(Post)) {
                 }
                 tell(post, Event::Saved(saved.is_ok()));
             }
-            Job::Remember(number, key) => {
-                let is_done = KnownHosts::own().add(&key).is_ok();
+            Job::Remember(number, before, key) => {
+                let keys = KnownHosts::own();
+                let is_done = match before {
+                    Some(before) => keys.replace(&before, &key),
+                    None => keys.add(&key),
+                }
+                .is_ok();
                 tell(post, Event::Remembered { number, is_done });
             }
             // It is in the log if that fails. A key that stays lets nobody in.

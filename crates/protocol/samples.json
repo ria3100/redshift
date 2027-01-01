@@ -160,6 +160,16 @@
     {"on":true,"type":"setOptionIsMeta"},
     {"on":true,"type":"setSharing"},
     {"type":"openLoginItems"},
+    {"address":"a","type":"addMachine"},
+    {"fingerprint":"a","type":"agreeToMachine"},
+    {"type":"stopAddingMachine"},
+    {"machine":"a","name":"a","type":"renameMachine"},
+    {"machine":"a","type":"removeMachine"},
+    {"machine":"a","type":"connectMachine"},
+    {"machine":"a","type":"startMachine"},
+    {"machine":"a","type":"checkMachine"},
+    {"fingerprint":"a","type":"replaceMachineKey"},
+    {"type":"stopCheckingMachine"},
     {"type":"restartHost"},
     {"on":true,"type":"includeLog"},
     {"opens":true,"type":"copyReport"},
@@ -169,6 +179,9 @@
     {"session":"a","type":"cancelResume"},
     {"type":"readUsage"},
     {"type":"unknown"}
+  ],
+  "AddedMachine": [
+    {"address":"a","fingerprint":"a","problem":"a"}
   ],
   "AgentMode": [
     {"type":"ask"},
@@ -702,6 +715,29 @@
     "tooLong",
     "asking",
     "changed"
+  ],
+  "MachineCheck": [
+    {"id":"a","title":"a","message":"a","before":"a","now":"a","command":"a","isBusy":true,"canConnect":true}
+  ],
+  "MachineItem": [
+    {"id":"a","name":"a","address":"a","status":{"type":"connecting"},"state":"a","detail":"a","step":{"type":"connect"},"canConnect":true}
+  ],
+  "MachineStatus": [
+    {"type":"connecting"},
+    {"type":"reconnecting"},
+    {"type":"connected"},
+    {"type":"late"},
+    {"type":"resting"},
+    {"type":"failed"},
+    {"type":"doubted"}
+  ],
+  "MachineStep": [
+    {"type":"connect"},
+    {"type":"start"},
+    {"type":"check"}
+  ],
+  "MachinesSnapshot": [
+    {"machines":[{"id":"a","name":"a","address":"a","status":{"type":"connecting"},"state":"a","detail":null,"step":null,"canConnect":true}],"canAdd":true,"problem":"a","adding":{"address":"a","fingerprint":null,"problem":null},"check":{"id":"a","title":"a","message":"a","before":null,"now":null,"command":null,"isBusy":true,"canConnect":true}}
   ],
   "MemoryPage": [
     {"file":"a","text":"a"}

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use redshift_core::log::Entry as Note;
 use redshift_core::text::visible;
+use redshift_protocol::contract::MachineStep;
 use redshift_protocol::link::Heard;
 use redshift_protocol::machines::Machine;
 use redshift_protocol::message::{FromScreen, Shown, ToScreen};
@@ -37,8 +38,10 @@ const REST: Duration = Duration::from_secs(4);
 const LATE: u32 = 4;
 const SILENT: u32 = 15;
 
-/// Characters of what a machine calls itself.
+/// Characters of the name of a machine.
 const LONGEST_NAME: usize = 64;
+
+mod shown;
 
 /// Why there is no connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +108,11 @@ impl Why {
         )
     }
 
+    /// The key is to be looked at.
+    fn is_doubt(&self) -> bool {
+        matches!(self, Self::ChangedKey | Self::UnknownKey)
+    }
+
     /// The machine can be used once somebody did something about it.
     fn can_be_mended(&self) -> bool {
         !matches!(
@@ -160,6 +168,19 @@ pub enum Event {
     Removes {
         id: String,
     },
+    Renames {
+        id: String,
+        name: String,
+    },
+    /// The user wants to know about the key of a machine in the list that is not the known one.
+    Checks {
+        id: String,
+    },
+    /// The user compared the key that was shown, which is this one.
+    Replaces {
+        fingerprint: String,
+    },
+    StopsChecking,
     /// The user does not want to wait for the next attempt.
     Connects {
         id: String,
@@ -174,6 +195,11 @@ pub enum Event {
         number: u64,
         key_name: Option<String>,
         result: Result<(), Why>,
+    },
+    /// Answers [`Order::Examine`].
+    Examined {
+        number: u64,
+        result: Result<Found, Why>,
     },
     /// Answers [`Order::Look`] with the fingerprint.
     Looked {
@@ -210,7 +236,13 @@ pub enum Order {
         number: u64,
         destination: String,
     },
-    /// Keeps the key that was looked at under this number.
+    /// Looks which key a machine has now, and which is known.
+    Examine {
+        number: u64,
+        destination: String,
+    },
+    /// Keeps the key that was looked at under this number, in the place of the known one if that was
+    /// looked at too.
     Remember {
         number: u64,
     },
@@ -264,6 +296,30 @@ pub enum Step {
         fingerprint: String,
     },
     Failed(Why),
+}
+
+/// What there is to know about a key in doubt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// The fingerprints of the key that is known, if one is, and of the one that the machine has.
+    Keys { before: Option<String>, now: String },
+    /// Only the user can change what is known. `clears` is the command for it.
+    Users { clears: Option<String> },
+}
+
+/// How far it is with a key in doubt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    Looks,
+    Shows(Found),
+    Replaces,
+    Failed(Why),
+}
+
+struct Checked {
+    id: String,
+    number: u64,
+    check: Check,
 }
 
 struct Open {
@@ -326,12 +382,13 @@ pub struct Machines {
     is_unsaved: bool,
     listed: Vec<Entry>,
     added: Option<Added>,
+    checked: Option<Checked>,
     last_number: u64,
     last_slot: u64,
     alarms: Alarms<(u64, Timer)>,
 }
 
-/// What another machine says it is called, as far as it can be shown in a line.
+/// A name that the user or a machine gave, as far as it can be shown in a line.
 fn name_to_show(said: &str) -> Option<String> {
     let words: Vec<_> = said.split_whitespace().collect();
     let name = visible(&words.join(" "))
@@ -355,6 +412,7 @@ impl Machines {
             is_unsaved: false,
             listed: Vec::new(),
             added: None,
+            checked: None,
             last_number: 0,
             last_slot: 0,
             alarms: Alarms::new(),
@@ -400,6 +458,11 @@ impl Machines {
             Event::Agrees { fingerprint } => self.agree(&fingerprint, does),
             Event::StopsAdding => self.stop_adding(does),
             Event::Removes { id } => self.remove(&id, does),
+            Event::Renames { id, name } => self.rename(&id, &name, does),
+            Event::Checks { id } => self.check(&id, does),
+            Event::Examined { number, result } => self.examined(number, result, now, does),
+            Event::Replaces { fingerprint } => self.replace(&fingerprint, does),
+            Event::StopsChecking => self.stop_checking(does),
             Event::Connects { id } => self.connect_now(&id, now, does),
             Event::Starts { id } => self.start(&id, now, does),
             Event::Wakes(wake) => self.wake(wake, now, does),
@@ -560,6 +623,14 @@ impl Machines {
     }
 
     fn remembered(&mut self, number: u64, is_done: bool, now: Instant, does: &mut Vec<Order>) {
+        if let Some(checked) = self.checks(number, &Check::Replaces) {
+            if is_done {
+                self.connect_checked(now, does);
+            } else {
+                checked.check = Check::Failed(Why::Keys);
+            }
+            return;
+        }
         let Some(added) = self.adds(number) else {
             return;
         };
@@ -641,10 +712,106 @@ impl Machines {
         }
     }
 
+    fn rename(&mut self, id: &str, name: &str, does: &mut Vec<Order>) {
+        if let Some(at) = self.position(id)
+            && let Some(name) = name_to_show(name)
+            && self.listed[at].machine.name != name
+        {
+            self.listed[at].machine.name = name;
+            self.save(does);
+        }
+    }
+
+    fn check(&mut self, id: &str, does: &mut Vec<Order>) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        if self.listed[at].line.step() != Some(MachineStep::Check) {
+            return;
+        }
+        self.stop_checking(does);
+        let number = self.next_number();
+        self.checked = Some(Checked {
+            id: id.to_owned(),
+            number,
+            check: Check::Looks,
+        });
+        does.push(Order::Examine {
+            number,
+            destination: self.listed[at].machine.destination.clone(),
+        });
+    }
+
+    /// `None` if it is of something that was given up.
+    fn checks(&mut self, number: u64, check: &Check) -> Option<&mut Checked> {
+        let checked = self.checked.as_mut()?;
+        (checked.number == number && checked.check == *check).then_some(checked)
+    }
+
+    fn examined(
+        &mut self,
+        number: u64,
+        result: Result<Found, Why>,
+        now: Instant,
+        does: &mut Vec<Order>,
+    ) {
+        let Some(checked) = self.checks(number, &Check::Looks) else {
+            return;
+        };
+        checked.check = match result {
+            // It is the right one again.
+            Ok(Found::Keys {
+                before: Some(before),
+                now: key,
+            }) if before == key => {
+                does.push(Order::Close { number });
+                return self.connect_checked(now, does);
+            }
+            Ok(found) => Check::Shows(found),
+            Err(why) => Check::Failed(why),
+        };
+    }
+
+    fn replace(&mut self, seen: &str, does: &mut Vec<Order>) {
+        if let Some(checked) = &mut self.checked
+            && matches!(&checked.check, Check::Shows(Found::Keys { now, .. }) if now == seen)
+        {
+            checked.check = Check::Replaces;
+            does.push(Order::Remember {
+                number: checked.number,
+            });
+        }
+    }
+
+    fn connect_checked(&mut self, now: Instant, does: &mut Vec<Order>) {
+        if let Some(checked) = self.checked.take() {
+            self.connect_now(&checked.id, now, does);
+        }
+    }
+
+    fn stop_checking(&mut self, does: &mut Vec<Order>) {
+        // A key that the user agreed to is about to be written, and is used then.
+        let is_open = |checked: &mut Checked| checked.check != Check::Replaces;
+        if let Some(checked) = self.checked.take_if(is_open)
+            && !matches!(checked.check, Check::Failed(_))
+        {
+            does.push(Order::Close {
+                number: checked.number,
+            });
+        }
+    }
+
+    fn stop_checking_of(&mut self, id: &str, does: &mut Vec<Order>) {
+        if self.checked.as_ref().is_some_and(|it| it.id == id) {
+            self.stop_checking(does);
+        }
+    }
+
     fn remove(&mut self, id: &str, does: &mut Vec<Order>) {
         let Some(at) = self.position(id) else {
             return;
         };
+        self.stop_checking_of(id, does);
         let entry = self.listed.remove(at);
         self.drop_waits(entry.slot);
         if matches!(entry.line.phase, Phase::Tries | Phase::Open(_)) {
@@ -671,14 +838,15 @@ impl Machines {
         let Some(at) = self.position(id) else {
             return;
         };
+        if !self.listed[at].line.can_connect() {
+            return;
+        }
+        self.stop_checking_of(id, does);
         let line = &mut self.listed[at].line;
-        match line.status() {
-            Status::Connected => return,
-            Status::Late => does.push(Order::Close {
+        if matches!(line.phase, Phase::Open(_)) {
+            does.push(Order::Close {
                 number: line.number,
-            }),
-            _ if matches!(line.phase, Phase::Tries) => return,
-            _ => {}
+            });
         }
         (line.failures, line.unclear) = (0, 0);
         self.try_to_open(at, now, does);
@@ -688,9 +856,7 @@ impl Machines {
         let Some(at) = self.position(id) else {
             return;
         };
-        let line = &mut self.listed[at].line;
-        let is_stopped = line.why == Some(Why::Told(Standing::Stopped));
-        if is_stopped && matches!(line.phase, Phase::Stopped) {
+        if self.listed[at].line.step() == Some(MachineStep::Start) {
             self.open(at, true, now, does);
         }
     }
@@ -914,6 +1080,7 @@ impl Machines {
                 "destination": machine.destination,
                 "step": format!("{step:?}"),
             })),
+            "check": self.checked.as_ref().map(|it| format!("{:?}", it.check)),
             "list": format!("{:?}", self.list()),
             "isUnsaved": self.is_unsaved(),
         })
@@ -926,6 +1093,25 @@ impl Line {
         self.number = number;
         self.phase = Phase::Tries;
         self.tried = now;
+    }
+
+    /// Whether an attempt now would change anything.
+    fn can_connect(&self) -> bool {
+        match self.phase {
+            Phase::Waits | Phase::Stopped => true,
+            Phase::Open(_) => self.status() == Status::Late,
+            Phase::Tries => false,
+        }
+    }
+
+    /// What the user would do about it.
+    fn step(&self) -> Option<MachineStep> {
+        match (self.status(), &self.why) {
+            (Status::Stopped, Some(Why::Told(Standing::Stopped))) => Some(MachineStep::Start),
+            (Status::Stopped, Some(why)) if why.is_doubt() => Some(MachineStep::Check),
+            (Status::Connecting | Status::Connected, _) => None,
+            _ => Some(MachineStep::Connect),
+        }
     }
 
     fn status(&self) -> Status {

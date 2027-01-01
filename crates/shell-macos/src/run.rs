@@ -183,6 +183,7 @@ fn do_one(effect: Effect) {
             views::show_report(&report);
         }
         Effect::CloseReport => app::close_report(),
+        Effect::ShowMachines(machines) => crate::swift_ui::show_machines(&machines),
         Effect::Copy(text) => front::copy(&text),
         Effect::OpenPage(url) => front::open_url(url),
     }
