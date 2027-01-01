@@ -6,8 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use redshift_core::pull::PullRef;
-use redshift_core::quote::{Quote, Quoted};
+use redshift_core::quote::{Quote, QuoteKind, Quoted};
 
 use crate::pull::{Ask, Comment, Content};
 use crate::watch::{Permissions, has_permission};
@@ -24,6 +23,8 @@ pub(crate) fn of(content: &Content, talk: &str) -> Option<Quote> {
             place: Some(thread.place()),
             remarks: thread.comments.items.iter().filter_map(quoted).collect(),
             is_cut: thread.comments.is_cut,
+            left_out: false,
+            kind: QuoteKind::Talk,
         }
     } else {
         let comment = content.comments.items.iter().find(|it| it.id == talk)?;
@@ -32,6 +33,8 @@ pub(crate) fn of(content: &Content, talk: &str) -> Option<Quote> {
             place: None,
             remarks: quoted(comment).into_iter().collect(),
             is_cut: false,
+            left_out: false,
+            kind: QuoteKind::Talk,
         }
     };
     (!quote.remarks.is_empty()).then_some(quote)
@@ -58,13 +61,12 @@ pub(crate) fn writers(content: &Content, quote: &Quote) -> Writers {
         .collect()
 }
 
-/// The remarks of which GitHub says that all their writers can write to the repository.
-pub(crate) fn confirmed(ask: Ask<'_>, pull: &PullRef, writers: Writers) -> Vec<String> {
+/// The remarks of which GitHub says that all their writers can write to the repository at a host,
+/// `place`.
+pub(crate) fn confirmed(ask: Ask<'_>, place: (&str, &str), writers: Writers) -> Vec<String> {
     let mut known = Permissions::new();
-    let mut can_write = |login: &String| {
-        let place = (&*pull.host, &*pull.repository);
-        has_permission(&mut *ask, place, login, &mut known).unwrap_or(false)
-    };
+    let mut can_write =
+        |login: &String| has_permission(&mut *ask, place, login, &mut known).unwrap_or(false);
     let writers = writers.into_iter();
     writers
         .filter(|(_, logins)| logins.iter().all(&mut can_write))
@@ -78,7 +80,7 @@ mod tests {
 
     use super::*;
     use crate::github::tests::output;
-    use crate::pull::tests::{comment, list, person, plain, pull_ref, read, thread};
+    use crate::pull::tests::{comment, list, person, plain, read, thread};
 
     fn content() -> Content {
         let mut edited = comment("3", &person("alice"), "Changed");
@@ -135,13 +137,13 @@ mod tests {
             let answer = json!({"permission": permission});
             Ok(output(0, &answer.to_string(), ""))
         };
-        let found = confirmed(&mut ask, &pull_ref(1), writers(&content, &quote));
+        let found = confirmed(&mut ask, ("github.com", "o/r"), writers(&content, &quote));
         assert_eq!(found, ["1"], "a bot is no person, and eve edited the third");
         let path = |login: &str| format!("repos/o/r/collaborators/{login}/permission");
         assert_eq!(asked, [path("alice"), path("eve")], "each once");
 
         let mut fails = |_: &[&str]| Ok(output(1, "", "error connecting to api.github.com"));
-        let found = confirmed(&mut fails, &pull_ref(1), writers(&content, &quote));
+        let found = confirmed(&mut fails, ("github.com", "o/r"), writers(&content, &quote));
         assert_eq!(found.len(), 0);
     }
 }

@@ -389,14 +389,14 @@ struct ChatScreen: View {
             CommandEditor(sheet: sheet) { rust.send($0) }
         }
         .sheet(item: pick) { pick in
-            if let session = model.snapshot.session { PullPicker(pick: pick, session: session.id) { rust.send($0) } }
+            if let session = model.snapshot.session { StartPicker(pick: pick, session: session.id) { rust.send($0) } }
         }
     }
 
-    private var pick: Binding<PullPick?> {
+    private var pick: Binding<StartPick?> {
         let session = model.snapshot.session?.id
         return Binding { model.snapshot.pick } set: { new in
-            if new == nil, let session { rust.send(.pickPull(session: session, query: nil)) }
+            if new == nil, let session { rust.send(.pickStart(session: session, kind: .pulls, query: nil)) }
         }
     }
 
@@ -1516,6 +1516,7 @@ private struct Composer: View {
                 } else {
                     if !snapshot.queue.isEmpty { queue }
                     if snapshot.comments > 0 { comments }
+                    QuoteList(quotes: snapshot.quotes) { rust.send(.removeQuote(session: session.id, quote: $0.id)) }
                 }
                 if snapshot.redo?.undoes != true {
                     if !snapshot.attachments.isEmpty {
@@ -1731,7 +1732,7 @@ private struct Composer: View {
 
     /// There is nothing to send.
     private var isBlank: Bool {
-        (model.snapshot.comments == 0 || model.snapshot.redo != nil) && model.snapshot.attachments.isEmpty && model.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (model.snapshot.comments == 0 && model.snapshot.quotes.isEmpty || model.snapshot.redo != nil) && model.snapshot.attachments.isEmpty && model.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The comments on the changes that go with the message.
@@ -1887,7 +1888,7 @@ private struct Composer: View {
                 Text(worktreeDetail)
             }
             Button(L10n.placeBranchChoose) { rust.send(.listBranches(session: session.id, query: "")) }
-            Button(L10n.startMenu) { rust.send(.pickPull(session: session.id, query: "")) }
+            Button(L10n.startMenu) { rust.send(.pickStart(session: session.id, kind: .pulls, query: "")) }
             Toggle(isOn: Binding(get: { inFolder }, set: { _ in rust.send(.setPlace(session: session.id, inFolder: true)) })) {
                 Text(L10n.placeFolder)
                 Text(L10n.placeFolderDetail)

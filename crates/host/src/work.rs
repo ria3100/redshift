@@ -19,6 +19,7 @@ use redshift_core::completion::with_folders;
 use redshift_core::log;
 use redshift_core::pull::PullRef;
 use redshift_core::rewind::{Cut, Moment};
+use redshift_core::start::Issue;
 use redshift_core::text::visible;
 use redshift_core::timeline::TurnChanges;
 use redshift_core::workspace::{Place, StartPoint, Worktree, title_of};
@@ -123,6 +124,8 @@ pub(crate) struct Preparation {
     pub(crate) worktree_for: Option<String>,
     /// What the user chose for it to begin at.
     pub(crate) starts_at: Option<StartPoint>,
+    /// Names come from it, and no model is asked for them.
+    pub(crate) issue: Option<Issue>,
     /// The worktree is there and has to be set up again.
     pub(crate) setup_owed: bool,
     /// Folders of worktrees that may be made again.
@@ -270,7 +273,9 @@ fn run(preparation: &Preparation, running: &Mutex<Running>) -> Prepared {
             Some(start) => latest::chosen(&repository, start, running)
                 .map(|base| latest::Beginning { base, note: None }),
         });
-        let names = if preparation.is_scheduled {
+        let names = if let Some(issue) = &preparation.issue {
+            (issue.branch(), Some(title_of(&visible(&issue.title))))
+        } else if preparation.is_scheduled {
             let first = message.lines().next().unwrap_or_default();
             (branch_name(first).unwrap_or_else(chance_name), None)
         } else {

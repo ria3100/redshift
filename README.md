@@ -44,7 +44,7 @@ scripts/update.sh                  # puts the last commit of main into /Applicat
 - Commands of a project, such as a server or its tests, run in each session's folder with one press (⌘R), with their output in tabs below the chat (⇧⌘D) and a port of its own for every session
 - A worktree and branch for each session, begun at the latest main branch of the remote, prepared by a command of the project and cleaned up by another before it is deleted, or work directly in the project's folder (⇧⌘N) for small things
 - The changes beside the chat (⌘D): not committed, the whole branch, or one turn; comments on lines go to the agent with the next message
-- The way to GitHub from the chat's top bar: commit, push, create a pull request, see its checks and conflicts, and have the agent fix them. A new session can begin with an open pull request, in a worktree of its own
+- The way to GitHub from the chat's top bar: commit, push, create a pull request, see its checks and conflicts, and have the agent fix them. A new session can begin with an open pull request, in a worktree of its own, or with an issue, whose text you see before the agent gets it
 - From a terminal: `/Applications/Redshift.app/Contents/MacOS/redshift host status` says what is at work, and `host stop` stops it
 
 Sessions that work in the project's folder see each other's changes.

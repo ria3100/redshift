@@ -496,6 +496,10 @@ redshift_shape::contract! {
         text: String,
         /// All who wrote it can write to the repository, as far as GitHub told.
         confirmed: bool,
+        /// Parts that GitHub does not show were left out.
+        left_out: bool,
+        /// GitHub has more than the agent gets.
+        is_short: bool,
     }
 
     struct PullComment {
@@ -1045,9 +1049,10 @@ redshift_shape::contract! {
         is_chosen: bool,
     }
 
-    /// Pull requests that a new worktree can begin with.
-    struct PullPick {
+    /// Pull requests or issues that a new session can begin with.
+    struct StartPick {
         id: String,
+        kind: PickKind,
         /// A number, an address or words.
         query: String,
         /// Those of an earlier query while it loads.
@@ -1061,16 +1066,17 @@ redshift_shape::contract! {
     }
 
     struct PickItem {
+        kind: PickKind,
         number: u32,
         title: String,
         author: String,
-        /// Its name on GitHub.
+        /// Its name on GitHub. Empty for an issue.
         branch: String,
         state: PullState,
         is_fork: bool,
         /// The user may push to its branch.
         can_push: bool,
-        /// Another session has it, which is shown instead.
+        /// Another session has it, which is shown instead if this one cannot begin with it.
         has_session: bool,
         /// The folder that its branch is checked out in, if no session of this project has that.
         open_in: Option<String>,
@@ -1158,7 +1164,7 @@ redshift_shape::contract! {
         /// While the user chooses the branch that the worktree begins at.
         branches: Option<BranchList>,
         /// While the user chooses the pull request that the worktree begins with.
-        pick: Option<PullPick>,
+        pick: Option<StartPick>,
         queue: Vec<QueuedItem>,
         queue_state: QueueState,
         progress: SessionProgress,
@@ -1674,10 +1680,11 @@ redshift_shape::contract! {
         Remote { remote: String, branch: String },
     }
 
+    #[derive(Copy, Eq)]
+    enum PickKind { Pulls, Issues }
+
     enum PickMiss {
         Nothing {},
-        /// The number is that of an issue.
-        Issue { number: u32 },
         NoSuch { number: u32 },
         /// The address is of another repository.
         Elsewhere {},
@@ -2216,12 +2223,13 @@ redshift_shape::contract! {
         ListBranches { session: String, query: Option<String> },
         /// One of `branches`, for a worktree of its own. That ends the list.
         SetStart { session: String, start: BranchStart },
-        /// Asks for the pull requests that `query` finds; without it, ends that.
-        PickPull { session: String, query: Option<String> },
-        /// One of `pick`, for a worktree of its own. That ends the list.
-        StartPull { session: String, number: u32 },
+        /// Asks for the pull requests or issues that `query` finds; without it, ends that.
+        PickStart { session: String, kind: PickKind, query: Option<String> },
+        /// One of `pick`: a pull request for a worktree of its own, or an issue, which goes with the
+        /// first message. That ends the list.
+        StartWith { session: String, number: u32 },
         /// Lists them in a new session of the project that is shown.
-        BeginFromPull {},
+        BeginFromGithub {},
         /// Shows all schedules, or those of a bot, which is one of the user's own without `project`.
         ShowSchedules { project: Option<String>, bot: Option<String> },
         /// Opens the sheet of a schedule, or of a new one.

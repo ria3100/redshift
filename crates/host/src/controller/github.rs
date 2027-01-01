@@ -422,6 +422,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pull_request_closes_the_issue_that_the_session_began_with() {
+        let (mut state, data) = with_changes();
+        let issue = crate::start::tests::found_issue(97).issue;
+        state.workspace.session_mut("a").unwrap().issue = Some(issue);
+        state.go_step(ScreenId::WINDOW, "a", Step::CreatePull);
+        let closes = tr!("publish-ask-pull-closes", number = "97");
+        let wanted = format!("{}{closes}", tr!("publish-ask-pull-only"));
+        assert!(closes.contains("Closes #97"));
+        assert_eq!(said_to_agent(&state), [wanted]);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
     fn a_session_without_a_folder_has_no_steps() {
         let (mut state, data) = with_changes();
         state.workspace.session_mut("a").unwrap().place = Place::NewWorktree;

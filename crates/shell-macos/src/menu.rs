@@ -39,7 +39,7 @@ fn commands() -> [(Sel, Command); 69] {
         (sel!(showLogs:), Command::ShowLogs),
         (sel!(newSession:), Command::NewSession),
         (sel!(newSessionInFolder:), Command::NewSessionInFolder),
-        (sel!(newSessionFromPull:), Command::NewSessionFromPull),
+        (sel!(newSessionFromGithub:), Command::NewSessionFromGithub),
         (sel!(newSchedule:), Command::NewSchedule),
         (sel!(showSessions:), Command::ShowSessions),
         (sel!(showSchedules:), Command::ShowSchedules),
@@ -346,7 +346,10 @@ fn bar() -> Vec<Entry> {
             vec![
                 item(tr!("menu-new-session"), sel!(newSession:)),
                 item(tr!("menu-new-session-in-folder"), sel!(newSessionInFolder:)),
-                item(tr!("menu-new-session-from-pull"), sel!(newSessionFromPull:)),
+                item(
+                    tr!("menu-new-session-from-github"),
+                    sel!(newSessionFromGithub:),
+                ),
                 item(tr!("menu-add-project"), sel!(addProject:)),
                 Entry::List(tr!("menu-remove-project"), List::Projects),
                 item(tr!("schedules-menu-new"), sel!(newSchedule:)),

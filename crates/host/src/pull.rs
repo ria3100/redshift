@@ -687,7 +687,16 @@ impl Comment {
         !self.words.text.is_empty() && !self.is_folded
     }
 
+    /// What stands by itself, as the text of an issue, with up to `most` characters.
+    pub(crate) fn alone(value: &Value, most: usize) -> Self {
+        Self::read_up_to(value, &mut Room { left: most }, most)
+    }
+
     fn read(comment: &Value, room: &mut Room) -> Self {
+        Self::read_up_to(comment, room, MOST_COMMENT)
+    }
+
+    fn read_up_to(comment: &Value, room: &mut Room, most: usize) -> Self {
         Self {
             id: text(&comment["id"]).to_owned(),
             author: label(&comment["author"]["login"]),
@@ -697,7 +706,7 @@ impl Comment {
             is_edited: comment["lastEditedAt"].is_string(),
             is_own: comment["viewerDidAuthor"] == true,
             is_folded: comment["isMinimized"] == true,
-            words: room.words(text(&comment["body"]), MOST_COMMENT),
+            words: room.words(text(&comment["body"]), most),
         }
     }
 }

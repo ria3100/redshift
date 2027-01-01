@@ -1196,9 +1196,13 @@ impl State {
             Action::RemoveQuote { session, quote } => self.remove_quote(&session, &quote),
             Action::ListBranches { session, query } => self.list_branches(at, &session, query),
             Action::SetStart { session, start } => self.set_start(at, &session, &start),
-            Action::PickPull { session, query } => self.pick_pull(at, &session, query),
-            Action::StartPull { session, number } => self.start_pull(at, &session, number),
-            Action::BeginFromPull {} => self.begin_from_pull(at),
+            Action::PickStart {
+                session,
+                kind,
+                query,
+            } => self.pick_start(at, &session, query.map(|query| (kind, query))),
+            Action::StartWith { session, number } => self.start_with(at, &session, number),
+            Action::BeginFromGithub {} => self.begin_from_github(at),
             Action::DeleteComment { session, id } => {
                 if let Some(session) = self.workspace.session_mut(&session) {
                     session.comments.retain(|comment| comment.id != id);
@@ -1605,16 +1609,26 @@ impl State {
             .lives
             .get(session)
             .and_then(|live| Some(&live.publish.local.as_ref()?.branch));
+        let is_elsewhere = (known.made.as_ref()).is_some_and(|made| Some(&made.branch) != branch);
+        let issue = (self.workspace.session(session))
+            .and_then(|entry| entry.issue.as_ref())
+            .filter(|_| !is_elsewhere);
         let base = known
             .made
             .filter(|made| Some(&made.branch) == branch)
             .and_then(|made| made.base_branch);
-        let text = match (commits, base) {
+        let mut text = match (commits, base) {
             (true, Some(base)) => tr!("publish-ask-pull-from", base = base),
             (true, None) => tr!("publish-ask-pull"),
             (false, Some(base)) => tr!("publish-ask-pull-only-from", base = base),
             (false, None) => tr!("publish-ask-pull-only"),
         };
+        if let Some(issue) = issue {
+            text.push_str(&tr!(
+                "publish-ask-pull-closes",
+                number = issue.number.to_string()
+            ));
+        }
         let goal = if commits {
             Goal::CommitAndCreatePull
         } else {
@@ -2266,7 +2280,10 @@ impl State {
             return;
         };
         if entry.title.is_empty() {
-            entry.title = title_for(&text, &attachments);
+            entry.title = match &entry.issue {
+                Some(issue) => title_of(&visible(&issue.title)),
+                None => title_for(&text, &attachments),
+            };
             entry.began_with = None;
         }
         entry.updated_at = now();
@@ -2475,6 +2492,7 @@ impl State {
             is_scheduled: entry.schedule.is_some(),
             worktree_for: first.filter(|_| entry.place == Place::NewWorktree),
             starts_at: entry.starts_at.clone(),
+            issue: entry.issue.clone(),
             setup_owed: entry.setup_owed,
             reserved: (self.workspace.cleared())
                 .map(|cleared| cleared.worktree.root.clone())
@@ -3275,7 +3293,7 @@ impl State {
                 session.latest_main = main.map(|main| snapshot::shown(main));
                 session.starts_at = self.start_name(&session.id);
                 chat.branches = self.branch_list(screen, &session.id);
-                chat.pick = self.pull_pick(screen, &session.id);
+                chat.pick = self.start_pick(screen, &session.id);
             }
             session.archive_stops = self.archive_stops(&session.id);
             session.usage = self.usage_item(&session.id);

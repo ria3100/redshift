@@ -301,13 +301,16 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   branch, the one that is checked out, those on this Mac, then those only at a remote, the newest first. A check marks the chosen one,
   and the menu then reads "From main". ↑ ↓ choose while the keyboard stays in the field, Return takes, Esc clears the field, then closes.
   A chosen branch that is gone or cannot be fetched keeps the session from beginning, and its conversation says why.
-- **From a Pull Request…** in the same menu, and New Session from Pull Request… in the File menu, open a sheet (`Pick.swift`): a field for
-  a number, a URL or words, and the open ones of the project's repository, the newest first. ↑ ↓ choose while the keyboard stays in the
+- **From a Pull Request or Issue…** in the same menu, and New Session from Pull Request or Issue… in the File menu, open a sheet (`Pick.swift`):
+  the kind, a field for a number, a URL or words, of which a number or URL finds either kind, and the open ones of the project's repository, the newest first. ↑ ↓ choose while the keyboard stays in the
   field, Return takes. Badges tell a fork, a draft and one that has a session, for which the button reads Show Session. A merged or closed
   one is found by its number only and cannot be taken. One whose
   branch is checked out in a folder without a session cannot be taken either. The line under the list says so with the folder, or that the
   user cannot push to it. For code of someone
   else from a fork a dialog asks once, after the sheet is closed. The menu then reads "From #12"; all else waits for the first message.
+- An issue does not choose the place. Its title and text stand above the message as a card (`Quotes.swift`), in the very text that the agent
+  will get and not as Markdown, with a cross and a note that they go when the user sends. The field says "Please work on this issue." if it was
+  empty. Nothing is sent by itself.
 - "Preparing the worktree" stands where "Working" does until the agent begins. It covers fetching the main
   branch too. Where a new worktree began elsewhere than at the latest main branch, or left out commits of the main branch here, the line for the
   session's worktree above the input says so.

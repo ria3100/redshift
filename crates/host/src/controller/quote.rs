@@ -6,7 +6,7 @@
 //! only with that message.
 
 use redshift_core::pull::PullRef;
-use redshift_core::quote::{add, can_add};
+use redshift_core::quote::{Quote, QuoteKind, add, can_add};
 use redshift_os::on_main;
 use redshift_protocol::message::Refusal;
 
@@ -43,7 +43,7 @@ impl State {
         crate::work::spawn(move || {
             let folder = std::env::temp_dir();
             let mut ask = |args: &[&str]| gh(&folder, args, MOST_BYTES);
-            let confirmed = quote::confirmed(&mut ask, &pull, writers);
+            let confirmed = quote::confirmed(&mut ask, (&pull.host, &pull.repository), writers);
             on_main(move || {
                 with(|state| state.confirm_quote(&session, &talk, &confirmed));
                 refresh_soon();
@@ -76,6 +76,10 @@ impl State {
 
     pub(super) fn remove_quote(&mut self, session: &str, talk: &str) {
         if let Some(entry) = self.workspace.session_mut(session) {
+            let is_issue = |quote: &Quote| quote.id == talk && quote.kind == QuoteKind::Issue;
+            if entry.quotes.iter().any(is_issue) {
+                entry.issue = None;
+            }
             entry.quotes.retain(|quote| quote.id != talk);
         }
     }

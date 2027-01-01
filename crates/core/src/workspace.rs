@@ -24,7 +24,7 @@ use crate::quote::{self, Quote};
 use crate::rewind::{Cut, Halfway};
 use crate::schedule::BotRef;
 use crate::settings::Defaults;
-use crate::start::PullStart;
+use crate::start::{Issue, PullStart};
 use crate::watch::{News, Watch};
 
 /// Characters of the first message used as a session's title.
@@ -329,6 +329,9 @@ pub struct Session {
     /// What others wrote on GitHub that goes with the next message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quotes: Vec<Quote>,
+    /// What it began with. A pull request of its work is to close it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Issue>,
     /// Sent one by one, each when the turn before it is done.
     #[serde(default, skip_serializing_if = "Queue::is_empty")]
     pub queue: Queue,
@@ -549,6 +552,7 @@ impl Session {
             kept: Vec::new(),
             comments: Vec::new(),
             quotes: Vec::new(),
+            issue: None,
             queue: Queue::default(),
             saying: None,
             pulls: Pulls::default(),

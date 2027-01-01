@@ -689,11 +689,15 @@ fn quote_items(session: &Session) -> Vec<QuoteItem> {
 pub(crate) fn quote_item(quote: &Quote) -> QuoteItem {
     QuoteItem {
         id: quote.id.clone(),
-        place: quote.place.clone(),
-        author: (quote.remarks.first()).map_or_else(String::new, |first| first.author.clone()),
+        place: (quote.place.as_deref()).map(|place| visible_in_one_line(place).into_owned()),
+        author: (quote.remarks.first()).map_or_else(String::new, |first| {
+            visible_in_one_line(&first.author).into_owned()
+        }),
         remarks: count(quote.remarks.len()),
         text: quote.text(),
         confirmed: quote.is_confirmed(),
+        left_out: quote.left_out,
+        is_short: quote.is_short(),
     }
 }
 

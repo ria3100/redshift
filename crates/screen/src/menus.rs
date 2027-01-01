@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use redshift_i18n::tr;
 use redshift_protocol::contract::{
-    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, QuestionSpot,
+    Action, AgentMode, Decision, DelegationChoice, InquiryKey, LimitOffer, PickKind, QuestionSpot,
     SessionPlace, SidebarPlace, SnoozeUntil, Step,
 };
 use redshift_protocol::message::{
@@ -30,7 +30,7 @@ pub enum Command {
     QuitAndStop,
     NewSession,
     NewSessionInFolder,
-    NewSessionFromPull,
+    NewSessionFromGithub,
     AddProject,
     NewSchedule,
     FindInChat,
@@ -161,7 +161,7 @@ pub enum Choice {
     /// Opens the list of branches that a worktree can start from.
     StartBranch,
     /// Opens the list of pull requests that it can start with.
-    StartPull,
+    StartGithub,
     ProjectFolder,
 }
 
@@ -328,7 +328,7 @@ fn choices(list: List, setup: &Setup) -> Vec<(String, Choice)> {
         List::Places => vec![
             (tr!("place-worktree"), Choice::NewWorktree),
             (tr!("place-branch-choose"), Choice::StartBranch),
-            (tr!("start-menu"), Choice::StartPull),
+            (tr!("start-menu"), Choice::StartGithub),
             (tr!("place-folder"), Choice::ProjectFolder),
         ],
     }
@@ -360,7 +360,7 @@ impl Choice {
                 (can, current == Some(choice))
             }
             Self::NewWorktree => (setup.can_choose_place, setup.place != SessionPlace::Folder),
-            Self::StartBranch | Self::StartPull => return Item::enabled(setup.can_choose_place),
+            Self::StartBranch | Self::StartGithub => return Item::enabled(setup.can_choose_place),
             Self::ProjectFolder => (setup.can_choose_place, setup.place == SessionPlace::Folder),
         };
         Item::enabled(can).marked(is_on)
@@ -380,8 +380,9 @@ impl Choice {
                 session,
                 in_folder: *self == Self::ProjectFolder,
             },
-            Self::StartPull => Action::PickPull {
+            Self::StartGithub => Action::PickStart {
                 session,
+                kind: PickKind::Pulls,
                 query: Some(String::new()),
             },
             Self::StartBranch => Action::ListBranches {
@@ -476,7 +477,7 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         | Command::ToggleTerminal => true,
         Command::NewSession
         | Command::NewSessionInFolder
-        | Command::NewSessionFromPull
+        | Command::NewSessionFromGithub
         | Command::NewSchedule => !menus.projects.is_empty(),
         Command::ShowSessions => return Item::enabled(true).marked(!menus.shows_schedules),
         Command::ShowSchedules => return Item::enabled(true).marked(menus.shows_schedules),
@@ -655,7 +656,7 @@ impl Command {
             self,
             Self::NewSession
                 | Self::NewSessionInFolder
-                | Self::NewSessionFromPull
+                | Self::NewSessionFromGithub
                 | Self::AddProject
                 | Self::NewSchedule
                 | Self::FindInChat
@@ -678,7 +679,7 @@ impl Command {
                 | Self::RunOperation(_)
                 | Self::NewTerminal
                 | Self::EditCommands
-                | Self::Choose(Choice::StartBranch | Choice::StartPull)
+                | Self::Choose(Choice::StartBranch | Choice::StartGithub)
                 | Self::RemoveProject(_)
                 | Self::RunAgain(_)
                 | Self::QuoteRun(_)
@@ -697,7 +698,7 @@ impl Command {
                 bot: None,
                 in_folder: *self == Self::NewSessionInFolder,
             },
-            Self::NewSessionFromPull => Action::BeginFromPull {},
+            Self::NewSessionFromGithub => Action::BeginFromGithub {},
             Self::AddProject => Action::AddProject,
             Self::RemoveProject(project) => Action::RemoveProject {
                 project: project.clone(),
@@ -798,7 +799,7 @@ impl Command {
             | Self::QuitAndStop
             | Self::NewSession
             | Self::NewSessionInFolder
-            | Self::NewSessionFromPull
+            | Self::NewSessionFromGithub
             | Self::AddProject
             | Self::RemoveProject(_)
             | Self::NewSchedule
@@ -886,7 +887,7 @@ mod tests {
             Command::QuitAndStop,
             Command::NewSession,
             Command::NewSessionInFolder,
-            Command::NewSessionFromPull,
+            Command::NewSessionFromGithub,
             Command::AddProject,
             Command::NewSchedule,
             Command::FindInChat,
@@ -1127,7 +1128,7 @@ mod tests {
                 &[
                     Command::NewSession,
                     Command::NewSessionInFolder,
-                    Command::NewSessionFromPull,
+                    Command::NewSessionFromGithub,
                     Command::NewSchedule,
                 ],
             ),
@@ -1591,7 +1592,7 @@ mod tests {
             Command::OpenSettings,
             Command::NewSession,
             Command::NewSessionInFolder,
-            Command::NewSessionFromPull,
+            Command::NewSessionFromGithub,
             Command::AddProject,
             Command::NewSchedule,
             Command::ShowSessions,
@@ -1797,7 +1798,7 @@ mod tests {
                 &[
                     "*New worktree",
                     "Choose Starting Branch…",
-                    "From a Pull Request…",
+                    "From a Pull Request or Issue…",
                     "Project folder",
                 ],
             ),
@@ -1807,7 +1808,7 @@ mod tests {
                 &[
                     "New worktree",
                     "Choose Starting Branch…",
-                    "From a Pull Request…",
+                    "From a Pull Request or Issue…",
                     "*Project folder",
                 ],
             ),
@@ -1817,7 +1818,7 @@ mod tests {
                 &[
                     "(*New worktree)",
                     "(Choose Starting Branch…)",
-                    "(From a Pull Request…)",
+                    "(From a Pull Request or Issue…)",
                     "(Project folder)",
                 ],
             ),
@@ -1894,7 +1895,11 @@ mod tests {
                 1,
                 json!({ "type": "listBranches", "query": "" }),
             ),
-            (List::Places, 2, json!({ "type": "pickPull", "query": "" })),
+            (
+                List::Places,
+                2,
+                json!({ "type": "pickStart", "kind": { "type": "pulls" }, "query": "" }),
+            ),
             (
                 List::Places,
                 3,

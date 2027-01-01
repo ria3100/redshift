@@ -266,7 +266,7 @@ define_class!(
             choose(self.mtm(), item);
         }
 
-        #[unsafe(method(newSessionFromPull:))]
+        #[unsafe(method(newSessionFromGithub:))]
         fn new_session_from_pull(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }

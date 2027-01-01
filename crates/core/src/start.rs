@@ -32,6 +32,41 @@ pub struct PullStart {
     pub fork: Option<Fork>,
 }
 
+/// The issue that a session began with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub host: String,
+    /// As in `owner/name`.
+    pub repository: String,
+    pub number: u32,
+    pub title: String,
+}
+
+impl Issue {
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.number == other.number
+            && self.repository == other.repository
+            && self.host == other.host
+    }
+
+    /// The branch for its work: the number, and the letters and digits of the title.
+    pub fn branch(&self) -> String {
+        let title: String = (self.title.chars())
+            .map(|letter| {
+                if letter.is_alphanumeric() {
+                    letter
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let words: Vec<&str> = title.split('-').filter(|word| !word.is_empty()).collect();
+        let name = format!("issue-{}-{}", self.number, words.join("-"));
+        let name: String = name.chars().take(MOST_NAME).collect();
+        name.trim_end_matches('-').to_owned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fork {
     /// As in `owner/name`. `None` if it is gone.
@@ -223,6 +258,30 @@ mod tests {
             host: "github.com".into(),
             repository: "o/r".into(),
         }
+    }
+
+    #[test]
+    fn the_branch_for_an_issue_has_its_number_and_only_letters_and_digits() {
+        let branch = |title: &str| {
+            Issue {
+                host: "github.com".into(),
+                repository: "o/r".into(),
+                number: 97,
+                title: title.into(),
+            }
+            .branch()
+        };
+        assert_eq!(
+            branch("Keys do $(rm -rf ~) ../nothing.lock"),
+            "issue-97-Keys-do-rm-rf-nothing-lock"
+        );
+        assert_eq!(
+            branch("矢印キーで`選べない`"),
+            "issue-97-矢印キーで-選べない"
+        );
+        assert_eq!(branch("?!"), "issue-97");
+        let long = branch(&"word ".repeat(40));
+        assert!(long.len() <= MOST_NAME && !long.ends_with('-'), "{long}");
     }
 
     #[test]

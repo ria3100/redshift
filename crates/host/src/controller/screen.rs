@@ -113,7 +113,7 @@ pub(crate) struct Visit {
     pub(super) files: Vec<String>,
     /// While the user chooses the branch that the worktree begins at.
     pub(super) branches: Option<Listing>,
-    /// While the user chooses the pull request that it begins with.
+    /// While the user chooses the pull request or the issue that it begins with.
     pub(super) pick: Option<Pick>,
     /// In the conversation with the agent.
     opened: Opened,
