@@ -162,6 +162,10 @@ pub enum Event {
     Connects {
         id: String,
     },
+    /// The user wants the host to start that was stopped there.
+    Starts {
+        id: String,
+    },
     Wakes(Wake),
     /// Answers [`Order::Connect`]. What the host says comes after it.
     Tried {
@@ -196,6 +200,8 @@ pub enum Order {
     Connect {
         number: u64,
         destination: String,
+        /// The host is to start, though it was stopped.
+        starts: bool,
     },
     /// Looks which key a machine has that is not known.
     Look {
@@ -381,6 +387,7 @@ impl Machines {
             Event::StopsAdding => self.stop_adding(does),
             Event::Removes { id } => self.remove(&id, does),
             Event::Connects { id } => self.connect_now(&id, now, does),
+            Event::Starts { id } => self.start(&id, now, does),
             Event::Wakes(wake) => self.wake(wake, now, does),
             Event::Tried {
                 number,
@@ -492,6 +499,7 @@ impl Machines {
             does.push(Order::Connect {
                 number,
                 destination: added.entry.machine.destination.clone(),
+                starts: false,
             });
         }
     }
@@ -662,13 +670,29 @@ impl Machines {
         self.try_to_open(at, now, does);
     }
 
+    fn start(&mut self, id: &str, now: Instant, does: &mut Vec<Order>) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        let line = &mut self.listed[at].line;
+        let is_stopped = line.why == Some(Why::Told(Standing::Stopped));
+        if is_stopped && matches!(line.phase, Phase::Stopped) {
+            self.open(at, true, now, does);
+        }
+    }
+
     fn try_to_open(&mut self, at: usize, now: Instant, does: &mut Vec<Order>) {
+        self.open(at, false, now, does);
+    }
+
+    fn open(&mut self, at: usize, starts: bool, now: Instant, does: &mut Vec<Order>) {
         let number = self.next_number();
         let entry = &mut self.listed[at];
         entry.line.begin(number, now);
         does.push(Order::Connect {
             number,
             destination: entry.machine.destination.clone(),
+            starts,
         });
         let slot = entry.slot;
         self.drop_waits(slot);

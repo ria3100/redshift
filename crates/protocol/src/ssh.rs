@@ -21,6 +21,7 @@ use redshift_os::group::{Signal, lead_group, tell_group};
 use redshift_os::local::{UnixStream, stdio};
 use redshift_os::wait::has_input;
 
+use crate::arguments::START_ARGUMENT;
 use crate::known_hosts::{HostKey, KnownHosts, Trouble, is_known, name_of};
 use crate::opening::{Opened, Standing, new_mark, read};
 
@@ -168,6 +169,15 @@ impl Failure {
 
 pub type Result<T> = std::result::Result<T, Failure>;
 
+/// What the host there is to do for a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    /// Let this one in.
+    Join,
+    /// Start first, though the user stopped it.
+    Start,
+}
+
 /// What became of [`Ssh::connect`].
 #[derive(Debug)]
 pub struct Tried {
@@ -210,12 +220,12 @@ impl Default for Ssh {
 
 impl Ssh {
     /// Connects to the host there. This can take up to a minute, so it is not for the main thread.
-    pub fn connect(&self, to: &Destination, stop: &Stop) -> Tried {
+    pub fn connect(&self, to: &Destination, wish: Wish, stop: &Stop) -> Tried {
         let until = Instant::now() + self.patience;
         let settings = self.settings(to, stop, until);
         let name = settings.as_ref().ok().map(|settings| settings.name.clone());
         let result = settings
-            .and_then(|settings| self.connect_with(&settings, to, stop, until))
+            .and_then(|settings| self.connect_with(&settings, (to, wish), stop, until))
             .map_err(|failure| {
                 let failure = if stop.is_stopped() {
                     Failure::Stopped
@@ -230,7 +240,7 @@ impl Ssh {
     fn connect_with(
         &self,
         settings: &Settings,
-        to: &Destination,
+        (to, wish): (&Destination, Wish),
         stop: &Stop,
         until: Instant,
     ) -> Result<Connected> {
@@ -240,7 +250,7 @@ impl Ssh {
             command.args(own_keys(&self.keys.path()?)?);
         }
         let mark = new_mark();
-        command.args(["--", to.as_str(), &line_there(&mark, FOLDERS)]);
+        command.args(["--", to.as_str(), &line_there(&mark, wish, FOLDERS)]);
         let (stream, other) = UnixStream::pair()?;
         command
             .stdin(stdio(other.try_clone()?))
@@ -366,10 +376,14 @@ fn own_keys(file: &Path) -> Result<[String; 4]> {
 }
 
 /// What runs on the other machine, in whatever shell the user has there. `folders` are words of `sh`.
-fn line_there(mark: &str, folders: &str) -> String {
+fn line_there(mark: &str, wish: Wish, folders: &str) -> String {
+    let start = match wish {
+        Wish::Join => String::new(),
+        Wish::Start => format!(" {START_ARGUMENT}"),
+    };
     format!(
         "exec /bin/sh -c 'for a in {folders}; do r=\"$a/Redshift.app/Contents/MacOS/redshift\"; \
-         [ -x \"$r\" ] && exec \"$r\" --connect {mark}; done; echo \"{mark} missing\"'"
+         [ -x \"$r\" ] && exec \"$r\" --connect {mark}{start}; done; echo \"{mark} missing\"'"
     )
 }
 

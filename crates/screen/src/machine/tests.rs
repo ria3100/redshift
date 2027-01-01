@@ -55,9 +55,11 @@ impl Trial {
                 Order::Connect {
                     number,
                     destination,
+                    starts,
                 } => {
                     self.number = number;
-                    format!("connect {destination}")
+                    let what = if starts { "start" } else { "connect" };
+                    format!("{what} {destination}")
                 }
                 Order::Look {
                     number,
@@ -448,6 +450,14 @@ fn a_host_that_was_stopped_is_left_alone() {
     assert_eq!(trial.status(), Status::Stopped);
     assert_eq!(trial.why(), Some(Why::Told(Standing::Stopped)));
     assert_eq!(trial.closes(), [""; 0]);
+    let starts = || Event::Starts { id: "mac".into() };
+    assert_eq!(trial.on(starts()), ["start mac"]);
+    assert_eq!(trial.on(starts()), [""; 0]);
+    // What follows by itself starts nothing.
+    trial.tried(Err(Why::Told(Standing::Starting)));
+    assert_eq!(trial.pass(Timer::Retry).1, ["connect mac"]);
+    trial.tried(Err(Why::NotLetIn));
+    assert_eq!(trial.on(starts()), [""; 0]);
 }
 
 #[test]

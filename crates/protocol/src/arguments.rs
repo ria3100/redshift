@@ -19,6 +19,9 @@ pub const COMMAND_ARGUMENT: &str = "host";
 /// Makes this program the way in for an app on another machine. A mark for its first line follows.
 pub const CONNECT_ARGUMENT: &str = "--connect";
 
+/// After that mark: the user wants the host to start, though they stopped it.
+pub const START_ARGUMENT: &str = "start";
+
 /// Has the app of a debug build count as one on another Mac.
 pub const AS_FAR: Option<&str> = if cfg!(debug_assertions) {
     Some("--as-far")

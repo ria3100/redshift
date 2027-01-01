@@ -19,7 +19,7 @@ use redshift_protocol::known_hosts::{HostKey, KnownHosts};
 use redshift_protocol::link::{Heard, Link};
 use redshift_protocol::machines::{self, Machine};
 use redshift_protocol::message::FromScreen;
-use redshift_protocol::ssh::{Connected, Destination, Failure, Refusal, Running, Ssh, Stop};
+use redshift_protocol::ssh::{Connected, Destination, Failure, Refusal, Running, Ssh, Stop, Wish};
 
 use super::Post;
 use crate::machine::{Event, Order, Why};
@@ -99,7 +99,11 @@ impl Machines {
             Order::Connect {
                 number,
                 destination,
-            } => self.connect(number, &destination),
+                starts,
+            } => {
+                let wish = if starts { Wish::Start } else { Wish::Join };
+                self.connect(number, &destination, wish);
+            }
             Order::Look {
                 number,
                 destination,
@@ -147,7 +151,7 @@ impl Machines {
         }
     }
 
-    fn connect(&self, number: u64, to: &str) {
+    fn connect(&self, number: u64, to: &str, wish: Wish) {
         let post = self.post;
         let failed = move |why| Event::Tried {
             number,
@@ -161,7 +165,7 @@ impl Machines {
             number,
             move || failed(Why::Here),
             move |lines, stop| {
-                let tried = Ssh::default().connect(&to, &stop);
+                let tried = Ssh::default().connect(&to, wish, &stop);
                 let key_name = tried.name;
                 match tried.result {
                     Ok(connected) => open(lines, number, key_name, connected, stop, post),

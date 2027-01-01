@@ -170,6 +170,8 @@ Its screen may do all that the window may, but for what only works on this Mac a
 
 The line is the mark, which the app makes up to tell it from what the login shell says before, and `{"state":…,"version":…}` (`protocol/src/opening.rs`). It comes before the two compare what they understand, so any version reads that of any other. `ready` is said once the host has greeted; else the state is a kind of reason, with nothing of this Mac in it, and the program ends. A reason that is not certain is only `refused`. Without a host it waits up to 10 s for one, or 3 s if the user may have stopped it.
 
+With `start` after the mark, it first takes away the note that the user stopped the host, and the keeper starts one in the login of the user there. No host is there to refuse that, so `--connect` makes sure of all below itself, and leaves the note if one thing is not certain or no keeper runs: an agent on this Mac could undo what the user did otherwise. The app does so only when the user asks for it.
+
 As it passes on what anybody gives it, the host asks more of it than of a window (`admit::admit`, `remote_login.rs`):
 
 - Sharing is on. When it is turned off, the connections end.

@@ -43,7 +43,9 @@ impl Trial {
     }
 
     fn connect(&self) -> Result<Connected> {
-        self.ssh.connect(&destination(), &Stop::default()).result
+        self.ssh
+            .connect(&destination(), Wish::Join, &Stop::default())
+            .result
     }
 
     fn fails(&self) -> Failure {
@@ -144,7 +146,7 @@ fn whoever_gives_up_does_not_wait() {
             sleep(POLL);
         }
     });
-    let tried = trial.ssh.connect(&destination(), &stop);
+    let tried = trial.ssh.connect(&destination(), Wish::Join, &stop);
     let ended = Instant::now();
     assert!(matches!(tried.result, Err(Failure::Stopped)));
     assert_eq!(tried.name.as_deref(), Some("mac.example"));
@@ -156,7 +158,7 @@ fn whoever_gives_up_does_not_wait() {
     }
     // Nothing is started any more.
     fs::remove_file(trial.folder.0.join("asked")).unwrap();
-    let again = trial.ssh.connect(&destination(), &stop).result;
+    let again = trial.ssh.connect(&destination(), Wish::Join, &stop).result;
     assert!(matches!(again, Err(Failure::Stopped)));
     let looked = trial.ssh.look(&destination(), &stop);
     assert!(matches!(looked, Err(Failure::Stopped)));
@@ -167,7 +169,11 @@ fn whoever_gives_up_does_not_wait() {
 fn a_connection_can_be_ended_from_another_thread() {
     let ready = "printf '%s {\"state\":\"ready\"}\\n' \"$mark\"; exec sleep 60";
     let (trial, stop) = (Trial::new(ready), Stop::default());
-    let connected = trial.ssh.connect(&destination(), &stop).result.unwrap();
+    let connected = trial
+        .ssh
+        .connect(&destination(), Wish::Join, &stop)
+        .result
+        .unwrap();
     stop.stop();
     assert_eq!((&connected.stream).read(&mut [0]).unwrap(), 0);
 }
@@ -377,17 +383,23 @@ fn redshift_is_found_by_any_shell_where_apps_are() {
     fs::create_dir_all(program.parent().unwrap()).unwrap();
     fs::write(&program, "#!/bin/sh\necho \"runs $*\"\n").unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-    let run = |shell: &str, folders: &str| {
+    let run = |shell: &str, wish, folders: &str| {
         let output = Command::new(shell)
-            .args(["-c", &line_there("a1", folders)])
+            .args(["-c", &line_there("a1", wish, folders)])
             .output()
             .unwrap();
         String::from_utf8(output.stdout).unwrap()
     };
     let both = format!("\"{}\" \"{}\"", none.display(), has.display());
     for shell in ["/bin/sh", "/bin/bash", "/bin/zsh", "/bin/tcsh"] {
-        assert_eq!(run(shell, &both), "runs --connect a1\n", "{shell}");
-        let missing = run(shell, &format!("\"{}\"", none.display()));
+        assert_eq!(
+            run(shell, Wish::Join, &both),
+            "runs --connect a1\n",
+            "{shell}"
+        );
+        let starts = run(shell, Wish::Start, &both);
+        assert_eq!(starts, "runs --connect a1 start\n", "{shell}");
+        let missing = run(shell, Wish::Start, &format!("\"{}\"", none.display()));
         assert_eq!(missing, "a1 missing\n", "{shell}");
     }
 }

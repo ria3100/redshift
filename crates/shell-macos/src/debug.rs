@@ -12,7 +12,8 @@
 //!
 //! For other machines: `machines` prints how it stands with them, `machines add <destination>` begins
 //! to add one, `machines agree <fingerprint>` takes the key if it is this one, `machines cancel` gives
-//! that up, and `machines remove <id>` and `machines connect <id>` are about one in the list.
+//! that up, and `machines remove <id>`, `machines connect <id>` and `machines start <id>` are about one in the
+//! list.
 //!
 //! For the text fields of the window, without real keys: `fields` prints them and which one has the
 //! keyboard, `focus <number>` gives it to one, `type <text>` types there (`\n` begins a line),
@@ -143,6 +144,7 @@ fn about_machines(line: &str) -> Option<machine::Event> {
         "cancel" => machine::Event::StopsAdding,
         "remove" => machine::Event::Removes { id: with },
         "connect" => machine::Event::Connects { id: with },
+        "start" => machine::Event::Starts { id: with },
         _ => return None,
     })
 }

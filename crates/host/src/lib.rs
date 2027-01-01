@@ -90,7 +90,10 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>) -> Option<i32> {
         return Some(command::run(arguments));
     }
     if first == CONNECT_ARGUMENT {
-        return Some(connect::run(arguments.next().as_deref()));
+        return Some(connect::run(
+            arguments.next().as_deref(),
+            arguments.next().as_deref(),
+        ));
     }
     if first == GATE_ARGUMENT {
         let is_answered = arguments

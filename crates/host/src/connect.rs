@@ -13,11 +13,13 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use redshift_os::wait::{Reading, has_input};
+use redshift_protocol::arguments::START_ARGUMENT;
 use redshift_protocol::marks::{self, rest};
 use redshift_protocol::opening::{Standing, is_mark, line};
 use redshift_protocol::place;
 use redshift_protocol::reach::{self, Peer, Reached, Refusal};
 
+use crate::admit::Lock;
 use crate::remote_login::{self, Doubt};
 use crate::{admit, keep};
 
@@ -31,13 +33,19 @@ const POLL: Duration = Duration::from_millis(250);
 const DONE: i32 = 0;
 const FAILED: i32 = 1;
 
-/// Returns the exit code. `mark` begins the line.
-pub fn run(mark: Option<&OsStr>) -> i32 {
+/// Returns the exit code. `mark` begins the line. `wish` is [`START_ARGUMENT`] or nothing.
+pub fn run(mark: Option<&OsStr>, wish: Option<&OsStr>) -> i32 {
     let Some(mark) = mark.and_then(OsStr::to_str).filter(|mark| is_mark(mark)) else {
         eprintln!("redshift: --connect needs a mark of letters and digits");
         return FAILED;
     };
-    let carried = match reach_host() {
+    let starts = wish.is_some_and(|wish| wish == START_ARGUMENT);
+    if wish.is_some() && !starts {
+        eprintln!("redshift: --connect takes nothing but \"{START_ARGUMENT}\" after the mark");
+        return FAILED;
+    }
+    let started = if starts { let_start() } else { Ok(()) };
+    let carried = match started.and_then(|()| reach_host()) {
         Ok((reached, greeting)) => {
             tell(mark, Standing::Ready, &greeting).and_then(|()| carry(&reached))
         }
@@ -52,6 +60,55 @@ fn tell(mark: &str, state: Standing, greeting: &[u8]) -> Result<()> {
     out.write_all(line.as_bytes())?;
     out.write_all(greeting)?;
     out.flush()
+}
+
+/// Has the keeper start a host that the user stopped. No host is there to refuse, so this makes sure of
+/// all that one would: else an agent on this Mac could undo what the user did.
+fn let_start() -> std::result::Result<(), Standing> {
+    let (data, store) = (place::data(), place::store());
+    if !rest::may_be_on(&store) {
+        return Ok(());
+    }
+    let own = i32::try_from(std::process::id()).map_err(|_| Doubt::Origin);
+    let asks = Asks {
+        is_shared: marks::is_shared(),
+        is_from_host: admit::is_from_host(&data),
+        doubt: own.and_then(remote_login::check).err(),
+        is_kept: keep::running(&data).is_some(),
+    };
+    if let Some(state) = asks.refused() {
+        return Err(state);
+    }
+    // Nobody has it unless a host runs, which needs no start.
+    if let Ok(Some(_lock)) = Lock::try_take(&data) {
+        rest::end(&store);
+    }
+    Ok(())
+}
+
+/// Who asks for a start, and what there is for it.
+struct Asks {
+    is_shared: bool,
+    is_from_host: bool,
+    doubt: Option<Doubt>,
+    is_kept: bool,
+}
+
+impl Asks {
+    fn refused(&self) -> Option<Standing> {
+        if self.is_from_host {
+            Some(Standing::FromHost)
+        } else if !self.is_shared {
+            Some(Standing::Off)
+        } else if self.doubt.is_some() {
+            Some(refused_for(self.doubt))
+        } else if !self.is_kept {
+            // The mark stays, as nothing would start one.
+            Some(Standing::Absent)
+        } else {
+            None
+        }
+    }
 }
 
 /// The host that let this process in, with the first bytes that it sent.
@@ -209,6 +266,33 @@ mod tests {
         let mut none = Vec::new();
         copy(&bytes[..], &mut none, || false);
         assert!(none.is_empty(), "the other end is another process");
+    }
+
+    #[test]
+    fn a_stopped_host_starts_only_for_who_it_would_let_in() {
+        let asks = |is_shared, is_from_host, doubt, is_kept| {
+            let asks = Asks {
+                is_shared,
+                is_from_host,
+                doubt,
+                is_kept,
+            };
+            asks.refused()
+        };
+        assert_eq!(asks(true, false, None, true), None);
+        assert_eq!(asks(false, false, None, true), Some(Standing::Off));
+        assert_eq!(asks(true, true, None, true), Some(Standing::FromHost));
+        assert_eq!(asks(true, false, None, false), Some(Standing::Absent));
+        for (doubt, expected) in [
+            (Doubt::Origin, Standing::Refused),
+            (Doubt::NotThrough, Standing::NotRemote),
+            (Doubt::Connection, Standing::Refused),
+            (Doubt::Changed, Standing::Refused),
+            (Doubt::Addresses, Standing::Refused),
+            (Doubt::SameMachine, Standing::SameMachine),
+        ] {
+            assert_eq!(asks(true, false, Some(doubt), true), Some(expected));
+        }
     }
 
     #[test]
