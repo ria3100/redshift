@@ -869,13 +869,15 @@ nonisolated public struct OperationItem: Codable, Hashable, Sendable {
     public var name: String
     public var command: String
     public var run: String?
+    public var canStop: Bool
     public var hasFailed: Bool
 
-    public init(id: String, name: String, command: String, run: String?, hasFailed: Bool) {
+    public init(id: String, name: String, command: String, run: String?, canStop: Bool, hasFailed: Bool) {
         self.id = id
         self.name = name
         self.command = command
         self.run = run
+        self.canStop = canStop
         self.hasFailed = hasFailed
     }
 }

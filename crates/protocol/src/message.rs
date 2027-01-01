@@ -183,6 +183,7 @@ redshift_shape::contract! {
             project: String,
             /// Something was said that a text can be looked for in.
             can_find: bool,
+            /// It works, and not only until it is deleted.
             is_working: bool,
             /// The user stopped it, and it has not ended.
             is_stopping: bool,
@@ -200,8 +201,8 @@ redshift_shape::contract! {
             can_try: bool,
             /// The app ended while the agent worked, and it can go on.
             can_continue: bool,
-            /// The errand of the last worker that works in it.
-            worker: Option<String>,
+            /// The last bot or worker there that can be stopped alone.
+            errand: Option<ErrandToStop>,
             asks_to_go_on: bool,
             /// Only a new conversation can go on.
             is_lost: bool,
@@ -278,6 +279,13 @@ redshift_shape::contract! {
             id: String,
             name: String,
             can_be_chosen: bool,
+        }
+
+        #[derive(Eq)]
+        struct ErrandToStop {
+            id: String,
+            /// Also for a worker that is a bot.
+            is_worker: bool,
         }
 
         #[derive(Eq)]

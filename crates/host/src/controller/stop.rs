@@ -260,6 +260,7 @@ mod tests {
         assert_eq!(state.stop_item("a"), Some(StopItem::Force));
         state.removals.push(Removal::begun("a"));
         assert_eq!(state.stop_item("a"), None, "it goes anyway");
+        assert!(!looks(&state).2[0], "nor in the menu");
         std::fs::remove_dir_all(data).unwrap();
     }
 

@@ -16,7 +16,7 @@ use crate::snapshot::{
     self, activity_of, can_resume_watch, merged_pull, offered_watch, setup, with_tilde,
 };
 use redshift_protocol::contract::{ErrandItem, SidebarPlace};
-use redshift_protocol::message::{Menus, Named, ProjectOption, Selected};
+use redshift_protocol::message::{ErrandToStop, Menus, Named, ProjectOption, Selected};
 
 /// The last one of each bot and worker.
 fn errands(live: &Live) -> Vec<Named> {
@@ -82,7 +82,7 @@ impl State {
             session: id.to_owned(),
             project: session.project.clone(),
             can_find: live.is_some_and(|live| !live.exchange.timeline.is_empty()),
-            is_working: activity != Activity::Idle,
+            is_working: activity != Activity::Idle && !self.is_removing(id),
             is_stopping: live.is_some_and(Live::is_stopping),
             can_force_stop: live.is_some_and(Live::can_force_stop),
             has_queue_on_hold: matches!(queue, QueueState::OnHold | QueueState::AtLimit),
@@ -92,7 +92,10 @@ impl State {
             limit_offer: limit.as_ref().and_then(|item| item.offer.clone()),
             can_try: limit.is_some_and(|item| item.can_try),
             can_continue: self.can_continue(id),
-            worker: self.last_worker(id),
+            errand: self.errand_to_stop(id).map(|errand| ErrandToStop {
+                id: errand.id.clone(),
+                is_worker: errand.worker.is_some(),
+            }),
             asks_to_go_on: live.is_some_and(Live::asks_to_go_on),
             is_lost: session.is_lost(),
             can_undo: self.can_undo(id),
@@ -105,7 +108,7 @@ impl State {
                 })
                 .collect(),
             can_run: obstacle.is_none(),
-            runs: self.active_runs(id),
+            runs: self.runs_to_stop(id),
             runs_again: self.runs_again(id),
             runs_to_quote: self.runs_to_quote(id),
             errands: live.map_or_else(Vec::new, errands),

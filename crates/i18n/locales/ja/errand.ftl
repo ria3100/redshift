@@ -8,6 +8,7 @@ errand-limit = 利用上限に達しました。{ $time } にリセットされ�
 errand-timed-out = { $minutes }分以内に終わらなかったため停止しました。
 errand-row = 「{ $bot }」への依頼 · { $state }
 errand-stop = 「{ $name }」を停止
+errand-stop-menu = Bot を停止
 errand-remembered = 覚えたこと { $count } 件
 errand-owed = 回答はまだ届いていません
 errand-owed-tooltip = 次に送るメッセージと一緒にエージェントに届きます

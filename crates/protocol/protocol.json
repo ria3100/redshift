@@ -1123,6 +1123,12 @@
         "timedOut": {}
       }
     },
+    "ErrandToStop": {
+      "fields": {
+        "id": "text",
+        "isWorker": "bool"
+      }
+    },
     "ErrandsSnapshot": {
       "fields": {
         "errands": "[ErrandItem]",
@@ -1633,6 +1639,7 @@
     },
     "OperationItem": {
       "fields": {
+        "canStop": "bool",
         "command": "text",
         "hasFailed": "bool",
         "id": "text",
@@ -2278,6 +2285,7 @@
         "canTry": "bool",
         "canUndo": "bool",
         "canWatch": "bool",
+        "errand": "ErrandToStop?",
         "errands": "[Named]",
         "hasFolder": "bool",
         "hasPull": "bool",
@@ -2302,8 +2310,7 @@
         "runsToQuote": "[Named]",
         "session": "text",
         "setup": "Setup?",
-        "steps": "[Step]",
-        "worker": "text?"
+        "steps": "[Step]"
       }
     },
     "SendNote": {

@@ -614,6 +614,8 @@ redshift_shape::contract! {
         command: String,
         /// The run that goes on.
         run: Option<String>,
+        /// The user can stop that run.
+        can_stop: bool,
         /// Its last run did, whether it goes on or not.
         has_failed: bool,
     }

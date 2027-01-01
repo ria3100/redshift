@@ -124,14 +124,6 @@ pub(crate) fn can_have_workers(agent: &dyn Agent) -> bool {
 }
 
 impl State {
-    /// The errand of the last worker that works in the session.
-    pub(super) fn last_worker(&self, session: &str) -> Option<String> {
-        let errands = self.lives.get(session)?.exchange.timeline.errands();
-        let mut works = errands
-            .filter(|errand| errand.worker.is_some() && self.can_stop_errand(session, errand));
-        works.next_back().map(|errand| errand.id.clone())
-    }
-
     pub(super) fn perform_delegation(&mut self, action: Action) {
         match action {
             Action::SetDelegation {

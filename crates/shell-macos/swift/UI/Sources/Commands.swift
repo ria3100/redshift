@@ -85,6 +85,7 @@ struct RunControls: View {
                     Button(L10n.operationStopNamed(name: operation.name), systemImage: "stop.fill") {
                         send(.stopRun(session: session.id, run: run))
                     }
+                    .disabled(!operation.canStop)
                 } else {
                     Button { run(operation) } label: {
                         Label { Text(verbatim: operation.name) } icon: { Image(systemName: "play.fill") }

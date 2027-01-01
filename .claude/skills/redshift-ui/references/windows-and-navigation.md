@@ -257,7 +257,8 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
 - While changes cannot be saved, a line over the composer of every session says so, with what the user can do if the disk is
   full. Without a selected session it is at the bottom of the panel. It goes by itself.
 - When the agent and its Workers went back and forth many times, a line over the composer asks whether to go on, with "Stop
-  Here" and "Continue". The Session menu has "Stop Worker" and "Continue with Workers".
+  Here" and "Continue". The Session menu has "Stop Worker", which reads
+  "Stop Bot" while a bot works, and "Continue with Workers".
 - When the row below does not fit, the names of the place, the approval mode and the choice about Workers go (VoiceOver still reads them) and a branch is cut in
   its middle; if that is not enough, agent, model and thinking get a line of their own.
 - **Room in the conversation** (`ContextLabel` in `Context.swift`): "Conversation 85% full", before the agent (in a narrow chat in the line above), only from 80% on, and
@@ -319,7 +320,7 @@ It follows the sidebar of Noctis: plain headers, rows set apart by spacing only,
   and Return keeps it.
 - **Steps to GitHub** (`Publish.swift`) stand in the top bar before the changes button and keep their width; title and
   path give way. First the pull request as a button with a mark and its number, which opens and closes its panel: red
-  triangle (conflicts), red cross (checks failed), gray clock (running), blue pause (cancelled or waiting for a person),
+  triangle (conflicts), red cross (checks failed), gray clock (running), blue pause (canceled or waiting for a person),
   green check mark (passed), merged, closed, in the colors of `StatusColor`. Its title
   and state are the tooltip. Then one button that goes as far as it can at once: Commit, Push & Create PR; Commit &
   Push while a pull request is open or on the default branch; Commit when a push would not go through; then Push & Create PR,

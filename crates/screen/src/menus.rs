@@ -11,7 +11,9 @@ use redshift_protocol::contract::{
     Action, AgentMode, Decision, DelegationChoice, LimitOffer, SessionPlace, SidebarPlace,
     SnoozeUntil, Step,
 };
-use redshift_protocol::message::{Menus, Named, ProjectOption, RedoKind, Selected, Setup};
+use redshift_protocol::message::{
+    ErrandToStop, Menus, Named, ProjectOption, RedoKind, Selected, Setup,
+};
 
 use crate::guard::{Guard, Target};
 
@@ -45,7 +47,7 @@ pub enum Command {
     Deny,
     GoToWaiting,
     Stop,
-    StopWorker,
+    StopErrand,
     ContinueRequest,
     ResumeQueue,
     SendNextQueued,
@@ -372,12 +374,8 @@ pub fn item(command: &Command, seen: Seen<'_>) -> Item {
         Command::FindInChat | Command::FindNext | Command::FindPrevious => {
             selected.can_find || seen.is_in_shell
         }
-        Command::Stop => {
-            let can_stop =
-                selected.is_working && (!selected.is_stopping || selected.can_force_stop);
-            return Item::enabled(can_stop).titled(stop_title(selected));
-        }
-        Command::StopWorker => selected.worker.is_some(),
+        Command::Stop => return stop_item(selected),
+        Command::StopErrand => return stop_errand_item(selected),
         Command::ContinueRequest => selected.asks_to_go_on,
         Command::ResumeQueue => {
             return Item::enabled(selected.has_queue_on_hold).titled(queue_title(selected));
@@ -459,12 +457,23 @@ fn redo_title(selected: &Selected) -> String {
     }
 }
 
-fn stop_title(selected: &Selected) -> String {
-    if selected.can_force_stop {
+fn stop_item(selected: &Selected) -> Item {
+    let can_stop = selected.is_working && (!selected.is_stopping || selected.can_force_stop);
+    Item::enabled(can_stop).titled(if selected.can_force_stop {
         tr!("chat-force-stop")
     } else {
         tr!("menu-stop")
-    }
+    })
+}
+
+fn stop_errand_item(selected: &Selected) -> Item {
+    let errand = selected.errand.as_ref();
+    let is_bot = errand.is_some_and(|errand| !errand.is_worker);
+    Item::enabled(errand.is_some()).titled(if is_bot {
+        tr!("errand-stop-menu")
+    } else {
+        tr!("delegation-stop-menu")
+    })
 }
 
 fn queue_title(selected: &Selected) -> String {
@@ -498,6 +507,14 @@ fn run_title(selected: &Selected) -> String {
         Some(first) => tr!("operation-run-named", name = first.name.clone()),
         None => tr!("operation-run"),
     }
+}
+
+fn stop_errand(selected: &Selected) -> Vec<Action> {
+    let stop = |errand: &ErrandToStop| Action::StopErrand {
+        session: selected.session.clone(),
+        errand: errand.id.clone(),
+    };
+    selected.errand.iter().map(stop).collect()
 }
 
 /// Denies nothing: what the agent may have come to ask meanwhile was not read.
@@ -591,12 +608,7 @@ impl Command {
         let action = match self {
             Self::Stop if selected.can_force_stop => Action::ForceStop { session },
             Self::Stop => Action::Stop { session },
-            Self::StopWorker => {
-                let Some(errand) = selected.worker.clone() else {
-                    return Vec::new();
-                };
-                Action::StopErrand { session, errand }
-            }
+            Self::StopErrand => return stop_errand(selected),
             Self::ContinueRequest => Action::ContinueRequest { session },
             Self::ResumeQueue => Action::ResumeQueue { session },
             Self::SendNextQueued => return send_next_queued(selected),
@@ -766,7 +778,7 @@ mod tests {
             Command::Deny,
             Command::GoToWaiting,
             Command::Stop,
-            Command::StopWorker,
+            Command::StopErrand,
             Command::ContinueRequest,
             Command::ResumeQueue,
             Command::SendNextQueued,
@@ -1010,7 +1022,7 @@ mod tests {
             ),
             (|it| it.can_try = true, &[Command::TryAtLimit]),
             (|it| it.can_continue = true, &[Command::ContinueCutOff]),
-            (|it| it.worker = Some("e".into()), &[Command::StopWorker]),
+            (|it| it.errand = Some(errand(true)), &[Command::StopErrand]),
             (|it| it.asks_to_go_on = true, &[Command::ContinueRequest]),
             (|it| it.is_lost = true, &[Command::RenewConversation]),
             (|it| it.can_undo = true, &[Command::UndoStartingOver]),
@@ -1083,6 +1095,11 @@ mod tests {
             .into()
     }
 
+    fn errand(is_worker: bool) -> ErrandToStop {
+        let id = "e".into();
+        ErrandToStop { id, is_worker }
+    }
+
     fn operations() -> Vec<Named> {
         ["Test", "Build"]
             .map(|name| Named {
@@ -1125,8 +1142,19 @@ mod tests {
     fn titles_say_what_the_command_does_now() {
         type Case = (fn(&mut Selected), Command, String);
         let run = tr!("operation-run-named", name = "Test");
-        let cases: [Case; 15] = [
+        let cases: [Case; 18] = [
             (|_| {}, Command::Stop, tr!("menu-stop")),
+            (|_| {}, Command::StopErrand, tr!("delegation-stop-menu")),
+            (
+                |it| it.errand = Some(errand(true)),
+                Command::StopErrand,
+                tr!("delegation-stop-menu"),
+            ),
+            (
+                |it| it.errand = Some(errand(false)),
+                Command::StopErrand,
+                tr!("errand-stop-menu"),
+            ),
             (
                 |it| it.can_force_stop = true,
                 Command::Stop,
@@ -1186,6 +1214,7 @@ mod tests {
         titled.retain(|command| trial.item(command).title.is_some());
         let expected = [
             Command::Stop,
+            Command::StopErrand,
             Command::ResumeQueue,
             Command::ResumeAfterLimit,
             Command::Archive,
@@ -1328,7 +1357,7 @@ mod tests {
             it.project = "p".into();
             it.operations = operations();
             it.runs = vec!["1".into(), "2".into()];
-            it.worker = Some("e".into());
+            it.errand = Some(errand(true));
         });
         let run = |id| json!({ "type": "runOperation", "session": "s", "operation": id });
         let stop = |id| json!({ "type": "stopRun", "session": "s", "run": id });
@@ -1337,7 +1366,7 @@ mod tests {
         assert_eq!(acts(Command::RunOperation("build".into())), [run("build")]);
         assert_eq!(acts(Command::StopOperations), [stop("1"), stop("2")]);
         let stops = json!({ "type": "stopErrand", "session": "s", "errand": "e" });
-        assert_eq!(acts(Command::StopWorker), [stops]);
+        assert_eq!(acts(Command::StopErrand), [stops]);
         let edits = json!({ "type": "editCommands", "project": "p" });
         assert_eq!(acts(Command::EditCommands), [edits]);
     }
@@ -1347,7 +1376,7 @@ mod tests {
         let trial = Trial::with(|it| {
             it.operations = operations();
             it.runs = vec!["1".into()];
-            it.worker = Some("e".into());
+            it.errand = Some(errand(true));
             it.merged = Some(3);
             it.next_queued = Some("q".into());
         });

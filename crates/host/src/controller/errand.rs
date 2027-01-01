@@ -292,6 +292,12 @@ impl State {
         errand.state == errand::State::Running && !self.is_removing(session)
     }
 
+    /// The last one that can be, for the menu.
+    pub(super) fn errand_to_stop(&self, session: &str) -> Option<&Errand> {
+        let mut errands = self.lives.get(session)?.exchange.timeline.errands().rev();
+        errands.find(|errand| self.can_stop_errand(session, errand))
+    }
+
     /// Says of `items`, which are errands of the session, whether they can be stopped.
     pub(super) fn offer_stop<'a>(
         &self,
@@ -1645,6 +1651,13 @@ mod tests {
         state.perform_errand(ScreenId::WINDOW, Action::StopErrand { session, errand });
     }
 
+    /// What the menu can stop, and whether that is a worker.
+    fn in_menu(state: &State) -> Option<(String, bool)> {
+        let screen = state.screens.get(ScreenId::WINDOW).unwrap();
+        let errand = state.menus(screen).selected.unwrap().errand?;
+        Some((errand.id, errand.is_worker))
+    }
+
     /// As the row in the conversation and the panel say.
     fn can_stop(state: &State) -> [bool; 2] {
         let screen = state.screens.get(ScreenId::WINDOW).unwrap();
@@ -1653,8 +1666,10 @@ mod tests {
             ChatRow::Errand { errand, .. } => Some(errand.can_stop),
             _ => None,
         });
+        let row = errands.next().unwrap();
+        assert_eq!(in_menu(state).is_some(), row, "the menu goes by the same");
         let panel = state.errands_shown(screen).errands;
-        [errands.next().unwrap(), panel[0].can_stop]
+        [row, panel[0].can_stop]
     }
 
     #[test]
@@ -1663,6 +1678,7 @@ mod tests {
         let (bot, ids) = with_program(LEAVES);
         let heard = asked(&mut state, bot);
         assert_eq!(can_stop(&state), [true; 2]);
+        assert_eq!(in_menu(&state), Some(("e".into(), false)));
         stop_alone(&mut state);
         until_gone(ids, "a bot that is stopped");
         assert_eq!(can_stop(&state), [false; 2]);
@@ -1808,6 +1824,7 @@ mod tests {
         goes_on(live, "w", true, Vec::new());
         live.errands.runs[0].id = "e".into();
         assert_eq!(can_stop(&state), [true; 2]);
+        assert_eq!(in_menu(&state), Some(("e".into(), true)));
         stop_alone(&mut state);
         let ended = state.errand("a", "e").unwrap();
         assert_eq!((ended.state, ended.is_owed), (errand::State::Stopped, true));

@@ -348,8 +348,8 @@ define_class!(
             choose(self.mtm(), item);
         }
 
-        #[unsafe(method(stopWorker:))]
-        fn stop_worker(&self, item: Option<&AnyObject>) {
+        #[unsafe(method(stopErrand:))]
+        fn stop_errand(&self, item: Option<&AnyObject>) {
             choose(self.mtm(), item);
         }
 

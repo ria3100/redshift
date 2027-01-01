@@ -183,10 +183,15 @@ fn changed(id: &str) {
 }
 
 impl State {
-    /// The runs of the session that can be stopped.
+    /// The runs of the session that go on.
     pub(super) fn active_runs(&self, session: &str) -> Vec<String> {
         let active = (self.operations.of(session)).filter(|entry| entry.run.is_active());
         active.map(|entry| entry.id.clone()).collect()
+    }
+
+    pub(super) fn runs_to_stop(&self, session: &str) -> Vec<String> {
+        let runs = self.operations.of(session).filter(|entry| entry.can_stop());
+        runs.map(|entry| entry.id.clone()).collect()
     }
 
     pub(super) fn runs_again(&self, session: &str) -> Vec<Named> {
@@ -700,6 +705,7 @@ impl State {
                 name: visible(&operation.name).into_owned(),
                 command: visible(&operation.command).into_owned(),
                 run: active.map(|entry| entry.id.clone()),
+                can_stop: active.is_some_and(Entry::can_stop),
                 has_failed: last.is_some_and(Entry::has_failed),
             }
         });
@@ -1056,7 +1062,16 @@ mod tests {
         let _app = App::new(&["sleep 60"]);
         start("sleep 60");
         let id = id("sleep 60");
-        let run = || runs().next().unwrap();
+        let run = || {
+            let run = runs().next().unwrap();
+            let menus = on(|state| {
+                let screen = state.screens.get(AT).unwrap();
+                let in_menu = !state.menus(screen).selected.unwrap().runs.is_empty();
+                (in_menu, state.operation_items("a").0[0].can_stop)
+            });
+            assert_eq!(menus, (run.can_stop, run.can_stop), "all go by the same");
+            run
+        };
         let stop = || {
             let (session, run) = ("a".into(), id.clone());
             perform(AT, Action::StopRun { session, run });

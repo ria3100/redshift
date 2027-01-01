@@ -266,6 +266,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn english_is_spelled_as_apple_does() {
+        for source in catalog("en") {
+            for line in source.lines().filter(|line| !line.starts_with('#')) {
+                let line = line.to_lowercase();
+                let is_british = line.contains("cancelled") || line.contains("cancelling");
+                assert!(!is_british, "{line}");
+            }
+        }
+    }
+
     /// Whether `line` breaks "Words" in the `redshift-ui` skill: a count has a space before its
     /// unit, a date or a time has none.
     fn is_spaced_wrongly(line: &str) -> bool {
