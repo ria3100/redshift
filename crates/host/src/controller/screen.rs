@@ -603,6 +603,28 @@ mod tests {
     }
 
     #[test]
+    fn a_session_that_comes_back_is_under_its_heading_again() {
+        let mut app = App::new();
+        app.state.workspace.session_mut("a").unwrap().unseen = Some(Outcome::Failed);
+        let screen = app.state.screens.get_mut(ONE).unwrap();
+        (screen.sight, screen.held) = (Sight::default(), None);
+        app.state.hold_selected();
+        let before = inbox(&app, ONE);
+        let archive = Action::SetArchived {
+            session: "a".into(),
+            on: true,
+        };
+        app.state.perform(ONE, archive);
+        app.state.hold_selected();
+        assert_ne!(inbox(&app, ONE), before);
+        let menus = app.state.menus(app.screen(ONE));
+        let id = menus.put_away.unwrap().id;
+        app.state.perform(ONE, Action::UndoPutAway { id });
+        app.state.hold_selected();
+        assert_eq!(inbox(&app, ONE), before);
+    }
+
+    #[test]
     fn what_is_selected_stays_where_it_was_on_that_screen() {
         let mut app = App::new();
         for session in ["b", "c"] {
