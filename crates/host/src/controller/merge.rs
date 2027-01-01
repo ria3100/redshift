@@ -46,13 +46,13 @@ pub(super) fn method_of(method: MergeMethod) -> Method {
 
 impl State {
     /// The session's pull request, if it is the one with this number and nothing is being done to it.
-    fn pull_to_change(&self, session: &str, number: u32) -> Option<PullRef> {
+    pub(super) fn pull_to_change(&self, session: &str, number: u32) -> Option<PullRef> {
         let pull = self.lives.get(session)?.publish.pull_ref()?;
         let is_free = !self.is_departing() && !self.pull_views.is_busy(&pull);
         (pull.number == number && is_free).then_some(pull)
     }
 
-    fn known_of(&self, session: &str, pull: &PullRef) -> Option<&Content> {
+    pub(super) fn known_of(&self, session: &str, pull: &PullRef) -> Option<&Content> {
         let view = self.pull_views.get(session, pull)?;
         view.content.as_deref().filter(|_| !view.is_old)
     }
@@ -79,7 +79,13 @@ impl State {
         })
     }
 
-    fn begin_write(&mut self, session: &str, pull: &PullRef, deed: Deed, stage: Stage) -> bool {
+    pub(super) fn begin_write(
+        &mut self,
+        session: &str,
+        pull: &PullRef,
+        deed: Deed,
+        stage: Stage,
+    ) -> bool {
         let write = Write {
             pull: pull.clone(),
             deed,
@@ -213,7 +219,6 @@ impl State {
         });
     }
 
-    /// GitHub is asked what there is now, whatever came of it.
     fn write_ended(&mut self, session: &str, pull: &PullRef, ending: Ending) {
         let stage = match ending {
             Ending::Changed(looked, _) => {
@@ -226,10 +231,15 @@ impl State {
             Ending::Failed(trouble) => Some(Stage::Failed(trouble)),
             Ending::Unclear => Some(Stage::Unclear),
         };
+        self.deed_ended(session, stage);
+        self.read_publish(session);
+    }
+
+    /// GitHub is asked what there is now, whatever came of it.
+    pub(super) fn deed_ended(&mut self, session: &str, stage: Option<Stage>) {
         self.pull_views.end_write(session, stage);
         self.pull_views.look_anew(session, Instant::now());
         self.look_at_pulls();
-        self.read_publish(session);
     }
 }
 
@@ -543,6 +553,39 @@ mod tests {
         }
     }
 
+    /// Whether the source has a way to what writes, by a `use` or by the whole path.
+    fn takes_what_writes(source: &str) -> bool {
+        source.split("github::").skip(1).any(|rest| {
+            let names = match rest.strip_prefix('{') {
+                Some(list) => list.split('}').next().unwrap_or_default(),
+                None => rest
+                    .split([' ', ';', '(', ')', ','])
+                    .next()
+                    .unwrap_or_default(),
+            };
+            let mut names = names.split(',').map(str::trim);
+            names.any(|name| name.starts_with("write") || name == "*")
+        })
+    }
+
+    #[test]
+    fn what_is_only_told_something_does_not_write() {
+        for (source, writes) in [
+            ("use crate::github::{Trouble, gh_told};", false),
+            ("use crate::github::gh_told;", false),
+            (
+                "use crate::github::{\n    Trouble, gh, gh_told,\n    write_from,\n};",
+                true,
+            ),
+            ("use crate::github::write;", true),
+            ("crate::github::write_from(args, input)", true),
+            ("use crate::github::{gh, write as say};", true),
+            ("use crate::github::*;", true),
+        ] {
+            assert_eq!(takes_what_writes(source), writes, "{source}");
+        }
+    }
+
     #[test]
     fn nothing_but_the_user_writes_to_github() {
         let mut app = App::new(&plain());
@@ -567,11 +610,17 @@ mod tests {
                     folders.push(path);
                 } else {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
-                    let writes = text.contains("crate::github::{gh, write}")
-                        || text.contains("github::write");
-                    let begins = [".begin_merge(", ".begin_end_draft(", "merge::begin("];
+                    let uses = takes_what_writes(&text) || text.contains("mutation(");
+                    let begins = [
+                        ".begin_merge(",
+                        ".begin_end_draft(",
+                        ".begin_post(",
+                        ".begin_settling(",
+                        "merge::begin(",
+                        "reply::answered(",
+                    ];
                     let begins = begins.iter().any(|call| text.contains(call));
-                    if writes || begins {
+                    if uses || begins {
                         let name = path.file_name().unwrap().to_string_lossy();
                         let folder = path.parent().unwrap().file_name().unwrap();
                         found.push(format!("{}/{name}", folder.to_string_lossy()));
@@ -583,6 +632,9 @@ mod tests {
         let expected = [
             "controller/merge.rs",
             "controller/question.rs",
+            "controller/reply.rs",
+            // What it asks goes to GitHub through `controller/reply.rs`.
+            "pull/reply.rs",
             "src/controller.rs",
         ];
         assert_eq!(found, expected);

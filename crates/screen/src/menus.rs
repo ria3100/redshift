@@ -1055,6 +1055,7 @@ mod tests {
                 "approvals": items,
                 "inquiries": [],
                 "comments": 0,
+                "quotes": [],
                 "attachments": [],
             });
             self.guard.show(serde_json::from_value(chat).unwrap(), now);

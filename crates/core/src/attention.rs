@@ -119,7 +119,7 @@ impl Session {
             && !self.operation_failed
             && !self.cut_off
             && self.queue.is_empty()
-            && self.comments.is_empty()
+            && !self.adds_to_message()
             && !self.watch.as_ref().is_some_and(Watch::is_on)
     }
 

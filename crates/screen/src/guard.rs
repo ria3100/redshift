@@ -28,6 +28,7 @@ pub struct Chat {
     approvals: Vec<Item>,
     inquiries: Vec<Inquiry>,
     comments: u32,
+    quotes: Vec<IgnoredAny>,
     attachments: Vec<IgnoredAny>,
     redo: Option<IgnoredAny>,
 }
@@ -89,7 +90,7 @@ pub struct Guard {
     answered: HashMap<String, Instant>,
     /// By session, when the user began with a comment that is on its way to the host.
     commented: HashMap<String, Instant>,
-    /// By session, since when there are files or comments to send. They count only without a text.
+    /// By session, since when there are files, comments or quotes to send. They count only without a text.
     added: HashMap<String, Instant>,
     /// What the user writes is to start over with.
     starts_over: bool,
@@ -122,7 +123,7 @@ impl Guard {
             if !self.waiting.iter().any(|key| key.is_question) {
                 self.answered.remove(session);
             }
-            if chat.comments == 0 && chat.attachments.is_empty() {
+            if chat.comments == 0 && chat.quotes.is_empty() && chat.attachments.is_empty() {
                 self.added.remove(session);
             } else {
                 let begun = self.commented.remove(session).unwrap_or(now);
@@ -400,6 +401,7 @@ mod tests {
             approvals: approvals.collect(),
             inquiries: inquiries.collect(),
             comments: 0,
+            quotes: Vec::new(),
             attachments: Vec::new(),
             redo: None,
         }
@@ -582,6 +584,19 @@ mod tests {
         guard.write(message("a"), "", at(6000));
         guard.came("a", "queued", at(7000));
         assert_eq!(guard.state(at(7000)).denies, ["x"]);
+    }
+
+    #[test]
+    fn quotes_can_be_sent_without_a_text() {
+        let (mut guard, at) = begin();
+        let with_quote = |approvals: &[&str]| Chat {
+            quotes: vec![IgnoredAny],
+            ..chat("a", approvals, &[])
+        };
+        guard.show(with_quote(&[]), at(0));
+        guard.show(with_quote(&["x"]), at(1000));
+        let note = guard.state(at(9000)).note;
+        assert_eq!(note, Some(SendNote::LeavesApprovals { count: 1 }));
     }
 
     #[test]

@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Going through what the user said in a conversation, to say it again. Messages with the same words
-//! one after another count as one, and those without words are passed over. Files and comments that
-//! went with a message do not come back.
+//! one after another count as one, and those without words are passed over. Files, comments and
+//! quotes that went with a message do not come back.
 
 use crate::errand::Said;
 use crate::timeline::Item;
@@ -92,8 +92,8 @@ mod tests {
                 reason: Reason::Limit,
             },
             Item::user("two"),
-            Item::user(message_with("three", std::slice::from_ref(&comment))),
-            Item::user(message_with("", &[comment])),
+            Item::user(message_with("three", std::slice::from_ref(&comment), &[])),
+            Item::user(message_with("", &[comment], &[])),
             Item::user(""),
         ];
         let three = Recalled::last(&items);

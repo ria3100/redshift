@@ -10,14 +10,17 @@ use std::path::PathBuf;
 use redshift_core::pull::{Method, PullRef};
 use redshift_git::Known;
 
+use super::reply::{Letter, Obstacle, is_settled};
 use super::{Ask, Content, Looked, Opinion, look};
 use crate::checks::Outcome;
 use crate::github::{Output, Trouble};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Deed {
     Merge,
     EndDraft,
+    Post(Letter),
+    Settle { thread: String, resolved: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +33,10 @@ pub(crate) enum Stage {
     /// GitHub may have done it or not.
     Unclear,
     Failed(Trouble),
+    /// Nothing was written.
+    Refused(Obstacle),
+    /// It is in a review that the user began on GitHub, and others see it once that is sent.
+    InReview,
 }
 
 /// What the user has GitHub change.
@@ -43,6 +50,18 @@ pub(crate) struct Write {
 impl Write {
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self.stage, Stage::Looking | Stage::Writing)
+    }
+
+    /// There is nothing to say about it any more, now that GitHub told this.
+    pub(crate) fn is_settled(&self, content: &Content) -> bool {
+        let merging = &content.summary.merging;
+        merging.ended.is_some()
+            || match &self.deed {
+                Deed::Merge => false,
+                Deed::EndDraft => !merging.is_draft,
+                Deed::Post(letter) => letter.is_in(content),
+                Deed::Settle { thread, resolved } => is_settled(content, thread, *resolved),
+            }
     }
 }
 
@@ -207,9 +226,13 @@ fn ending(written: Result<Output, Trouble>) -> Ending {
 /// Whether `gh` or GitHub said no. After anything else, such as a lost connection or an error of
 /// GitHub's own, it may be done.
 fn is_refusal(said: &str) -> bool {
-    let own_errors = ["Something went wrong", "timeout", "timed out"];
-    said.contains("is not mergeable")
-        || (said.contains("GraphQL: ") && !own_errors.iter().any(|error| said.contains(error)))
+    said.contains("is not mergeable") || (said.contains("GraphQL: ") && !is_own_error(said))
+}
+
+/// Whether something failed in GitHub itself.
+pub(super) fn is_own_error(said: &str) -> bool {
+    let errors = ["Something went wrong", "timeout", "timed out"];
+    errors.iter().any(|error| said.contains(error))
 }
 
 #[cfg(test)]

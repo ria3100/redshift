@@ -253,6 +253,12 @@
           "query": "text?",
           "session": "text"
         },
+        "postToPull": {
+          "number": "u32",
+          "session": "text",
+          "text": "text",
+          "to": "PostTo"
+        },
         "queue": {
           "mentions": "[BotMention]",
           "session": "text",
@@ -265,6 +271,10 @@
         "quoteShell": {
           "shell": "text",
           "text": "text"
+        },
+        "quoteTalk": {
+          "session": "text",
+          "talk": "text"
         },
         "readUsage": {},
         "recall": {
@@ -294,6 +304,10 @@
         "renameMachine": {
           "machine": "text",
           "name": "text"
+        },
+        "removeQuote": {
+          "quote": "text",
+          "session": "text"
         },
         "renewConversation": {
           "session": "text"
@@ -499,6 +513,12 @@
         "setWorkerModel": {
           "agent": "text",
           "model": "text?"
+        },
+        "settleTalk": {
+          "number": "u32",
+          "resolved": "bool",
+          "session": "text",
+          "talk": "text"
         },
         "showBotFile": {
           "file": "u32",
@@ -979,6 +999,7 @@
         "progress": "SessionProgress",
         "queue": "[QueuedItem]",
         "queueState": "QueueState",
+        "quotes": "[QuoteItem]",
         "redo": "RedoItem?",
         "rows": "[ChatRow]",
         "session": "SessionHeader?",
@@ -1880,6 +1901,40 @@
         "ofProject": "bool"
       }
     },
+    "PostObstacle": {
+      "oneOf": {
+        "ended": {},
+        "gone": {},
+        "locked": {},
+        "noPermission": {}
+      }
+    },
+    "PostState": {
+      "oneOf": {
+        "inReview": {},
+        "notPosted": {
+          "trouble": "GithubTrouble"
+        },
+        "notSettled": {
+          "trouble": "GithubTrouble"
+        },
+        "posting": {},
+        "refused": {
+          "why": "PostObstacle"
+        },
+        "reopening": {},
+        "resolving": {},
+        "unclear": {}
+      }
+    },
+    "PostTo": {
+      "oneOf": {
+        "pull": {},
+        "talk": {
+          "id": "text"
+        }
+      }
+    },
     "ProgramItem": {
       "fields": {
         "id": "text",
@@ -2019,11 +2074,13 @@
         "base": "text",
         "canChoose": "bool",
         "canEndDraft": "bool",
+        "cannotComment": "PostObstacle?",
         "checks": "[PullCheck]",
         "commits": "[PullCommit]",
         "description": "PullWords",
         "head": "text",
         "hurdles": "[MergeHurdle]",
+        "isBusy": "bool",
         "meaning": "StateMeaning",
         "merging": "PullMerging?",
         "moreChecks": "bool",
@@ -2035,6 +2092,7 @@
         "number": "u32",
         "opinions": "[PullOpinion]",
         "others": "[OtherPull]",
+        "posting": "PullPosting?",
         "resolve": "StepItem?",
         "standing": "MergeStanding",
         "state": "PullState",
@@ -2053,6 +2111,12 @@
         "miss": "PickMiss?",
         "query": "text",
         "trouble": "GithubTrouble?"
+      }
+    },
+    "PullPosting": {
+      "fields": {
+        "state": "PostState",
+        "to": "PostTo"
       }
     },
     "PullSnapshot": {
@@ -2075,11 +2139,20 @@
     },
     "PullTalk": {
       "fields": {
+        "canQuote": "bool",
         "comments": "[PullComment]",
         "folded": "FoldReason?",
         "id": "text",
         "more": "bool",
-        "place": "text?"
+        "place": "text?",
+        "thread": "PullThread?"
+      }
+    },
+    "PullThread": {
+      "fields": {
+        "cannotReply": "PostObstacle?",
+        "cannotSettle": "PostObstacle?",
+        "resolved": "bool"
       }
     },
     "PullWords": {
@@ -2177,6 +2250,16 @@
         "files": "[text]",
         "id": "text",
         "mentions": "[BotMention]",
+        "text": "text"
+      }
+    },
+    "QuoteItem": {
+      "fields": {
+        "author": "text",
+        "confirmed": "bool",
+        "id": "text",
+        "place": "text?",
+        "remarks": "u32",
         "text": "text"
       }
     },

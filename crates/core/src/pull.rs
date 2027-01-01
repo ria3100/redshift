@@ -39,6 +39,15 @@ impl PullRef {
     }
 }
 
+/// Where the user says something about a pull request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyTo {
+    /// A comment on the whole.
+    Pull,
+    /// A thread of a review, by its ID on GitHub.
+    Thread(String),
+}
+
 /// One for each branch, the last found at the end.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pulls(Vec<PullRef>);

@@ -400,7 +400,7 @@ impl State {
         let entry = self.workspace.session(session);
         let live = self.lives.get(session);
         is_plain
-            && entry.is_some_and(|entry| entry.comments.is_empty())
+            && entry.is_some_and(|entry| !entry.adds_to_message())
             && live.is_some_and(|live| live.attaching == 0 && live.exchange.inquiries.is_empty())
             && !self.is_removing(session)
     }

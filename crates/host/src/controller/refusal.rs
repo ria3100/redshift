@@ -11,6 +11,7 @@ use redshift_protocol::message::{Refusal, Revision, ToScreen};
 
 use super::draft::{give_back, send};
 use super::merge::method_of;
+use super::reply::place_of;
 use super::{ScreenId, State, perform, with};
 
 /// Does what the user did on a screen, or tells the screen why not. With `sent` it leaves its field,
@@ -73,6 +74,7 @@ impl State {
             Action::EditQueued { session, id } | Action::RemoveQueued { session, id } => {
                 self.without_queued(session, id)
             }
+            Action::QuoteTalk { session, talk } => self.without_quote(session, talk),
             Action::DeleteSession { session } => self
                 .without_session(session)
                 .or_else(|| busy_unless(self.can_delete(session))),
@@ -92,6 +94,22 @@ impl State {
             Action::EndDraft { session, number } => self
                 .without_session(session)
                 .or_else(|| busy_unless(self.can_end_draft(session, *number))),
+            Action::PostToPull {
+                session,
+                number,
+                to,
+                text,
+            } => self
+                .without_session(session)
+                .or_else(|| self.without_post(session, *number, &place_of(to.clone()), text)),
+            Action::SettleTalk {
+                session,
+                number,
+                talk,
+                resolved,
+            } => self
+                .without_session(session)
+                .or_else(|| self.without_settling(session, *number, talk, *resolved)),
             _ => None,
         }
     }

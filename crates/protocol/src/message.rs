@@ -461,7 +461,8 @@ redshift_shape::contract! {
                 message: String,
                 button: String,
             },
-            /// What to do about something that wrote `output`. The first choice is a safe one.
+            /// What to do about `output`, which something wrote or the user is about to send. The first
+            /// choice is a safe one.
             Choose {
                 title: String,
                 message: String,

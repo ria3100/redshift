@@ -96,11 +96,15 @@ impl Output {
         })
     }
 
+    /// What it wrote, if that is in JSON, also if it failed.
+    pub(crate) fn json(&self) -> Option<Value> {
+        serde_json::from_slice(&self.stdout).ok()
+    }
+
     /// The answer to a query of several things. Those that GitHub could not tell are null in it,
     /// which `gh` takes for a failure.
     pub(crate) fn answer_in_part(self) -> Result<Value, Trouble> {
-        let told: Option<Value> = serde_json::from_slice(&self.stdout).ok();
-        match told.filter(|told| told["data"].is_object()) {
+        match self.json().filter(|told| told["data"].is_object()) {
             Some(told) => Ok(told),
             None => Ok(serde_json::from_slice(&self.answer()?)?),
         }
@@ -128,6 +132,20 @@ pub(crate) fn write(args: &[&str]) -> Result<Output, Trouble> {
     let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
     let folder = std::env::temp_dir();
     Ok(run(&gh, &folder, args, None, MOST_ERROR, WRITE_LIMIT)?)
+}
+
+/// As [`write`], for a `gh` which reads `input`.
+pub(crate) fn write_from(args: &[&str], input: &str) -> Result<Output, Trouble> {
+    let gh = find_program("gh", &[]).ok_or(Trouble::Missing)?;
+    let folder = std::env::temp_dir();
+    Ok(run(
+        &gh,
+        &folder,
+        args,
+        Some(input),
+        MOST_ERROR,
+        WRITE_LIMIT,
+    )?)
 }
 
 fn run(
@@ -328,6 +346,26 @@ pub(crate) mod tests {
         assert_eq!(ran.stderr, "why\n");
         let error = run(&program, &folder, &["word"], None, 2, LIMIT).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_it_reads_is_not_in_its_arguments() {
+        let folder = std::env::temp_dir().join(format!("redshift-gh-{}", new_id()));
+        std::fs::create_dir(&folder).unwrap();
+        let program = folder.join("gh");
+        let ran = |script: &str, input: &str| {
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+            run(&program, &folder, &["-"], Some(input), MOST_ERROR, LIMIT).unwrap()
+        };
+        let text = "$HOME `id`\n“é”\n";
+        let shown = ran("echo \"$#$1\"; cat", text);
+        assert_eq!(shown.stdout, format!("1-\n{text}").as_bytes());
+        let long = "x".repeat(1024 * 1024);
+        assert_eq!(ran("wc -c | tr -d ' '", &long).stdout, b"1048576\n");
+        assert_eq!(ran("exit 4", &long).code, Some(4), "it reads nothing");
+        assert_eq!(ran("cat", "").stdout, b"");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

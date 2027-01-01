@@ -571,7 +571,7 @@ impl Session {
         activity == Activity::Idle
             && !self.cut_off
             && !self.operation_failed
-            && self.comments.is_empty()
+            && !self.adds_to_message()
             && self.queue.is_empty()
             && self.halfway.is_none()
             && self.limit.is_none()

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The panel with the pull request of a session. It is read only while it is open and the app is in
-//! front, and nothing in it reaches the agent.
+//! front, and nothing in it reaches the agent by itself.
 
 use std::time::Instant;
 
@@ -17,7 +17,7 @@ use super::screen::{Screen, ScreenId};
 use super::{State, refresh_soon, with};
 use crate::github::gh;
 use crate::pull::{Comment, Content, Looked, View, log, look};
-use crate::snapshot::pull::PullShown;
+use crate::snapshot::pull::{PullShown, Writing};
 use crate::watch::MOST_BYTES;
 
 /// Seconds between questions whether it is time for the next look.
@@ -167,9 +167,10 @@ impl State {
                 news: view.and_then(View::news),
                 log: view.and_then(View::log).cloned(),
                 is_watched: self.watches_pull(&session.id),
-                write: (pull.as_ref())
-                    .and_then(|pull| self.pull_views.write(&session.id, pull))
-                    .cloned(),
+                writing: (pull.as_ref()).map_or_else(Writing::default, |pull| Writing {
+                    own: self.pull_views.write(&session.id, pull).cloned(),
+                    is_busy: self.pull_views.is_busy(pull),
+                }),
                 pull,
             })
         };

@@ -7,12 +7,13 @@
 use std::cmp::Reverse;
 use std::rc::Rc;
 
-use redshift_core::pull::{Hurdle, Method, PullRef, Standing};
+use redshift_core::pull::{Hurdle, Method, PullRef, ReplyTo, Standing};
 use redshift_core::watch::Ended;
 use redshift_protocol::contract::{
     ChecksState, FoldReason, MergeHurdle, MergeMethod, MergeNote, MergeStanding, OtherPull,
-    PullCheck, PullComment, PullCommit, PullLog, PullMerging, PullNews, PullOpinion, PullPage,
-    PullSnapshot, PullState, PullTalk, PullWords, PullWork, StateMeaning, Step, StepItem,
+    PostObstacle, PostState, PostTo, PullCheck, PullComment, PullCommit, PullLog, PullMerging,
+    PullNews, PullOpinion, PullPage, PullPosting, PullSnapshot, PullState, PullTalk, PullThread,
+    PullWords, PullWork, StateMeaning, Step, StepItem,
 };
 
 use super::{checks_state, pull_meaning, trouble_item};
@@ -20,6 +21,7 @@ use crate::checks::Check;
 use crate::github::Trouble;
 use crate::pull::log::{Log, job_of};
 use crate::pull::merge::{Deed, Stage, Write};
+use crate::pull::reply::{Obstacle, cannot_post, cannot_settle};
 use crate::pull::{Comment, Content, News, Opinion, Summary, Thread, Words, seconds_of};
 
 /// All that the panel depends on. It is cheap to compare, as what is the same is the same `Rc`.
@@ -42,7 +44,15 @@ pub(crate) struct PullShown {
     pub(crate) news: Option<News>,
     pub(crate) log: Option<(String, Log)>,
     pub(crate) is_watched: bool,
-    pub(crate) write: Option<Write>,
+    pub(crate) writing: Writing,
+}
+
+/// What the user has GitHub change.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Writing {
+    pub(crate) own: Option<Write>,
+    /// Also if it is done from another session.
+    pub(crate) is_busy: bool,
 }
 
 impl PullShown {
@@ -64,7 +74,8 @@ impl PullShown {
         } else {
             summary.merging.standing()
         });
-        let mut talks: Vec<(&str, PullTalk)> = (content.threads.items.iter().map(thread))
+        let mut talks: Vec<(&str, PullTalk)> = (content.threads.items.iter())
+            .map(|it| thread(content, it))
             .chain(content.comments.items.iter().map(remark))
             .collect();
         talks.sort_by_key(|(last, _)| Reverse(*last));
@@ -87,7 +98,10 @@ impl PullShown {
             },
             merging: merging(summary).filter(|_| !self.is_old),
             can_end_draft: !self.is_old && summary.merging.can_end_draft(),
-            work: self.write.as_ref().map(work),
+            work: self.writing.own.as_ref().and_then(work),
+            posting: self.writing.own.as_ref().and_then(posting),
+            is_busy: self.writing.is_busy || self.is_old,
+            cannot_comment: cannot_post(content, &ReplyTo::Pull).map(obstacle),
             notes: match standing {
                 MergeStanding::Merged | MergeStanding::Closed => Vec::new(),
                 _ => notes(summary),
@@ -200,8 +214,12 @@ fn merging(summary: &Summary) -> Option<PullMerging> {
     })
 }
 
-fn work(write: &Write) -> PullWork {
-    match (&write.stage, write.deed) {
+/// `None` for what [`posting`] tells.
+fn work(write: &Write) -> Option<PullWork> {
+    Some(match (&write.stage, &write.deed) {
+        (_, Deed::Post(_) | Deed::Settle { .. }) | (Stage::Refused(_) | Stage::InReview, _) => {
+            return None;
+        }
         (Stage::Looking, _) => PullWork::Looking,
         (Stage::Writing, Deed::Merge) => PullWork::Merging,
         (Stage::Writing, Deed::EndDraft) => PullWork::EndingDraft,
@@ -213,6 +231,43 @@ fn work(write: &Write) -> PullWork {
         (Stage::Failed(trouble), Deed::EndDraft) => PullWork::StillDraft {
             trouble: trouble_item(trouble),
         },
+    })
+}
+
+fn posting(write: &Write) -> Option<PullPosting> {
+    let to = match &write.deed {
+        Deed::Merge | Deed::EndDraft => return None,
+        Deed::Post(letter) => match &letter.to {
+            ReplyTo::Pull => PostTo::Pull,
+            ReplyTo::Thread(id) => PostTo::Talk { id: id.clone() },
+        },
+        Deed::Settle { thread, .. } => PostTo::Talk { id: thread.clone() },
+    };
+    let state = match (&write.stage, &write.deed) {
+        (Stage::Refused(why), _) => PostState::Refused {
+            why: obstacle(*why),
+        },
+        (Stage::InReview, _) => PostState::InReview,
+        (Stage::Unclear, _) => PostState::Unclear,
+        (Stage::Failed(trouble), Deed::Settle { .. }) => PostState::NotSettled {
+            trouble: trouble_item(trouble),
+        },
+        (Stage::Failed(trouble), _) => PostState::NotPosted {
+            trouble: trouble_item(trouble),
+        },
+        (_, Deed::Settle { resolved, .. }) if *resolved => PostState::Resolving,
+        (_, Deed::Settle { .. }) => PostState::Reopening,
+        _ => PostState::Posting,
+    };
+    Some(PullPosting { to, state })
+}
+
+fn obstacle(obstacle: Obstacle) -> PostObstacle {
+    match obstacle {
+        Obstacle::Ended => PostObstacle::Ended,
+        Obstacle::Gone => PostObstacle::Gone,
+        Obstacle::Locked => PostObstacle::Locked,
+        Obstacle::NoPermission => PostObstacle::NoPermission,
     }
 }
 
@@ -243,15 +298,12 @@ fn notes(summary: &Summary) -> Vec<MergeNote> {
 }
 
 /// With the time of what was said there last.
-fn thread(thread: &Thread) -> (&str, PullTalk) {
+fn thread<'a>(content: &Content, thread: &'a Thread) -> (&'a str, PullTalk) {
     let comments = &thread.comments.items;
     let last = comments.iter().map(|comment| comment.written.as_str());
     let talk = PullTalk {
         id: thread.id.clone(),
-        place: Some(match thread.line {
-            Some(line) => format!("{}:{line}", thread.path),
-            None => thread.path.clone(),
-        }),
+        place: Some(thread.place()),
         folded: if thread.is_resolved {
             Some(FoldReason::Resolved)
         } else if thread.is_outdated {
@@ -261,6 +313,12 @@ fn thread(thread: &Thread) -> (&str, PullTalk) {
         },
         comments: comments.iter().map(comment).collect(),
         more: thread.comments.is_cut,
+        can_quote: comments.iter().any(Comment::can_quote),
+        thread: Some(PullThread {
+            cannot_reply: cannot_post(content, &ReplyTo::Thread(thread.id.clone())).map(obstacle),
+            resolved: thread.is_resolved,
+            cannot_settle: cannot_settle(content, &thread.id, !thread.is_resolved).map(obstacle),
+        }),
     };
     (last.max().unwrap_or_default(), talk)
 }
@@ -272,6 +330,8 @@ fn remark(remark: &Comment) -> (&str, PullTalk) {
         folded: remark.is_folded.then_some(FoldReason::Hidden),
         comments: vec![comment(remark)],
         more: false,
+        can_quote: remark.can_quote(),
+        thread: None,
     };
     (&remark.written, talk)
 }

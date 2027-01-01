@@ -376,6 +376,13 @@ redshift_shape::contract! {
         can_end_draft: bool,
         /// What the user has GitHub do about it, or what came of it.
         work: Option<PullWork>,
+        /// The same for what the user says there or resolves.
+        posting: Option<PullPosting>,
+        /// Nothing can be written now: GitHub is at something else for the user, or was not asked yet
+        /// what there is after that.
+        is_busy: bool,
+        /// Why the user cannot comment on the whole.
+        cannot_comment: Option<PostObstacle>,
         opinions: Vec<PullOpinion>,
         more_opinions: bool,
         /// The commits since the user looked last.
@@ -454,6 +461,41 @@ redshift_shape::contract! {
         folded: Option<FoldReason>,
         comments: Vec<PullComment>,
         more: bool,
+        /// It can go with the next message.
+        can_quote: bool,
+        /// If it is a thread of a review.
+        thread: Option<PullThread>,
+    }
+
+    /// What the user can do in a thread, or else why not.
+    struct PullThread {
+        cannot_reply: Option<PostObstacle>,
+        resolved: bool,
+        /// About resolving it, or opening it again if it is `resolved`.
+        cannot_settle: Option<PostObstacle>,
+    }
+
+    /// What the user says on GitHub or resolves there, or what came of it.
+    struct PullPosting {
+        /// The thread may not be there any more.
+        to: PostTo,
+        state: PostState,
+    }
+
+    /// A thread or a comment that goes with the next message.
+    struct QuoteItem {
+        /// That of the `PullTalk`.
+        id: String,
+        /// The file and the line.
+        place: Option<String>,
+        /// Who began it. Empty if the account is gone.
+        author: String,
+        /// How many remarks it has.
+        remarks: u32,
+        /// All that the agent reads of it, to be shown as it is and not as Markdown.
+        text: String,
+        /// All who wrote it can write to the repository, as far as GitHub told.
+        confirmed: bool,
     }
 
     struct PullComment {
@@ -1108,6 +1150,8 @@ redshift_shape::contract! {
         others_waiting: u32,
         /// Comments on the changes that go with the next message.
         comments: u32,
+        /// What others wrote on GitHub that goes with the next message.
+        quotes: Vec<QuoteItem>,
         /// Files that go with the next message.
         attachments: Vec<AttachmentItem>,
         completion: Option<CompletionList>,
@@ -1684,6 +1728,42 @@ redshift_shape::contract! {
     #[derive(Copy, Eq)]
     enum MergeMethod { Merge, Squash, Rebase }
 
+    /// Where the user says something about a pull request.
+    #[derive(Eq)]
+    enum PostTo {
+        /// A comment on the whole.
+        Pull,
+        /// A `PullTalk` with a thread.
+        Talk { id: String },
+    }
+
+    #[derive(Copy, Eq)]
+    enum PostObstacle {
+        /// The pull request was merged or closed.
+        Ended,
+        /// The thread was not found.
+        Gone,
+        /// Only people who can write to the repository can comment.
+        Locked,
+        NoPermission,
+    }
+
+    enum PostState {
+        Posting,
+        Resolving,
+        /// Takes back that the thread is resolved.
+        Reopening,
+        /// Nothing was written.
+        Refused { why: PostObstacle },
+        /// It is in a review that the user began on GitHub, and nobody else sees it before they
+        /// send that.
+        InReview,
+        /// It is not known whether GitHub has it. The text is still the user's to send.
+        Unclear,
+        NotPosted { trouble: GithubTrouble },
+        NotSettled { trouble: GithubTrouble },
+    }
+
     enum PullWork {
         /// The user is asked after that.
         Looking,
@@ -2210,6 +2290,13 @@ redshift_shape::contract! {
         MergePull { session: String, number: u32, method: MergeMethod },
         /// Says on GitHub that it is no draft any more.
         EndDraft { session: String, number: u32 },
+        /// Says something on GitHub. The user is shown the text and asked first, every time.
+        PostToPull { session: String, number: u32, to: PostTo, text: String },
+        /// Resolves a thread, or opens it again.
+        SettleTalk { session: String, number: u32, talk: String, resolved: bool },
+        /// Puts a `PullTalk` into the next message. Nothing is sent by that.
+        QuoteTalk { session: String, talk: String },
+        RemoveQuote { session: String, quote: String },
         TogglePull,
         /// Begins or ends watching the session's pull request.
         SetWatch { session: String, on: bool },

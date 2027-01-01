@@ -26,11 +26,12 @@ pub(crate) fn person(login: &str) -> Value {
 pub(crate) fn comment(id: &str, author: &Value, body: &str) -> Value {
     json!({"id": id, "state": "SUBMITTED", "isMinimized": false, "body": body,
         "url": "https://github.com/o/r/pull/1#x", "createdAt": id, "lastEditedAt": null,
-        "author": author, "editor": null})
+        "author": author, "editor": null, "viewerDidAuthor": false})
 }
 
 pub(crate) fn thread(id: &str, comments: &[Value]) -> Value {
     json!({"id": id, "isResolved": false, "isOutdated": false, "path": "a.rs", "line": 3,
+        "viewerCanReply": true, "viewerCanResolve": true, "viewerCanUnresolve": true,
         "comments": list(comments)})
 }
 
@@ -47,6 +48,7 @@ pub(crate) fn check(name: &str, conclusion: &str, required: bool) -> Value {
 /// Of a pull request that can be merged and that nobody has said anything about.
 pub(crate) fn plain() -> Value {
     json!({
+        "id": "PR_1", "locked": false,
         "number": 1, "title": "Add a shop", "url": "https://github.com/o/r/pull/1", "body": "Why",
         "state": "OPEN", "isDraft": false, "isCrossRepository": false,
         "headRefName": "work", "headRefOid": "c2", "baseRefName": "main",

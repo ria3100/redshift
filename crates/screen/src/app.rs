@@ -931,7 +931,7 @@ mod tests {
         };
         assert_eq!(trial.on(showed(true, None)), ["Ack { number: 7 }"]);
         assert_eq!(trial.on(showed(false, None)), ["Lost"]);
-        let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
+        let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"quotes":[],"attachments":[]}"#;
         let goes = |trial: &mut Trial| {
             let item = trial.app.menu_item(&Command::GoToWaiting, false, trial.now);
             item.is_enabled
@@ -1128,7 +1128,7 @@ mod tests {
     #[test]
     fn the_menu_answers_an_approval_that_the_user_could_read() {
         let mut trial = Trial::connected();
-        let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"attachments":[]}"#;
+        let chat = r#"{"session":{"id":"a"},"approvals":[{"id":"1"}],"inquiries":[],"comments":0,"quotes":[],"attachments":[]}"#;
         trial.on(Event::Showed {
             number: 1,
             is_read: true,
@@ -1182,7 +1182,7 @@ mod tests {
         trial
     }
 
-    const NOTHING_MORE: &str = r#""comments":0,"attachments":[]"#;
+    const NOTHING_MORE: &str = r#""comments":0,"quotes":[],"attachments":[]"#;
 
     fn pick(trial: &mut Trial) {
         let session = "a".into();
@@ -1228,9 +1228,9 @@ mod tests {
     #[test]
     fn return_answers_nothing_while_there_is_something_to_send() {
         for more in [
-            r#""comments":1,"attachments":[]"#,
-            r#""comments":0,"attachments":[{}]"#,
-            r#""comments":0,"attachments":[],"redo":{}"#,
+            r#""comments":1,"quotes":[],"attachments":[]"#,
+            r#""comments":0,"quotes":[],"attachments":[{}]"#,
+            r#""comments":0,"quotes":[],"attachments":[],"redo":{}"#,
         ] {
             let mut trial = asked(more);
             pick(&mut trial);

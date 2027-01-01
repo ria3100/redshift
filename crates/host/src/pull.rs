@@ -24,9 +24,10 @@ use crate::watch::{RESERVE, invalid, is_cut, nodes, text};
 
 pub(crate) mod log;
 pub(crate) mod merge;
+pub(crate) mod reply;
 
 use self::log::{Excerpt, Log};
-use self::merge::{Deed, Stage, Write};
+use self::merge::{Stage, Write};
 
 /// Between two looks at one pull request.
 const INTERVAL: Duration = Duration::from_secs(30);
@@ -93,7 +94,7 @@ pub(crate) fn summary_fields(number: u32) -> String {
     )
 }
 
-const TEXT_FIELDS: &str = "id isMinimized body url createdAt lastEditedAt
+const TEXT_FIELDS: &str = "id isMinimized body url createdAt lastEditedAt viewerDidAuthor
     author { __typename login } editor { __typename login }";
 
 fn question(number: u32) -> String {
@@ -103,7 +104,7 @@ fn question(number: u32) -> String {
           rateLimit {{ remaining }}
           repository(owner: $owner, name: $name) {{ pullRequest(number: {number}) {{
             {summary}
-            body
+            id locked body
             headRef {{ associatedPullRequests(first: 20, states: OPEN) {{ nodes {{
               number title baseRefName repository {{ nameWithOwner }}
             }} }} }}
@@ -112,6 +113,7 @@ fn question(number: u32) -> String {
             }} }} }}
             reviewThreads(last: 50) {{ totalCount nodes {{
               id isResolved isOutdated path line
+              viewerCanReply viewerCanResolve viewerCanUnresolve
               comments(last: 20) {{ totalCount nodes {{ state {TEXT_FIELDS} }} }}
             }} }}
             reviews(last: 50) {{ totalCount nodes {{ state {TEXT_FIELDS} }} }}
@@ -182,13 +184,25 @@ pub(crate) struct Words {
 pub(crate) struct Comment {
     pub(crate) id: String,
     pub(crate) author: String,
+    /// The accounts of all who wrote it. `None` if one of them is gone or is no person.
+    pub(crate) writers: Option<Vec<String>>,
     pub(crate) url: Option<String>,
     /// As GitHub writes a time, which sorts as text.
     pub(crate) written: String,
     pub(crate) is_edited: bool,
+    /// The user wrote it.
+    pub(crate) is_own: bool,
     /// Somebody hid it on GitHub.
     pub(crate) is_folded: bool,
     pub(crate) words: Words,
+}
+
+/// What the user can do in a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Allowed {
+    pub(crate) reply: bool,
+    pub(crate) resolve: bool,
+    pub(crate) unresolve: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +213,7 @@ pub(crate) struct Thread {
     pub(crate) is_resolved: bool,
     /// The code it is about has changed.
     pub(crate) is_outdated: bool,
+    pub(crate) allows: Allowed,
     pub(crate) comments: Listed<Comment>,
 }
 
@@ -222,6 +237,10 @@ pub(crate) struct Other {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Content {
+    /// That of GitHub.
+    pub(crate) id: String,
+    /// Only people who can write to the repository can comment.
+    pub(crate) is_locked: bool,
     pub(crate) summary: Summary,
     pub(crate) description: Words,
     /// The latest first.
@@ -292,7 +311,7 @@ fn gaps(answer: &Value) -> BTreeSet<&str> {
 }
 
 /// Fields that say nothing about merging.
-const APART: [&str; 11] = [
+const APART: [&str; 12] = [
     "title",
     "url",
     "body",
@@ -300,6 +319,7 @@ const APART: [&str; 11] = [
     "headRepositoryOwner",
     "headRef",
     "closingIssuesReferences",
+    "locked",
     "commits",
     "reviewThreads",
     "reviews",
@@ -572,6 +592,8 @@ impl Content {
             .filter_map(Other::read)
             .filter(|other| other.number != summary.number || !other.is_in(&pull["url"]));
         Ok(Self {
+            id: text(&pull["id"]).to_owned(),
+            is_locked: pull["locked"] == true,
             others: others.collect(),
             summary,
             description,
@@ -626,6 +648,14 @@ impl Commit {
 }
 
 impl Thread {
+    /// The file and the line.
+    pub(crate) fn place(&self) -> String {
+        match self.line {
+            Some(line) => format!("{}:{line}", self.path),
+            None => self.path.clone(),
+        }
+    }
+
     fn read(thread: &Value, room: &mut Room) -> Self {
         let comments = &thread["comments"];
         Self {
@@ -634,6 +664,11 @@ impl Thread {
             line: thread["line"].as_u64(),
             is_resolved: thread["isResolved"] == true,
             is_outdated: thread["isOutdated"] == true,
+            allows: Allowed {
+                reply: thread["viewerCanReply"] == true,
+                resolve: thread["viewerCanResolve"] == true,
+                unresolve: thread["viewerCanUnresolve"] == true,
+            },
             comments: Listed {
                 items: nodes(comments)
                     // The user's own that is not sent yet.
@@ -647,16 +682,42 @@ impl Thread {
 }
 
 impl Comment {
+    /// There is something to read, and nobody hid it.
+    pub(crate) fn can_quote(&self) -> bool {
+        !self.words.text.is_empty() && !self.is_folded
+    }
+
     fn read(comment: &Value, room: &mut Room) -> Self {
         Self {
             id: text(&comment["id"]).to_owned(),
             author: label(&comment["author"]["login"]),
+            writers: writers(comment),
             url: web_address(text(&comment["url"])),
             written: text(&comment["createdAt"]).to_owned(),
             is_edited: comment["lastEditedAt"].is_string(),
+            is_own: comment["viewerDidAuthor"] == true,
             is_folded: comment["isMinimized"] == true,
             words: room.words(text(&comment["body"]), MOST_COMMENT),
         }
+    }
+}
+
+fn writers(comment: &Value) -> Option<Vec<String>> {
+    let login = |person: &Value| {
+        let login = person["login"].as_str()?;
+        (person["__typename"] == "User").then(|| login.to_owned())
+    };
+    let mut all = vec![login(&comment["author"])?];
+    if comment["lastEditedAt"].is_string() {
+        all.push(login(&comment["editor"])?);
+    }
+    Some(all)
+}
+
+impl Words {
+    /// What is shown of a comment with this text.
+    fn of_comment(body: &str) -> Self {
+        Room { left: MOST_TEXTS }.words(body, MOST_COMMENT)
     }
 }
 
@@ -897,15 +958,15 @@ impl Views {
         if let Some(view) = self.by_session.get_mut(session) {
             view.heard(pull, looked, now);
         }
-        let Some(content) = self.content(session) else {
+        let view = self.by_session.get(session);
+        let Some(content) = view.and_then(|view| view.content.as_deref()) else {
             return;
         };
-        let merging = &content.summary.merging;
-        let (has_ended, is_draft) = (merging.ended.is_some(), merging.is_draft);
-        self.writes.retain(|owner, write| {
-            let is_settled = has_ended || (write.deed == Deed::EndDraft && !is_draft);
-            owner != session || write.is_busy() || !is_settled
-        });
+        let is_settled = |write: &mut Write| !write.is_busy() && write.is_settled(content);
+        let settled = self.writes.get_mut(session).is_some_and(is_settled);
+        if settled {
+            self.writes.remove(session);
+        }
     }
 
     /// Nobody else changes the same pull request at the same time.

@@ -18,6 +18,7 @@ use redshift_core::delegation::Delegation;
 use redshift_core::detail::{Detail, Excerpt, PatchHunk};
 use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::{self, Queued};
+use redshift_core::quote::Quote;
 use redshift_core::rewind::{Commits, Halfway, Stage};
 use redshift_core::schedule::BotRef;
 use redshift_core::settings::{Choice, Notifications};
@@ -57,7 +58,7 @@ use redshift_protocol::contract::{
     FileChange, FileItem, GithubTrouble, GivenFile, GivenItem, HunkItem, InquiryItem, Interruption,
     LineChange, LineItem, LineSide, ModelItem, NotificationSettings, PointedBot, ProgramItem,
     ProgramState, ProjectItem, PublishItem, PullItem, PullState, QuestionItem, QueueState,
-    QueuedItem, RedoFile, RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState,
+    QueuedItem, QuoteItem, RedoFile, RedoItem, RedoState, RemarkItem, Remedy, RunResult, RunState,
     SessionHeader, SessionItem, SessionPlace, SessionProgress, SessionStatus, SettingsSnapshot,
     SetupKind, SetupStep, ShellStage, SidebarPlace, SidebarSnapshot, StateMeaning, StepItem,
     TokenCounts, TroubleKind, Unfinished, WatchItem, WatchMark, WorkEntry, WorkKind, WorkResult,
@@ -478,13 +479,12 @@ pub(crate) fn chat(
         working_since: live.and_then(Live::busy_since).map(seconds),
         others_waiting: count(others_waiting),
         comments: session.map_or(0, |session| count(session.comments.len())),
+        quotes: session.map_or_else(Vec::new, quote_items),
         attachments: Vec::new(),
         completion: visit.and_then(|visit| visit.completion.clone()),
         branches: None,
         pick: None,
-        queue: session.map_or_else(Vec::new, |session| {
-            session.queue.items().iter().map(queued).collect()
-        }),
+        queue: session.map_or_else(Vec::new, queued_items),
         queue_state: QueueState::Goes,
         progress: progress(session, live),
         panels: screen.panels(),
@@ -675,6 +675,25 @@ fn file_item(file: &FileDiff) -> FileItem {
                     .collect(),
             })
             .collect(),
+    }
+}
+
+fn queued_items(session: &Session) -> Vec<QueuedItem> {
+    session.queue.items().iter().map(queued).collect()
+}
+
+fn quote_items(session: &Session) -> Vec<QuoteItem> {
+    session.quotes.iter().map(quote_item).collect()
+}
+
+pub(crate) fn quote_item(quote: &Quote) -> QuoteItem {
+    QuoteItem {
+        id: quote.id.clone(),
+        place: quote.place.clone(),
+        author: (quote.remarks.first()).map_or_else(String::new, |first| first.author.clone()),
+        remarks: count(quote.remarks.len()),
+        text: quote.text(),
+        confirmed: quote.is_confirmed(),
     }
 }
 
@@ -1932,7 +1951,7 @@ mod tests {
             };
             let item = comment_item(&comment);
             assert_eq!((&*item.path, &*item.name), (path, name));
-            let told = redshift_core::workspace::message_with("", &[comment]);
+            let told = redshift_core::workspace::message_with("", &[comment], &[]);
             assert!(told.starts_with(path), "the agent gets the path");
         }
     }

@@ -10,6 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use redshift_core::quote::{MOST_TEXT, quoted};
 use redshift_core::text::{visible, visible_in_one_line, without_comments, without_unused_names};
 use redshift_core::watch::{
     Ended, FailedCheck, Heard, Local, Problems, Remark, Seen, Target, Turn, Watch,
@@ -19,6 +20,7 @@ use serde_json::Value;
 
 use crate::checks::{self, Outcome, one_line};
 use crate::github::{Trouble, gh};
+use crate::pull::Ask;
 
 /// Bytes of an answer of GitHub that are read; a longer one is an error.
 pub(crate) const MOST_BYTES: u64 = 8 * 1024 * 1024;
@@ -28,8 +30,6 @@ const MOST_PEOPLE: usize = 20;
 const PERMISSION_HOLDS: Duration = Duration::from_mins(10);
 /// Requests of the hour that are left to the user's own commands.
 pub(crate) const RESERVE: u64 = 500;
-/// Characters of a comment that the agent is told.
-const MOST_TEXT: usize = 4000;
 
 const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) {
   rateLimit { remaining }
@@ -106,8 +106,10 @@ pub(crate) fn look(
                 heard = Heard::Limit;
             }
             let pull = &answer["data"]["repository"]["pullRequest"];
+            let mut ask = |args: &[&str]| gh(folder, args, MOST_BYTES);
+            let place = (&*watch.host, &*watch.repository);
             let mut can_write =
-                |login: &str| has_permission(folder, watch, login, &mut permissions);
+                |login: &str| has_permission(&mut ask, place, login, &mut permissions);
             let seen = parse(pull, &mut can_write)?;
             known.pull = Some(PullBranch {
                 branch: watch.branch.clone(),
@@ -178,11 +180,11 @@ fn ask(folder: &Path, watch: &Watch) -> Result<Value, Trouble> {
     Ok(serde_json::from_slice(&output.answer()?)?)
 }
 
-/// Whether GitHub says that `login` can write to the repository. What it does not tell, as without
-/// a permission of one's own, counts as no.
-fn has_permission(
-    folder: &Path,
-    watch: &Watch,
+/// Whether GitHub says that `login` can write to the repository at a host. What it does not tell,
+/// as without a permission of one's own, counts as no.
+pub(crate) fn has_permission(
+    ask: Ask<'_>,
+    (host, repository): (&str, &str),
     login: &str,
     known: &mut Permissions,
 ) -> Result<bool, Trouble> {
@@ -190,20 +192,12 @@ fn has_permission(
     if login.is_empty() || !login.chars().all(is_name) {
         return Ok(false);
     }
-    let key = (
-        watch.host.clone(),
-        watch.repository.clone(),
-        login.to_owned(),
-    );
+    let key = (host.to_owned(), repository.to_owned(), login.to_owned());
     if let Some((can_write, _)) = known.get(&key) {
         return Ok(*can_write);
     }
-    let path = format!(
-        "repos/{}/collaborators/{login}/permission",
-        watch.repository
-    );
-    let args = ["api", "--hostname", &watch.host, &path];
-    let output = gh(folder, &args, MOST_BYTES)?;
+    let path = format!("repos/{repository}/collaborators/{login}/permission");
+    let output = ask(&["api", "--hostname", host, &path])?;
     let is_refused = is_refusal(&output.stderr);
     let can_write = match output.answer() {
         Ok(answer) => may_write(&serde_json::from_slice(&answer)?),
@@ -492,14 +486,6 @@ pub(crate) fn message(watch: &Watch, base: &str, problems: &Problems) -> String 
     }
     parts.push(tr!("watch-ask-rules"));
     parts.join("\n\n")
-}
-
-fn quoted(text: &str) -> String {
-    let lines: Vec<String> = text
-        .lines()
-        .map(|line| format!("> {}", visible(line)))
-        .collect();
-    lines.join("\n")
 }
 
 #[cfg(test)]

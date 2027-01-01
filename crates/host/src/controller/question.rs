@@ -19,6 +19,7 @@ use redshift_os::{after, time_offset};
 
 use super::merge::{self, Deal};
 use super::removal::{Going, Tidied};
+use super::reply::{self, Post};
 use super::screen::{Screen, ScreenId};
 use super::{State, attention, moved, now, removal, settle, with};
 use crate::memory::Memory;
@@ -114,6 +115,8 @@ pub(super) enum About {
         branch: String,
     },
     Merge(Box<Deal>),
+    /// What the user says on GitHub.
+    Post(Box<Post>),
     /// To begin with the code of someone else, which the setup command and the agent may run.
     ForeignPull {
         session: String,
@@ -146,6 +149,12 @@ pub(super) struct Questions {
 impl Questions {
     pub(super) fn are_open(&self) -> bool {
         self.asked.is_some() || !self.waiting.is_empty() || self.on_hold
+    }
+
+    /// The user is asked about it, or will be.
+    pub(super) fn has(&self, about: &About) -> bool {
+        let asked = self.asked.iter().map(|asked| &asked.about);
+        asked.chain(&self.waiting).any(|other| other == about)
     }
 }
 
@@ -291,6 +300,7 @@ impl State {
                 branch,
             } => self.question_of_main(session, *step, branch)?,
             About::Merge(deal) => self.question_of_merge(deal)?,
+            About::Post(post) => self.question_of_post(post)?,
             About::ForeignPull {
                 session, author, ..
             } => self.question_of_foreign_pull(session, author)?,
@@ -543,6 +553,7 @@ fn follow(at: ScreenId, about: About, asked: &Question, answer: Answer) {
             with(|state| state.go_step(at, &session, step));
         }
         (About::Merge(deal), Answer::Confirmed) => merge::begin(at, *deal),
+        (About::Post(post), Answer::Chosen { index }) => reply::answered(*post, index),
         (About::ForeignPull { session, pull, .. }, Answer::Confirmed) => {
             with(|state| state.begin_with_pull(&session, pull));
         }

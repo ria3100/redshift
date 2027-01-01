@@ -34,8 +34,10 @@ pub(crate) mod operation;
 mod picture;
 mod pull;
 pub mod question;
+mod quote;
 mod refusal;
 mod removal;
+mod reply;
 pub(crate) mod rewind;
 mod saving;
 pub(crate) mod schedule;
@@ -1172,6 +1174,20 @@ impl State {
                 method,
             } => self.begin_merge(at, session, number, merge::method_of(method)),
             Action::EndDraft { session, number } => self.begin_end_draft(session, number),
+            Action::PostToPull {
+                session,
+                number,
+                to,
+                text,
+            } => self.begin_post(at, session, number, reply::place_of(to), text),
+            Action::SettleTalk {
+                session,
+                number,
+                talk,
+                resolved,
+            } => self.begin_settling(session, number, talk, resolved),
+            Action::QuoteTalk { session, talk } => self.quote_talk(session, talk),
+            Action::RemoveQuote { session, quote } => self.remove_quote(&session, &quote),
             Action::ListBranches { session, query } => self.list_branches(at, &session, query),
             Action::SetStart { session, start } => self.set_start(at, &session, &start),
             Action::PickPull { session, query } => self.pick_pull(at, &session, query),
@@ -1855,8 +1871,9 @@ impl State {
         let Some(entry) = self.workspace.session_mut(session) else {
             return true;
         };
-        // The comments come after, so what is marked in the text stays where it is.
-        let text = message_with(&said.text, &entry.comments);
+        // The rest comes after, so what is marked in the text stays where it is.
+        let text = message_with(&said.text, &entry.comments, &entry.quotes);
+        entry.quotes.clear();
         let mentions = said.mentions;
         if !entry.comments.is_empty() {
             entry.comments.clear();

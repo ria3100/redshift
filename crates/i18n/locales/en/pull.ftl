@@ -99,3 +99,8 @@ pull-news =
         [one] { $count } new commit since you last looked
        *[other] { $count } new commits since you last looked
     }
+pull-post-comment-title = Comment on pull request #{ $number }?
+pull-post-reply-title = Reply to the thread on { $place }?
+pull-post-public = This is posted on GitHub under your name.
+pull-post-comment = Comment
+pull-post-reply = Reply
