@@ -184,8 +184,8 @@ impl State {
             },
             Action::SetDefaultModel { agent, model } => {
                 let agent = AgentId::from(agent);
-                if agent.is_known() {
-                    let offers = self.agents.offers_of(&agent);
+                let offers = self.agents.offers_of(&agent);
+                if agent.is_known() && offers.has_model(model.as_deref()) {
                     self.agents.settings.choose(agent, |choice| {
                         choice.model = model;
                         choice.effort = (choice.effort.take())
@@ -196,7 +196,10 @@ impl State {
             }
             Action::SetDefaultEffort { agent, effort } => {
                 let agent = AgentId::from(agent);
-                if agent.is_known() {
+                let offers = self.agents.offers_of(&agent);
+                let choice = self.agents.settings.choices.get(&agent);
+                let model = choice.and_then(|choice| choice.model.as_deref());
+                if agent.is_known() && offers.has_effort(model, effort.as_deref()) {
                     (self.agents.settings).choose(agent, |choice| choice.effort = effort);
                     self.save_settings();
                 }
@@ -207,7 +210,8 @@ impl State {
             }
             Action::SetWorkerModel { agent, model } => {
                 let agent = AgentId::from(agent);
-                if agent.is_known() {
+                let offers = self.agents.offers_of(&agent);
+                if agent.is_known() && offers.has_model(model.as_deref()) {
                     let models = &mut self.agents.settings.worker_models;
                     match model {
                         Some(model) => models.insert(agent, model),
@@ -744,21 +748,39 @@ mod tests {
             model: Some(id.into()),
         };
         perform(AT, model("g"));
-        let effort = Some("high".into());
-        perform(
-            AT,
-            Action::SetDefaultEffort {
-                agent: agent(),
-                effort,
-            },
-        );
+        let effort = |id: &str| Action::SetDefaultEffort {
+            agent: agent(),
+            effort: Some(id.into()),
+        };
+        perform(AT, effort("high"));
         let chosen = || on(|state| state.agents.settings.choices[&AgentId::Antigravity].clone());
         assert_eq!(chosen().effort.as_deref(), Some("high"));
+        perform(AT, effort("much"));
+        perform(AT, model("other"));
+        let (now, before) = (chosen(), (Some("g"), Some("high")));
+        assert_eq!((now.model.as_deref(), now.effort.as_deref()), before);
         perform(AT, model("h"));
+        perform(AT, effort("high"));
         assert_eq!(
             (chosen().model.as_deref(), chosen().effort),
             (Some("h"), None)
         );
+    }
+
+    #[test]
+    fn workers_get_only_a_model_that_is_offered() {
+        let _app = App::new();
+        let choose = |model: Option<&str>| {
+            let (agent, model) = (AgentId::ClaudeCode.into(), model.map(str::to_owned));
+            perform(AT, Action::SetWorkerModel { agent, model });
+            on(|state| {
+                let models = &state.agents.settings.worker_models;
+                models.get(&AgentId::ClaudeCode).cloned()
+            })
+        };
+        assert_eq!(choose(Some("opus")).as_deref(), Some("opus"));
+        assert_eq!(choose(Some("other")).as_deref(), Some("opus"));
+        assert_eq!(choose(None), None);
     }
 
     #[test]

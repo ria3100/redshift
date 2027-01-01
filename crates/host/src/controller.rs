@@ -1183,8 +1183,7 @@ impl State {
             return;
         };
         let offers = self.agents.offers_of(&entry.agent);
-        let is_offered = |id: &String| offers.models.iter().any(|known| known.id == *id);
-        if entry.model == model || !model.as_ref().is_none_or(is_offered) {
+        if entry.model == model || !offers.has_model(model.as_deref()) {
             return;
         }
         entry.model = model;
@@ -1202,11 +1201,7 @@ impl State {
             return;
         };
         let offers = self.agents.offers_of(&entry.agent);
-        let offered = offers.efforts_of(entry.model.as_deref());
-        if effort
-            .as_ref()
-            .is_none_or(|id| offered.iter().any(|known| known.id == *id))
-        {
+        if offers.has_effort(entry.model.as_deref(), effort.as_deref()) {
             entry.effort = effort;
         }
     }

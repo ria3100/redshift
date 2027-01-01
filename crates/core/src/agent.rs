@@ -64,6 +64,17 @@ impl Offers {
             .map_or(&[], |(_, efforts)| efforts)
     }
 
+    /// Whether the user can choose `model`; `None` is the default.
+    pub fn has_model(&self, model: Option<&str>) -> bool {
+        model.is_none_or(|model| self.models.iter().any(|known| known.id == model))
+    }
+
+    /// Whether the user can choose `effort` for `model`; `None` is the default of each.
+    pub fn has_effort(&self, model: Option<&str>, effort: Option<&str>) -> bool {
+        let known = self.efforts_of(model);
+        effort.is_none_or(|effort| known.iter().any(|known| known.id == effort))
+    }
+
     /// Whether it is known that `model` cannot be chosen.
     pub fn lacks_model(&self, model: &str) -> bool {
         !self.models.is_empty() && self.models.iter().all(|known| known.id != model)
@@ -140,6 +151,22 @@ impl AgentId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_offered_can_be_chosen_or_the_default() {
+        let mut offers = Offers::default();
+        assert!(offers.has_model(None) && offers.has_effort(None, None));
+        assert!(!offers.has_model(Some("m")), "none is known yet");
+        offers.models = vec![Model {
+            id: "m".into(),
+            name: "M".into(),
+        }];
+        offers.set_efforts(Some("m"), efforts(&[("low", "Low")]));
+        assert!(offers.has_model(Some("m")) && !offers.has_model(Some("n")));
+        assert!(offers.has_effort(Some("m"), Some("low")));
+        assert!(!offers.has_effort(Some("m"), Some("high")));
+        assert!(!offers.has_effort(None, Some("low")), "of another model");
+    }
 
     fn efforts(all: &[(&str, &str)]) -> Vec<Effort> {
         let effort = |(id, name): &(&str, &str)| Effort {
