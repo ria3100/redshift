@@ -46,6 +46,7 @@ chat-work-others = その他 { $count } 件
 chat-entry-running = 実行中
 chat-entry-done = 完了
 chat-entry-failed = 失敗
+chat-entry-denied = 自動の審査で許可されませんでした: { $reason }
 chat-result-more = さらに { $count } 行を表示
 chat-result-less = 折りたたむ
 chat-result-omitted = { $count } 行は保存されていません

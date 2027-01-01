@@ -1202,13 +1202,6 @@
         "why": "HolderState"
       }
     },
-    "FolderHolder": {
-      "fields": {
-        "session": "text",
-        "title": "text",
-        "why": "HolderState"
-      }
-    },
     "Found": {
       "fields": {
         "at": "FoundAt?",

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use redshift_core::delegation::{Delegation, UNAVAILABLE};
-use redshift_core::detail::Detail;
+use redshift_core::detail::{Detail, Excerpt};
 use redshift_core::spent::Tokens;
 use redshift_core::timeline::{NoWorkers, ToolKind};
 
@@ -405,12 +405,13 @@ fn cut() -> Cut {
     }
 }
 
-/// The settings of a conversation that hold nothing but the server of the app's tools.
+/// The settings of a conversation that hold nothing but the server of the app's tools, and that
+/// Codex says why it ended a turn.
 fn only_server(talk: &Talk, params: &Value) -> Value {
     let server = format!("mcp_servers.{}", talk.server().unwrap().name);
     let its = &params["config"][&server];
     assert!(its.is_object());
-    json!({ server: its })
+    json!({ server: its, "auto_review.circuit_break_action": "strict" })
 }
 
 #[test]
@@ -1793,7 +1794,7 @@ fn a_bot_is_told_what_it_is_after_the_users_own_instructions() {
         let params = method(&all, opens).unwrap();
         let told = params["developerInstructions"].as_str().unwrap();
         assert!(told.starts_with("Be brief.\n\nSquawk"), "{opens}");
-        assert_eq!(params["config"].as_object().unwrap().len(), 1, "{opens}");
+        assert_eq!(params["config"].as_object().unwrap().len(), 2, "{opens}");
     }
 
     let mut plain = Talk::new(&launch(Mode::Ask), &host());
@@ -2061,7 +2062,7 @@ fn only_the_apps_own_hook_is_trusted() {
         params["config"]["hooks.state"],
         json!({ key: { "enabled": true, "trusted_hash": "sha256:own" } })
     );
-    assert_eq!(params["config"].as_object().unwrap().len(), 2);
+    assert_eq!(params["config"].as_object().unwrap().len(), 3);
     let told = params["developerInstructions"].as_str().unwrap();
     assert!(told.contains("start_worker") && !told.contains(UNAVAILABLE));
     assert!(
@@ -2153,4 +2154,310 @@ fn a_session_without_workers_needs_no_hook() {
             .iter()
             .any(|event| matches!(event, Event::NoWorkers(_)))
     );
+}
+
+const LIST: &str = "thread/backgroundTerminals/list";
+const TERMINATE: &str = "thread/backgroundTerminals/terminate";
+
+/// A command that runs, or how it ended.
+fn shell(id: &str, status: &str) -> Value {
+    json!({
+        "type": "commandExecution", "id": id, "command": "npm run dev", "cwd": "/w",
+        "commandActions": [], "status": status,
+    })
+}
+
+/// The command begins, or ends, in the turn.
+fn of_turn(turn: &str, when: &str, command: &Value) -> Value {
+    let mut told = item(when, "t", command);
+    told["params"]["turnId"] = json!(turn);
+    told
+}
+
+/// `ThreadBackgroundTerminalsListResponse`
+fn terminals(all: &[(&str, &str)], next: Option<&str>) -> Value {
+    let one = |(item, process): &(&str, &str)| json!({ "itemId": item, "processId": process, "command": "npm run dev", "cwd": "/w" });
+    json!({ "data": all.iter().map(one).collect::<Vec<_>>(), "nextCursor": next })
+}
+
+/// Answers the last request with `method`. Returns what was sent for that.
+fn answer(talk: &mut Talk, all: &[Value], method: &str, mut answer: Value) -> Vec<Value> {
+    let request = all.iter().rfind(|request| request["method"] == method);
+    answer["id"] = request.unwrap()["id"].clone();
+    let output = hear(talk, &answer);
+    assert_eq!(output.events, [], "{answer}");
+    sent(&output)
+}
+
+/// The turn is over and left a command running. Returns what was sent then.
+fn left_running() -> (Talk, Vec<Value>) {
+    let mut talk = working(Mode::Auto);
+    hear(&mut talk, &item("started", "t", &shell("c", "inProgress")));
+    let output = hear(&mut talk, &over("u1", "completed", &Value::Null));
+    let begun = Event::ToolFinished {
+        id: "c".into(),
+        failed: false,
+        detail: None,
+    };
+    assert_eq!(output.events[0], begun);
+    assert!(talk.leaves_work(), "until the answer comes");
+    (talk, sent(&output))
+}
+
+fn methods(all: &[Value]) -> Vec<&str> {
+    all.iter().filter_map(|it| it["method"].as_str()).collect()
+}
+
+#[test]
+fn a_command_that_is_left_is_asked_about_until_it_is_gone() {
+    let (mut talk, all) = left_running();
+    assert_eq!(method(&all, LIST).unwrap()["threadId"], "t");
+    let runs = || json!({ "result": terminals(&[("c", "7")], None) });
+    assert_eq!(answer(&mut talk, &all, LIST, runs()), [Value::Null; 0]);
+    assert!(talk.leaves_work());
+    assert_eq!(talk.onward(), Onward::Nothing, "it is not waited for");
+
+    let (look, after) = talk.awaits().unwrap();
+    assert!(after > Duration::from_secs(10));
+    let again = sent(&talk.give_up(look));
+    assert_eq!(methods(&again), [LIST]);
+    assert_eq!(talk.give_up(look), Output::default(), "once");
+    answer(
+        &mut talk,
+        &again,
+        LIST,
+        json!({ "result": terminals(&[], None) }),
+    );
+    assert!(!talk.leaves_work());
+    assert_eq!(talk.awaits(), None);
+}
+
+#[test]
+fn the_end_of_a_command_that_is_left_belongs_to_its_row() {
+    let (mut talk, all) = left_running();
+    let runs = json!({ "result": terminals(&[("c", "7")], None) });
+    answer(&mut talk, &all, LIST, runs);
+    let mut done = shell("c", "failed");
+    done["aggregatedOutput"] = json!("no port");
+    let events = hear(&mut talk, &item("completed", "t", &done)).events;
+    let [Event::ToolFinished { id, failed, detail }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!((&**id, *failed), ("c", true));
+    assert_eq!(*detail, Some(Detail::Text(Excerpt::of("no port"))));
+    assert!(!talk.leaves_work());
+
+    // Two turns later too.
+    let (mut talk, _) = left_running();
+    for turn in ["u2", "u3"] {
+        talk.prompt(None, "Go", &[]);
+        hear(&mut talk, &begun(turn));
+        let events = hear(&mut talk, &over(turn, "completed", &Value::Null)).events;
+        assert!(
+            !events
+                .iter()
+                .any(|it| matches!(it, Event::ToolFinished { .. }))
+        );
+    }
+    assert!(talk.leaves_work());
+    let events = hear(&mut talk, &item("completed", "t", &done)).events;
+    assert!(
+        matches!(&events[..], [Event::ToolFinished { .. }]),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_long_list_is_read_to_its_end() {
+    let (mut talk, all) = left_running();
+    let first = json!({ "result": terminals(&[("other", "6")], Some("6")) });
+    let more = answer(&mut talk, &all, LIST, first);
+    assert_eq!(method(&more, LIST).unwrap()["cursor"], "6");
+    let last = json!({ "result": terminals(&[("c", "7")], None) });
+    answer(&mut talk, &more, LIST, last);
+    assert!(talk.leaves_work());
+}
+
+#[test]
+fn without_a_list_nothing_is_waited_for_and_the_conversation_goes_on() {
+    let goes_on = |mut talk: Talk| {
+        assert!(!talk.leaves_work());
+        assert_eq!(talk.awaits(), None);
+        let all = sent(&talk.prompt(None, "Go", &[]));
+        assert_eq!(methods(&all), ["turn/start"]);
+    };
+    for told in [
+        json!({ "error": { "code": -32600, "message": "unknown variant" } }),
+        json!({ "result": null }),
+        json!({ "result": { "data": "none" } }),
+        json!({ "result": { "data": [{ "processId": 7 }] } }),
+    ] {
+        let (mut talk, all) = left_running();
+        assert_eq!(answer(&mut talk, &all, LIST, told), [Value::Null; 0]);
+        goes_on(talk);
+    }
+    let (mut talk, _) = left_running();
+    let (late, _) = talk.awaits().unwrap();
+    assert_eq!(talk.give_up(late), Output::default());
+    goes_on(talk);
+}
+
+#[test]
+fn a_stop_ends_only_the_commands_of_its_turn() {
+    for answered in [
+        json!({ "result": { "terminated": true } }),
+        json!({ "result": { "terminated": false } }),
+        json!({ "result": null }),
+        json!({ "error": { "code": -32600, "message": "unknown variant" } }),
+    ] {
+        let (mut talk, all) = left_running();
+        let both = || json!({ "result": terminals(&[("c", "7"), ("d", "8")], None) });
+        answer(&mut talk, &all, LIST, both());
+        talk.prompt(None, "Go", &[]);
+        hear(&mut talk, &begun("u2"));
+        assert_eq!(talk.awaits(), None, "not within a turn");
+        hear(
+            &mut talk,
+            &of_turn("u2", "started", &shell("d", "inProgress")),
+        );
+        assert_eq!(methods(&sent(&talk.interrupt())), ["turn/interrupt"]);
+        let output = hear(&mut talk, &over("u2", "interrupted", &Value::Null));
+        assert_eq!(output.events, ended(TurnEnd::Interrupted, Some("u2")));
+
+        let stops = answer(&mut talk, &sent(&output), LIST, both());
+        assert_eq!(methods(&stops), [TERMINATE]);
+        let params = method(&stops, TERMINATE).unwrap();
+        assert_eq!(*params, json!({ "threadId": "t", "processId": "8" }));
+        assert_eq!(
+            answer(&mut talk, &stops, TERMINATE, answered),
+            [Value::Null; 0]
+        );
+
+        let (look, _) = talk.awaits().unwrap();
+        let again = sent(&talk.give_up(look));
+        let other = json!({ "result": terminals(&[("c", "7")], None) });
+        assert_eq!(answer(&mut talk, &again, LIST, other), [Value::Null; 0]);
+        assert!(talk.leaves_work(), "the one of the turn before");
+    }
+}
+
+/// A turn of a subagent.
+fn subagent(when: &str, turn: &str) -> Value {
+    json!({ "method": format!("turn/{when}"), "params": {
+        "threadId": "child", "turn": { "id": turn, "items": [], "status": "inProgress" },
+    } })
+}
+
+#[test]
+fn a_subagent_that_works_on_is_work_that_is_left() {
+    let after_turn = || {
+        let mut talk = working(Mode::Auto);
+        assert_eq!(
+            hear(&mut talk, &subagent("started", "s1")),
+            Output::default()
+        );
+        let all = sent(&hear(&mut talk, &over("u1", "completed", &Value::Null)));
+        assert!(talk.leaves_work());
+        assert_eq!(method(&all, "thread/read").unwrap()["threadId"], "child");
+        (talk, all)
+    };
+    let status = |status: &str| json!({ "result": { "thread": { "status": { "type": status } } } });
+    let (mut talk, all) = after_turn();
+    answer(&mut talk, &all, "thread/read", status("active"));
+    assert!(talk.leaves_work());
+    hear(&mut talk, &subagent("completed", "s0"));
+    assert!(talk.leaves_work(), "a turn before");
+    hear(&mut talk, &subagent("completed", "s1"));
+    assert!(!talk.leaves_work());
+
+    for told in [
+        status("idle"),
+        json!({ "result": {} }),
+        json!({ "error": { "code": -32600, "message": "thread not loaded" } }),
+    ] {
+        let (mut talk, all) = after_turn();
+        answer(&mut talk, &all, "thread/read", told);
+        assert!(!talk.leaves_work());
+        assert_eq!(talk.awaits(), None);
+    }
+    let (mut talk, _) = after_turn();
+    let closed = json!({ "method": "thread/closed", "params": { "threadId": "child" } });
+    hear(&mut talk, &closed);
+    assert!(!talk.leaves_work());
+}
+
+#[test]
+fn a_stop_holds_for_the_subagents_of_the_turn() {
+    let mut talk = working(Mode::Auto);
+    hear(&mut talk, &subagent("started", "s1"));
+    hear(
+        &mut talk,
+        &item("started", "child", &shell("c", "inProgress")),
+    );
+    talk.interrupt();
+    let all = sent(&hear(&mut talk, &over("u1", "interrupted", &Value::Null)));
+    let stopped = method(&all, "turn/interrupt").unwrap();
+    assert_eq!(*stopped, json!({ "threadId": "child", "turnId": "s1" }));
+    assert_eq!(method(&all, LIST).unwrap()["threadId"], "child");
+    let runs = json!({ "result": terminals(&[("c", "7")], None) });
+    let stops = answer(&mut talk, &all, LIST, runs);
+    let params = method(&stops, TERMINATE).unwrap();
+    assert_eq!(*params, json!({ "threadId": "child", "processId": "7" }));
+}
+
+#[test]
+fn a_turn_that_the_reviewer_ends_has_failed() {
+    let too_many = || {
+        let text = "Rejected too many requests\u{202E}";
+        over(
+            "u1",
+            "interrupted",
+            &json!({ "message": text, "codexErrorInfo": "tooManyDenials", "additionalDetails": null }),
+        )
+    };
+    let mut talk = working(Mode::Auto);
+    let why = TurnEnd::Failed("Rejected too many requests⟨U+202E⟩".into());
+    assert_eq!(hear(&mut talk, &too_many()).events, ended(why, Some("u1")));
+
+    let mut talk = working(Mode::Auto);
+    talk.interrupt();
+    let events = hear(&mut talk, &too_many()).events;
+    assert_eq!(
+        events,
+        ended(TurnEnd::Interrupted, Some("u1")),
+        "the user was first"
+    );
+}
+
+#[test]
+fn a_call_that_the_reviewer_denied_says_why() {
+    let reviewed = |status: &str, reason: &str| {
+        json!({ "method": "item/autoApprovalReview/completed", "params": {
+            "threadId": "t", "turnId": "u1", "reviewId": "r", "targetItemId": "c",
+            "startedAtMs": 1, "completedAtMs": 2, "decisionSource": "agent",
+            "review": { "status": status, "rationale": reason },
+            "action": { "type": "command", "source": "shell", "command": "rm", "cwd": "/w" },
+        } })
+    };
+    for (review, status, expected) in [
+        (
+            reviewed("denied", " It deletes all. "),
+            "declined",
+            Some("It deletes all."),
+        ),
+        (reviewed("denied", " "), "declined", None),
+        (reviewed("approved", "Harmless"), "declined", None),
+        (reviewed("denied", "Input only"), "failed", None),
+    ] {
+        let mut talk = working(Mode::Auto);
+        hear(&mut talk, &item("started", "t", &shell("c", "inProgress")));
+        assert_eq!(hear(&mut talk, &review), Output::default());
+        let output = hear(&mut talk, &item("completed", "t", &shell("c", status)));
+        let expected = Event::ToolFinished {
+            id: "c".into(),
+            failed: true,
+            detail: expected.map(|reason| Detail::Denied(Excerpt::of(reason))),
+        };
+        assert_eq!(output.events, [expected]);
+    }
 }

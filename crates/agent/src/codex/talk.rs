@@ -15,7 +15,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use redshift_core::delegation::{Delegation, UNAVAILABLE};
+use redshift_core::detail::{Detail, Excerpt};
 use redshift_core::rewind::Cut;
+use redshift_core::text::visible;
 use redshift_core::timeline::{NoWorkers, ToolKind};
 use redshift_core::usage::Usage;
 use redshift_core::workspace::Mode;
@@ -23,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::count::Count;
 use super::item::{Item, Shown, command};
+use super::left::{Left, Running, running};
 use super::{NEEDS_BOT_APART, OLDEST, OLDEST_NAME, hook, rules};
 use crate::form::{Field, filled, form};
 use crate::health::{capitalized, numbers};
@@ -41,6 +44,10 @@ const NO_RECORD: &str = "no rollout found";
 const STEP_LIMIT: Duration = Duration::from_secs(60);
 /// For what is left of the allowance, when a turn waits for that to end.
 const ALLOWANCE_LIMIT: Duration = Duration::from_secs(10);
+/// For what still runs after a turn.
+const LOOK_LIMIT: Duration = Duration::from_secs(10);
+/// Until that is asked again, as an end may not be told.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// A bot may wait for the user as long as that takes. In seconds.
 const TOOL_TIMEOUT: u32 = 24 * 60 * 60;
 /// Models that it tells at once.
@@ -48,6 +55,9 @@ const PAGE: u32 = 100;
 /// The sandbox of a new conversation until its first turn, as the agent does nothing before that. If
 /// it could write, Codex would mark the project as trusted in the user's settings.
 const NEW: &str = "read-only";
+/// With this setting a turn that ends because the reviewer denied too much says so. It looks like one
+/// that the user stopped otherwise, as it does before Codex 0.159.0.
+const TELLS_DENIALS: (&str, &str) = ("auto_review.circuit_break_action", "strict");
 /// Folders of a project whose files can make it run commands or change what it may do.
 const SETTINGS: &[&str] = &[".codex", ".agents", ".aws"];
 
@@ -128,6 +138,14 @@ enum Sent {
     Begin,
     /// Says this into the turn.
     Steer(Vec<Value>),
+    /// Which of the `asked` commands still run, with those that were told before.
+    Commands {
+        thread: String,
+        asked: Vec<String>,
+        running: Vec<Running>,
+    },
+    /// Whether the subagent with this conversation still works.
+    Subagent(String),
     /// Nothing depends on the answer.
     Other,
 }
@@ -198,6 +216,11 @@ pub(super) struct Talk {
     limited: Option<String>,
     /// Edits in the session's folder are allowed for the session.
     edits: bool,
+    left: Left,
+    /// The number of the next look at what is left.
+    look: Option<u64>,
+    /// Why the reviewer denied calls of the turn, by their IDs.
+    denials: HashMap<String, String>,
 }
 
 impl Talk {
@@ -263,6 +286,9 @@ impl Talk {
             other_reset: None,
             limited: None,
             edits: false,
+            left: Left::default(),
+            look: None,
+            denials: HashMap::new(),
         }
     }
 
@@ -282,6 +308,8 @@ impl Talk {
         self.stage = Stage::Over;
         self.sent.clear();
         self.held.clear();
+        self.left = Left::default();
+        self.look = None;
     }
 
     fn answered(&mut self, message: &Value, output: &mut Output) {
@@ -319,6 +347,23 @@ impl Talk {
             (Sent::Allowance, error) if self.limited.is_some() => {
                 let told = error.is_none().then_some(result);
                 self.limit_told(told, output);
+            }
+            (
+                Sent::Commands {
+                    thread,
+                    asked,
+                    running,
+                },
+                error,
+            ) => {
+                let told = error.is_none().then_some(result);
+                self.commands_told(thread, &asked, running, told, output);
+            }
+            (Sent::Subagent(thread), _) => {
+                if result["thread"]["status"]["type"] != "active" {
+                    self.left.subagent_is_idle(&thread);
+                }
+                self.look_later();
             }
             (Sent::Hooks, error) => {
                 let told = error.is_none().then_some(result);
@@ -488,9 +533,10 @@ impl Talk {
                 let all = parts.collect::<Vec<_>>().join("\n\n");
                 params["developerInstructions"] = json!(all);
             }
+            params["config"] = json!({ TELLS_DENIALS.0: TELLS_DENIALS.1 });
             if let Some(server) = &talk.server {
                 let name = format!("mcp_servers.{}", server.name);
-                params["config"] = json!({ name: tools(&talk.host) });
+                params["config"][name] = tools(&talk.host);
             }
             if let Some(hooks) = &talk.hooks {
                 params["config"]["hooks.state"] = hooks.clone();
@@ -615,6 +661,7 @@ impl Talk {
             return;
         }
         self.turn = Some(turn.to_owned());
+        self.look = None;
         self.said = true;
         self.reset = None;
         self.other_reset = None;
@@ -645,7 +692,9 @@ impl Talk {
         let error = &turn["error"];
         let how = match turn["status"].as_str() {
             Some("completed") => TurnEnd::Done,
-            Some("interrupted") => TurnEnd::Interrupted,
+            Some("interrupted") if self.stopping || error["codexErrorInfo"] != "tooManyDenials" => {
+                TurnEnd::Interrupted
+            }
             status => {
                 let model = match &self.purpose {
                     Purpose::Talk(talk) => talk.launch.model.clone(),
@@ -667,7 +716,7 @@ impl Talk {
                 let text = if texts.is_empty() {
                     status.unwrap_or("no status").to_owned()
                 } else {
-                    texts.join("\n")
+                    visible(&texts.join("\n")).into_owned()
                 };
                 if error["codexErrorInfo"] == "usageLimitExceeded" {
                     self.limited = Some(text);
@@ -724,9 +773,21 @@ impl Talk {
         self.end_text(output);
         self.refuse_all(output);
         self.items.clear();
+        self.denials.clear();
+        if how == TurnEnd::Done
+            && let (Some(thread), Some(turn)) = (&self.thread, &self.turn)
+        {
+            // To begin them is all that the turn did. What comes of them may follow.
+            let begun = self.left.commands_of(thread, turn).into_iter();
+            output.events.extend(begun.map(|id| Event::ToolFinished {
+                id,
+                failed: false,
+                detail: None,
+            }));
+        }
+        let stopped = self.turn.take().filter(|_| self.stopping);
         self.stopping = false;
         self.said = false;
-        self.turn = None;
         if self.rerouted.take().is_some() {
             output.events.extend(self.model.clone().map(Event::Using));
         }
@@ -742,7 +803,82 @@ impl Talk {
         output
             .events
             .extend([Event::Spent(spent), Event::TurnEnded { how, last }]);
+        if let Some(turn) = stopped {
+            for (thread, turn) in self.left.stop(&turn) {
+                let params = json!({ "threadId": thread, "turnId": turn });
+                self.request(Sent::Other, "turn/interrupt", &params, output);
+            }
+        }
+        self.ask_what_is_left(output);
         self.go_on(output);
+    }
+
+    /// Asks what still runs of all that is left.
+    fn ask_what_is_left(&mut self, output: &mut Output) {
+        self.look = None;
+        for (thread, asked) in self.left.commands() {
+            self.ask_for_commands(thread, asked, Vec::new(), None, output);
+        }
+        for thread in self.left.subagents() {
+            let params = json!({ "threadId": thread, "includeTurns": false });
+            self.request(Sent::Subagent(thread), "thread/read", &params, output);
+        }
+    }
+
+    fn ask_for_commands(
+        &mut self,
+        thread: String,
+        asked: Vec<String>,
+        running: Vec<Running>,
+        from: Option<&str>,
+        output: &mut Output,
+    ) {
+        let params = json!({ "threadId": thread, "cursor": from });
+        let sent = Sent::Commands {
+            thread,
+            asked,
+            running,
+        };
+        self.request(sent, "thread/backgroundTerminals/list", &params, output);
+    }
+
+    /// `told` is `None` if Codex did not say. This is not a part of its protocol that is certain to
+    /// stay, so the commands are not taken for running then: nothing might ever say that they ended.
+    fn commands_told(
+        &mut self,
+        thread: String,
+        asked: &[String],
+        mut before: Vec<Running>,
+        told: Option<&Value>,
+        output: &mut Output,
+    ) {
+        if let Some(told) = told
+            && let Some(page) = running(told)
+        {
+            let next = told["nextCursor"].as_str().filter(|_| !page.is_empty());
+            before.extend(page);
+            if next.is_some() {
+                self.ask_for_commands(thread, asked.to_vec(), before, next, output);
+                return;
+            }
+            for process in self.left.listed(asked, &before) {
+                let params = json!({ "threadId": thread, "processId": process });
+                let method = "thread/backgroundTerminals/terminate";
+                self.request(Sent::Other, method, &params, output);
+            }
+        } else {
+            self.left.listed(asked, &[]);
+        }
+        self.look_later();
+    }
+
+    /// Within a turn nobody needs to know, and after it all is asked anyway.
+    fn look_later(&mut self) {
+        let is_look = |sent: &Sent| matches!(sent, Sent::Commands { .. } | Sent::Subagent(_));
+        if self.turn.is_none() && !self.left.is_empty() && !self.sent.values().any(is_look) {
+            self.requests += 1;
+            self.look = Some(self.requests);
+        }
     }
 
     fn end_text(&mut self, output: &mut Output) {
@@ -781,11 +917,15 @@ impl Talk {
                 }
             }
             "account/rateLimits/updated" => self.allowance_told(&params["rateLimits"], output),
+            "turn/started" | "turn/completed" | "thread/closed" if !self.is_own(params) => {
+                self.subagent_told(method, params);
+            }
             // A subagent works.
             "thread/tokenUsage/updated" if !self.is_own(params) => self.count.misses_some(),
             _ if !self.is_own(params) => {}
             // The reviewer is a model of its own.
             "item/autoApprovalReview/started" => self.count.misses_some(),
+            "item/autoApprovalReview/completed" => self.reviewed(params),
             "turn/started" => {
                 if let Some(turn) = params["turn"]["id"].as_str() {
                     self.begins(turn, output);
@@ -818,6 +958,35 @@ impl Talk {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn subagent_told(&mut self, method: &str, params: &Value) {
+        let Some(thread) = params["threadId"]
+            .as_str()
+            .filter(|_| self.thread.is_some())
+        else {
+            return;
+        };
+        match (method, params["turn"]["id"].as_str()) {
+            ("turn/started", Some(turn)) => {
+                self.left.subagent_began(thread, turn, self.turn.as_deref());
+            }
+            ("turn/completed", Some(turn)) => self.left.subagent_ended(thread, turn),
+            ("thread/closed", _) => self.left.closed(thread),
+            _ => {}
+        }
+    }
+
+    /// The reason comes before the end of the call.
+    fn reviewed(&mut self, params: &Value) {
+        let review = &params["review"];
+        let reason = review["rationale"].as_str().map_or("", str::trim);
+        if let Some(id) = params["targetItemId"].as_str()
+            && review["status"] == "denied"
+            && !reason.is_empty()
+        {
+            self.denials.insert(id.to_owned(), reason.to_owned());
         }
     }
 
@@ -878,7 +1047,19 @@ impl Talk {
         if self.is_of_app(value) {
             return;
         }
-        let is_new = self.items.insert(id.to_owned(), value.clone()).is_none();
+        if item.kind() == "commandExecution"
+            && let Some(thread) = params["threadId"].as_str()
+        {
+            if is_over {
+                self.left.command_ended(id);
+            } else {
+                self.left.command_began(id, thread, self.turn.as_deref());
+            }
+        }
+        // It was told to begin in the turn that it is of, which is over.
+        let turn = params["turnId"].as_str();
+        let is_late = is_over && turn.is_some() && turn != self.turn.as_deref();
+        let is_new = self.items.insert(id.to_owned(), value.clone()).is_none() && !is_late;
         if item.kind() == "contextCompaction" {
             if is_own && is_new {
                 self.context = None;
@@ -903,10 +1084,12 @@ impl Talk {
             });
         }
         if is_over {
+            let denied = self.denials.remove(id).filter(|_| item.is_declined());
+            let denied = denied.map(|reason| Detail::Denied(Excerpt::of(&reason)));
             output.events.push(Event::ToolFinished {
                 id: id.to_owned(),
                 failed: item.failed(),
-                detail: item.outcome(),
+                detail: item.outcome().or(denied),
             });
         }
     }
@@ -1226,6 +1409,10 @@ impl Connection for Talk {
         !self.said
     }
 
+    fn leaves_work(&self) -> bool {
+        !self.left.is_empty()
+    }
+
     fn interrupt(&mut self) -> Output {
         let mut output = Output::default();
         self.held.clear();
@@ -1287,25 +1474,21 @@ impl Connection for Talk {
     }
 
     fn awaits(&self) -> Option<(u64, Duration)> {
-        let is_step = |sent: &Sent| {
-            matches!(
-                sent,
-                Sent::Hello
-                    | Sent::Account
-                    | Sent::Hooks
-                    | Sent::Settings
-                    | Sent::Open(_)
-                    | Sent::Models
-                    | Sent::Allowance
-            )
+        let limit = |sent: &Sent| match sent {
+            Sent::Allowance if self.limited.is_some() => Some(ALLOWANCE_LIMIT),
+            Sent::Hello
+            | Sent::Account
+            | Sent::Hooks
+            | Sent::Settings
+            | Sent::Open(_)
+            | Sent::Models
+            | Sent::Allowance => Some(STEP_LIMIT),
+            Sent::Commands { .. } | Sent::Subagent(_) => Some(LOOK_LIMIT),
+            Sent::Begin | Sent::Steer(_) | Sent::Other => None,
         };
-        let step = self.sent.iter().find(|(_, sent)| is_step(sent));
-        let limit = if self.limited.is_some() {
-            ALLOWANCE_LIMIT
-        } else {
-            STEP_LIMIT
-        };
-        step.map(|(id, _)| (*id, limit))
+        let mut sent = self.sent.iter();
+        let answer = sent.find_map(|(id, sent)| Some((*id, limit(sent)?)));
+        answer.or_else(|| Some((self.look?, LOOK_AGAIN)))
     }
 
     fn give_up(&mut self, id: u64) -> Output {
@@ -1313,11 +1496,17 @@ impl Connection for Talk {
         if self.awaits().is_none_or(|(awaited, _)| awaited != id) {
             return output;
         }
-        if self.limited.is_some() {
-            self.sent.remove(&id);
-            self.limit_told(None, &mut output);
-        } else {
-            self.breaks(Trouble::NoAnswer, &mut output);
+        match self.sent.remove(&id) {
+            None => self.ask_what_is_left(&mut output),
+            Some(Sent::Commands { thread, asked, .. }) => {
+                self.commands_told(thread, &asked, Vec::new(), None, &mut output);
+            }
+            Some(Sent::Subagent(thread)) => {
+                self.left.subagent_is_idle(&thread);
+                self.look_later();
+            }
+            Some(_) if self.limited.is_some() => self.limit_told(None, &mut output),
+            Some(_) => self.breaks(Trouble::NoAnswer, &mut output),
         }
         output
     }

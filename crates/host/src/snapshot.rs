@@ -15,7 +15,7 @@ use redshift_core::bot::same_name;
 use redshift_core::clearing::Hindrance;
 use redshift_core::completion::rank;
 use redshift_core::delegation::Delegation;
-use redshift_core::detail::{Detail, PatchHunk};
+use redshift_core::detail::{Detail, Excerpt, PatchHunk};
 use redshift_core::errand::{self, Errand, Given, Helper, Mention};
 use redshift_core::queue::{self, Queued};
 use redshift_core::rewind::{Commits, Halfway, Stage};
@@ -1385,33 +1385,11 @@ fn entry(tool: &Tool, folder: Option<&Path>, opened: &Opened) -> WorkEntry {
 /// What an entry shows of `detail`: both ends of a long text, and the start of a long change,
 /// unless `full`.
 fn result(detail: &Detail, full: bool) -> WorkResult {
-    let shown = |lines: &[String]| visible(&lines.join("\n")).into_owned();
     match detail {
-        Detail::Text(text) => {
-            let kept = text.start.len() + text.end.len();
-            let (start, hidden, end) = if full || kept <= PREVIEW_START + PREVIEW_END + SLACK {
-                (shown(&text.start), 0, shown(&text.end))
-            } else {
-                let last: Vec<String> = text
-                    .start
-                    .iter()
-                    .chain(&text.end)
-                    .skip(kept - PREVIEW_END)
-                    .cloned()
-                    .collect();
-                (
-                    shown(&text.start[..PREVIEW_START.min(text.start.len())]),
-                    kept - PREVIEW_START.min(text.start.len()) - PREVIEW_END,
-                    shown(&last),
-                )
-            };
-            WorkResult::Text {
-                start,
-                hidden: count(hidden),
-                omitted: count(text.omitted),
-                end,
-            }
-        }
+        Detail::Text(text) => text_result(text, full, |start| start),
+        Detail::Denied(reason) => text_result(reason, full, |reason| {
+            tr!("chat-entry-denied", reason = reason)
+        }),
         Detail::Patch(patch) => {
             let kept: usize = patch.hunks.iter().map(|hunk| hunk.lines.len()).sum();
             let limit = if full || kept <= PREVIEW_PATCH + SLACK {
@@ -1444,6 +1422,34 @@ fn result(detail: &Detail, full: bool) -> WorkResult {
             last: count((first + lines).saturating_sub(1)),
             total: count(*total),
         },
+    }
+}
+
+/// `named` makes what is shown of its start.
+fn text_result(text: &Excerpt, full: bool, named: impl FnOnce(String) -> String) -> WorkResult {
+    let shown = |lines: &[String]| visible(&lines.join("\n")).into_owned();
+    let kept = text.start.len() + text.end.len();
+    let (start, hidden, end) = if full || kept <= PREVIEW_START + PREVIEW_END + SLACK {
+        (shown(&text.start), 0, shown(&text.end))
+    } else {
+        let last: Vec<String> = text
+            .start
+            .iter()
+            .chain(&text.end)
+            .skip(kept - PREVIEW_END)
+            .cloned()
+            .collect();
+        (
+            shown(&text.start[..PREVIEW_START.min(text.start.len())]),
+            kept - PREVIEW_START.min(text.start.len()) - PREVIEW_END,
+            shown(&last),
+        )
+    };
+    WorkResult::Text {
+        start: named(start),
+        hidden: count(hidden),
+        omitted: count(text.omitted),
+        end,
     }
 }
 
@@ -1874,7 +1880,7 @@ pub(crate) fn seconds(time: i64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use redshift_core::detail::{Excerpt, Patch};
+    use redshift_core::detail::Patch;
     use redshift_core::timeline::{Item, Timeline};
 
     #[test]
@@ -2061,6 +2067,19 @@ mod tests {
             result(&one_line, false),
             WorkResult::Text { hidden: 0, .. }
         ));
+    }
+
+    #[test]
+    fn a_call_that_was_denied_says_so_with_the_reason() {
+        let denied = Detail::Denied(Excerpt::of("It deletes\u{202E} all."));
+        let kept = serde_json::to_string(&denied).unwrap();
+        assert_eq!(serde_json::from_str::<Detail>(&kept).unwrap(), denied);
+        let WorkResult::Text { start, .. } = result(&denied, false) else {
+            panic!("a text");
+        };
+        let reason = "It deletes⟨U+202E⟩ all.";
+        assert_eq!(start, tr!("chat-entry-denied", reason = reason));
+        assert!(start.ends_with(reason), "{start}");
     }
 
     #[test]

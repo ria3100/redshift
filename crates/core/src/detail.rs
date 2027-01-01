@@ -20,6 +20,8 @@ const MAX_PATCH_BYTES: usize = 48_000;
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Detail {
     Text(Excerpt),
+    /// Why the agent's own reviewer did not allow the call.
+    Denied(Excerpt),
     Patch(Patch),
     /// Lines `first` and on of a file that has `total`.
     Read {

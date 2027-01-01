@@ -70,6 +70,7 @@ chat-work-others =
 chat-entry-running = Running
 chat-entry-done = Done
 chat-entry-failed = Failed
+chat-entry-denied = Not allowed by the automatic review: { $reason }
 chat-result-more =
     { $count ->
         [one] Show { $count } more line

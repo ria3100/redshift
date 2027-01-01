@@ -86,6 +86,11 @@ impl<'a> Item<'a> {
         !matches!(self.text("status"), "" | "completed")
     }
 
+    /// The user or the reviewer did not let it do anything.
+    pub(super) fn is_declined(&self) -> bool {
+        self.text("status") == "declined"
+    }
+
     fn changes(&self) -> impl Iterator<Item = &'a Value> + use<'a> {
         self.0["changes"].as_array().into_iter().flatten()
     }
