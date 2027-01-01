@@ -17,12 +17,13 @@ use redshift_core::limit::{Limit, Stage};
 use redshift_core::log;
 use redshift_core::saving::Failing;
 use redshift_core::schedule::{
-    Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunState, Schedule, Schedules,
-    Trigger, Why, is_only_a_run,
+    Beginning, BotRef, Cause, Ending, MOST_WORKTREES, Plan, Run, RunPlace, RunState, Schedule,
+    Schedules, Skipped, Why, is_only_a_run,
 };
 use redshift_core::store::{Saved, Store, Whose};
 use redshift_core::text::visible;
 use redshift_core::timeline::{Item, Reason, Timeline};
+use redshift_core::trigger::{Flaw, LEAST_APART, MOST_APART, Trigger};
 use redshift_core::workspace::{
     Activity, Mode, Outcome, Project, Session, Workspace, Worktree, title_of,
 };
@@ -45,8 +46,8 @@ use redshift_i18n as i18n;
 use redshift_protocol::contract::Action;
 use redshift_protocol::contract::{
     BotItem, BotSheetPurpose, ModelItem, RunResult, ScheduleAgent, ScheduleBot, ScheduleDraft,
-    ScheduleEfforts, ScheduleItem, ScheduleList, ScheduleProject, ScheduleRefused, ScheduleRun,
-    ScheduleSheet, ScheduleTrigger, SidebarPlace,
+    ScheduleEfforts, ScheduleItem, ScheduleList, SchedulePart, ScheduleProject, ScheduleRefused,
+    ScheduleRun, ScheduleSheet, ScheduleTrigger, SidebarPlace, SkipReason, SkippedTimes,
 };
 use redshift_protocol::message::ToScreen;
 
@@ -106,6 +107,9 @@ impl Obstacle {
         }
     }
 }
+
+/// Why a draft is not saved, and where the user can change that.
+type Refusal = (Option<SchedulePart>, String);
 
 fn auto_with_bot(agent: &AgentId) -> String {
     tr!("schedules-auto-with-bot", agent = agent_name(agent))
@@ -167,7 +171,7 @@ impl Scheduling {
     }
 
     pub(super) fn load(store: &Store, workspace: &Workspace) -> Self {
-        let read = store.load_schedules();
+        let read = store.load_schedules(time_offset);
         let is_lost = read.is_err();
         let mut kept = report_error("read the schedules", read)
             .flatten()
@@ -264,6 +268,7 @@ impl State {
                 if let Some(screen) = self.screens.get_mut(at) {
                     screen.schedule_sheet.take_if(|shown| shown.id == sheet);
                 }
+                self.drop_what_is_over();
             }
             Action::SaveSchedule { draft } => self.save_schedule(at, draft),
             Action::SetScheduleOn { schedule, on } => {
@@ -311,6 +316,7 @@ impl State {
             differs |= schedule.look(now, time_offset);
         }
         differs |= self.end_left_runs();
+        self.drop_what_is_over();
         differs |= self.begin_what_is_owed(now);
         if differs {
             let _ = self.save_schedules();
@@ -338,7 +344,7 @@ impl State {
                 Some(session) if session.limit.is_some() => Ending::Limited,
                 _ => Ending::Stopped,
             };
-            schedule.finish(&id, ending);
+            schedule.finish(&id, ending, now());
             found = true;
         }
         if found {
@@ -362,8 +368,7 @@ impl State {
             }
             if let Some(why) = self.busy(&id) {
                 if let Some(schedule) = self.scheduling.kept.get_mut(&id) {
-                    schedule.skip(why, now);
-                    skipped = true;
+                    skipped |= schedule.skip(why);
                 }
             } else if !self.is_held(&id, now) && self.working_runs() < MOST_AT_ONCE {
                 self.examine(&id, Some(Cause::Time));
@@ -794,7 +799,7 @@ impl State {
         if !is_booked(entry)
             && let Some(schedule) = kept.of_session(session)
         {
-            schedule.finish(session, Ending::Limited);
+            schedule.finish(session, Ending::Limited, now());
         }
         if !kept.all.is_empty() {
             let _ = self.save_schedules();
@@ -819,10 +824,25 @@ impl State {
             return;
         };
         let id = schedule.id.clone();
-        if schedule.finish(session, ending_of(outcome)) {
+        if schedule.finish(session, ending_of(outcome), now()) {
             self.give_notice(Notice::GaveUp(id));
         }
         let _ = self.save_schedules();
+        self.drop_what_is_over();
+    }
+
+    /// Removes the schedules for a single moment that did what they were for, unless one is open on
+    /// a screen. Their sessions stay.
+    fn drop_what_is_over(&mut self) {
+        let shown = self.screens.iter().filter_map(|screen| {
+            let sheet = screen.schedule_sheet.as_ref()?;
+            sheet.schedule.clone()
+        });
+        let shown: HashSet<String> = shown.collect();
+        let is_over = |schedule: &Schedule| schedule.is_over() && !shown.contains(&schedule.id);
+        if self.scheduling.kept.all.iter().any(is_over) {
+            self.drop_schedules(is_over);
+        }
     }
 
     /// The app ends. What runs is not begun again, and it was not the user who stopped it.
@@ -902,12 +922,12 @@ impl State {
             if self.is_schedule_as_shown(at) {
                 self.keep_schedule(&draft)
             } else {
-                Err(tr!("schedules-changed"))
+                Err((None, tr!("schedules-changed")))
             }
         });
         let (id, before) = match kept {
             Ok(kept) => kept,
-            Err(problem) => return self.refuse_schedule(at, &draft.id, problem),
+            Err(refusal) => return self.refuse_schedule(at, &draft.id, refusal),
         };
         let sheet = self.screens.get_mut(at);
         let sheet = sheet.and_then(|screen| screen.schedule_sheet.as_mut());
@@ -936,7 +956,7 @@ impl State {
                     Err(error) => {
                         if let Some(Some(sheet)) = sheet {
                             sheet.is_saving = false;
-                            state.refuse_schedule(at, &draft.id, error.to_string());
+                            state.refuse_schedule(at, &draft.id, (None, error.to_string()));
                         }
                         state.scheduling.kept.put_back(&id, before);
                         let _ = state.save_schedules();
@@ -946,11 +966,12 @@ impl State {
         );
     }
 
-    fn refuse_schedule(&mut self, at: ScreenId, draft: &str, problem: String) {
+    fn refuse_schedule(&mut self, at: ScreenId, draft: &str, (part, problem): Refusal) {
         let screen = self.screens.get_mut(at);
         if let Some(sheet) = screen.and_then(|screen| screen.schedule_sheet.as_mut()) {
             sheet.refused = Some(ScheduleRefused {
                 draft: draft.to_owned(),
+                part,
                 problem,
             });
         }
@@ -970,30 +991,44 @@ impl State {
     fn keep_schedule(
         &mut self,
         draft: &ScheduleDraft,
-    ) -> Result<(String, Option<Schedule>), String> {
-        let trigger = trigger_of(&draft.trigger).filter(Trigger::is_valid);
+    ) -> Result<(String, Option<Schedule>), Refusal> {
+        let refusal = |part, problem| Err((Some(part), problem));
+        if draft.instruction.trim().is_empty() {
+            return refusal(SchedulePart::Instruction, tr!("schedules-incomplete"));
+        }
+        let Some(project) = self.workspace.project(&draft.project) else {
+            return refusal(SchedulePart::Project, tr!("schedules-incomplete"));
+        };
+        if draft.bot.is_empty() {
+            return refusal(SchedulePart::Bot, tr!("schedules-incomplete"));
+        }
+        let before = draft.schedule.as_ref();
+        let before = before.and_then(|id| Some(&self.scheduling.kept.get(id)?.plan.trigger));
+        let trigger = match chosen_trigger(&draft.trigger, before, now()) {
+            Ok(trigger) => trigger,
+            Err(problem) => return refusal(SchedulePart::Time, problem),
+        };
         let agent = AgentId::from(draft.agent.clone());
-        let project = self.workspace.project(&draft.project);
-        let (Some(trigger), Some(project), Some(known), false) = (
-            trigger,
-            project,
-            redshift_agent::agent(&agent),
-            draft.instruction.trim().is_empty() || draft.bot.is_empty(),
-        ) else {
-            return Err(tr!("schedules-incomplete"));
+        let Some(known) = redshift_agent::agent(&agent) else {
+            let name = agent_name(&agent);
+            let problem = Obstacle::UnknownAgent(name).text();
+            return refusal(SchedulePart::Agent, problem);
         };
         let mode = Mode::from(draft.mode.clone());
         if mode == Mode::Full {
-            return Err(tr!("schedules-no-full"));
+            return refusal(SchedulePart::Mode, Obstacle::FullAccess.text());
         }
         if !can_be_bot(&agent) {
-            return Err(tr!("agent-no-bots", agent = known.name()));
+            return refusal(
+                SchedulePart::Agent,
+                tr!("agent-no-bots", agent = known.name()),
+            );
         }
         if !known.abilities().modes.contains(&mode) {
-            return Err(tr!("schedules-incomplete"));
+            return refusal(SchedulePart::Mode, tr!("schedules-incomplete"));
         }
         if mode == Mode::Auto && auto_is_refused(&agent, project) {
-            return Err(auto_with_bot(&agent));
+            return refusal(SchedulePart::Mode, auto_with_bot(&agent));
         }
         let plan = Plan {
             bot: if draft.is_of_project {
@@ -1003,6 +1038,7 @@ impl State {
             },
             project: draft.project.clone(),
             instruction: draft.instruction.trim().to_owned(),
+            place: RunPlace::Worktree,
             trigger,
             agent,
             model: draft.model.clone(),
@@ -1010,7 +1046,7 @@ impl State {
             mode,
         };
         if let Some(id) = &draft.schedule {
-            let gone = || tr!("schedules-gone");
+            let gone = || (None, tr!("schedules-gone"));
             let schedule = self.scheduling.kept.get_mut(id).ok_or_else(gone)?;
             let before = schedule.clone();
             schedule.change(plan, now());
@@ -1205,6 +1241,8 @@ impl State {
             projects: self.schedule_projects(),
             agents: self.schedule_agents(),
             default_agent: self.agents.first_bot().into(),
+            least_apart: LEAST_APART,
+            most_apart: MOST_APART,
             refused: sheet.refused.clone(),
         })
     }
@@ -1227,6 +1265,7 @@ impl State {
             effort: plan.effort.clone(),
             mode: agent_mode(plan.mode),
             on: schedule.on,
+            is_past: schedule.has_passed(now()),
             next: schedule.next(now(), time_offset).map(seconds),
             is_owed: schedule.on && schedule.owed,
             problem: if schedule.gave_up() {
@@ -1264,19 +1303,15 @@ impl State {
             RunState::Stopped => RunResult::Stopped,
             RunState::Interrupted => RunResult::Interrupted,
             RunState::Limited => RunResult::Limited,
-            RunState::Skipped { why } => match why {
-                Why::Running => RunResult::Skipped,
-                Why::Waiting => RunResult::SkippedWaiting,
-                Why::InUse => RunResult::SkippedInUse,
-            },
         };
         ScheduleRun {
             at: seconds(run.at),
+            due: run.late_for().map(seconds),
             by_hand: run.cause == Cause::Hand,
             session,
             meaning: snapshot::run_meaning(&result),
             result,
-            times: run.times,
+            skipped: run.skipped.iter().copied().map(skipped_item).collect(),
         }
     }
 
@@ -1389,23 +1424,56 @@ fn auto_is_refused(agent: &AgentId, project: &Project) -> bool {
     redshift_agent::agent(agent).is_some_and(|agent| refuses_auto(agent, &folder))
 }
 
-fn trigger_of(trigger: &ScheduleTrigger) -> Option<Trigger> {
-    Some(match *trigger {
-        ScheduleTrigger::Hourly { minute } => Trigger::Hourly { minute },
-        ScheduleTrigger::Daily { at } => Trigger::Daily { at },
-        ScheduleTrigger::Weekdays { at } => Trigger::Weekdays { at },
-        ScheduleTrigger::Weekly { day, at } => Trigger::Weekly { day, at },
-        ScheduleTrigger::Unknown {} => return None,
-    })
+/// The time that the user chose, or what is wrong with it. One that has passed can stay as it was
+/// `before`.
+fn chosen_trigger(
+    chosen: &ScheduleTrigger,
+    before: Option<&Trigger>,
+    now: i64,
+) -> Result<Trigger, String> {
+    let trigger = match chosen {
+        ScheduleTrigger::Every { minutes } => Trigger::Every { minutes: *minutes },
+        ScheduleTrigger::Days { days, .. } if days.is_empty() => {
+            return Err(tr!("schedules-days-none"));
+        }
+        ScheduleTrigger::Days { days, at } => Trigger::Days {
+            days: days.iter().copied().collect(),
+            at: *at,
+        },
+        ScheduleTrigger::Once { at } => Trigger::Once { at: *at },
+        ScheduleTrigger::Unknown {} => return Err(tr!("schedules-incomplete")),
+    };
+    match (trigger.flaw(), &trigger) {
+        (Some(Flaw::TooOften), _) => Err(tr!("schedules-too-often", minutes = LEAST_APART)),
+        (Some(Flaw::TooRare), _) => Err(tr!("schedules-too-rare", hours = MOST_APART / 60)),
+        (Some(Flaw::NoTime), _) => Err(tr!("schedules-incomplete")),
+        (None, Trigger::Once { at }) if *at <= now && before != Some(&trigger) => {
+            Err(tr!("schedules-once-past"))
+        }
+        (None, _) => Ok(trigger),
+    }
 }
 
 fn trigger_item(trigger: &Trigger) -> ScheduleTrigger {
     match trigger {
-        Trigger::Hourly { minute } => ScheduleTrigger::Hourly { minute: *minute },
-        Trigger::Daily { at } => ScheduleTrigger::Daily { at: *at },
-        Trigger::Weekdays { at } => ScheduleTrigger::Weekdays { at: *at },
-        Trigger::Weekly { day, at } => ScheduleTrigger::Weekly { day: *day, at: *at },
+        Trigger::Every { minutes } => ScheduleTrigger::Every { minutes: *minutes },
+        Trigger::Days { days, at } => ScheduleTrigger::Days {
+            days: days.iter().copied().collect(),
+            at: *at,
+        },
+        Trigger::Once { at } => ScheduleTrigger::Once { at: *at },
         Trigger::Unknown(_) => ScheduleTrigger::Unknown {},
+    }
+}
+
+fn skipped_item(skipped: Skipped) -> SkippedTimes {
+    SkippedTimes {
+        why: match skipped.why {
+            Why::Running => SkipReason::Running,
+            Why::Waiting => SkipReason::Waiting,
+            Why::InUse => SkipReason::InUse,
+        },
+        times: skipped.times,
     }
 }
 
@@ -1442,7 +1510,8 @@ mod tests {
                 bot: BotRef::Own("checker".into()),
                 project: state.workspace.projects[0].id.clone(),
                 instruction: "Look".into(),
-                trigger: Trigger::Hourly { minute: 0 },
+                place: RunPlace::Worktree,
+                trigger: Trigger::Every { minutes: 60 },
                 agent: AgentId::ClaudeCode,
                 model: None,
                 effort: None,
@@ -1461,16 +1530,18 @@ mod tests {
             on(|state| f(state.scheduling.kept.get_mut(&self.schedule).unwrap()))
         }
 
-        /// The next time comes. Returns what is said of the last run then.
-        fn next(&self, now: i64) -> (RunResult, u32) {
+        /// The next time comes. Returns what is said then of the times that passed.
+        fn next(&self, now: i64) -> Vec<(SkipReason, u32)> {
             self.edit(|entry| entry.owed = true);
             assert!(on(|state| state.begin_what_is_owed(now)), "nothing begins");
             let run = self.edit(|entry| {
                 assert!(!entry.owed);
                 entry.runs[0].clone()
             });
-            let run = on(|state| state.run_of(&run));
-            (run.result, run.times)
+            let skipped = on(|state| state.run_of(&run)).skipped.into_iter();
+            skipped
+                .map(|skipped| (skipped.why, skipped.times))
+                .collect()
         }
 
         fn note(&self, obstacle: Option<Obstacle>, cause: Option<Cause>) {
@@ -1555,6 +1626,7 @@ mod tests {
     #[test]
     fn an_agent_that_cannot_be_a_bot_gets_no_schedule() {
         let app = App::new();
+        let mut draft = draft(&app);
         on(|state| {
             state.agents.settings.agent = Some(AgentId::Codex);
             assert_eq!(state.agents.first_bot(), AgentId::ClaudeCode);
@@ -1565,21 +1637,10 @@ mod tests {
             };
             assert_eq!(codex.id, String::from(AgentId::Codex));
 
-            let plan = state.scheduling.kept.get(&app.schedule).unwrap();
-            let mut draft = ScheduleDraft {
-                id: "d".into(),
-                schedule: Some(app.schedule.clone()),
-                bot: "checker".into(),
-                is_of_project: false,
-                project: plan.plan.project.clone(),
-                instruction: "Look".into(),
-                trigger: ScheduleTrigger::Hourly { minute: 0 },
-                agent: codex.id.clone(),
-                model: None,
-                effort: None,
-                mode: AgentMode::Ask,
-            };
+            draft.agent = codex.id.clone();
+            draft.mode = AgentMode::Ask;
             let refused = tr!("agent-no-bots", agent = "Codex");
+            let refused = (Some(SchedulePart::Agent), refused);
             assert_eq!(state.keep_schedule(&draft).unwrap_err(), refused);
             draft.agent = AgentId::ClaudeCode.into();
             assert!(state.keep_schedule(&draft).is_ok());
@@ -1590,8 +1651,8 @@ mod tests {
     fn a_time_that_passes_says_why() {
         let app = App::new();
         on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
-        assert_eq!(app.next(2), (RunResult::Skipped, 1));
-        assert_eq!(app.next(3), (RunResult::Skipped, 2));
+        assert_eq!(app.next(2), [(SkipReason::Running, 1)]);
+        assert_eq!(app.next(3), [(SkipReason::Running, 2)]);
         let approval = Approval {
             id: "x".into(),
             tool: "Bash".into(),
@@ -1602,17 +1663,23 @@ mod tests {
             session_scope: Vec::new(),
         };
         on(|state| state.happened("a", Event::ApprovalRequested(approval)));
-        assert_eq!(app.next(4), (RunResult::SkippedWaiting, 1));
-        assert_eq!(app.next(5), (RunResult::SkippedWaiting, 2));
-        app.edit(|entry| entry.finish("a", Ending::Done));
+        let running = (SkipReason::Running, 2);
+        assert_eq!(app.next(4), [running.clone(), (SkipReason::Waiting, 1)]);
+        let waiting = (SkipReason::Waiting, 2);
+        assert_eq!(app.next(5), [running.clone(), waiting.clone()]);
+        app.edit(|entry| entry.finish("a", Ending::Done, 1));
         assert_eq!(
             app.next(6),
-            (RunResult::SkippedInUse, 1),
+            [running.clone(), waiting.clone(), (SkipReason::InUse, 1)],
             "it asks the user"
         );
         on(|state| state.lives.get_mut("a").unwrap().exchange.approvals.clear());
-        assert_eq!(app.next(7), (RunResult::SkippedInUse, 2), "it works");
-        assert_eq!(app.edit(|entry| entry.runs.len()), 4);
+        assert_eq!(
+            app.next(7),
+            [running, waiting, (SkipReason::InUse, 2)],
+            "it works"
+        );
+        assert_eq!(app.edit(|entry| entry.runs.len()), 1);
         on(|state| state.lives.get_mut("a").unwrap().working_since = None);
         assert!(!on(|state| state.is_busy(&app.schedule)));
     }
@@ -1675,7 +1742,10 @@ mod tests {
     #[test]
     fn a_schedule_that_gave_up_with_no_screen_there_is_told_later() {
         let app = App::new();
-        app.edit(|entry| entry.failures = 2);
+        app.edit(|entry| {
+            entry.failures = 2;
+            entry.failing_since = Some(0);
+        });
         on(|state| state.end_run("a", Some(Outcome::Failed), 1));
         connect(AT);
         assert_eq!(told(AT), [tr!("schedules-notify-gave-up")]);
@@ -1703,7 +1773,7 @@ mod tests {
         let app = App::new();
         on(|state| state.lives.get_mut("a").unwrap().working_since = Some(1));
         app.edit(|entry| entry.owed = true);
-        let runs = || app.edit(|entry| (entry.owed, entry.runs.len()));
+        let runs = || app.edit(|entry| (entry.owed, entry.runs[0].skipped.len()));
         super::super::depart(
             AT,
             Some(Wish {
@@ -1712,9 +1782,149 @@ mod tests {
             }),
         );
         on(State::look_at_clock);
-        assert_eq!(runs(), (true, 1), "neither begun nor skipped");
+        assert_eq!(runs(), (true, 0), "neither begun nor skipped");
         super::super::depart(AT, None);
-        assert_eq!(runs(), (false, 2), "the last run still goes on");
+        assert_eq!(runs(), (false, 1), "the last run still goes on");
+    }
+
+    /// The schedule is for one moment, which has come: its run goes on in "a".
+    fn only_once(app: &App) {
+        app.edit(|entry| {
+            entry.plan.trigger = Trigger::Once { at: 1 };
+            entry.checked_through = 1;
+        });
+    }
+
+    fn is_there(app: &App) -> bool {
+        on(|state| state.scheduling.kept.get(&app.schedule).is_some())
+    }
+
+    #[test]
+    fn a_schedule_for_one_moment_goes_once_that_is_done() {
+        let app = App::new();
+        only_once(&app);
+        on(|state| state.end_run("a", Some(Outcome::Done), 1));
+        assert!(!is_there(&app));
+        assert!(on(|state| state.workspace.session("a").is_some()));
+        restart();
+        assert!(!is_there(&app));
+    }
+
+    #[test]
+    fn a_schedule_for_one_moment_stays_off_if_that_failed() {
+        let app = App::new();
+        only_once(&app);
+        on(|state| state.end_run("a", Some(Outcome::Failed), 1));
+        let schedule = app.schedule.clone();
+        let turn = Action::SetScheduleOn { schedule, on: true };
+        on(|state| state.perform_schedule(AT, turn));
+        let item = on(|state| {
+            let entry = state.scheduling.kept.get(&app.schedule).unwrap();
+            state.schedule_item(entry)
+        });
+        assert!(!item.on && item.is_past);
+    }
+
+    #[test]
+    fn a_schedule_that_is_open_on_a_screen_stays_until_that_is_closed() {
+        let app = App::new();
+        only_once(&app);
+        let schedule = Some(app.schedule.clone());
+        on(|state| state.perform_schedule(AT, Action::EditSchedule { schedule }));
+        on(|state| state.end_run("a", Some(Outcome::Done), 1));
+        assert!(is_there(&app));
+        on(|state| {
+            let sheet = state.schedule_sheet(state.screens.get(AT).unwrap());
+            let sheet = sheet.unwrap().id;
+            state.perform_schedule(AT, Action::CloseSchedule { sheet });
+        });
+        assert!(!is_there(&app));
+    }
+
+    /// A draft of the schedule as it is.
+    fn draft(app: &App) -> ScheduleDraft {
+        let item = on(|state| {
+            let entry = state.scheduling.kept.get(&app.schedule).unwrap();
+            state.schedule_item(entry)
+        });
+        ScheduleDraft {
+            id: "d".into(),
+            schedule: Some(item.id),
+            bot: item.bot.id,
+            is_of_project: item.is_of_project,
+            project: item.project,
+            instruction: item.instruction,
+            trigger: item.trigger,
+            agent: item.agent,
+            model: item.model,
+            effort: item.effort,
+            mode: item.mode,
+        }
+    }
+
+    type Change = fn(&mut ScheduleDraft);
+
+    #[test]
+    fn a_draft_is_refused_with_where_that_can_be_changed() {
+        let app = App::new();
+        let ways: [(Change, SchedulePart); 9] = [
+            (
+                |it| it.instruction = " \n".into(),
+                SchedulePart::Instruction,
+            ),
+            (|it| it.project = "gone".into(), SchedulePart::Project),
+            (|it| it.bot.clear(), SchedulePart::Bot),
+            (
+                |it| it.trigger = ScheduleTrigger::Every { minutes: 29 },
+                SchedulePart::Time,
+            ),
+            (
+                |it| it.trigger = ScheduleTrigger::Every { minutes: 1441 },
+                SchedulePart::Time,
+            ),
+            (
+                |it| {
+                    it.trigger = ScheduleTrigger::Days {
+                        days: Vec::new(),
+                        at: 0,
+                    };
+                },
+                SchedulePart::Time,
+            ),
+            (
+                |it| it.trigger = ScheduleTrigger::Once { at: 9 },
+                SchedulePart::Time,
+            ),
+            (|it| it.agent = "other".into(), SchedulePart::Agent),
+            (
+                |it| it.mode = redshift_protocol::contract::AgentMode::Full,
+                SchedulePart::Mode,
+            ),
+        ];
+        let before = app.edit(|entry| entry.clone());
+        for (change, part) in ways {
+            let mut draft = draft(&app);
+            change(&mut draft);
+            let (found, problem) = on(|state| state.keep_schedule(&draft)).unwrap_err();
+            assert_eq!(found, Some(part), "{problem}");
+            assert_eq!(app.edit(|entry| entry.clone()), before);
+        }
+    }
+
+    #[test]
+    fn a_moment_that_has_passed_is_kept_only_if_it_was_chosen_before() {
+        let app = App::new();
+        only_once(&app);
+        on(|state| state.end_run("a", Some(Outcome::Failed), 1));
+        let mut draft = draft(&app);
+        draft.instruction = "Look again".into();
+        assert!(on(|state| state.keep_schedule(&draft)).is_ok());
+        assert!(!app.edit(|entry| entry.on));
+        draft.trigger = ScheduleTrigger::Once { at: now() - 1 };
+        assert!(on(|state| state.keep_schedule(&draft)).is_err());
+        draft.trigger = ScheduleTrigger::Once { at: now() + 60 };
+        assert!(on(|state| state.keep_schedule(&draft)).is_ok());
+        assert!(app.edit(|entry| entry.on), "it has a time to come");
     }
 
     fn git(folder: &Path, args: &[&str]) {
@@ -1740,7 +1950,7 @@ mod tests {
         fn new(count: usize) -> Self {
             let app = App::new();
             app.edit(|entry| {
-                entry.finish("a", Ending::Done);
+                entry.finish("a", Ending::Done, 1);
                 entry.owed = true;
             });
             let shop = app.data.join("shop");

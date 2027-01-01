@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::{AgentId, Offers};
+use crate::carry_over::schedules::carry_over;
 use crate::detail::Detail;
 use crate::draft::Drafts;
 use crate::errand::{Given, Record, Talk};
@@ -36,6 +37,8 @@ pub(crate) const WORKSPACE_VERSION: u32 = 2;
 pub(crate) const CONVERSATION_VERSION: u32 = 3;
 /// The same for what is being written.
 pub(crate) const DRAFT_VERSION: u32 = 2;
+/// The same for schedules.
+const SCHEDULES_VERSION: u32 = 2;
 
 pub(crate) const WORKSPACE_FILE: &str = "workspace.json";
 const AGENTS_FILE: &str = "agents.json";
@@ -319,12 +322,25 @@ impl Store {
         self.write(self.root.join(OFFERS_FILE), offers)
     }
 
-    pub fn load_schedules(&self) -> io::Result<Option<Schedules>> {
-        self.read(&self.root.join(SCHEDULES_FILE))
+    /// `offset_at` is how far local time is ahead of UTC. A file of the first version stays beside
+    /// the one that is made of it.
+    pub fn load_schedules(&self, offset_at: impl Fn(i64) -> i64) -> io::Result<Option<Schedules>> {
+        let path = self.root.join(SCHEDULES_FILE);
+        let Some(Ok(mut old)) = self.read_as::<Value>(VERSION, &path)? else {
+            return or_aside(&path, self.read_as(SCHEDULES_VERSION, &path)?);
+        };
+        carry_over(&mut old, offset_at);
+        let read = serde_json::from_value(old).map_err(text);
+        let read: Option<Schedules> = or_aside(&path, Some(read))?;
+        if let Some(schedules) = &read {
+            std::fs::copy(&path, path.with_extension("version-1.json"))?;
+            self.save_schedules(schedules)?;
+        }
+        Ok(read)
     }
 
     pub fn save_schedules(&self, schedules: &Schedules) -> io::Result<()> {
-        self.write(self.root.join(SCHEDULES_FILE), schedules)
+        self.write_as(SCHEDULES_VERSION, self.root.join(SCHEDULES_FILE), schedules)
     }
 
     pub fn load_items(&self, session: &str) -> io::Result<Option<Vec<Item>>> {
@@ -634,6 +650,30 @@ mod tests {
 
     fn store() -> Store {
         Store::new(std::env::temp_dir().join(format!("redshift-store-{}", new_id())))
+    }
+
+    #[test]
+    fn schedules_of_the_first_version_are_carried_over_once() {
+        let store = store();
+        let path = store.root.join(SCHEDULES_FILE);
+        let old = r#"{"version":1,"data":{"zone":"UTC","all":[{"id":"s",
+            "bot":{"type":"own","folder":"review"},"project":"p","instruction":"Look",
+            "trigger":{"type":"hourly","minute":15},"agent":"claude-code","model":null,
+            "effort":null,"mode":"auto","on":true,"checkedThrough":0,"owed":false,
+            "failures":0,"told":false,"runs":[]}]}}"#;
+        std::fs::create_dir_all(&store.root).unwrap();
+        std::fs::write(&path, old).unwrap();
+        let load = || store.load_schedules(|_| 0).unwrap().unwrap();
+        let read = load();
+        assert_eq!(read.all[0].next(0, |_| 0), Some(15 * 60));
+        let beside = path.with_extension("version-1.json");
+        assert_eq!(std::fs::read_to_string(&beside).unwrap(), old);
+        std::fs::remove_file(&beside).unwrap();
+        assert_eq!(load(), read);
+        assert!(!beside.exists(), "it is of the second by now");
+        std::fs::write(&path, r#"{"version":1,"data":{"all":[1]}}"#).unwrap();
+        assert!(store.load_schedules(|_| 0).is_err());
+        assert!(!path.exists(), "it is set aside");
     }
 
     #[test]

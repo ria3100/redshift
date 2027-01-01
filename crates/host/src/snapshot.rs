@@ -1710,13 +1710,9 @@ pub(crate) fn run_meaning(result: &RunResult) -> StateMeaning {
         RunResult::Done => StateMeaning::Done,
         RunResult::Waits => StateMeaning::Waits,
         RunResult::Running => StateMeaning::Working,
-        RunResult::Booked
-        | RunResult::Stopped
-        | RunResult::Interrupted
-        | RunResult::Limited
-        | RunResult::Skipped
-        | RunResult::SkippedWaiting
-        | RunResult::SkippedInUse => StateMeaning::Other,
+        RunResult::Booked | RunResult::Stopped | RunResult::Interrupted | RunResult::Limited => {
+            StateMeaning::Other
+        }
     }
 }
 
@@ -1967,9 +1963,6 @@ mod tests {
             RunResult::Stopped,
             RunResult::Interrupted,
             RunResult::Limited,
-            RunResult::Skipped,
-            RunResult::SkippedWaiting,
-            RunResult::SkippedInUse,
         ] {
             assert_eq!(run_meaning(&result), StateMeaning::Other, "{result:?}");
         }

@@ -15,18 +15,20 @@ use crate::errand;
 use crate::id::new_id;
 use crate::limit::{Limit, Stage, can_go_on_at};
 use crate::timeline::Item;
+use crate::trigger::{HOUR, MINUTE, Trigger};
 use crate::watch::Watch;
 use crate::workspace::{Activity, Bot, Mode, Place, Session, Status, Worker, Workspace};
 
-const MINUTE: i64 = 60;
-const HOUR: i64 = 3600;
-const DAY: i64 = 24 * HOUR;
 /// Minutes of a day.
 pub const DAY_MINUTES: u32 = 24 * 60;
 /// Runs that are remembered.
 const MOST_RUNS: usize = 20;
-/// Failures in a row after which a schedule is turned off.
+/// Failures in a row after which a schedule is turned off, if the first is [`FAILING`] ago.
 const MOST_FAILURES: u32 = 3;
+/// Seconds. The network or an agent's servers may be gone for some of them.
+const FAILING: i64 = 6 * HOUR;
+/// Seconds after its time from which on it is told which time a run was for.
+const LATE: i64 = 10 * MINUTE;
 /// Worktrees of its sessions with which a schedule begins no more, unless some of them can go.
 pub const MOST_WORKTREES: usize = 30;
 /// The clock may go back this far without anything running twice.
@@ -50,103 +52,13 @@ impl BotRef {
     }
 }
 
-/// Times of day are in minutes since midnight, days of the week count from Monday.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum Trigger {
-    Hourly {
-        minute: u32,
-    },
-    Daily {
-        at: u32,
-    },
-    Weekdays {
-        at: u32,
-    },
-    Weekly {
-        day: u32,
-        at: u32,
-    },
-    /// Of a later version, as it was saved.
-    #[serde(untagged)]
-    Unknown(serde_json::Value),
-}
-
-impl Trigger {
-    pub fn is_valid(&self) -> bool {
-        match self {
-            Self::Hourly { minute } => *minute < 60,
-            Self::Daily { at } | Self::Weekdays { at } => *at < DAY_MINUTES,
-            Self::Weekly { day, at } => *day < 7 && *at < DAY_MINUTES,
-            Self::Unknown(_) => false,
-        }
-    }
-
-    /// The first time after `from`; `None` if it does not go by the clock. A time that the clock
-    /// skips is when it goes on, and one that it shows twice is the first of them.
-    pub fn next(&self, from: i64, offset_at: impl Fn(i64) -> i64) -> Option<i64> {
-        let (at, days) = match self {
-            Self::Hourly { minute } => return Some(next_minute(*minute, from, offset_at)),
-            Self::Daily { at } => (*at, 0..=6),
-            Self::Weekdays { at } => (*at, 0..=4),
-            Self::Weekly { day, at } => (*at, i64::from(*day)..=i64::from(*day)),
-            Self::Unknown(_) => return None,
-        };
-        let today = (from + offset_at(from)).div_euclid(DAY);
-        // A week, and a day at each end for where the clock is set.
-        (today - 1..=today + 8)
-            .filter(|day| days.contains(&weekday(*day)))
-            .map(|day| instant(day * DAY + i64::from(at) * MINUTE, &offset_at))
-            .find(|time| *time > from)
-    }
-}
-
-/// From Monday. 1970 began on a Thursday.
-fn weekday(day: i64) -> i64 {
-    (day + 3).rem_euclid(7)
-}
-
-/// When the clock on the wall shows `local`, in seconds since 1970.
-fn instant(local: i64, offset_at: &impl Fn(i64) -> i64) -> i64 {
-    // The clock is not set twice within two days.
-    let (before, after) = (offset_at(local - DAY), offset_at(local + DAY));
-    let (first, second) = (local - before, local - after);
-    if offset_at(first) == before {
-        first
-    } else if offset_at(second) == after {
-        second
-    } else {
-        change(second, first, offset_at)
-    }
-}
-
-/// When the clock is set between two times with different offsets.
-fn change(mut before: i64, mut after: i64, offset_at: &impl Fn(i64) -> i64) -> i64 {
-    let old = offset_at(before);
-    while after - before > 1 {
-        let middle = before + (after - before) / 2;
-        if offset_at(middle) == old {
-            before = middle;
-        } else {
-            after = middle;
-        }
-    }
-    after
-}
-
-fn next_minute(minute: u32, from: i64, offset_at: impl Fn(i64) -> i64) -> i64 {
-    let wait = |time: i64| {
-        let shown = (time + offset_at(time)).rem_euclid(HOUR);
-        (i64::from(minute) * MINUTE - shown).rem_euclid(HOUR)
-    };
-    let next = from + 1 + wait(from + 1);
-    if offset_at(next) == offset_at(from) {
-        next
-    } else {
-        // Some clocks are set by half an hour.
-        let set = change(from, next, &offset_at);
-        set + wait(set)
-    }
+/// Where the sessions of a schedule work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunPlace {
+    /// Each in a worktree of its own.
+    #[default]
+    Worktree,
 }
 
 /// Why a run began.
@@ -170,10 +82,6 @@ pub enum RunState {
     Interrupted,
     /// At the usage limit, and it does not go on by itself.
     Limited,
-    /// A time passed without one.
-    Skipped {
-        why: Why,
-    },
 }
 
 /// Why a time passed without a run.
@@ -198,30 +106,45 @@ pub enum Ending {
     Limited,
 }
 
+/// Times that passed because of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skipped {
+    pub why: Why,
+    pub times: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
     /// Seconds since 1970.
     pub at: i64,
+    /// The time that it was for, unless the user began it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<i64>,
     pub cause: Cause,
     pub state: RunState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// How often in a row it was skipped for the same reason.
-    pub times: u32,
+    /// By reason, the first one first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<Skipped>,
 }
 
-/// Leaves out those of a later version, which are only history. Of one that was skipped without a
-/// reason, the run before is taken to have gone on.
+impl Run {
+    /// The time that it was for, if it began long after that.
+    pub fn late_for(&self) -> Option<i64> {
+        self.due.filter(|due| self.at - due >= LATE)
+    }
+}
+
+/// Leaves out those of a later version, which are only history.
 fn known_runs<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Run>, D::Error> {
     let runs = Vec::<serde_json::Value>::deserialize(input)?;
-    let known = runs.into_iter().filter_map(|mut run| {
-        if run.get("state").is_some_and(|state| state == "skipped") {
-            run["state"] = serde_json::to_value(RunState::Skipped { why: Why::Running }).ok()?;
-        }
-        serde_json::from_value(run).ok()
-    });
-    Ok(known.collect())
+    let known = runs.into_iter();
+    Ok(known
+        .filter_map(|run| serde_json::from_value(run).ok())
+        .collect())
 }
 
 /// What the user decides about a schedule.
@@ -231,6 +154,7 @@ pub struct Plan {
     pub bot: BotRef,
     pub project: String,
     pub instruction: String,
+    pub place: RunPlace,
     pub trigger: Trigger,
     pub agent: AgentId,
     /// `None` is the agent's default.
@@ -246,12 +170,20 @@ pub struct Schedule {
     #[serde(flatten)]
     pub plan: Plan,
     pub on: bool,
+    /// What `Trigger::Every` counts from, in seconds since 1970.
+    pub start: i64,
     /// The times until here were looked at, in seconds since 1970.
     pub checked_through: i64,
     /// A time has come, and nothing was begun for it yet. Several count as one.
     pub owed: bool,
+    /// The last of those times.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<i64>,
     /// In a row.
     pub failures: u32,
+    /// When the first of them ended, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failing_since: Option<i64>,
     /// The user was told that something is in its way.
     pub told: bool,
     /// Newest first.
@@ -265,9 +197,12 @@ impl Schedule {
             id: new_id(),
             plan,
             on: true,
+            start: now,
             checked_through: now,
             owed: false,
+            due: None,
             failures: 0,
+            failing_since: None,
             told: false,
             runs: Vec::new(),
         }
@@ -278,28 +213,65 @@ impl Schedule {
         !self.on && self.failures >= MOST_FAILURES
     }
 
-    /// Times that passed while it was off do not count.
+    /// It was for one moment only, which is over.
+    pub fn has_passed(&self, now: i64) -> bool {
+        matches!(self.plan.trigger, Trigger::Once { at } if at <= now)
+    }
+
+    /// It was for one moment only, and what was to be done then is done.
+    pub fn is_over(&self) -> bool {
+        let last = self.runs.iter().find(|run| run.cause == Cause::Time);
+        self.on
+            && !self.owed
+            && self.running().is_none()
+            && self.has_passed(self.checked_through)
+            && last.is_some_and(|run| run.state == RunState::Done)
+    }
+
+    /// Times that passed while it was off do not count, nor does what failed before. One without a
+    /// time to come stays off.
     pub fn turn(&mut self, on: bool, now: i64) {
-        if on && !self.on {
+        if on == self.on || (on && self.has_passed(now)) {
+            return;
+        }
+        if on {
             self.begin_anew(now);
         }
+        self.forget_failures();
         self.on = on;
     }
 
     /// Takes in what the user changed. With another trigger or project it begins anew; a run that
-    /// goes on is as it was.
+    /// goes on is as it was. One whose only time is over is off until it gets another.
     pub fn change(&mut self, plan: Plan, now: i64) {
-        if plan.trigger != self.plan.trigger || plan.project != self.plan.project {
+        let was_over = self.has_passed(now);
+        let is_once = matches!(plan.trigger, Trigger::Once { .. });
+        if plan.trigger != self.plan.trigger || (plan.project != self.plan.project && !is_once) {
             self.begin_anew(now);
         }
-        self.failures = 0;
+        self.forget_failures();
         self.plan = plan;
+        if !self.has_passed(now) {
+            self.on |= was_over;
+        } else if !self.owed && !self.is_running_for_its_time() {
+            self.on = false;
+        }
+    }
+
+    fn is_running_for_its_time(&self) -> bool {
+        self.running().is_some_and(|run| run.cause == Cause::Time)
     }
 
     fn begin_anew(&mut self, now: i64) {
+        self.start = now;
         self.checked_through = now;
         self.owed = false;
+        self.due = None;
+    }
+
+    fn forget_failures(&mut self) {
         self.failures = 0;
+        self.failing_since = None;
     }
 
     /// Notes whether a time has come. Returns whether there is something to save.
@@ -311,20 +283,20 @@ impl Schedule {
             self.checked_through = now;
             return true;
         }
-        let next = self.plan.trigger.next(self.checked_through, offset_at);
-        let has_come = next.is_some_and(|next| next <= now);
-        if has_come {
+        let last = (self.plan.trigger).last(self.checked_through, now, self.start, offset_at);
+        if last.is_some() {
             self.owed = true;
+            self.due = last;
             self.checked_through = now;
         }
-        has_come
+        last.is_some()
     }
 
     /// When it runs next by the clock.
     pub fn next(&self, now: i64, offset_at: impl Fn(i64) -> i64) -> Option<i64> {
         let from = self.checked_through.max(now);
         self.on
-            .then(|| self.plan.trigger.next(from, offset_at))
+            .then(|| self.plan.trigger.next(from, self.start, offset_at))
             .flatten()
     }
 
@@ -333,52 +305,66 @@ impl Schedule {
     }
 
     pub fn begin(&mut self, cause: Cause, session: &str, now: i64) {
-        if cause == Cause::Time {
+        let is_its_time = cause == Cause::Time;
+        if is_its_time {
             self.owed = false;
         }
-        self.add(Run {
+        let run = Run {
             at: now,
+            due: self.due.take_if(|_| is_its_time),
             cause,
             state: RunState::Running,
             session: Some(session.to_owned()),
-            times: 1,
-        });
-    }
-
-    /// The run in `session` did not begin after all.
-    pub fn take_back(&mut self, cause: Cause, session: &str) {
-        self.owed |= cause == Cause::Time;
-        self.runs
-            .retain(|run| run.session.as_deref() != Some(session));
-    }
-
-    /// The time passes without a run.
-    pub fn skip(&mut self, why: Why, now: i64) {
-        self.owed = false;
-        let state = RunState::Skipped { why };
-        if let Some(run) = self.runs.first_mut()
-            && run.state == state
-        {
-            run.at = now;
-            run.times = run.times.saturating_add(1);
-            return;
-        }
-        self.add(Run {
-            at: now,
-            cause: Cause::Time,
-            state,
-            session: None,
-            times: 1,
-        });
-    }
-
-    fn add(&mut self, run: Run) {
+            skipped: Vec::new(),
+        };
         self.runs.insert(0, run);
         self.runs.truncate(MOST_RUNS);
     }
 
+    /// The run in `session` did not begin after all.
+    pub fn take_back(&mut self, cause: Cause, session: &str) {
+        let is_it = |run: &mut Run| run.session.as_deref() == Some(session);
+        let due = self.runs.extract_if(.., is_it).find_map(|run| run.due);
+        self.owed |= cause == Cause::Time;
+        // Another time may have come meanwhile.
+        self.due = self.due.or(due);
+    }
+
+    /// The time passes without a run, because of the last one. There is no other to come for one
+    /// that is for one moment only, so that waits. Returns whether the time passed.
+    pub fn skip(&mut self, why: Why) -> bool {
+        if matches!(self.plan.trigger, Trigger::Once { .. }) {
+            return false;
+        }
+        self.owed = false;
+        self.due = None;
+        if let Some(run) = self.runs.first_mut() {
+            if let Some(skipped) = run.skipped.iter_mut().find(|skipped| skipped.why == why) {
+                skipped.times = skipped.times.saturating_add(1);
+            } else {
+                run.skipped.push(Skipped { why, times: 1 });
+            }
+        }
+        true
+    }
+
+    fn end_with_app(&mut self, is_limited: bool) {
+        let is_its_time = self.is_running_for_its_time();
+        let running = |run: &&mut Run| run.state == RunState::Running;
+        if let Some(run) = self.runs.iter_mut().find(running) {
+            run.state = if is_limited {
+                RunState::Limited
+            } else {
+                RunState::Interrupted
+            };
+        }
+        if is_its_time && self.has_passed(self.checked_through) && !self.owed {
+            self.on = false;
+        }
+    }
+
     /// The run in `session` ended. Returns whether the schedule was turned off because of it.
-    pub fn finish(&mut self, session: &str, ending: Ending) -> bool {
+    pub fn finish(&mut self, session: &str, ending: Ending, now: i64) -> bool {
         let Some(run) = self
             .runs
             .iter_mut()
@@ -394,16 +380,26 @@ impl Schedule {
             Ending::Limited => RunState::Limited,
         };
         let is_by_hand = run.cause == Cause::Hand;
+        if !is_by_hand && ending != Ending::Done && !self.owed && self.has_passed(now) {
+            self.on = false;
+        }
         match ending {
-            Ending::Done => self.failures = 0,
+            Ending::Done => self.forget_failures(),
             // The user sees what comes of what they begin.
-            Ending::Failed if !is_by_hand => self.failures += 1,
+            Ending::Failed if !is_by_hand => {
+                self.failures = self.failures.saturating_add(1);
+                self.failing_since.get_or_insert(now);
+            }
             Ending::Failed | Ending::Stopped | Ending::Interrupted | Ending::Limited => {}
         }
-        let gives_up = self.on && self.failures >= MOST_FAILURES;
+        let is_long = self
+            .failing_since
+            .is_some_and(|since| now - since >= FAILING);
+        let gives_up = self.on && self.failures >= MOST_FAILURES && is_long;
         if gives_up {
             self.on = false;
             self.owed = false;
+            self.due = None;
         }
         gives_up
     }
@@ -454,16 +450,14 @@ impl Schedules {
     /// limit, as `limit` has it for its session, ends there: whether the session goes on is up to
     /// the user, and the next run does not wait for that. Returns whether there was a run.
     pub fn restore(&mut self, limit: impl Fn(&str) -> Option<Limit>) -> bool {
-        let runs = self.all.iter_mut().flat_map(|schedule| &mut schedule.runs);
         let mut ran = false;
-        for run in runs.filter(|run| run.state == RunState::Running) {
-            let known = run.session.as_deref().and_then(&limit);
-            run.state = if known.is_some_and(|limit| limit.stage != Stage::Resuming) {
-                RunState::Limited
-            } else {
-                RunState::Interrupted
-            };
-            ran = true;
+        for schedule in &mut self.all {
+            while let Some(session) = schedule.running().map(|run| run.session.clone()) {
+                let known = session.as_deref().and_then(&limit);
+                let is_limited = known.is_some_and(|limit| limit.stage != Stage::Resuming);
+                schedule.end_with_app(is_limited);
+                ran = true;
+            }
         }
         ran
     }
@@ -596,7 +590,7 @@ impl Workspace {
             && !session.unarchived
     }
 
-    /// Adds a session for a run of `schedule`, in a worktree of its own. What is selected stays, and
+    /// Adds a session for a run of `schedule`, where the user wants it. What is selected stays, and
     /// so does a session that the user has prepared. Returns its ID.
     pub fn add_scheduled(
         &mut self,
@@ -617,7 +611,9 @@ impl Workspace {
             model: plan.model.clone(),
             effort: plan.effort.clone(),
             mode: plan.mode,
-            place: Place::NewWorktree,
+            place: match plan.place {
+                RunPlace::Worktree => Place::NewWorktree,
+            },
             schedule: Some(schedule.id.clone()),
             ..Session::new(&plan.project, &plan.agent, now)
         };
@@ -635,23 +631,11 @@ mod tests {
     use crate::clearing::Cleared;
     use crate::errand::{Errand, Helper, State};
     use crate::timeline::Reason;
+    use crate::trigger::{DAY, Flaw};
     use crate::workspace::{Look, Outcome, Worktree};
 
     /// Monday, 2027-03-01 00:00 UTC.
     const MONDAY: i64 = 20_878 * DAY;
-    /// New York goes from UTC-5 to UTC-4 on Sunday, 2027-03-14 at 07:00 UTC.
-    const SPRING: i64 = MONDAY + 13 * DAY + 7 * HOUR;
-    /// And back on Sunday, 2027-11-07 at 06:00 UTC.
-    const AUTUMN: i64 = MONDAY + 251 * DAY + 6 * HOUR;
-
-    fn new_york(at: i64) -> i64 {
-        if (SPRING..AUTUMN).contains(&at) {
-            -4 * HOUR
-        } else {
-            -5 * HOUR
-        }
-    }
-
     fn tokyo(_: i64) -> i64 {
         9 * HOUR
     }
@@ -664,11 +648,15 @@ mod tests {
         hour * 60 + minute
     }
 
-    fn times(trigger: &Trigger, from: i64, offset: fn(i64) -> i64, count: usize) -> Vec<i64> {
-        let next = |time: &i64| trigger.next(*time, offset);
-        std::iter::successors(next(&from), next)
-            .take(count)
-            .collect()
+    fn new_york(_: i64) -> i64 {
+        -5 * HOUR
+    }
+
+    fn days(at: u32) -> Trigger {
+        Trigger::Days {
+            days: (0..7).collect(),
+            at,
+        }
     }
 
     fn schedule(trigger: Trigger, now: i64) -> Schedule {
@@ -676,6 +664,7 @@ mod tests {
             bot: BotRef::Own("review".into()),
             project: "p".into(),
             instruction: "Look".into(),
+            place: RunPlace::Worktree,
             trigger,
             agent: AgentId::ClaudeCode,
             model: None,
@@ -686,68 +675,7 @@ mod tests {
     }
 
     fn daily(now: i64) -> Schedule {
-        schedule(Trigger::Daily { at: at(9, 0) }, now)
-    }
-
-    #[test]
-    fn times_are_those_on_the_wall() {
-        let nine = Trigger::Daily { at: at(9, 0) };
-        assert_eq!(
-            times(&nine, MONDAY, tokyo, 2),
-            [MONDAY + DAY, MONDAY + 2 * DAY]
-        );
-        assert_eq!(nine.next(MONDAY - 1, tokyo), Some(MONDAY));
-        let weekdays = Trigger::Weekdays { at: at(9, 0) };
-        let days: Vec<i64> = times(&weekdays, MONDAY, utc, 6)
-            .into_iter()
-            .map(|time| (time - MONDAY) / DAY)
-            .collect();
-        assert_eq!(days, [0, 1, 2, 3, 4, 7]);
-        let sunday = Trigger::Weekly { day: 6, at: 0 };
-        let first = MONDAY + 6 * DAY;
-        assert_eq!(times(&sunday, MONDAY, utc, 2), [first, first + 7 * DAY]);
-        assert_eq!(sunday.next(first - 1, utc), Some(first));
-        let hourly = Trigger::Hourly { minute: 15 };
-        let quarter = MONDAY + 15 * MINUTE;
-        assert_eq!(times(&hourly, MONDAY, utc, 2), [quarter, quarter + HOUR]);
-        let india = |_| 5 * HOUR + 30 * MINUTE;
-        assert_eq!(hourly.next(MONDAY, india), Some(MONDAY + 45 * MINUTE));
-    }
-
-    #[test]
-    fn a_time_that_the_clock_skips_is_when_it_goes_on() {
-        let half_past_two = Trigger::Daily { at: at(2, 30) };
-        let around = times(&half_past_two, SPRING - DAY, new_york, 3);
-        let before = SPRING - DAY + 30 * MINUTE;
-        assert_eq!(around, [before, SPRING, before + 2 * DAY - HOUR]);
-        let hourly = Trigger::Hourly { minute: 0 };
-        let hours = times(&hourly, SPRING - 1, new_york, 2);
-        assert_eq!(hours, [SPRING, SPRING + HOUR]);
-    }
-
-    #[test]
-    fn a_time_that_the_clock_shows_twice_comes_once() {
-        let half_past_one = Trigger::Daily { at: at(1, 30) };
-        let first = AUTUMN - 30 * MINUTE;
-        let around = times(&half_past_one, AUTUMN - 2 * HOUR, new_york, 2);
-        assert_eq!(around, [first, first + DAY + HOUR]);
-        let hourly = Trigger::Hourly { minute: 30 };
-        let hours = times(&hourly, AUTUMN - HOUR, new_york, 2);
-        assert_eq!(hours, [first, first + HOUR], "an hour is an hour");
-    }
-
-    #[test]
-    fn hours_follow_a_clock_that_is_set_by_half_an_hour() {
-        let set = MONDAY + 15 * HOUR;
-        let lord_howe = |at| {
-            if at < set {
-                11 * HOUR
-            } else {
-                10 * HOUR + HOUR / 2
-            }
-        };
-        let hourly = Trigger::Hourly { minute: 0 };
-        assert_eq!(hourly.next(set - HOUR, lord_howe), Some(set + HOUR / 2));
+        schedule(days(at(9, 0)), now)
     }
 
     #[test]
@@ -756,9 +684,9 @@ mod tests {
         let nine = MONDAY + 9 * HOUR;
         assert!(!schedule.look(nine - 1, utc));
         assert!(schedule.look(nine + 5 * DAY, utc), "the Mac slept");
-        assert!(schedule.owed);
+        assert_eq!((schedule.owed, schedule.due), (true, Some(nine + 5 * DAY)));
         schedule.begin(Cause::Time, "s", nine + 5 * DAY);
-        assert!(!schedule.owed);
+        assert_eq!((schedule.owed, schedule.due), (false, None));
         assert!(!schedule.look(nine + 5 * DAY + 60, utc));
         let next = schedule.next(nine + 5 * DAY + 60, utc);
         assert_eq!(next, Some(nine + 6 * DAY));
@@ -784,7 +712,7 @@ mod tests {
         plan.instruction = "Look again".into();
         schedule.change(plan.clone(), now);
         assert!(schedule.owed, "it is still to be done");
-        plan.trigger = Trigger::Daily { at: at(8, 0) };
+        plan.trigger = days(at(8, 0));
         schedule.change(plan, now);
         assert!(!schedule.owed);
         assert!(!schedule.look(now + 60, utc), "eight has passed today");
@@ -832,78 +760,148 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_goes_on_makes_the_next_one_pass() {
+    fn a_run_says_which_time_it_was_for_if_it_began_late() {
+        let nine = MONDAY + 9 * HOUR;
+        for (began, late_for) in [(LATE - 1, None), (LATE, Some(nine)), (DAY - 1, Some(nine))] {
+            let mut schedule = daily(MONDAY);
+            assert!(schedule.look(nine + began, utc));
+            schedule.begin(Cause::Hand, "hand", nine + began);
+            assert_eq!(schedule.runs[0].due, None, "the user wanted it now");
+            schedule.finish("hand", Ending::Done, nine + began);
+            schedule.begin(Cause::Time, "s", nine + began);
+            assert_eq!(schedule.runs[0].late_for(), late_for, "{began}");
+            schedule.take_back(Cause::Time, "s");
+            assert_eq!((schedule.owed, schedule.due), (true, Some(nine)));
+            assert_eq!(schedule.runs.len(), 1);
+        }
+    }
+
+    #[test]
+    fn times_that_pass_belong_to_the_run_that_was_in_the_way() {
         let mut schedule = daily(MONDAY);
         schedule.begin(Cause::Time, "s", 1);
-        for time in 2..60 {
+        for count in 0..60 {
             schedule.owed = true;
-            schedule.skip(Why::Running, time);
+            assert!(schedule.skip(if count % 3 == 0 {
+                Why::Waiting
+            } else {
+                Why::Running
+            }));
             assert!(!schedule.owed);
         }
-        assert_eq!(schedule.runs.len(), 2);
-        assert_eq!((schedule.runs[0].times, schedule.runs[0].at), (58, 59));
-        assert!(schedule.running().is_some());
-        assert!(!schedule.finish("s", Ending::Done));
-        assert!(schedule.running().is_none());
+        let skipped = |why, times| Skipped { why, times };
+        assert_eq!(schedule.runs.len(), 1, "it is still known that it runs");
+        assert_eq!(
+            schedule.runs[0].skipped,
+            [skipped(Why::Waiting, 20), skipped(Why::Running, 40)]
+        );
+        schedule.finish("s", Ending::Done, 2);
+        schedule.begin(Cause::Time, "t", 3);
+        assert_eq!(schedule.runs[0].skipped, []);
+        let saved = serde_json::to_value(&schedule).unwrap();
+        assert_eq!(serde_json::from_value::<Schedule>(saved).unwrap(), schedule);
+    }
+
+    fn once(at: i64) -> Schedule {
+        schedule(Trigger::Once { at }, MONDAY)
     }
 
     #[test]
-    fn times_that_pass_are_counted_as_long_as_the_reason_is_the_same() {
-        let mut schedule = daily(MONDAY);
-        schedule.begin(Cause::Time, "s", 1);
-        let reasons = [
-            Why::Running,
-            Why::Waiting,
-            Why::Waiting,
-            Why::InUse,
-            Why::Running,
-        ];
-        for (why, time) in reasons.into_iter().zip(2..) {
-            schedule.skip(why, time);
+    fn one_for_a_single_moment_is_over_once_that_is_done() {
+        let nine = MONDAY + 9 * HOUR;
+        let mut schedule = once(nine);
+        assert!(!schedule.look(nine - 1, utc) && !schedule.is_over());
+        // The Mac slept.
+        assert!(schedule.look(nine + DAY, utc) && !schedule.is_over());
+        schedule.begin(Cause::Time, "s", nine + DAY);
+        assert!(!schedule.is_over());
+        assert_eq!(schedule.next(nine + DAY, utc), None);
+        schedule.finish("s", Ending::Done, nine + 2 * DAY);
+        assert!(schedule.is_over());
+        let mut plan = schedule.plan.clone();
+        plan.instruction = "Look again".into();
+        schedule.change(plan.clone(), nine + 2 * DAY);
+        assert!(!schedule.is_over() && !schedule.on, "the user keeps it");
+        plan.trigger = Trigger::Once { at: nine + 3 * DAY };
+        schedule.change(plan, nine + 2 * DAY);
+        assert!(schedule.on && !schedule.is_over());
+        assert!(schedule.look(nine + 3 * DAY, utc));
+    }
+
+    #[test]
+    fn one_for_a_single_moment_stays_and_is_off_if_that_was_not_done() {
+        let nine = MONDAY + 9 * HOUR;
+        for ending in [Ending::Failed, Ending::Stopped, Ending::Limited] {
+            let mut schedule = once(nine);
+            schedule.look(nine, utc);
+            schedule.begin(Cause::Time, "s", nine);
+            assert!(!schedule.finish("s", ending, nine + 1));
+            assert!(!schedule.on && !schedule.is_over(), "{ending:?}");
+            schedule.turn(true, nine + 2);
+            assert!(!schedule.on, "no time is to come");
         }
-        let skipped = |run: &Run| match run.state {
-            RunState::Skipped { why } => Some((why, run.times, run.at)),
-            _ => None,
+        let mut schedule = once(nine);
+        schedule.look(nine, utc);
+        schedule.begin(Cause::Time, "s", nine);
+        let mut schedules = Schedules {
+            all: vec![schedule],
+            ..Schedules::default()
         };
-        let expected = [
-            (Why::Running, 1, 6),
-            (Why::InUse, 1, 5),
-            (Why::Waiting, 2, 4),
-            (Why::Running, 1, 2),
-        ];
-        let found: Vec<_> = schedule.runs.iter().map_while(skipped).collect();
-        assert_eq!(found, expected);
+        assert!(schedules.restore(|_| None));
+        assert!(!schedules.all[0].on && !schedules.all[0].is_over());
     }
 
     #[test]
-    fn one_that_was_skipped_without_a_reason_is_read_and_counted_on() {
-        let mut schedule = daily(MONDAY);
-        schedule.begin(Cause::Time, "s", 1);
-        schedule.skip(Why::Waiting, 2);
-        let mut saved = serde_json::to_value(&schedule).unwrap();
-        let read = |saved: &serde_json::Value| -> Schedule {
-            serde_json::from_value(saved.clone()).unwrap()
-        };
-        assert_eq!(read(&saved), schedule);
-        saved["runs"][0]["state"] = "skipped".into();
-        let mut old = read(&saved);
-        assert_eq!(old.runs[0].state, RunState::Skipped { why: Why::Running });
-        assert_eq!(old.runs[1..], schedule.runs[1..]);
-        old.skip(Why::Running, 3);
-        assert_eq!((old.runs.len(), old.runs[0].times), (2, 2));
-        assert_eq!(read(&serde_json::to_value(&old).unwrap()), old);
-        saved["runs"][0]["state"] = "of a later version".into();
-        assert_eq!(read(&saved).runs, schedule.runs[1..]);
+    fn a_moment_is_not_used_up_by_what_the_user_begins() {
+        let nine = MONDAY + 9 * HOUR;
+        let mut schedule = once(nine);
+        schedule.begin(Cause::Hand, "s", MONDAY);
+        assert!(schedule.look(nine, utc));
+        assert!(!schedule.skip(Why::Running), "there is no other");
+        schedule.finish("s", Ending::Failed, nine + 1);
+        assert!(schedule.on && schedule.owed);
+        schedule.begin(Cause::Hand, "t", nine + 2);
+        schedule.finish("t", Ending::Done, nine + 3);
+        assert!(!schedule.is_over(), "that was not it");
+        schedule.turn(false, nine + 4);
+        assert!(!schedule.look(nine + 5, utc));
+        assert!(!schedule.is_over(), "the user turned it off");
+    }
+
+    #[test]
+    fn another_moment_that_is_chosen_during_the_run_still_comes() {
+        let nine = MONDAY + 9 * HOUR;
+        let mut schedule = once(nine);
+        schedule.look(nine, utc);
+        schedule.begin(Cause::Time, "s", nine);
+        let mut plan = schedule.plan.clone();
+        plan.trigger = Trigger::Once { at: nine + DAY };
+        schedule.change(plan, nine + 1);
+        schedule.finish("s", Ending::Failed, nine + 2);
+        assert!(schedule.on && schedule.look(nine + DAY, utc));
+    }
+
+    #[test]
+    fn a_moment_that_passes_while_it_is_off_is_gone() {
+        let mut schedule = once(MONDAY + HOUR);
+        schedule.turn(false, MONDAY);
+        assert!(!schedule.look(MONDAY + DAY, utc));
+        schedule.turn(true, MONDAY + DAY);
+        assert!(!schedule.on);
+        let mut plan = schedule.plan.clone();
+        plan.instruction = "Look again".into();
+        schedule.change(plan, MONDAY + DAY);
+        assert!(!schedule.on);
     }
 
     #[test]
     fn what_keeps_failing_is_turned_off() {
         let mut schedule = daily(MONDAY);
-        let run = |schedule: &mut Schedule, cause, ending| {
-            schedule.begin(cause, "s", 1);
-            schedule.finish("s", ending)
+        let run = |schedule: &mut Schedule, cause, ending, now| {
+            schedule.begin(cause, "s", now);
+            schedule.finish("s", ending, now)
         };
-        for ending in [
+        for (hour, ending) in [
             Ending::Failed,
             Ending::Failed,
             Ending::Done,
@@ -912,17 +910,47 @@ mod tests {
             Ending::Interrupted,
             Ending::Limited,
             Ending::Failed,
-        ] {
-            assert!(!run(&mut schedule, Cause::Time, ending), "{ending:?}");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = i64::try_from(hour).unwrap() * FAILING;
+            assert!(!run(&mut schedule, Cause::Time, ending, now), "{ending:?}");
         }
-        assert!(!run(&mut schedule, Cause::Hand, Ending::Failed));
+        let now = 8 * FAILING;
+        assert!(!run(&mut schedule, Cause::Hand, Ending::Failed, now));
         schedule.owed = true;
-        assert!(run(&mut schedule, Cause::Time, Ending::Failed));
+        assert!(run(&mut schedule, Cause::Time, Ending::Failed, now));
         assert!(!schedule.on && schedule.gave_up() && !schedule.owed);
-        assert!(!schedule.finish("s", Ending::Failed), "it has ended");
-        schedule.turn(true, 9);
+        assert!(!schedule.finish("s", Ending::Failed, now), "it has ended");
+        schedule.turn(true, now);
         assert!(!schedule.gave_up());
-        assert_eq!(schedule.failures, 0);
+        assert_eq!((schedule.failures, schedule.failing_since), (0, None));
+    }
+
+    #[test]
+    fn a_few_hours_of_failures_turn_nothing_off() {
+        let failing = |apart: i64| {
+            let mut schedule = daily(MONDAY);
+            let fails = |count: &i64| {
+                let now = MONDAY + count * apart;
+                schedule.begin(Cause::Time, "s", now);
+                schedule.finish("s", Ending::Failed, now)
+            };
+            (0..100).find(fails).unwrap() + 1
+        };
+        assert_eq!(failing(30 * MINUTE), 13);
+        assert_eq!(failing(HOUR), 7);
+        assert_eq!(failing(3 * HOUR), 3);
+        assert_eq!(failing(DAY), 3, "never fewer");
+
+        let mut schedule = daily(MONDAY);
+        for count in 0..5 {
+            schedule.begin(Cause::Time, "s", MONDAY);
+            assert!(!schedule.finish("s", Ending::Failed, MONDAY + count));
+        }
+        schedule.turn(false, MONDAY);
+        assert!(!schedule.gave_up(), "it was the user");
     }
 
     #[test]
@@ -930,7 +958,7 @@ mod tests {
         let mut schedule = daily(MONDAY);
         for time in 0..50 {
             schedule.begin(Cause::Hand, "s", time);
-            schedule.finish("s", Ending::Done);
+            schedule.finish("s", Ending::Done, 1);
         }
         assert_eq!(schedule.runs.len(), MOST_RUNS);
         assert_eq!(schedule.runs[0].at, 49);
@@ -980,7 +1008,7 @@ mod tests {
             assert!(schedules.restore(|_| Some(limit(stage))));
             let schedule = &mut schedules.all[0];
             assert_eq!(schedule.runs[0].state, state, "{stage:?}");
-            assert!(!schedule.finish("s", Ending::Done), "it counts once");
+            assert!(!schedule.finish("s", Ending::Done, 1), "it counts once");
             assert_eq!((schedule.failures, schedule.runs.len()), (0, 1));
         }
     }
@@ -1019,7 +1047,7 @@ mod tests {
         let mut read: Schedules = serde_json::from_value(saved).unwrap();
         assert!(read.all[1].runs.is_empty(), "only that run is left out");
         let unknown = &mut read.all[0];
-        assert!(!unknown.plan.trigger.is_valid());
+        assert_eq!(unknown.plan.trigger.flaw(), Some(Flaw::NoTime));
         assert!(!unknown.look(MONDAY + 9 * DAY, utc) && !unknown.owed);
         assert_eq!(unknown.next(MONDAY, utc), None);
         let again = serde_json::to_value(&read).unwrap();
@@ -1172,18 +1200,6 @@ mod tests {
         ] {
             assert!(!is_only_a_run(&[asked(), item.clone()]), "{item:?}");
         }
-    }
-
-    #[test]
-    fn times_that_no_clock_shows_are_refused() {
-        for trigger in [
-            Trigger::Hourly { minute: 60 },
-            Trigger::Daily { at: DAY_MINUTES },
-            Trigger::Weekly { day: 7, at: 0 },
-        ] {
-            assert!(!trigger.is_valid(), "{trigger:?}");
-        }
-        assert!(Trigger::Weekly { day: 6, at: 1439 }.is_valid());
     }
 
     #[test]

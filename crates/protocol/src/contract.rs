@@ -516,6 +516,9 @@ redshift_shape::contract! {
         projects: Vec<ScheduleProject>,
         agents: Vec<ScheduleAgent>,
         default_agent: String,
+        /// Minutes that runs are at least and at most apart.
+        least_apart: u32,
+        most_apart: u32,
         /// Why the last draft was not saved.
         refused: Option<ScheduleRefused>,
     }
@@ -536,6 +539,8 @@ redshift_shape::contract! {
         effort: Option<String>,
         mode: AgentMode,
         on: bool,
+        /// Its only time has passed, so it cannot be turned on.
+        is_past: bool,
         /// Seconds since 1970.
         next: Option<f64>,
         /// Its time has come, and it has not begun yet.
@@ -561,12 +566,19 @@ redshift_shape::contract! {
     struct ScheduleRun {
         /// Seconds since 1970.
         at: f64,
+        /// The time that it was for, if it began long after that; in seconds since 1970.
+        due: Option<f64>,
         by_hand: bool,
         /// `None` if there is none any more.
         session: Option<String>,
         result: RunResult,
         meaning: StateMeaning,
-        /// How often in a row it was skipped for the same reason.
+        /// The times that passed because of it.
+        skipped: Vec<SkippedTimes>,
+    }
+
+    struct SkippedTimes {
+        why: SkipReason,
         times: u32,
     }
 
@@ -622,6 +634,8 @@ redshift_shape::contract! {
 
     struct ScheduleRefused {
         draft: String,
+        /// Where the user can change that, unless it is about all of it.
+        part: Option<SchedulePart>,
         problem: String,
     }
 
@@ -1221,12 +1235,13 @@ redshift_shape::contract! {
         Lost,
     }
 
-    /// Times of day are in minutes since midnight, days of the week count from Monday.
     enum ScheduleTrigger {
-        Hourly { minute: u32 },
-        Daily { at: u32 },
-        Weekdays { at: u32 },
-        Weekly { day: u32, at: u32 },
+        /// So many minutes apart.
+        Every { minutes: u32 },
+        /// Days count from Monday, which is 0. The time is in minutes since midnight.
+        Days { days: Vec<u32>, at: u32 },
+        /// In seconds since 1970.
+        Once { at: i64 },
         /// Of a later version.
         Unknown {},
     }
@@ -1253,13 +1268,20 @@ redshift_shape::contract! {
         Interrupted,
         /// At the usage limit.
         Limited,
-        /// The run before still went on.
-        Skipped,
-        /// The run before waited for the user.
-        SkippedWaiting,
-        /// The user went on in the last session.
-        SkippedInUse,
     }
+
+    /// Why a time passed without a run.
+    enum SkipReason {
+        /// The run before still went on.
+        Running,
+        /// The run before waited for the user.
+        Waiting,
+        /// The user went on in its session.
+        InUse,
+    }
+
+    /// What the user decides about a schedule.
+    enum SchedulePart { Instruction, Project, Bot, Time, Agent, Mode }
 
     enum WatchMark { Quiet, Working, AwaitsPush, Paused, Stuck, Ended }
 

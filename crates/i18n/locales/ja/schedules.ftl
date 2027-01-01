@@ -21,18 +21,35 @@ schedules-project = プロジェクト
 schedules-no-bots = 使える Bot なし
 schedules-instruction = 指示
 schedules-instruction-placeholder = 毎回 Bot にしてほしいこと
-schedules-when = きっかけ
-schedules-hourly = 毎時
-schedules-daily = 毎日
-schedules-weekdays = 平日
-schedules-weekly = 毎週
-schedules-minute = 分
+schedules-when = 繰り返し
+schedules-repeat-days = 曜日を選ぶ
+schedules-repeat-interval = 一定の間隔
+schedules-repeat-once = しない（1 回だけ）
+schedules-interval = 間隔
+schedules-interval-hours = 時間
+schedules-interval-minutes = 分
+schedules-interval-note = { $minutes }分以上の間隔を、1分刻みで選べます
+schedules-too-often = 間隔は{ $minutes }分以上にしてください。
+schedules-too-rare = 間隔は{ $hours }時間以内にしてください。
+schedules-date = 日時
+schedules-once-note = 成功すると一覧から消えます。セッションは残ります
+schedules-once-past = これからの日時を選んでください。
+schedules-once-off = 日時を過ぎたためオフ
+schedules-days-none = 曜日を1つ以上選んでください。
 schedules-time = 時刻
 schedules-day = 曜日
-schedules-when-hourly = 毎時 { $minute }分
 schedules-when-daily = 毎日 { $time }
 schedules-when-weekdays = 平日 { $time }
-schedules-when-weekly = 毎週{ $day } { $time }
+schedules-when-days = { $days } { $time }
+schedules-when-once = 1 回だけ { $time }
+schedules-when-interval =
+    { $hours ->
+        [0] { $minutes }分ごと
+       *[other] { $minutes ->
+            [0] { $hours }時間ごと
+           *[other] { $hours }時間{ $minutes }分ごと
+        }
+    }
 schedules-next = 次回: { $time }
 schedules-owed = 始められるようになりしだい実行
 schedules-gone-project = なくなったプロジェクト
@@ -45,21 +62,13 @@ schedules-by-hand = 手動
 schedules-result-booked = 利用上限のリセット待ち
 schedules-result-interrupted = Redshift の終了で中断
 schedules-result-limited = 利用上限で停止
-schedules-result-skipped =
+schedules-run-due = { $time } の分
+schedules-skipped =
     { $count ->
-        [1] 前回が作業中のため見送り
-       *[other] 前回が作業中のため { $count } 回見送り
+        [1] 次の回を見送り（{ $why }）
+       *[other] 次の { $count } 回を見送り（{ $why }）
     }
-schedules-skipped-waiting =
-    { $count ->
-        [1] 前回が確認待ちのため見送り
-       *[other] 前回が確認待ちのため { $count } 回見送り
-    }
-schedules-skipped-in-use =
-    { $count ->
-        [1] 前回のセッションが使用中のため見送り
-       *[other] 前回のセッションが使用中のため { $count } 回見送り
-    }
+schedules-in-use = 使用中
 schedules-last = 前回: { $result }、{ $time }
 schedules-review = ファイルを確認…
 schedules-delete = 削除…
@@ -77,16 +86,16 @@ schedules-bot-changed = 同意した後に、Bot のファイルが変わりま�
 schedules-unknown-agent = このバージョンの Redshift は、エージェント「{ $agent }」に対応していません。
 schedules-auto-with-bot = Bot のファイルが作業するフォルダの中にあるため、権限が「自動」だと { $agent } が変更できてしまいます。別の権限を選んでください。
 schedules-unsaved = 保存できなかったため、実行しませんでした: { $reason }
-schedules-gave-up = 3 回続けて失敗したため、オフにしました。もう一度試すには、オンにしてください。
+schedules-gave-up = 続けて失敗したため、オフにしました。もう一度試すには、オンにしてください。
 schedules-incomplete = Bot、プロジェクト、時刻を選び、指示を入力してください。
 schedules-gone = この予定は削除されています。
 schedules-changed = この予定は、開いている間にほかの場所で変更されました。閉じて開き直すと、今の内容を確認できます。
 schedules-notify-blocked = 予定を実行できません
-schedules-notify-gave-up = 3 回続けて失敗したため、予定をオフにしました
+schedules-notify-gave-up = 続けて失敗したため、予定をオフにしました
 schedules-lost-title = 予定を読み込めませんでした
 schedules-lost = ファイルは同じ場所に別の名前で残し、中の予定は実行しません。予定を作り直してください。
 schedules-when-unknown = 対応していない種類
-schedules-unknown-trigger = このバージョンの Redshift が対応していない種類のきっかけです。予定は残りますが、実行しません。
+schedules-unknown-trigger = このバージョンの Redshift が対応していない種類の繰り返しです。予定は残りますが、実行しません。
 schedules-no-full = 予定では「フルアクセス」を使えません。別の権限を選んでください。
 schedules-too-many = この予定のセッションの worktree が { $count } 個あります。いくつか削除すると、再開します。
 schedules-sessions = セッション { $count } 件

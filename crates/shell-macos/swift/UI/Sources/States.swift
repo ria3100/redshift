@@ -59,9 +59,6 @@ extension ScheduleRun {
         case .stopped: StateText(L10n.stateStopped)
         case .interrupted: StateText(L10n.stateCutOff, full: L10n.schedulesResultInterrupted)
         case .limited: StateText(L10n.stateLimited, full: L10n.schedulesResultLimited)
-        case .skipped: StateText(L10n.stateSkipped, full: L10n.schedulesResultSkipped(count: Int(times)))
-        case .skippedWaiting: StateText(L10n.stateSkipped, full: L10n.schedulesSkippedWaiting(count: Int(times)))
-        case .skippedInUse: StateText(L10n.stateSkipped, full: L10n.schedulesSkippedInUse(count: Int(times)))
         }
     }
 }

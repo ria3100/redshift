@@ -6,6 +6,7 @@
 //! until a time, and which are listed apart because nothing happens there.
 
 use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 
 use crate::watch::{News, Watch};
 use crate::workspace::{Activity, Outcome, Project, Session, Status, Workspace};
@@ -354,6 +355,29 @@ impl Workspace {
         found.into_iter().map(|(_, session)| session).collect()
     }
 
+    /// The runs of schedules that are only done and that a later one of the same schedule followed,
+    /// which is only done too. The user is told of the last one alone.
+    pub fn followed_runs(&self, activity: impl Fn(&str) -> Activity) -> HashSet<&str> {
+        let mut last: HashMap<&str, &Session> = HashMap::new();
+        let mut followed = HashSet::new();
+        for session in &self.sessions {
+            let is_only_done =
+                !session.operation_failed && session.status(activity(&session.id)) == Status::Done;
+            let Some(schedule) = session.schedule.as_deref().filter(|_| is_only_done) else {
+                continue;
+            };
+            let before = last.get(schedule).copied();
+            // The newest comes first.
+            let (later, earlier) = match before {
+                Some(before) if session.updated_at <= before.updated_at => (before, Some(session)),
+                before => (session, before),
+            };
+            last.insert(schedule, later);
+            followed.extend(earlier.map(|earlier| earlier.id.as_str()));
+        }
+        followed
+    }
+
     /// Ends the snoozes that are over. Their sessions want attention, except those the user sees.
     /// Returns whether there were any.
     pub fn wake(&mut self, now: i64, seen: &[String]) -> bool {
@@ -486,6 +510,36 @@ mod tests {
         workspace.select("failed");
         workspace.select("asks");
         assert_eq!(ids(&workspace), ["asks", "newer", "done"], "seen or not");
+    }
+
+    #[test]
+    fn only_the_last_of_the_runs_that_are_done_is_told() {
+        let ids = [
+            "newest", "last", "failed", "asks", "broke", "old", "other", "own",
+        ];
+        let mut workspace = workspace(&ids);
+        for (session, updated_at) in workspace.sessions.iter_mut().zip([5, 5, 9, 9, 9, 1, 0, 0]) {
+            session.updated_at = updated_at;
+            session.unseen = Some(Outcome::Done);
+            session.schedule = Some("s".into());
+        }
+        workspace.session_mut("failed").unwrap().unseen = Some(Outcome::Failed);
+        workspace.session_mut("broke").unwrap().operation_failed = true;
+        workspace.session_mut("other").unwrap().schedule = Some("t".into());
+        workspace.session_mut("own").unwrap().schedule = None;
+        let activity = |id: &str| match id {
+            "asks" => Activity::NeedsApproval,
+            _ => Activity::Idle,
+        };
+        let followed = |workspace: &Workspace| -> Vec<String> {
+            let found = workspace.followed_runs(activity);
+            let ids = ids.iter().filter(|id| found.contains(**id));
+            ids.map(|id| (*id).to_owned()).collect()
+        };
+        assert_eq!(followed(&workspace), ["last", "old"]);
+        assert_eq!(workspace.attention(activity).len(), 8, "all are still new");
+        workspace.session_mut("old").unwrap().updated_at = 6;
+        assert_eq!(followed(&workspace), ["newest", "last"], "it went on");
     }
 
     #[test]

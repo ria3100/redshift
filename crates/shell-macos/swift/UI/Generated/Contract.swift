@@ -713,9 +713,11 @@ nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
     public var projects: [ScheduleProject]
     public var agents: [ScheduleAgent]
     public var defaultAgent: String
+    public var leastApart: UInt32
+    public var mostApart: UInt32
     public var refused: ScheduleRefused?
 
-    public init(id: String, item: ScheduleItem?, project: String?, bot: String?, isOfProject: Bool, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, refused: ScheduleRefused?) {
+    public init(id: String, item: ScheduleItem?, project: String?, bot: String?, isOfProject: Bool, projects: [ScheduleProject], agents: [ScheduleAgent], defaultAgent: String, leastApart: UInt32, mostApart: UInt32, refused: ScheduleRefused?) {
         self.id = id
         self.item = item
         self.project = project
@@ -724,6 +726,8 @@ nonisolated public struct ScheduleSheet: Codable, Hashable, Sendable {
         self.projects = projects
         self.agents = agents
         self.defaultAgent = defaultAgent
+        self.leastApart = leastApart
+        self.mostApart = mostApart
         self.refused = refused
     }
 }
@@ -742,6 +746,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var effort: String?
     public var mode: AgentMode
     public var on: Bool
+    public var isPast: Bool
     public var next: Double?
     public var isOwed: Bool
     public var problem: String?
@@ -753,7 +758,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
     public var isBusy: Bool
     public var runs: [ScheduleRun]
 
-    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, runs: [ScheduleRun]) {
+    public init(id: String, bot: BotItem, isOfProject: Bool, project: String, projectName: String?, instruction: String, trigger: ScheduleTrigger, agent: String, agentName: String, model: String?, effort: String?, mode: AgentMode, on: Bool, isPast: Bool, next: Double?, isOwed: Bool, problem: String?, limitResetsAt: Double?, canReview: Bool, sessions: UInt32, canTidy: Bool, checksWorktrees: Bool, isBusy: Bool, runs: [ScheduleRun]) {
         self.id = id
         self.bot = bot
         self.isOfProject = isOfProject
@@ -767,6 +772,7 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
         self.effort = effort
         self.mode = mode
         self.on = on
+        self.isPast = isPast
         self.next = next
         self.isOwed = isOwed
         self.problem = problem
@@ -782,18 +788,30 @@ nonisolated public struct ScheduleItem: Codable, Hashable, Sendable {
 
 nonisolated public struct ScheduleRun: Codable, Hashable, Sendable {
     public var at: Double
+    public var due: Double?
     public var byHand: Bool
     public var session: String?
     public var result: RunResult
     public var meaning: StateMeaning
-    public var times: UInt32
+    public var skipped: [SkippedTimes]
 
-    public init(at: Double, byHand: Bool, session: String?, result: RunResult, meaning: StateMeaning, times: UInt32) {
+    public init(at: Double, due: Double?, byHand: Bool, session: String?, result: RunResult, meaning: StateMeaning, skipped: [SkippedTimes]) {
         self.at = at
+        self.due = due
         self.byHand = byHand
         self.session = session
         self.result = result
         self.meaning = meaning
+        self.skipped = skipped
+    }
+}
+
+nonisolated public struct SkippedTimes: Codable, Hashable, Sendable {
+    public var why: SkipReason
+    public var times: UInt32
+
+    public init(why: SkipReason, times: UInt32) {
+        self.why = why
         self.times = times
     }
 }
@@ -888,10 +906,12 @@ nonisolated public struct ScheduleDraft: Codable, Hashable, Sendable {
 
 nonisolated public struct ScheduleRefused: Codable, Hashable, Sendable {
     public var draft: String
+    public var part: SchedulePart?
     public var problem: String
 
-    public init(draft: String, problem: String) {
+    public init(draft: String, part: SchedulePart?, problem: String) {
         self.draft = draft
+        self.part = part
         self.problem = problem
     }
 }
@@ -2384,27 +2404,24 @@ nonisolated public enum QueueState: Codable, Hashable, Sendable {
 }
 
 nonisolated public enum ScheduleTrigger: Codable, Hashable, Sendable {
-    case hourly(minute: UInt32)
-    case daily(at: UInt32)
-    case weekdays(at: UInt32)
-    case weekly(day: UInt32, at: UInt32)
+    case every(minutes: UInt32)
+    case days(days: [UInt32], at: UInt32)
+    case once(at: Int64)
     case unknown
 
     private enum CodingKeys: String, CodingKey {
-        case type, at, day, minute
+        case type, at, days, minutes
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         switch try container.decode(String.self, forKey: .type) {
-        case "hourly":
-            self = .hourly(minute: try container.decode(UInt32.self, forKey: .minute))
-        case "daily":
-            self = .daily(at: try container.decode(UInt32.self, forKey: .at))
-        case "weekdays":
-            self = .weekdays(at: try container.decode(UInt32.self, forKey: .at))
-        case "weekly":
-            self = .weekly(day: try container.decode(UInt32.self, forKey: .day), at: try container.decode(UInt32.self, forKey: .at))
+        case "every":
+            self = .every(minutes: try container.decode(UInt32.self, forKey: .minutes))
+        case "days":
+            self = .days(days: try container.decode([UInt32].self, forKey: .days), at: try container.decode(UInt32.self, forKey: .at))
+        case "once":
+            self = .once(at: try container.decode(Int64.self, forKey: .at))
         case "unknown":
             self = .unknown
         case let other:
@@ -2415,18 +2432,15 @@ nonisolated public enum ScheduleTrigger: Codable, Hashable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case let .hourly(minute):
-            try container.encode("hourly", forKey: .type)
-            try container.encode(minute, forKey: .minute)
-        case let .daily(at):
-            try container.encode("daily", forKey: .type)
+        case let .every(minutes):
+            try container.encode("every", forKey: .type)
+            try container.encode(minutes, forKey: .minutes)
+        case let .days(days, at):
+            try container.encode("days", forKey: .type)
+            try container.encode(days, forKey: .days)
             try container.encode(at, forKey: .at)
-        case let .weekdays(at):
-            try container.encode("weekdays", forKey: .type)
-            try container.encode(at, forKey: .at)
-        case let .weekly(day, at):
-            try container.encode("weekly", forKey: .type)
-            try container.encode(day, forKey: .day)
+        case let .once(at):
+            try container.encode("once", forKey: .type)
             try container.encode(at, forKey: .at)
         case .unknown:
             try container.encode("unknown", forKey: .type)
@@ -2487,9 +2501,6 @@ nonisolated public enum RunResult: Codable, Hashable, Sendable {
     case stopped
     case interrupted
     case limited
-    case skipped
-    case skippedWaiting
-    case skippedInUse
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -2514,12 +2525,6 @@ nonisolated public enum RunResult: Codable, Hashable, Sendable {
             self = .interrupted
         case "limited":
             self = .limited
-        case "skipped":
-            self = .skipped
-        case "skippedWaiting":
-            self = .skippedWaiting
-        case "skippedInUse":
-            self = .skippedInUse
         case let other:
             throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
         }
@@ -2544,12 +2549,93 @@ nonisolated public enum RunResult: Codable, Hashable, Sendable {
             try container.encode("interrupted", forKey: .type)
         case .limited:
             try container.encode("limited", forKey: .type)
-        case .skipped:
-            try container.encode("skipped", forKey: .type)
-        case .skippedWaiting:
-            try container.encode("skippedWaiting", forKey: .type)
-        case .skippedInUse:
-            try container.encode("skippedInUse", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SkipReason: Codable, Hashable, Sendable {
+    case running
+    case waiting
+    case inUse
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "running":
+            self = .running
+        case "waiting":
+            self = .waiting
+        case "inUse":
+            self = .inUse
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .running:
+            try container.encode("running", forKey: .type)
+        case .waiting:
+            try container.encode("waiting", forKey: .type)
+        case .inUse:
+            try container.encode("inUse", forKey: .type)
+        }
+    }
+}
+
+nonisolated public enum SchedulePart: Codable, Hashable, Sendable {
+    case instruction
+    case project
+    case bot
+    case time
+    case agent
+    case mode
+
+    private enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .type) {
+        case "instruction":
+            self = .instruction
+        case "project":
+            self = .project
+        case "bot":
+            self = .bot
+        case "time":
+            self = .time
+        case "agent":
+            self = .agent
+        case "mode":
+            self = .mode
+        case let other:
+            throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .instruction:
+            try container.encode("instruction", forKey: .type)
+        case .project:
+            try container.encode("project", forKey: .type)
+        case .bot:
+            try container.encode("bot", forKey: .type)
+        case .time:
+            try container.encode("time", forKey: .type)
+        case .agent:
+            try container.encode("agent", forKey: .type)
+        case .mode:
+            try container.encode("mode", forKey: .type)
         }
     }
 }

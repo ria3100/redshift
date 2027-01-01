@@ -20,5 +20,4 @@ state-pull-ended = PR 終了
 state-reset = リセット待ち
 state-resume = 再開の確認
 state-limited = 利用上限
-state-skipped = 見送り
 state-timed-out = 時間切れ

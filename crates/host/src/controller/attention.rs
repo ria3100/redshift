@@ -4,6 +4,8 @@
 
 //! What the user has something to do about, notifications of it, and putting sessions away.
 
+use std::collections::HashSet;
+
 use redshift_core::attention::{Alert, Kind, Snooze};
 use redshift_core::workspace::Session;
 use redshift_os::{after, time_offset};
@@ -254,18 +256,28 @@ impl State {
         self.give_notice(Notice::Session(session.to_owned(), alert));
     }
 
-    /// Takes back the notifications of sessions that want no attention any more.
+    /// The sessions whose notifications may stand.
+    pub(super) fn worth_telling(&self) -> HashSet<String> {
+        let activity = |session: &str| activity_of(&self.lives, session);
+        let followed = self.workspace.followed_runs(activity);
+        let wanted = self.workspace.attention(activity).into_iter();
+        wanted
+            .map(|session| session.id.clone())
+            .filter(|id| !followed.contains(id.as_str()))
+            .collect()
+    }
+
+    /// Takes back the notifications of sessions that want no attention any more, and of runs that a
+    /// later one followed.
     pub(super) fn withdraw_notifications(&mut self) {
         self.withdraw_several();
         if self.notified.is_empty() {
             return;
         }
-        let wanted = self
-            .workspace
-            .attention(|session| activity_of(&self.lives, session));
+        let wanted = self.worth_telling();
         let old: Vec<String> = self
             .notified
-            .extract_if(|id| wanted.iter().all(|session| session.id != *id))
+            .extract_if(|id| !wanted.contains(id))
             .collect();
         if !old.is_empty() {
             self.send_to_all(|| ToScreen::Withdraw { ids: old.clone() });

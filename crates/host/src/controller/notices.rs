@@ -149,7 +149,10 @@ impl State {
                 let session = self.workspace.session(id);
                 let holds =
                     session.is_some_and(|it| it.holds(*alert, activity_of(&self.lives, id)));
-                holds && !self.sees(id)
+                let activity = |session: &str| activity_of(&self.lives, session);
+                let is_followed = *alert == Alert::Done
+                    && self.workspace.followed_runs(activity).contains(id.as_str());
+                holds && !is_followed && !self.sees(id)
             }
             Notice::Blocked(id) => self.is_blocked(id),
             Notice::GaveUp(id) => {
@@ -274,10 +277,7 @@ impl State {
     /// Has a screen that comes take back the notifications that it still shows and that are over. It
     /// may not have been there to hear of that, or to hear of it from the host before this one.
     pub(super) fn send_standing(&mut self, at: ScreenId) {
-        let wanted = self
-            .workspace
-            .attention(|session| activity_of(&self.lives, session));
-        self.notified = wanted.iter().map(|session| session.id.clone()).collect();
+        self.notified = self.worth_telling();
         let mut standing: Vec<String> = self.notified.iter().cloned().collect();
         standing.extend(self.told_schedules().cloned());
         standing.extend(self.notices.several.iter().map(|_| SEVERAL.to_owned()));
@@ -333,8 +333,9 @@ mod tests {
     use redshift_agent::{Approval, Event};
     use redshift_core::agent::AgentId;
     use redshift_core::limit::{Limit, Stage};
-    use redshift_core::schedule::{BotRef, Plan, Trigger};
+    use redshift_core::schedule::{BotRef, Plan, RunPlace};
     use redshift_core::timeline::ToolKind;
+    use redshift_core::trigger::Trigger;
     use redshift_core::watch::{News, Watch};
     use redshift_core::workspace::{Mode, Outcome};
 
@@ -471,7 +472,8 @@ mod tests {
                 bot: BotRef::Own("checker".into()),
                 project: state.workspace.projects[0].id.clone(),
                 instruction: "Look".into(),
-                trigger: Trigger::Hourly { minute: 0 },
+                place: RunPlace::Worktree,
+                trigger: Trigger::Every { minutes: 60 },
                 agent: AgentId::ClaudeCode,
                 model: None,
                 effort: None,
@@ -480,6 +482,7 @@ mod tests {
             let mut schedule = Schedule::new(plan, 0);
             schedule.on = false;
             schedule.failures = 3;
+            schedule.failing_since = Some(0);
             let id = schedule.id.clone();
             state.scheduling.kept.all.push(schedule);
             state.give_notice(Notice::GaveUp(id));
@@ -625,6 +628,69 @@ mod tests {
             told(AT),
             [of("b", Alert::Failed), of("c", Alert::Operation)]
         );
+    }
+
+    /// "b" and "c" are runs of one schedule.
+    fn have_runs() {
+        on(|state| {
+            for id in ["b", "c"] {
+                state.workspace.session_mut(id).unwrap().schedule = Some("s".into());
+            }
+        });
+    }
+
+    fn ends_at(id: &str, at: i64, alert: Alert) {
+        on(|state| state.workspace.session_mut(id).unwrap().updated_at = at);
+        happens(id, alert);
+    }
+
+    #[test]
+    fn a_run_that_is_done_takes_the_place_of_the_one_before() {
+        let _app = App::new();
+        have_runs();
+        connect(AT, false);
+        ends_at("c", 1, Alert::Done);
+        ends_at("b", 2, Alert::Done);
+        assert_eq!(told(AT), [of("c", Alert::Done), of("b", Alert::Done)]);
+        on(State::refresh);
+        assert_eq!(withdrawn(), ["c"]);
+        let unseen = on(|state| state.workspace.session("c").unwrap().unseen);
+        assert_eq!(unseen, Some(Outcome::Done), "it is still new");
+        part_screen(AT);
+        open_screen(AT, "en");
+        let standing = on(|state| take(state, AT))
+            .into_iter()
+            .find_map(|what| match what {
+                ToScreen::Standing { ids } => Some(ids),
+                _ => None,
+            });
+        assert_eq!(standing.expect("what stands"), ["b"]);
+    }
+
+    #[test]
+    fn a_run_that_failed_or_asks_is_told_beside_the_next() {
+        for alert in ALL.into_iter().filter(|alert| *alert != Alert::Done) {
+            let _app = App::new();
+            have_runs();
+            connect(AT, false);
+            ends_at("c", 1, alert);
+            ends_at("b", 2, Alert::Done);
+            on(State::refresh);
+            assert_eq!(withdrawn(), Vec::<String>::new(), "{alert:?}");
+            ends_at("c", 3, alert);
+            on(State::refresh);
+            assert_eq!(withdrawn(), Vec::<String>::new(), "{alert:?} last");
+        }
+    }
+
+    #[test]
+    fn of_the_runs_that_no_screen_was_there_for_the_last_is_told() {
+        let _app = App::new();
+        have_runs();
+        ends_at("c", 1, Alert::Done);
+        ends_at("b", 2, Alert::Done);
+        connect(AT, false);
+        assert_eq!(told(AT), [of("b", Alert::Done)]);
     }
 
     #[test]

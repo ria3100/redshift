@@ -38,6 +38,7 @@ pub mod spent;
 pub mod store;
 pub mod text;
 pub mod timeline;
+pub mod trigger;
 pub mod usage;
 pub mod watch;
 pub mod workspace;

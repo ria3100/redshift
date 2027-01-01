@@ -21,18 +21,41 @@ schedules-project = Project
 schedules-no-bots = No bot can be used here
 schedules-instruction = Instruction
 schedules-instruction-placeholder = What the bot does each time
-schedules-when = When
-schedules-hourly = Every hour
-schedules-daily = Every day
-schedules-weekdays = On weekdays
-schedules-weekly = Every week
-schedules-minute = Minute
+schedules-when = Repeat
+schedules-repeat-days = On chosen days
+schedules-repeat-interval = At an interval
+schedules-repeat-once = Never (once only)
+schedules-interval = Interval
+schedules-interval-hours = hours
+schedules-interval-minutes = minutes
+schedules-interval-note = Choose any number of minutes from { $minutes } on
+schedules-too-often = Choose an interval of at least { $minutes } minutes.
+schedules-too-rare = Choose an interval of at most { $hours } hours.
+schedules-date = Date and time
+schedules-once-note = It leaves this list once it succeeds. Its session stays
+schedules-once-past = Choose a time that is still to come.
+schedules-once-off = Off, as its time has passed
+schedules-days-none = Choose at least one day.
 schedules-time = Time
 schedules-day = Day
-schedules-when-hourly = Every hour at :{ $minute }
 schedules-when-daily = Every day at { $time }
 schedules-when-weekdays = Weekdays at { $time }
-schedules-when-weekly = { $day } at { $time }
+schedules-when-days = { $days } at { $time }
+schedules-when-once = Once, { $time }
+schedules-when-interval =
+    { $hours ->
+        [0] Every { $minutes } minutes
+        [one] { $minutes ->
+            [0] Every hour
+            [one] Every 1 hour { $minutes } minute
+           *[other] Every 1 hour { $minutes } minutes
+        }
+       *[other] { $minutes ->
+            [0] Every { $hours } hours
+            [one] Every { $hours } hours { $minutes } minute
+           *[other] Every { $hours } hours { $minutes } minutes
+        }
+    }
 schedules-next = Next: { $time }
 schedules-owed = Begins as soon as it can
 schedules-gone-project = A project that is gone
@@ -45,21 +68,13 @@ schedules-by-hand = by hand
 schedules-result-booked = Waits for the usage limit to reset
 schedules-result-interrupted = Cut off as Redshift ended
 schedules-result-limited = Stopped at the usage limit
-schedules-result-skipped =
+schedules-run-due = for { $time }
+schedules-skipped =
     { $count ->
-        [one] Skipped, as the one before still ran
-       *[other] Skipped { $count } times, as the one before still ran
+        [one] The next one was skipped ({ $why })
+       *[other] The next { $count } were skipped ({ $why })
     }
-schedules-skipped-waiting =
-    { $count ->
-        [one] Skipped, as the one before waited for you
-       *[other] Skipped { $count } times, as the one before waited for you
-    }
-schedules-skipped-in-use =
-    { $count ->
-        [one] Skipped, as the last session was in use
-       *[other] Skipped { $count } times, as the last session was in use
-    }
+schedules-in-use = In use
 schedules-last = Last: { $result }, { $time }
 schedules-review = Look at the Files…
 schedules-delete = Delete…
@@ -81,12 +96,12 @@ schedules-bot-changed = The bot’s files have changed since you agreed to them.
 schedules-unknown-agent = This version of Redshift does not know the agent “{ $agent }”.
 schedules-auto-with-bot = With automatic permissions, { $agent } could change the bot’s own files, because they are in the folder it would work in. Choose other permissions.
 schedules-unsaved = It did not begin, because this could not be saved: { $reason }
-schedules-gave-up = Turned off after failing 3 times in a row. Turn it on to try again.
+schedules-gave-up = Turned off as it kept failing. Turn it on to try again.
 schedules-incomplete = Choose a bot, a project and a time, and write an instruction.
 schedules-gone = This schedule was deleted meanwhile.
 schedules-changed = This schedule was changed elsewhere meanwhile. Close it and open it again to see it as it is now.
 schedules-notify-blocked = The schedule cannot run
-schedules-notify-gave-up = The schedule was turned off after failing 3 times
+schedules-notify-gave-up = The schedule was turned off as it kept failing
 schedules-lost-title = The schedules could not be read
 schedules-lost = The file was kept under another name beside it, and nothing in it runs. Make the schedules again.
 schedules-when-unknown = A kind this version does not know

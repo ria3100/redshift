@@ -587,8 +587,9 @@ mod tests {
     use redshift_agent::{Approval, Event, Last, TurnEnd};
     use redshift_core::agent::AgentId;
     use redshift_core::operation::{Kind, Operation};
-    use redshift_core::schedule::{Plan, Trigger};
+    use redshift_core::schedule::{Plan, RunPlace};
     use redshift_core::timeline::ToolKind;
+    use redshift_core::trigger::Trigger;
     use redshift_core::workspace::{Mode, Place, Worktree};
     use redshift_git::Left;
 
@@ -623,7 +624,8 @@ mod tests {
                 bot: BotRef::Project("checker".into()),
                 project: self.project.clone(),
                 instruction: "Look".into(),
-                trigger: Trigger::Hourly { minute: 0 },
+                place: RunPlace::Worktree,
+                trigger: Trigger::Every { minutes: 60 },
                 agent: AgentId::ClaudeCode,
                 model: None,
                 effort: None,

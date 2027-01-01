@@ -357,8 +357,9 @@ mod tests {
     use redshift_agent::{Command, Event};
     use redshift_core::detail::{Detail, Excerpt};
     use redshift_core::errand::{Errand, Record, Said, State as ErrandState};
-    use redshift_core::schedule::{BotRef, Plan, Schedule, Trigger};
+    use redshift_core::schedule::{BotRef, Plan, RunPlace, Schedule};
     use redshift_core::timeline::{Item, ToolKind, TurnChanges};
+    use redshift_core::trigger::Trigger;
     use redshift_core::workspace::{Mode, Outcome};
 
     use super::super::State;
@@ -1131,7 +1132,8 @@ mod tests {
                 bot: BotRef::Own("checker".into()),
                 project: project.clone(),
                 instruction: "Look".into(),
-                trigger: Trigger::Hourly { minute: 0 },
+                place: RunPlace::Worktree,
+                trigger: Trigger::Every { minutes: 60 },
                 agent: AgentId::ClaudeCode,
                 model: None,
                 effort: None,
@@ -1153,7 +1155,7 @@ mod tests {
                 is_of_project: false,
                 project: project.clone(),
                 instruction: instruction.into(),
-                trigger: ScheduleTrigger::Hourly { minute: 0 },
+                trigger: ScheduleTrigger::Every { minutes: 60 },
                 agent: AgentId::ClaudeCode.into(),
                 model: None,
                 effort: None,

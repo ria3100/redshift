@@ -1,0 +1,433 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import DesignSystem
+import SwiftUI
+
+private let sheetWidth: CGFloat = 580
+/// The content scrolls beyond this height.
+private let contentHeight: CGFloat = 460
+private let morning = 9 * minutesPerHour
+
+/// What the user chose, before it is saved.
+private struct Choices: Equatable {
+    enum When: CaseIterable {
+        case days, interval, once
+
+        var title: String {
+            switch self {
+            case .days: L10n.schedulesRepeatDays
+            case .interval: L10n.schedulesRepeatInterval
+            case .once: L10n.schedulesRepeatOnce
+            }
+        }
+    }
+
+    struct Bot: Hashable {
+        let folder: String
+        let isOfProject: Bool
+    }
+
+    var project = ""
+    var bot: Bot?
+    var instruction = ""
+    var when = When.days
+    var days = workdays
+    var at = morning
+    var apart = minutesPerHour
+    var moment = Choices.tomorrow
+    var agent = ""
+    var model: String?
+    var effort: String?
+    var mode = AgentMode.auto
+
+    init(_ sheet: ScheduleSheet) {
+        guard let item = sheet.item else {
+            project = sheet.project ?? sheet.projects.first?.id ?? ""
+            bot = sheet.bot.map { Bot(folder: $0, isOfProject: sheet.isOfProject) }
+            begin(with: sheet.agents.first { $0.id == sheet.defaultAgent }, sheet.defaultAgent)
+            return
+        }
+        project = item.project
+        bot = Bot(folder: item.bot.id, isOfProject: item.isOfProject)
+        instruction = item.instruction
+        agent = item.agent
+        model = item.model
+        effort = item.effort
+        mode = item.mode
+        switch item.trigger {
+        case let .every(minutes): (when, apart) = (.interval, minutes)
+        case let .days(days, at): (when, self.days, self.at) = (.days, Set(days), at)
+        case let .once(at): (when, moment) = (.once, Date(timeIntervalSince1970: Double(at)))
+        case .unknown: break
+        }
+    }
+
+    private static var tomorrow: Date {
+        Calendar.current.date(byAdding: .day, value: 1, to: timeOfToday(morning)) ?? Date()
+    }
+
+    private mutating func begin(with agent: ScheduleAgent?, _ id: String) {
+        self.agent = id
+        guard let agent else { return }
+        (model, effort, mode) = (agent.model, agent.effort, agent.mode)
+    }
+
+    var trigger: ScheduleTrigger {
+        switch when {
+        case .days: .days(days: days.sorted(), at: at)
+        case .interval: .every(minutes: apart)
+        case .once: .once(at: Int64(moment.timeIntervalSince1970))
+        }
+    }
+}
+
+/// Edits a schedule, or makes a new one. Rust closes it when the draft is saved.
+struct ScheduleEditor: View {
+    let latest: () -> ScheduleSheet
+    let send: (Action) -> Void
+    @State private var choices: Choices
+    /// The draft that is being saved.
+    @State private var saving: String?
+    @State private var refused: ScheduleRefused?
+
+    init(sheet: ScheduleSheet, latest: @escaping () -> ScheduleSheet, send: @escaping (Action) -> Void) {
+        self.latest = latest
+        self.send = send
+        _choices = State(initialValue: Choices(sheet))
+    }
+
+    private var sheet: ScheduleSheet { latest() }
+    private var item: ScheduleItem? { sheet.item }
+    private var project: ScheduleProject? { sheet.projects.first { $0.id == choices.project } }
+    private var agent: ScheduleAgent? { sheet.agents.first { $0.id == choices.agent } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.large) {
+            Text(item == nil ? L10n.schedulesNew : L10n.schedulesEdit)
+                .textRole(.heading, weight: .semibold)
+                .padding(.horizontal, Spacing.section)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.section) {
+                    if let problem = item?.problem { Problem(problem) }
+                    instruction
+                    work
+                    time
+                    means
+                    if let item { history(item) }
+                }
+                .padding(.horizontal, Spacing.section)
+                .padding(.vertical, Spacing.small)
+            }
+            .focusSection()
+            .frame(height: contentHeight)
+            if let refused, refused.part == nil { Problem(refused.problem).padding(.horizontal, Spacing.section) }
+            buttons
+        }
+        .padding(.vertical, Spacing.section)
+        .frame(width: sheetWidth)
+        .onChange(of: sheet.refused) { _, refused in
+            guard let refused, refused.draft == saving else { return }
+            saving = nil
+            self.refused = refused
+        }
+        .onChange(of: choices) { refused = nil }
+    }
+
+    /// Why the draft was not saved, below what the user can change about that.
+    @ViewBuilder
+    private func refusal(_ parts: SchedulePart...) -> some View {
+        if let refused, let part = refused.part, parts.contains(part) { Problem(refused.problem) }
+    }
+
+    private func leave() { send(.closeSchedule(sheet: sheet.id)) }
+
+    private var instruction: some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            Text(L10n.schedulesInstruction).textRole(.body, weight: .semibold)
+            TextArea(L10n.schedulesInstruction, text: $choices.instruction, placeholder: L10n.schedulesInstructionPlaceholder)
+            refusal(.instruction)
+        }
+    }
+
+    private var work: some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            FormSection(nil) {
+                SettingsRow(L10n.schedulesProject, description: project?.problem) {
+                    Picker(L10n.schedulesProject, selection: $choices.project) {
+                        if project == nil { Text(L10n.schedulesGoneProject).tag(choices.project) }
+                        ForEach(sheet.projects, id: \.id) { Text(verbatim: $0.name).tag($0.id) }
+                    }
+                    .fixedSize()
+                }
+                SettingsRow(L10n.schedulesBot, description: bots.isEmpty ? L10n.schedulesNoBots : nil) {
+                    Picker(L10n.schedulesBot, selection: $choices.bot) {
+                        if let bot = choices.bot {
+                            if !bots.contains(bot) { Text(verbatim: bot.folder).tag(Choices.Bot?.some(bot)) }
+                        } else {
+                            Text(verbatim: "–").tag(Choices.Bot?.none)
+                        }
+                        ForEach(project?.bots ?? [], id: \.choice) { bot in
+                            Label { Text(verbatim: bot.bot.name) } icon: { Image(systemName: bot.bot.symbol.name) }
+                                .tag(Choices.Bot?.some(bot.choice))
+                        }
+                    }
+                    .fixedSize()
+                }
+            }
+            .onChange(of: choices.project) {
+                if let bot = choices.bot, bot.isOfProject, !bots.contains(bot) { choices.bot = nil }
+            }
+            refusal(.project, .bot)
+        }
+    }
+
+    private var bots: [Choices.Bot] { project?.bots.map(\.choice) ?? [] }
+
+    private var time: some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            FormSection(nil) {
+                SettingsRow(L10n.schedulesWhen) {
+                    Picker(L10n.schedulesWhen, selection: $choices.when) {
+                        ForEach(Choices.When.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .fixedSize()
+                }
+                switch choices.when {
+                case .days:
+                    SettingsRow(L10n.schedulesDay) { DayPicker(days: $choices.days) }
+                    SettingsRow(L10n.schedulesTime) {
+                        DatePicker(L10n.schedulesTime, selection: timeOfDay, displayedComponents: .hourAndMinute)
+                            // With a stepper, the end of the time is cut off.
+                            .datePickerStyle(.field)
+                            .fixedSize()
+                    }
+                case .interval:
+                    SettingsRow(L10n.schedulesInterval, description: L10n.schedulesIntervalNote(minutes: Int(sheet.leastApart))) {
+                        IntervalPicker(minutes: $choices.apart, least: sheet.leastApart, most: sheet.mostApart)
+                    }
+                case .once:
+                    SettingsRow(L10n.schedulesDate, description: isOver ? L10n.schedulesOnceOff : L10n.schedulesOnceNote) {
+                        DatePicker(L10n.schedulesDate, selection: $choices.moment, displayedComponents: [.date, .hourAndMinute])
+                            .datePickerStyle(.field)
+                            .fixedSize()
+                    }
+                }
+            }
+            refusal(.time)
+        }
+    }
+
+    /// It stays off as long as the user leaves its time as it is.
+    private var isOver: Bool {
+        guard let item else { return false }
+        return item.isPast && !item.on && item.trigger == choices.trigger
+    }
+
+    private var timeOfDay: Binding<Date> {
+        Binding { timeOfToday(choices.at) } set: { new in
+            let parts = Calendar.current.dateComponents([.hour, .minute], from: new)
+            choices.at = UInt32(parts.hour ?? 0) * minutesPerHour + UInt32(parts.minute ?? 0)
+        }
+    }
+
+    private var means: some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            FormSection(nil) {
+                SettingsRow(L10n.agentTitle, description: agent?.problem) {
+                    Picker(L10n.agentTitle, selection: $choices.agent) {
+                        if agent == nil { Text(verbatim: item?.agentName ?? choices.agent).tag(choices.agent) }
+                        ForEach(sheet.agents, id: \.id) { Text(verbatim: $0.name).tag($0.id) }
+                    }
+                    .fixedSize()
+                }
+                SettingsRow(L10n.modelTitle) {
+                    Picker(L10n.modelTitle, selection: $choices.model) {
+                        Text(L10n.modelDefault).tag(String?.none)
+                        if let model = choices.model, !models.contains(where: { $0.id == model }) {
+                            Text(verbatim: model).tag(String?.some(model))
+                        }
+                        ForEach(models, id: \.id) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
+                    }
+                    .fixedSize()
+                }
+                if !efforts.isEmpty || choices.effort != nil {
+                    SettingsRow(L10n.effortTitle) {
+                        Picker(L10n.effortTitle, selection: $choices.effort) {
+                            Text(L10n.effortDefault).tag(String?.none)
+                            if let effort = choices.effort, !efforts.contains(where: { $0.id == effort }) {
+                                Text(verbatim: effort).tag(String?.some(effort))
+                            }
+                            ForEach(efforts, id: \.id) { Text(verbatim: $0.name).tag(String?.some($0.id)) }
+                        }
+                        .fixedSize()
+                    }
+                }
+                SettingsRow(L10n.modeTitle) {
+                    Picker(L10n.modeTitle, selection: $choices.mode) {
+                        ForEach(modes, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .fixedSize()
+                }
+            }
+            .onChange(of: choices.agent) {
+                (choices.model, choices.effort) = (agent?.model, agent?.effort)
+                if !modes.contains(choices.mode) { choices.mode = .ask }
+            }
+            .onChange(of: choices.model) {
+                if !efforts.contains(where: { $0.id == choices.effort }) { choices.effort = nil }
+            }
+            switch choices.mode {
+            case .auto where refusesAuto: Problem(L10n.schedulesAutoWithBot(agent: agent?.name ?? choices.agent))
+            case .ask, .acceptEdits: Note(L10n.schedulesAskWarning)
+            case .auto, .full: EmptyView()
+            }
+            refusal(.agent, .mode)
+        }
+    }
+
+    private var models: [ModelItem] { agent?.models ?? [] }
+    private var efforts: [EffortItem] { agent?.efforts.first { $0.model == choices.model }?.efforts ?? [] }
+    private var modes: [AgentMode] { agent?.modes ?? [choices.mode] }
+    private var refusesAuto: Bool { project?.refusesAuto.contains(choices.agent) ?? false }
+
+    private func history(_ item: ScheduleItem) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.standard) {
+            HStack {
+                Text(L10n.schedulesRuns).textRole(.body, weight: .semibold).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(L10n.schedulesRunNow, systemImage: "play.fill") { send(.runSchedule(schedule: item.id)) }
+                    .buttonStyle(.normal)
+                    .disabled(item.isBusy)
+            }
+            if item.runs.isEmpty {
+                Note(L10n.schedulesNoRuns)
+            } else {
+                Card {
+                    VStack(spacing: 0) {
+                        ForEach(Array(item.runs.enumerated()), id: \.offset) { index, run in
+                            if index > 0 { Divider() }
+                            RunRow(run: run) { session in
+                                leave()
+                                send(.selectSession(session: session))
+                            }
+                        }
+                    }
+                }
+            }
+            if item.sessions > 0 { sessions(item) }
+        }
+    }
+
+    private func sessions(_ item: ScheduleItem) -> some View {
+        HStack {
+            Note(L10n.schedulesSessions(count: Int(item.sessions)))
+            Spacer()
+            if item.checksWorktrees { ChecksWorktrees() }
+            Button(L10n.schedulesTidy) { send(.tidySchedule(schedule: item.id)) }
+                .buttonStyle(.normal)
+                .disabled(item.checksWorktrees)
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Spacing.standard) {
+            if let item {
+                Button(L10n.schedulesDelete) { send(.deleteSchedule(schedule: item.id)) }.buttonStyle(.destructive)
+            }
+            Spacer()
+            Button(L10n.dialogCancel, action: leave)
+                .buttonStyle(.normal)
+                .keyboardShortcut(.cancelAction)
+            Button(L10n.botsEditorSave, action: save)
+                .buttonStyle(.primary)
+                .keyboardShortcut(.defaultAction)
+                .disabled(saving != nil)
+        }
+        .controlSize(.large)
+        .padding(.horizontal, Spacing.section)
+    }
+
+    /// The editor stays until it is written.
+    private func save() {
+        let id = UUID().uuidString
+        saving = id
+        refused = nil
+        send(.saveSchedule(draft: ScheduleDraft(
+            id: id, schedule: item?.id, bot: choices.bot?.folder ?? "", isOfProject: choices.bot?.isOfProject ?? false, project: choices.project,
+            instruction: choices.instruction, trigger: choices.trigger, agent: choices.agent, model: choices.model,
+            effort: choices.effort, mode: choices.mode
+        )))
+    }
+}
+
+/// The days of the week to choose from, each a button that is on or off.
+private struct DayPicker: View {
+    @Binding var days: Set<UInt32>
+
+    var body: some View {
+        HStack(spacing: Spacing.small) {
+            ForEach(weekFromMonday, id: \.self) { day in
+                let isOn = days.contains(day)
+                Button { toggle(day) } label: {
+                    Text(verbatim: weekday(day, in: DateFormatter().veryShortStandaloneWeekdaySymbols))
+                        .textRole(.body, weight: isOn ? .semibold : .regular)
+                        .foregroundStyle(isOn ? ColorRole.page : ColorRole.secondaryText)
+                        .frame(width: Sizing.toolbarButton, height: Sizing.toolbarButton)
+                        .background { Circle().fill(isOn ? AnyShapeStyle(ColorRole.text) : AnyShapeStyle(Fill.hover)) }
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.bare(radius: Sizing.toolbarButton / 2, ring: .around))
+                .accessibilityRepresentation {
+                    Toggle(isOn: Binding { days.contains(day) } set: { _ in toggle(day) }) {
+                        Text(verbatim: weekday(day, in: DateFormatter().standaloneWeekdaySymbols))
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.schedulesDay)
+    }
+
+    private func toggle(_ day: UInt32) { days.formSymmetricDifference([day]) }
+}
+
+/// So many hours and minutes. Offers only what is between `least` and `most`.
+private struct IntervalPicker: View {
+    @Binding var minutes: UInt32
+    let least: UInt32
+    let most: UInt32
+
+    var body: some View {
+        HStack(spacing: Spacing.standard) {
+            Picker(L10n.schedulesIntervalHours, selection: hours) {
+                ForEach(least / minutesPerHour ... most / minutesPerHour, id: \.self) { Text(verbatim: "\($0)").tag($0) }
+            }
+            .fixedSize()
+            Text(L10n.schedulesIntervalHours).textRole(.body).accessibilityHidden(true)
+            Picker(L10n.schedulesIntervalMinutes, selection: $minutes) {
+                ForEach(range(of: minutes / minutesPerHour), id: \.self) { Text(verbatim: "\($0 % minutesPerHour)").tag($0) }
+            }
+            .fixedSize()
+            Text(L10n.schedulesIntervalMinutes).textRole(.body).accessibilityHidden(true)
+        }
+    }
+
+    /// The minutes stay unless they cannot be chosen with these hours.
+    private var hours: Binding<UInt32> {
+        Binding { minutes / minutesPerHour } set: { hours in
+            let range = range(of: hours)
+            minutes = min(max(hours * minutesPerHour + minutes % minutesPerHour, range.lowerBound), range.upperBound)
+        }
+    }
+
+    private func range(of hours: UInt32) -> ClosedRange<UInt32> {
+        let first = hours * minutesPerHour
+        return max(first, least) ... min(first + minutesPerHour - 1, most)
+    }
+}
+
+extension ScheduleBot {
+    fileprivate var choice: Choices.Bot { Choices.Bot(folder: bot.id, isOfProject: isOfProject) }
+}
